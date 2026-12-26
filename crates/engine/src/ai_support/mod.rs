@@ -77,13 +77,13 @@ pub use filter::{
     BasicLegalityFilter, CandidateFilter, FilterCost, FilterPipeline, SimulationFilter,
 };
 pub use payment_continuation::{
-    classify_payment_continuation, finalizes_in_one_step, witness_payment_continuation,
-    witness_payment_continuations, witness_targeted_cast_offer, AcceptedPaymentSuccessor,
-    PaymentContinuationBatch, PaymentContinuationBatchStatus, PaymentContinuationIndeterminate,
-    PaymentContinuationRoot, PaymentContinuationState, PaymentContinuationStep,
-    PaymentContinuationUnsupported, TargetedCastVerdict, TargetedCastWitness, WitnessedStepTrace,
-    PAYMENT_CONTINUATION_MAX_REDUCER_ATTEMPTS, PAYMENT_CONTINUATION_MAX_ROOTS,
-    TARGETED_CAST_OFFER_MAX_REDUCER_ATTEMPTS,
+    classify_payment_continuation, finalizes_in_one_step, settling_spell_costs,
+    witness_payment_continuation, witness_payment_continuations, witness_targeted_cast_offer,
+    AcceptedPaymentSuccessor, PaymentContinuationBatch, PaymentContinuationBatchStatus,
+    PaymentContinuationIndeterminate, PaymentContinuationRoot, PaymentContinuationState,
+    PaymentContinuationStep, PaymentContinuationUnsupported, TargetedCastVerdict,
+    TargetedCastWitness, WitnessedStepTrace, PAYMENT_CONTINUATION_MAX_REDUCER_ATTEMPTS,
+    PAYMENT_CONTINUATION_MAX_ROOTS, TARGETED_CAST_OFFER_MAX_REDUCER_ATTEMPTS,
 };
 #[cfg(feature = "test-support")]
 pub use payment_continuation::{

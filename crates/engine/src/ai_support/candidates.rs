@@ -13,7 +13,7 @@ use crate::game::mana_sources;
 use crate::game::mulligan;
 use crate::game::play_trace::AnswerOptionality;
 use crate::types::ability::{
-    ChoiceType, ChooseFromZoneConstraint, CoinFlipResult, CounterCostSelection,
+    AbilityCost, ChoiceType, ChooseFromZoneConstraint, CoinFlipResult, CounterCostSelection,
     ObjectSelectionCardinality, SharedQuality, SharedQualityRelation, TapCreaturesSelectionMode,
     TargetRef,
 };
@@ -2594,8 +2594,27 @@ pub fn candidate_actions_broad_with_probe(
             choices,
             count,
             min_count,
-            ..
-        } => bounded_select_card_candidates(*player, choices, *min_count..=*count),
+            resume,
+        } => {
+            // CR 118.3 + CR 601.2h: "exile three cards" takes exactly three. The
+            // prompt's `min_count` is 0 for exact costs too, and the smaller sizes
+            // would fill the candidate cap before a legal selection is listed.
+            let least = match resume {
+                CostResume::SpellCost { cost, .. }
+                    if matches!(**cost, AbilityCost::Exile { count: exact, .. }
+                        if exact as usize == *count) =>
+                {
+                    *count
+                }
+                CostResume::SpellCost { .. }
+                | CostResume::Spell { .. }
+                | CostResume::ManaAbility { .. }
+                | CostResume::Resolution
+                | CostResume::TeamTapPayment { .. }
+                | CostResume::TurnFaceUp { .. } => *min_count,
+            };
+            bounded_select_card_candidates(*player, choices, least..=*count)
+        }
         // CR 601.2f + CR 208.1: The aggregate Crew/Saddle/Teamwork tap cost is
         // paid by ANY creature subset whose summed current power satisfies the
         // advertised comparator — not a fixed cardinality. Enumerate minimal-cover

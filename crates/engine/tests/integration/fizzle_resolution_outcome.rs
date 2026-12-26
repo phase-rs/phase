@@ -1216,6 +1216,7 @@ fn cancel_resolution_free_cast_preserves_its_parent_report() {
         };
         s.at_phase(Phase::PreCombatMain);
         s.add_real_card(P0, "Thalia, Guardian of Thraben", Zone::Battlefield, db());
+        let fodder = s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
         let altar = s.add_real_card(P0, "Phyrexian Altar", Zone::Battlefield, db());
         let bear = s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
         let target = s.add_real_card(P1, "Serra Angel", Zone::Battlefield, db());
@@ -1284,6 +1285,9 @@ fn cancel_resolution_free_cast_preserves_its_parent_report() {
             r.state().waiting_for,
             WaitingFor::CastOffer { .. }
         ));
+        // Escaped Bitter Triumph would pause here, but escape cannot be
+        // combined with either parent’s free casting alternative.
+        crate::support::add_exile_tax(r.state_mut(), 1);
         r.act(GameAction::FreeCastWindowChoice {
             selection: Some(child),
         })
@@ -1303,19 +1307,39 @@ fn cancel_resolution_free_cast_preserves_its_parent_report() {
         r.act(GameAction::DecideOptionalCost { index: 0 }).unwrap();
         // CR 701.9b: the Island is the whole hand, so the discard is paid
         // without a selection prompt.
-        assert!(matches!(
-            r.state().waiting_for,
-            WaitingFor::ManaPayment { .. }
-        ));
+        assert!(
+            matches!(r.state().waiting_for, WaitingFor::ManaPayment { .. }),
+            "expected mana, got {:?}",
+            r.state().waiting_for
+        );
+        assert_eq!(
+            r.state().pending_cast.as_ref().unwrap().cost,
+            ManaCost::generic(1)
+        );
+        r.act(GameAction::ActivateAbility {
+            source_id: altar,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate the Altar");
+        r.act(GameAction::SelectCards {
+            cards: vec![fodder],
+        })
+        .expect("sacrifice the second Bear");
+        r.act(GameAction::ChooseManaColor {
+            choice: engine::types::game_state::ManaChoice::SingleColor(ManaType::Red),
+            count: 1,
+        })
+        .expect("fund the tax");
+        assert_eq!(r.state().objects[&fodder].zone, Zone::Graveyard);
+        r.act(GameAction::PassPriority)
+            .expect("pay Thalia and discard");
+        crate::support::assert_exile_payment(r.state());
         assert_eq!(r.state().objects[&island].zone, Zone::Graveyard);
         assert_eq!(r.state().objects[&altar].zone, Zone::Battlefield);
         assert_eq!(r.state().objects[&bear].zone, Zone::Battlefield);
         let raw = serde_json::to_value(PersistedGameState::capture(r.state().clone())).unwrap();
         assert_eq!(raw["state"]["spell_cast_reversal"]["cost_mutations"], true);
-        assert_eq!(
-            r.state().pending_cast.as_ref().unwrap().cost,
-            ManaCost::generic(1)
-        );
         if independent_concession {
             let bystander = engine::types::player::PlayerId(2);
             let conceded = engine::game::engine::apply(
@@ -1327,18 +1351,13 @@ fn cancel_resolution_free_cast_preserves_its_parent_report() {
             )
             .unwrap();
             assert!(!engine::game::players::is_alive(r.state(), bystander));
-            assert!(matches!(
-                conceded.waiting_for,
-                WaitingFor::ManaPayment { .. }
-            ));
+            assert!(matches!(conceded.waiting_for, WaitingFor::PayCost { .. }));
             assert!(reports(&conceded.events, parent).is_empty());
-            assert_eq!(
-                r.state().pending_cast.as_ref().unwrap().cost,
-                ManaCost::generic(1)
-            );
+            crate::support::assert_exile_payment(r.state());
         }
         let mut replay = GameRunner::from_state(checked_state(r.state()));
         let canceled = r.act(GameAction::CancelCast).unwrap();
+        assert_eq!(r.state().objects[&fodder].zone, Zone::Battlefield);
         assert_eq!(r.state().objects[&island].zone, Zone::Hand);
         assert_eq!(
             r.state().objects[&child].zone,

@@ -293,6 +293,11 @@ pub const PARTIAL_EQ_CENSUS: &[(&str, PositionRead, &str)] = &[
         "skips undo when a comparison undo is present",
     ),
     (
+        "SpellPaymentInverse",
+        PositionRead::Unread,
+        "compares the payment boundary and rules projection, skipping exact restoration edits",
+    ),
+    (
         "GameState",
         PositionRead::Unread,
         "CR 104.4b's equality, looser by design",
@@ -6366,6 +6371,7 @@ impl AdvanceOperands for PendingCast {
             origin_zone: _,
             additional_cost_flow: _,
             deferred_required_additional_cost: _,
+            unpaid_spell_costs: _,
             additional_cost_queue: _,
             additional_cost_prompt: _,
             paying_additional_cost: _,

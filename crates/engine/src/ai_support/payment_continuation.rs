@@ -252,12 +252,32 @@ pub fn witness_payment_continuation(
 /// without its continuation search. `None` when `state` is not an affiliated
 /// payment, the action is rejected, or the root is not finalized by this step.
 pub fn finalizes_in_one_step(state: &GameState, action: &GameAction) -> Option<GameState> {
+    finalize_with_spell_costs(state, action, |_| None)
+}
+
+/// CR 601.2h–i: follow only the prepaid spell's own costs, retaining the
+/// same finalization proof even when a later answer reverses the cast.
+pub(super) fn finalize_with_spell_costs(
+    state: &GameState,
+    action: &GameAction,
+    mut answer: impl FnMut(&GameState) -> Option<GameAction>,
+) -> Option<GameState> {
     let PaymentContinuationState::Affiliated(root) = classify_payment_continuation(state) else {
         return None;
     };
     let baseline = WitnessBaseline::capture(state, &root)?;
     let mut successor = state.clone();
-    let result = apply_as_current_for_simulation(&mut successor, action.clone()).ok()?;
+    let mut result = apply_as_current_for_simulation(&mut successor, action.clone()).ok()?;
+    let mut remaining = state
+        .pending_cast
+        .as_ref()
+        .map_or(0, |p| p.unpaid_spell_costs.len());
+    while settling_spell_costs(&successor, &root) {
+        remaining = remaining.checked_sub(1)?;
+        let action = answer(&successor)?;
+        let step = apply_as_current_for_simulation(&mut successor, action).ok()?;
+        result.events.extend(step.events);
+    }
     (!root_present(&successor, &root)
         && finalized_root_matches(&successor, &root, &baseline, &result.events))
     .then_some(successor)
@@ -893,10 +913,7 @@ fn witness_payment_continuations_inner(
             }
             continue;
         }
-        if matches!(
-            classify_payment_continuation(&successor),
-            PaymentContinuationState::Affiliated(ref current_root) if current_root == &root
-        ) {
+        if still_paying(&successor, &root, &mut unexplored) {
             queue.push_back(WitnessNode {
                 root_index: index,
                 root_action: action.clone(),
@@ -992,10 +1009,7 @@ fn witness_payment_continuations_inner(
             }
             continue;
         }
-        if matches!(
-            classify_payment_continuation(&next_state),
-            PaymentContinuationState::Affiliated(ref current_root) if current_root == &root
-        ) {
+        if still_paying(&next_state, &root, &mut unexplored) {
             let child = WitnessNode {
                 root_index: node.root_index,
                 root_action: node.root_action,
@@ -1031,6 +1045,37 @@ fn witness_payment_continuations_inner(
         PaymentContinuationBatchStatus::Complete
     };
     (PaymentContinuationBatch { status, successors }, attempts)
+}
+
+/// Whether `state` is a later step of the payment of `root`.
+///
+/// CR 601.2h: once a spell's mana is spent, the prompts for its other costs
+/// belong to the same payment. They are followed only inside a search. As a
+/// decision of its own such a prompt keeps the ordinary choice policy, which
+/// judges every advertised selection instead of the bounded set searched here.
+/// For the same reason, passing through one leaves a negative claim open.
+fn still_paying(state: &GameState, root: &PaymentContinuationRoot, unexplored: &mut bool) -> bool {
+    if matches!(
+        classify_payment_continuation(state),
+        PaymentContinuationState::Affiliated(ref current_root) if current_root == root
+    ) {
+        return true;
+    }
+    let settling = settling_spell_costs(state, root);
+    *unexplored |= settling;
+    settling
+}
+
+/// CR 601.2h: mana has been paid for this root and only its spell costs remain.
+pub fn settling_spell_costs(state: &GameState, root: &PaymentContinuationRoot) -> bool {
+    state
+        .waiting_for
+        .acting_player()
+        .zip(state.waiting_for.pending_cast_ref())
+        .is_some_and(|(payer, pending)| {
+            pending.prepaid_finalization.is_some()
+                && root_from_pending_cast(pending, payer) == *root
+        })
 }
 
 fn indeterminate_batch(

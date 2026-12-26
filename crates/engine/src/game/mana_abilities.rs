@@ -37,7 +37,7 @@ use crate::types::triggers::trigger_mode_observes_mana_event;
 use crate::types::zones::Zone;
 use std::collections::HashSet;
 
-use super::casting::{activated_ability_granting_object, DiscardCostRoute, DiscardCostSelection};
+use super::casting::{activated_ability_granting_object, DiscardCostSelection};
 use super::cost_payability::{eligible_exile_cost_objects, exile_cost_effective_zone};
 use super::effects::mana::resolve_restrictions;
 use super::engine::EngineError;
@@ -3151,7 +3151,6 @@ pub(super) fn advance_mana_ability_activation(
                 pending.source_id,
                 count,
                 cards,
-                DiscardCostRoute::ManaAbilityCost,
             ) {
                 // CR 701.9b + CR 404.3 + CR 605.3b: no choice and nothing to arrange. Record
                 // the selection the prompt's answer would record and continue, as
@@ -3430,7 +3429,6 @@ pub(super) fn advance_mana_ability_activation(
                         pending.player,
                         Some(pending.source_id),
                         Some(&activation_ctx),
-                        super::mana_sources::ManualManaAbilityScope::AnyManual,
                     ) {
                         return Err(EngineError::ActionNotAllowed(
                             "Cannot pay mana cost for mana ability".to_string(),
@@ -5156,9 +5154,7 @@ fn resume_mana_ability_root_payment(
             }
         },
         ManaAbilityResume::PhyrexianCastPayment { caster, choices } => {
-            super::casting_costs::finalize_mana_payment_with_phyrexian_choices(
-                state, caster, &choices, events,
-            )
+            super::casting_costs::resume_phyrexian_mana_payment(state, caster, &choices, events)
         }
         ManaAbilityResume::FinalizePendingManaPayment { player } => {
             super::casting_costs::resume_pending_automatic_mana_payment(state, player, events)

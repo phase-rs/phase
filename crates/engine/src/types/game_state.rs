@@ -15038,6 +15038,9 @@ pub(crate) struct SpellCastReversal {
     pub cost_mutations: bool,
     #[serde(default)]
     pub library_undo_forbidden: bool,
+    /// CR 733.1: independent inverse back to the closed mana window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payment: Option<Box<SpellPaymentInverse>>,
 }
 
 impl SpellCastReversal {
@@ -15052,6 +15055,7 @@ impl SpellCastReversal {
             comparison_undo: Some(Vec::new()),
             cost_mutations: false,
             library_undo_forbidden: false,
+            payment: None,
         }
     }
 }
@@ -15071,11 +15075,13 @@ impl PartialEq for SpellCastReversal {
             comparison_undo,
             cost_mutations,
             library_undo_forbidden,
+            payment,
         } = self;
         *object_id == other.object_id
             && *player == other.player
             && *journal_start == other.journal_start
             && *cost_mutations == other.cost_mutations
+            && *payment == other.payment
             && *library_undo_forbidden == other.library_undo_forbidden
             && match (comparison_undo, &other.comparison_undo) {
                 (Some(mine), Some(theirs)) => mine == theirs,
@@ -15086,6 +15092,24 @@ impl PartialEq for SpellCastReversal {
 }
 
 impl Eq for SpellCastReversal {}
+
+/// CR 733.1: unlike voluntary undo, a payment reversed through this inverse
+/// retains mana abilities. As with the full inverse, only the rules projection
+/// participates in equality.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct SpellPaymentInverse {
+    pub journal_start: usize,
+    pub undo: Vec<SpellCastUndo>,
+    pub comparison_undo: Vec<SpellCastUndo>,
+}
+
+impl PartialEq for SpellPaymentInverse {
+    fn eq(&self, other: &Self) -> bool {
+        self.journal_start == other.journal_start && self.comparison_undo == other.comparison_undo
+    }
+}
+
+impl Eq for SpellPaymentInverse {}
 
 /// CR 602.2b + CR 733.1: the restoration list back to an open activation's proposal start,
 /// folded at each action until its cost locks.
@@ -15302,6 +15326,9 @@ pub struct PendingCast {
     /// Kicker/Multikicker choices in `additional_cost_flow`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deferred_required_additional_cost: Option<AbilityCost>,
+    /// CR 601.2f–h: announced residuals awaiting the spell payment commit.
+    #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
+    pub unpaid_spell_costs: VecDeque<UnpaidSpellCost>,
     /// CR 601.2b/f + CR 113.2c: Queue of independent non-kicker additional-cost
     /// keyword instances still being announced for this cast. Kicker keeps its
     /// existing `additional_cost_flow` path because it already records
@@ -15605,6 +15632,8 @@ pub enum PendingCostMoveCompletion {
     FinalizeCast {
         phyrexian_choices: Option<Vec<ShardChoice>>,
         cascade_cast_transformed: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pending_resolution_mv: Option<u32>,
         resolution_success_waiting_for: Option<Box<WaitingFor>>,
         prepaid_actual_mana_spent: Option<u32>,
     },
@@ -15634,6 +15663,11 @@ pub struct PrepaidSpellFinalization {
 pub struct FinalizePrePaymentChecks {
     pub early_waiting_for: Option<WaitingFor>,
     pub cascade_cast_transformed: bool,
+    /// CR 608.2g: an accepted resolution cast still owes its follow-up at
+    /// commit. Older saves already ran it, even when it produced no prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_resolution_mv: Option<u32>,
+    /// Follow-up already computed by a pre-payment check in an older save.
     pub resolution_success_waiting_for: Option<WaitingFor>,
     pub cast_this_way_etb_counter: Option<CounterType>,
     #[serde(
@@ -16605,6 +16639,7 @@ impl PendingCast {
             origin_zone: Zone::Hand,
             additional_cost_flow: None,
             deferred_required_additional_cost: None,
+            unpaid_spell_costs: Default::default(),
             additional_cost_queue: Vec::new(),
             additional_cost_prompt: None,
             paying_additional_cost: None,
@@ -16723,7 +16758,8 @@ impl PendingCast {
     /// at the commit, after the mana-ability window: a deferred sacrifice,
     /// hand discard or tap.
     pub(crate) fn has_commit_time_costs(&self) -> bool {
-        !self.deferred_sacrificed_permanents.is_empty()
+        !self.unpaid_spell_costs.is_empty()
+            || !self.deferred_sacrificed_permanents.is_empty()
             || self.deferred_hand_discard_cost.is_some()
             || !self.deferred_tapped_permanents.is_empty()
             || self.unpaid_replicate_energy != 0
@@ -20552,6 +20588,13 @@ pub enum SpellCostSource {
     Additional(AdditionalCostOrigin),
     Offering,
     Emerge,
+}
+
+/// CR 601.2h: one occurrence, with the provenance used by the payment handler.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnpaidSpellCost {
+    pub cost: AbilityCost,
+    pub source: SpellCostSource,
 }
 
 impl SpellCostSource {
@@ -47253,6 +47296,11 @@ impl GameState {
                 return Some(*player);
             }
         }
+        self.triggered_mana_announcement_recipient()
+    }
+
+    /// The caster whose payment a paused triggered mana ability returns to.
+    fn triggered_mana_announcement_recipient(&self) -> Option<PlayerId> {
         // CR 605.4a + CR 601.2i: a triggered mana ability that paused
         // mid-payment of a cast/activation. Only the three readiness-aware
         // prompts are classified; `RepeatDecision` / `ReplacementChoice` and
@@ -47300,8 +47348,9 @@ impl GameState {
     /// external `GameState::pending_cast`: the `ManaPayment` family, Assist
     /// (CR 702.132a), `DistributeAmong` (CR 601.2d), a nested mana ability's
     /// continuation prompt whose activation returns to the cast's payment
-    /// (CR 601.2g + CR 605.3b), or a mana ability's paused cost parked in a
-    /// typed root whose activation chain returns to that payment.
+    /// (CR 601.2g + CR 605.3b), a triggered mana ability's prompt that returns
+    /// to it, or a mana ability's paused cost parked in a typed root whose
+    /// activation chain returns to that payment.
     fn prompt_continues_external_pending_cast(&self) -> bool {
         self.waiting_for.has_pending_cast()
             || matches!(
@@ -47314,6 +47363,11 @@ impl GameState {
                 .waiting_for
                 .continued_mana_ability()
                 .is_some_and(PendingManaAbility::resumes_pending_cast)
+            // CR 605.4a + CR 608.2g: the mana prompt's chooser can differ
+            // from the caster whose resolution permission still owns payment.
+            || self.pending_cast.as_deref().is_some_and(|pending| {
+                self.triggered_mana_announcement_recipient() == Some(pending.ability.controller)
+            })
             || (self.cost_root_child_prompt_open() && self.parked_mana_cost_resumes_pending_cast())
     }
 
@@ -50578,12 +50632,20 @@ impl GameState {
     }
 
     /// CR 702.66a: A graveyard card the caster may still select to pay generic
-    /// mana: fuel for the pending spell and not already selected.
+    /// mana without consuming a card required for another cost (CR 118.3).
     pub fn is_delve_selectable(&self, player: PlayerId, object_id: ObjectId) -> bool {
         match self.pending_cast.as_ref() {
             Some(pending) => {
                 self.is_delve_fuel_for(player, pending.object_id, object_id)
                     && !pending.delved_cards.contains(&object_id)
+                    && (pending.unpaid_spell_costs.is_empty()
+                        || crate::game::casting_costs::remaining_delve_capacity(
+                            self,
+                            player,
+                            pending.object_id,
+                            &std::collections::HashSet::from([object_id]),
+                        )
+                        .is_some())
             }
             None => self
                 .objects
@@ -82444,6 +82506,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 origin_zone: Zone::Hand,
                 additional_cost_flow: None,
                 deferred_required_additional_cost: None,
+                unpaid_spell_costs: Default::default(),
                 additional_cost_queue: Vec::new(),
                 additional_cost_prompt: None,
                 paying_additional_cost: None,
@@ -83282,6 +83345,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             origin_zone: Zone::Hand,
             additional_cost_flow: None,
             deferred_required_additional_cost: None,
+            unpaid_spell_costs: Default::default(),
             additional_cost_queue: Vec::new(),
             additional_cost_prompt: None,
             paying_additional_cost: None,
@@ -89675,6 +89739,7 @@ mod restored_exact_attack_authority_tests {
         let pre_payment_checks = || FinalizePrePaymentChecks {
             early_waiting_for: Some(token_host()),
             cascade_cast_transformed: false,
+            pending_resolution_mv: None,
             resolution_success_waiting_for: None,
             cast_this_way_etb_counter: None,
             cast_this_way_enters_mods: Default::default(),
@@ -90008,6 +90073,7 @@ mod restored_exact_attack_authority_tests {
                         completion: PendingCostMoveCompletion::FinalizeCast {
                             phyrexian_choices: None,
                             cascade_cast_transformed: false,
+                            pending_resolution_mv: None,
                             resolution_success_waiting_for: Some(Box::new(
                                 WaitingFor::ChooseTokenHost {
                                     player: P0,
@@ -90093,6 +90159,7 @@ mod restored_exact_attack_authority_tests {
                             completion: PendingCostMoveCompletion::FinalizeCast {
                                 phyrexian_choices: None,
                                 cascade_cast_transformed: false,
+                                pending_resolution_mv: None,
                                 resolution_success_waiting_for: Some(Box::new(token_host())),
                                 prepaid_actual_mana_spent: None,
                             },

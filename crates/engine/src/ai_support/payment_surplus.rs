@@ -18,9 +18,10 @@
 //! certify refuses with its reason, so consumers fail closed.
 //!
 //! Work: the decision's half ([`PaymentSurplusDecision::prepare`]) is one
-//! direct reducer application (the finisher) plus one enumeration of the mana
-//! actions the payer is offered afterwards; each activation adds at most two
-//! direct applications, or one when it is seeded with the successor the root's
+//! pass plus one reducer application per spell cost prompt and one enumeration
+//! of the mana actions the payer is offered afterwards; each activation adds at most two
+//! direct applications plus the same cost answers, or one plus those answers
+//! when it is seeded with the successor the root's
 //! payment-continuation witness already applied. Those counts are direct
 //! applications, not total work:
 //! the enumeration runs a readiness simulation for every costed mana source the
@@ -31,7 +32,7 @@ use std::borrow::Cow;
 
 use crate::ai_support::activates_mana_ability;
 use crate::ai_support::payment_continuation::{
-    classify_payment_continuation, finalizes_in_one_step, PaymentContinuationRoot,
+    classify_payment_continuation, finalize_with_spell_costs, PaymentContinuationRoot,
     PaymentContinuationState, WitnessedStepTrace,
 };
 use crate::game::casting::{
@@ -78,7 +79,7 @@ pub enum SurplusNotCertified {
     /// CR 609.4b: a spend-as-though concession lets the allocator stretch a
     /// unit across requirements the capacity count doesn't model.
     SpendPermission,
-    /// Passing does not finalize the payment in one step.
+    /// Passing and answering the spell's own cost prompts did not finish it.
     NoFinisher,
     /// CR 117.3c / CR 608.2g: after the pass the payer does not hold priority
     /// with the spell on the stack, so there is no window to defer into.
@@ -178,9 +179,8 @@ fn one_shot(
 /// state without any further activation (S0), and the mana actions the payer
 /// is offered in S0. It depends only on the payment decision, so a caller
 /// certifying every activation offered at that decision prepares it once —
-/// one reducer application and one offered-mana-action enumeration — and each
-/// [`Self::certify`] adds at most two direct applications: one when the
-/// activation was seeded already applied ([`Self::prepare_seeded`]).
+/// one pass, its spell cost answers and one offered-mana-action enumeration.
+/// Each [`Self::certify`] replays the same answers after the activation and pass.
 #[derive(Debug, Clone)]
 pub struct PaymentSurplusDecision {
     binding: DecisionBinding,
@@ -227,6 +227,8 @@ struct PreparedPayment {
     payer: PlayerId,
     /// S0: the state after the pass that finalizes the payment.
     without: GameState,
+    /// What each cost prompt offered, with the answer given.
+    cost_answers: Vec<(CostPromptOffer, GameAction)>,
     /// The mana actions the payer is offered in S0.
     offered: Vec<GameAction>,
 }
@@ -375,8 +377,7 @@ fn mana_activation(state: &GameState, activation: &GameAction) -> Result<(), Sur
 }
 
 /// The decision's steps: nothing reads unspent mana, no spend permission, the
-/// pass finalizes, and the payer then holds priority. One reducer application
-/// and one offered-mana-action enumeration.
+/// pass and the spell's own cost answers finalize it, and the payer then holds priority.
 fn prepare(
     state: &GameState,
     spell_id: ObjectId,
@@ -393,10 +394,17 @@ fn prepare(
         return Err(Refused::SpendPermission);
     }
 
-    // CR 601.2h–i: passing pays the total cost and finalizes the spell now.
+    // CR 601.2h–i: compare completed casts using the same cost selections.
     on_work(Work::Apply);
-    let without =
-        finalizes_in_one_step(state, &GameAction::PassPriority).ok_or(Refused::NoFinisher)?;
+    let mut cost_answers = Vec::new();
+    let without = finalize_with_spell_costs(state, &GameAction::PassPriority, |prompt| {
+        let offer = cost_prompt_offer(prompt)?;
+        let action = super::candidate_actions(prompt).into_iter().next()?.action;
+        cost_answers.push((offer, action.clone()));
+        on_work(Work::Apply);
+        Some(action)
+    })
+    .ok_or(Refused::NoFinisher)?;
     // CR 117.3c + CR 608.2g: the caster holds priority with the spell on the
     // stack — the window a deferred mana activation would use (CR 605.3a).
     if without.waiting_for != (WaitingFor::Priority { player: payer })
@@ -410,13 +418,31 @@ fn prepare(
         spell_id,
         payer,
         without,
+        cost_answers,
         offered,
     })
 }
 
+/// The complete set of objects a cost prompt lets the payer choose from, and
+/// how much of it the cost takes. The AI's listed answers are only a sample.
+type CostPromptOffer = (Vec<ObjectId>, usize);
+
+/// `None` for a prompt whose choices aren't a set of objects.
+fn cost_prompt_offer(prompt: &GameState) -> Option<CostPromptOffer> {
+    match &prompt.waiting_for {
+        WaitingFor::PayCost { choices, count, .. } => Some((choices.clone(), *count)),
+        WaitingFor::CollectEvidenceChoice {
+            cards,
+            minimum_mana_value,
+            ..
+        } => Some((cards.clone(), *minimum_mana_value as usize)),
+        _ => None,
+    }
+}
+
 /// The activation's steps against a prepared decision: deferral, the
 /// activation itself (read from `applied` when it was already applied),
-/// saturation, and the finisher after it. At most two reducer applications.
+/// saturation, and the finisher after it.
 fn certify_prepared(
     state: &GameState,
     prepared: &PreparedPayment,
@@ -475,8 +501,19 @@ fn certify_prepared(
 
     // The default finisher after the activation pays the same way.
     on_work(Work::Apply);
-    let with = finalizes_in_one_step(&activated, &GameAction::PassPriority)
-        .ok_or(Refused::FinisherDiverges)?;
+    let mut answers = prepared.cost_answers.iter();
+    // An activation that changes what can pay the other costs isn't surplus: a
+    // creature sacrificed for mana can be exiled for escape.
+    let with = finalize_with_spell_costs(&activated, &GameAction::PassPriority, |prompt| {
+        let (offer, answer) = answers.next()?;
+        if cost_prompt_offer(prompt).as_ref() != Some(offer) {
+            return None;
+        }
+        on_work(Work::Apply);
+        Some(answer.clone())
+    })
+    .filter(|_| answers.len() == 0)
+    .ok_or(Refused::FinisherDiverges)?;
     match (
         prepared.without.objects.get(&spell_id),
         with.objects.get(&spell_id),

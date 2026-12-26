@@ -317,8 +317,63 @@ pub fn preview_candidate_life_safety(
         return CandidateLifeSafety::NotUnsafe;
     }
 
+    preview_queued_life_payment(&mut preview);
     observe_boundary_carrier(&mut preview);
     preview.life_safety_probe.take_lethal_receipt()
+}
+
+/// CR 601.2g–h + CR 119.4: the answer can leave its payment queued
+/// behind the mana window. Once it commits to a life payment, pay all the
+/// life the spell then owes on the preview clone, through the same replacement
+/// and receipt path. An amount the team can't cover counts as all of its life.
+fn preview_queued_life_payment(state: &mut GameState) {
+    let Some(ArmedLifeCostRoot::OptionalAdditionalCost(witness)) =
+        &state.life_safety_probe.armed_root
+    else {
+        return;
+    };
+    let Some(pending) = state
+        .waiting_for
+        .pending_cast_ref()
+        .or(state.pending_cast.as_deref())
+    else {
+        return;
+    };
+    if !matches!(
+        state.life_safety_probe.attempt,
+        Some(AttemptState::Active { .. })
+    ) {
+        return;
+    }
+    let before = &witness.pending_cast;
+    if pending.object_id != before.object_id || pending.card_id != before.card_id {
+        return;
+    }
+    let owed = |leg: &crate::types::game_state::UnpaidSpellCost| match &leg.cost {
+        AbilityCost::PayLife { amount } => i64::from(
+            super::quantity::resolve_quantity_with_targets(state, amount, &pending.ability).max(0),
+        ),
+        _ => 0,
+    };
+    let queue = &pending.unpaid_spell_costs;
+    if queue
+        .iter()
+        .skip(before.unpaid_spell_costs.len())
+        .any(|leg| owed(leg) > 0)
+    {
+        let resolved = queue
+            .iter()
+            .map(owed)
+            .fold(0, i64::saturating_add)
+            .min(super::players::team_life_sum(state, witness.player).max(0))
+            as u32;
+        super::life_costs::pay_life_as_cast_or_activation_cost(
+            state,
+            witness.player,
+            resolved,
+            &mut Vec::new(),
+        );
+    }
 }
 
 /// CR 118.3b + CR 704.5a: whether announcing a spell or ability at priority is

@@ -133,14 +133,18 @@ pub(crate) fn begin_cost_payment(
     pending_cast: PendingCast,
     source: crate::types::game_state::SpellCostSource,
 ) -> Result<WaitingFor, EngineError> {
-    if !can_collect_evidence(state, player, None, amount) {
-        return Err(EngineError::ActionNotAllowed(format!(
-            "Not enough total mana value in graveyard to collect evidence {}",
-            amount
-        )));
+    // CR 118.3 + CR 702.66a: a card that already pays for delve isn't evidence.
+    let delved = pending_cast.delved_cards.clone();
+    if !can_collect_evidence_without(state, player, &delved, amount) {
+        // CR 733.1: an intervening mana ability may have consumed the evidence.
+        return Err(super::super::casting_costs::unpayable_cost_leg(
+            player,
+            pending_cast,
+            &format!("Not enough total mana value in graveyard to collect evidence {amount}"),
+        ));
     }
 
-    Ok(waiting_state(
+    let mut waiting = waiting_state(
         state,
         player,
         amount,
@@ -148,7 +152,11 @@ pub(crate) fn begin_cost_payment(
             pending_cast: Box::new(pending_cast),
             source,
         },
-    ))
+    );
+    if let WaitingFor::CollectEvidenceChoice { cards, .. } = &mut waiting {
+        cards.retain(|id| !delved.contains(id));
+    }
+    Ok(waiting)
 }
 
 /// CR 701.59a: Collect evidence N as an effect — prompt player to exile cards.
@@ -259,12 +267,21 @@ fn move_evidence_costs(
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
     let source_id = cost_source_id(&resume);
+    // CR 605.3b + CR 733.1: a prompted mana cost still belongs to that
+    // activation. Reversing the enclosing spell must preserve its exile.
+    let node = match &resume {
+        CollectEvidenceResume::ManaAbility {
+            pending_mana_ability,
+        } => pending_mana_ability.rules_execution_node,
+        CollectEvidenceResume::Casting { .. }
+        | CollectEvidenceResume::Effect { .. }
+        | CollectEvidenceResume::Resolution { .. } => None,
+    };
     for index in start_index..chosen.len() {
-        match zone_pipeline::move_object(
-            state,
-            ZoneMoveRequest::cost(chosen[index], Zone::Exile, source_id),
-            events,
-        ) {
+        let request = ZoneMoveRequest::cost(chosen[index], Zone::Exile, source_id);
+        match state.with_optional_rules_execution_node(node, |state| {
+            zone_pipeline::move_object(state, request, events)
+        }) {
             ZoneMoveResult::Done => {}
             ZoneMoveResult::NeedsChoice(_) => {
                 state.pending_cost_move_resume =
@@ -331,7 +348,9 @@ fn complete_cost_payment(
             // alternative cost's residual leaves the cast's other committed
             // costs on the pending (an imposed tax for a spell targeting Terror
             // of the Peaks); continue through the pending so they are paid.
-            if super::super::casting_costs::pending_carries_unpaid_committed_costs(&pending) {
+            if pending.prepaid_finalization.is_some()
+                || super::super::casting_costs::pending_carries_unpaid_committed_costs(&pending)
+            {
                 return super::super::casting_costs::finish_pending_cost_or_cast(
                     state, player, pending, events,
                 );

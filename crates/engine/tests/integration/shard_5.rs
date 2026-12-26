@@ -225,6 +225,7 @@ mod speed_maxspeed_recursion;
 mod spell_being_cast_cost_fodder;
 mod spell_controller_is_derived;
 mod spell_copula_gate;
+mod spell_cost_settlement;
 mod spell_entry_triggers;
 mod spell_queller_ltb_owner_cast;
 mod spell_resolution_child_boundary;

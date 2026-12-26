@@ -6611,6 +6611,7 @@ fn redact_pending_cast_payment(
     hidden_identity_ids: &HashSet<ObjectId>,
 ) {
     redact_ability_payment(&mut pending.ability, hidden_ids);
+    pending.unpaid_spell_costs.clear();
     pending.linked_exile.clear();
     pending.prepaid_finalization = None;
     // Dropped early in the projection too, but a prompt rebuilt from the full state since
@@ -11599,6 +11600,7 @@ mod tests {
             origin_zone: crate::types::zones::Zone::Hand,
             additional_cost_flow: None,
             deferred_required_additional_cost: None,
+            unpaid_spell_costs: Default::default(),
             additional_cost_queue: Vec::new(),
             additional_cost_prompt: None,
             paying_additional_cost: None,

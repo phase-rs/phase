@@ -65,7 +65,6 @@
 //! redactions and removal of display-only data. The published revision is equality-only;
 //! it intentionally discloses internal repair occurrence/count, never repair contents.
 
-use engine::ai_support::legal_actions_full;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::stack::resolve_next_with_limit;
 use engine::game::triggers::ConsumedTriggerEventScope;
@@ -83,7 +82,7 @@ use engine::types::game_state::{
 };
 use engine::types::identifiers::{CardId, ObjectId};
 use engine::types::keywords::Keyword;
-use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
+use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::statics::{AdditionalCostTaxAction, StaticMode};
@@ -373,23 +372,12 @@ fn fund_blue(runner: &mut GameRunner) {
         .expect("the player has a mana pool");
 }
 
-fn tap(runner: &mut GameRunner, land: ObjectId) {
-    let (_, _, grouped) = legal_actions_full(runner.state());
-    let selection = grouped
-        .get(&land)
-        .into_iter()
-        .flatten()
-        .find_map(|action| match action {
-            GameAction::TapLandForMana { selection, .. } => Some(selection.clone()),
-            _ => None,
-        })
-        .expect("the engine offers the land's mana ability while paying");
+fn pay_exile(runner: &mut GameRunner, card: ObjectId) {
     runner
-        .act(GameAction::TapLandForMana {
-            selection,
-            payment_mode: CastPaymentMode::Auto,
-        })
-        .expect("tap the land");
+        .act(GameAction::SelectCards { cards: vec![card] })
+        .expect("pay the first exile");
+    assert_eq!(runner.state().objects[&card].zone, Zone::Exile);
+    crate::support::assert_exile_payment(runner.state());
 }
 
 /// A persisted decode path: the state as written, read back.
@@ -439,19 +427,19 @@ fn legacy_of(state: &GameState) -> GameState {
 /// Printed card text of Glacial Stalker (MTGJSON, checked 2026-11-01), {5}{U} Elemental 4/5:
 /// "Morph {4}{U} (You may cast this card face down as a 2/2 creature for {3}. Turn it face up
 /// any time for its morph cost.)". The face-down cast is the cost-paying, printing-concealing
-/// action these tests reverse.
+/// announcement these tests reverse.
 const MORPH_NAME: &str = "Glacial Stalker";
 
 /// A morph card in P0's hand and an opposing synthetic source of an unconditional "cast a
-/// spell: pay 2 life" additional cost, so one action both pays a cost and conceals the printing.
+/// spell: pay 2 life" additional cost, paid after the printing is concealed.
 /// No printed permanent imposes a life additional cost on every spell: the nearest, Liesa,
 /// Shroud of Dusk (MTGJSON, checked 2026-11-01: "Rather than pay {2} for each previous time
 /// you've cast this spell from the command zone this game, pay 2 life that many times.\nFlying,
 /// lifelink\nWhenever a player casts a spell, they lose 2 life."), only changes how her own
 /// commander recast is paid and otherwise loses 2 life on a triggered ability — a trigger is
 /// paid after the spell is cast and is not refunded or cancelled with it, so it cannot exhibit
-/// the cost-and-cancel interplay this fixture needs. Returns the runner paused at mana payment
-/// after the face-down choice, the morph card and P0's lands.
+/// the cost-and-cancel interplay this fixture needs. Returns the runner paused after life payment,
+/// the morph card and the candidates for the next exile.
 fn face_down_under_tax(players: u8, code: &str) -> (GameRunner, ObjectId, Vec<ObjectId>) {
     let mut scenario = if players == 2 {
         GameScenario::new()
@@ -475,9 +463,7 @@ fn face_down_under_tax(players: u8, code: &str) -> (GameRunner, ObjectId, Vec<Ob
         })
         .id();
     let tax = scenario.add_creature(P1, "Tax Source", 1, 1).id();
-    let lands: Vec<ObjectId> = (0..3)
-        .map(|_| scenario.add_basic_land(P0, ManaColor::Green))
-        .collect();
+    scenario.add_basic_land(P0, engine::types::mana::ManaColor::Green);
     let mut runner = scenario.build();
     stamp(runner.state_mut(), morph, code);
     {
@@ -497,6 +483,10 @@ fn face_down_under_tax(players: u8, code: &str) -> (GameRunner, ObjectId, Vec<Ob
         std::sync::Arc::make_mut(&mut object.base_static_definitions).push(definition);
     }
     engine::game::layers::flush_layers(runner.state_mut());
+    // Force of Will pays life before exile, but its alternative cannot
+    // combine with morph. Breach also needs a graveyard cast, so neither
+    // can fold another payment while the printing is concealed.
+    let payments = crate::support::add_exile_tax(runner.state_mut(), 2);
     fund(&mut runner, 5);
     // The printed {5}{U} stays affordable, so the face-down {3} is offered as a choice rather
     // than auto-selected (CR 601.2b + CR 702.37c).
@@ -528,12 +518,17 @@ fn face_down_under_tax(players: u8, code: &str) -> (GameRunner, ObjectId, Vec<Ob
         "reach: the cast waits at mana payment, got {:?}",
         runner.state().waiting_for
     );
+    assert_eq!(runner.life(P0), 20);
+    runner
+        .act(GameAction::PassPriority)
+        .expect("pay mana and life");
+    crate::support::assert_exile_payment(runner.state());
     assert_eq!(
         runner.state().players[0].life,
         18,
-        "reach: the tax was paid by the action that concealed the printing"
+        "reach: the tax was paid after concealing the printing"
     );
-    (runner, morph, lands)
+    (runner, morph, payments)
 }
 
 /// CR 733.1: a cancelled cast returns the card to hand face up, with its real name and the
@@ -645,23 +640,16 @@ fn a_rules_difference_in_the_casting_reversal_still_separates_states() {
 /// identity stays printing-free and a cancel still restores the printing exactly.
 #[test]
 fn a_later_payment_folds_both_lists_and_cancel_restores_the_printing() {
-    let (mut a, morph, lands) = face_down_under_tax(2, "SAAA");
+    let (mut a, morph, payments) = face_down_under_tax(2, "SAAA");
     let (mut b, _, _) = face_down_under_tax(2, "SBBB");
     let (undo_before, comparison_before) = {
         let r = reversal(a.state());
         (r["undo"].clone(), r["comparison_undo"].clone())
     };
 
-    tap(&mut a, lands[0]);
-    tap(&mut b, lands[0]);
+    pay_exile(&mut a, payments[0]);
+    pay_exile(&mut b, payments[0]);
     let (ra, rb) = (reversal(a.state()), reversal(b.state()));
-    for runner in [&a, &b] {
-        assert!(
-            matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }),
-            "reach: still paying, got {:?}",
-            runner.state().waiting_for
-        );
-    }
     assert_ne!(
         ra["undo"], undo_before,
         "reach: the fold rewrote the restoration list"
@@ -717,10 +705,7 @@ fn a_concession_rebases_both_lists_and_cancel_keeps_it() {
             .act(GameAction::Concede { player_id: p2 })
             .expect("the third player concedes independently");
         assert!(runner.state().players[2].is_eliminated, "reach: P2 is out");
-        assert!(matches!(
-            runner.state().waiting_for,
-            WaitingFor::ManaPayment { .. }
-        ));
+        crate::support::assert_exile_payment(runner.state());
     }
     let after = reversal(a.state());
     assert_ne!(
@@ -766,8 +751,9 @@ fn discard_cast(code: &str) -> (GameRunner, ObjectId, ObjectId) {
     scenario.at_phase(Phase::PreCombatMain);
     scenario.add_creature(P1, "Target", 3, 3);
     let fodder = scenario.add_card_to_hand(P0, "Discard Fodder");
+    crate::support::add_breach(&mut scenario);
     let spell = scenario
-        .add_spell_to_hand(P0, "Bitter Triumph", true)
+        .add_spell_to_graveyard(P0, "Bitter Triumph", true)
         .with_mana_cost(ManaCost::Cost {
             shards: vec![ManaCostShard::Black],
             generic: 1,
@@ -810,12 +796,16 @@ fn pay_by_discarding(runner: &mut GameRunner, spell: ObjectId) {
         .act(GameAction::DecideOptionalCost { index: 0 })
         .expect("choose to discard");
     // CR 701.9b + CR 400.2: the fodder is the only other card in hand, so the
-    // discard is forced and the cast goes straight to mana payment.
+    // discard is forced when the mana window closes.
     assert!(
         matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }),
         "reach: the cast waits at mana payment, got {:?}",
         runner.state().waiting_for
     );
+    runner
+        .act(GameAction::PassPriority)
+        .expect("pay mana and discard");
+    crate::support::assert_exile_payment(runner.state());
 }
 
 /// CR 733.1: a cost that moves a printed card (an ordinary move, not a concealment) is
@@ -944,7 +934,7 @@ fn a_reloaded_reversal_keeps_both_lists_and_compares_the_same() {
 /// concession, and still cancels exactly.
 #[test]
 fn a_legacy_reversal_compares_by_its_restoration_list_and_keeps_no_comparison_list() {
-    let (a, morph, lands) = face_down_under_tax(2, "SAAA");
+    let (a, morph, payments) = face_down_under_tax(2, "SAAA");
     let (b, _, _) = face_down_under_tax(2, "SBBB");
     let new_descriptor = reload_raw(a.state());
     let legacy_a = legacy_of(a.state());
@@ -987,7 +977,7 @@ fn a_legacy_reversal_compares_by_its_restoration_list_and_keeps_no_comparison_li
 
     // A payment folds without gaining a comparison list.
     let mut runner = GameRunner::from_state(legacy_a.clone());
-    tap(&mut runner, lands[0]);
+    pay_exile(&mut runner, payments[0]);
     let folded = reversal(runner.state());
     assert_ne!(
         folded["undo"], saved["undo"],

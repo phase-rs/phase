@@ -841,3 +841,68 @@ pub fn restore(json: &Value) -> Result<GameState, PersistedRestoreError> {
         .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)?
         .finalize_after_rehydration(|_| Ok(()))
 }
+
+/// CR 118.9d + CR 702.138a: escape retains the printed additional cost.
+/// These three cards pay the separate exile after that cost.
+pub fn add_breach(scenario: &mut GameScenario) -> [ObjectId; 3] {
+    use engine::game::scenario_db::GameScenarioDbExt;
+    let db = shared_card_db().unwrap();
+    scenario.add_enchantment_from_oracle(P0, "Underworld Breach",
+        "Each nonland card in your graveyard has escape. The escape cost is equal to the card's mana cost plus exile three other cards from your graveyard. (You may cast cards from your graveyard for their escape cost.)\nAt the beginning of the end step, sacrifice this enchantment.");
+    ["Island", "Mountain", "Forest"]
+        .map(|name| scenario.add_real_card(P0, name, Zone::Graveyard, db))
+}
+
+/// CR 601.2h + CR 733.1: synthetic imposed costs leave an unfinished
+/// payment after the printed cost, so cancellation can exercise its inverse.
+/// Each exile is a separate choice. The source has no creature targets.
+/// The nearest printed effects are Terror of the Peaks, which imposes a life
+/// payment, and Underworld Breach, whose exile only applies to an escape cast
+/// from the graveyard. The callers need a cast by another permission.
+pub fn add_exile_tax(state: &mut GameState, legs: usize) -> Vec<ObjectId> {
+    use engine::types::ability::{AbilityCost, StaticDefinition};
+    use engine::types::statics::{AdditionalCostTaxAction, StaticMode};
+    assert!((1..=2).contains(&legs));
+    let mut create = |name: &str, owner, zone| {
+        engine::game::zones::create_object(
+            state,
+            engine::types::identifiers::CardId(state.next_object_id),
+            owner,
+            name.into(),
+            zone,
+        )
+    };
+    let tax = create("Settlement tax", P1, Zone::Battlefield);
+    let cards = (0..=legs)
+        .map(|_| create("Exile payment", P0, Zone::Graveyard))
+        .collect();
+    let source = state.objects.get_mut(&tax).unwrap();
+    for zone in [Zone::Graveyard, Zone::Battlefield].into_iter().take(legs) {
+        let definition = StaticDefinition::new(StaticMode::ImposeAdditionalCost {
+            cost: AbilityCost::Exile {
+                count: 1,
+                zone: Some(zone),
+                filter: None,
+            },
+            spell_filter: None,
+            action: AdditionalCostTaxAction::Cast,
+        });
+        source.static_definitions.push(definition.clone());
+        Arc::make_mut(&mut source.base_static_definitions).push(definition);
+    }
+    state.layers_dirty.mark_full();
+    engine::game::layers::flush_layers(state);
+    cards
+}
+
+pub fn assert_exile_payment(state: &GameState) {
+    use engine::types::game_state::{CostResume, PayCostKind};
+    assert!(
+        matches!(&state.waiting_for, WaitingFor::PayCost {
+        kind: PayCostKind::ExileFromZone { .. } | PayCostKind::ExilePermanent { .. },
+        resume: CostResume::SpellCost {spell, ..} | CostResume::Spell {spell}, ..
+    } if spell.prepaid_actual_mana_spent.is_some()),
+        "expected prepaid exile, got {:?}",
+        state.waiting_for
+    );
+}

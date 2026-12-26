@@ -646,7 +646,6 @@ fn castability_does_not_double_count_mana_used_to_activate_a_filter_land() {
             &state,
             PlayerId(0),
             spell,
-            ManualManaAbilityScope::AnyManual,
         ),
         "the filter land's tap-cost activation belongs to exact auto-payment, not the manual fallback"
     );
@@ -1005,7 +1004,6 @@ fn castability_follows_a_manual_nonland_producer_through_a_filter_land_payment()
         &state,
         PlayerId(0),
         spell,
-        ManualManaAbilityScope::AnyManual,
     ));
     assert!(
         can_feasibly_pay_mana_cost(&state, PlayerId(0), Some(spell), &cost),
@@ -1142,7 +1140,6 @@ fn tapped_relic_can_use_a_new_legend_to_pay_a_second_creature_spell() {
         &state,
         PlayerId(0),
         spell,
-        ManualManaAbilityScope::AnyManual,
     ));
     assert!(can_feasibly_pay_mana_cost(
         &state,
@@ -34681,6 +34678,7 @@ fn granted_escape_requires_exile_cost_payment() {
 
     let card_id = state.objects.get(&obj_id).unwrap().card_id;
 
+    add_mana(&mut state, PlayerId(0), ManaType::Red, 2);
     let waiting = handle_cast_spell(&mut state, PlayerId(0), obj_id, card_id, &mut Vec::new())
         .expect("granted escape should start cost payment");
     assert!(matches!(
@@ -34775,7 +34773,7 @@ fn escape_grant_from_graveyard_source_does_not_apply_to_itself() {
 }
 
 #[test]
-fn escape_phyrexian_cost_deducts_life_after_exile() {
+fn escape_phyrexian_cost_deducts_life_once_before_exile_selection() {
     let mut state = setup_game_at_main_phase();
     let card_id_counter = state.next_object_id;
     let obj_id = create_object(
@@ -34842,6 +34840,33 @@ fn escape_phyrexian_cost_deducts_life_after_exile() {
 
     let waiting = handle_cast_spell(&mut state, PlayerId(0), obj_id, card_id, &mut events)
         .expect("escape cast should begin");
+    // CR 107.4f + CR 601.2h: confirm the life-only shard before paying
+    // either component. The exile prompt carries the prepaid mana receipt.
+    match waiting {
+        WaitingFor::PhyrexianPayment { shards, .. } => {
+            assert_eq!(shards.len(), 1);
+            assert!(matches!(
+                shards[0].options,
+                crate::types::game_state::ShardOptions::LifeOnly
+            ));
+        }
+        other => panic!("expected PhyrexianPayment (LifeOnly), got {other:?}"),
+    }
+    assert_eq!(
+        state.players[0].life, life_before,
+        "CR 601.2h: life must not be deducted before the caster confirms"
+    );
+
+    let choices = vec![crate::types::game_state::ShardChoice::PayLife];
+    let waiting = super::casting_costs::finalize_mana_payment_with_phyrexian_choices(
+        &mut state,
+        PlayerId(0),
+        &choices,
+        &mut events,
+    )
+    .expect("resume with PayLife must succeed");
+
+    assert_eq!(state.players[0].life, life_before - 2);
     let (exile_cards, pending_cast) = match waiting {
         WaitingFor::PayCost {
             kind: PayCostKind::ExileFromZone { .. },
@@ -34858,7 +34883,7 @@ fn escape_phyrexian_cost_deducts_life_after_exile() {
     };
 
     let chosen: Vec<ObjectId> = exile_cards.iter().copied().take(3).collect();
-    let waiting2 = super::casting_costs::handle_exile_for_cost(
+    let completed = super::casting_costs::handle_exile_for_cost(
         &mut state,
         PlayerId(0),
         crate::types::zones::ExileCostSourceZone::Graveyard,
@@ -34871,34 +34896,10 @@ fn escape_phyrexian_cost_deducts_life_after_exile() {
     )
     .expect("exile cost payment should succeed");
 
-    // CR 107.4f + CR 601.2h: After the exile portion is paid, the Phyrexian
-    // {U/P} shard is `LifeOnly` (empty pool, 20 life), so the engine pauses to
-    // let the caster confirm or cancel rather than silently deducting life
-    // (issue #704). Submitting `PayLife` finalizes the cast and deducts 2 life.
-    match waiting2 {
-        WaitingFor::PhyrexianPayment { shards, .. } => {
-            assert_eq!(shards.len(), 1);
-            assert!(matches!(
-                shards[0].options,
-                crate::types::game_state::ShardOptions::LifeOnly
-            ));
-        }
-        other => panic!("expected PhyrexianPayment (LifeOnly), got {other:?}"),
-    }
-    assert_eq!(
-        state.players[0].life, life_before,
-        "CR 601.2h: life must not be deducted before the caster confirms"
-    );
-
-    let choices = vec![crate::types::game_state::ShardChoice::PayLife];
-    super::casting_costs::finalize_mana_payment_with_phyrexian_choices(
-        &mut state,
-        PlayerId(0),
-        &choices,
-        &mut events,
-    )
-    .expect("resume with PayLife must succeed");
-
+    assert!(matches!(completed, WaitingFor::Priority { .. }));
+    assert!(chosen
+        .iter()
+        .all(|id| state.objects[id].zone == Zone::Exile));
     assert_eq!(
         state.players[0].life,
         life_before - 2,
@@ -59227,6 +59228,7 @@ mod malcolm_cost_selection {
                     (offered, 1),
                     "{others:?} against {bears} Grizzly Bears"
                 );
+                assert_eq!(cast.selections, 1);
             }
         }
     }
@@ -62953,8 +62955,6 @@ fn resolve_discard_requirement_source_card_scope_is_not_auto_paid() {
 /// real choice or a two-card arrangement prompts. CR 400.2 + CR 402.3: a filtered
 /// set narrower than the discardable hand prompts, so the prompt never reveals how
 /// many hidden cards match.
-/// The spell route's reveal-then-mana gate is covered by the reader rows in
-/// `tests/integration/issue_11684_forced_discard_cost.rs`.
 #[test]
 fn discard_cost_selection_forces_only_a_public_lack_of_choice() {
     let mut state = setup_game_at_main_phase();
@@ -62975,14 +62975,7 @@ fn discard_cost_selection_forces_only_a_public_lack_of_choice() {
 
     // (a) The whole discardable hand is the one required card.
     assert_eq!(
-        DiscardCostSelection::new(
-            &state,
-            PlayerId(0),
-            source,
-            1,
-            vec![a],
-            DiscardCostRoute::ActivationCost
-        ),
+        DiscardCostSelection::new(&state, PlayerId(0), source, 1, vec![a],),
         DiscardCostSelection::Forced(vec![a])
     );
 
@@ -62995,14 +62988,7 @@ fn discard_cost_selection_forces_only_a_public_lack_of_choice() {
     );
     // (b) A real choice of one card among two.
     assert_eq!(
-        DiscardCostSelection::new(
-            &state,
-            PlayerId(0),
-            source,
-            1,
-            vec![a, b],
-            DiscardCostRoute::ActivationCost
-        ),
+        DiscardCostSelection::new(&state, PlayerId(0), source, 1, vec![a, b],),
         DiscardCostSelection::Prompt {
             count: 1,
             eligible: vec![a, b],
@@ -63011,14 +62997,7 @@ fn discard_cost_selection_forces_only_a_public_lack_of_choice() {
     // (c) CR 400.2: a filter leaves one eligible card among two in hand, so the
     // lack of choice is hidden information and the prompt stays.
     assert_eq!(
-        DiscardCostSelection::new(
-            &state,
-            PlayerId(0),
-            source,
-            1,
-            vec![a],
-            DiscardCostRoute::ActivationCost
-        ),
+        DiscardCostSelection::new(&state, PlayerId(0), source, 1, vec![a],),
         DiscardCostSelection::Prompt {
             count: 1,
             eligible: vec![a],
@@ -63026,14 +63005,7 @@ fn discard_cost_selection_forces_only_a_public_lack_of_choice() {
     );
     // (d) CR 404.3: two cards that go to the graveyard together are arranged.
     assert_eq!(
-        DiscardCostSelection::new(
-            &state,
-            PlayerId(0),
-            source,
-            2,
-            vec![a, b],
-            DiscardCostRoute::ActivationCost
-        ),
+        DiscardCostSelection::new(&state, PlayerId(0), source, 2, vec![a, b],),
         DiscardCostSelection::Prompt {
             count: 2,
             eligible: vec![a, b],
@@ -63057,14 +63029,7 @@ fn discard_cost_selection_forces_only_a_public_lack_of_choice() {
         Zone::Hand,
     );
     assert_eq!(
-        DiscardCostSelection::new(
-            &state,
-            PlayerId(0),
-            hand_source,
-            1,
-            vec![card],
-            DiscardCostRoute::ActivationCost
-        ),
+        DiscardCostSelection::new(&state, PlayerId(0), hand_source, 1, vec![card],),
         DiscardCostSelection::Forced(vec![card])
     );
 }
@@ -63887,7 +63852,7 @@ mod x_sentinel_tap_creatures_activation_cost {
 /// to tap.
 ///
 /// Production route: `GameAction::CastSpell` → `DecideOptionalCost { index: 0 }` →
-/// `pay_additional_cost_with_source`'s `Aggregate` sub-arm →
+/// `pay_cost_leg`'s `Aggregate` sub-arm →
 /// `WaitingFor::PayCost` → `handle_tap_creatures_for_spell_cost` (the fixed
 /// line) → `ChooseXValue` → `ManaPayment` → resolution.
 #[cfg(test)]
@@ -64475,7 +64440,7 @@ mod hazel_x_sentinel_mana_ability {
 }
 
 /// CR 601.2h ("Partial payments are not allowed") — the SPELL-CAST ADDITIONAL
-/// COST registration site (`pay_additional_cost_with_source`) hardcoded
+/// COST registration site (`pay_cost_leg`) hardcoded
 /// `min_count: 0` for its fixed-`Count` sub-arm.
 ///
 /// This is a live, currently-exploitable defect on a real printed card: Battle
@@ -64486,7 +64451,7 @@ mod hazel_x_sentinel_mana_ability {
 /// a `[min_count, count]` range check.
 ///
 /// Production route: `handle_cast_spell` (flashback variant) →
-/// `pay_additional_cost_with_source`'s `TapCreatures`/`Count` sub-arm →
+/// `pay_cost_leg`'s `TapCreatures`/`Count` sub-arm →
 /// `WaitingFor::PayCost` → `handle_tap_creatures_for_spell_cost` →
 /// `pay_tap_creatures_selection`.
 #[cfg(test)]
@@ -64567,7 +64532,7 @@ mod battle_screech_flashback_partial_payment {
     }
 
     /// The BEHAVIORAL discriminator. Reverting the `sacrifice_cost_bounds`
-    /// derivation in `pay_additional_cost_with_source` restores `min_count: 0`,
+    /// derivation in `pay_cost_leg` restores `min_count: 0`,
     /// which makes the two-of-three selection below return `Ok` and actually tap
     /// two creatures to pay a "tap three" cost — a direct CR 601.2h violation.
     #[test]

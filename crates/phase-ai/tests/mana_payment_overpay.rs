@@ -31,10 +31,12 @@ use engine::ai_support::{
     witness_payment_continuations, PaymentContinuationRoot, PaymentContinuationState,
     PaymentContinuationStep, SurplusManaActivation, SurplusNotCertified,
 };
+use engine::database::CardDatabase;
 use engine::game::engine::apply_as_current_for_simulation;
 use engine::game::mana_sources::activatable_mana_actions_for_player;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::game_state::{CastPaymentMode, GameState, WaitingFor};
@@ -626,5 +628,214 @@ fn adamant_continuation_stays_searchable_once_the_pass_pays() {
         adamant.state().objects[&baloth].zone,
         Zone::Graveyard,
         "three red spent: adamant deals 4 and the Baloth dies"
+    );
+}
+
+fn payment_fixture() -> &'static CardDatabase {
+    static DB: std::sync::OnceLock<CardDatabase> = std::sync::OnceLock::new();
+    DB.get_or_init(|| CardDatabase::from_integration_fixture_cached().unwrap())
+}
+
+fn mana_window_board(
+    name: &str,
+    lands: usize,
+    fuel: usize,
+    source: Option<&str>,
+) -> (GameRunner, ObjectId) {
+    let db = payment_fixture();
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::PreCombatMain);
+    sc.with_library_top(P0, &["Card A", "Card B", "Card C"]);
+    sc.with_library_top(P1, &["Card D", "Card E", "Card F"]);
+    sc.add_real_card(P0, "Underworld Breach", Zone::Battlefield, db);
+    for _ in 0..lands {
+        sc.add_basic_land(P0, ManaColor::Blue);
+    }
+    for _ in 0..fuel {
+        sc.add_real_card(P0, "Island", Zone::Graveyard, db);
+    }
+    if let Some(source) = source {
+        sc.add_real_card(P0, source, Zone::Battlefield, db);
+    }
+    let spell = sc.add_real_card(P0, name, Zone::Graveyard, db);
+    let mut r = sc.build();
+    r.act(GameAction::CastSpell {
+        object_id: spell,
+        card_id: r.state().objects[&spell].card_id,
+        targets: vec![],
+        payment_mode: CastPaymentMode::Auto,
+    })
+    .unwrap();
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::ManaPayment { .. }
+    ));
+    (r, spell)
+}
+
+fn finish_escape(mut r: GameRunner, spell: ObjectId, config: &AiConfig) -> i32 {
+    let mut rng = SmallRng::seed_from_u64(0);
+    for _ in 0..MAX_DECISIONS {
+        let action = choose_action(r.state(), P0, config, &mut rng).unwrap();
+        assert_ne!(action, GameAction::CancelCast);
+        r.act(action).unwrap();
+        if matches!(r.state().waiting_for, WaitingFor::Priority { .. }) {
+            assert!(r.state().stack.iter().any(|e| e.id == spell));
+            assert!(r.state().pending_cast.is_none());
+            return r.state().players[0].life;
+        }
+    }
+    panic!("escape did not complete");
+}
+
+#[test]
+fn mana_window_escape_without_delve() {
+    let (r, spell) = mana_window_board("Treasure Cruise", 8, 3, None);
+    finish_escape(r, spell, &AiConfig::default());
+}
+
+#[test]
+fn mana_window_escape_with_delve() {
+    let (r, spell) = mana_window_board("Treasure Cruise", 4, 7, None);
+    finish_escape(r, spell, &AiConfig::default());
+}
+
+#[test]
+fn mana_window_escape_ogre() {
+    for difficulty in [AiDifficulty::Easy, AiDifficulty::Medium, AiDifficulty::Hard] {
+        let config = create_config(difficulty, Platform::Native);
+        let words = || mana_window_board("Words of Wisdom", 1, 3, Some("Treasonous Ogre"));
+        let (mut r, _) = words();
+        let actions = activatable_mana_actions_for_player(r.state(), P0);
+        let island = actions
+            .iter()
+            .find(|a| matches!(a, GameAction::TapLandForMana { .. }))
+            .unwrap()
+            .clone();
+        let ogre = actions
+            .into_iter()
+            .find(|a| matches!(a, GameAction::ActivateAbility { .. }))
+            .unwrap();
+        r.act(island).unwrap();
+        r.act(ogre.clone()).unwrap();
+        assert_eq!(r.state().players[0].life, 17);
+        assert_eq!(
+            surplus_mana_activation(r.state(), &ogre),
+            SurplusManaActivation::Surplus
+        );
+        let scores = score_candidates(r.state(), P0, &config);
+        assert!(scores
+            .iter()
+            .any(|(a, s)| *a == GameAction::PassPriority && s.is_finite()));
+        assert!(scores
+            .iter()
+            .all(|(a, s)| *a != ogre || *s == f64::NEG_INFINITY));
+        let (r, spell) = words();
+        assert_eq!(finish_escape(r, spell, &config), 17, "{difficulty:?}");
+    }
+}
+
+#[test]
+fn mana_window_final_payment() {
+    let db = payment_fixture();
+    // Terror of the Peaks taxes 3 more life: 5 + 3 is lethal at 8, and more
+    // than the caster has at 7.
+    for (life, index, opposing) in [
+        (20, 0, "Grizzly Bears"),
+        (5, 1, "Grizzly Bears"),
+        (20, 0, "Terror of the Peaks"),
+        (8, 1, "Terror of the Peaks"),
+        (7, 1, "Terror of the Peaks"),
+    ] {
+        let mut sc = GameScenario::new();
+        sc.at_phase(Phase::PreCombatMain).with_life(P0, life);
+        for name in [
+            "Plains",
+            "Swamp",
+            "Caetus, Sea Tyrant of Segovia",
+            "Memnite",
+        ] {
+            sc.add_real_card(P0, name, Zone::Battlefield, db);
+        }
+        let target = sc.add_real_card(P1, opposing, Zone::Battlefield, db);
+        let spell = sc.add_real_card(P0, "Final Payment", Zone::Hand, db);
+        let mut r = sc.build();
+        r.act(GameAction::CastSpell {
+            object_id: spell,
+            card_id: r.state().objects[&spell].card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .unwrap();
+        if matches!(r.state().waiting_for, WaitingFor::TargetSelection { .. }) {
+            r.act(GameAction::SelectTargets {
+                targets: vec![TargetRef::Object(target)],
+            })
+            .unwrap();
+        }
+        assert!(matches!(
+            r.state().waiting_for,
+            WaitingFor::OptionalCostChoice { .. }
+        ));
+        assert_eq!(
+            choose_action(
+                r.state(),
+                P0,
+                &AiConfig::default(),
+                &mut SmallRng::seed_from_u64(0)
+            ),
+            Some(GameAction::DecideOptionalCost { index }),
+            "at {life} life against {opposing}"
+        );
+    }
+}
+
+/// CR 601.2g-h: Blood Pet sacrificed for mana is one more card escape can exile, so the player can
+/// keep Treasure Cruise. The activation changes what pays for the spell and isn't surplus.
+#[test]
+fn mana_window_escape_fodder_is_not_surplus() {
+    // Eleven Islands: more cards than the AI lists selections from.
+    for islands in [2, 11] {
+        escape_fodder_is_not_surplus(islands);
+    }
+}
+
+fn escape_fodder_is_not_surplus(islands: usize) {
+    let db = payment_fixture();
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::PreCombatMain);
+    sc.add_real_card(P0, "Underworld Breach", Zone::Battlefield, db);
+    sc.add_basic_land(P0, ManaColor::Red);
+    sc.add_real_card(P0, "Blood Pet", Zone::Battlefield, db);
+    for _ in 0..islands {
+        sc.add_real_card(P0, "Island", Zone::Graveyard, db);
+    }
+    sc.add_real_card(P0, "Treasure Cruise", Zone::Graveyard, db);
+    let spell = sc.add_real_card(P0, "Lightning Bolt", Zone::Graveyard, db);
+    let mut r = sc.build();
+    r.act(GameAction::CastSpell {
+        object_id: spell,
+        card_id: r.state().objects[&spell].card_id,
+        targets: vec![],
+        payment_mode: CastPaymentMode::Manual,
+    })
+    .unwrap();
+    r.act(GameAction::ChooseTarget {
+        target: Some(TargetRef::Player(P1)),
+    })
+    .unwrap();
+    let tap = |r: &GameRunner, land: bool| {
+        activatable_mana_actions_for_player(r.state(), P0)
+            .into_iter()
+            .find(|a| matches!(a, GameAction::TapLandForMana { .. }) == land)
+            .unwrap()
+    };
+    let mountain = tap(&r, true);
+    r.act(mountain).unwrap();
+    let pet = tap(&r, false);
+    assert_eq!(
+        surplus_mana_activation(r.state(), &pet),
+        SurplusManaActivation::NotCertified(SurplusNotCertified::FinisherDiverges),
+        "{islands} Islands"
     );
 }

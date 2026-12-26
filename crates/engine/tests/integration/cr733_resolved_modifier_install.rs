@@ -1118,7 +1118,8 @@ fn stolen_bears_board() -> (
     scenario.at_phase(Phase::PreCombatMain);
     let bears = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
     let steal = scenario.add_real_card(p2, "Turn Against", Zone::Hand, db);
-    let triumph = scenario.add_real_card(P0, "Bitter Triumph", Zone::Hand, db);
+    crate::support::add_breach(&mut scenario);
+    let triumph = scenario.add_real_card(P0, "Bitter Triumph", Zone::Graveyard, db);
     let mut runner = scenario.build();
     fund(&mut runner, p2, ManaType::Red, 5);
     fund(&mut runner, P0, ManaType::Black, 2);
@@ -1190,7 +1191,7 @@ fn a_concession_journals_the_end_of_the_leavers_control_effect() {
     );
 }
 
-/// CR 733.1 + CR 104.3a + CR 800.4a: P2 concedes while P0's Bitter Triumph waits for mana, and P0
+/// CR 733.1 + CR 104.3a + CR 800.4a: P2 concedes while P0's Bitter Triumph waits for exile, and P0
 /// then cancels it. The cancel reverses the cast and its 3-life payment, but not the concession,
 /// so the `Retire` the concession journaled survives it.
 #[test]
@@ -1219,6 +1220,9 @@ fn a_concession_during_a_cancelled_cast_keeps_its_retirement() {
         runner.state().waiting_for,
         WaitingFor::ManaPayment { player: P0, .. }
     ));
+    assert_eq!(runner.life(P0), 20);
+    runner.act(GameAction::PassPriority).unwrap();
+    crate::support::assert_exile_payment(runner.state());
     assert_eq!(runner.life(P0), 17);
     runner
         .act(GameAction::Concede {
@@ -1230,7 +1234,7 @@ fn a_concession_during_a_cancelled_cast_keeps_its_retirement() {
     runner.act(GameAction::CancelCast).expect("P0 cancels");
     let live = runner.state();
     assert_eq!(runner.life(P0), 20);
-    assert_eq!(live.objects[&triumph].zone, Zone::Hand);
+    assert_eq!(live.objects[&triumph].zone, Zone::Graveyard);
     assert!(matches!(
         live.waiting_for,
         WaitingFor::Priority { player: P0 }

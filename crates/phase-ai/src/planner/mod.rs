@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use engine::ai_support::{
     activates_mana_ability, build_decision_context, classify_payment_continuation,
-    witness_payment_continuations, AiDecisionContext, CandidateAction,
+    settling_spell_costs, witness_payment_continuations, AiDecisionContext, CandidateAction,
     PaymentContinuationBatchStatus, PaymentContinuationState, PaymentContinuationStep,
     TacticalClass, WitnessedStepTrace,
 };
@@ -286,8 +286,9 @@ fn awaits_own_answer(state: &GameState, ai_player: PlayerId) -> bool {
 /// The action that finishes the payment in progress at `state` as it stands:
 /// an action that activates no mana ability (at `ManaPayment`, the pass that
 /// pays the total cost, CR 601.2h) and that the payment witness proves
-/// finalizes the root in its own step. `None` when `state` is not a payment
-/// the witness owns, or no such action is among `actions`.
+/// finalizes the root or leaves only its prepaid spell costs. `None` when
+/// `state` is not a payment the witness owns, or no such action is among
+/// `actions`.
 ///
 /// CR 118.3c: activating mana abilities is never mandatory, so finishing the
 /// payment now is always one way to continue it. Quiescence and rollouts use it
@@ -296,12 +297,9 @@ fn awaits_own_answer(state: &GameState, ai_player: PlayerId) -> bool {
 /// CR 602.2b), so such a position is not a quiet leaf. Further activations stay
 /// selectable as search edges (see `search_value_at` for their depth).
 fn finalizing_payment_action(state: &GameState, actions: &[GameAction]) -> Option<GameAction> {
-    if !matches!(
-        classify_payment_continuation(state),
-        PaymentContinuationState::Affiliated(_)
-    ) {
+    let PaymentContinuationState::Affiliated(root) = classify_payment_continuation(state) else {
         return None;
-    }
+    };
     let finishers: Vec<_> = actions
         .iter()
         .filter(|action| {
@@ -318,7 +316,7 @@ fn finalizing_payment_action(state: &GameState, actions: &[GameAction]) -> Optio
         .flatten()
         .find(|accepted| match accepted.step {
             PaymentContinuationStep::Finalizes => true,
-            PaymentContinuationStep::Continues => false,
+            PaymentContinuationStep::Continues => settling_spell_costs(&accepted.state, &root),
         })
         .map(|accepted| accepted.action)
 }
@@ -2505,12 +2503,16 @@ impl BeamContinuationPlanner {
         // alike. Prompts nested in a mana ability's activation (its cost, its
         // color) belong to that one activation (CR 605.3a). The node budget
         // bounds the payment chain.
-        let payment_can_finish_now = candidates.iter().any(|prepared| {
-            prepared.payment_step == Some(PaymentContinuationStep::Finalizes)
-                && !activates_mana_ability(state, &prepared.candidate.action)
-        });
         let free_payment_step = match classify_payment_continuation(state) {
-            PaymentContinuationState::Affiliated(_) => {
+            PaymentContinuationState::Affiliated(root) => {
+                let payment_can_finish_now = candidates.iter().any(|prepared| {
+                    (prepared.payment_step == Some(PaymentContinuationStep::Finalizes)
+                        || prepared
+                            .payment_successor
+                            .as_ref()
+                            .is_some_and(|next| settling_spell_costs(next, &root)))
+                        && !activates_mana_ability(state, &prepared.candidate.action)
+                });
                 payment_can_finish_now
                     || !matches!(state.waiting_for, WaitingFor::ManaPayment { .. })
             }

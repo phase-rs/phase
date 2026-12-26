@@ -12,7 +12,7 @@ use crate::types::events::GameEvent;
 use crate::types::game_state::{
     ActivationReversal, CastOfferKind, CastTimingRoute, CastingVariant, CollectEvidenceResume,
     GameState, PendingCast, PendingCastStage, PendingManaAbility, PersistedRestoreError,
-    PlayerDeckPool, SpellCastReversal, SpellCastUndo, WaitingFor,
+    PlayerDeckPool, SpellCastReversal, SpellCastUndo, SpellPaymentInverse, WaitingFor,
 };
 use crate::types::identifiers::ObjectId;
 use crate::types::mana::ManaCost;
@@ -372,9 +372,11 @@ impl CastUndoBoundaryGuard {
         })
     }
 
-    pub(super) fn restore(self, action_boundary: std::sync::Arc<GameState>) -> GameState {
+    // Restore in place so each rejection branch in the action boundary
+    // doesn't reserve another GameState on the caller's stack.
+    pub(super) fn restore(self, state: &mut GameState, action_boundary: std::sync::Arc<GameState>) {
         drop(self);
-        super::precast_copy_shortcut::restore_action_boundary(action_boundary)
+        *state = super::precast_copy_shortcut::restore_action_boundary(action_boundary);
     }
 }
 
@@ -459,6 +461,9 @@ pub(super) fn restore_spell_cast_before_cancel(
         return Err(EngineError::InvalidAction(
             "Cast reversal owner mismatch".into(),
         ));
+    }
+    if let Some(payment) = &reversal.payment {
+        return restore_sparse_cast_fields(state, &payment.undo, parent);
     }
     if !reversal.cost_mutations {
         // No earlier non-mana payment needs undoing. Keep legal mana
@@ -605,6 +610,164 @@ fn cast_has_library_barrier(state: &GameState, journal_start: usize) -> bool {
         })
 }
 
+/// CR 601.2g + CR 733.1: for a cast with no earlier payment, or one that a
+/// library operation keeps from being reversed whole, start a separate
+/// inverse immediately before spending mana. Even automatic activations in
+/// this input precede the base. Until the action finishes, the edits map its
+/// boundary to that base.
+pub(super) fn begin_spell_payment(state: &mut GameState) -> Result<(), EngineError> {
+    let Some(root) = &state.spell_cast_reversal else {
+        return Ok(());
+    };
+    // CR 702.132a: an assisting player's mana already started this payment.
+    if root.payment.is_some() {
+        return Ok(());
+    }
+    // CR 733.1: a payment made before this point (a cost paid at declaration,
+    // or a permanent tapped for the cost) is refunded only by the whole-cast
+    // inverse. That inverse also reverses the cast's mana abilities, which
+    // the rule lets their controller do. A separate inverse starting here
+    // would keep those abilities and lose the earlier refund. It is still
+    // needed once a library operation forbids the whole-cast inverse:
+    // without it a failed payment could be neither completed nor reversed.
+    if root.cost_mutations
+        && !root.library_undo_forbidden
+        && !cast_has_library_barrier(state, root.journal_start)
+    {
+        return Ok(());
+    }
+    let generated_mana_since = |state: &GameState, start| {
+        state
+            .resolved_rules_journal
+            .entries_since(start)
+            .iter()
+            .any(|entry| {
+                matches!(
+                    entry.command.as_ref(),
+                    Some(crate::types::resolved_commands::ResolvedRulesCommand::ManaInsert(_))
+                )
+            })
+    };
+    CAST_START_BOUNDARIES.with(|boundaries| {
+        let frames = boundaries.borrow();
+        let Some(frame) = frames.last() else {
+            return Ok(());
+        };
+        // A manual pass normally begins at the desired boundary. Only an
+        // activation in this same action needs a mid-action checkpoint.
+        let before = &frame.action_boundary;
+        let start = before.resolved_rules_journal.entries().len();
+        let edits = if generated_mana_since(state, start) || cast_has_library_barrier(state, start)
+        {
+            fold_cast_inverse(state, before, &[], Some(&[]))?
+        } else {
+            CastUndoLists {
+                restoration: Vec::new(),
+                comparison: Some(Vec::new()),
+            }
+        };
+        let root = std::sync::Arc::make_mut(state.spell_cast_reversal.as_mut().unwrap());
+        root.payment = Some(Box::new(SpellPaymentInverse {
+            journal_start: state.resolved_rules_journal.entries().len(),
+            undo: edits.restoration,
+            comparison_undo: edits
+                .comparison
+                .expect("new payment has a rules projection"),
+        }));
+        Ok(())
+    })
+}
+
+/// CR 733.1: a library operation in the spell's own payment can't be undone by
+/// an inverse. When the answer that made it leaves a cost unpayable, reject the
+/// answer with everything it did, and reverse the cast from the prompt with the
+/// inverse it has: the payment's own, or the whole cast's.
+#[inline(never)]
+pub(super) fn rewind_library_payment(
+    state: &mut GameState,
+    before: &GameState,
+    action_start: usize,
+    pending: Box<PendingCast>,
+) -> Box<PendingCast> {
+    let reversible = before.spell_cast_reversal.as_ref().is_some_and(|root| {
+        root.object_id == pending.object_id
+            && (root.payment.is_some() || !root.cost_mutations || !root.library_undo_forbidden)
+    });
+    let Some(prompted) = before
+        .active_cast_announcement()
+        .filter(|cast| reversible && cast.object_id == pending.object_id)
+        .filter(|_| cast_has_library_barrier(state, action_start))
+        .cloned()
+    else {
+        return pending;
+    };
+    let window = state.ingress_life_window.take();
+    *state = super::precast_copy_shortcut::clone_action_boundary(before);
+    state.ingress_life_window = window;
+    super::announcement_triggers::begin_action(state);
+    Box::new(prompted)
+}
+
+/// CR 733.1: a typed failure selects the payment inverse when the cast has
+/// one. Every other failure and voluntary cancel use the full cast inverse,
+/// including reversible mana actions.
+pub(super) fn record_failed_spell_payment(
+    state: &mut GameState,
+    before: &GameState,
+    action_start: usize,
+    role: CastUndoAction,
+) -> Result<(), EngineError> {
+    if state
+        .spell_cast_reversal
+        .as_ref()
+        .is_some_and(|root| root.payment.is_some())
+    {
+        return record_payment_inverse(state, before, action_start);
+    }
+    record_spell_cast_undo(state, before, action_start, None, role)
+}
+
+/// CR 733.1: every prompt shares this fold. A library operation after
+/// payment began invalidates both inverses. Earlier ones affect only the
+/// full cast inverse.
+fn record_payment_inverse(
+    state: &mut GameState,
+    before: &GameState,
+    action_start: usize,
+) -> Result<(), EngineError> {
+    let Some(payment) = state
+        .spell_cast_reversal
+        .as_ref()
+        .and_then(|root| root.payment.as_ref())
+    else {
+        return Ok(());
+    };
+    if cast_has_library_barrier(state, action_start.max(payment.journal_start)) {
+        let root = std::sync::Arc::make_mut(state.spell_cast_reversal.as_mut().unwrap());
+        root.payment = None;
+        root.cost_mutations = true;
+        root.library_undo_forbidden = true;
+        return Ok(());
+    }
+    let edits = fold_cast_inverse(before, state, &payment.undo, Some(&payment.comparison_undo));
+    #[cfg(feature = "test-support")]
+    check_cast_undo_reference(
+        state,
+        before,
+        &payment.undo,
+        Some(&payment.comparison_undo),
+        action_start,
+        None,
+        &edits,
+    );
+    let edits = edits?;
+    let root = std::sync::Arc::make_mut(state.spell_cast_reversal.as_mut().unwrap());
+    let payment = root.payment.as_mut().unwrap();
+    payment.undo = edits.restoration;
+    payment.comparison_undo = edits.comparison.expect("payment has a rules projection");
+    Ok(())
+}
+
 /// CR 733.1: record the inverse of one admitted action using its existing
 /// boundary snapshot. Only changed values survive this call; no game snapshot
 /// is retained in the casting descriptor or written into a save. Only members
@@ -622,6 +785,7 @@ pub(super) fn record_spell_cast_undo(
     if state.spell_cast_reversal.is_none() {
         return Ok(());
     }
+    record_payment_inverse(state, before, action_start)?;
     let action_start = cast_start.map_or(action_start, |boundary| boundary.journal_start);
     match role {
         CastUndoAction::Casting => note_spell_cost_mutations(state, action_start),
@@ -632,7 +796,19 @@ pub(super) fn record_spell_cast_undo(
         }
     }
     let root = state.spell_cast_reversal.as_ref().unwrap();
-    if !root.cost_mutations {
+    // CR 601.2g–h + CR 733.1: keep a provisional inverse across a mixed
+    // spell's mana window. A later payment may need the original printing,
+    // mana sources and library barrier. Until a cost actually changes,
+    // cancellation still leaves independent mana abilities in place.
+    let mixed_window = |s: &GameState| {
+        s.pending_cast.as_deref().is_some_and(|spell| {
+            spell.object_id == root.object_id
+                && !spell.unpaid_spell_costs.is_empty()
+                && matches!(s.waiting_for, WaitingFor::ManaPayment { .. })
+        })
+    };
+    if !root.cost_mutations && root.undo.is_empty() && !mixed_window(before) && !mixed_window(state)
+    {
         return Ok(());
     }
     let journal_start = root.journal_start.max(action_start);
@@ -643,7 +819,6 @@ pub(super) fn record_spell_cast_undo(
     }
     // Both forms use the same sparse member selection, but fold their own
     // inverse: already-erased restoration JSON cannot provide rules identity.
-    let identity = ComparisonIdentity::of(root);
     let (folded, comparison): (&[SpellCastUndo], Option<&[SpellCastUndo]>) =
         match (cast_start, before.spell_cast_reversal.as_deref()) {
             (Some(boundary), _) => (
@@ -653,32 +828,8 @@ pub(super) fn record_spell_cast_undo(
             (None, Some(prior)) => (&prior.undo, prior.comparison_undo.as_deref()),
             (None, None) => (&[], Some(&[])),
         };
-    let members = CastUndoMembers::changed(
-        before,
-        state,
-        folded.iter().chain(comparison.into_iter().flatten()),
-    );
-    let build = |side: &GameState, form| {
-        let value = cast_undo_projected_value(side, &members, form)?;
-        #[cfg(feature = "test-support")]
-        count_cast_undo_value(&value);
-        Ok(value)
-    };
-    let edits: Result<CastUndoLists, EngineError> = (|| {
-        Ok(CastUndoLists {
-            restoration: cast_undo_edits(before, state, folded, |side| {
-                build(side, CastUndoForm::Exact)
-            })?,
-            comparison: match (identity, comparison) {
-                (ComparisonIdentity::Projected, Some(folded)) => {
-                    Some(cast_undo_edits(before, state, folded, |side| {
-                        build(side, CastUndoForm::Rules)
-                    })?)
-                }
-                (ComparisonIdentity::Projected, None) | (ComparisonIdentity::Legacy, _) => None,
-            },
-        })
-    })();
+    let comparison = root.comparison_undo.as_ref().and(comparison);
+    let edits = fold_cast_inverse(before, state, folded, comparison);
     #[cfg(feature = "test-support")]
     check_cast_undo_reference(
         state,
@@ -696,6 +847,37 @@ pub(super) fn record_spell_cast_undo(
         edits,
     );
     Ok(())
+}
+
+fn fold_cast_inverse(
+    before: &GameState,
+    state: &GameState,
+    folded: &[SpellCastUndo],
+    comparison: Option<&[SpellCastUndo]>,
+) -> Result<CastUndoLists, EngineError> {
+    let members = CastUndoMembers::changed(
+        before,
+        state,
+        folded.iter().chain(comparison.into_iter().flatten()),
+    );
+    let build = |side: &GameState, form| {
+        let value = cast_undo_projected_value(side, &members, form)?;
+        #[cfg(feature = "test-support")]
+        count_cast_undo_value(&value);
+        Ok(value)
+    };
+
+    Ok(CastUndoLists {
+        restoration: cast_undo_edits(before, state, folded, |side| {
+            build(side, CastUndoForm::Exact)
+        })?,
+        comparison: match comparison {
+            Some(folded) => Some(cast_undo_edits(before, state, folded, |side| {
+                build(side, CastUndoForm::Rules)
+            })?),
+            None => None,
+        },
+    })
 }
 
 /// CR 602.2b + CR 733.1: fold one admitted action into the inverse back to an open
@@ -768,7 +950,10 @@ pub(super) fn preserve_independent_cast_action(
     let Some(root) = before.spell_cast_reversal.as_ref() else {
         return Ok(());
     };
-    if state.spell_cast_reversal.is_none() || !root.cost_mutations || root.library_undo_forbidden {
+    if state.spell_cast_reversal.is_none()
+        || (root.payment.is_none()
+            && ((!root.cost_mutations && root.undo.is_empty()) || root.library_undo_forbidden))
+    {
         return Ok(());
     }
     let identity = ComparisonIdentity::of(root);
@@ -784,6 +969,29 @@ pub(super) fn preserve_independent_cast_action(
         .then(|| before.resolving_stack_entry.as_ref().map(|entry| entry.id))
         .flatten()
     });
+    if let Some(payment) = &root.payment {
+        let retained = independent_action_on_inverse_base(
+            before,
+            &payment.undo,
+            parent,
+            authenticated_actor,
+            semantic_owner,
+            action.clone(),
+        )?;
+        let lists = CastUndoLists::between(
+            &CastUndoValues::capture(&retained, ComparisonIdentity::Projected)?,
+            &CastUndoValues::capture(state, ComparisonIdentity::Projected)?,
+        );
+        let current = std::sync::Arc::make_mut(state.spell_cast_reversal.as_mut().unwrap());
+        current.payment = Some(Box::new(SpellPaymentInverse {
+            journal_start: retained.resolved_rules_journal.entries().len(),
+            undo: lists.restoration,
+            comparison_undo: lists.comparison.expect("payment has a rules projection"),
+        }));
+        if root.library_undo_forbidden {
+            return Ok(());
+        }
+    }
     let retained = independent_action_on_inverse_base(
         before,
         &root.undo,
@@ -1900,6 +2108,20 @@ pub(super) fn note_spell_cost_mutations(state: &mut GameState, action_start: usi
 }
 
 pub(super) fn cancel_pending_cast(
+    state: &mut GameState,
+    player: PlayerId,
+    pending_cast: &PendingCast,
+    events: &mut Vec<GameEvent>,
+) -> Result<WaitingFor, EngineError> {
+    if let Some(root) = state.spell_cast_reversal.as_mut().filter(|root| {
+        root.object_id == pending_cast.object_id && pending_cast.activation_ability_index.is_none()
+    }) {
+        std::sync::Arc::make_mut(root).payment = None;
+    }
+    reverse_pending_cast(state, player, pending_cast, events)
+}
+
+pub(super) fn reverse_pending_cast(
     state: &mut GameState,
     player: PlayerId,
     pending_cast: &PendingCast,
@@ -3439,6 +3661,7 @@ mod tests {
             comparison_undo: Some(Vec::new()),
             cost_mutations: true,
             library_undo_forbidden: false,
+            payment: None,
         }));
         let complete =
             cast_undo_value(&state, CastUndoForm::Exact).expect("the complete value builds");

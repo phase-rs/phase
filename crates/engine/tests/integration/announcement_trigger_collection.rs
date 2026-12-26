@@ -1453,26 +1453,8 @@ fn api_delayed_group_claims_do_not_hide_activation_or_later_occurrences() {
 }
 
 // ---------------------------------------------------------------------------
-// V25: a spell keeps its paid discard's trigger when it is cancelled
+// V25: escape leaves a second payment after Thrill's discard.
 // ---------------------------------------------------------------------------
-
-fn thrill_board(swiftspear: bool) -> (GameRunner, ObjectId, ObjectId, ObjectId, Option<ObjectId>) {
-    let db = shared_card_db().expect("card db");
-    let mut scenario = board(2);
-    let thrill = scenario.add_real_card(P0, "Thrill of Possibility", Zone::Hand, db);
-    let fodder = scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db);
-    // A second card keeps Thrill's discard a real choice (CR 701.9b), so it is
-    // paid at its own prompt.
-    scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db);
-    scenario.add_real_card(P0, "Grizzly Bears", Zone::Library, db);
-    scenario.add_real_card(P0, "Grizzly Bears", Zone::Library, db);
-    let haven = scenario.add_real_card(P0, "Drake Haven", Zone::Battlefield, db);
-    let swiftspear = swiftspear
-        .then(|| scenario.add_real_card(P0, "Monastery Swiftspear", Zone::Battlefield, db));
-    let mut r = build(scenario);
-    add_mana(&mut r, P0, ManaType::Red, 3);
-    (r, thrill, fodder, haven, swiftspear)
-}
 
 /// V25 — Thrill of Possibility ("As an additional cost to cast this spell,
 /// discard a card") with Drake Haven and Monastery Swiftspear. CR 733.1: a
@@ -1481,41 +1463,68 @@ fn thrill_board(swiftspear: bool) -> (GameRunner, ObjectId, ObjectId, ObjectId, 
 /// effects apply as a result of an undone action").
 #[test]
 fn v25_spell_with_a_paid_discard_across_a_manual_payment_pause() {
-    // Auto leg: the unpaused reference.
-    let (mut r, thrill, fodder, haven, swiftspear) = thrill_board(true);
-    let swiftspear = swiftspear.unwrap();
-    cast(&mut r, thrill, CastPaymentMode::Auto);
-    let wf = select_cards(&mut r, vec![fodder]);
-    let reference = prompt_sources(&wf, P0);
-    assert_eq!(reference, sorted(vec![haven, swiftspear]));
+    for (mode, origin) in [
+        (CastPaymentMode::Auto, Zone::Hand),
+        (CastPaymentMode::Manual, Zone::Graveyard),
+    ] {
+        let db = shared_card_db().unwrap();
+        let mut scenario = board(2);
+        let thrill = scenario.add_real_card(P0, "Thrill of Possibility", origin, db);
+        let fodder = scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db);
+        scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db);
+        let haven = scenario.add_real_card(P0, "Drake Haven", Zone::Battlefield, db);
+        let swiftspear = scenario.add_real_card(P0, "Monastery Swiftspear", Zone::Battlefield, db);
+        let cards = (origin == Zone::Graveyard).then(|| crate::support::add_breach(&mut scenario));
+        let mut r = build(scenario);
+        add_mana(&mut r, P0, ManaType::Red, 3);
+        cast(&mut r, thrill, mode);
+        if mode == CastPaymentMode::Manual {
+            assert!(matches!(
+                r.state().waiting_for,
+                WaitingFor::ManaPayment { player: P0, .. }
+            ));
+            act(&mut r, GameAction::PassPriority);
+        }
+        assert!(
+            matches!(
+                r.state().waiting_for,
+                WaitingFor::PayCost {
+                    player: P0,
+                    count: 1,
+                    ..
+                }
+            ),
+            "{:?}",
+            r.state().waiting_for
+        );
+        let mut wf = select_cards(&mut r, vec![fodder]);
+        assert_eq!(r.state().objects[&fodder].zone, Zone::Graveyard);
+        if let Some(cards) = cards {
+            crate::support::assert_exile_payment(r.state());
+            assert_eq!(stack_triggers_from(&r, haven), 0);
 
-    // Pay leg.
-    let (mut r, thrill, fodder, haven, swiftspear) = thrill_board(true);
-    let swiftspear = swiftspear.unwrap();
-    assert!(matches!(
-        cast(&mut r, thrill, CastPaymentMode::Manual),
-        WaitingFor::PayCost { .. }
-    ));
-    let wf = select_cards(&mut r, vec![fodder]);
-    assert!(matches!(wf, WaitingFor::ManaPayment { .. }), "{wf:?}");
-    assert_eq!(r.state().objects[&fodder].zone, Zone::Graveyard);
-    let wf = act(&mut r, GameAction::PassPriority);
-    assert_eq!(prompt_sources(&wf, P0), reference);
-    order_in_listed_order(&mut r);
-    assert_eq!(stack(&r)[0], (Kind::Spell, thrill, P0));
-    assert_eq!(stack_triggers_from(&r, haven), 1);
-    assert_eq!(stack_triggers_from(&r, swiftspear), 1);
+            let mut cancel = GameRunner::from_state(r.state().clone());
+            let cancelled = act(&mut cancel, GameAction::CancelCast);
+            assert!(
+                matches!(cancelled, WaitingFor::Priority { player: P0 }),
+                "{cancelled:?}"
+            );
+            assert_eq!(cancel.state().objects[&thrill].zone, Zone::Graveyard);
+            assert_eq!(cancel.state().objects[&fodder].zone, Zone::Hand);
+            assert!(stack(&cancel).is_empty());
 
-    // Cancel leg.
-    let (mut r, thrill, fodder, _, _) = thrill_board(true);
-    cast(&mut r, thrill, CastPaymentMode::Manual);
-    select_cards(&mut r, vec![fodder]);
-    assert_eq!(r.state().objects[&fodder].zone, Zone::Graveyard);
-    let wf = act(&mut r, GameAction::CancelCast);
-    assert!(matches!(wf, WaitingFor::Priority { .. }), "{wf:?}");
-    assert_eq!(r.state().objects[&thrill].zone, Zone::Hand);
-    assert_eq!(r.state().objects[&fodder].zone, Zone::Hand);
-    assert_eq!(stack(&r), vec![]);
+            // CR 603.2 + CR 603.3b: the discard and the later cast share one batch.
+            wf = select_cards(&mut r, cards.to_vec());
+            assert!(cards
+                .iter()
+                .all(|id| r.state().objects[id].zone == Zone::Exile));
+        }
+        assert_eq!(prompt_sources(&wf, P0), sorted(vec![haven, swiftspear]));
+        order_in_listed_order(&mut r);
+        assert_eq!(stack(&r)[0], (Kind::Spell, thrill, P0));
+        assert_eq!(stack_triggers_from(&r, haven), 1);
+        assert_eq!(stack_triggers_from(&r, swiftspear), 1);
+    }
 }
 
 // ---------------------------------------------------------------------------
