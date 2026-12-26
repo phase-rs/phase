@@ -232,7 +232,7 @@ function MultiplayerPageContent({
   // Only the current page attempt may hand prepared decks to a transport.
   const preparationAttempt = useRef(0);
   // The current Watch owns its lookup result and any draft probe it opens.
-  const pendingSpectate = useRef<AbortController | null>(null);
+  const pendingSpectate = useRef<{ serverUrl: string; controller: AbortController } | null>(null);
   const pendingCodeJoin = useRef<AbortController | null>(null);
   useEffect(() => () => {
     preparationAttempt.current += 1;
@@ -310,13 +310,31 @@ function MultiplayerPageContent({
   const [deckSelectReturn, setDeckSelectReturn] =
     useState<MultiplayerView>("lobby");
   const hostingServer = useMultiplayerStore((s) => s.hostingServer);
-  const lobbySourceKey = useMultiplayerStore((s) => lobbySources(s).map((source) => source.url).join("|"));
-  useEffect(
-    () => () => {
-      pendingSpectate.current?.abort();
-    },
-    [hostingServer, lobbyRetryKey, lobbySourceKey, view],
-  );
+  useEffect(() => {
+    const unsubscribe = useMultiplayerStore.subscribe((state, previous) => {
+      const watch = pendingSpectate.current;
+      if (!watch || watch.controller.signal.aborted) return;
+      // The hosting selector remounts the lobby. Directory updates only
+      // invalidate a Watch when its own browsed authority disappears.
+      if (state.hostingServer !== previous.hostingServer) {
+        watch.controller.abort();
+        return;
+      }
+      if (
+        state.userLobbySources === previous.userLobbySources
+        && state.directorySources === previous.directorySources
+        && state.disabledDirectorySources === previous.disabledDirectorySources
+      ) return;
+      const matchesOrigin = (source: LobbySource) => source.url === watch.serverUrl;
+      if (lobbySources(previous).some(matchesOrigin) && !lobbySources(state).some(matchesOrigin)) {
+        watch.controller.abort();
+      }
+    });
+    return () => {
+      unsubscribe();
+      pendingSpectate.current?.controller.abort();
+    };
+  }, [lobbyRetryKey, view]);
   useEffect(() => () => pendingCodeJoin.current?.abort(), []);
   const chosenConnectionMode = useMultiplayerStore((s) => s.connectionMode);
   const setConnectionMode = useMultiplayerStore((s) => s.setConnectionMode);
@@ -1040,12 +1058,9 @@ function MultiplayerPageContent({
 
   const handleSpectate = useCallback(
     async (code: string, origin: LobbySource | null, context?: LobbyGame) => {
-      pendingSpectate.current?.abort();
+      pendingSpectate.current?.controller.abort();
       pendingCodeJoin.current?.abort();
-      const watch = new AbortController();
-      pendingSpectate.current = watch;
       const attempt = ++preparationAttempt.current;
-      const current = () => !watch.signal.aborted && attempt === preparationAttempt.current;
       // Boundary guard: spectating needs an authority to watch through, so a
       // null origin here is nothing this page can open a socket on.
       if (origin === null) {
@@ -1071,6 +1086,9 @@ function MultiplayerPageContent({
         watchDraft(resolved);
         return;
       }
+      const watch = new AbortController();
+      pendingSpectate.current = { serverUrl: origin.url, controller: watch };
+      const current = () => !watch.signal.aborted && attempt === preparationAttempt.current;
       const lookup = await lookupJoinTargetFromStore(code, origin, undefined, { signal: watch.signal });
       if (!current()) return;
       if (!lookup.ok && lookup.reason === "not_found") {
@@ -1122,7 +1140,7 @@ function MultiplayerPageContent({
     ) => {
       const attempt = ++preparationAttempt.current;
       pendingCodeJoin.current?.abort();
-      pendingSpectate.current?.abort();
+      pendingSpectate.current?.controller.abort();
       const trimmedCode = code.trim();
 
       // Draft entries bypass the normal join-with-deck flow entirely — draft

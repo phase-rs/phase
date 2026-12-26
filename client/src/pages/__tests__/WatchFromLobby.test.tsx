@@ -5,6 +5,7 @@ import { MotionGlobalConfig } from "framer-motion";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import type { SeatPublicView, SpectatorDraftView } from "../../adapter/draft-adapter";
 import { LOBBY_PROTOCOL_VERSION, PROTOCOL_VERSION } from "../../adapter/ws-adapter";
 import type { GameState, JoinTargetInfo, PersistedGameState } from "../../adapter/types";
 import ownGameState from "../../../e2e/ponderKeepOrder.state.json";
@@ -35,6 +36,7 @@ import { MultiplayerPage } from "../MultiplayerPage";
 const CODE = "GAME01";
 const LISTING_URL = "wss://listed.example/ws";
 const HOSTING_URL = "wss://hosting.example/ws";
+const DIRECTORY_URL = "wss://directory.example/ws";
 const LISTING_SOURCE = userLobbySource(LISTING_URL)!;
 const FREEFORM = formatConfigFactory.build({
   format: "Freeform",
@@ -92,7 +94,7 @@ const DRAFT_VIEW = {
       current_pack_number: 0,
       pick_number: 0,
       pass_direction: "Left",
-      seats: Array.from({ length: 8 }, (_, index) => ({
+      seats: Array.from({ length: 8 }, (_, index): SeatPublicView => ({
         seat_index: index,
         display_name: index === 0 ? "Ada" : `Drafter ${index + 1}`,
         is_bot: false,
@@ -118,9 +120,7 @@ const DRAFT_VIEW = {
       pod_policy: "Casual",
       pairings: [],
       match_config: { match_type: "Bo1" },
-      pools: null,
-      current_packs: null,
-    },
+    } satisfies SpectatorDraftView,
   },
 };
 
@@ -309,6 +309,24 @@ function lookupSocket(url: string, code = CODE, previousLookup?: FakeSocket) {
     && socket !== previousLookup
     && socket.sentFrames().some((frame) => frame.type === "LookupJoinTarget" && frame.data?.game_code === code),
   );
+}
+
+async function addDirectoryServer() {
+  const source = projectDirectoryRow({
+    url: DIRECTORY_URL,
+    name: "Directory server",
+    mode: "Full",
+    server_version: SERVER_HELLO.data.server_version,
+    protocol_version: PROTOCOL_VERSION,
+    lobby_protocol_version: LOBBY_PROTOCOL_VERSION,
+    current_players: 0,
+    first_seen_ms: Date.now(),
+    last_seen_ms: Date.now(),
+    score: null,
+  } satisfies DirectoryRow);
+  if (!source) throw new Error("Expected a valid directory source");
+  act(() => useMultiplayerStore.setState({ directorySources: [source] }));
+  await socketWhere((socket) => socket.url === DIRECTORY_URL && socket.sentTypes().includes("SubscribeLobby"));
 }
 
 async function requestDraftLookup(url: string, probeUrl = url) {
@@ -677,20 +695,6 @@ describe("Watching a game from the lobby", () => {
   });
 
   it("continues a pending Join when the server directory changes", async () => {
-    const directorySource = projectDirectoryRow({
-      url: "wss://directory.example/ws",
-      name: "Directory server",
-      mode: "Full",
-      server_version: SERVER_HELLO.data.server_version,
-      protocol_version: PROTOCOL_VERSION,
-      lobby_protocol_version: LOBBY_PROTOCOL_VERSION,
-      current_players: 0,
-      first_seen_ms: Date.now(),
-      last_seen_ms: Date.now(),
-      score: null,
-    } satisfies DirectoryRow);
-    if (!directorySource) throw new Error("Expected a valid directory source");
-
     const user = userEvent.setup();
     renderLobby();
     const field = screen.getByRole("textbox");
@@ -698,10 +702,81 @@ describe("Watching a game from the lobby", () => {
     await user.click(within(field.parentElement!).getByRole("button", { name: "Join" }));
     const lookup = await lookupSocket(LISTING_URL);
 
-    act(() => useMultiplayerStore.setState({ directorySources: [directorySource] }));
+    await addDirectoryServer();
     await reply(lookup, joinTargetInfo());
 
     expect(screen.queryByRole("heading", { name: "Choose a deck." })).toBeInTheDocument();
+  });
+
+  it("opens the watched game after an unrelated server joins the directory during lookup", async () => {
+    const user = userEvent.setup();
+    renderLobby();
+    await publishWaitingRoom();
+    await watchByCode(user, CODE);
+    const lookup = await lookupSocket(LISTING_URL);
+
+    await addDirectoryServer();
+    expect(lookup.close).not.toHaveBeenCalled();
+    await reply(lookup, joinTargetInfo());
+
+    const game = await socketWhere((socket) => socket.sentTypes().includes("SpectatorJoin"));
+    expect(game.url).toBe(LISTING_URL);
+    expect(game.sentFrames()).toContainEqual({ type: "SpectatorJoin", data: { game_code: CODE } });
+    await startSpectatorGame(game, gameStateFactory.build({ format_config: FREEFORM }));
+    await waitFor(() => expect(screen.getByTestId("player-area-0")).toBeVisible());
+  });
+
+  it("opens the watched draft after an unrelated server joins the directory during its probe", async () => {
+    const user = userEvent.setup();
+    renderLobby();
+    await watchByCode(user, CODE);
+    const probe = await requestDraftLookup(HOSTING_URL);
+
+    await addDirectoryServer();
+    expect(probe.close).not.toHaveBeenCalled();
+    await reply(probe, DRAFT_VIEW);
+
+    expect(await screen.findByRole("heading", { name: `Watching draft ${CODE}` })).toBeInTheDocument();
+    expect(probe.close).not.toHaveBeenCalled();
+  });
+
+  describe.each(["game lookup", "draft probe"])("pending Watch %s after a directory refresh", (phase) => {
+    it.each(["leaving the page", "starting a newer Watch", "changing the hosting server", "removing the watched server"])(
+      "cancels only after %s",
+      async (reason) => {
+        const user = userEvent.setup();
+        renderLobby();
+        await publishWaitingRoom();
+        await watchByCode(user, CODE);
+        const lookup = await lookupSocket(LISTING_URL);
+        const pending = phase === "draft probe" ? await resolveDraftLookup(lookup, LISTING_URL) : lookup;
+
+        await addDirectoryServer();
+        expect(pending.close).not.toHaveBeenCalled();
+
+        switch (reason) {
+          case "leaving the page":
+            await user.click(screen.getByRole("button", { name: "Back", exact: true }));
+            expect(await screen.findByRole("heading", { name: "Main menu" })).toBeInTheDocument();
+            break;
+          case "starting a newer Watch":
+            await watchByCode(user, "NEW001@listed.example");
+            await lookupSocket(LISTING_URL, "NEW001");
+            break;
+          case "changing the hosting server":
+            act(() => useMultiplayerStore.getState().setHostingServer(DIRECTORY_URL));
+            break;
+          case "removing the watched server":
+            act(() => useMultiplayerStore.getState().removeUserLobbySource(LISTING_URL));
+            break;
+        }
+
+        expect(pending.close).toHaveBeenCalledOnce();
+        await reply(pending, phase === "draft probe" ? DRAFT_VIEW : joinTargetInfo());
+        expect(FakeSocket.instances.some((socket) => socket.sentTypes().includes("SpectatorJoin"))).toBe(false);
+        expect(useDraftSpectatorStore.getState().session).toBeNull();
+      },
+    );
   });
 
   it.each(["Watch", "Join"] as const)("closes a pending %s lookup when the lobby unmounts", async (action) => {
