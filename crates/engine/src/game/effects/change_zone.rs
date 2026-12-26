@@ -1354,6 +1354,19 @@ pub(crate) fn bound_move_members(
     // resolved moves nothing (Goblin Welder's graveyard artifact card).
     let targeted_objects =
         crate::game::effects::resolved_effect_object_ids(state, ability, target_filter);
+    // CR 608.2c + CR 400.7j: an untargeted "them" finds every object this resolution's tracked set holds; nothing is chosen.
+    let targeted_objects = match target_filter {
+        TargetFilter::TrackedSet { id }
+            if targeted_objects.is_empty() && state.chain_tracked_set_id == Some(*id) =>
+        {
+            state
+                .tracked_object_sets
+                .get(id)
+                .cloned()
+                .unwrap_or_default()
+        }
+        _ => targeted_objects,
+    };
     // CR 730.3c: when this effect references the object that just left the
     // battlefield (a flicker/blink's "return it") and that object was a merged
     // permanent's survivor, act on the component cards it split into as well, so
@@ -19579,6 +19592,7 @@ mod paused_pick_attach_host_tests {
                 producer_effect: None,
                 selected: None,
                 group: None,
+                source_set: None,
             });
         let mut pending = PendingContinuation::new(Box::new(chain), state);
         pending.search_attach_host = host;

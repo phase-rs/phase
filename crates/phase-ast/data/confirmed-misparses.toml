@@ -1076,8 +1076,6 @@ face = [
   { key = "labro bot", class = "dropped_qualifier", clauses = ["When this creature enters, return target host card or card with augment from your graveyard to your hand."] },
   { key = "labyrinth raptor", class = "dropped_qualifier", clauses = ["Whenever a creature you control with menace becomes blocked, defending player sacrifices a creature of their choice that's blocking it."] },
   { key = "ladies' knight", class = "condition_wrong", clauses = ["Spells cast by players wearing at least one item of women's clothing cost {1} less to cast."] },
-  # Manual #8862: the seed-15 Lae'zel's Acrobatics integration fixture offers only one of two exiled cards.
-  { key = "lae'zel's acrobatics", class = "wrong_count", clauses = ["10—20 | Return those cards to the battlefield under their owner's control, then exile them again."] },
   { key = "lae'zel, vlaakith's champion", class = "dropped_qualifier", clauses = ["If you would put one or more counters on a creature or planeswalker you control or on yourself, put that many plus one of each of those kinds of counters on that permanent or player instead."] },
   { key = "lancers en-kor", class = "wrong_duration", clauses = ["{0}: The next 1 damage that would be dealt to this creature this turn is dealt to target creature you control instead."] },
   { key = "laquatus's champion", class = "wrong_player", clauses = ["When this creature leaves the battlefield, that player gains 6 life."] },
