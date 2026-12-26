@@ -123,8 +123,8 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// anyone gets priority when a spell cast during it divides its effect (CR 608.2g, CR 601.2d), and
 /// `ReplayPlayer` rejects an older recording at that division, unless the cast goes back to the
 /// offer it came from (Invoke Calamity). Version 20 also ends the casting of copies for a player
-/// who has left the game (CR 800.4a); `ReplayPlayer` rejects an older recording at such a
-/// concession.
+/// who has left the game (CR 800.4b, CR 800.4d); `ReplayPlayer` rejects an older recording at such
+/// a concession, or at the step that offered them a copy later (Wildfire Devils).
 pub const REPLAY_FORMAT_VERSION: u32 = TARGET_LIFE_CHECK_FORMAT_VERSION;
 
 /// First format version in which "if target player has exactly N life" targets that player.

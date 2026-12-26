@@ -2271,9 +2271,10 @@ pub enum GameEvent {
         /// `None` for ordinary completions, whose observers do not interrogate a subject.
         /// `Some` for Connive (CR 701.50a), Attach, RevealUntil and GiveControl, and for a
         /// `CopySpell` that created a copy of an exiled card (CR 707.12), where it is that
-        /// copy. For Connive the conniver may leave the battlefield — or return as a new
-        /// incarnation at the same `source_id` — before the completion event's triggers are
-        /// matched.
+        /// copy. Also `Some` for a `CastCopyOfCard` whose player had left the game (CR 800.4d),
+        /// where it is the first card they would have copied. For Connive the conniver may leave
+        /// the battlefield — or return as a new incarnation at the same `source_id` — before the
+        /// completion event's triggers are matched.
         /// `targeting::extract_source_from_event` treats the subject as the event's named
         /// object (CR 608.2k). Boxed to keep `GameEvent`'s size down.
         #[serde(default, skip_serializing_if = "Option::is_none")]

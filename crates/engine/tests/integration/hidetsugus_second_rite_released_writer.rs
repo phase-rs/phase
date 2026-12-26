@@ -57,6 +57,8 @@ const ISOCHRON_SCEPTER: &str =
 const WILDFIRE_DEVILS: &str = include_str!("../fixtures/card_copy_v0_149_v13_wildfire_devils.json");
 const WILDFIRE_DEVILS_AGAIN: &str =
     include_str!("../fixtures/card_copy_v0_149_v13_wildfire_devils_again.json");
+const WILDFIRE_DEVILS_PAIN_LAND: &str =
+    include_str!("../fixtures/card_copy_v0_149_v13_wildfire_devils_pain_land.json");
 
 const SECOND_RITE: &str = "Hidetsugu's Second Rite";
 
@@ -940,8 +942,9 @@ fn leaving_with_a_repeated_copy_to_cast_is_refused_at_the_concession() {
 /// CR 800.4a: P0 leaves while choosing the card that Wildfire Devils exiles ("That player exiles
 /// an instant or sorcery card from their graveyard. Copy that card. You may cast the copy without
 /// paying its mana cost."). P1 is the chosen player, but the engine asks P0, in v0.149.0 as well.
-/// So the choice ended with P0 there too: nobody was offered a copy, not even of the Shock that
-/// an earlier trigger had exiled. These released recordings replay to their end.
+/// The choice ends with P0. "Copy that card" still waited there, but found no card at the next
+/// pass, not even the Shock that an earlier trigger had exiled. Nobody was offered a copy, and
+/// these released recordings replay to their end.
 #[test]
 fn leaving_at_the_choice_of_the_card_to_copy_replays() {
     for (recording, exiled_before) in [(WILDFIRE_DEVILS, 0), (WILDFIRE_DEVILS_AGAIN, 1)] {
@@ -989,6 +992,54 @@ fn leaving_at_the_choice_of_the_card_to_copy_replays() {
             assert_eq!(end.turn_number, turn + 1, "the game goes on");
         }
     }
+}
+
+/// CR 800.4a + CR 800.4d: the same game, but P1 taps Shivan Reef ("{T}: Add {U} or {R}. This land
+/// deals 1 damage to you.") before passing. That made the waiting instruction of v0.149.0 find
+/// the Shock of the earlier trigger, and it offered P0, who had left, a copy. The recording ends
+/// at that offer and is refused at the pass. Now nobody is asked, and the game goes on.
+#[test]
+fn an_offer_to_a_player_who_left_is_refused_at_the_step_that_made_it() {
+    let log: ReplayLog =
+        serde_json::from_str(WILDFIRE_DEVILS_PAIN_LAND).expect("decode the recording");
+    assert_eq!(log.format_version, Some(13), "the released writer's format");
+    let [.., concession, tap, pass] = &log.actions[..] else {
+        panic!("the recording has actions");
+    };
+    assert_eq!(concession.action, GameAction::Concede { player_id: P0 });
+    assert!(matches!(tap.action, GameAction::TapLandForMana { .. }));
+    assert_eq!((pass.actor, &pass.action), (P1, &PASS));
+    let last = log.actions.len() as u32 - 1;
+    let mut current = log.clone();
+
+    for version in [13, TARGET_LIFE_CHECK_FORMAT_VERSION - 1] {
+        let mut older = log.clone();
+        older.format_version = Some(version);
+        let mut player = play(older);
+        let tapped = player.seek(last).expect("the prefix replays");
+        assert_eq!(tapped.players[1].life, 19, "Shivan Reef dealt its damage");
+        assert_refused_for(&mut player, last, "who had left the game was offered");
+    }
+
+    current.format_version = Some(REPLAY_FORMAT_VERSION);
+    let mut player = play(current);
+    let mut state = player
+        .seek(last + 1)
+        .expect("the current format replays")
+        .clone();
+    let turn = state.turn_number;
+    for _ in 0..40 {
+        if state.turn_number > turn {
+            break;
+        }
+        let WaitingFor::Priority { player } = state.waiting_for else {
+            panic!("{:?}", state.waiting_for);
+        };
+        assert_ne!(player, P0);
+        assert!(state.stack.is_empty(), "no copy is cast");
+        apply(&mut state, player, PASS).expect("pass priority");
+    }
+    assert_eq!(state.turn_number, turn + 1, "the game goes on");
 }
 
 /// A recording made now holds the target and replays to the end.

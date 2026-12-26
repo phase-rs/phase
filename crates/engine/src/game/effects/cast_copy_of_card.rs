@@ -103,12 +103,16 @@ pub fn resolve(
 
     // CR 800.4b + CR 800.4d: a player who left the game while choosing the copies, or while
     // casting one of them, casts no further copies, and no further copies are created for them.
-    // The copies they already owned left the game with them (CR 800.4a).
+    // The copies they already owned left the game with them (CR 800.4a). The completion names
+    // the card that would have been offered, for `ReplayPlayer`.
     if !crate::game::players::is_alive(state, ability.controller) {
+        let card = tracked_cards_to_copy(state, ability, target_filter)
+            .first()
+            .and_then(|card| state.capture_event_object_snapshot(*card));
         events.push(GameEvent::EffectResolved {
             kind: EffectKind::CastCopyOfCard,
             source_id: ability.source_id,
-            subject: None,
+            subject: card.map(Box::new),
         });
         return Ok(());
     }
@@ -144,30 +148,9 @@ pub fn resolve(
             offer_copies(state, ability, source_ids);
             return Ok(());
         }
-    } else if source_ids.is_empty() && references_tracked_set(target_filter) {
+    } else if source_ids.is_empty() {
         source_positions.clear();
-        let ctx = FilterContext::from_ability(ability);
-        // CR 608.2c: Resolve the tracked-set sentinel from the resolving effect's
-        // last known context before collecting the affected objects.
-        let effective_filter =
-            crate::game::targeting::resolve_tracked_set_sentinel(state, target_filter.clone());
-        // CR 730.3c: the members, then the components this reader finds (D2, D7, D4).
-        let binding = tracked_set_binding_from_filter(&effective_filter)
-            .or_else(|| crate::game::targeting::latest_tracked_set_id(state).map(|id| (id, None)));
-        source_ids = binding
-            .map(|(id, caused_by)| {
-                crate::game::merge::tracked_set_found_objects(
-                    state,
-                    id,
-                    Some(ability),
-                    caused_by.as_ref(),
-                )
-            })
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|id| matches_target_filter(state, *id, &effective_filter, &ctx))
-            .filter(|id| copy_castable_from_original_zone(state, *id, ability.controller))
-            .collect();
+        source_ids = tracked_cards_to_copy(state, ability, target_filter);
 
         if !source_ids.is_empty() {
             offer_copies(state, ability, source_ids);
@@ -432,6 +415,59 @@ fn copy_castable_from_original_zone(
         return false;
     }
     !crate::game::casting::resolution_spell_face_mana_values(state, source_id).is_empty()
+}
+
+/// CR 608.2c: the cards that an earlier instruction tracked for `ability` to copy, if its filter
+/// reads a tracked set and it holds no card itself.
+fn tracked_cards_to_copy(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    target_filter: &TargetFilter,
+) -> Vec<ObjectId> {
+    let holds_a_card = ability
+        .targets
+        .iter()
+        .any(|target| matches!(target, TargetRef::Object(_)));
+    if holds_a_card || !references_tracked_set(target_filter) {
+        return Vec::new();
+    }
+    let ctx = FilterContext::from_ability(ability);
+    // CR 608.2c: Resolve the tracked-set sentinel from the resolving effect's
+    // last known context before collecting the affected objects.
+    let effective_filter =
+        crate::game::targeting::resolve_tracked_set_sentinel(state, target_filter.clone());
+    // CR 730.3c: the members, then the components this reader finds (D2, D7, D4).
+    let binding = tracked_set_binding_from_filter(&effective_filter)
+        .or_else(|| crate::game::targeting::latest_tracked_set_id(state).map(|id| (id, None)));
+    binding
+        .map(|(id, caused_by)| {
+            crate::game::merge::tracked_set_found_objects(
+                state,
+                id,
+                Some(ability),
+                caused_by.as_ref(),
+            )
+        })
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|id| matches_target_filter(state, *id, &effective_filter, &ctx))
+        .filter(|id| copy_castable_from_original_zone(state, *id, ability.controller))
+        .collect()
+}
+
+/// Whether an instruction to cast a copy found a card for a player who had left the game. No
+/// other `CastCopyOfCard` completion has a subject.
+pub(crate) fn departed_player_had_card_to_copy(events: &[GameEvent]) -> bool {
+    events.iter().any(|event| {
+        matches!(
+            event,
+            GameEvent::EffectResolved {
+                kind: EffectKind::CastCopyOfCard,
+                subject: Some(_),
+                ..
+            }
+        )
+    })
 }
 
 fn references_tracked_set(filter: &TargetFilter) -> bool {

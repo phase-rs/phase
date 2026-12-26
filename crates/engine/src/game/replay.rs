@@ -54,6 +54,7 @@ use super::casting::activated_ability_definitions;
 use super::deck_loading::{
     load_and_hydrate_decks, resolve_deck_list, resolve_deck_list_with_accepted_registrations,
 };
+use super::effects::cast_copy_of_card::departed_player_had_card_to_copy;
 use super::effects::copy_spell::{copied_no_linked_card, exiled_card_copies};
 use super::effects::flip_coin::pays_wins_together;
 use super::effects::token::is_intrinsic_equip_grant;
@@ -640,9 +641,11 @@ fn apply_recorded(
 /// exiled card (Spellbinder, Isochron Scepter, Arcane Bombardment) onto the stack before it
 /// was cast, and left it there if it wasn't. The current engine creates it in exile. The step
 /// that makes the copy already ends differently, so it is refused even if the copy is never
-/// cast, or the recording ends there. So is a step in which "copy each card exiled with …" found no card
-/// (Arcane Bombardment): earlier formats still asked whether to cast "the copies". A declined
-/// copy, and a game that never reaches such an instruction, replay.
+/// cast, or the recording ends there. So is a step in which "copy each card exiled with …" found
+/// no card (Arcane Bombardment): earlier formats still asked whether to cast "the copies". And so
+/// is a step in which the instruction of a player who has left the game finds a card (CR 800.4d):
+/// earlier formats offered them the copy. A declined copy, and a game that never reaches such an
+/// instruction, replay.
 fn reject_pre_exile_card_copy_recording(
     format_version: Option<u32>,
     events: &[GameEvent],
@@ -655,6 +658,8 @@ fn reject_pre_exile_card_copy_recording(
         "the copy of an exiled card was put onto the stack before it was cast (CR 707.12)"
     } else if copied_no_linked_card(events) {
         "the player was asked to cast copies of exiled cards when no card was exiled (CR 707.12a)"
+    } else if departed_player_had_card_to_copy(events) {
+        "a player who had left the game was offered the copy of a card (CR 800.4d)"
     } else {
         return Ok(());
     };
@@ -669,9 +674,9 @@ fn reject_pre_exile_card_copy_recording(
 /// CR 800.4a: whether `action` is the concession of a player who has further copies of cards to
 /// cast in the current resolution: chosen ones that wait their turn (an overloaded Mizzix's
 /// Mastery, Spelltwine), or more repetitions of "copy that card three times" (Mnemonic Deluge).
-/// An instruction that holds no card yet does not count. Its player also chooses the card
-/// (Wildfire Devils), so the choice and the instruction ended with them in v0.149.0 too, and that
-/// recording replays.
+/// An instruction that holds no card yet does not count (Wildfire Devils, while its card is being
+/// chosen). It usually found none after that. `reject_pre_exile_card_copy_recording` refuses the
+/// step in which it finds one.
 fn concedes_with_card_copies_to_cast(state: &GameState, action: &GameAction) -> bool {
     let GameAction::Concede { player_id } = action else {
         return false;
