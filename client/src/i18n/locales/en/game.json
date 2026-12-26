@@ -6,7 +6,8 @@
     "mulliganBottom": "Position 1 ends up on top of this pile. The last card ends up at the bottom of your library."
   },
   "animation": {
-    "hiddenCard": "Hidden card"
+    "hiddenCard": "Hidden card",
+    "regenerated": "Regenerated"
   },
   "priorZoneChoices": {
     "heading": "Previous choices",
