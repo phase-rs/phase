@@ -64,14 +64,17 @@ fn in_exile(
 fn moves_of(events: &[GameEvent], id: ObjectId) -> Vec<(Option<Zone>, Zone)> {
     events
         .iter()
-        .filter_map(|event| match event {
-            GameEvent::ZoneChanged {
+        .filter_map(|event| {
+            let GameEvent::ZoneChanged {
                 object_id,
                 from,
                 to,
                 ..
-            } if *object_id == id => Some((*from, *to)),
-            _ => None,
+            } = event
+            else {
+                return None;
+            };
+            (*object_id == id).then_some((*from, *to))
         })
         .collect()
 }
@@ -165,7 +168,7 @@ fn minus_one_moves_the_only_eligible_card_without_a_new_counter() {
         vec![(Some(Zone::Exile), Zone::Hand)]
     );
     assert!(outcome.state().players[0].hand.contains(&bolt));
-    // CR 122.2.
+    // CR 122.2: its silver counter ceased to exist and nothing replaces it.
     assert!(
         outcome.state().objects[&bolt]
             .counters(Reader::Outside)
@@ -264,11 +267,14 @@ fn plus_one_opponent_chooses_among_cards_still_in_the_library() {
     assert_eq!(offered, top_two);
     let mut revealed: Vec<ObjectId> = events
         .iter()
-        .filter_map(|event| match event {
-            GameEvent::CardsRevealed {
+        .filter_map(|event| {
+            let GameEvent::CardsRevealed {
                 player, card_ids, ..
-            } if *player == P0 => Some(card_ids.clone()),
-            _ => None,
+            } = event
+            else {
+                return None;
+            };
+            (*player == P0).then(|| card_ids.clone())
         })
         .flatten()
         .collect();
@@ -327,14 +333,17 @@ fn imbraham_exported_put_has_the_qualifier_and_no_entry_rider() {
         .abilities
         .iter()
         .flat_map(chain)
-        .find_map(|def| match &*def.effect {
-            Effect::ChangeZone {
+        .find_map(|def| {
+            let Effect::ChangeZone {
                 destination: Zone::Hand,
                 target,
                 enter_with_counters,
                 ..
-            } => Some((target, enter_with_counters.len())),
-            _ => None,
+            } = &*def.effect
+            else {
+                return None;
+            };
+            Some((target, enter_with_counters.len()))
         })
         .expect("reach guard: the put-into-hand instruction");
     let TargetFilter::Typed(typed) = target else {
