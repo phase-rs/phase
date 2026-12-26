@@ -27,6 +27,7 @@ use engine::types::ability::{
 use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::card::PrintedCardRef;
 use engine::types::card_printing::CardPrinting;
+use engine::types::counter::CounterType;
 use engine::types::display_only::DisplayOnly;
 use engine::types::events::{GameEvent, LossReason};
 use engine::types::format::{ChallengeDeck, FormatConfig};
@@ -4148,29 +4149,61 @@ fn a_commander_at_the_limit_names_itself() {
     );
 }
 
-/// Ghalta already has 24 commander damage on P2, held back by Platinum Angel. On turn 11 Ghalta
-/// hits P2 again for 12 while Colossapede kills the Angel in the same combat damage step:
-/// P2 leaves to commander damage at 36 and the later hit is not named.
+/// Shield Broker lets P1 survive 24 commander damage by taking Platinum Angel. In the third
+/// combat, the Angel blocks Colossapede and loses its shield counter during damage delivery.
+/// It returns to P0 before the loss check, while Ghalta's latest hit is still in the notes.
 #[test]
 fn a_commander_hit_at_the_limit_behind_an_angel_names_nobody() {
-    let mut scenario = commander_game(["Forest", "Island", "Plains"]);
+    let mut scenario = GameScenario::new_with_format(FormatConfig::commander(), 2, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    for (player, land, count) in [(P0, "Forest", 97), (P1, "Island", 98)] {
+        for _ in 0..count {
+            scenario.add_real_card(player, land, Zone::Library, db());
+        }
+    }
+    let ghalta = commander_in_command_zone(&mut scenario, P0, "Ghalta, Primal Hunger");
+    commander_in_command_zone(&mut scenario, P1, "Kenrith, the Returned King");
     let colossapede = on_board(&mut scenario, P0, "Colossapede");
-    let (mut runner, ghalta, angel) = ghalta_through_an_angel(scenario);
-    next_round(&mut runner);
+    let angel = on_board(&mut scenario, P0, "Platinum Angel");
+    let broker = in_hand(&mut scenario, P1, "Shield Broker");
+    let mut runner = scenario.build();
+    cast_commander(&mut runner, ghalta, &[GREEN; 12]);
+    next_turn_of(&mut runner, P1);
+    ready(&mut runner, P1, &[BLUE; 5]);
+    runner.cast(broker).target_object(angel).resolve();
+
+    next_turn_of(&mut runner, P0);
+    attack_player(&mut runner, &[ghalta], P1);
     assert_eq!(
-        (runner.state().turn_number, runner.state().active_player),
-        (11, P0),
-        "reach guard: P0's turn 11"
+        commander_damage_on(runner.state(), P1, ghalta),
+        12,
+        "reach guard: the first commander hit"
     );
+    next_turn_of(&mut runner, P0);
+    attack_player(&mut runner, &[ghalta], P1);
     let state = runner.state();
-    assert_eq!(runner.life(P2), 16, "reach guard: P2 still has life");
-    assert_eq!(commander_damage_on(state, P2, ghalta), 24);
-    assert_eq!(state.objects[&angel].zone, Zone::Battlefield);
+    assert_eq!(commander_damage_on(state, P1, ghalta), 24);
+    assert_eq!(runner.life(P1), 16);
+    assert_eq!(state.objects[&angel].controller, P1);
+    assert!(engine::game::sba::player_has_cant_lose(state, P1));
+    assert!(!state.players[1].is_eliminated);
     assert!(
-        !state.players[2].is_eliminated,
-        "reach guard: the Angel holds the loss"
+        state
+            .loss_notes
+            .get()
+            .as_ref()
+            .is_some_and(|kept| kept.notes.is_empty()),
+        "reach guard: the loss check at 24 cleared the notes and the Angel kept P1 alive"
     );
-    declare_attack_on(&mut runner, &[ghalta, colossapede], P2);
+
+    next_turn_of(&mut runner, P0);
+    assert_eq!(
+        runner.state().objects[&angel]
+            .counters(Reader::Outside)
+            .get(&CounterType::Shield),
+        Some(&1)
+    );
+    declare_attack_on(&mut runner, &[ghalta, colossapede], P1);
     play_until(&mut runner, "the blockers", |runner| {
         matches!(
             runner.state().waiting_for,
@@ -4184,54 +4217,58 @@ fn a_commander_hit_at_the_limit_behind_an_angel_names_nobody() {
     assert!(
         combat.events().iter().any(|event| matches!(
             event,
-            GameEvent::DamageDealt {
-                source_id,
-                target: TargetRef::Object(target),
-                amount: 5,
-                is_combat: true,
-                ..
-            } if *source_id == colossapede && *target == angel
-        )),
-        "reach guard: Colossapede deals 5 combat damage to the Angel"
-    );
-    assert!(
-        combat.events().iter().any(|event| matches!(
-            event,
-            GameEvent::ZoneChanged {
+            GameEvent::CounterRemoved {
                 object_id,
-                from: Some(Zone::Battlefield),
-                to: Zone::Graveyard,
+                counter_type: CounterType::Shield,
+                count: 1,
                 ..
             } if *object_id == angel
         )),
-        "reach guard: the Angel dies before its owner leaves"
+        "reach guard: combat removes the Angel's only shield"
     );
+    assert_over(&runner, false);
     let state = runner.state();
     assert_eq!(
-        state.objects[&angel].zone,
-        Zone::Exile,
-        "reach guard: the Angel leaves the game with its owner"
+        (state.objects[&angel].zone, state.objects[&angel].controller),
+        (Zone::Battlefield, P0),
+        "reach guard: the Angel survives and returns to P0"
     );
+    assert_eq!(runner.life(P1), 4);
+    assert_eq!(commander_damage_on(state, P1, ghalta), 36);
     assert_eq!(
-        state.objects[&colossapede].zone,
-        Zone::Battlefield,
-        "reach guard: the Angel's 4 damage leaves the 5/5 alive"
-    );
-    assert_eq!(runner.life(P2), 4, "reach guard: Ghalta's 12 took 16 to 4");
-    assert_eq!(commander_damage_on(state, P2, ghalta), 36);
-    assert_eq!(
-        combat_hits_on(state, P2, ghalta),
+        combat_hits_on(state, P1, ghalta),
         [("Ghalta, Primal Hunger", P0, 12)]
     );
+    // The terminal loss check returns before clearing the notes it used.
+    let total = LossTotal::Commander {
+        player: P1,
+        commander: ghalta,
+    };
+    let note = state
+        .loss_notes
+        .get()
+        .as_ref()
+        .and_then(|kept| kept.notes.iter().find(|note| note.total == total))
+        .expect("reach guard: the loss check saw a note for Ghalta's third hit");
+    assert_eq!(note.before, TotalBefore::AtLimit);
     assert!(
-        combat_hits_on(state, P2, colossapede).is_empty(),
-        "reach guard: Colossapede hit the Angel, not P2"
+        matches!(
+            &note.by,
+            NotedSource::Alone {
+                controller: P0,
+                card: Some(card),
+                amount: 12,
+                taken_by: Some(P1),
+                ..
+            } if card.name == "Ghalta, Primal Hunger"
+        ),
+        "reach guard: the at-limit note could name Ghalta"
     );
-    let left = departed_player(state, P2);
+    let left = departed_player(state, P1);
     assert_eq!(left.reasons, BTreeSet::from([LossReason::CommanderDamage]));
     assert_eq!(left.life, Some(4));
     assert_eq!(left.commander, commander_named("Ghalta, Primal Hunger", P0));
-    assert_eq!(final_blow(state, P2), None);
+    assert_eq!(final_blow(state, P1), None);
 }
 
 /// Yargle and Multani has infect through Phyresis and P2 controls Solemnity, so its 18 damage is
