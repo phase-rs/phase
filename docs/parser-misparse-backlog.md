@@ -895,7 +895,6 @@ per-player target announcement.
 - Delve too Deep
 - Demonfire
 - Demonic Covenant
-- Desperate Plea
 - Development
 - Diamond Knight
 - Dimir Strandcatcher
@@ -926,7 +925,6 @@ per-player target announcement.
 - Errand-Rider of Gondor
 - Ethrimik, Imagined Fiend
 - Ever-Watching Threshold
-- Exert Influence
 - Exile into Darkness
 - Extraordinary Journey
 - Faller's Faithful
@@ -963,9 +961,7 @@ per-player target announcement.
 - Gandalf, Friend of the Shire
 - Gargantuan Gorilla
 - Garruk's Warsteed
-- Getaway Glamer
 - Geyser Drake
-- Ghastly Demise
 - Gideon's Resolve
 - Glacial Dragonhunt
 - Glissa Sunseeker
@@ -1257,7 +1253,6 @@ per-player target announcement.
 - Thing Swing
 - Thirsting Axe
 - Titan Hunter
-- Titan's Presence
 - Tithe
 - Tomb of Urami
 - Torch the Witness
@@ -1275,7 +1270,6 @@ per-player target announcement.
 - Undercellar Sweep
 - Underdog Racer
 - Undersimplify
-- Unified Strike
 - Unnatural Summons
 - Unswerving Sloth
 - Unyaro
