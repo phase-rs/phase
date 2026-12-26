@@ -5,9 +5,9 @@ description: Use when adding or modifying replacement effects — ETB-tapped, sh
 
 # Adding a Replacement Effect
 
-Replacement effects modify or prevent game events before they happen (MTG Rule 614.1). They are **not** triggered abilities — they don't use the stack. This skill covers wiring a new replacement through the pipeline: definition → parser → registry → handler → engine.
+Replacement effects modify or prevent game events before they happen (CR 614.1). They are **not** triggered abilities — they don't use the stack. This skill covers wiring a new replacement through the pipeline: definition → parser → registry → handler → engine.
 
-**Before you start:** Trace how shock lands work end-to-end. They're the most complete example: `parse_shock_land()` in `oracle_replacement.rs` → `ReplacementDefinition` with `Optional` mode → replacement pipeline → `handle_replacement_choice()` in `engine_replacement.rs` delivers the accept/decline effect inline → `apply_post_replacement_effect()` handles any remaining copy-target follow-up.
+**Before you start:** Trace how shock lands work end-to-end. They're the most complete example: `parse_shock_land()` in `oracle_replacement.rs` → `ReplacementDefinition` with `ReplacementMode::MayCost` → `replace_event()` → `handle_replacement_choice()` in `engine_replacement.rs`.
 
 > **CR Verification Rule:** Every CR number in annotations MUST be verified by grepping `docs/MagicCompRules.txt` before writing. Do NOT rely on memory — 701.x and 702.x numbers are arbitrary sequential assignments that LLMs consistently hallucinate. Run `grep -n "^614.1" docs/MagicCompRules.txt` (etc.) for every number. If you cannot find it, do not write the annotation.
 
@@ -18,46 +18,24 @@ Replacement effects modify or prevent game events before they happen (MTG Rule 6
 | Rule | What it governs | Engine implication |
 |------|----------------|-------------------|
 | **614.1** | Replacement effects modify events, don't use the stack | Handled in `replacement.rs` pipeline, not `effects/` |
-| **614.12** | Self-replacement effects apply even when the card isn't on the battlefield yet | `find_applicable_replacements()` scans the entering object in addition to battlefield |
+| **614.12** | An effect that modifies how a permanent enters can come from the entering permanent itself | `find_applicable_replacements()` scans the entering object in addition to battlefield |
 | **614.1c + 614.12a** | "As [permanent] enters" effects are replacement effects; a required choice is made before the permanent enters | Must resolve *before* zone change completes — see Interactive Replacements below |
 | **616.1** | Multiple replacements on same event: affected player/controller chooses order | `pipeline_loop()` returns `NeedsChoice` when multiple candidates exist |
-| **614.6** | A replacement can only apply once to a given event | `applied: HashSet<ReplacementId>` on `ProposedEvent` tracks this |
+| **614.5** | A replacement can only apply once to a given event | `ProposedEvent`'s `applied` set tracks this |
 
 ---
 
 ## Key Types
 
-### `ReplacementDefinition` — `crates/phase-ast/src/types/ability.rs`
+### `ReplacementDefinition` and `ReplacementMode` — `crates/phase-ast/src/types/ability.rs`
 
-```rust
-pub struct ReplacementDefinition {
-    pub event: ReplacementEvent,              // Which event type to intercept
-    pub execute: Option<Box<AbilityDefinition>>, // Side effect on accept (Optional) or main action (Mandatory)
-    pub mode: ReplacementMode,                // Mandatory | Optional { decline }
-    pub valid_card: Option<TargetFilter>,      // Which card this applies to (usually SelfRef)
-    pub description: Option<String>,          // UI text for player choice
-    pub condition: Option<ReplacementCondition>, // Additional applicability check
-}
-```
-
-### `ReplacementMode` — same file
-
-- **`Mandatory`** — Always applies. Player doesn't choose whether it happens, only which order when multiple exist. Example: "enters tapped" on taplands.
-- **`Optional { decline }`** — Player chooses accept or decline. `execute` runs on accept, `decline` runs on decline. Example: shock lands ("you may pay 2 life").
+- **`Mandatory`** — Always applies. The player only chooses the order when several apply. Example: "enters tapped" on taplands.
+- **`Optional { decline }`** — `execute` runs on accept, `decline` on decline.
+- **`MayCost { cost, decline }`** — The player may pay `cost` as the choice is made. `execute` runs when paid, `decline` otherwise. Example: shock lands ("you may pay 2 life").
 
 ### `ProposedEvent` — `crates/engine/src/types/proposed_event.rs`
 
-The event being evaluated. Key variant for ETB replacements:
-
-```rust
-ProposedEvent::ZoneChange {
-    object_id, from, to, cause,
-    enter_tapped: bool,           // Set by replacement handlers
-    applied: HashSet<ReplacementId>, // Prevents re-application (Rule 614.6)
-}
-```
-
-Other variants: `Damage`, `Draw`, `LifeGain`, `LifeLoss`, `Discard`, `Destroy`, `Sacrifice`, `Tap`, `Untap`, `AddCounter`, `RemoveCounter`, `CreateToken`.
+The event being evaluated, one variant for each kind. Handlers change its fields (for a `ZoneChange`, `enter_tapped`), and its `applied` set stops a replacement from applying twice (CR 614.5).
 
 ### `ReplacementEvent` — `crates/phase-ast/src/types/replacements.rs`
 
@@ -71,19 +49,19 @@ Enum of interceptable event types. Add a new variant here when the event being r
 Event proposed (zone change, damage, draw, etc.)
     ↓
 replace_event() → find_applicable_replacements()
-    Scans: battlefield + command zone + entering object (Rule 614.12)
+    Scans: battlefield + command zone + entering object (CR 614.12)
     ↓
 pipeline_loop():
     ├─ 0 candidates → Execute(proposed)  [no replacement]
     ├─ 1 Mandatory → auto-apply → re-enter pipeline at depth+1
     ├─ 1 Optional → NeedsChoice(player)  [save PendingReplacement]
-    └─ 2+ candidates → NeedsChoice(player) [player orders per Rule 616.1]
+    └─ 2+ candidates → NeedsChoice(player) [player orders per CR 616.1]
 
 Player responds with GameAction::ChooseReplacement { index }
     ↓
 continue_replacement():
-    ├─ Optional accept (index 0) → apply replacement, store execute as post_replacement_effect
-    ├─ Optional decline (index 1) → skip replacement, store decline as post_replacement_effect
+    ├─ Optional accept (index 0) → apply replacement, queue `execute` on the resolution stack
+    ├─ Optional decline (index 1) → skip replacement, queue `decline` on the resolution stack
     └─ Mandatory → apply chosen candidate
     ↓
 Re-enter pipeline_loop() → check for cascading replacements
@@ -91,17 +69,12 @@ Re-enter pipeline_loop() → check for cascading replacements
 ReplacementResult::Execute(modified_event) → caller processes the event
 ```
 
-### Delivery Lifecycle — Where Effects Actually Run
+### Delivery
 
-**Non-ZoneChange events deliver inline.** When `handle_replacement_choice()` in `engine_replacement.rs` receives the accepted `ProposedEvent`, its exhaustive match delivers the event directly: `Damage`, `Draw`, `LifeGain`/`LifeLoss`, `AddCounter`/`RemoveCounter`, `Tap`/`Untap`, `Discard`, `Destroy`, `Sacrifice`, `CreateToken`, `ProduceMana` — all execute in their match arm before the function returns. The replacement pipeline does not defer these through a separate "post-replacement" phase.
-
-**ZoneChange events** route through `move_to_zone()` and then apply `enter_tapped`, `enter_with_counters`, `controller_override`, `enter_transformed` flags set by the replacement pipeline (see `handle_replacement_choice()` match arm for `ProposedEvent::ZoneChange`).
-
-**`apply_post_replacement_effect()`** (in `engine_replacement.rs`) is the general-purpose side-effect resolver used *after* the event is delivered. It:
-- Handles `Effect::BecomeCopy` specially by returning `WaitingFor::CopyTargetChoice` (CR 707.9 — "enter as a copy").
-- Delegates everything else to `effects::resolve_ability_chain()`, so any `AbilityDefinition` variant is supported as a follow-up — not just a hand-picked pair.
-
-**For effects that must happen *before* the zone change** (like "choose a basic land type" — CR 614.12a), see Interactive Replacements below. Those pause the pipeline mid-flight rather than using the post-delivery lifecycle.
+- Zone changes are always delivered by `game/zone_pipeline.rs`, before and after a prompt.
+- For other events, the code that called `replace_event()` delivers the result when no prompt opened, and `handle_replacement_choice()` delivers it after one. The two must do the same thing: test both.
+- `execute` and `decline` run through `effects::resolve_ability_chain()`, so any `Effect` works there with no extra wiring.
+- A choice that must happen *before* the event (CR 614.12a) uses Interactive Replacements below.
 
 ---
 
@@ -121,7 +94,7 @@ ReplacementResult::Execute(modified_event) → caller processes the event
   Add an entry mapping your `ReplacementEvent` → `ReplacementHandlerEntry { matcher, applier }`.
 
   - **`matcher`**: `fn(&ProposedEvent, ObjectId, &GameState) -> bool` — Returns true if this replacement applies to this event. Check event type, source object, and conditions.
-  - **`applier`**: `fn(ProposedEvent, ObjectId, &mut GameState, &mut Vec<GameEvent>) -> ApplyResult` — Returns `Modified(new_event)` or `Prevented`. Modify the proposed event (e.g., set `enter_tapped = true`) and/or mutate state.
+  - **`applier`**: `fn(ProposedEvent, ReplacementId, &mut GameState, &mut Vec<GameEvent>) -> ApplyResult` — Returns `Modified(new_event)` or `Prevented`. Modify the proposed event (e.g., set `enter_tapped = true`) and/or mutate state.
 
 ### Phase 3 — Parser
 
@@ -131,20 +104,16 @@ ReplacementResult::Execute(modified_event) → caller processes the event
   Entry point: `parse_replacement_line(text: &str, card_name: &str) -> Option<ReplacementDefinition>` — called from the main Oracle parser.
 
   Follow existing patterns:
-  - `parse_shock_land()` — Optional mode with accept/decline AbilityDefinitions
-  - `parse_enters_tapped()` — Mandatory mode with `enter_tapped` flag
+  - `parse_shock_land()` — `MayCost` mode with a decline ability
+  - `parse_enters_tapped_unless()` — conditional "enters tapped"
   - `parse_enters_with_counters()` — Mandatory mode that modifies entering state
 
 - [ ] **`crates/phase-parser/src/parser/oracle.rs` — routing**
   Ensure the Oracle parser calls your new parser at the right priority. Replacement text is detected and routed before effect parsing.
 
-### Phase 4 — Engine Integration (if post-replacement effect)
+### Phase 4 — Engine Integration
 
-- [ ] **`crates/engine/src/game/engine_replacement.rs` — `apply_post_replacement_effect()`**
-  If your replacement produces a post-zone-change side effect using a new `Effect` variant, extend this helper. It owns post-replacement side effects, copy-target follow-up, and replacement-choice execution after the zone change is committed.
-
-- [ ] **`crates/engine/src/game/engine.rs` — routing only**
-  Ensure the relevant `(WaitingFor::ReplacementChoice { .. }, GameAction::ChooseReplacement { .. })` or `CopyTargetChoice` route still delegates into `engine_replacement.rs`. Do not reintroduce replacement execution logic into `engine.rs`.
+Nothing to add for `execute` or `decline`: a new `Effect` needs only its own handler (`/add-engine-effect`). Keep replacement logic in `replacement.rs` and `engine_replacement.rs`; `engine.rs` only routes to them.
 
 ### Phase 5 — Tests
 
@@ -156,7 +125,7 @@ ReplacementResult::Execute(modified_event) → caller processes the event
 - [ ] Multi-replacement test: with two matching replacements, selecting one must not apply the other's execute/decline/rider/effect, and the applied set must prevent reapplication of exactly the selected replacement.
 - [ ] Optional replacement test: accept and decline through the actual `GameAction::ChooseReplacement` / `engine_replacement.rs` path, not only direct `replacement.rs` helper calls.
 - [ ] Serialized-state test: if `ProposedEvent`, pending replacement state, `WaitingFor`, `GameAction`, or serialized replacement fields change, add `#[serde(default)]` or an explicit migration plus a fixture/load test for existing repo-owned serialized data.
-- [ ] Verify per CLAUDE.md § "Canonical verification pattern" — `cargo fmt --all`, then if `tilt get uiresource clippy >/dev/null 2>&1`: `./scripts/tilt-wait.sh --timeout 240 clippy test-engine card-data`; else: `cargo clippy --all-targets -- -D warnings` + `cargo test -p phase-engine` + `./scripts/gen-card-data.sh`.
+- [ ] Verify per `/project-reference` § "Verification cadence (risk-scaled)" — `cargo fmt --all`, then if `tilt get uiresource clippy >/dev/null 2>&1`: `./scripts/tilt-wait.sh --timeout 240 clippy test-engine card-data`; else: `cargo clippy --all-targets -- -D warnings` + `cargo test -p phase-engine` + `./scripts/gen-card-data.sh`.
 
 ---
 
@@ -211,24 +180,9 @@ This is architecturally harder than standard replacements because it requires pl
 
 ### Implementation Pattern
 
-For replacements that need interactive choice before zone completion:
-
-1. **Add state to `GameObject`** for the choice result (e.g., `chosen_basic_land_type: Option<BasicLandType>`)
-2. **Add `WaitingFor` + `GameAction` variants** for the interactive round-trip (see `add-interactive-effect` skill)
-3. **In the replacement pipeline**: when the interactive replacement is detected, store the pending `ProposedEvent` and return a waiting state *before* executing the zone change
-4. **In `engine_replacement.rs`**: when the player responds, set the choice on the object, *then* execute the stored zone change, *then* process any additional post-replacement effects
-
-This ensures layers never evaluate the permanent in an undefined state.
+The pause exists; reuse it. "As ~ enters, choose a basic land type" (Multiversal Passage, Convincing Mirage) is a replacement whose `execute` is `Effect::Choose` with `persist: true`. `engine_replacement.rs` asks before the permanent enters (`handle_entry_named_choice`, and `handle_entry_payment` or `handle_entry_controller_choice` for the other shapes) and applies the answer as the permanent enters: a named choice or payment becomes a `ChosenAttribute`, and a controller choice changes the entry event. Do not add a field to `GameObject` or `GameState` for the choice.
 
 Interactive replacement tests must enter the waiting state from the real zone-change / cast / play path, then resume through the real `GameAction`. Assert the permanent never exists on the battlefield without the chosen characteristic or effect state; a manually constructed pending replacement is not enough for that invariant.
-
-### Example: "As ~ enters, choose a basic land type"
-
-Cards: Multiversal Passage, Convincing Mirage
-
-The replacement pipeline detects the "choose" requirement → pauses for player input → player selects a land type → engine sets `chosen_basic_land_type` on the object → zone change executes → layers apply the continuous effect that sets the subtype.
-
-The `ProposedEvent::ZoneChange` can carry additional data (or the choice can be stored on `GameState` transiently, like `post_replacement_effect`) to bridge the pause.
 
 ---
 
@@ -268,7 +222,7 @@ rg -q "fn handle_replacement_choice" crates/engine/src/game/engine_replacement.r
 rg -q "fn build_replacement_registry" crates/engine/src/game/replacement.rs && \
 rg -q "struct ReplacementDefinition" crates/phase-ast/src/types/ability.rs && \
 rg -q "enum ReplacementMode" crates/phase-ast/src/types/ability.rs && \
-rg -q "post_replacement_effect" crates/engine/src/types/game_state.rs && \
+rg -q "fn active_post_replacement_drains" crates/engine/src/types/game_state.rs && \
 rg -q "enum ProposedEvent" crates/engine/src/types/proposed_event.rs && \
 rg -q "fn parse_shock_land" crates/phase-parser/src/parser/oracle_replacement.rs && \
 rg -q "enum ClauseDisposition" crates/phase-parser/src/parser/oracle_ir/effect_chain.rs && \

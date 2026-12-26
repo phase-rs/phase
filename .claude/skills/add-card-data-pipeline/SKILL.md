@@ -246,7 +246,7 @@ When a parser change affects the structure of `ParsedAbilities`:
 
 - [ ] **Coverage honesty gate** — Accepting full Oracle text while dropping a rules-bearing rider, continuation, restriction, granted ability, replacement, or sentence tail is a hard failure unless an `Effect::unimplemented`, `TriggerMode::Unknown`, equivalent strict-failure marker, or unchanged unsupported coverage keeps the card red. Coverage improvements must list shipped semantics separately from residual unsupported riders.
 
-- [ ] **Update snapshot tests** — `crates/engine/tests/oracle_parser.rs` has `insta` snapshots that must be updated: `cargo insta review`.
+- [ ] **Update snapshot tests** — `crates/engine/tests/integration/oracle_parser.rs` has `insta` snapshots that must be updated: `cargo insta review`.
 
 ### CI Coverage Gate
 

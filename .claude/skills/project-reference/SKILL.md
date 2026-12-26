@@ -9,7 +9,7 @@ Lookup material for build commands, the verification cadence, architecture, envi
 
 ## Tilt resources & operational rules
 
-**Tilt is always running and continuously rebuilds on file changes.** Do NOT run `cargo build`, `cargo clippy`, `cargo test -p phase-engine`, `pnpm run type-check`, or `pnpm lint` directly — they compete for cargo target locks. Check Tilt logs instead.
+**When Tilt is running for your checkout, it rebuilds on file changes.** Then do NOT run `cargo build`, `cargo clippy`, `cargo test -p phase-engine`, `pnpm run type-check`, or `pnpm lint` directly — they compete for cargo target locks. Check Tilt logs instead.
 
 **Available Tilt resources** (defined in `Tiltfile`):
 | Resource | What it does | Triggers on |
@@ -207,10 +207,10 @@ feed-scraper    — Metagame deck scraper (MTGGoldfish)
 - **`types/`** — Game state types: `GameState`, `GameAction`, `GameEvent`, `GameObject`, `ManaPool`. The definition types (`Phase`, `Zone`, abilities, triggers, statics, replacements, keywords, cards) live in `crates/phase-ast/src/types/`. All types use `serde` for serialization across the WASM boundary.
 - **`game/engine.rs`** — Main `apply(state, action) -> ActionResult` function. Pure reducer pattern: takes game state + action, returns events + new waiting_for state.
 - **`game/`** — Game logic modules (turns, priority, stack, combat, SBA, targeting, mana, layers, triggers, replacement, static abilities, zones, casting, etc.). `ls crates/engine/src/game/` for the full set.
-- **`game/effects/`** — One module per effect handler (deal_damage, counter, draw, destroy, bounce, change_zone, etc.). New effects are added as modules here following the existing handler pattern. `ls crates/engine/src/game/effects/` for the full set.
+- **`game/effects/`** — One module per effect handler (deal_damage, counter, draw, destroy, bounce, change_zone, etc.). To add one, use `/add-engine-effect`. `ls crates/engine/src/game/effects/` for the full set.
 - **Parser** (`crates/phase-parser/src/parser/`) — Oracle text parser: converts MTGJSON Oracle text into typed `AbilityDefinition` structs. Main dispatcher in `oracle.rs`, with specialized sub-parsers (`oracle_effect/`, `oracle_trigger.rs`, `oracle_static/`, `oracle_replacement.rs`, `oracle_cost.rs`, `oracle_keyword.rs`, `oracle_casting.rs`, `oracle_class.rs`, `oracle_saga.rs`, etc.). **`oracle_nom/`** is the shared nom 8.0 combinator foundation — all parser branches delegate atomic and structural parsing operations to these combinators. `dispatch_line_nom` in `oracle.rs` is the primary dispatch path for lines not caught by earlier priority checks. See `.claude/skills/oracle-parser/SKILL.md` for the authoritative parser reference.
 - **`ai_support/`** — Engine-side AI support: `legal_actions()` generates validated candidate actions for all `WaitingFor` states. Lives in the engine crate so both WASM and server consumers share the same logic.
-- **`database/`** — Card database. `CardDatabase::load_json(mtgjson_path)` loads MTGJSON; `CardDatabase::from_export(path)` loads the pre-built `card-data.json` used at runtime by WASM and server.
+- **`database/`** — Card database. `CardDatabase::from_mtgjson(path)` loads MTGJSON; `CardDatabase::from_export(path)` loads the pre-built `card-data.json` used at runtime by WASM and server.
 
 ### Card Data Format (`data/`)
 
@@ -219,13 +219,13 @@ feed-scraper    — Metagame deck scraper (MTGGoldfish)
 
 ### WASM Bridge (`crates/engine-wasm/`)
 
-Thin layer using `wasm-bindgen` + `serde-wasm-bindgen`. Thread-local `RefCell<Option<GameState>>` holds game state. Key exports: `initialize_game()`, `submit_action()`, `get_game_state()`, `get_ai_action()`. Uses `tsify` for TypeScript type generation.
+Thin layer using `wasm-bindgen` + `serde-wasm-bindgen`. Thread-local `RefCell<Option<GameState>>` holds game state. Key exports: `initialize_game()`, `submit_action()`, `get_game_state()`, `get_ai_action_proposal()`. Uses `tsify` for TypeScript type generation.
 
 ### AI Engine (`crates/phase-ai/`)
 
 Difficulty levels: `VeryEasy` (random) → `Easy` (basic heuristics) → `Medium` (combat-aware, 2-depth search) → `Hard` → `VeryHard` (deterministic best-move). Platform-aware budgeting reduces search limits on WASM vs native.
 
-Key modules: `legal_actions`, `combat_ai` (attackers/blockers), `eval` (state/creature evaluation), `search` (minimax-like), `card_hints` (play-now hints for UI).
+Key modules (legal actions come from the engine's `ai_support/`): `combat_ai` (attackers/blockers), `eval` (state/creature evaluation), `search` (minimax-like), `card_hints` (play-now hints for UI).
 
 ### Multiplayer Server (`crates/phase-server/`, `crates/server-core/`)
 
@@ -233,18 +233,18 @@ Axum WebSocket server with lobby management. Protocol uses discriminated unions:
 - **`ClientMessage`** — `CreateGameWithSettings`, `JoinGameWithPassword`, `Action`, `Reconnect`, `Concede`, `Emote`, `SubscribeLobby`
 - **`ServerMessage`** — `GameCreated`, `GameStarted`, `StateUpdate`, `OpponentDisconnected`, `GameOver`, `LobbyUpdate`, `PlayerCount`
 
-State is filtered per-player (`filter_state_for_player`) to hide opponent's hand/library. Disconnected players get a 10-second reconnect grace period.
+The engine filters state for each viewer (`game/visibility.rs::filter_state_for_viewer`); the server and the browser call it and add nothing. Disconnected players get a reconnect grace period (120 seconds by default).
 
 ### React Frontend (`client/src/`)
 
 **The frontend is strictly a display layer.** It receives fully-resolved state from the engine and renders it. It must not compute derived game values, filter game objects by rules logic, or infer anything the engine should provide. If a component needs data the engine doesn't currently expose, the fix is to add it to the engine's output — not to compute it client-side.
 
-- **`adapter/`** — Transport-agnostic `EngineAdapter` interface with five implementations:
+- **`adapter/`** — Transport-agnostic `EngineAdapter` interface, implemented by:
   - `WasmAdapter` — Direct WASM calls (browser/PWA), serialized through async queue
-  - `TauriAdapter` — Tauri IPC (desktop), dynamically imported to avoid bundling in web
+  - `ReplayAdapter` — plays back a recorded game
   - `WebSocketAdapter` — WebSocket to phase-server (multiplayer), with reconnection (3 attempts)
   - `P2PHostAdapter` / `P2PGuestAdapter` — WebRTC peer-to-peer via PeerJS
-  - `createAdapter()` auto-detects platform (Tauri vs browser)
+  - `ServerDraftAdapter` — server-hosted drafts and their matches
 - **`stores/`** — Zustand stores (`gameStore`, `uiStore`, `animationStore`, `multiplayerStore`, `preferencesStore`).
 - **`components/`** — React components organized by domain (board, card, combat, hand, lobby, stack, targeting, zone, etc.). `ls client/src/components/` for the full set.
 - **`services/`** — Scryfall image fetching, IndexedDB image cache, deck parsing/compatibility, metagame feeds, game persistence, Tauri sidecar.
@@ -256,7 +256,6 @@ State is filtered per-player (`filter_state_for_player`) to hide opponent's hand
 - **Discriminated unions everywhere**: Rust `enum` with `#[serde(tag = "type", content = "data")]` maps to TS `{ type: string; data: ... }` unions. See `GameAction`, `GameEvent`, `WaitingFor` in `adapter/types.ts`.
 - **Persistent-container hot fields**: Hot `GameState` zones use `im` (15.x, `Arc`-backed HAMT/RRB) so `GameState::clone()` is O(log n) structural share instead of deep-copy. `im` is re-exported as `engine::im`. Writes use `push_back`/`pop_back`/`iter_mut` (not std `Vec`'s `push`/`pop`/`values_mut`). Caveat: `im::Vector::truncate(n)` panics if `n > len` — guard the length or use `im_ext` helpers. Backing choice is localized to `types/game_state.rs` + `types/player.rs`.
 - **Event-driven updates**: `submit_action()` returns `ActionResult { events, waiting_for }`. The frontend processes events for animations/logging, then updates state.
-- **AI is player 1**: In WASM mode, `get_ai_action()` always computes for `PlayerId(1)`.
 
 ## Environment Variables
 
@@ -332,9 +331,7 @@ git push origin main --follow-tags    # Push the release commit + tag
 
 ## CI
 
-GitHub Actions runs two parallel jobs:
-1. **Rust**: fmt → clippy → test → coverage-report → tarpaulin → WASM build → wasm-bindgen → wasm-opt → size report
-2. **Frontend**: pnpm install → lint → type-check → test with coverage
+The jobs are in `.github/workflows/ci.yml`. The architecture gates run in the "Rust lint" job.
 
 ## Planning
 

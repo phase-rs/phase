@@ -82,11 +82,11 @@ For executable examples, use the named production-entry recipes in [card-test](.
 ### Phase 2 — Effect Resolver
 
 - [ ] **`crates/engine/src/game/effects/<name>.rs` — resolver**
-  Compute legal choices and either deliver immediately or set the appropriate `WaitingFor`. Trace `effects/scry.rs::resolve` for replacement-aware delivery and pause handling. Keep completion events at the analogous delivery/completion authority; opening a prompt is not proof that its action completed.
+  Compute legal choices and either deliver immediately or set the appropriate `WaitingFor`. Return an `EffectStep` ([add-engine-effect](../add-engine-effect/SKILL.md) Phase 2). Trace `effects/roll_die.rs::resolve_step`, which either finishes or opens `DieKeepChoice` and reports `Waiting`. Keep completion events at the analogous delivery/completion authority; opening a prompt is not proof that its action completed.
 
 - [ ] **`crates/engine/src/game/effects/mod.rs` — wire resolver + continuation match**
   Two changes:
-  1. Add `Effect::YourEffect { .. } => your_module::resolve(state, ability, events)` to `resolve_effect()`
+  1. Add an arm to `resolve_effect_node()` that returns an `EffectStep` whose progress is `Waiting` while the prompt is open. See [add-engine-effect](../add-engine-effect/SKILL.md) Phase 2
   2. Classify the new pause in `waits_for_resolution_choice` and trace the applicable `resolve_ability_chain` parking branch. Reuse its frame/context handling rather than adding a parallel continuation slot.
 
 ### Phase 3 — Engine Handler
@@ -97,13 +97,13 @@ For executable examples, use the named production-entry recipes in [card-test](.
 ### Phase 4 — AI Legal Actions
 
 - [ ] **`crates/engine/src/ai_support/candidates.rs` — candidate action generation**
-  Legal action generation now lives in the engine crate (`engine::ai_support`), not in `phase-ai`. The entry point is `engine::ai_support::legal_actions(state)` which calls `candidate_actions()`. Add a match arm generating all legal responses for your `WaitingFor` variant:
+  Legal action generation now lives in the engine crate (`engine::ai_support`), not in `phase-ai`. The entry point is `engine::ai_support::legal_actions(state)` which calls `candidate_actions()`. Add a match arm generating the responses for your `WaitingFor` variant. `legal_actions()` then checks each candidate against the engine, so do not write a second legality check:
 
   ```rust
-  WaitingFor::YourChoice { cards, .. } => {
-      // Generate all valid selections the AI could make
-      cards.iter().map(|&id| GameAction::YourResponse { selection: id }).collect()
-  }
+  WaitingFor::YourChoice { player, cards, .. } => cards
+      .iter()
+      .map(|&id| candidate(GameAction::YourResponse { selection: id }, TacticalClass::Selection, Some(*player)))
+      .collect(),
   ```
 
   Consider:
@@ -145,14 +145,14 @@ For executable examples, use the named production-entry recipes in [card-test](.
 - [ ] Empty/decline test: for optional choices or "up to" selections, submit the empty choice through the real `GameAction` path and verify tracked sets, continuations, and final `waiting_for` state are correct.
 - [ ] Tracked-set test: if the choice feeds "those", "them", "this way", or a downstream tracked-set consumer, publish or clear a fresh tracked set on first choice resolution, including all-decline/empty paths, or prove no tracked-set consumer exists.
 - [ ] Resume-state test: verify downstream continuations execute and priority / next waiting state is restored; do not only assert that the pending queue was cleared.
-- [ ] AI test: `get_legal_actions()` returns valid options for the waiting state
+- [ ] AI test: `legal_actions()` returns valid options for the waiting state
 - [ ] Verify through the caller's existing workflow. Under `engine-implementer`, use its executor's preparatory checks and Step 5 candidate checks; standalone, use [project-reference](../project-reference/SKILL.md) for the applicable verification commands and Tilt ownership. Do not run an additional full build from this checklist.
 
 ---
 
 ## Extending ChoiceType (Named Choice System)
 
-The `NamedChoice` system is a well-contained interactive pattern with low blast radius for adding new choice types. Current `ChoiceType` variants: `CreatureType`, `Color`, `OddOrEven`, `BasicLandType`, `CardType`, `CardName`, `NumberRange { min, max }`, `Labeled { options }`, `LandType`, `Opponent`, `Player`, `TwoColors`.
+The `NamedChoice` system is a well-contained interactive pattern with low blast radius for adding new choice types.
 
 ### Architecture (all touchpoints)
 
@@ -161,7 +161,7 @@ The `NamedChoice` system is a well-contained interactive pattern with low blast 
 | 1 | `crates/phase-ast/src/types/ability.rs` — `ChoiceType` enum | Add variant with typed fields |
 | 2 | `crates/engine/src/game/effects/choose.rs` — `compute_options()` | Add match arm to generate options for the new variant |
 | 3 | `crates/engine/src/game/engine_resolution_choices.rs` — `ChooseOption` handler | May need custom validation (e.g., NumberRange validates parsed u8 in range) |
-| 4 | `client/src/adapter/types.ts` | Already generic (`choice_type: string`, `options: string[]`) — **no change needed** |
+| 4 | `client/src/adapter/types.ts` | Already generic (`choice_type: string \| Record<string, unknown>`, `options: string[]`) — **no change needed** |
 | 5 | `client/src/components/modal/NamedChoiceModal.tsx` | Add rendering branch only if the existing button grid / card-name search is insufficient |
 | 6 | `client/src/components/modal/NamedChoiceModal.tsx` — `CHOICE_TYPE_TITLE_KEYS` | Map the new ChoiceType key → an i18n leaf (e.g. `Keyword: "keyword"`). The title renders via `t(\`namedChoice.title.${leaf}\`)`, so also add `namedChoice.title.<leaf>` to `client/src/i18n/locales/en/game.json`. Never hardcode the label. |
 | 7 | `crates/engine/src/ai_support/candidates.rs` — `NamedChoice` arm | Already generates one action per option — works for any choice type with populated options |
@@ -170,109 +170,25 @@ The `NamedChoice` system is a well-contained interactive pattern with low blast 
 
 ### Key design decisions
 
-- **`last_named_choice: Option<String>`** stores the result for continuations. For `NumberRange`, the stored string is the number as text (e.g., `"3"`). Continuations parse it as needed. This avoids changing the continuation protocol.
+- **`last_named_choice: Option<ChoiceValue>`** stores the typed result for continuations.
 - **Frontend `options: Vec<String>`** — for `NumberRange`, `compute_options()` generates `["0", "1", "2", ..., "7"]`. The current `ButtonGrid` renderer already works; a dedicated number input is optional UX polish, not required.
 - **`Labeled { options }` carries its options in the enum variant** — unlike `Color` or `CreatureType` where options are hardcoded in `compute_options()`, `Labeled` options come from the parser (card-specific text like "fame" / "fortune").
-- **Multiplayer filtering**: No changes needed — `NamedChoice` is public information, not filtered by `filter_state_for_player()`.
+- **Multiplayer filtering**: the options are public. `visibility.rs::filter_state_for_viewer` removes the prompt's source context, and hides a secretly chosen number until a card reveals it. A choice made in secret needs the same treatment there.
 - **`source_id` / `persist`**: Existing mechanism for storing choice on the source object via `ChosenAttribute`. New choice types may not need persistence — use `persist: false` unless the choice must be remembered across turns.
 
 ---
 
 ## Interactive Replacement Effects
 
-When a replacement effect (not a regular effect) needs player input, the pattern is different because the choice must happen **before the zone change** (see `add-replacement-effect` skill, Interactive Replacements section).
-
-The key difference:
-- **Regular interactive effect**: resolver sets WaitingFor, engine handler resumes via continuation
-- **Interactive replacement**: the replacement pipeline pauses, stores the pending `ProposedEvent`, waits for choice, then executes the zone change with the choice applied
-
-For interactive replacements, you need to:
-1. Add WaitingFor + GameAction as above
-2. Instead of an effect resolver, modify the replacement pipeline in `replacement.rs` to detect and pause
-3. In `engine.rs`, handle the response by applying the choice, then resuming the stored zone change
-4. This is more complex — see `add-replacement-effect` skill for the full pattern
+When a replacement effect needs player input, the choice is made before the event happens (CR 614.12a for a permanent entering). It does not use the continuation pattern: see `add-replacement-effect` § "Interactive Replacements".
 
 ---
 
-## Reference: Existing Interactive Effects
+## Existing Interactive Effects
 
-### Card Selection Effects (reuse `GameAction::SelectCards`)
+Read the `WaitingFor` enum in `types/game_state.rs`, or `data/engine-inventory.json` (run `cargo engine-inventory`), for the current list.
 
-| Effect | WaitingFor | Complexity |
-|--------|-----------|------------|
-| **Scry** | `ScryChoice { player, cards }` | Simple — binary per-card (top/bottom) |
-| **Dig** | `DigChoice { player, cards, keep_count }` | Medium — select exactly N cards |
-| **Surveil** | `SurveilChoice { player, cards }` | Simple — binary per-card (library/graveyard) |
-| **RevealHand** | `RevealChoice { player, cards, filter }` | Medium — select from filtered set, clears revealed state after |
-| **SearchLibrary** | `SearchChoice { player, cards, count }` | Complex — filter library, "fail to find" rule, multi-card select |
-| **Discover** | `DiscoverChoice { player, cards, discover_value }` | Medium — exile from top until CMC ≤ discover value, cast or put in hand |
-| **Connive** | `ConniveDiscard { player, cards, count }` | Medium — discard after draw |
-| **ChooseFromZone** | `ChooseFromZoneChoice { player, cards, count, zone }` | Medium — generic zone card selection |
-| **ManifestDread** | `ManifestDreadChoice { player, cards }` | Simple — select card from top to manifest |
-| **DiscardToHandSize** | `DiscardChoice { player, cards, count }` | Simple — select cards to discard down |
-| **Proliferate** | `ProliferateChoice { player, permanents }` | Medium — select permanents to add counters |
-
-### Targeting & Combat
-
-| Effect | WaitingFor | Complexity |
-|--------|-----------|------------|
-| **TargetSelection** | `TargetSelection { player, pending_cast, legal_targets }` | Complex — spell/ability targeting |
-| **MultiTargetSelection** | `MultiTargetSelection { player, slots, ... }` | Complex — multi-slot targeting |
-| **TriggerTargetSelection** | `TriggerTargetSelection { player, trigger_index, ... }` | Complex — trigger target selection |
-| **DeclareAttackers** | `DeclareAttackers { player, legal_attackers }` | Complex — combat phase |
-| **DeclareBlockers** | `DeclareBlockers { player, legal_blockers }` | Complex — combat phase |
-| **AssignCombatDamage** | `AssignCombatDamage { player, assignments }` | Complex — damage assignment order |
-| **EquipTarget** | `EquipTarget { player, equipment_id, legal_targets }` | Simple — target for equip |
-| **CopyRetarget** | `CopyRetarget { player, copy_id, ... }` | Medium — retarget copied spell |
-
-### Named & Modal Choices
-
-| Effect | WaitingFor | GameAction | Complexity |
-|--------|-----------|------------|------------|
-| **NamedChoice** | `NamedChoice { player, choice_type, options }` | `ChooseOption` | Medium — creature type, color, etc. |
-| **ModeChoice** | `ModeChoice { player, modal, pending_cast }` | `SelectModes` | Medium — spell modal selection |
-| **AbilityModeChoice** | `AbilityModeChoice { player, modal, source_id, ... }` | `SelectModes` | Medium — activated/triggered modal |
-| **Replacement** | `ReplacementChoice { player, count, descriptions }` | `ChooseReplacement` | Simple — index-based selection |
-| **TopOrBottom** | `TopOrBottomChoice { player, card }` | `ChooseTopOrBottom` | Simple — binary choice |
-| **ChooseRingBearer** | `ChooseRingBearer { player, legal_targets }` | `SelectTargets` | Simple — ring bearer selection |
-| **ChooseLegend** | `ChooseLegend { player, legends }` | `SelectCards` | Simple — legend rule |
-
-### Cost & Payment
-
-| Effect | WaitingFor | GameAction | Complexity |
-|--------|-----------|------------|------------|
-| **ManaPayment** | `ManaPayment { player }` | Mana declaration | Medium — X costs |
-| **OptionalCost** | `OptionalCostChoice { player, costs, ... }` | `ChooseOptionalCosts` | Medium — kicker, additional costs |
-| **DefilerPayment** | `DefilerPayment { player, life_per_pip, ... }` | `DefilerDecision` | Medium — pay life instead of mana |
-| **WarpCost** | `WarpCostChoice { player, options, ... }` | `SelectWarpCost` | Medium — alternative cost choice |
-| **UnlessPayment** | `UnlessPayment { player, cost, ... }` | `PayUnlessCost` | Medium — "unless you pay" |
-| **DiscardForCost** | `DiscardForCost { player, cards, ... }` | `SelectCards` | Medium — discard as cost |
-| **SacrificeForCost** | `SacrificeForCost { player, candidates, ... }` | `SelectCards` | Medium — sacrifice as cost |
-| **ExileFromGraveyardForCost** | `ExileFromGraveyardForCost { player, cards, ... }` | `SelectCards` | Medium — exile from yard as cost |
-| **HarmonizeTapChoice** | `HarmonizeTapChoice { player, candidates, ... }` | `SelectCards` | Medium — tap creature for cost |
-| **WardDiscard** | `WardDiscardChoice { player, ... }` | `SelectCards` | Simple — ward discard cost |
-| **WardSacrifice** | `WardSacrificeChoice { player, ... }` | `SelectCards` | Simple — ward sacrifice cost |
-
-### Optional & Opponent Choices
-
-| Effect | WaitingFor | GameAction | Complexity |
-|--------|-----------|------------|------------|
-| **OptionalEffect** | `OptionalEffectChoice { player, description }` | `ChooseOptionalEffect` | Simple — "you may" effects |
-| **OpponentMay** | `OpponentMayChoice { player, description, ... }` | `ChooseOptionalEffect` | Simple — opponent "may" |
-| **AdventureCast** | `AdventureCastChoice { player, card_id }` | `ChooseAdventureCast` | Simple — cast adventure side |
-| **CopyTarget** | `CopyTargetChoice { player, copy_id, legal_targets }` | `SelectTargets` | Medium — what to copy |
-| **CompanionReveal** | `CompanionReveal { player, companion_id }` | `RevealCompanion` | Simple — companion revelation |
-
-### Game Structure
-
-| Effect | WaitingFor | Complexity |
-|--------|-----------|------------|
-| **Mulligan** | `MulliganDecision { player }` | Simple — keep/mulligan (bottoming is a `MulliganDecisionPhase::BottomCards` sub-phase of the same variant) |
-| **Sideboard** | `BetweenGamesSideboard { player, ... }` | Medium — sideboard swaps |
-| **PlayDraw** | `BetweenGamesChoosePlayDraw { player }` | Simple — play/draw choice |
-| **GameOver** | `GameOver { winners }` | Terminal state |
-
-Note how many effects reuse `GameAction::SelectCards` — only create a new `GameAction` variant if the response shape is genuinely different (e.g., `ChooseOption` for string responses, `SelectModes` for index-based selection).
+Many effects reuse `GameAction::SelectCards` — only create a new `GameAction` variant if the response shape is genuinely different (e.g., `ChooseOption` for a named option, `SelectModes` for index-based selection).
 
 ---
 
@@ -299,7 +215,6 @@ After completing work using this skill:
 
 1. **Verify references** with the check below
 2. **Update if stale**: function names, file paths, or enum variants that moved
-3. **Add new patterns**: if you added a new interactive effect, add it to the reference table
 
 ### Verification
 
@@ -308,7 +223,7 @@ rg -q "fn resolve_ability_chain" crates/engine/src/game/effects/mod.rs && \
 rg -q "pub fn park_ability_continuation" crates/engine/src/types/game_state.rs && \
 rg -q "fn finish_with_continuation" crates/engine/src/game/engine_resolution_choices.rs && \
 rg -q "fn resume_pending_continuation_if_priority" crates/engine/src/game/engine.rs && \
-rg -q "fn resolve_effect" crates/engine/src/game/effects/mod.rs && \
+rg -q "fn resolve_effect_node" crates/engine/src/game/effects/mod.rs && \
 rg -q "fn legal_actions" crates/engine/src/ai_support/mod.rs && \
 rg -q "fn acting_player" crates/server-core/src/session.rs && \
 rg -q "enum WaitingFor" crates/engine/src/types/game_state.rs && \

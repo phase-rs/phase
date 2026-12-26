@@ -157,7 +157,7 @@ Run when wrapping up or at a natural stopping point (queue empty, pattern family
 cargo fmt --all
 
 # Prefer Tilt when it's running; fall back to direct cargo when it isn't.
-# (See CLAUDE.md § "Canonical verification pattern" for the template.)
+# (See the `project-reference` skill § "Verification cadence (risk-scaled)".)
 if tilt get uiresource clippy >/dev/null 2>&1; then
   ./scripts/tilt-wait.sh --timeout 240 clippy test-engine card-data
 else
