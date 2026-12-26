@@ -8,7 +8,7 @@
 // State: the joined game's own WebSocket adapter, board and animation overlay. Playwright sends the server's frames and never
 // answers the new face's picture, so each wait lasts its whole 1.5 s. Card types and stats are the printed ones.
 import { readFileSync } from "node:fs";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { openOnlineFixture } from "./onlineGameFixture";
 
 function readContract(name: string): Record<string, unknown> {
@@ -27,17 +27,68 @@ const BOOMERANG = 210;
 const FOREST = 300;
 const TOWNSHIP = "Hanweir, the Writhing Township";
 const TRICKSTER = "Coral Trickster";
+const ARLINN_FRONT = "Arlinn Kord";
+const ARLINN_BACK = "Arlinn, Embraced by the Moon";
+const ARLINN_ORACLE = "6bb7d0df-7a9f-4e17-8c31-7628c4b12356";
+const printedRefs = {
+  "Hanweir Battlements": "0e735ba6-7fd1-4d12-b20c-21525dc1e2b5",
+  "Hanweir Garrison": "7cb29569-48e1-4782-9906-fad155ebfafe",
+  [TOWNSHIP]: "f4905c40-003e-4992-b8d7-3f07ba09c686",
+  [TRICKSTER]: "11a163cc-ade3-4b55-b50e-3b3bf7e1962c",
+  Rancor: "9d2d6479-531c-4ce1-b52b-00e36fa63b64",
+  Indestructibility: "9aaa0a28-e342-48bd-8f59-0cd289491f98",
+};
+const printedRef = (name: keyof typeof printedRefs) => ({ oracle_id: printedRefs[name], face_name: name });
+const noCost = { type: "NoCost" };
+const cost = (generic: number, ...shards: string[]) => ({ type: "Cost", shards, generic });
+const tricksterMorph = { Morph: cost(0, "Blue") };
 
 function permanent(id: number, name: string, coreType: "Land" | "Creature" | "Enchantment" | "Planeswalker" | "Instant", subtypes: string[], stats: [number, number] | null, overrides: Record<string, unknown> = {}) {
   const types = { supertypes: [], core_types: [coreType], subtypes };
   const [power, toughness] = stats ?? [null, null];
+  const manaCost = name === TRICKSTER ? cost(1, "Blue") : noCost;
+  const ref = Object.hasOwn(printedRefs, name) ? printedRef(name as keyof typeof printedRefs) : null;
+  const keywords = name === TRICKSTER ? [tricksterMorph] : [];
   return {
     ...nativeObjectDefaults, id, card_id: id, owner: 0, controller: 0, zone: "Battlefield", name, base_name: name,
     card_types: types, base_card_types: types, power, base_power: power, toughness, base_toughness: toughness,
-    color: [], base_color: [], keywords: [], base_keywords: [], timestamp: 1, entered_battlefield_turn: 0, incarnation: 1,
+    color: [], base_color: [], keywords, base_keywords: keywords, timestamp: 1, entered_battlefield_turn: 1, incarnation: 1,
+    mana_cost: manaCost, base_mana_cost: manaCost, printed_ref: ref, base_printed_ref: ref, display_source: "Card", face_down: false,
     // The server marks each card the viewer may see; a card without it has no name or face to show.
     display_visible_to_viewer: true, ...overrides,
   };
+}
+
+const townshipTypes = { supertypes: ["Legendary"], core_types: ["Creature"], subtypes: ["Eldrazi", "Ooze"] };
+const townshipFace = {
+  name: TOWNSHIP, card_types: townshipTypes, power: 7, toughness: 4, loyalty: null,
+  color: [], mana_cost: noCost, keywords: ["Trample", "Haste"], printed_ref: printedRef(TOWNSHIP),
+  layout_kind: "Meld", abilities: [], trigger_definitions: [], replacement_definitions: [], static_definitions: [],
+};
+const battlements = permanent(CARD, "Hanweir Battlements", "Land", [], null, { back_face: townshipFace });
+const garrison = permanent(PARTNER, "Hanweir Garrison", "Creature", ["Human", "Soldier"], [2, 3], {
+  color: ["Red"], base_color: ["Red"], mana_cost: cost(2, "Red"), base_mana_cost: cost(2, "Red"),
+  back_face: townshipFace,
+});
+// The result's display identity comes from the meld layer. Neither component transforms.
+const township = (overrides: Record<string, unknown> = {}) => permanent(CARD, TOWNSHIP, "Creature", ["Eldrazi", "Ooze"], [7, 4], {
+  ...battlements, ...townshipFace, incarnation: 2, transformed: false, merge_kind: "Meld",
+  merged_components: [CARD, PARTNER], entered_battlefield_turn: 21, ...overrides,
+});
+
+function faceDownTrickster(withRancor = false) {
+  return permanent(CARD, TRICKSTER, "Creature", [], [2, 2], {
+    face_down: true, face_down_cause: "Morph", mana_cost: noCost, base_mana_cost: noCost,
+    base_keywords: [], keywords: withRancor ? ["Trample"] : [],
+    power: withRancor ? 4 : 2, attachments: withRancor ? [RANCOR] : [],
+    // The controller's view retains the printed identity while the public body is a colorless 2/2.
+    back_face: {
+      name: TRICKSTER, power: 2, toughness: 1, loyalty: null, color: ["Blue"], mana_cost: cost(1, "Blue"),
+      card_types: { supertypes: [], core_types: ["Creature"], subtypes: ["Merfolk", "Rogue"] },
+      keywords: [tricksterMorph], printed_ref: printedRef(TRICKSTER),
+      abilities: [], trigger_definitions: [], replacement_definitions: [], static_definitions: [],
+    },
+  });
 }
 
 const lands = ["Forest", "Island", "Swamp", "Mountain", "Plains"].map((name, index) => {
@@ -51,14 +102,15 @@ const lands = ["Forest", "Island", "Swamp", "Mountain", "Plains"].map((name, ind
 function boardState(cards: ReturnType<typeof permanent>[], choosing: boolean) {
   const objects = [...cards, ...lands];
   const legal = objects.map(({ id }) => ({ Object: id }));
-  const trickster = choosing ? cards.find((card) => card.name === TRICKSTER) : undefined;
+  const trickster = choosing ? cards.find((card) => card.name === TRICKSTER && !card.face_down) : undefined;
   const casting = choosing && !trickster;
-  const blueBlue = { type: "Cost", shards: ["Blue", "Blue"], generic: 0 };
+  const blueBlue = cost(0, "Blue", "Blue");
   const boomerang = permanent(BOOMERANG, "Boomerang", "Instant", [], null, {
     zone: "Hand", entered_battlefield_turn: null, color: ["Blue"], base_color: ["Blue"],
     mana_cost: blueBlue, base_mana_cost: blueBlue,
   });
-  const onBoard = casting ? [...objects, boomerang] : objects;
+  const absorbed = cards.some((card) => card.name === TOWNSHIP) ? [{ ...garrison, incarnation: 2 }] : [];
+  const visibleObjects = [...objects, ...absorbed, ...(casting ? [boomerang] : [])];
   const turnedFaceUp = trickster && {
     type: "TurnedFaceUp", data: { object_id: trickster.id, incarnation: trickster.incarnation, zone: "Battlefield" },
   };
@@ -66,12 +118,12 @@ function boardState(cards: ReturnType<typeof permanent>[], choosing: boolean) {
   const selection = { current_slot: 0, selected_slots: [], current_legal_targets: legal };
   return {
     ...nativeDefaults,
-    rng_seed: 1, turn_number: 3, active_player: 0, phase: "PreCombatMain",
+    rng_seed: 1, turn_number: 21, active_player: 0, phase: "PreCombatMain",
     players: [0, 1].map((id) => ({
       ...nativePlayerDefaults, id, life: 20, library: [], hand: casting && id === 0 ? [BOOMERANG] : [], graveyard: [],
     })),
     seat_order: [0, 1],
-    objects: Object.fromEntries(onBoard.map((object) => [object.id, object])),
+    objects: Object.fromEntries(visibleObjects.map((object) => [object.id, object])),
     battlefield: objects.map((object) => object.id),
     // CR 601.2a puts the announced spell on the stack. The engine shows it as a provisional stack entry
     // and leaves the card in its origin zone until the cast is final.
@@ -111,7 +163,7 @@ interface Box { x: number; y: number; width: number; height: number }
 /** One frame of the card's tile, from its update on. */
 interface Frame { stage: "waiting" | "sliding" | "rest"; box: Box; hit: boolean }
 /** What a press of the mouse met. */
-interface Press { waiting: boolean; sliding: boolean; oldFace: boolean; outline: string | null }
+interface Press { waiting: boolean; sliding: boolean; oldFace: boolean; outline: string | null; copyOpacity: string | null }
 type Seen = Window & { __frames: Frame[]; __presses: Press[] };
 
 /** Records the tile in every frame, and holds the sliding picture shortly after its start until `play` is called on it. */
@@ -137,11 +189,13 @@ async function watchTile(page: Page, incarnation: number) {
     document.addEventListener("click", () => {
       const tile = tileOf();
       const outline = tile?.querySelector<HTMLElement>(":scope > [data-card-affordance-highlight]");
+      const copy = tile?.querySelector(":scope > .card-turn-copy");
       seen.__presses.push({
         waiting: tile?.hasAttribute("data-tile-unpainted") ?? false,
         sliding: tile?.hasAttribute("data-tile-landing") ?? false,
         oldFace: tile?.hasAttribute("data-card-turning") ?? false,
         outline: outline ? getComputedStyle(outline).opacity : null,
+        copyOpacity: copy ? getComputedStyle(copy).opacity : null,
       });
     }, true);
     // Runs once the frame that starts the slide is done, before it is painted.
@@ -160,21 +214,45 @@ async function watchTile(page: Page, incarnation: number) {
 const frames = (page: Page) => page.evaluate(() => (window as unknown as Seen).__frames);
 const presses = (page: Page) => page.evaluate(() => (window as unknown as Seen).__presses);
 
+const hostTile = `[data-permanent-card="${CARD}"]`;
+const auraTile = `[data-permanent-card="${RANCOR}"]`;
+const slowPictureId = "00000000-0000-4000-8000-000000000000";
+const arlinnArtId = "b37aa12c-a6b3-4cf8-b5a4-0a999ff12d02";
+const imageFace = (id: string, side: "front" | "back" = "front") => ({
+  normal: `https://cards.scryfall.io/normal/${side}/${id[0]}/${id[1]}/${id}.jpg`,
+  art_crop: `https://cards.scryfall.io/art_crop/${side}/${id[0]}/${id[1]}/${id}.jpg`,
+});
+
 /** Joins the game, with the picture of `slow` never answered. */
 async function join(page: Page, state: Record<string, unknown>, slow: string) {
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.emulateMedia({ reducedMotion: "no-preference" });
-  const names = [slow, "Hanweir Battlements", "Hanweir Garrison", "Forest", "Island", "Swamp", "Mountain", "Plains", "Boomerang"];
-  const images = Object.fromEntries(names.map((name, index) => [name.toLowerCase(), {
-    name, mana_cost: "", cmc: 0, type_line: "", colors: [], color_identity: [], keywords: [],
-    oracle_id: `00000000-0000-4000-8000-00000000000${index}`, face_names: [name.toLowerCase()],
-    faces: [{
-      normal: `https://cards.scryfall.io/normal/front/0/0/${index}.jpg`,
-      art_crop: `https://cards.scryfall.io/art_crop/front/0/0/${index}.jpg`,
-    }],
-  }]));
+  const imageRecord = (oracle_id: string, names: string[], faces: ReturnType<typeof imageFace>[], colors: string[] = []) => ({
+    name: names.join(" // "), mana_cost: "", cmc: 0, type_line: "", colors, color_identity: colors, keywords: [],
+    oracle_id, face_names: names.map((name) => name.toLowerCase()), faces, layout: "normal",
+  });
+  const records = [
+    ...Object.entries(printedRefs).map(([name, id]) => imageRecord(id, [name], [imageFace(name === slow ? slowPictureId : id)])),
+    ...["Forest", "Island", "Swamp", "Mountain", "Plains", "Boomerang"].map((name, index) => {
+      const id = `00000000-0000-4000-8000-00000000001${index}`;
+      return imageRecord(id, [name], [imageFace(id)]);
+    }),
+  ];
+  if (slow === ARLINN_BACK) {
+    records.push({
+      ...imageRecord(ARLINN_ORACLE, [ARLINN_FRONT, ARLINN_BACK], [imageFace(arlinnArtId), imageFace(arlinnArtId, "back")], ["R", "G"]),
+      layout: "transform", mana_cost: "{2}{R}{G}", cmc: 4, type_line: "Legendary Planeswalker — Arlinn",
+    });
+  }
+  // Match the generated catalog: a canonical oracle key and name aliases that share one record.
+  const images = Object.fromEntries(records.flatMap((record) => [
+    [record.oracle_id, record], [record.name.toLowerCase(), record], [record.face_names[0], record],
+  ]));
+  const requests = new Set<string>();
+  page.on("request", (request) => { requests.add(request.url()); });
   await page.route("https://{cards,backs}.scryfall.io/**", (route) => (
-    /\/0\/0\/0\.jpg/.test(route.request().url())
+    route.request().url().endsWith(`/${slowPictureId}.jpg`)
+    || (slow === ARLINN_BACK && route.request().url().includes(`/back/b/3/${arlinnArtId}.jpg`))
       ? undefined
       : route.fulfill({
           contentType: "image/svg+xml",
@@ -192,7 +270,7 @@ async function join(page: Page, state: Record<string, unknown>, slow: string) {
   // Let the board's entrance settle.
   await page.waitForTimeout(1500);
   const picks = () => online.actions.flatMap(({ action }) => (action.type === "ChooseTarget" && action.data.target ? [action.data.target] : []));
-  return { ...online, picks };
+  return { ...online, picks, requests };
 }
 
 /** Waits for the card's tile to carry `attribute`, and returns its place at once: the wait it opens lasts 1.5 s. */
@@ -208,16 +286,9 @@ const middle = ({ x, y, width, height }: Box) => [x + width / 2, y + height / 2]
 
 test("a melded permanent is clicked where it stands while its picture loads and slides in, and not where the picture is", async ({ page }) => {
   await watchTile(page, 2);
-  const { deliver, picks } = await join(page, boardState([
-    permanent(CARD, "Hanweir Battlements", "Land", [], null),
-    permanent(PARTNER, "Hanweir Garrison", "Creature", ["Human", "Soldier"], [2, 3], { color: ["Red"], base_color: ["Red"] }),
-  ], false), TOWNSHIP);
+  const { deliver, picks, requests } = await join(page, boardState([battlements, garrison], false), TOWNSHIP);
 
-  const types = { supertypes: ["Legendary"], core_types: ["Creature"], subtypes: ["Eldrazi", "Ooze"] };
-  deliver(boardState([permanent(CARD, TOWNSHIP, "Creature", [], [7, 4], {
-    incarnation: 2, merge_kind: "Meld", merged_components: [CARD, PARTNER], card_types: types, base_card_types: types,
-    keywords: ["Trample", "Haste"], base_keywords: ["Trample", "Haste"],
-  })], true), [{ type: "Melded", data: { object_id: CARD, partner_id: PARTNER, controller: 0 } }]);
+  deliver(boardState([township()], true), [{ type: "Melded", data: { object_id: CARD, partner_id: PARTNER, controller: 0 } }]);
 
   const tile = page.locator(`[data-permanent-card="${CARD}"][data-object-incarnation="2"]`);
   const picture = tile.locator(":scope > .card-turn-copy");
@@ -226,6 +297,7 @@ test("a melded permanent is clicked where it stands while its picture loads and 
   await expect.poll(picks).toEqual([{ Object: CARD }]);
 
   await expect(tile).toHaveAttribute("data-tile-landing", "");
+  expect(requests.has(imageFace(slowPictureId).art_crop), "the meld result art crop is requested").toBe(true);
   await page.mouse.click(...middle(place));
   await expect.poll(picks).toEqual([{ Object: CARD }, { Object: CARD }]);
 
@@ -253,7 +325,7 @@ test("a melded permanent is clicked where it stands while its picture loads and 
   await expect.poll(() => picks().filter((target) => "Object" in target && target.Object === CARD)).toHaveLength(3);
   const met = await presses(page);
   expect(met[0]).toMatchObject({ waiting: true, outline: "1" });
-  for (const press of met.slice(1)) expect(press).toMatchObject({ sliding: true, outline: "1" });
+  for (const press of met.slice(1)) expect(press).toMatchObject({ sliding: true, outline: "1", copyOpacity: "1" });
 
   await picture.evaluate((copy) => { for (const animation of copy.getAnimations()) animation.play(); });
   await expect(picture).toHaveCount(0);
@@ -274,7 +346,7 @@ test("a melded permanent is clicked where it stands while its picture loads and 
 test("Coral Trickster shows its own target outline and is picked while its old face still shows", async ({ page }) => {
   await watchTile(page, 1);
   const { deliver, picks } = await join(page, boardState([
-    permanent(CARD, "", "Creature", [], [2, 2], { face_down: true }),
+    faceDownTrickster(),
   ], false), TRICKSTER);
 
   // "When this creature is turned face up, you may tap or untap target permanent."
@@ -285,7 +357,7 @@ test("Coral Trickster shows its own target outline and is picked while its old f
   const tile = page.locator(`[data-permanent-card="${CARD}"]`);
   await page.mouse.click(...middle(await placeOnce(page, "data-card-turning")));
   await expect.poll(picks).toEqual([{ Object: CARD }]);
-  expect(await presses(page)).toEqual([{ waiting: false, sliding: false, oldFace: true, outline: "1" }]);
+  expect(await presses(page)).toEqual([{ waiting: false, sliding: false, oldFace: true, outline: "1", copyOpacity: "1" }]);
 
   await expect(tile.locator(":scope > .card-turn-copy")).toHaveCount(0);
   await expect(tile).toContainText(TRICKSTER);
@@ -293,17 +365,59 @@ test("Coral Trickster shows its own target outline and is picked while its old f
 
 // Rancor {G}, "Enchant creature", lies behind the card it is on and peeks out past its right edge.
 const rancor = permanent(RANCOR, "Rancor", "Enchantment", ["Aura"], null, {
-  color: ["Green"], base_color: ["Green"], attached_to: { type: "Object", data: CARD },
+  color: ["Green"], base_color: ["Green"], mana_cost: cost(0, "Green"), base_mana_cost: cost(0, "Green"),
+  keywords: [{ Enchant: { type: "Typed", type_filters: ["Creature"], controller: null, properties: [] } }],
+  base_keywords: [{ Enchant: { type: "Typed", type_filters: ["Creature"], controller: null, properties: [] } }],
+  attached_to: { type: "Object", data: CARD },
+});
+const indestructibility = permanent(RANCOR, "Indestructibility", "Enchantment", ["Aura"], null, {
+  color: ["White"], base_color: ["White"], mana_cost: cost(3, "White"), base_mana_cost: cost(3, "White"),
+  keywords: [{ Enchant: { type: "Typed", type_filters: ["Permanent"], controller: null, properties: [] } }],
+  base_keywords: [{ Enchant: { type: "Typed", type_filters: ["Permanent"], controller: null, properties: [] } }],
+  attached_to: { type: "Object", data: CARD },
 });
 
-interface Hits { face: number | null; peek: number | null; at: { face: [number, number]; peek: [number, number] } }
+interface Hits {
+  face: number | null;
+  peek: number | null;
+  auraOpacity: string | null;
+  pictureOpacity: string | null;
+  midSlide: boolean;
+  at: { face: [number, number]; peek: [number, number] };
+}
+
+// The art-crop frame is also present when its picture hasn't loaded and it paints the fallback.
+const liveFace = ":scope > .rounded-lg.z-10 > .select-none";
+const pictureAt = (page: Page, half: "closing" | "opening") => page.locator(hostTile)
+  .locator(half === "closing" ? ":scope > .card-turn-copy" : liveFace);
+
+async function expectPainted(part: Locator) {
+  await expect(part).toBeVisible();
+  expect(await part.evaluate((node) => {
+    for (let ancestor: Element | null = node; ancestor; ancestor = ancestor.parentElement) {
+      if (Number(getComputedStyle(ancestor).opacity) === 0) return false;
+    }
+    return true;
+  }), "the visible part is painted").toBe(true);
+}
+
+const auraWrapper = (page: Page) => page.locator(`${hostTile} > [data-attach-peek]:has(${auraTile})`);
 
 /** The cards a pointer meets at the middle of the host and where Rancor peeks out, as soon as the host's tile matches `state`. */
 async function hitsWhile(page: Page, state: string): Promise<Hits> {
-  const found = await page.waitForFunction(({ host, aura }) => {
-    const face = document.querySelector(host)?.getBoundingClientRect();
-    const behind = document.querySelector(aura)?.getBoundingClientRect();
-    if (!face || !behind) return null;
+  const found = await page.waitForFunction(({ host, aura, liveFace }) => {
+    const tile = document.querySelector(host);
+    const attachment = tile?.querySelector(aura);
+    const wrapper = attachment?.closest("[data-attach-peek]");
+    if (!tile || !attachment || !wrapper) return null;
+    const face = tile.getBoundingClientRect();
+    const behind = attachment.getBoundingClientRect();
+    const copy = tile.querySelector(":scope > .card-turn-copy");
+    const picture = copy ?? tile.querySelector(liveFace);
+    const midSlide = copy?.getAnimations().some((animation) => {
+      const progress = animation.effect?.getComputedTiming().progress;
+      return progress != null && progress > 0 && progress < 1;
+    }) ?? false;
     const y = face.top + face.height / 2;
     // Right of centre, over the Aura behind: the centre line is the turn's axis, which the face covers even edge-on.
     const at = { face: [face.left + face.width * 0.8, y], peek: [(face.right + behind.right) / 2, y] } as Hits["at"];
@@ -311,9 +425,14 @@ async function hitsWhile(page: Page, state: string): Promise<Hits> {
       const card = document.elementFromPoint(x, top)?.closest<HTMLElement>("[data-permanent-card]");
       return card ? Number(card.dataset.permanentCard) : null;
     };
-    return { face: cardAt(at.face), peek: cardAt(at.peek), at };
+    return {
+      face: cardAt(at.face), peek: cardAt(at.peek), at,
+      auraOpacity: getComputedStyle(wrapper).opacity,
+      pictureOpacity: picture ? getComputedStyle(picture).opacity : null,
+      midSlide,
+    };
   }, {
-    host: `[data-permanent-card="${CARD}"]${state}`, aura: `[data-permanent-card="${RANCOR}"]`,
+    host: `${hostTile}${state}`, aura: auraTile, liveFace,
   }, { polling: "raf", timeout: 30_000 });
   return (await found.jsonValue())!;
 }
@@ -421,14 +540,14 @@ for (const pointer of ["mouse", "touch"] as const) {
     test("Coral Trickster and the Rancor on it are picked at the same points all through its turn", async ({ page }) => {
       await holdTurn(page);
       const { deliver, picks } = await join(page, boardState([
-        permanent(CARD, "", "Creature", [], [2, 2], { face_down: true, power: 4, keywords: ["Trample"], attachments: [RANCOR] }), rancor,
+        faceDownTrickster(true), rancor,
       ], false), TRICKSTER);
       const before = await hitsWhile(page, "");
-      expect(before).toMatchObject({ face: CARD, peek: RANCOR });
+      expect(before).toMatchObject({ face: CARD, peek: RANCOR, auraOpacity: "1", pictureOpacity: "1" });
 
       deliver(boardState([
         permanent(CARD, TRICKSTER, "Creature", ["Merfolk", "Rogue"], [2, 1], {
-          color: ["Blue"], base_color: ["Blue"], power: 4, keywords: ["Trample"], attachments: [RANCOR],
+          color: ["Blue"], base_color: ["Blue"], power: 4, keywords: [tricksterMorph, "Trample"], attachments: [RANCOR],
         }), rancor,
       ], true), [{ type: "TurnedFaceUp", data: { object_id: CARD, incarnation: 1, zone: "Battlefield" } }]);
 
@@ -447,6 +566,8 @@ for (const pointer of ["mouse", "touch"] as const) {
         ["in the first quarter", "closing", 0.5], ["edge-on", "closing", 0.99], ["in the second quarter", "opening", 0.5],
       ] as const) {
         await turnTo(page, half, share);
+        await expectPainted(pictureAt(page, half));
+        await expectPainted(auraWrapper(page));
         await press(before.at.face, CARD, moment);
         await press(before.at.peek, strip, moment);
         // A press that starts in the turn and ends after it is still a click on the card.
@@ -466,7 +587,7 @@ for (const pointer of ["mouse", "touch"] as const) {
         }
       }
       await expect(page.locator("[data-card-turn-ring]")).toHaveCount(0);
-      expect(await hitsWhile(page, "")).toMatchObject({ face: CARD, peek: RANCOR });
+      expect(await hitsWhile(page, "")).toMatchObject({ face: CARD, peek: RANCOR, auraOpacity: "1", pictureOpacity: "1" });
       // The same two presses with the board at rest pick the same two cards.
       await press(before.at.face, CARD, "after the turn");
       await press(before.at.peek, strip, "after the turn");
@@ -480,10 +601,12 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
   test("a tap on the art-crop P/T box's overhang picks the turning host, not the Rancor behind it", async ({ page }) => {
     await holdTurn(page);
     const { deliver, picks } = await join(page, boardState([
-      permanent(CARD, "", "Creature", [], [2, 2], { face_down: true, power: 4, keywords: ["Trample"], attachments: [RANCOR] }), rancor,
+      faceDownTrickster(true), rancor,
     ], true), TRICKSTER);
     const at = await overhangPoints(page, `[data-permanent-card="${CARD}"] [data-card-label="power"]`);
     const edge = await edgeMidpoint(page);
+    await expectPainted(page.locator(hostTile).locator(`${liveFace} [data-card-label="power"]`));
+    await expectPainted(auraWrapper(page));
 
     const picked: { Object: number }[] = [];
     const tap = async ([x, y]: [number, number], card: number, moment: string) => {
@@ -498,7 +621,7 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
 
     deliver(boardState([
       permanent(CARD, TRICKSTER, "Creature", ["Merfolk", "Rogue"], [2, 1], {
-        color: ["Blue"], base_color: ["Blue"], power: 4, keywords: ["Trample"], attachments: [RANCOR],
+        color: ["Blue"], base_color: ["Blue"], power: 4, keywords: [tricksterMorph, "Trample"], attachments: [RANCOR],
       }), rancor,
     ], true), [{ type: "TurnedFaceUp", data: { object_id: CARD, incarnation: 1, zone: "Battlefield" } }]);
 
@@ -506,6 +629,8 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
       ["closing edge-on", "closing", 0.99], ["opening edge-on", "opening", 0.01],
     ] as const) {
       await turnTo(page, half, share);
+      await expectPainted(pictureAt(page, half));
+      await expectPainted(auraWrapper(page));
       // The stat box moves with its face, so the resting click area answers for it in both halves.
       await expect(page.locator(`[data-permanent-card="${CARD}"] > :not(.card-turn-copy) [data-card-label="power"]`)).toHaveCSS("pointer-events", "none");
       await tap(at.face, CARD, moment);
@@ -514,6 +639,8 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
       await page.evaluate(() => { for (const animation of (window as unknown as Turning).__turn) animation.play(); });
     }
     await expect(page.locator("[data-card-turn-ring]")).toHaveCount(0);
+    await expectPainted(page.locator(hostTile).locator(`${liveFace} [data-card-label="power"]`));
+    await expectPainted(auraWrapper(page));
     await tap(at.face, CARD, "after the turn");
     await tap(at.peek, RANCOR, "after the turn");
     await tap(edge, RANCOR, "after the turn");
@@ -522,14 +649,14 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
   for (const size of [{ width: 1920, height: 1080 }, { width: 2560, height: 1440 }]) test(`a tap on the art-crop P/T box's overhang goes with a tile the row grows mid-turn to ${size.width} wide, and the turn goes on`, async ({ page }) => {
     await holdTurn(page);
     const { deliver, picks } = await join(page, boardState([
-      permanent(CARD, "", "Creature", [], [2, 2], { face_down: true, power: 4, keywords: ["Trample"], attachments: [RANCOR] }), rancor,
+      faceDownTrickster(true), rancor,
     ], false), TRICKSTER);
     const host = `[data-permanent-card="${CARD}"]`;
     const tile = page.locator(host);
     const before = (await tile.boundingBox())!;
     deliver(boardState([
       permanent(CARD, TRICKSTER, "Creature", ["Merfolk", "Rogue"], [2, 1], {
-        color: ["Blue"], base_color: ["Blue"], power: 4, keywords: ["Trample"], attachments: [RANCOR],
+        color: ["Blue"], base_color: ["Blue"], power: 4, keywords: [tricksterMorph, "Trample"], attachments: [RANCOR],
       }), rancor,
     ], true), [{ type: "TurnedFaceUp", data: { object_id: CARD, incarnation: 1, zone: "Battlefield" } }]);
     await turnTo(page, "closing", 0.99);
@@ -550,6 +677,8 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
     await expect(page.locator("[data-card-turn-ring]")).toHaveCount(1);
 
     await settled(page, host);
+    await expectPainted(pictureAt(page, "closing"));
+    await expectPainted(auraWrapper(page));
     const at = await restingOverhang(page, `${host} [data-card-label="power"]`);
     const edge = await edgeMidpoint(page);
     const overlap: [number, number] = [at.face[0] - 1, at.face[1]];
@@ -597,6 +726,7 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
     }
     await expect(page.locator("[data-card-turn-ring]")).toHaveCount(0);
     await settled(page, host);
+    await expectPainted(auraWrapper(page));
     const rest = await edgeMidpoint(page);
     await page.touchscreen.tap(...rest);
     picked.push({ Object: RANCOR });
@@ -613,18 +743,22 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
       { name: "Runeclaw Bear", subtypes: ["Bear"], color: "Green" },
       { name: "Balduvian Bears", subtypes: ["Bear"], color: "Green" },
       { name: "Bear Cub", subtypes: ["Bear"], color: "Green" },
-    ].map(({ name, subtypes, color }, index) => permanent(400 + index, name, "Creature", subtypes, [2, 2], {
-      color: [color], base_color: [color],
-    }));
+    ].map(({ name, subtypes, color }, index) => {
+      const manaCost = cost(name === "Gray Ogre" ? 2 : 1, color);
+      return permanent(400 + index, name, "Creature", subtypes, [2, 2], {
+        color: [color], base_color: [color], mana_cost: manaCost, base_mana_cost: manaCost,
+      });
+    });
     const newcomer = permanent(410, "Ashcoat Bear", "Creature", ["Bear"], [2, 2], {
       color: ["Green"], base_color: ["Green"], keywords: ["Flash"], base_keywords: ["Flash"],
+      mana_cost: cost(1, "Green"), base_mana_cost: cost(1, "Green"), entered_battlefield_turn: 21,
     });
     const turned = permanent(CARD, TRICKSTER, "Creature", ["Merfolk", "Rogue"], [2, 1], {
-      color: ["Blue"], base_color: ["Blue"], power: 4, keywords: ["Trample"], attachments: [RANCOR],
+      color: ["Blue"], base_color: ["Blue"], power: 4, keywords: [tricksterMorph, "Trample"], attachments: [RANCOR],
     });
     await holdTurn(page);
     const { deliver } = await join(page, boardState([
-      permanent(CARD, "", "Creature", [], [2, 2], { face_down: true, power: 4, keywords: ["Trample"], attachments: [RANCOR] }), rancor, ...companions,
+      faceDownTrickster(true), rancor, ...companions,
     ], false), TRICKSTER);
     const host = `[data-permanent-card="${CARD}"]`;
     const tile = page.locator(host);
@@ -649,6 +783,8 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
     await expect(page.locator("[data-card-turn-ring]")).toHaveCount(1);
 
     await settled(page, host);
+    await expectPainted(pictureAt(page, "closing"));
+    await expectPainted(auraWrapper(page));
     const at = await restingOverhang(page, `${host} [data-card-label="power"]`);
     const edge = await edgeMidpoint(page);
     const overlap: [number, number] = [at.face[0] - 1, at.face[1]];
@@ -666,20 +802,21 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
     test(`a mouse press on the art-crop P/T box ${spot} that outlasts the turn clicks the host`, async ({ page }) => {
       await holdTurn(page);
       const { deliver, picks } = await join(page, boardState([
-        permanent(CARD, "", "Creature", [], [2, 2], { face_down: true, power: 4, keywords: ["Trample"], attachments: [RANCOR] }), rancor,
+        faceDownTrickster(true), rancor,
       ], false), TRICKSTER);
       const { face: [outside, y] } = await overhangPoints(page, `[data-permanent-card="${CARD}"] [data-card-label="power"]`);
       const edge = await edgeMidpoint(page);
       const x = spot === "on the overhang" ? outside : edge[0] - 4;
       deliver(boardState([
         permanent(CARD, TRICKSTER, "Creature", ["Merfolk", "Rogue"], [2, 1], {
-          color: ["Blue"], base_color: ["Blue"], power: 4, keywords: ["Trample"], attachments: [RANCOR],
+          color: ["Blue"], base_color: ["Blue"], power: 4, keywords: [tricksterMorph, "Trample"], attachments: [RANCOR],
         }), rancor,
       ], true), [{ type: "TurnedFaceUp", data: { object_id: CARD, incarnation: 1, zone: "Battlefield" } }]);
 
       await turnTo(page, "closing", 0.99);
       await page.evaluate(() => { for (const animation of (window as unknown as Turning).__turn) animation.play(); });
       await turnTo(page, "opening", 0.5);
+      await expectPainted(pictureAt(page, "opening"));
       await page.mouse.move(x, y);
       await page.mouse.down();
       // A move past the long-press threshold, still on the box: however slow the runner, this stays a click.
@@ -696,7 +833,7 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
       test(`a long ${pointer} press on the ${spot} through the turn does what it does at rest`, async ({ page }) => {
         await holdTurn(page);
         const { deliver, picks } = await join(page, boardState([
-          permanent(CARD, "", "Creature", [], [2, 2], { face_down: true, power: 4, keywords: ["Trample"], attachments: [RANCOR] }), rancor,
+          faceDownTrickster(true), rancor,
         ], false), TRICKSTER);
         const at = await overhangPoints(page, `[data-permanent-card="${CARD}"] [data-card-label="power"]`);
         const [x, y] = spot === "P/T overhang" ? at.face : at.peek;
@@ -721,11 +858,12 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
         };
         deliver(boardState([
           permanent(CARD, TRICKSTER, "Creature", ["Merfolk", "Rogue"], [2, 1], {
-            color: ["Blue"], base_color: ["Blue"], power: 4, keywords: ["Trample"], attachments: [RANCOR],
+            color: ["Blue"], base_color: ["Blue"], power: 4, keywords: [tricksterMorph, "Trample"], attachments: [RANCOR],
           }), rancor,
         ], true), [{ type: "TurnedFaceUp", data: { object_id: CARD, incarnation: 1, zone: "Battlefield" } }]);
 
         await turnTo(page, "closing", 0.99);
+        await expectPainted(spot === "P/T overhang" ? pictureAt(page, "closing") : auraWrapper(page));
         await down();
         // The hold fires while the card is edge-on, and is still held when the turn ends.
         const turning = await previewed();
@@ -737,6 +875,9 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
         // A held preview stays until a press outside it.
         await page.mouse.click(4, 4);
         await expect(page.locator("[data-card-preview]")).toHaveCount(0);
+        await expectPainted(spot === "P/T overhang"
+          ? page.locator(hostTile).locator(`${liveFace} [data-card-label="power"]`)
+          : auraWrapper(page));
         await down();
         expect(turning, "during the turn as at rest").toEqual(await previewed());
         await up();
@@ -748,23 +889,40 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
   test("the art-crop loyalty badge's overhang belongs to the turning planeswalker, not the Aura behind it", async ({ page }) => {
     // Arlinn Kord // Arlinn, Embraced by the Moon: {2}{R}{G}, loyalty 3; her [0] creates a 2/2 green Wolf and
     // transforms her. Indestructibility {3}{W} is an Aura with "Enchant permanent".
-    const ARLINN_BACK = "Arlinn, Embraced by the Moon";
     const arlinnTypes = { supertypes: ["Legendary"], core_types: ["Planeswalker"], subtypes: ["Arlinn"] };
-    const indestructibility = permanent(RANCOR, "Indestructibility", "Enchantment", ["Aura"], null, {
-      color: ["White"], base_color: ["White"], attached_to: { type: "Object", data: CARD },
+    const face = (name: string, manaCost: typeof noCost, printedLoyalty: number | null) => ({
+      name, mana_cost: manaCost, printed_loyalty: printedLoyalty === null ? null : { Fixed: printedLoyalty },
+      loyalty: printedLoyalty, power: null, toughness: null, card_types: arlinnTypes, color: ["Green", "Red"],
+      keywords: [], abilities: [], trigger_definitions: [], replacement_definitions: [], static_definitions: [],
+      printed_ref: { oracle_id: ARLINN_ORACLE, face_name: name }, layout_kind: "Transform",
     });
-    const arlinn = (name: string) => permanent(CARD, name, "Planeswalker", ["Arlinn"], null, {
-      color: ["Red", "Green"], base_color: ["Red", "Green"], loyalty: 3, counters: { loyalty: 3 },
-      keywords: ["Indestructible"], attachments: [RANCOR],
-      card_types: arlinnTypes, base_card_types: arlinnTypes,
-    });
+    const front = face(ARLINN_FRONT, cost(2, "Red", "Green"), 3);
+    const back = face(ARLINN_BACK, noCost, null);
+    const arlinn = (transformed: boolean) => {
+      // The current face becomes the base and the old face is stashed. The loyalty counters stay.
+      const live = transformed ? back : front;
+      return permanent(CARD, live.name, "Planeswalker", ["Arlinn"], null, {
+        transformed, back_face: transformed ? front : back, timestamp: transformed ? 2 : 1,
+        loyalty_activations_this_turn: transformed ? 1 : 0,
+        printed_ref: live.printed_ref, base_printed_ref: live.printed_ref,
+        color: live.color, base_color: live.color, mana_cost: live.mana_cost, base_mana_cost: live.mana_cost,
+        printed_loyalty: live.printed_loyalty, base_printed_loyalty: live.printed_loyalty,
+        base_loyalty: live.loyalty, loyalty: 3, counters: { loyalty: 3 },
+        keywords: ["Indestructible"], attachments: [RANCOR],
+        card_types: arlinnTypes, base_card_types: arlinnTypes,
+      });
+    };
     // Her [0]'s Wolf, made in the same resolution as the transform.
     const wolf = permanent(250, "Wolf", "Creature", ["Wolf"], [2, 2], {
-      color: ["Green"], base_color: ["Green"], is_token: true,
+      card_id: 0, color: ["Green"], base_color: ["Green"], is_token: true, display_source: "Token",
+      entered_battlefield_turn: 21,
     });
     await holdTurn(page);
     // Priority, not a target choice: the transform is her own [0] resolving, with no prompt.
-    const { deliver } = await join(page, boardState([arlinn("Arlinn Kord"), indestructibility], false), ARLINN_BACK);
+    const { deliver, requests } = await join(page, boardState([arlinn(false), indestructibility], false), ARLINN_BACK);
+    const backArt = imageFace(arlinnArtId, "back").art_crop;
+    expect(requests.has(imageFace(arlinnArtId).art_crop), "the front art was requested before the turn").toBe(true);
+    expect(requests.has(backArt), "the back art has not yet been requested").toBe(false);
     const host = `[data-permanent-card="${CARD}"]`;
     const ownerAt = (point: [number, number]) => page.evaluate(([x, y]) => {
       const card = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-permanent-card]");
@@ -772,21 +930,32 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
     }, point);
     const at = await overhangPoints(page, `${host} [data-loyalty-badge]`);
     const edge = await edgeMidpoint(page);
+    const badge = page.locator(host).locator(`${liveFace} [data-loyalty-badge]`);
+    await expect(badge).toHaveAttribute("data-loyalty-value", "3");
+    await expectPainted(badge);
+    await expectPainted(auraWrapper(page));
     expect(await ownerAt(at.face), "at rest, the badge's overhang").toBe(CARD);
     expect(await ownerAt(at.peek), "at rest, past the badge").toBe(RANCOR);
     expect(await ownerAt(edge), "at rest, the Aura strip").toBe(RANCOR);
 
-    deliver(boardState([arlinn(ARLINN_BACK), indestructibility, wolf], false), [
+    deliver(boardState([arlinn(true), indestructibility, wolf], false), [
       { type: "Transformed", data: { object_id: CARD } },
     ]);
+    await expect.poll(() => requests.has(backArt), { message: "the browser requests Arlinn's back-face art crop" }).toBe(true);
     for (const [half, share] of [["closing", 0.99], ["opening", 0.01]] as const) {
       await turnTo(page, half, share);
+      const paintedBadge = half === "closing" ? pictureAt(page, half).locator('[role="img"][aria-label="3"]') : badge;
+      await expectPainted(paintedBadge);
+      await expectPainted(auraWrapper(page));
       expect(await ownerAt(at.face), `the badge's overhang while ${half}`).toBe(CARD);
       expect(await ownerAt(at.peek), `past the badge while ${half}`).toBe(RANCOR);
       expect(await ownerAt(edge), `the Aura strip while ${half}`).toBe(RANCOR);
       await page.evaluate(() => { for (const animation of (window as unknown as Turning).__turn) animation.play(); });
     }
     await expect(page.locator("[data-card-turn-ring]")).toHaveCount(0);
+    await expect(badge).toHaveAttribute("data-loyalty-value", "3");
+    await expectPainted(badge);
+    await expectPainted(auraWrapper(page));
     expect(await ownerAt(at.face), "at rest, the badge's overhang").toBe(CARD);
     expect(await ownerAt(at.peek), "at rest, past the badge").toBe(RANCOR);
     expect(await ownerAt(edge), "at rest, the Aura strip").toBe(RANCOR);
@@ -795,16 +964,8 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
 
 test("a Rancor cast while a melded permanent's picture slides in ends the slide at once and peeks out", async ({ page }) => {
   await watchTile(page, 2);
-  const { deliver } = await join(page, boardState([
-    permanent(CARD, "Hanweir Battlements", "Land", [], null),
-    permanent(PARTNER, "Hanweir Garrison", "Creature", ["Human", "Soldier"], [2, 3], { color: ["Red"], base_color: ["Red"] }),
-  ], false), TOWNSHIP);
-  const types = { supertypes: ["Legendary"], core_types: ["Creature"], subtypes: ["Eldrazi", "Ooze"] };
-  const township = (overrides: Record<string, unknown>) => permanent(CARD, TOWNSHIP, "Creature", [], [7, 4], {
-    incarnation: 2, merge_kind: "Meld", merged_components: [CARD, PARTNER], card_types: types, base_card_types: types,
-    keywords: ["Trample", "Haste"], base_keywords: ["Trample", "Haste"], ...overrides,
-  });
-  deliver(boardState([township({})], true), [{ type: "Melded", data: { object_id: CARD, partner_id: PARTNER, controller: 0 } }]);
+  const { deliver } = await join(page, boardState([battlements, garrison], false), TOWNSHIP);
+  deliver(boardState([township()], true), [{ type: "Melded", data: { object_id: CARD, partner_id: PARTNER, controller: 0 } }]);
 
   // Its picture waits its full 1.5 s, then its slide starts and watchTile holds it.
   await placeOnce(page, "data-tile-landing");
@@ -814,21 +975,13 @@ test("a Rancor cast while a melded permanent's picture slides in ends the slide 
   // Well before the forge's own 8 s watchdog would clear it.
   await expect(page.locator("[data-tile-landing]")).toHaveCount(0, { timeout: 2_000 });
   await expect(page.locator(`[data-permanent-card="${CARD}"] > .card-turn-copy`)).toHaveCount(0);
-  expect(await hitsWhile(page, ""), "at rest").toMatchObject({ face: CARD, peek: RANCOR });
+  expect(await hitsWhile(page, ""), "at rest").toMatchObject({ face: CARD, peek: RANCOR, auraOpacity: "1", pictureOpacity: "1" });
 });
 
 test("damage dealt while a melded permanent's picture slides in ends the slide at once", async ({ page }) => {
   await watchTile(page, 2);
-  const { deliver } = await join(page, boardState([
-    permanent(CARD, "Hanweir Battlements", "Land", [], null),
-    permanent(PARTNER, "Hanweir Garrison", "Creature", ["Human", "Soldier"], [2, 3], { color: ["Red"], base_color: ["Red"] }),
-  ], false), TOWNSHIP);
-  const types = { supertypes: ["Legendary"], core_types: ["Creature"], subtypes: ["Eldrazi", "Ooze"] };
-  const township = (overrides: Record<string, unknown>) => permanent(CARD, TOWNSHIP, "Creature", [], [7, 4], {
-    incarnation: 2, merge_kind: "Meld", merged_components: [CARD, PARTNER], card_types: types, base_card_types: types,
-    keywords: ["Trample", "Haste"], base_keywords: ["Trample", "Haste"], ...overrides,
-  });
-  deliver(boardState([township({})], false), [{ type: "Melded", data: { object_id: CARD, partner_id: PARTNER, controller: 0 } }]);
+  const { deliver } = await join(page, boardState([battlements, garrison], false), TOWNSHIP);
+  deliver(boardState([township()], false), [{ type: "Melded", data: { object_id: CARD, partner_id: PARTNER, controller: 0 } }]);
   await placeOnce(page, "data-tile-landing");
 
   deliver(boardState([township({ damage_marked: 2 })], false), []);
@@ -839,24 +992,17 @@ test("damage dealt while a melded permanent's picture slides in ends the slide a
 
 test("an Aura that leaves the numbers alone peeks out while a melded permanent's picture still slides in", async ({ page }) => {
   await watchTile(page, 2);
-  const { deliver } = await join(page, boardState([
-    permanent(CARD, "Hanweir Battlements", "Land", [], null),
-    permanent(PARTNER, "Hanweir Garrison", "Creature", ["Human", "Soldier"], [2, 3], { color: ["Red"], base_color: ["Red"] }),
-  ], false), TOWNSHIP);
-  const types = { supertypes: ["Legendary"], core_types: ["Creature"], subtypes: ["Eldrazi", "Ooze"] };
-  const township = (overrides: Record<string, unknown>) => permanent(CARD, TOWNSHIP, "Creature", [], [7, 4], {
-    incarnation: 2, merge_kind: "Meld", merged_components: [CARD, PARTNER], card_types: types, base_card_types: types,
-    keywords: ["Trample", "Haste"], base_keywords: ["Trample", "Haste"], ...overrides,
-  });
-  deliver(boardState([township({})], false), [{ type: "Melded", data: { object_id: CARD, partner_id: PARTNER, controller: 0 } }]);
+  const { deliver } = await join(page, boardState([battlements, garrison], false), TOWNSHIP);
+  deliver(boardState([township()], false), [{ type: "Melded", data: { object_id: CARD, partner_id: PARTNER, controller: 0 } }]);
   await placeOnce(page, "data-tile-landing");
 
   // Indestructibility: {3}{W}, "Enchant permanent. Enchanted permanent has indestructible."
-  const indestructibility = permanent(RANCOR, "Indestructibility", "Enchantment", ["Aura"], null, {
-    color: ["White"], base_color: ["White"], attached_to: { type: "Object", data: CARD },
-  });
   deliver(boardState([
     township({ attachments: [RANCOR], keywords: ["Trample", "Haste", "Indestructible"] }), indestructibility,
   ], false), []);
-  expect(await hitsWhile(page, "[data-tile-landing]"), "sliding").toMatchObject({ face: CARD, peek: RANCOR });
+  const sliding = await hitsWhile(page, "[data-tile-landing]");
+  expect(sliding, "hit ownership while the landing picture slides").toMatchObject({ face: CARD, peek: RANCOR });
+  expect(sliding.midSlide, "the landing animation is between its endpoints").toBe(true);
+  expect(sliding.pictureOpacity, "the landing picture is painted").toBe("1");
+  expect(sliding.auraOpacity, "the Aura attachment wrapper is painted in the same sliding frame").toBe("1");
 });
