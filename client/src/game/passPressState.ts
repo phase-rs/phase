@@ -7,11 +7,16 @@ export const usePassPress = create<{
   unanswered: string | null;
   /** True while the game loop is about to pass the window on offer by itself, or is doing so; false once it gave up on it. */
   automatic: boolean;
-}>()(() => ({ sending: null, unanswered: null, automatic: false }));
+  /** The offer the controller decided, or null when no controller is running. */
+  automaticWindow: string | null;
+}>()(() => ({ sending: null, unanswered: null, automatic: false, automaticWindow: null }));
 
 /** The game loop reports what it does with the window on offer. */
-export function setAutomaticPass(automatic: boolean): void {
-  if (usePassPress.getState().automatic !== automatic) usePassPress.setState({ automatic });
+export function publishPassDecision(automaticWindow: string | null, automatic = false): void {
+  const previous = usePassPress.getState();
+  if (previous.automaticWindow !== automaticWindow || previous.automatic !== automatic) {
+    usePassPress.setState({ automaticWindow, automatic });
+  }
 }
 
 const never = { at: -Infinity, game: -1 };
@@ -31,5 +36,5 @@ export function forgetPassPresses(): void {
   passPresses.shown = undefined;
   passPresses.last = never;
   passPresses.sends++;
-  usePassPress.setState({ sending: null, unanswered: null, automatic: false });
+  usePassPress.setState({ sending: null, unanswered: null, automatic: false, automaticWindow: null });
 }

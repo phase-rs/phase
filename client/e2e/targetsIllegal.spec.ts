@@ -316,7 +316,17 @@ async function passPriority(page: Page): Promise<void> {
   await expect.poll(async () => {
     for (const locator of (await named.count()) > 0 ? [named, resolve] : [resolve, named]) {
       const button = locator.first();
-      if ((await button.count()) > 0 && await button.isVisible() && await button.isEnabled()) return true;
+      if ((await button.count()) === 0 || !await button.isVisible() || !await button.isEnabled()) continue;
+      // Space is admitted once the new words reach the midpoint of their fade.
+      const wordsShowing = await button.evaluate((element) =>
+        [element, ...element.querySelectorAll("[data-corner-label]")].every((part) =>
+          part.getAnimations().every((animation) => {
+            const effect = animation.effect;
+            const progress = effect?.getComputedTiming().progress;
+            return animation.playState !== "running" || progress == null || progress >= 0.5
+              || !(effect instanceof KeyframeEffect) || !effect.getKeyframes().some((frame) => "opacity" in frame);
+          })));
+      if (wordsShowing) return true;
     }
     return false;
   }, { timeout: 30_000 }).toBe(true);

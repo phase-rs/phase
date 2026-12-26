@@ -16,6 +16,7 @@ import { dispatchPassTurn } from "../../game/passTurnRequest.ts";
 import { isPassWithheld } from "../../viewmodel/passAdmission.ts";
 import { usePriorityAttentionClass } from "../../hooks/usePriorityAttention.ts";
 import { useStateDisplay } from "../../hooks/useStateDisplay.ts";
+import { useAnimationStore } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../stores/multiplayerStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
@@ -339,7 +340,9 @@ export function ActionButton() {
   // A window the game passes by itself in a moment asks the player for nothing, so it does not light the main button, which
   // keeps the words it had; everything else in the panel is as in any window of this player's.
   const windowKey = useGameStore(passWindowKey);
-  const passesItself = usePassPress((s) => s.automatic) && canActForWaitingState;
+  const automatic = usePassPress((s) => s.automaticWindow === null || s.automaticWindow === windowKey ? s.automatic : null);
+  const awaitingPassDecision = automatic === null && canActForWaitingState && waitingFor?.type === "Priority";
+  const passesItself = automatic === true && canActForWaitingState;
   // During the player's own Pass turn or Resolve All such a window offers nothing at all, only the stop.
   const mode = passesItself && stateDisplay.autoPass !== "none" ? "hidden" : getActionButtonMode(waitingFor, stackLength, canActForWaitingState);
   const attentionClass = usePriorityAttentionClass(canActForWaitingState);
@@ -361,6 +364,8 @@ export function ActionButton() {
   const gameSessionGeneration = useGameStore((s) => s.gameSessionGeneration);
   const boardLine = useGameStore(passBoardLine);
   const sending = usePassPress((s) => s.sending) === boardLine;
+  const asked = usePassPress((s) => s.unanswered) === boardLine;
+  const presenting = useAnimationStore((s) => s.animationNewState !== null);
   const attackTurn = mode === "combat-attackers" ? gameState?.turn_number : null;
   useLayoutEffect(() => setShowTargetPicker(false), [attackTurn, gameSessionGeneration]);
   // A chosen creature the engine no longer lists as a possible attacker leaves the selection: one that
@@ -555,7 +560,7 @@ export function ActionButton() {
   const showPriorityPanel = showStackPanel || showEmptyPanel;
   // The main button asks for nothing: another player decides, or the game passes this window by itself.
   const selfPassing = showPriorityPanel && !idle && passesItself;
-  const mainOff = showIdle || selfPassing;
+  const mainOff = showIdle || selfPassing || awaitingPassDecision;
   const primaryBlocked = (showStackPanel ? actionBlocked : blocked) || mainOff || passWithheld;
   const priorityLabel = showStackPanel && !otherTurn ? t("actionButton.resolve") : passLabel;
   // Each label keeps one colour: a plain pass is blue whether or not a stack waits.
@@ -572,8 +577,10 @@ export function ActionButton() {
     lastMain.current = null;
     hadLook.current = null;
   }
-  const mainFace: MainFace = showIdle ? "idle" : selfPassing && lastMain.current !== null ? lastMain.current : { label: priorityLabel, tone: priorityTone };
-  const own = actionBlocked || sending;
+  const mainFace: MainFace = showIdle ? "idle" : (selfPassing || awaitingPassDecision) && lastMain.current !== null ? lastMain.current : { label: priorityLabel, tone: priorityTone };
+  // Once the answer is playing on the board, the time spent presenting it is not a wait for another player.
+  const presentingAnswer = asked && showIdle && presenting && lastMain.current !== "idle";
+  const own = actionBlocked || sending || awaitingPassDecision || presentingAnswer;
   const mainStill = useStillFor(own || mainOff, gameSessionGeneration) > 0;
   // A window that passes itself may be over within a few milliseconds, so the button keeps the lit look it had; with none
   // to keep (it said Waiting, or was not there) it is dimmed at once. Decided when the button stops acting, and held to
@@ -857,16 +864,15 @@ export function ActionButton() {
   // From the player's own pass press until a decision of theirs is drawn (the game's own passes are none), only what
   // stops something still acts.
   const decided = !own && canActForWaitingState && !passesItself;
-  const asked = usePassPress((s) => s.unanswered) === boardLine;
   const unanswered = asked && !decided;
   useLayoutEffect(() => { if (decided && asked) usePassPress.setState({ unanswered: null }); }, [decided, asked]);
   const open = (press: string | undefined) => press !== undefined
     && (press === run || (press === "stopPassing" && turnControl === stopPassingButton)
-      || (!actionBlocked && !unanswered && standing.includes(press)));
+      || (!actionBlocked && !awaitingPassDecision && !unanswered && standing.includes(press)));
   // Online the game's own pass is on its way like a press, and is none of the player's: it does not start the wait over.
   const gameSends = useRef(false);
   gameSends.current = actionBlocked && ((!newGame && gameSends.current) || selfPassing);
-  const held = useSettledRows(panelRows, pending, sending || (actionBlocked && !gameSends.current), run, open, mainStill, selfPassing, unanswered, gameSessionGeneration);
+  const held = useSettledRows(panelRows, pending, sending || awaitingPassDecision || presentingAnswer || (actionBlocked && !gameSends.current), run, open, mainStill, selfPassing, unanswered, gameSessionGeneration);
   if (!showPriorityPanel) lastMain.current = null;
   else if (!pending || !held.settledShown) lastMain.current = mainFace;
   const acts = (target: EventTarget) => open((target as Element).closest<HTMLElement>("button[data-corner-press]")?.dataset.cornerPress);

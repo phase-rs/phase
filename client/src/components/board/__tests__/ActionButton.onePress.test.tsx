@@ -6,9 +6,10 @@ import type { GameState } from "../../../adapter/types";
 import type { InteractionChoiceId, InteractionId } from "../../../adapter/generated/interaction";
 import { createGameLoopController } from "../../../game/controllers/gameLoopController";
 import { dispatchAction, dispatchResolveAll } from "../../../game/dispatch.ts";
-import { DOUBLE_PRESS_MS } from "../../../game/passPress.ts";
-import { forgetPassPresses, setAutomaticPass, usePassPress } from "../../../game/passPressState.ts";
+import { DOUBLE_PRESS_MS, passWindowKey } from "../../../game/passPress.ts";
+import { forgetPassPresses, publishPassDecision, usePassPress } from "../../../game/passPressState.ts";
 import { useKeyboardShortcuts } from "../../../hooks/useKeyboardShortcuts";
+import { useAnimationStore } from "../../../stores/animationStore";
 import { useGameStore } from "../../../stores/gameStore";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore";
 import { usePreferencesStore } from "../../../stores/preferencesStore";
@@ -43,6 +44,7 @@ const commit = (state: GameState, recommended = false) => act(() => useGameStore
   gameMode: "ai", gameState: state, waitingFor: state.waiting_for, legalActions: [], viewerInteraction: null, autoPassRecommended: recommended, lastCommittedSeq: ++seq,
 }));
 const later = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
+const setAutomaticPass = (automatic: boolean) => usePassPress.setState({ automatic });
 const settle = () => act(async () => { answer(); await Promise.resolve(); await Promise.resolve(); });
 /** Switched off, whether by the wait (which keeps the focus) or for good. */
 const off = (button: HTMLElement = main()) => button.matches(':disabled, [aria-disabled="true"]');
@@ -84,6 +86,48 @@ afterEach(() => {
 });
 
 describe("one press passes one window", () => {
+  it("keeps the last label and drops presses until the controller answers the new offer", () => {
+    act(() => publishPassDecision(passWindowKey(useGameStore.getState()), false));
+    expect(main()).toHaveTextContent("Go to Combat");
+
+    commit(board(0, 1));
+    later(1200);
+    expect(main()).toHaveTextContent("Go to Combat");
+    expect(off()).toBe(true);
+    space();
+    fireEvent.keyUp(document.body, { key: " ", code: "Space" });
+    down();
+    expect(passes()).toBe(0);
+
+    later(20);
+    act(() => publishPassDecision(passWindowKey(useGameStore.getState()), false));
+    expect(main()).toHaveTextContent(/^Resolve$/);
+    expect(off()).toBe(false);
+    up();
+    expect(passes()).toBe(0);
+    space();
+    expect(passes()).toBe(1);
+  });
+
+  it("keeps Resolve while an opponent's pass is presenting the resolution", async () => {
+    commit(board(0, 2));
+    press();
+    commit(board(1, 2));
+    await settle();
+    later(750);
+    const resolved = board(0, 1);
+    try {
+      act(() => useAnimationStore.getState().setAnimationNewState(resolved));
+      later(1200);
+      expect(main()).toHaveTextContent(/^Resolve$/);
+      expect(off()).toBe(true);
+      commit(resolved);
+      expect(off()).toBe(false);
+    } finally {
+      act(() => useAnimationStore.getState().setAnimationNewState(null));
+    }
+  });
+
   it.each(ways)("the second half of a double press never lands on a window that came at once (%s)", async (_, pass) => {
     pass();
     expect(passes()).toBe(1);

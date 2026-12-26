@@ -7,7 +7,8 @@ import { isCardGestureHeld, useUiStore } from "../../stores/uiStore";
 import { pressureMultiplier } from "../../utils/stackPressure";
 import { effectiveStackPressure } from "../../utils/stackThroughput";
 import { currentPass, needsBoundPass } from "../../viewmodel/passAdmission";
-import { setAutomaticPass } from "../passPressState";
+import { passWindowKey } from "../passPress";
+import { publishPassDecision } from "../passPressState";
 import { shouldAutoPass } from "../autoPass";
 import { isAutomaticPassHeld } from "../automaticPassHold";
 import { dispatchAction, isAutomaticPassInFlight } from "../dispatch";
@@ -89,8 +90,7 @@ export function createGameLoopController(config: GameLoopConfig): GameLoopContro
    * automatable. CR 117.4: the offer is the engine's own pass submission when
    * the connection binds passes; the client never derives where a pass leads.
    */
-  function currentOfferKey(): string | null {
-    const store = useGameStore.getState();
+  function currentOfferKey(store = useGameStore.getState()): string | null {
     const { waitingFor, gameState } = store;
     if (
       !active ||
@@ -119,16 +119,18 @@ export function createGameLoopController(config: GameLoopConfig): GameLoopContro
 
   function onWaitingForChanged(): void {
     if (!active) return;
+    const store = useGameStore.getState();
+    const windowKey = passWindowKey(store);
+    const next = currentOfferKey(store);
     // A held card gesture owns the priority decision until it settles. The offer
     // and its attempt count are left alone, so releasing the card resumes them.
     // A pass already on its way still answers its window: a press there would be dropped.
     if (isCardGestureHeld(useUiStore.getState())) {
-      setAutomaticPass(submitting && isAutomaticPassInFlight() && currentOfferKey() === offered);
+      publishPassDecision(windowKey, submitting && isAutomaticPassInFlight() && next === offered);
       clearAutoPassTimeout();
       return;
     }
-    const next = currentOfferKey();
-    setAutomaticPass(next !== null && (next !== offered || submitting || attempts < MAX_AUTO_PASS_ATTEMPTS));
+    publishPassDecision(windowKey, next !== null && (next !== offered || submitting || attempts < MAX_AUTO_PASS_ATTEMPTS));
     if (next !== offered) {
       clearAutoPassTimeout();
       offered = next;
@@ -248,7 +250,7 @@ export function createGameLoopController(config: GameLoopConfig): GameLoopContro
 
     staleStateWatchdog.stop();
     clearAutoPassTimeout();
-    setAutomaticPass(false);
+    publishPassDecision(null);
     offered = null;
     attempts = 0;
 
