@@ -482,6 +482,7 @@ mod ulalek_bulk_copy;
 mod uldaros_theorix;
 mod ultimate_magic_meteor_per_opponent_destroy;
 mod ultimate_nullification;
+mod ultimecia_transform_extra_turn;
 mod umbra_mystic_grants_umbra_armor;
 mod umbra_stalker_graveyard_chroma_4066;
 mod umbris_fear_manifest;
