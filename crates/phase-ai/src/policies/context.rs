@@ -110,8 +110,9 @@ impl<'a> PolicySweep<'a> {
     /// On the last drop, rank at least two forecastable plays among two to
     /// seven issued hand lands. Prefer more castable hand or commander sources.
     /// A pending trigger from the land itself gives that play zero casts, even
-    /// when other triggers are pending. Otherwise, a nonempty stack makes
-    /// castability unknown. If any ranked play has unknown castability, omit
+    /// when other triggers are pending. Otherwise, castability is unknown on a
+    /// nonempty stack or without agreement across entry choices.
+    /// If any ranked play has unknown castability, omit
     /// cast counts for every ranked play. Unsupported prompts exclude the play.
     /// Next prefer fewer forecastable taplands left, then untapped entry.
     /// Plays changing active battlefield statics or player

@@ -42,7 +42,8 @@ pub struct LandPlayFacts {
     pub land: ObjectId,
     pub entry: EtbTapState,
     /// Hand and command-zone sources castable at empty-stack priority.
-    /// Empty for the land's own pending trigger, unknown (None) for other pending triggers.
+    /// Empty for the land's own pending trigger, unknown (None) for other
+    /// pending triggers or when entry choices lack a known common result.
     pub enabled_now: Option<Vec<ObjectId>>,
     /// How many other forecastable hand lands would then enter tapped. None
     /// when the outlook after another forecast play can't tell how this land
@@ -189,7 +190,12 @@ pub fn analyze_land_plays_with_work(
             facts.push(None);
             continue;
         }
-        let Some((next, entry)) = scan.enter(state, land, &c.action)? else {
+        let Some(Entry {
+            next,
+            entry,
+            alternatives,
+        }) = scan.enter(state, land, &c.action)?
+        else {
             facts.push(None);
             continue;
         };
@@ -221,12 +227,14 @@ pub fn analyze_land_plays_with_work(
                 replacement::self_entry_tap_outlook(&next, other, actor),
             ));
         }
-        // CR 603.3: triggers go on the stack before priority. Count zero for the
-        // land's own trigger and avoid resolving others against hidden information.
-        let enabled_now = if next.stack.iter().any(|entry| entry.source_id == land) {
-            Some(Vec::new())
-        } else if next.stack.is_empty() {
-            Some(scan.castable(&next)?)
+        let enabled_now = if let Some(alternatives) = alternatives {
+            let mut common = scan.enabled_now(&next, land)?;
+            for alternative in alternatives {
+                if scan.enabled_now(&alternative, land)? != common {
+                    common = None;
+                }
+            }
+            common
         } else {
             None
         };
@@ -287,7 +295,26 @@ struct Forecast<'a> {
     work: &'a mut LandAnalysisWork,
     sources: &'a [ObjectId],
 }
+struct Entry {
+    next: GameState,
+    entry: EtbTapState,
+    /// None when the named choice exceeds the simulation limit.
+    alternatives: Option<Vec<GameState>>,
+}
+
 impl Forecast<'_> {
+    fn enabled_now(&mut self, state: &GameState, land: ObjectId) -> Option<Option<Vec<ObjectId>>> {
+        // CR 603.3: triggers go on the stack before priority. Count zero for the
+        // land's own trigger and avoid resolving others against hidden information.
+        if state.stack.iter().any(|entry| entry.source_id == land) {
+            Some(Some(Vec::new()))
+        } else if state.stack.is_empty() {
+            self.castable(state).map(Some)
+        } else {
+            Some(None)
+        }
+    }
+
     fn castable(&mut self, state: &GameState) -> Option<Vec<ObjectId>> {
         count(self.deadline, &mut self.work.cast_probes)?;
         let probe = PriorityCastProbe::new(state, self.actor);
@@ -307,14 +334,13 @@ impl Forecast<'_> {
         state: &GameState,
         land: ObjectId,
         action: &GameAction,
-    ) -> Option<Option<(GameState, EtbTapState)>> {
+    ) -> Option<Option<Entry>> {
         count(self.deadline, &mut self.work.entry_simulations)?;
         let mut next = state.clone();
         let actor = self.actor;
         if apply_interaction_for_simulation(&mut next, actor, actor, action.clone()).is_err() {
             return Some(None);
         }
-        let mut named = false;
         for _ in 0..2 {
             if self.deadline.expired() {
                 return None;
@@ -342,11 +368,7 @@ impl Forecast<'_> {
                     && src.binding == NamedChoiceSourceBinding::PendingEntry
                     && src.prompt.identity.reference.object_id == land =>
                 {
-                    named = true;
-                    candidate_actions(&next)
-                        .into_iter()
-                        .map(|c| c.action)
-                        .find(|a| matches!(a, GameAction::ChooseOption { .. }))
+                    return self.named_entry(&next, land);
                 }
                 _ => None,
             };
@@ -358,9 +380,48 @@ impl Forecast<'_> {
                 return Some(None);
             }
         }
-        let Some(obj) = next.objects.get(&land) else {
-            return Some(None);
-        };
+        Some(self.entry_state(&next, land).map(|entry| Entry {
+            next,
+            entry,
+            alternatives: Some(Vec::new()),
+        }))
+    }
+
+    fn named_entry(&mut self, pending: &GameState, land: ObjectId) -> Option<Option<Entry>> {
+        const MAX_OPTIONS: usize = 5;
+        let mut answers = candidate_actions(pending)
+            .into_iter()
+            .map(|c| c.action)
+            .filter(|a| matches!(a, GameAction::ChooseOption { .. }))
+            .take(MAX_OPTIONS + 1)
+            .collect::<Vec<_>>();
+        let exhaustive = answers.len() <= MAX_OPTIONS;
+        if !exhaustive {
+            answers.truncate(1);
+        }
+        let mut branches = Vec::with_capacity(answers.len());
+        for answer in answers {
+            count(self.deadline, &mut self.work.continuation_submissions)?;
+            let mut branch = pending.clone();
+            if apply_interaction_for_simulation(&mut branch, self.actor, self.actor, answer)
+                .is_err()
+                || self.entry_state(&branch, land) != Some(EtbTapState::Tapped)
+            {
+                return Some(None);
+            }
+            branches.push(branch);
+        }
+        let mut branches = branches.into_iter();
+        Some(branches.next().map(|next| Entry {
+            next,
+            entry: EtbTapState::Tapped,
+            alternatives: exhaustive.then(|| branches.collect()),
+        }))
+    }
+
+    fn entry_state(&self, next: &GameState, land: ObjectId) -> Option<EtbTapState> {
+        let actor = self.actor;
+        let obj = next.objects.get(&land)?;
         // CR 117.3c: the actor regains priority after the special action.
         if !matches!(next.waiting_for, WaitingFor::Priority { player } if player == actor)
             || next.priority_player != actor
@@ -370,16 +431,14 @@ impl Forecast<'_> {
             || !next.deferred_triggers.is_empty()
             || obj.zone != Zone::Battlefield
             || obj.controller != actor
-            || (named && !obj.tapped)
         {
-            return Some(None);
+            return None;
         }
-        let entry = if obj.tapped {
+        Some(if obj.tapped {
             EtbTapState::Tapped
         } else {
             EtbTapState::Untapped
-        };
-        Some(Some((next, entry)))
+        })
     }
 }
 

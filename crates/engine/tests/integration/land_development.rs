@@ -395,6 +395,71 @@ fn modal_face_first_drop_is_unsupported() {
 }
 
 #[test]
+fn thriving_bluff_castability_requires_agreement_across_entry_colors() {
+    let db = shared_card_db().unwrap();
+    for board in ["Reflecting Pool", "Island"] {
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        let source = s.add_real_card(P0, board, Zone::Battlefield, db);
+        let bluff = s.add_real_card(P0, "Thriving Bluff", Zone::Hand, db);
+        let island = s.add_real_card(P0, "Island", Zone::Hand, db);
+        let ponder = s.add_real_card(P0, "Ponder", Zone::Hand, db);
+        let root = s.build();
+        for color in ["White", "Blue", "Black", "Green"] {
+            let mut r = GameRunner::from_state(root.state().clone());
+            play(&mut r, bluff);
+            // CR 614.12a: choose the color before the Bluff enters.
+            let WaitingFor::NamedChoice {
+                player: P0,
+                options,
+                ..
+            } = &r.state().waiting_for
+            else {
+                panic!("expected the Bluff's color choice");
+            };
+            assert_eq!(options.len(), 4);
+            assert!(options.iter().any(|option| option == color));
+            r.act(GameAction::ChooseOption {
+                choice: color.into(),
+            })
+            .unwrap();
+            assert!(matches!(
+                r.state().waiting_for,
+                WaitingFor::Priority { player: P0 }
+            ));
+            assert!(r.state().stack.is_empty());
+            let entrant = &r.state().objects[&bluff];
+            assert_eq!(entrant.zone, Zone::Battlefield);
+            assert_eq!(entrant.controller, P0);
+            // CR 110.5b + CR 106.7: the Bluff enters tapped, but the Pool
+            // can produce its chosen color regardless of the tap cost.
+            assert!(entrant.tapped);
+            assert!(!r.state().objects[&source].tapped);
+            let offered = candidate_actions(r.state()).iter().any(
+                |c| matches!(c.action, GameAction::CastSpell { object_id, .. } if object_id == ponder)
+            );
+            assert_eq!(
+                offered,
+                board == "Island" || color == "Blue",
+                "{board}, {color}"
+            );
+        }
+        let a = analyze(root.state());
+        assert_eq!(fact(&a, bluff).entry, EtbTapState::Tapped);
+        assert_eq!(fact(&a, island).enabled_now, Some(vec![ponder]));
+        assert_eq!(
+            fact(&a, bluff).enabled_now,
+            (board == "Island").then_some(vec![ponder]),
+            "{board}"
+        );
+        assert_eq!(a.work.entry_simulations, 2);
+        assert_eq!(a.work.continuation_submissions, 4);
+        assert_eq!(a.work.cast_probes, 5);
+        assert_eq!(a.work.cast_checks, 15);
+    }
+}
+
+#[test]
 fn named_choice_first_drop_requires_tapped_entry() {
     for (name, tapped) in [("Unclaimed Territory", false), ("Thriving Grove", true)] {
         let (mut r, ids) = position(&[], &[name]);
@@ -406,7 +471,10 @@ fn named_choice_first_drop_requires_tapped_entry() {
         );
         let analysis = analyze_land_plays(r.state(), P0, &lands, LIMITS, Deadline::none()).unwrap();
         assert_eq!(analysis.lands.len(), 1);
-        assert_eq!(analysis.work.continuation_submissions, 1);
+        assert_eq!(
+            analysis.work.continuation_submissions,
+            if tapped { 4 } else { 1 }
+        );
 
         r.act(lands[0].action.clone()).unwrap();
         // CR 614.12a: the choice belongs to this pending entry.

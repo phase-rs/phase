@@ -31930,6 +31930,27 @@ mod land_root_tests {
     }
 
     #[test]
+    fn land_entry_color_disagreement_suppresses_both_cast_counts() {
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        s.add_real_card(P0, "Reflecting Pool", Zone::Battlefield, db());
+        let bluff = s.add_real_card(P0, "Thriving Bluff", Zone::Hand, db());
+        let island = s.add_real_card(P0, "Island", Zone::Hand, db());
+        s.add_real_card(P0, "Ponder", Zone::Hand, db());
+        let config =
+            create_config_for_players(AiDifficulty::Hard, Platform::Native, 2).into_measurement(42);
+        let facts = check_sweep(
+            s.build().state(),
+            &config,
+            &[bluff, island],
+            &[UNKNOWN_T, UNKNOWN_LEFT],
+            1,
+            "Reflecting Pool",
+        );
+        assert_eq!(facts.len(), 2);
+    }
+
+    #[test]
     fn mixed_land_cast_forecasts_suppress_both_counts() {
         use engine::ai_support::{analyze_land_plays, LandAnalysisLimits};
 
