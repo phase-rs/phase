@@ -51,6 +51,16 @@ vi.mock("../../stores/multiplayerStore", async (importOriginal) => {
 const launchAiGame = vi.hoisted(() => vi.fn());
 vi.mock("../../services/aiGameLaunch", () => ({ launchAiGame }));
 
+vi.mock("../../services/universesBeyond", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../services/universesBeyond")>();
+  return {
+    ...actual,
+    loadUniversesBeyondCards: vi.fn(async () =>
+      new Set(["lara croft, tomb raider", "aloy, savior of meridian", "deadpool, trading card"]),
+    ),
+  };
+});
+
 import { PlayPage } from "../PlayPage";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 
@@ -261,9 +271,9 @@ describe("PlayPage", () => {
 
   it("Heirloom Play now launches a local practice game and saves the loaner as active", async () => {
     renderPage();
-    const button = await screen.findByRole("button", { name: /Play now — practice vs AI/i });
+    const button = await screen.findByRole("button", { name: /Play now — free loaner deck \(vs AI\)/i });
     fireEvent.click(button);
-    await waitFor(() =>    expect(launchAiGame).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(launchAiGame).toHaveBeenCalledTimes(1));
     expect(queueState.join).not.toHaveBeenCalled();
     expect(await screen.findByTestId("action-note")).toBeTruthy();
     const call = launchAiGame.mock.calls[0];
@@ -272,19 +282,18 @@ describe("PlayPage", () => {
     expect(call[1].formatConfig.universes_beyond).toBe("banned");
   });
 
-  it("ready online format joins the game-server queue with the chosen loaner", async () => {
+  it("ready online formats also launch practice vs AI with the chosen loaner", async () => {
     renderPage();
     await screen.findAllByText(/House favourite/);
     fireEvent.change(screen.getByLabelText("Format"), { target: { value: "pauper" } });
     const button = await screen.findByRole("button", {
-      name: /Play online — free loaner deck/i,
+      name: /Play now — free loaner deck \(vs AI\)/i,
     });
     fireEvent.click(button);
-    await waitFor(() =>
-      expect(queueState.join).toHaveBeenCalledWith("Pauper", "http://game.test", { onlyFaceNoUb: true, deckHasUb: false }),
-    );
-    expect(localStorage.getItem("phase-active-deck")).toBe("Loaner — Pauper Burn");
-    expect(launchAiGame).not.toHaveBeenCalled();
+    await waitFor(() => expect(launchAiGame).toHaveBeenCalledTimes(1));
+    expect(queueState.join).not.toHaveBeenCalled();
+    const call = launchAiGame.mock.calls[0];
+    expect(call[1].formatConfig.universes_beyond).toBe("banned");
   });
 
   it("opts into Universes Beyond cards only when Allow is checked", async () => {
@@ -297,17 +306,11 @@ describe("PlayPage", () => {
     fireEvent.click(checkbox);
     expect((checkbox as HTMLInputElement).checked).toBe(true);
     fireEvent.click(
-      await screen.findByRole("button", { name: /Play online — free loaner deck/i }),
+      await screen.findByRole("button", { name: /Play now — free loaner deck \(vs AI\)/i }),
     );
-    await waitFor(() =>
-      expect(queueState.join).toHaveBeenCalledWith("Pauper", "http://game.test", {
-        onlyFaceNoUb: false,
-        deckHasUb: false,
-      }),
-    );
-    expect((await screen.findByTestId("action-note")).textContent).toMatch(
-      /Searching for a Pauper opponent with/,
-    );
+    await waitFor(() => expect(launchAiGame).toHaveBeenCalledTimes(1));
+    expect(launchAiGame.mock.calls[0][1].formatConfig.universes_beyond).toBe("allowed");
+    expect(queueState.join).not.toHaveBeenCalled();
   });
 
   it("blocks a UB loaner under the non-UB default until Allow is checked", async () => {
@@ -338,25 +341,19 @@ describe("PlayPage", () => {
     const checkbox = await screen.findByLabelText("Allow Universes Beyond cards");
     expect((checkbox as HTMLInputElement).checked).toBe(false);
     fireEvent.click(
-      await screen.findByRole("button", { name: /Play online — free loaner deck/i }),
+      await screen.findByRole("button", { name: /Play now — free loaner deck \(vs AI\)/i }),
     );
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toMatch(/contains a Universes Beyond card/);
-    expect(queueState.join).not.toHaveBeenCalled();
+    expect(launchAiGame).not.toHaveBeenCalled();
 
     fireEvent.click(checkbox);
     fireEvent.click(
-      await screen.findByRole("button", { name: /Play online — free loaner deck/i }),
+      await screen.findByRole("button", { name: /Play now — free loaner deck \(vs AI\)/i }),
     );
-    await waitFor(() =>
-      expect(queueState.join).toHaveBeenCalledWith("Pauper", "http://game.test", {
-        onlyFaceNoUb: false,
-        deckHasUb: true,
-      }),
-    );
-    expect((await screen.findByTestId("action-note")).textContent).toMatch(
-      /Searching for a Pauper opponent with/,
-    );
+    await waitFor(() => expect(launchAiGame).toHaveBeenCalledTimes(1));
+    expect(launchAiGame.mock.calls[0][1].formatConfig.universes_beyond).toBe("allowed");
+    expect(queueState.join).not.toHaveBeenCalled();
   });
 
   it("offers an explicit widen action after a long clean-opponent wait", async () => {
@@ -369,7 +366,7 @@ describe("PlayPage", () => {
       renderPage();
       await screen.findAllByText(/House favourite/);
       fireEvent.change(screen.getByLabelText("Format"), { target: { value: "pauper" } });
-      await screen.findByRole("button", { name: /Play online — free loaner deck/i });
+      await screen.findByTestId("queue-status");
       expect(screen.queryByRole("button", { name: /Widen search to any deck/i })).toBeNull();
       await vi.advanceTimersByTimeAsync(45_100);
       const widen = await screen.findByRole("button", { name: /Widen search to any deck/i });
@@ -409,7 +406,7 @@ describe("PlayPage", () => {
     expect(await screen.findByTestId("action-note")).toBeTruthy();
   });
 
-  it("Quick Match excludes formats the engine cannot launch online and joins the pick", async () => {
+  it("Quick Match asks the house recommendation and launches practice vs AI", async () => {
     apiMock.quickMatch.mockResolvedValue({
       recommended: {
         format_id: "pauper",
@@ -424,14 +421,12 @@ describe("PlayPage", () => {
     renderPage();
     await screen.findAllByText(/House favourite/);
     fireEvent.click(screen.getByRole("button", { name: /Quick Match/i }));
-    await waitFor(() => expect(apiMock.quickMatch).toHaveBeenCalledTimes(1));
-    const excluded = apiMock.quickMatch.mock.calls[0][0] as string[];
-    expect(excluded).toContain("heirloom");
-    expect(excluded).toContain("classic-heirloom");
-    await waitFor(() =>
-      expect(queueState.join).toHaveBeenCalledWith("Pauper", "http://game.test", { onlyFaceNoUb: true, deckHasUb: false }),
+    await waitFor(() => expect(apiMock.quickMatch).toHaveBeenCalledWith([]));
+    await waitFor(() => expect(launchAiGame).toHaveBeenCalledTimes(1));
+    expect(queueState.join).not.toHaveBeenCalled();
+    expect((await screen.findByTestId("action-note")).textContent).toMatch(
+      /Quick Match picked Pauper/,
     );
-    expect(await screen.findByTestId("action-note")).toBeTruthy();
   });
 
   it("shows the active queue with practice-while-waiting and leave controls", async () => {

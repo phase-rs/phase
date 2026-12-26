@@ -2,35 +2,36 @@ import { Link, useLocation } from "react-router";
 
 const TABS = [
   { to: "/play", label: "Play" },
-  { to: "/collection", label: "Collection" },
+  { to: "/collection", label: "Card library" },
   { to: "/ranked", label: "Ranked" },
-  { to: "/tutorial", label: "Tutorial" },
-  { to: "/", label: "Classic lobby" },
+  { to: "/tutorial", label: "New player guide" },
 ] as const;
 
-/** Shared top strip for the hosted Phase Site pages. */
-export function SiteNav() {
+/** Quiet in-content section links for the hosted Phase Site pages. */
+export function SiteNav({ className = "" }: { className?: string }) {
   const location = useLocation();
   return (
-    <header className="border-b border-slate-800 bg-slate-950/80">
-      <nav aria-label="Phase Site" className="mx-auto flex max-w-6xl flex-wrap items-center gap-1 px-4 py-2.5 text-sm">
-        <span className="mr-3 font-semibold tracking-tight text-amber-400">Phase Site</span>
-        {TABS.map((tab) => {
-          const active = location.pathname === tab.to;
-          return (
-            <Link
-              key={tab.to}
-              to={tab.to}
-              aria-current={active ? "page" : undefined}
-              className={`rounded-md px-2.5 py-1 transition-colors ${
-                active ? "bg-amber-400/15 text-amber-200" : "text-slate-300 hover:bg-slate-800 hover:text-white"
-              }`}
-            >
-              {tab.label}
-            </Link>
-          );
-        })}
-      </nav>
-    </header>
+    <nav
+      aria-label="Phase Site sections"
+      className={`inline-flex max-w-full flex-wrap items-center gap-1 rounded-[10px] border border-hairline bg-black/24 p-1 text-xs backdrop-blur-sm ${className}`}
+    >
+      {TABS.map((tab) => {
+        const active = location.pathname === tab.to;
+        return (
+          <Link
+            key={tab.to}
+            to={tab.to}
+            aria-current={active ? "page" : undefined}
+            className={`inline-flex min-h-9 items-center rounded-[8px] px-3 py-1.5 font-medium transition-colors ${
+              active
+                ? "bg-ember/[0.14] text-ember-text"
+                : "text-fg-muted hover:bg-white/[0.05] hover:text-white"
+            }`}
+          >
+            {tab.label}
+          </Link>
+        );
+      })}
+    </nav>
   );
 }

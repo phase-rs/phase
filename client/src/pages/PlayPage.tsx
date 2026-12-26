@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router";
 
+import { MenuPanel, MenuShell } from "../components/menu/MenuShell";
+import { menuButtonClass } from "../components/menu/buttonStyles";
 import { AccountPanel } from "../components/site/AccountPanel";
 import { SiteNav } from "../components/site/SiteNav";
 import { FORMAT_DEFAULTS, useMultiplayerStore } from "../stores/multiplayerStore";
@@ -71,40 +73,39 @@ function SlotCard({
   onSelect: (formatId: string) => void;
 }) {
   const house = slot.reason.toLowerCase().includes("house favourite");
+  const name = format?.name ?? slot.format_name ?? slot.format_id;
   return (
-    <li className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
-      <div className="flex items-center justify-between gap-2">
-        <h3 className="text-lg font-semibold text-white">
-          {format?.name ?? slot.format_name ?? slot.format_id}
-        </h3>
+    <li className="flex min-w-0 flex-col rounded-[10px] border border-hairline bg-slate-950/48 p-3.5">
+      <div className="flex flex-wrap items-start justify-between gap-1.5">
+        <h3 className="min-w-0 break-words text-sm font-semibold leading-5 text-fg">{name}</h3>
         {house ? (
-          <span className="rounded bg-amber-400/20 px-2 py-0.5 text-[0.65rem] font-semibold uppercase tracking-wider text-amber-200">
+          <span className="shrink-0 rounded-badge border border-ember-soft/25 bg-ember/[0.12] px-2 py-0.5 text-[0.62rem] font-semibold uppercase tracking-wider text-ember-text">
             House favourite
           </span>
         ) : slot.floor ? (
-          <span className="rounded bg-emerald-400/15 px-2 py-0.5 text-[0.65rem] font-semibold uppercase tracking-wider text-emerald-300">
+          <span className="shrink-0 rounded-badge border border-emerald-300/20 bg-emerald-400/10 px-2 py-0.5 text-[0.62rem] font-semibold uppercase tracking-wider text-emerald-300">
             Community floor
           </span>
         ) : null}
       </div>
-      <p className="mt-1 text-xs text-slate-400">{slot.reason}</p>
-      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
-        <span>
-          {slot.interest} interest vote{slot.interest === 1 ? "" : "s"}
+      <p className="mt-1.5 break-words text-xs leading-5 text-fg-muted">{slot.reason}</p>
+      <div className="mt-3 flex flex-1 flex-wrap items-end justify-between gap-2">
+        <span className="text-xs tabular-nums text-fg-meta">
+          {slot.interest} vote{slot.interest === 1 ? "" : "s"}
         </span>
-        <span className="flex gap-1">
+        <span className="flex flex-wrap gap-1.5">
           <button
             type="button"
             onClick={() => onSelect(slot.format_id)}
-            className="rounded-md border border-slate-700 px-2 py-1 text-slate-200 hover:bg-slate-800"
+            className={menuButtonClass({ tone: "amber", size: "xs" })}
           >
-            Play {format?.name ?? slot.format_id}
+            Play {name}
           </button>
           <button
             type="button"
             onClick={() => onInterest(slot.format_id)}
             disabled={busy}
-            className="rounded-md border border-slate-700 px-2 py-1 text-slate-300 hover:bg-slate-800 disabled:opacity-50"
+            className={menuButtonClass({ tone: "neutral", size: "xs" })}
           >
             Vote
           </button>
@@ -192,32 +193,45 @@ export function PlayPage() {
   );
 
   const launchPractice = useCallback(
-    (formatId: string, deck: PremadeDeck, keepQueue = false) => {
+    async (formatId: string, deck: PremadeDeck, keepQueue = false) => {
       setActionError(null);
       if (!keepQueue) queueLeave();
-      const practiceFormat = practiceGameFormat(formatId);
-      const launch = loanerAiLaunch(deck, practiceFormat);
-      const baseConfig = FORMAT_DEFAULTS[launch.formatConfigKey] ?? FORMAT_DEFAULTS.Legacy;
-      // Non-UB is the instance default; the Allow Universes Beyond opt-in
-      // carries into practice as well as rooms.
-      const formatConfig = withUniversesBeyondPolicy(
-        baseConfig,
-        usePreferencesStore.getState().universesBeyondBanned,
-      );
-      launchAiGame(navigate, {
-        formatConfig: { ...formatConfig, max_players: 2 },
-        resume: {
-          difficulty: "Easy",
-          aiSeats: [{ difficulty: "Easy", deckId: null, deckName: null }],
-        },
-        query: launch.query,
-        launchDeck: launch.launchDeck,
-      });
-      setActionNote(
-        onlineGameFormat(formatId)
-          ? `Starting a practice game with ${deck.name}.`
-          : "Heirloom practice uses Legacy rules for now: the engine does not enforce the Heirloom price cap yet. Online Heirloom is not enabled.",
-      );
+      try {
+        const ubNames = await loadUniversesBeyondCards();
+        if (usePreferencesStore.getState().universesBeyondBanned && deckHasUniversesBeyond(deck, ubNames)) {
+          setActionError(
+            `${deck.name} contains a Universes Beyond card. Pick a UB-free loaner or tick "Allow Universes Beyond cards".`,
+          );
+          return false;
+        }
+        const practiceFormat = practiceGameFormat(formatId);
+        const launch = loanerAiLaunch(deck, practiceFormat);
+        const baseConfig = FORMAT_DEFAULTS[launch.formatConfigKey] ?? FORMAT_DEFAULTS.Legacy;
+        // Non-UB is the instance default; the Allow Universes Beyond opt-in
+        // carries into practice as well as rooms.
+        const formatConfig = withUniversesBeyondPolicy(
+          baseConfig,
+          usePreferencesStore.getState().universesBeyondBanned,
+        );
+        launchAiGame(navigate, {
+          formatConfig: { ...formatConfig, max_players: 2 },
+          resume: {
+            difficulty: "Easy",
+            aiSeats: [{ difficulty: "Easy", deckId: null, deckName: null }],
+          },
+          query: launch.query,
+          launchDeck: launch.launchDeck,
+        });
+        setActionNote(
+          onlineGameFormat(formatId)
+            ? `Starting a practice game with ${deck.name}.`
+            : "Heirloom practice uses Legacy rules for now: the engine does not enforce the Heirloom price cap yet. Online Heirloom is not enabled.",
+        );
+        return true;
+      } catch (error) {
+        setActionError(error instanceof Error ? error.message : "Could not start a practice game.");
+        return false;
+      }
     },
     [navigate, queueLeave],
   );
@@ -291,9 +305,11 @@ export function PlayPage() {
       const pre = await siteApi.premadeDecks(rec.format_id);
       setPremades(pre);
       const deck = pre.decks[0] ?? null;
-      setActionNote(`Quick Match picked ${rec.name}: ${rec.reason}. Starting a game vs AI.`);
       if (deck) {
-        launchPractice(rec.format_id, deck);
+        const started = await launchPractice(rec.format_id, deck);
+        if (started) {
+          setActionNote(`Quick Match picked ${rec.name}: ${rec.reason}. Starting a practice game vs AI.`);
+        }
       }
     } catch (error) {
       setActionError(messageOf(error));
@@ -346,30 +362,25 @@ export function PlayPage() {
   );
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100">
-      <SiteNav />
-      <main className="mx-auto max-w-6xl px-4 py-6">
-        <section className="rounded-2xl border border-amber-400/20 bg-gradient-to-br from-slate-900 via-slate-900 to-amber-950/30 p-5">
-          <p className="text-xs font-semibold uppercase tracking-[0.18em] text-amber-300">
-            The place to play formats you can&apos;t find elsewhere
-          </p>
-          <h1 className="mt-1 text-2xl font-bold text-white sm:text-3xl">
-            Heirloom is the house format. No deck building required.
-          </h1>
-          <p className="mt-2 max-w-3xl text-sm text-slate-300">
-            Every ready format has at least {minDecks} real curated loaner decks — no basic-land
-            placeholders. Online play uses real matchmaking; practice vs AI starts a full game
-            immediately.{" "}
-            {catalog
-              ? `${catalog.formats.length} formats in the library, including ${catalog.gatherling_count} Gatherling community formats.`
-              : ""}
-          </p>
-
-          {loading && <p className="mt-4 text-sm text-slate-400">Loading queues…</p>}
+    <MenuShell
+      eyebrow="The place to play formats you can't find elsewhere"
+      title="Heirloom is the house format. No deck building required."
+      description={
+        catalog
+          ? `Every ready format has at least ${minDecks} curated loaner decks. Quick Match picks a ready format and starts a practice game vs AI on this server. ${catalog.formats.length} formats in the library, including ${catalog.gatherling_count} Gatherling community formats.`
+          : "Every ready format has curated loaner decks, free cards and no deck building. Quick Match picks a ready format and starts a practice game vs AI on this server."
+      }
+      layout="stacked"
+      compactTopPadding
+    >
+      <div className="flex w-full min-w-0 flex-col gap-5">
+        <SiteNav />
+        <MenuPanel className="min-w-0 p-4 sm:p-5">
+          {loading && <p className="text-sm text-fg-muted">Loading queues…</p>}
           {loadError && (
             <p
               role="alert"
-              className="mt-4 rounded-md border border-red-500/30 bg-red-950/30 px-3 py-2 text-sm text-red-200"
+              className="rounded-[8px] border border-red-500/30 bg-red-950/30 px-3 py-2 text-sm text-red-200"
             >
               {loadError}
             </p>
@@ -377,14 +388,14 @@ export function PlayPage() {
 
           {!loading && !loadError && catalog && (
             <>
-              <div className="mt-4 flex flex-wrap items-end gap-3">
-                <label className="flex min-w-56 flex-1 flex-col text-xs text-slate-300">
+              <div className="flex flex-wrap items-end gap-2.5">
+                <label className="flex w-full min-w-0 flex-col text-xs text-fg-muted sm:max-w-sm sm:flex-1">
                   Format
                   <select
                     aria-label="Format"
                     value={selectedFormat}
                     onChange={(event) => selectFormat(event.target.value)}
-                    className="mt-1 rounded-md border border-slate-700 bg-slate-950 px-2 py-2 text-sm text-white"
+                    className="mt-1.5 h-10 w-full min-w-0 rounded-[8px] border border-white/12 bg-slate-950/80 px-3 text-sm text-white outline-none transition-colors focus:border-white/25"
                   >
                     {catalog.formats.map((format) => (
                       <option key={format.id} value={format.id}>
@@ -400,55 +411,45 @@ export function PlayPage() {
                   type="button"
                   onClick={() => void quickMatch()}
                   disabled={busyFormat !== null || joining}
-                  className="rounded-lg border border-amber-300/40 bg-amber-400/10 px-4 py-2.5 text-sm font-semibold text-amber-200 hover:bg-amber-400/20 disabled:opacity-50"
+                  className={menuButtonClass({ tone: "amber", size: "sm", disabled: busyFormat !== null || joining })}
                 >
                   {busyFormat === "quick" ? "Finding a format…" : "Quick Match"}
                 </button>
-                {selectedReady && selectedOnline && (
-                  <button
-                    type="button"
-                    onClick={() => firstDeck && launchPractice(selectedFormat, firstDeck)}
-                    disabled={joining || !firstDeck}
-                    className="rounded-lg bg-amber-400 px-5 py-2.5 text-sm font-bold text-slate-950 hover:bg-amber-300 disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    Play now — free loaner deck (vs AI)
-                  </button>
-                )}
                 {selectedReady && firstDeck && (
                   <button
                     type="button"
                     onClick={() => launchPractice(selectedFormat, firstDeck)}
                     disabled={joining}
-                    className="rounded-lg border border-slate-600 px-4 py-2.5 text-sm font-semibold text-slate-100 hover:bg-slate-800 disabled:opacity-50"
+                    className="inline-flex min-h-11 items-center justify-center rounded-[9px] border border-amber-300/30 bg-amber-400 px-4 py-2 text-sm font-bold text-slate-950 transition-colors hover:bg-amber-300 disabled:cursor-not-allowed disabled:opacity-50"
                   >
-                    {selectedOnline ? "Practice vs AI" : "Play now — practice vs AI"}
+                    Play now — free loaner deck (vs AI)
                   </button>
                 )}
               </div>
-              <label className="mt-3 flex cursor-pointer items-start gap-2 rounded-lg border border-slate-800 bg-slate-950/50 px-3 py-2">
-                <input
-                  type="checkbox"
-                  checked={!ubBanned}
-                  onChange={(event) => setUbBanned(!event.target.checked)}
-                  aria-label="Allow Universes Beyond cards"
-                  className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer accent-amber-400"
-                />
-                <span className="flex flex-col text-xs">
-                  <span className="text-slate-200">Allow Universes Beyond cards</span>
-                  <span className="text-slate-500">
-                    Off by default — decks with Universes Beyond cards are rejected in practice
-                    and rooms. The public queue will pair on deck contents, not a separate queue, when a lobby broker is enabled.
+              <div className="mt-3 flex flex-wrap items-start gap-3">
+                <label className="flex min-w-0 flex-1 cursor-pointer items-start gap-2.5 rounded-[9px] border border-hairline bg-black/22 px-3 py-2.5">
+                  <input
+                    type="checkbox"
+                    checked={!ubBanned}
+                    onChange={(event) => setUbBanned(!event.target.checked)}
+                    aria-label="Allow Universes Beyond cards"
+                    className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer accent-amber-400"
+                  />
+                  <span className="flex min-w-0 flex-col text-xs">
+                    <span className="font-medium text-fg">Allow Universes Beyond cards</span>
+                    <span className="mt-0.5 leading-5 text-fg-muted">
+                      Off by default — decks with Universes Beyond cards are rejected in practice and
+                      rooms. Private rooms follow the host&apos;s setting.
+                    </span>
                   </span>
-                </span>
-              </label>
-              <p className="mt-2 text-xs text-slate-400">
+                </label>
+              </div>
+              <p className="mt-2.5 text-xs leading-5 text-fg-muted">
                 {!selected
                   ? ""
                   : !selectedReady
-                    ? `${selected.name} is in the library with ${selected.curated_decks ?? 0}/${minDecks} curated decks. It is not featured, queued or Play-now enabled until it has ${minDecks} real decks.`
-                    : selectedOnline
-                      ? `${selected.name}: ${selected.curated_decks} curated loaners. Play now starts an AI game; online queue awaits a lobby broker on this server.`
-                      : `${selected.name}: ${selected.curated_decks} curated loaners. Play now starts an AI game; online queue awaits a lobby broker on this server.`}
+                    ? `${selected.name} is in the library with ${selected.curated_decks ?? 0}/${minDecks} curated decks. It is not featured or Play-now enabled until it has ${minDecks} real decks.`
+                    : `${selected.name}: ${selected.curated_decks} curated loaners. Play now starts a practice game vs AI on this server.`}
               </p>
               {actionError && (
                 <p role="alert" className="mt-2 text-sm text-red-300">
@@ -463,22 +464,21 @@ export function PlayPage() {
               {queueStatus === "queued" && queueFormat && (
                 <div
                   data-testid="queue-status"
-                  className="mt-3 flex flex-wrap items-center gap-2 rounded-lg border border-slate-700 bg-slate-950/80 px-3 py-2 text-sm"
+                  className="mt-3 flex flex-wrap items-center gap-2 rounded-[9px] border border-hairline bg-slate-950/70 px-3 py-2 text-sm"
                 >
-                  <span>
-                    Searching online in <strong>{queueFormat}</strong>… keep this tab open. A
-                    Play prompt appears when an opponent is ready.
+                  <span className="min-w-0 text-fg-muted">
+                    Searching online in <strong className="text-fg">{queueFormat}</strong>… keep this
+                    tab open. A Play prompt appears when an opponent is ready.
                     {botOffer ? " No opponent after 45s — play a bot game now; your queue stays open." : ""}
                   </span>
                   {firstDeck && (
                     <button
                       type="button"
                       onClick={() => launchPractice(selectedFormat, firstDeck, true)}
-                      className={
-                        botOffer
-                          ? "rounded border border-amber-400/50 bg-amber-400/15 px-2 py-0.5 text-xs font-semibold text-amber-200 hover:bg-amber-400/25"
-                          : "rounded border border-slate-700 px-2 py-0.5 text-xs text-slate-200 hover:bg-slate-800"
-                      }
+                      className={menuButtonClass({
+                        tone: botOffer ? "amber" : "neutral",
+                        size: "xs",
+                      })}
                     >
                       {botOffer ? "Play a bot game now (queue stays open)" : "Practice vs AI while waiting"}
                     </button>
@@ -490,7 +490,7 @@ export function PlayPage() {
                         queueLeave();
                         void launchOnline(selectedFormat, firstDeck, true);
                       }}
-                      className="rounded border border-sky-400/50 bg-sky-400/10 px-2 py-0.5 text-xs text-sky-200 hover:bg-sky-400/20"
+                      className={menuButtonClass({ tone: "blue", size: "xs" })}
                     >
                       Widen search to any deck
                     </button>
@@ -498,7 +498,7 @@ export function PlayPage() {
                   <button
                     type="button"
                     onClick={queueLeave}
-                    className="rounded border border-slate-700 px-2 py-0.5 text-xs text-slate-300 hover:bg-slate-800"
+                    className={menuButtonClass({ tone: "neutral", size: "xs" })}
                   >
                     Leave queue
                   </button>
@@ -506,22 +506,20 @@ export function PlayPage() {
               )}
             </>
           )}
-        </section>
+        </MenuPanel>
 
         {!loading && !loadError && (
-          <div className="mt-6 grid gap-6 lg:grid-cols-[2fr_1fr]">
-            <div className="space-y-6">
+          <div className="grid min-w-0 grid-cols-1 gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+            <div className="min-w-0 space-y-7">
               {rotation && (
-                <section aria-label="Spotlight rotation">
-                  <div className="flex flex-wrap items-baseline justify-between gap-2">
-                    <h2 className="text-lg font-semibold text-white">This week&apos;s Spotlight</h2>
-                    <span className="text-xs text-slate-400">
-                      House favourite {rotation.house_format_id ?? "heirloom"} guaranteed every
-                      other week · Heirloom Night {rotation.heirloom_night?.weekday ?? "Thursday"}{" "}
-                      {rotation.heirloom_night?.time_utc ?? "19:00"} UTC
-                    </span>
-                  </div>
-                  <ul className="mt-3 grid gap-3 sm:grid-cols-3">
+                <section aria-label="Spotlight rotation" className="min-w-0">
+                  <h2 className="text-base font-semibold text-fg">This week&apos;s Spotlight</h2>
+                  <p className="mt-1 max-w-2xl text-xs leading-5 text-fg-muted">
+                    House favourite {rotation.house_format_id ?? "heirloom"} guaranteed every other
+                    week · Heirloom Night {rotation.heirloom_night?.weekday ?? "Thursday"}{" "}
+                    {rotation.heirloom_night?.time_utc ?? "19:00"} UTC
+                  </p>
+                  <ul className="mt-3 grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-3">
                     {rotation.current.slots.map((slot) => (
                       <SlotCard
                         key={slot.format_id}
@@ -534,7 +532,7 @@ export function PlayPage() {
                     ))}
                   </ul>
                   {rotation.upcoming.length > 1 && (
-                    <div className="mt-3 text-xs text-slate-400">
+                    <div className="mt-2.5 text-xs leading-5 text-fg-muted">
                       Next week:{" "}
                       {rotation.upcoming[1].slots
                         .map(
@@ -550,39 +548,37 @@ export function PlayPage() {
               )}
 
               {premades && selectedReady && (
-                <section aria-label="Loaner decks">
-                  <h2 className="text-lg font-semibold text-white">
+                <section aria-label="Loaner decks" className="min-w-0">
+                  <h2 className="text-base font-semibold text-fg">
                     Ready-to-play decks for {selected?.name ?? selectedFormat}
                   </h2>
-                  <p className="text-xs text-slate-400">
-                    {premades.decks.length} curated, legal loaner decks. Play now starts an AI game
-                    with the chosen loaner; no deck editor or import.
+                  <p className="mt-1 text-xs leading-5 text-fg-muted">
+                    {premades.decks.length} curated, legal loaner decks. Play now starts a practice
+                    game vs AI with the chosen loaner; no deck editor or import.
                   </p>
-                  <ul className="mt-3 grid gap-3 sm:grid-cols-2">
+                  <ul className="mt-3 grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
                     {premades.decks.map((deck) => (
                       <li
                         key={deck.id}
-                        className="rounded-xl border border-slate-800 bg-slate-900/60 p-3"
+                        className="flex min-w-0 flex-col rounded-[10px] border border-hairline bg-slate-950/48 p-3.5"
                       >
-                        <div className="flex items-start justify-between gap-2">
-                          <div>
-                            <h3 className="font-semibold text-white">{deck.name}</h3>
-                            <div className="text-xs text-slate-400">
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <h3 className="break-words text-sm font-semibold text-fg">{deck.name}</h3>
+                            <div className="mt-0.5 text-xs text-fg-muted">
                               {deck.difficulty} · {deck.archetype} · curated
                             </div>
                           </div>
-                          <div className="flex shrink-0 flex-col gap-1">
-                            <button
-                              type="button"
-                              onClick={() => launchPractice(selectedFormat, deck)}
-                              className="rounded-md bg-slate-100 px-2.5 py-1.5 text-xs font-semibold text-slate-950 hover:bg-white disabled:opacity-50"
-                            >
-                              Play now
-                            </button>
-                          </div>
+                          <button
+                            type="button"
+                            onClick={() => launchPractice(selectedFormat, deck)}
+                            className={menuButtonClass({ tone: "amber", size: "xs", className: "shrink-0" })}
+                          >
+                            Play now
+                          </button>
                         </div>
-                        <p className="mt-2 text-xs text-slate-300">{deck.plan}</p>
-                        <p className="mt-1 text-[0.68rem] text-slate-500">
+                        <p className="mt-2 break-words text-xs leading-5 text-fg-muted">{deck.plan}</p>
+                        <p className="mt-1.5 text-[0.68rem] tabular-nums text-fg-meta">
                           {deck.main.reduce((sum, item) => sum + item.count, 0)} main /{" "}
                           {(deck.sideboard ?? []).reduce((sum, item) => sum + item.count, 0)}{" "}
                           sideboard
@@ -594,25 +590,25 @@ export function PlayPage() {
               )}
 
               {catalog && (
-                <section aria-label="Format library">
+                <section aria-label="Format library" className="min-w-0">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h2 className="text-lg font-semibold text-white">Format library</h2>
+                    <h2 className="text-base font-semibold text-fg">Format library</h2>
                     <input
                       type="search"
                       aria-label="Search formats"
                       placeholder="Search formats…"
                       value={search}
                       onChange={(event) => setSearch(event.target.value)}
-                      className="w-56 rounded-md border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white"
+                      className="h-9 w-full min-w-0 rounded-[8px] border border-white/12 bg-slate-950/60 px-3 text-sm text-white outline-none transition-colors placeholder:text-fg-meta focus:border-white/25 sm:w-56"
                     />
                   </div>
-                  <p className="mt-1 text-xs text-slate-400">
-                    {catalog.formats.filter((f) => f.ready).length} featured / ready ·{" "}
+                  <p className="mt-1 text-xs leading-5 text-fg-muted">
+                    {catalog.formats.filter((f) => f.ready).length} ready ·{" "}
                     {catalog.formats.filter((f) => !f.ready).length} library-only (private games
-                    and voting; no Play-now button until {minDecks} curated decks land).
+                    and votes; no Play-now button until {minDecks} curated decks land).
                   </p>
                   <div
-                    className="mt-2 flex flex-wrap gap-1"
+                    className="mt-2.5 flex flex-wrap items-center gap-1"
                     role="tablist"
                     aria-label="Format source"
                   >
@@ -623,42 +619,42 @@ export function PlayPage() {
                         role="tab"
                         aria-selected={tab === item.id}
                         onClick={() => setTab(item.id)}
-                        className={`rounded-md px-2.5 py-1 text-xs ${
+                        className={
                           tab === item.id
-                            ? "bg-amber-400 font-semibold text-slate-950"
-                            : "bg-slate-900 text-slate-300 hover:bg-slate-800"
-                        }`}
+                            ? menuButtonClass({ tone: "amber", size: "xs" })
+                            : menuButtonClass({ tone: "neutral", size: "xs", ghost: true })
+                        }
                       >
                         {item.label}
                       </button>
                     ))}
                     <span
-                      className="ml-auto self-center text-xs text-slate-400"
+                      className="ml-auto self-center text-xs tabular-nums text-fg-meta"
                       data-testid="format-count"
                     >
                       {visibleFormats.length} shown
                     </span>
                   </div>
-                  <ul className="mt-3 max-h-[32rem] space-y-1.5 overflow-auto pr-1">
+                  <ul className="mt-2.5 max-h-[32rem] space-y-1.5 overflow-auto pr-1">
                     {visibleFormats.map((format) => (
                       <li
                         key={format.id}
-                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800/80 bg-slate-900/40 px-3 py-2"
+                        className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-[9px] border border-hairline bg-slate-950/36 px-3 py-2"
                       >
-                        <div className="min-w-0">
-                          <div className="text-sm font-medium text-white">
-                            {format.name}
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm font-medium text-fg">
+                            <span className="break-words">{format.name}</span>
                             {format.ready ? (
-                              <span className="ml-2 rounded bg-emerald-400/10 px-1.5 py-0.5 text-[0.6rem] font-semibold uppercase tracking-wide text-emerald-300">
+                              <span className="rounded-badge border border-emerald-300/15 bg-emerald-400/10 px-1.5 py-0.5 text-[0.62rem] font-semibold uppercase tracking-wide text-emerald-300">
                                 Ready · {format.curated_decks} decks
                               </span>
                             ) : (
-                              <span className="ml-2 rounded bg-slate-700/60 px-1.5 py-0.5 text-[0.6rem] font-semibold uppercase tracking-wide text-slate-400">
+                              <span className="rounded-badge border border-white/10 bg-white/[0.04] px-1.5 py-0.5 text-[0.62rem] font-semibold uppercase tracking-wide text-fg-meta">
                                 Library · {format.curated_decks ?? 0}/{minDecks}
                               </span>
                             )}
                           </div>
-                          <div className="truncate text-xs text-slate-400">
+                          <div className="mt-0.5 truncate text-xs text-fg-muted">
                             {format.category} · {format.seats} seats · {format.description}
                           </div>
                         </div>
@@ -668,7 +664,7 @@ export function PlayPage() {
                             selectFormat(format.id);
                             window.scrollTo({ top: 0, behavior: "smooth" });
                           }}
-                          className="shrink-0 rounded-md border border-slate-700 px-2 py-1 text-xs text-slate-200 hover:bg-slate-800"
+                          className={menuButtonClass({ tone: "neutral", size: "xs", className: "shrink-0" })}
                         >
                           {format.ready ? "Choose" : "View"}
                         </button>
@@ -679,28 +675,28 @@ export function PlayPage() {
               )}
             </div>
 
-            <aside className="space-y-4">
+            <aside className="min-w-0 space-y-4">
               <AccountPanel />
-              <section className="rounded-xl border border-slate-800 bg-slate-900/50 p-4 text-sm">
-                <h2 className="font-semibold text-white">New here?</h2>
-                <ol className="mt-2 list-decimal space-y-1 pl-5 text-xs text-slate-300">
-                  <li>Pick a ready format, or press Quick Match.</li>
-                  <li>Press Play — a curated loaner deck is supplied automatically.</li>
-                  <li>No opponent? Practice vs AI while the queue keeps searching.</li>
-                  <li>Every card is free; no packs, wildcards or crafting currency gate play.</li>
-                  <li>In a draft, the pick guide is on by default and always off in ranked.</li>
+              <section className="rounded-[10px] border border-hairline bg-slate-950/48 p-4">
+                <h2 className="text-sm font-semibold text-fg">New here?</h2>
+                <ol className="mt-2 list-decimal space-y-1.5 pl-4 text-xs leading-5 text-fg-muted">
+                  <li>Pick a ready format, or press Quick Match (Heirloom is the house favourite).</li>
+                  <li>Play now starts a real practice game vs AI with a free, curated loaner deck.</li>
+                  <li>Online matchmaking is not connected on this server yet; Quick Match is practice-only here.</li>
+                  <li>Every card is free — no packs, wildcards, crafting or quests — and accounts are optional.</li>
+                  <li>In a draft the pick guide is on by default and always off in ranked.</li>
                 </ol>
                 <Link
                   to="/tutorial"
-                  className="mt-3 inline-block text-xs font-semibold text-amber-300 underline"
+                  className="mt-3 inline-block text-xs font-semibold text-ember-text underline decoration-ember/35 underline-offset-2 hover:text-amber-200"
                 >
-                  Open the new-player tutorial
+                  Open the new-player guide
                 </Link>
               </section>
             </aside>
           </div>
         )}
-      </main>
-    </div>
+      </div>
+    </MenuShell>
   );
 }

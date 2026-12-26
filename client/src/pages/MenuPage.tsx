@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Link, useNavigate } from "react-router";
+import { useNavigate } from "react-router";
 
 import { persistedGameStateView, type PersistedGameState } from "../adapter/types";
 import { getSharedAdapter } from "../adapter/wasm-adapter";
@@ -67,28 +67,6 @@ export function MenuPage() {
   return (
     <div className="menu-scene relative flex min-h-screen flex-col overflow-hidden">
       <PreviewBadge />
-      <div className="mx-auto mt-6 max-w-3xl px-4 text-center">
-        <p className="text-[0.7rem] font-semibold uppercase tracking-[0.2em] text-amber-300">
-          The place to play formats you can&apos;t find elsewhere
-        </p>
-        <h1 className="mt-2 text-2xl font-bold text-white sm:text-3xl">
-          Heirloom is the house format. No deck building required.
-        </h1>
-      </div>
-      <div className="mx-auto mt-4 flex flex-wrap items-center justify-center gap-3 px-4">
-        <Link
-          to="/play"
-          className="rounded-lg bg-amber-400 px-5 py-2 text-sm font-bold text-slate-950 shadow hover:bg-amber-300"
-        >
-          Play now — free loaner deck, no deck building
-        </Link>
-        <Link to="/tutorial" className="text-xs font-semibold text-amber-200/90 underline">
-          New player guide
-        </Link>
-        <Link to="/ranked" className="text-xs font-semibold text-slate-300 underline">
-          Ranked
-        </Link>
-      </div>
       <HomeDashboard />
 
       <div className="mx-auto flex w-full max-w-[1180px] flex-col items-center gap-4 px-7 pb-12">
@@ -122,7 +100,7 @@ export function MenuPage() {
           {t("shell.disclaimer")}
         </p>
 
-        <p className="text-[11px] tracking-wide text-slate-600">Phase Site — fan-run queue platform</p>
+        <p className="text-[11px] tracking-wide text-slate-600">Phase Site — fan-run, free cards, no deck building</p>
       </div>
 
       <LoadGameStateModal

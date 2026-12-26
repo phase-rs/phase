@@ -23,7 +23,7 @@ export interface NavItem {
 
 const PRIMARY_NAV_ITEMS: NavItem[] = [
   { key: "home", path: "/", labelKey: "nav.home", Icon: HomeIcon, match: (p) => p === "/" },
-  { key: "play", path: "/setup", labelKey: "nav.play", Icon: PlayNavIcon, match: (p) => p.startsWith("/setup") },
+  { key: "play", path: "/play", labelKey: "nav.play", Icon: PlayNavIcon, match: (p) => p.startsWith("/play") || p.startsWith("/setup") },
   { key: "online", path: "/multiplayer", labelKey: "nav.online", Icon: OnlineNavIcon, match: (p) => p.startsWith("/multiplayer") },
   { key: "draft", path: "/draft", labelKey: "nav.draft", Icon: DraftNavIcon, match: (p) => p.startsWith("/draft") },
   { key: "decks", path: "/my-decks", labelKey: "nav.decks", Icon: DecksNavIcon, match: (p) => p.startsWith("/my-decks") || p.startsWith("/deck-builder") },
