@@ -1112,6 +1112,7 @@ fn state_frame(message: &ServerMessage) -> StateFrame<'_> {
         | ServerMessage::InteractionPreviewFailed { .. }
         | ServerMessage::OpponentDisconnected { .. }
         | ServerMessage::OpponentReconnected { .. }
+        | ServerMessage::AwaitedSeats { .. }
         | ServerMessage::GameOver { .. }
         | ServerMessage::AiDriverFault { .. }
         | ServerMessage::TerminalBootstrapResult { .. }
