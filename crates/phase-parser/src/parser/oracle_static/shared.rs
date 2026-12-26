@@ -3799,7 +3799,8 @@ pub(crate) fn parse_static_condition(text: &str) -> Option<StaticCondition> {
 }
 
 pub(crate) fn parse_attached_static_condition(text: &str) -> Option<StaticCondition> {
-    parse_static_condition(text).map(rebind_source_object_quantities_to_recipient)
+    parse_static_condition(text)
+        .map(|condition| rebind_source_object_quantities_to_recipient(condition, text))
 }
 
 /// CR 611.3a + CR 702.16: Parse a multi-clause conditional protection grant —
@@ -3884,8 +3885,20 @@ fn conditional_protection_clause(input: &str) -> OracleResult<'_, ConditionalPro
     }
 }
 
+/// CR 611.3a: rebinds an attached static's source-referential reads to the
+/// attached host. `condition_text` is the clause `condition` was parsed from; it
+/// decides which object holds any counters the condition asks about.
 pub(crate) fn rebind_source_object_quantities_to_recipient(
     condition: StaticCondition,
+    condition_text: &str,
+) -> StaticCondition {
+    let counter_holder = nom_condition::attached_counter_holder(&condition_text.to_lowercase());
+    rebind_source_object_to_recipient(condition, counter_holder)
+}
+
+fn rebind_source_object_to_recipient(
+    condition: StaticCondition,
+    counter_holder: ObjectScope,
 ) -> StaticCondition {
     match condition {
         StaticCondition::QuantityComparison {
@@ -3906,23 +3919,28 @@ pub(crate) fn rebind_source_object_quantities_to_recipient(
         StaticCondition::And { conditions } => StaticCondition::And {
             conditions: conditions
                 .into_iter()
-                .map(rebind_source_object_quantities_to_recipient)
+                .map(|condition| rebind_source_object_to_recipient(condition, counter_holder))
                 .collect(),
         },
         StaticCondition::Or { conditions } => StaticCondition::Or {
             conditions: conditions
                 .into_iter()
-                .map(rebind_source_object_quantities_to_recipient)
+                .map(|condition| rebind_source_object_to_recipient(condition, counter_holder))
                 .collect(),
         },
         StaticCondition::Not { condition } => StaticCondition::Not {
-            condition: Box::new(rebind_source_object_quantities_to_recipient(*condition)),
+            condition: Box::new(rebind_source_object_to_recipient(
+                *condition,
+                counter_holder,
+            )),
         },
+        // CR 122.1 + CR 700.7: counters on "this Equipment" / "this Aura" stay
+        // on the source.
         StaticCondition::HasCounters {
             counters,
             minimum,
             maximum,
-        } => StaticCondition::RecipientHasCounters {
+        } if counter_holder != ObjectScope::Source => StaticCondition::RecipientHasCounters {
             counters,
             minimum,
             maximum,
