@@ -1125,7 +1125,7 @@ export function normalizeEvents(
 ): AnimationStep[] {
   // A regeneration shield consumed (CR 701.19a) shows as a ring, which the
   // dispatcher reads from the reported batch. It never closes or splits a beat.
-  let events = reported.filter((event) => event.type !== "Regenerated");
+  let events: GameEvent[] = reported.filter((event) => event.type !== "Regenerated");
   // Pair a marker to the move it reports, not to an earlier tutor of the same
   // object. Gallery/replayed batches can also report the marker first.
   let pendingMoves = new Map<number, GameEvent>();
