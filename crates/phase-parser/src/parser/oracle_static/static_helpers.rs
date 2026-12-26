@@ -500,7 +500,11 @@ pub(crate) fn try_parse_impose_additional_cost(
         None
     };
 
-    let target_cost_filter = parse_cost_modifier_target_filter(lower)?;
+    let CostModifierTargetClause::Restricts(target_cost_filter) =
+        parse_cost_modifier_target_clause(lower)
+    else {
+        return None;
+    };
     let spell_filter = Some(target_cost_filter);
 
     let is_self_scoped = nom_primitives::scan_contains(lower, "of this land")
@@ -632,7 +636,12 @@ pub(crate) fn try_parse_cost_modification(
         } => Some((filter, timing, ordinal)),
     };
     let nth_qualified_spell_filter = nth_qualified_spell.as_ref().map(|(filter, _, _)| filter);
-    let target_cost_filter = parse_cost_modifier_target_filter(lower);
+    // CR 601.2f + CR 115.9b: an unread target clause fails closed.
+    let target_cost_filter = match parse_cost_modifier_target_clause(lower) {
+        CostModifierTargetClause::Absent => None,
+        CostModifierTargetClause::Restricts(filter) => Some(filter),
+        CostModifierTargetClause::Unparsed => return None,
+    };
 
     // Extract "from [zone(s)]" clause between player scope and "cost".
     // E.g., "cast from graveyards or from exile" → [Graveyard, Exile]

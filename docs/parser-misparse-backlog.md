@@ -396,7 +396,6 @@ per-player target announcement.
 - Incriminate
 - Incubation Triformer
 - Indentured Oaf
-- Infectious Curse
 - Infernal Tutor
 - Infinite Authority
 - Inflame
@@ -491,7 +490,6 @@ per-player target announcement.
 - Mistform Mutant
 - Mistmoon Griffin
 - Mizzium Mortars
-- Monastery Siege
 - Mongrel Pack
 - Murasa Sproutling
 - Narset, Enlightened Master
