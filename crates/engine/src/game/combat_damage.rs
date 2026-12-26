@@ -22,7 +22,9 @@ use crate::types::ability::{
     DamageAssignmentBasis, DamageBatchOrigin, DamageContextSnapshot, ShieldKind, TargetRef,
 };
 use crate::types::counter::CounterType;
+use crate::types::display_only::DisplayOnly;
 use crate::types::events::{DamageResultSource, GameEvent};
+use crate::types::game_state::{combine_prevented_display, prevented_hits, prevented_shares_less};
 use crate::types::game_state::{
     CombatDamageAssignmentMode, CombatDamageSplit, CombatDamageSubStep, CombatPreventionTally,
     DamageSlot, GameState, PendingCombatDamageEntry, PendingCombatDamageReplacement,
@@ -42,7 +44,7 @@ use std::collections::VecDeque;
 /// power's positive magnitude without changing the creature's actual power
 /// (CR 101.1). `apply_damage_assignment_basis` keeps toughness winning when
 /// both apply. If `assigns_no_combat_damage` is set, returns 0.
-fn combat_damage_amount(obj: &GameObject) -> u32 {
+pub fn combat_damage_amount(obj: &GameObject) -> u32 {
     // CR 510.1a: "~ assigns no combat damage" — creature deals 0 combat damage.
     if obj.assigns_no_combat_damage {
         return 0;
@@ -4022,6 +4024,7 @@ fn combat_prevention_entries(
             return false;
         }
         total.amount -= entry.amount;
+        total.hits = prevented_shares_less(&total.hits, &entry.hits);
         true
     });
     entries.extend(
@@ -4033,6 +4036,8 @@ fn combat_prevention_entries(
                 amount: prevented.amount,
                 damage_source: prevented.damage_source,
                 runtime_execute: prevented.runtime_execute,
+                hits: DisplayOnly::new(prevented_hits(prevented.hits.get())),
+                is_combat: prevented.is_combat,
             }),
     );
     entries.sort_by_key(|entry| {
@@ -4312,10 +4317,27 @@ fn push_prevented_events(
             Some(source) if !matches!(origin, DamageBatchOrigin::BatchInstruction) => source,
             _ => shield_host,
         };
+        let (hits, is_combat) = combine_prevented_display(
+            recipient
+                .iter()
+                .map(|row| (row.amount, &row.hits, &row.is_combat)),
+        );
+        debug_assert!(
+            hits.is_empty()
+                || hits
+                    .get()
+                    .iter()
+                    .map(|hit| i64::from(hit.amount))
+                    .sum::<i64>()
+                    == i64::from(amount),
+            "the shares add up to the prevented amount"
+        );
         events.push(GameEvent::DamagePrevented {
             source_id,
             target: entry.recipient.clone(),
             amount: amount as u32,
+            hits,
+            is_combat,
         });
     }
 }
@@ -4349,6 +4371,7 @@ mod tests {
     use crate::types::actions::GameAction;
     use crate::types::card_type::CoreType;
     use crate::types::counter::CounterType;
+    use crate::types::events::PreventedHit;
     use crate::types::identifiers::{CardId, ObjectIncarnationRef, TrackedSetId};
     use crate::types::phase::Phase;
     use crate::types::player::PlayerId;
@@ -10221,6 +10244,7 @@ mod tests {
                     source_id,
                     target,
                     amount,
+                    ..
                 } => Some((*source_id, target.clone(), *amount)),
                 _ => None,
             })
@@ -10302,7 +10326,7 @@ mod tests {
         let handle = state.objects[&host].replacement_definitions[0]
             .runtime_execute
             .unwrap();
-        let entry = |amount, runtime_execute| PreventedDamageEntry {
+        let entry = |amount, runtime_execute, sources: &[u64]| PreventedDamageEntry {
             key: AppliedReplacementKey::Object {
                 source: host,
                 index: 0,
@@ -10311,15 +10335,27 @@ mod tests {
             amount,
             damage_source: None,
             runtime_execute,
+            hits: one_point_each(sources),
+            is_combat: DisplayOnly::new(Some(true)),
         };
-        let mut parked = vec![entry(1, None)];
+        // The attacker 901 dealt the point already paid for and one more; 902 the last.
+        let mut parked = vec![entry(1, None, &[901])];
         for owed in 1..=2 {
             let mut resumed = parked.clone();
-            resumed.push(entry(1, Some(handle)));
+            resumed.push(entry(1, Some(handle), &[900 + owed as u64]));
             let entries =
                 combat_prevention_entries(tally_map_from_record_entries(&resumed), parked);
             parked = serde_json::from_slice(&serde_json::to_vec(&entries).unwrap()).unwrap();
-            assert_eq!(parked, vec![entry(1, None), entry(owed, Some(handle))]);
+            assert_eq!(
+                parked,
+                vec![entry(1, None, &[]), entry(owed, Some(handle), &[])]
+            );
+            // Display-only values always compare equal, so read them.
+            assert_eq!(shares(&parked[0].hits), vec![(901, 1)]);
+            assert_eq!(
+                shares(&parked[1].hits),
+                [(901, 1), (902, 1)][..owed as usize].to_vec()
+            );
         }
         let mut events = Vec::new();
         assert!(matches!(
@@ -10343,6 +10379,81 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![(TargetRef::Object(host), 3)]
         );
+        assert_eq!(
+            reported_shares(&events),
+            vec![(vec![(901, 2), (902, 1)], Some(true))]
+        );
+    }
+
+    /// One point of prevented damage from each source.
+    fn one_point_each(sources: &[u64]) -> DisplayOnly<im::Vector<PreventedHit>> {
+        DisplayOnly::new(
+            sources
+                .iter()
+                .map(|&source| PreventedHit {
+                    source_id: ObjectId(source),
+                    amount: 1,
+                })
+                .collect(),
+        )
+    }
+
+    fn shares(hits: &DisplayOnly<im::Vector<PreventedHit>>) -> Vec<(u64, u32)> {
+        let mut shares: Vec<_> = hits
+            .get()
+            .iter()
+            .map(|hit| (hit.source_id.0, hit.amount))
+            .collect();
+        shares.sort_unstable();
+        shares
+    }
+
+    /// The sources and amounts of one event, and whether it was combat damage.
+    type ReportedShares = (Vec<(u64, u32)>, Option<bool>);
+
+    fn reported_shares(events: &[GameEvent]) -> Vec<ReportedShares> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::DamagePrevented {
+                    hits, is_combat, ..
+                } => Some((shares(hits), *is_combat.get())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A batch an older build saved has amounts without shares. Published beside
+    /// a newer row for the same recipient, it must not leave a partial list.
+    #[test]
+    fn a_row_without_shares_leaves_the_published_shares_empty() {
+        let row = |amount, hits| PreventedDamageEntry {
+            key: AppliedReplacementKey::Floating { index: 0 },
+            recipient: TargetRef::Player(P0),
+            amount,
+            damage_source: None,
+            runtime_execute: None,
+            hits,
+            is_combat: DisplayOnly::new(Some(true)),
+        };
+        let known = one_point_each(&[901]);
+        for group in [
+            [row(2, DisplayOnly::default()), row(1, known.clone())],
+            [row(1, known), row(2, DisplayOnly::default())],
+        ] {
+            let mut events = Vec::new();
+            push_prevented_events(
+                &group,
+                ObjectId(0),
+                DamageBatchOrigin::BatchInstruction,
+                &mut events,
+            );
+            assert!(matches!(
+                events[..],
+                [GameEvent::DamagePrevented { amount: 3, .. }]
+            ));
+            assert_eq!(reported_shares(&events), vec![(vec![], Some(true))]);
+        }
     }
 
     /// CR 615.5 + CR 615.13: a parked obligation keeps its controller and
@@ -10364,16 +10475,28 @@ mod tests {
                     .unwrap();
                 assert_ne!(held, replacement);
             }
-            let entry = |amount, runtime_execute| PreventedDamageEntry {
+            // One of the two rows comes from an older save, without shares.
+            let entry = |amount, runtime_execute, sources: &[u64]| PreventedDamageEntry {
                 key: AppliedReplacementKey::Floating { index: 0 },
                 recipient: TargetRef::Player(P0),
                 amount,
                 damage_source: None,
                 runtime_execute,
+                hits: one_point_each(sources),
+                is_combat: DisplayOnly::new(Some(true)),
             };
-            let tally = tally_map_from_record_entries(&[entry(1, Some(held)), entry(2, None)]);
+            let (first, second): (&[u64], &[u64]) = if reused {
+                (&[901], &[])
+            } else {
+                (&[], &[901, 902])
+            };
+            let tally = tally_map_from_record_entries(&[
+                entry(1, Some(held), first),
+                entry(2, None, second),
+            ]);
             let group = sorted_prevention_entries(tally);
-            assert_eq!(group, vec![entry(3, Some(held))]);
+            assert_eq!(group, vec![entry(3, Some(held), &[])]);
+            assert!(group[0].hits.is_empty(), "a partial list is never kept");
             let mut events = Vec::new();
             assert!(matches!(
                 fire_batch_prevention_riders(
@@ -10761,6 +10884,7 @@ mod tests {
                     source_id,
                     target,
                     amount,
+                    ..
                 } => Some((*source_id, target.clone(), *amount)),
                 _ => None,
             })
@@ -10927,6 +11051,7 @@ mod tests {
                     source_id,
                     target,
                     amount,
+                    ..
                 } => Some((*source_id, target.clone(), *amount)),
                 _ => None,
             })
@@ -11393,6 +11518,75 @@ mod tests {
             ),
             (2, 2),
             "both returns (decided prefix) still land"
+        );
+    }
+
+    /// A batch parked by an older build has rows without the display fields. It loads,
+    /// resumes, and publishes the amount it held with no breakdown.
+    #[test]
+    fn a_parked_batch_without_the_display_fields_resumes_with_its_amount() {
+        use crate::types::keywords::{Keyword, ProtectionTarget};
+        use crate::types::mana::ManaColor;
+
+        let mut state = setup();
+        let red_attacker = create_creature(&mut state, PlayerId(0), "Red Attacker", 3, 3);
+        paint(&mut state, red_attacker, vec![ManaColor::Red]);
+        let guarded = create_creature(&mut state, PlayerId(1), "Guarded Bear", 2, 2);
+        state
+            .objects
+            .get_mut(&guarded)
+            .unwrap()
+            .keywords
+            .push(Keyword::Protection(ProtectionTarget::Color(ManaColor::Red)));
+        let rg_attacker = create_creature(&mut state, PlayerId(0), "RG Attacker", 3, 3);
+        paint(
+            &mut state,
+            rg_attacker,
+            vec![ManaColor::Red, ManaColor::Green],
+        );
+        let warded = create_creature(&mut state, PlayerId(1), "Warded Bear", 2, 2);
+        install_protection_overlap(
+            &mut state,
+            TargetRef::Object(warded),
+            ProtectionTarget::Color(ManaColor::Red),
+            ProtectionTarget::Color(ManaColor::Green),
+        );
+        setup_combat(
+            &mut state,
+            vec![red_attacker, rg_attacker],
+            vec![(red_attacker, vec![guarded]), (rg_attacker, vec![warded])],
+        );
+        let mut events = Vec::new();
+        let waiting = resolve_combat_damage(&mut state, &mut events).expect("the overlap pauses");
+
+        let record = state.pending_combat_lifelink.take().expect("parked batch");
+        let mut saved = serde_json::to_value(&record).unwrap();
+        let rows = saved["prevention_tally"].as_array_mut().unwrap();
+        assert_eq!(rows.len(), 1, "the guarded bear's row is parked");
+        let row = rows[0].as_object_mut().unwrap();
+        assert!(row.remove("hits").is_some() && row.remove("is_combat").is_some());
+        state.pending_combat_lifelink = serde_json::from_value(saved).unwrap();
+
+        state.waiting_for = waiting;
+        answer_replacement_choice(&mut state, &mut events, 0);
+        let published = |creature| {
+            events.iter().find_map(|event| match event {
+                GameEvent::DamagePrevented {
+                    target,
+                    amount,
+                    hits,
+                    is_combat,
+                    ..
+                } if *target == TargetRef::Object(creature) => {
+                    Some((*amount, shares(hits), *is_combat.get()))
+                }
+                _ => None,
+            })
+        };
+        assert_eq!(published(guarded), Some((3, vec![], None)));
+        assert_eq!(
+            published(warded),
+            Some((3, vec![(rg_attacker.0, 3)], Some(true)))
         );
     }
 

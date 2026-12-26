@@ -35197,7 +35197,7 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
                     qty: QuantityRef::ManaSpentToCast {
                         scope: crate::types::ability::CastManaObjectScope::SelfObject,
                         metric: crate::types::ability::CastManaSpentMetric::OfColor {
-                            color: ManaColor::White,
+                            color: ManaType::White,
                         },
                     },
                 },

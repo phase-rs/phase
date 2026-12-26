@@ -8,6 +8,10 @@ export interface DialogPeekContext {
 
 export const DialogPeekCtx = createContext<DialogPeekContext | null>(null);
 
+/** Set around the engine's prompts, the only dialogs that ignore Escape while
+ *  their answer is in flight. */
+export const PromptDialogCtx = createContext(false);
+
 export function useOptionalDialogPeek(): DialogPeekContext | null {
   return useContext(DialogPeekCtx);
 }

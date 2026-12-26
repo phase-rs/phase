@@ -1324,8 +1324,9 @@ pub enum ManaExpiry {
     /// Mana persists through normal step/phase drains until the turn reaches cleanup.
     /// Used by "Until end of turn, you don't lose this mana as steps and phases end."
     EndOfTurn,
-    /// Mana persists through combat steps but drains at EndCombat → PostCombatMain.
-    /// Used by Firebending and similar "mana lasts within combat" mechanics.
+    /// CR 500.5a: Mana persists through the steps of one combat phase. The marker expires when
+    /// that phase ends, including when another combat phase follows it (CR 500.8).
+    /// Used by Firebending and "Until end of combat, you don't lose this mana as steps end."
     EndOfCombat,
     /// Mana persists through the steps of whichever of CR 500.1's five phases is
     /// active, and drains only when the turn crosses into a different one.
@@ -1334,10 +1335,11 @@ pub enum ManaExpiry {
     /// than end of step (see the "Mana Burn (Obsolete)" glossary entry), and is
     /// opted into per format by `LegacyRuleSet.mana_burn`.
     ///
-    /// Generalizes [`ManaExpiry::EndOfCombat`], which is this same "survive my
-    /// phase's internal steps, drain at the real boundary" shape hardcoded to
-    /// one phase. Like its two siblings this variant names no specific phase —
-    /// it resolves against whichever group is active when it is checked.
+    /// Like [`ManaExpiry::EndOfCombat`], it survives its phase's internal steps.
+    /// Unlike it, it compares phase groups, so it does not expire between two
+    /// combat phases with no other phase between them. Like its two
+    /// siblings this variant names no specific phase — it resolves against
+    /// whichever group is active when it is checked.
     EndOfPhaseGroup,
 }
 

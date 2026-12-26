@@ -8,6 +8,10 @@
 // The auto-trait (`Send`) proof for the im-backed `GameState` exceeds the default
 // recursion limit of 128 (a future-incompatibility error on newer toolchains).
 #![recursion_limit = "512"]
+// Debug builds of these tests allocate stack frames above clippy's 512 KB
+// `large_unopt_stack_frames` default. Test threads run with RUST_MIN_STACK = 16 MiB
+// (.cargo/config.toml).
+#![allow(clippy::large_unopt_stack_frames)]
 
 mod copied_card_data_replay;
 mod empty_declaration_settlement;
@@ -100,6 +104,7 @@ mod display_identity_serde;
 mod display_mana_value;
 mod display_of_power_copies_each_target;
 mod disturbing_conversion;
+mod divided_spell_without_targets;
 mod divine_gambit_metamorphose_prompt_8257;
 mod divine_visitation_token_substitution;
 mod djinn_most_common_color_static;
@@ -128,6 +133,7 @@ mod dredgers_insight_mill_from_among;
 mod drown_in_the_loch;
 mod druid_of_purification_destroy_chosen_4780;
 mod duggan_private_detective_punch;
+mod dune_chanter_deserts;
 mod duskmantle_seer_each_player_reveal;
 mod dwarven_armorer_counter_choice;
 mod dynamic_x_cost_reduction;
@@ -185,6 +191,7 @@ mod etching_of_kumano_die_exile;
 mod eternal_wanderer_attacker_limit_7153;
 mod eternal_wanderer_delayed_return_7153;
 mod eternal_wanderer_sacrifice_choice_7153;
+mod etrata_silencer_hit_counter_loss;
 mod eureka_moment_draw_trigger_strands_optional_frame;
 mod evelyn_regression;
 mod event_controller_last_known;
@@ -200,6 +207,7 @@ mod exchange_control_up_to_one_target;
 mod exchange_life_totals_cards;
 mod exert_cost_bookkeeping;
 mod exhaust_keyword_once_per_permanent;
+mod exhaustion_next_untap_step;
 mod exhibition_tidecaller_target_player_mill;
 mod exile_dynamic_from_top;
 mod exile_one_card_from_each_graveyard_9213;
@@ -311,6 +319,7 @@ mod game_end_blocks_exile_returns;
 mod game_log_correctness;
 mod game_object_wire_shape;
 mod game_over_starting_life_cost;
+mod game_record_results;
 mod game_state_boxed_ability_serde;
 mod game_state_stack_budget;
 mod game_state_stack_high_water;
@@ -402,6 +411,7 @@ mod harms_way_redirect;
 mod harrow_regression;
 mod hatchery_sliver_dynamic_replicate;
 mod hate_mirage_chosen_creature_copies;
+mod haunting_imitation;
 mod havi_the_all_father;
 mod hawkeye_avenging_archer_dealt_damage_draw;
 mod hazel_of_the_rootbloom;
@@ -417,6 +427,7 @@ mod hercules_and_venus_damage_counters;
 mod heroic_defiance_recipient_color_4590;
 mod heroic_return_enters_this_way;
 mod hex_magic_whole_hand_exile;
+mod hidden_cards_after_departure;
 mod hidden_class_case_marks;
 mod highcliff_felidar_greatest_power_per_opponent;
 mod hit_the_mother_lode;
@@ -525,6 +536,7 @@ mod issue_1156_coin_of_mastery;
 mod issue_11594_theorist_jace_draw_step;
 mod issue_11610_big_game_hunter;
 mod issue_11674_repeated_token_instruction_referent;
+mod issue_11680_feed_the_cycle;
 mod issue_11684_forced_discard_cost;
 mod issue_11693_coat_of_arms_scute_swarm;
 mod issue_11696_extort_manual_mana_choice;
@@ -536,6 +548,7 @@ mod issue_1202_prepared_spell_cast_timing;
 mod issue_1206_shelob_spider_death_tokens;
 mod issue_12145_cancelled_cast_offer;
 mod issue_12204_threshold_additional_anthem;
+mod issue_12452_jolene_attacks_opponents;
 mod issue_1297_venture_initiative_triggers;
 mod issue_1299_ugin_labyrinth_imprint_mana;
 mod issue_1301_cauldron_of_essence_sacrifice_target;

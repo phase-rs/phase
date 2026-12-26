@@ -519,6 +519,7 @@ it("repairs a guest's legacy grant through the real decoder and draft-core, and 
           { instance_id: "faceless-kept", name: faceless, zone: "deck" },
           { instance_id: "displaced", name: piper, zone: "pool" },
         ],
+        drafted_deck: expect.any(Array),
       });
       const answer = policyCalls.mock.results[index].value as {
         remove_virtual_ids: string[];

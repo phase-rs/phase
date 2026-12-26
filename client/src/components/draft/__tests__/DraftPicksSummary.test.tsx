@@ -39,6 +39,7 @@ function answer(creatures: number, spells: number, curve: number[]): DraftWorksp
     statistics: {
       lands: 0, spells: creatures + spells, basic_lands: 0, curve, mean_mana_value: 0, type_rows: [],
       color_pips: [0, 0, 0, 0, 0],
+      color_sources: [0, 0, 0, 0, 0],
     },
     // The engine leaves out a section that holds no card.
     sections: [

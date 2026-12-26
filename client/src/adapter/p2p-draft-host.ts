@@ -239,6 +239,11 @@ function redactDraftSessionObject(session: Record<string, unknown>): void {
   // EVERY SEAT'S ACCEPTED DECK. Private until the match launches it to the
   // opponent. Mirrors `submitted_decks` in `NESTED_DRAFT_SECRET_KEYS`.
   delete session.submitted_decks;
+  // EVERY SEAT'S PICK LOG AND REMOVED LOG CARDS. Reveals other seats' picks
+  // during play. Mirrors `pick_log` / `removed_pick_log_cards` in
+  // `NESTED_DRAFT_SECRET_KEYS`.
+  delete session.pick_log;
+  delete session.removed_pick_log_cards;
   if (isJsonRecord(session.config)) {
     // THE SEED IS THE DRAW ORDER. `main_stack`'s order "is the `rng_seed`'s
     // secret" (`draft_core::types`), so shipping the seed while stripping the

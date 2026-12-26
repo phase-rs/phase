@@ -1285,6 +1285,9 @@ export function normalizeEvents(
     }
 
     const effect = toEffect(event, index, pacingMultipliers, strikeBands.get(event));
+    if (event.type === "AbilityActivated" && event.data.stack_entry !== undefined) {
+      effect.activationCopyPacing = options?.skipBoardMotion ? 0 : pacingMultipliers.effects;
+    }
     if (isBoardFlightEvent(event, options?.postEventState)) {
       // The event decides the candidate stack-layout time; the presenter drops
       // it when the slide or flight is not actually shown. A cancelled cast's

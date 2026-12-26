@@ -4432,6 +4432,20 @@ fn relative_pt_trigger_filters_bind_trigger_event_source() {
         Comparator::LT,
         false,
     );
+    assert_trigger_relative_pt_source(
+        "Shadowfax, Lord of Horses",
+        "Horses you control have haste. (They can attack and {T} as soon as they come under your control.)\nWhenever Shadowfax attacks, you may put a creature card with lesser power from your hand onto the battlefield tapped and attacking.",
+        PtStat::Power,
+        Comparator::LT,
+        false,
+    );
+    assert_trigger_relative_pt_source(
+        "Bane, Lord of Darkness",
+        "As long as your life total is less than or equal to half your starting life total, Bane has indestructible.\nWhenever another nontoken creature you control dies, target opponent may have you draw a card. If they don't, you may put a creature card with equal or lesser toughness from your hand onto the battlefield.",
+        PtStat::Toughness,
+        Comparator::LE,
+        false,
+    );
 }
 
 /// Every effect the trigger reaches, its delayed payloads and modes included.
@@ -12163,9 +12177,8 @@ fn mirror_march_flip_win_effect_folds_copy_haste_exile_on_last_created() {
 }
 
 /// CR 705.2 + CR 608.2c: the fixed-count sibling has the same per-win rider
-/// boundary as Mirror March. The present-tense form is used by cards such as
-/// Yusri, Fortune's Flame; once lowered, the copied token's haste/exile riders
-/// must be part of `FlipCoins.win_effect`, not post-loop siblings.
+/// boundary as Mirror March. The copied token's haste/exile riders must be part
+/// of `FlipCoins.win_effect`, not post-loop siblings.
 #[test]
 fn flip_coins_present_tense_win_effect_folds_last_created_riders() {
     let text = "Whenever a nontoken creature you control enters, flip two coins. \
@@ -19651,7 +19664,7 @@ fn trigger_unless_you_pay_mana() {
         "Test Card",
     );
     let unless_pay = def.unless_pay.as_ref().expect("should have unless_pay");
-    assert_eq!(unless_pay.payer, TargetFilter::Controller);
+    assert_eq!(unless_pay.payer, TargetFilter::OriginalController);
     assert!(
         matches!(unless_pay.cost, AbilityCost::Mana { .. }),
         "cost should be Fixed mana, got {:?}",
@@ -19673,7 +19686,7 @@ fn trigger_unless_you_pay_energy() {
         "Lathnu Hellion",
     );
     let unless_pay = def.unless_pay.as_ref().expect("should have unless_pay");
-    assert_eq!(unless_pay.payer, TargetFilter::Controller);
+    assert_eq!(unless_pay.payer, TargetFilter::OriginalController);
     assert_eq!(
         unless_pay.cost,
         AbilityCost::PayEnergy {
@@ -19699,7 +19712,7 @@ fn trigger_unless_you_pay_dynamic_energy() {
             "Volatile Stormdrake",
         );
     let unless_pay = def.unless_pay.as_ref().expect("should have unless_pay");
-    assert_eq!(unless_pay.payer, TargetFilter::Controller);
+    assert_eq!(unless_pay.payer, TargetFilter::OriginalController);
     assert_eq!(
         unless_pay.cost,
         AbilityCost::PayEnergy {
@@ -19773,7 +19786,7 @@ fn trigger_unless_you_discard_a_card_at_random_lowers_as_random_cost() {
         .unless_pay
         .as_ref()
         .expect("the random discard must lower to a real unless cost");
-    assert_eq!(unless_pay.payer, TargetFilter::Controller);
+    assert_eq!(unless_pay.payer, TargetFilter::OriginalController);
     assert!(
         matches!(
             unless_pay.cost,
@@ -19804,7 +19817,7 @@ fn trigger_unless_you_sacrifice_filter() {
         "Bog Elemental",
     );
     let unless_pay = def.unless_pay.as_ref().expect("should have unless_pay");
-    assert_eq!(unless_pay.payer, TargetFilter::Controller);
+    assert_eq!(unless_pay.payer, TargetFilter::OriginalController);
     match &unless_pay.cost {
         AbilityCost::Sacrifice(cost) => {
             assert_eq!(cost.requirement, SacrificeRequirement::count(1));
@@ -19833,7 +19846,7 @@ fn trigger_unless_you_sacrifice_power_threshold() {
             "Phyrexian Dreadnought",
         );
     let unless_pay = def.unless_pay.as_ref().expect("should have unless_pay");
-    assert_eq!(unless_pay.payer, TargetFilter::Controller);
+    assert_eq!(unless_pay.payer, TargetFilter::OriginalController);
     match &unless_pay.cost {
         AbilityCost::Sacrifice(cost) => match &cost.requirement {
             SacrificeRequirement::Aggregate {
@@ -19873,7 +19886,7 @@ fn trigger_unless_you_pay_n_life() {
         "Carnophage",
     );
     let unless_pay = def.unless_pay.as_ref().expect("should have unless_pay");
-    assert_eq!(unless_pay.payer, TargetFilter::Controller);
+    assert_eq!(unless_pay.payer, TargetFilter::OriginalController);
     assert!(
         matches!(
             unless_pay.cost,
@@ -19887,16 +19900,17 @@ fn trigger_unless_you_pay_n_life() {
 }
 
 #[test]
-fn trigger_unless_they_pay_life_binds_phase_that_player_to_scoped_player() {
-    // Blood Clock — phase-scoped "that player" is the active player whose
-    // upkeep began, not an event player from a spell/action trigger.
+fn trigger_unless_they_pay_life_binds_phase_that_player_to_triggering_player() {
+    // Blood Clock, CR 603.2b + CR 805.4d: "that player" is the player identified
+    // by this upkeep firing. A shared team upkeep can produce a separate firing for
+    // each appropriate player.
     let def = parse_trigger_line(
             "At the beginning of each player's upkeep, that player returns a permanent they control to its owner's hand unless they pay 2 life.",
             "Blood Clock",
         );
 
     let unless_pay = def.unless_pay.as_ref().expect("should have unless_pay");
-    assert_eq!(unless_pay.payer, TargetFilter::Controller);
+    assert_eq!(unless_pay.payer, TargetFilter::TriggeringPlayer);
     assert!(
         matches!(
             unless_pay.cost,
@@ -20735,7 +20749,7 @@ fn trigger_unless_you_return_artifact_to_hand() {
             "Glint Hawk",
         );
     let unless_pay = def.unless_pay.as_ref().expect("should have unless_pay");
-    assert_eq!(unless_pay.payer, TargetFilter::Controller);
+    assert_eq!(unless_pay.payer, TargetFilter::OriginalController);
     match &unless_pay.cost {
         AbilityCost::ReturnToHand {
             count,
@@ -21043,7 +21057,7 @@ fn trigger_unless_you_return_any_enchantment_to_hand() {
         "Drake Familiar",
     );
     let unless_pay = def.unless_pay.as_ref().expect("should have unless_pay");
-    assert_eq!(unless_pay.payer, TargetFilter::Controller);
+    assert_eq!(unless_pay.payer, TargetFilter::OriginalController);
     match &unless_pay.cost {
         AbilityCost::ReturnToHand {
             count,
@@ -21116,8 +21130,8 @@ fn trigger_unless_you_tap_untapped_creature() {
     }
     assert_eq!(
         unless_pay.payer,
-        TargetFilter::Controller,
-        "payer should be Controller"
+        TargetFilter::OriginalController,
+        "payer should be OriginalController"
     );
 }
 
@@ -21138,8 +21152,8 @@ fn trigger_unless_you_tap_untapped_permanent() {
     }
     assert_eq!(
         unless_pay.payer,
-        TargetFilter::Controller,
-        "payer should be Controller"
+        TargetFilter::OriginalController,
+        "payer should be OriginalController"
     );
 }
 
@@ -21197,8 +21211,8 @@ fn trigger_unless_you_exile_card_from_graveyard() {
     }
     assert_eq!(
         unless_pay.payer,
-        TargetFilter::Controller,
-        "payer should be Controller"
+        TargetFilter::OriginalController,
+        "payer should be OriginalController"
     );
 }
 
@@ -21376,7 +21390,7 @@ fn trigger_unless_you_disjunction_builds_controller_one_of() {
         "Fear My Authority",
     );
     let unless_pay = def.unless_pay.as_ref().expect("should have unless_pay");
-    assert_eq!(unless_pay.payer, TargetFilter::Controller);
+    assert_eq!(unless_pay.payer, TargetFilter::OriginalController);
     let AbilityCost::OneOf { costs } = &unless_pay.cost else {
         panic!("cost should be OneOf, got {:?}", unless_pay.cost);
     };
@@ -21482,8 +21496,8 @@ fn trigger_unless_they_pay_binds_each_opponent_to_scoped_player() {
         );
 
     // CR 608.2f: the per-iteration scoped opponent pays, resolved via
-    // `ability.scoped_player` (not `state.active_player` as `Controller`
-    // would yield on a non-active opponent's behalf). Because that identity is
+    // `ability.scoped_player` (not `OriginalController`, which is the ability's
+    // controller rather than the scoped opponent). Because that identity is
     // bound by the fan-out, the payer travels with the scoped clause instead of
     // being hoisted onto the trigger definition, where nothing rebinds it.
     assert!(
@@ -21840,8 +21854,8 @@ fn trigger_prepositional_for_each_opponent_unless_still_hoists() {
 /// scope-subject scan — `effect_references_that_player` matches "to that
 /// player" in "deals 1 damage to that player" and returns `TriggeringPlayer`.
 /// This pins that arm ordering. It does not assert the resulting payer is the
-/// right one for this card: `TriggeringPlayer` is unresolvable on a phase
-/// trigger, so the payment is skipped — a known residual; no follow-up issue filed yet.
+/// right one for this card: on a phase trigger `TriggeringPlayer` resolves to
+/// the player whose upkeep it is, but Hex should ask each player separately.
 #[test]
 fn trigger_that_player_anaphor_unless_still_hoists_triggering_player() {
     let def = parse_trigger_line(
@@ -21861,18 +21875,17 @@ fn trigger_that_player_anaphor_unless_still_hoists_triggering_player() {
     );
 }
 
-/// NEGATIVE, CR 603.2b: Mogis's phase-scoped "that player" is
-/// answered by the `condition_introduces_scoped_phase_player` arm, which
-/// precedes the scope-subject scan and must keep winning.
+/// CR 603.2b + CR 102.1: Mogis's "that player" is the player whose upkeep
+/// began, i.e. the player of the triggering phase event, not Mogis's controller.
 #[test]
-fn trigger_scoped_phase_player_unless_keeps_controller_payer() {
+fn trigger_scoped_phase_player_unless_binds_triggering_player() {
     let def = parse_trigger_line(
             "At the beginning of each opponent's upkeep, Mogis deals 2 damage to that player unless they sacrifice a creature of their choice.",
             "Mogis, God of Slaughter",
         );
 
     let unless_pay = def.unless_pay.as_ref().expect("should have unless_pay");
-    assert_eq!(unless_pay.payer, TargetFilter::Controller);
+    assert_eq!(unless_pay.payer, TargetFilter::TriggeringPlayer);
     let AbilityCost::Sacrifice(cost) = &unless_pay.cost else {
         panic!("cost should be Sacrifice, got {:?}", unless_pay.cost);
     };
@@ -22075,7 +22088,7 @@ fn trigger_unless_you_pay_mana_still_routes_to_mana_block() {
         "Test Card",
     );
     let unless_pay = def.unless_pay.as_ref().expect("should have unless_pay");
-    assert_eq!(unless_pay.payer, TargetFilter::Controller);
+    assert_eq!(unless_pay.payer, TargetFilter::OriginalController);
     assert!(
         matches!(unless_pay.cost, AbilityCost::Mana { .. }),
         "cost should be Mana, got {:?}",
@@ -22690,7 +22703,7 @@ fn trigger_unless_pay_for_each_uses_dynamic_generic_cost() {
         );
 
     let unless_pay = def.unless_pay.as_ref().expect("should have unless_pay");
-    assert_eq!(unless_pay.payer, TargetFilter::Controller);
+    assert_eq!(unless_pay.payer, TargetFilter::OriginalController);
     assert!(
         matches!(
             unless_pay.cost,
@@ -38141,6 +38154,10 @@ fn attack_an_opponent_uses_attacked_player_controller() {
 
 /// CR 508.1a + CR 508.7a + CR 608.2c: plural opponent phrases are the same
 /// attacked-player anaphor class and must not fall back to TargetPlayer.
+/// This line is synthetic: no printed card has a creature-batch subject with
+/// the opponent set. The nearest printed cards are Squall, Gunblade Duelist
+/// ("Whenever one or more creatures attack one of your opponents, ...") and
+/// Party Dude ("Whenever one or more of your opponents are attacked, ...").
 #[test]
 fn attack_one_or_more_opponents_uses_attacked_player_controller() {
     let def = parse_trigger_line(
@@ -38164,6 +38181,75 @@ fn attack_one_or_more_opponents_uses_attacked_player_controller() {
             other => panic!("expected Typed filter, got {other:?}"),
         },
         other => panic!("expected Tap effect, got {other:?}"),
+    }
+    assert!(def.batched);
+    assert_eq!(def.valid_target, Some(TargetFilter::Opponent));
+    assert_eq!(
+        def.attack_target_filter,
+        Some(crate::types::triggers::AttackTargetFilter::Player)
+    );
+}
+
+/// CR 508.3e + CR 603.2c: "one or more of your opponents" is the opponent set;
+/// "one of your opponents" stays one occurrence per attacked opponent.
+#[test]
+fn attack_head_distinguishes_opponent_set_from_each_opponent() {
+    use crate::types::triggers::AttackTargetFilter;
+
+    let jolene = parse_trigger_line(
+        "Whenever a player attacks one or more of your opponents, that attacking player creates a Treasure token.",
+        "Jolene, the Plunder Queen",
+    );
+    assert_eq!(jolene.mode, TriggerMode::Attacks);
+    assert!(jolene.batched);
+    assert_eq!(jolene.valid_source, Some(TargetFilter::Player));
+    assert_eq!(jolene.valid_target, Some(TargetFilter::Opponent));
+    assert_eq!(
+        jolene.attack_target_filter,
+        Some(AttackTargetFilter::Player)
+    );
+    let execute = jolene.execute.as_deref().expect("execute ability");
+    match execute.effect.as_ref() {
+        Effect::Token { owner, .. } => assert_eq!(*owner, TargetFilter::TriggeringPlayer),
+        other => panic!("expected Token effect, got {other:?}"),
+    }
+
+    let breena = parse_trigger_line(
+        "Whenever a player attacks one of your opponents, if that opponent has more life than another of your opponents, that attacking player draws a card and you put two +1/+1 counters on a creature you control.",
+        "Breena, the Demagogue",
+    );
+    assert_eq!(breena.mode, TriggerMode::Attacks);
+    assert!(!breena.batched);
+    assert_eq!(
+        breena.valid_target,
+        Some(TargetFilter::Typed(
+            TypedFilter::default().controller(ControllerRef::Opponent)
+        ))
+    );
+}
+
+/// CR 508.3e: a set head with an unmodelled tail, or with a single-creature
+/// subject, stays unsupported. These lines are synthetic; the nearest printed
+/// card is Jolene, the Plunder Queen.
+#[test]
+fn unmodelled_opponent_set_attack_heads_fail_closed() {
+    let reach = parse_trigger_line(
+        "Whenever a player attacks one or more of your opponents, that attacking player creates a Treasure token.",
+        "Jolene, the Plunder Queen",
+    );
+    assert_eq!(reach.mode, TriggerMode::Attacks);
+
+    for line in [
+        "Whenever a player attacks one or more of your opponents who control a creature, that attacking player creates a Treasure token.",
+        "Whenever a player attacks one or more of your opponents or a planeswalker they control, that attacking player creates a Treasure token.",
+        "Whenever a creature attacks one or more of your opponents, you create a Treasure token.",
+    ] {
+        let def = parse_trigger_line(line, "Test Card");
+        assert!(
+            matches!(def.mode, TriggerMode::Unknown(_)),
+            "{line}: expected Unknown, got {:?}",
+            def.mode
+        );
     }
 }
 
@@ -54065,6 +54151,71 @@ fn spell_quality_disjunction_does_not_split_property_or_inside_relative_clause()
     }
 }
 
+/// CR 607.2d: "of the chosen color" on a cast trigger lowers to the source's
+/// LINKED choice. "spell" is only the head noun for "you cast a" (colour is the
+/// whole filter), while the "a player casts a" path keeps its `Card` leg.
+#[test]
+fn chosen_color_cast_triggers_read_the_linked_choice() {
+    let linked = FilterProp::IsChosenColor {
+        chosen_by: crate::types::ability::ChosenColorBy::SourceLinked,
+    };
+    let property_only =
+        TargetFilter::Typed(TypedFilter::default().properties(vec![linked.clone()]));
+    let card = TargetFilter::Typed(TypedFilter::card().properties(vec![linked]));
+    for (name, line, expected) in [
+        (
+            "Prism Ring",
+            "Whenever you cast a spell of the chosen color, you gain 1 life.",
+            &property_only,
+        ),
+        (
+            "Diamond Mare",
+            "Whenever you cast a spell of the chosen color, you gain 1 life.",
+            &property_only,
+        ),
+        (
+            "Diamond Knight",
+            "Whenever you cast a spell of the chosen color, put a +1/+1 counter on this creature.",
+            &property_only,
+        ),
+        (
+            "Paradise Plume",
+            "Whenever a player casts a spell of the chosen color, you may gain 1 life.",
+            &card,
+        ),
+        (
+            "Jeweled Torque",
+            "Whenever a player casts a spell of the chosen color, you may pay {2}. If you do, you gain 2 life.",
+            &card,
+        ),
+        (
+            "Curse of Wizardry",
+            "Whenever a player casts a spell of the chosen color, that player loses 1 life.",
+            &card,
+        ),
+    ] {
+        let def = parse_trigger_line(line, name);
+        assert_eq!(def.valid_card.as_ref(), Some(expected), "{name}");
+    }
+}
+
+/// CR 607.2d: the linked read is scoped to cast triggers. A static "of the
+/// chosen color" still reads the current answer, and the post-spell modifier
+/// grammar shared with other callers does not take the phrase.
+#[test]
+fn chosen_color_linked_read_stays_on_cast_triggers() {
+    let def = crate::parser::oracle_static::parse_static_line(
+        "Creatures you control of the chosen color get +1/+1.",
+    )
+    .expect("Hall of Triumph's static parses");
+    let affected = def.affected.expect("Hall of Triumph affects creatures");
+    assert!(
+        filter_contains_filter_prop(&affected, &|prop| *prop == FilterProp::CHOSEN_COLOR),
+        "got {affected:?}"
+    );
+    assert_eq!(parse_post_spell_modifier("of the chosen color"), None);
+}
+
 /// CR 109.5 + CR 603.4 + CR 601.2: Gendered and neuter active-voice
 /// cast-provenance intervening-if clauses ("if you cast it/him/her/them
 /// [from <zone>] [and <cond>]") hoist cleanly to `TriggerCondition::WasCast`
@@ -54493,4 +54644,80 @@ fn card_subjects_and_from_anywhere_keep_unrestricted_origin() {
         }),
         "graveyard leg must keep InZone Graveyard, got {tf:?}"
     );
+}
+
+fn linked_shares_quality_condition(
+    quality: SharedQuality,
+    reference: TargetFilter,
+) -> TriggerCondition {
+    TriggerCondition::EventObjectMatchesFilter {
+        filter: TargetFilter::Typed(TypedFilter::card().properties(vec![
+            FilterProp::SharesQuality {
+                quality,
+                reference: Some(Box::new(reference)),
+                relation: crate::types::ability::SharedQualityRelation::Shares,
+            },
+        ])),
+    }
+}
+
+/// CR 603.4 + CR 607.2a (#12435): the leading guard is hoisted onto both halves
+/// of "play a land or cast a spell" and reads the linked exile.
+#[test]
+fn leading_shares_card_type_guard_is_hoisted_on_both_halves() {
+    let defs = parse_trigger_lines(
+        "Whenever you play a land or cast a spell, if it shares a card type with the exiled card, create a 1/1 white Human creature token.",
+        "Cemetery Protector",
+    );
+    assert_eq!(defs.len(), 2);
+    let expected =
+        linked_shares_quality_condition(SharedQuality::CardType, TargetFilter::ExiledBySource);
+    for def in &defs {
+        assert_eq!(def.condition.as_ref(), Some(&expected));
+        let execute = def.execute.as_ref().expect("effect survives");
+        assert!(matches!(*execute.effect, Effect::Token { .. }));
+        assert!(execute.condition.is_none());
+    }
+}
+
+/// CR 603.4: the same guard with another quality and a self reference.
+#[test]
+fn leading_shares_creature_type_guard_is_hoisted() {
+    let defs = parse_trigger_lines(
+        "Whenever a creature enters the battlefield under your control, if it shares a creature type with Plane-Merge Elf, creatures you control get +1/+1 until end of turn.",
+        "Plane-Merge Elf",
+    );
+    assert_eq!(defs.len(), 1);
+    let expected =
+        linked_shares_quality_condition(SharedQuality::CreatureType, TargetFilter::SelfRef);
+    assert_eq!(defs[0].condition.as_ref(), Some(&expected));
+    let execute = defs[0].execute.as_ref().expect("effect survives");
+    assert!(matches!(*execute.effect, Effect::PumpAll { .. }));
+    assert!(execute.condition.is_none());
+}
+
+/// A reference the shared-quality grammar cannot read leaves the text unhoisted.
+#[test]
+fn leading_shares_quality_guard_with_unread_reference_declines() {
+    let defs = parse_trigger_lines(
+        "Whenever you play a land or cast a spell, if it shares a mana value with one or more uncrossed digits in the chosen number, cross out one of those digits and draw a card. Then if all ten digits are crossed out, you win the game.",
+        "Duelists' Convocation International",
+    );
+    assert_eq!(defs.len(), 2);
+    for def in &defs {
+        assert!(def.condition.is_none(), "got {:?}", def.condition);
+        assert!(format!("{:?}", def.execute).contains("Unimplemented"));
+    }
+}
+
+/// CR 608.2c: an "if it shares" that follows an instruction stays on the effect.
+#[test]
+fn trailing_shares_quality_condition_is_not_hoisted() {
+    let defs = parse_trigger_lines(
+        "Whenever another permanent you control enters, look at the top card of your library. If it shares a card type with that permanent, you may reveal that card and put it into your hand.",
+        "Amareth, the Lustrous",
+    );
+    assert_eq!(defs.len(), 1);
+    assert!(defs[0].condition.is_none());
+    assert!(format!("{:?}", defs[0].execute).contains("LastRevealed"));
 }

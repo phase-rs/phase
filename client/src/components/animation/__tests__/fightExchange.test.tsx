@@ -24,16 +24,24 @@ const drawnImpacts = vi.hoisted(() => [] as boolean[]);
  *  struck copy, and how far that copy is knocked from rest. */
 const drawnStrikes = vi.hoisted(() => [] as { ring: boolean; copy: boolean; push: number }[]);
 
+// The board counts as quiet throughout, so the layer's warm-up needs no wait.
+vi.mock("../cardVfx/quietTurns.ts", async () => {
+  const { instantQuietTurns } = await import("../../../test/helpers/cardVfxWarmUp.ts");
+  return { createQuietTurns: instantQuietTurns };
+});
 vi.mock("three", async (importOriginal) => {
   const three = await importOriginal<typeof import("three")>();
+  const { fakeWarmUpGl } = await import("../../../test/helpers/cardVfxWarmUp.ts");
   class FakeWebGLRenderer {
     setClearColor() {}
     setSize() {}
     setPixelRatio() {}
     initTexture(_texture: Texture) {}
-    compileAsync(scene: Scene) {
-      return Promise.resolve(scene);
+    readonly info = { programs: null };
+    getContext() {
+      return fakeWarmUpGl();
     }
+    compile() {}
     render(scene: Scene) {
       const blow = scene.getObjectByName("damage-blow");
       drawnImpacts.push(Boolean(blow?.visible && blow.children.at(-1)?.visible));
@@ -192,8 +200,6 @@ describe("a fight through the real card effect layer", () => {
       await act(async () => {
         await vi.dynamicImportSettled();
       });
-      // The layer's first effect runs Classic and starts it.
-      enqueue([{ type: "CounterAdded", data: { object_id: 11, counter_type: "P1P1", count: 1 } }]);
       fireEvent.load(document.querySelector('img[src="back.png"]')!);
       await advance(2000);
       expect(useAnimationStore.getState().cardVfxReady).toBe(true);

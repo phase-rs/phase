@@ -159,6 +159,11 @@ fn prepare_from_source(
     // copy this spell"): the targeted player. CR 702.144a (Demonstrate): the
     // `copier` override routes the copy to a player relative to the controller.
     let copy_controller = resolve_copy_controller(state, ability);
+    // CR 800.4b + CR 800.4d: nothing is put onto the stack under the control of
+    // a player who has left the game, and the copy they would own isn't created.
+    if !crate::game::players::is_alive(state, copy_controller) {
+        return Ok(None);
+    }
 
     let (additional_modifications, starting_loyalty_from_casualty_sacrifice) = match &ability.effect
     {
@@ -1271,10 +1276,10 @@ fn set_copied_kind_controller(kind: &mut StackEntryKind, controller: PlayerId) {
             ..
         }
         | StackEntryKind::ActivatedAbility { ability, .. } => {
-            set_resolved_controller_recursive(ability, controller);
+            ability.set_ability_controller_recursive(controller);
         }
         StackEntryKind::TriggeredAbility { ability, .. } => {
-            set_resolved_controller_recursive(ability, controller);
+            ability.set_ability_controller_recursive(controller);
         }
         StackEntryKind::Spell { ability: None, .. }
         | StackEntryKind::KeywordAction { .. }
@@ -1283,18 +1288,10 @@ fn set_copied_kind_controller(kind: &mut StackEntryKind, controller: PlayerId) {
     }
 }
 
-fn set_resolved_controller_recursive(ability: &mut ResolvedAbility, controller: PlayerId) {
-    ability.context.resolving_controller = None;
-    ability.controller = controller;
-    for (_, child) in ability.child_links_mut() {
-        set_resolved_controller_recursive(child, controller);
-    }
-}
-
 /// CR 707.10b: A copy is a new object; rewrite `source_id` on every link of
 /// the resolved ability chain (the top-level effect plus its `sub_ability` /
 /// `else_ability` descendants) so a `SelfRef` anywhere in the chain resolves
-/// to the copy. Mirrors `set_resolved_controller_recursive`. Without this, the
+/// to the copy. Mirrors `ResolvedAbility::set_ability_controller_recursive`. Without this, the
 /// Chain cycle's nested optional `CopySpell` would keep the original spell's
 /// `source_id` and a second-generation copy could not find its source.
 pub(crate) fn set_resolved_source_recursive(ability: &mut ResolvedAbility, source_id: ObjectId) {

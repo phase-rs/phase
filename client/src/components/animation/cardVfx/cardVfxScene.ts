@@ -1,7 +1,7 @@
 // ─── Card VFX scene ───
 // The shared WebGL overlay behind CardVfxLayer, loaded only through dynamic
 // import so three.js stays out of the entry chunk. One renderer per layer
-// mount, created by `initCardVfxScene` (the layer's first-effect init), never
+// mount, created by `initCardVfxScene` once the board is quiet, never
 // per effect: mobile browsers cap live WebGL contexts.
 //
 // Every entry point that can run long — init, the frame loop, and the
@@ -56,6 +56,7 @@ import {
 import { type CounterRippleParams, counterRippleKind, createCounterRipple } from "./counterRipple.ts";
 import { createExileDissolve, type ExileDissolveParams, exileDissolveKind } from "./exileDissolve.ts";
 import { createLandingDust, landingDustKind } from "./landingDust.ts";
+import { createQuietTurns, type QuietTurns } from "./quietTurns.ts";
 
 /** One running effect. `update` draws a frame and returns whether it is still
  *  running; `dispose(silent)` frees it, and a silent dispose fires no
@@ -95,6 +96,21 @@ export const SCENE_EFFECT_KINDS: readonly SceneEffectKind[] = [
 ];
 
 const CAMERA_FOV_DEG = 28;
+
+/** The warm-up stops waiting for the GPU's answer after this long and this many
+ *  looks: some drivers never give one. A slow link takes long, too, so both are
+ *  generous. */
+export const ANSWER_MAX_MS = 5000;
+export const ANSWER_MIN_LOOKS = 60;
+
+function createAnswerLimit(): () => boolean {
+  const until = performance.now() + ANSWER_MAX_MS;
+  let looks = 0;
+  return () => {
+    looks += 1;
+    return looks >= ANSWER_MIN_LOOKS && performance.now() >= until;
+  };
+}
 
 /** Fits a perspective camera so the z = 0 plane maps 1:1 to CSS px, with
  *  world y = −(CSS y): a DOM rect places a mesh directly. */
@@ -178,9 +194,11 @@ export interface CardVfxScene {
 export interface CardVfxSceneCallbacks {
   /** The card back, already settled; `null` when no source loaded. */
   backImage: HTMLImageElement | null;
+  /** Whether an effect already ran without the layer. */
+  effectMissed(): boolean;
   /** The scene is warm: every program compiled and drawn once. */
   onReady(scene: CardVfxScene): void;
-  /** Renderer creation threw; the overlay is unusable. */
+  /** Renderer creation or the warm-up threw; the overlay is unusable. */
   onFailed(): void;
   /** The context was lost; every running effect has been dropped silently. */
   onContextLost(): void;
@@ -202,6 +220,15 @@ function uploadableTexture(image: HTMLImageElement | HTMLCanvasElement): Texture
   return texture;
 }
 
+/** The meshes and point clouds under `root`. */
+function drawablesOf(root: Object3D): Object3D[] {
+  const drawables: Object3D[] = [];
+  root.traverse((object) => {
+    if (object instanceof Mesh || object instanceof Points) drawables.push(object);
+  });
+  return drawables;
+}
+
 class CardVfxSceneRuntime implements CardVfxScene, EffectHost {
   readonly scene = new Scene();
   readonly placeholderTexture = createPlaceholderTexture();
@@ -212,12 +239,13 @@ class CardVfxSceneRuntime implements CardVfxScene, EffectHost {
   private readonly boardEffects = new Map<ObjectId, SceneEffect>();
   private readonly resizeObserver: ResizeObserver;
   private warmUpObjects: Object3D[] | null = null;
+  private turns: QuietTurns | null = null;
+  private fencesSignal = true;
   private pixelRatio = 1;
   private origin: DOMRectReadOnly;
   private raf = 0;
   private sizeDirty = true;
   private contextLost = false;
-  private disposed = false;
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -235,35 +263,111 @@ class CardVfxSceneRuntime implements CardVfxScene, EffectHost {
     canvas.addEventListener("webglcontextrestored", this.handleContextRestored);
   }
 
-  /** Warms the scene, then reports ready unless the context was lost meanwhile. */
-  async start(): Promise<void> {
-    if (await this.prepare()) this.callbacks.onReady(this);
+  /** Warms the scene, then reports ready. Losing the context or disposing the
+   *  scene ends the turns, and with them this run. */
+  async start(turns: QuietTurns): Promise<void> {
+    this.turns = turns;
+    try {
+      await this.prepare(turns);
+    } catch (error) {
+      // The context can be gone before its event says so, which ends this run.
+      if (this.renderer.getContext().isContextLost()) return;
+      console.error("card VFX warm-up failed", error);
+      this.dispose();
+      this.callbacks.onFailed();
+      return;
+    }
+    this.endWarmUp();
+    this.callbacks.onReady(this);
+  }
+
+  private endWarmUp() {
+    this.turns?.dispose();
+    this.turns = null;
   }
 
   // Compiles every registered effect's programs and draws them once on the
   // hidden canvas, so link cost never lands in an effect's frame. The warm-up
   // meshes are kept: three frees a program once no material uses it, and the
-  // next effect would compile it again. They draw only during this frame.
-  private async prepare(): Promise<boolean> {
+  // next effect would compile it again. They draw only here.
+  //
+  // Every wait ends in a quiet turn, and each turn draws one mesh: a
+  // program's first draw asks for its link status, which blocks until the GPU
+  // process has linked it. three's `compileAsync` cannot be used: its poll
+  // throws once the renderer is disposed.
+  private async prepare(turns: QuietTurns): Promise<void> {
+    await turns.quiet();
+    const gl = this.renderer.getContext() as WebGL2RenderingContext;
     this.applySize();
     if (!this.warmUpObjects) {
       this.warmUpObjects = SCENE_EFFECT_KINDS.flatMap((kind) => kind.warmUp(this));
       this.scene.add(...this.warmUpObjects);
     }
-    for (const object of this.warmUpObjects) {
-      object.visible = true;
+    for (const root of this.warmUpObjects) root.visible = false;
+    const drawables = this.warmUpObjects.flatMap((root) => drawablesOf(root).map((object) => ({ root, object })));
+    for (const { object } of drawables) {
+      object.visible = false;
       object.frustumCulled = false;
     }
     if (this.backTexture) this.renderer.initTexture(this.backTexture);
-    await this.renderer.compileAsync(this.scene, this.camera);
-    if (this.disposed) return false;
-    this.renderer.render(this.scene, this.camera);
-    for (const object of this.warmUpObjects) object.visible = false;
-    return !this.contextLost;
+    await this.gpuCaughtUp(gl, turns);
+
+    const compile = (object: Object3D) => this.renderer.compile(object, this.camera, this.scene);
+    // With the extension the browser links in parallel and tells when it is
+    // done. Without it, one program links at a time: a queue of links would
+    // delay the page's own frames in the GPU process.
+    const parallel = gl.getExtension("KHR_parallel_shader_compile");
+    if (parallel) {
+      for (const { object } of drawables) {
+        compile(object);
+        await turns.quiet();
+      }
+      const linking = new Set((this.renderer.info.programs ?? []).map(({ program }) => program as WebGLProgram));
+      let tooLong = createAnswerLimit();
+      while (linking.size > 0) {
+        await turns.quiet();
+        for (const program of linking) {
+          if (!gl.getProgramParameter(program, parallel.COMPLETION_STATUS_KHR)) continue;
+          linking.delete(program);
+          tooLong = createAnswerLimit();
+        }
+        if (tooLong()) break;
+      }
+    } else {
+      compile(drawables[0].object);
+      await this.gpuCaughtUp(gl, turns);
+    }
+    for (const [index, { root, object }] of drawables.entries()) {
+      root.visible = object.visible = true;
+      this.renderer.render(this.scene, this.camera);
+      root.visible = object.visible = false;
+      // Only now: the draw above waits for every program sent before it.
+      const next = drawables[index + 1];
+      if (next && !parallel) compile(next.object);
+      await this.gpuCaughtUp(gl, turns);
+    }
+  }
+
+  /** Waits, without blocking, for the first quiet turn in which the GPU has run
+   *  everything sent so far. */
+  private async gpuCaughtUp(gl: WebGL2RenderingContext, turns: QuietTurns): Promise<void> {
+    const fence = this.fencesSignal ? gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0) : null;
+    gl.flush();
+    const tooLong = createAnswerLimit();
+    for (;;) {
+      await turns.quiet();
+      if (!fence || gl.getSyncParameter(fence, gl.SYNC_STATUS) === gl.SIGNALED) break;
+      if (tooLong()) {
+        this.fencesSignal = false;
+        break;
+      }
+    }
+    if (fence) gl.deleteSync(fence);
   }
 
   private readonly handleContextLost = () => {
     this.contextLost = true;
+    this.endWarmUp();
     cancelAnimationFrame(this.raf);
     this.raf = 0;
     for (const flight of this.flights.values()) flight.contextLost();
@@ -276,8 +380,9 @@ class CardVfxSceneRuntime implements CardVfxScene, EffectHost {
   // the renderer is usable again here: re-warm it rather than make another.
   private readonly handleContextRestored = () => {
     this.contextLost = false;
+    this.fencesSignal = true;
     this.callbacks.onContextRestored();
-    void this.start();
+    void this.start(createQuietTurns(this.callbacks.effectMissed));
   };
 
   private readonly frame = (nowMs: number) => {
@@ -503,7 +608,7 @@ class CardVfxSceneRuntime implements CardVfxScene, EffectHost {
   }
 
   dispose() {
-    this.disposed = true;
+    this.endWarmUp();
     // Detach first: forceContextLoss dispatches `webglcontextlost` on the
     // canvas, which must not run the loss path after unmount.
     this.canvas.removeEventListener("webglcontextlost", this.handleContextLost);
@@ -533,15 +638,26 @@ class CardVfxSceneRuntime implements CardVfxScene, EffectHost {
   }
 }
 
-/** The layer's first-effect init, posted as a task after a painted frame.
- *  Creates the one renderer, then warms it; a creation failure is final. */
-export function initCardVfxScene(canvas: HTMLCanvasElement, callbacks: CardVfxSceneCallbacks): void {
-  let renderer: WebGLRenderer;
-  try {
-    renderer = new WebGLRenderer({ canvas, alpha: true, antialias: false, powerPreference: "low-power" });
-  } catch {
-    callbacks.onFailed();
-    return;
-  }
-  void new CardVfxSceneRuntime(canvas, renderer, callbacks).start();
+/** Creates the one renderer in the first quiet turn, then warms it; a creation
+ *  failure is final. Returns how to end it all, at any moment: the scene if it
+ *  exists, else the wait for it. */
+export function initCardVfxScene(canvas: HTMLCanvasElement, callbacks: CardVfxSceneCallbacks): () => void {
+  let runtime: CardVfxSceneRuntime | null = null;
+  const turns = createQuietTurns(callbacks.effectMissed);
+  void turns.quiet().then(() => {
+    let renderer: WebGLRenderer;
+    try {
+      renderer = new WebGLRenderer({ canvas, alpha: true, antialias: false, powerPreference: "low-power" });
+    } catch {
+      turns.dispose();
+      callbacks.onFailed();
+      return;
+    }
+    runtime = new CardVfxSceneRuntime(canvas, renderer, callbacks);
+    void runtime.start(turns);
+  });
+  return () => {
+    if (runtime) runtime.dispose();
+    else turns.dispose();
+  };
 }

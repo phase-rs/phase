@@ -1,0 +1,58 @@
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import type { GameAction, WaitingFor } from "../../../adapter/types.ts";
+import { VoteChoiceModal } from "../VoteChoiceModal.tsx";
+
+const dispatch = vi.fn<(action: GameAction) => void>();
+vi.mock("../../../hooks/useGameDispatch.ts", () => ({
+  useGameDispatch: () => dispatch,
+}));
+
+type VoteChoice = Extract<WaitingFor, { type: "VoteChoice" }>;
+
+function objectVote(withdrawn_candidates?: number[]): VoteChoice["data"] {
+  return {
+    player: 2,
+    remaining_votes: 1,
+    options: ["birds of paradise", "llanowar elves"],
+    option_labels: ["Birds of Paradise", "Llanowar Elves"],
+    remaining_voters: [],
+    tallies: [0, 0],
+    controller: 0,
+    source_id: 7,
+    actor: { type: "SubjectActs" },
+    candidate_objects: [11, 12],
+    withdrawn_candidates,
+  };
+}
+
+afterEach(() => {
+  cleanup();
+  dispatch.mockClear();
+});
+
+describe("VoteChoiceModal", () => {
+  it("submits an object vote by its position in the engine's list", () => {
+    render(<VoteChoiceModal data={objectVote([0])} />);
+    fireEvent.click(screen.getByRole("button", { name: "Llanowar Elves" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    expect(dispatch).toHaveBeenCalledWith({
+      type: "SubmitVoteCandidate",
+      data: { candidate_index: 1 },
+    });
+  });
+
+  it("does not offer a candidate the engine withdrew", () => {
+    render(<VoteChoiceModal data={objectVote([0])} />);
+    expect(screen.getByRole("button", { name: "Birds of Paradise" })).toBeDisabled();
+  });
+
+  it("cannot confirm a selection that is withdrawn while the prompt is open", () => {
+    const { rerender } = render(<VoteChoiceModal data={objectVote()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Birds of Paradise" }));
+    expect(screen.getByRole("button", { name: "Confirm" })).toBeEnabled();
+    rerender(<VoteChoiceModal data={objectVote([0])} />);
+    expect(screen.getByRole("button", { name: "Confirm" })).toBeDisabled();
+  });
+});

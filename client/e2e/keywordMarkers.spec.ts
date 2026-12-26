@@ -177,6 +177,10 @@ const database = {
     ...noAbilities, static_abilities: [], keywords: [],
   },
   "lightning bolt": printedCard("l", "lightning bolt"),
+  plains: printedCard("p", "plains"),
+  "silver knight": printedCard("s", "silver knight"),
+  "apostle's blessing": printedCard("a", "apostle's blessing"),
+  "marchesa, the black rose": printedCard("m", "marchesa, the black rose"),
 } as const;
 type CardKey = keyof typeof database;
 const identities: Record<CardKey, { cardId: number; color: string[] }> = {
@@ -199,6 +203,10 @@ const identities: Record<CardKey, { cardId: number; color: string[] }> = {
   "flickering ward": { cardId: 17, color: ["White"] },
   "black knight": { cardId: 18, color: ["Black"] },
   "mother of runes": { cardId: 19, color: ["White"] },
+  plains: { cardId: 20, color: [] },
+  "silver knight": { cardId: 21, color: ["White"] },
+  "apostle's blessing": { cardId: 22, color: ["White"] },
+  "marchesa, the black rose": { cardId: 23, color: ["Blue", "Black", "Red"] },
 };
 
 const SERRA = 101;
@@ -430,6 +438,188 @@ test("the sword on a counted, attacked Siege takes a mouse click as a spell targ
   await page.getByRole("button", { name: "Resolve", exact: true }).click();
   await expect(target.getByText("defense x1", { exact: true })).toBeVisible();
   await expect(untargeted.getByText("defense x4", { exact: true })).toBeVisible();
+});
+
+/** Device pixels of the marker with its drawing hidden and then shown, compared in the page. */
+async function markerPaint(marker: Locator) {
+  const drawing = marker.locator("[data-keyword-icon]");
+  const shot = async (visibility: "hidden" | "visible") => {
+    await drawing.evaluate((element, value) => { (element as SVGElement).style.visibility = value; }, visibility);
+    return (await marker.screenshot()).toString("base64");
+  };
+  const shots = [await shot("hidden"), await shot("visible")];
+  return marker.page().evaluate(async ([frameOnly, drawn]) => {
+    const pixels = async (data: string) => {
+      const image = await createImageBitmap(await (await fetch(`data:image/png;base64,${data}`)).blob());
+      const context = new OffscreenCanvas(image.width, image.height).getContext("2d")!;
+      context.drawImage(image, 0, 0);
+      return context.getImageData(0, 0, image.width, image.height);
+    };
+    const before = await pixels(frameOnly), after = await pixels(drawn);
+    const { width, height } = before;
+    let gold = 0, goldChanged = 0, left = width, right = 0, top = height, bottom = 0;
+    for (let i = 0; i < before.data.length; i += 4) {
+      const changed = [0, 1, 2].some((c) => Math.abs(before.data[i + c] - after.data[i + c]) > 24);
+      // #f6c453, the granted frame.
+      if ([0xf6, 0xc4, 0x53].every((value, c) => Math.abs(before.data[i + c] - value) <= 24)) {
+        gold += 1;
+        if (changed) goldChanged += 1;
+      }
+      if (changed) {
+        const x = (i / 4) % width, y = Math.floor(i / 4 / width);
+        left = Math.min(left, x); right = Math.max(right, x); top = Math.min(top, y); bottom = Math.max(bottom, y);
+      }
+    }
+    // What the drawing covers, as shares of the marker: a missing shield would not reach this far.
+    return { gold, goldChanged, width: (right - left + 1) / width, height: (bottom - top + 1) / height };
+  }, shots);
+}
+
+/** The marker sizes at the floor and at the ceiling of its clamp. */
+async function markerSizes(trigger: Locator): Promise<number[]> {
+  // The strip's marker is one em: 11px is the floor of its clamp; the other size is its ceiling at this scale.
+  const ceiling = await trigger.evaluate((element) => {
+    const root = getComputedStyle(document.documentElement);
+    return 24 * (Number.parseFloat(getComputedStyle(element).getPropertyValue("--deco-scale") || root.getPropertyValue("--screen-scale")) || 1);
+  });
+  expect(ceiling).toBeGreaterThan(24);
+  return [11, ceiling];
+}
+
+/** The marker at the floor and at the ceiling of its size clamp: no gold changes under the drawing. */
+async function expectWholeInFrame(trigger: Locator, marker: Locator) {
+  for (const size of await markerSizes(trigger)) {
+    await test.step(`${size}px marker`, async () => {
+      await trigger.evaluate((element, px) => { (element as HTMLElement).style.fontSize = `${px}px`; }, size);
+      await expect.poll(async () => Math.round((await marker.boundingBox())!.width)).toBe(Math.round(size));
+      const paint = await markerPaint(marker);
+      expect(paint.gold).toBeGreaterThan(0);
+      expect(paint.goldChanged).toBe(0);
+      expect(paint.width).toBeGreaterThan(0.35);
+      expect(paint.height).toBeGreaterThan(0.45);
+    });
+  }
+}
+
+/** How many white pixels the drawing paints, and which sit beyond the outer edge of the gold diamond. */
+async function whiteDrawingPixels(marker: Locator) {
+  const drawing = marker.locator("[data-keyword-icon]");
+  const shot = async (visibility: "hidden" | "visible") => {
+    await drawing.evaluate((element, value) => { (element as SVGElement).style.visibility = value; }, visibility);
+    return (await marker.screenshot()).toString("base64");
+  };
+  const shots = [await shot("hidden"), await shot("visible")];
+  return marker.page().evaluate(async ([frameOnly, drawn]) => {
+    const pixels = async (data: string) => {
+      const image = await createImageBitmap(await (await fetch(`data:image/png;base64,${data}`)).blob());
+      const context = new OffscreenCanvas(image.width, image.height).getContext("2d")!;
+      context.drawImage(image, 0, 0);
+      return context.getImageData(0, 0, image.width, image.height);
+    };
+    const before = await pixels(frameOnly), after = await pixels(drawn);
+    const { width, height } = before;
+    const outside: [number, number][] = [];
+    let white = 0;
+    for (let i = 0; i < before.data.length; i += 4) {
+      const changed = [0, 1, 2].some((c) => Math.abs(before.data[i + c] - after.data[i + c]) > 24);
+      // The drawing is white; the gold frame and dark field are not.
+      if (!changed || Math.min(after.data[i], after.data[i + 1], after.data[i + 2]) < 200) continue;
+      white += 1;
+      const x = (i / 4) % width, y = Math.floor(i / 4 / width);
+      // The marker's 32-unit grid: a 2-unit stroke centred on |x - 16| + |y - 16| = 15
+      // reaches sqrt(2) farther along both axes at its outer edge.
+      const gridX = ((x + 0.5) / width) * 32, gridY = ((y + 0.5) / height) * 32;
+      if (Math.abs(gridX - 16) + Math.abs(gridY - 16) > 15 + Math.SQRT2) outside.push([x, y]);
+    }
+    return { white, outside };
+  }, shots);
+}
+
+test.describe("a granted quality shield", () => {
+  test.use({ deviceScaleFactor: 4 });
+
+  test("stays whole inside an unbroken gold frame at the smallest and largest marker", async ({ page }) => {
+    const [knight, blessing, plains] = [340, 341, 342];
+    await page.setViewportSize({ width: 3840, height: 2160 });
+    await loadBoard(page, 2, {
+      customize: (state) => {
+        state.objects[knight] = boardObject("silver knight", knight, 0, "Battlefield");
+        state.objects[plains] = boardObject("plains", plains, 0, "Battlefield", { tapped: true });
+        state.objects[blessing] = boardObject("apostle's blessing", blessing, 0, "Hand", { entered_battlefield_turn: null });
+        for (const id of [SERRA, WALL, MEMORIAL]) delete state.objects[id];
+        state.battlefield = state.battlefield.filter((id) => ![SERRA, WALL, MEMORIAL].includes(id)).concat(knight, plains);
+        Object.assign(state.players[0], {
+          hand: [blessing],
+          mana_pool: { mana: [1, 2].map((pip_id) => ({ color: "White", source_id: plains, pip_id, snow: false, restrictions: [] })) },
+        });
+      },
+    });
+    await page.locator(`[data-hand-card][data-object-id="${blessing}"]`).dblclick();
+    // Silver Knight is the only legal target; the {W/P} symbol asks how to pay.
+    await page.getByRole("button", { name: "Pay", exact: true }).click();
+    await page.getByRole("button", { name: "Resolve", exact: true }).click();
+    await page.getByRole("button", { name: /artifacts/i }).click();
+
+    const trigger = keywordTrigger(page, knight);
+    const marker = trigger.locator('[data-marker-shape="diamond"]');
+    await expect(marker).toBeVisible();
+    await page.mouse.move(0, 0);
+    await expectWholeInFrame(trigger, marker);
+  });
+
+  test("holds for a filled colored shield too", async ({ page }) => {
+    const [bears, source] = [343, 344];
+    await page.setViewportSize({ width: 3840, height: 2160 });
+    await loadBoard(page, 2, {
+      customize: (state) => {
+        state.objects[bears] = boardObject("grizzly bears", bears, 0, "Battlefield", { attachments: [source] });
+        state.objects[source] = boardObject("benevolent blessing", source, 0, "Battlefield", {
+          attached_to: { type: "Object", data: bears }, chosen_attributes: [{ type: "Color", value: "Black" }], timestamp: 2,
+        });
+        for (const id of [SERRA, WALL, MEMORIAL]) delete state.objects[id];
+        state.battlefield = [bears, source, bearOf(1)];
+        Object.assign(state, { next_timestamp: 3, ring_bearer: {} });
+      },
+    });
+    // The attached Aura has its own strip inside the host, so the host's is picked by name.
+    const trigger = card(page, bears).getByRole("button", { name: "Keywords of Grizzly Bears", exact: true });
+    const marker = trigger.locator('[data-marker-shape="diamond"]');
+    await expect(marker).toBeVisible();
+    await expectWholeInFrame(trigger, marker);
+  });
+});
+
+test.describe("a granted ordinary keyword", () => {
+  test.use({ deviceScaleFactor: 4 });
+
+  test("keeps the Dethrone crown inside the diamond's outer edge", async ({ page }) => {
+    const [bears, marchesa] = [345, 346];
+    await page.setViewportSize({ width: 3840, height: 2160 });
+    await loadBoard(page, 2, {
+      customize: (state) => {
+        state.objects[bears] = boardObject("grizzly bears", bears, 0, "Battlefield");
+        state.objects[marchesa] = boardObject("marchesa, the black rose", marchesa, 0, "Battlefield", { timestamp: 2 });
+        for (const id of [SERRA, WALL, MEMORIAL]) delete state.objects[id];
+        state.battlefield = [bears, marchesa, bearOf(1)];
+        Object.assign(state, { next_timestamp: 3, ring_bearer: {} });
+      },
+    });
+    const trigger = keywordTrigger(page, bears);
+    const marker = trigger.locator('[data-marker-shape="diamond"]');
+    await expect(marker).toBeVisible();
+    await page.mouse.move(0, 0);
+    // The crown already touches the gold line without an offset, so only the outer edge is checked.
+    for (const size of await markerSizes(trigger)) {
+      await test.step(`${size}px marker`, async () => {
+        await trigger.evaluate((element, px) => { (element as HTMLElement).style.fontSize = `${px}px`; }, size);
+        await expect.poll(async () => Math.round((await marker.boundingBox())!.width)).toBe(Math.round(size));
+        const drawn = await whiteDrawingPixels(marker);
+        // An invisible crown would leave nothing outside the diamond either.
+        expect(drawn.white).toBeGreaterThan(0);
+        expect(drawn.outside).toEqual([]);
+      });
+    }
+  });
 });
 
 const SIZES = [
@@ -1237,7 +1427,7 @@ for (const viewport of [{ width: 844, height: 390 }, { width: 1920, height: 1080
           *, *::before, *::after { animation: none !important; transition: none !important; visibility: hidden !important; opacity: 1 !important }
           html, body { background: #000 !important }
           .permanent-keyword-overflow, .permanent-keyword-overflow::before,
-          :is(.permanent-keyword-overflow, [data-marker-shape]) > svg, :is(.permanent-keyword-overflow, [data-marker-shape]) > svg * { visibility: visible !important }
+          :is(.permanent-keyword-overflow, [data-marker-shape]) > svg, [data-marker-frame] { visibility: visible !important }
         ` });
         const cells = page.locator(".permanent-keyword-trigger > span");
         let overflows = 0;
@@ -2360,6 +2550,9 @@ test("a pinned dungeon closes on keyword, fan count, and opener presses", async 
   await expect(dungeon).toHaveCount(0);
   await expect(markerPanel(page, "Keywords", "Serra Angel")).toBeVisible();
 
+  // The keyword panel lies over the dungeon chip, so it is closed before the chip is pressed again.
+  await markerPanel(page, "Keywords", "Serra Angel").getByRole("button", { name: "Close" }).click();
+  await expect(markerPanel(page, "Keywords", "Serra Angel")).toHaveCount(0);
   await opener.click();
   await expect(dungeon).toBeVisible();
   await page.getByRole("button", { name: /^Expand Mountain/ }).click();
@@ -2389,7 +2582,7 @@ test("the board and preview keep each protection's own origin", async ({ page })
     await card(page, target).hover();
     const preview = page.locator("[data-card-preview]");
     for (const { color, source } of protections) {
-      const row = preview.getByText(`Protection from ${color}`, { exact: true }).locator("..");
+      const row = preview.getByText(`Protection from ${color}`, { exact: true }).locator("../..");
       if (source) await expect(row.getByText(`(from ${source})`, { exact: true })).toBeVisible();
       else {
         await expect(row).toBeVisible();

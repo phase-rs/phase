@@ -46,6 +46,57 @@ export type DraftSeatDeckSubmission = DraftPlayerView & {
   } | null;
 };
 
+/** CR 205.4c: engine-owned land classification of a resolved card. */
+export type DraftWorkspaceLandKind = "basic" | "nonbasic" | "nonland";
+
+/** Engine-authoritative visibility state for `DraftLogView` (`draft_core::view::DraftLogVisibility`). */
+export type DraftLogVisibility =
+  | "OwnSeatUntilComplete"
+  | "OwnSeatOnly"
+  | "AllSeats";
+
+/** One card inside a recorded pack snapshot (`draft_core::view::DraftLogPackCardView`). */
+export interface DraftLogPackCardView {
+  instance_id: string;
+  picked: boolean;
+}
+
+/** One display-ready pick step (`draft_core::view::DraftLogPickView`). */
+export interface DraftLogPickView {
+  pack_number: number;
+  pick_number: number;
+  pack_cards: DraftLogPackCardView[];
+  picked_instance_ids: string[];
+}
+
+/** One pack's picks for a seat (`draft_core::view::DraftLogPackGroupView`). */
+export interface DraftLogPackGroupView {
+  pack_number: number;
+  picks: DraftLogPickView[];
+}
+
+/** One seat's visible pick history (`draft_core::view::SeatDraftLogView`). */
+export interface SeatDraftLogView {
+  seat_index: number;
+  packs: DraftLogPackGroupView[];
+}
+
+/**
+ * Engine-projected pick history for a player view (`draft_core::view::DraftLogView`).
+ *
+ * `visibility` is published by `draft_log_for_player` as the single authority:
+ * - `OwnSeatUntilComplete`: only the viewer's seat is exposed until completion.
+ * - `OwnSeatOnly`: only the viewer's seat is exposed because post-draft
+ *   multiplayer play occurs outside the draft session (e.g. Commander Draft).
+ * - `AllSeats`: every seat with recorded picks is exposed.
+ * `cards` holds metadata only for instance IDs referenced by visible entries.
+ */
+export interface DraftLogView {
+  visibility: DraftLogVisibility;
+  seats: SeatDraftLogView[];
+  cards: Record<string, DraftCardInstance>;
+}
+
 export interface DraftCardInstance {
   instance_id: string;
   name: string;
@@ -56,6 +107,8 @@ export interface DraftCardInstance {
   colors: string[];
   cmc: number;
   type_line: string;
+  /** CR 205.4c: engine-owned land classification carried on the drafted copy. */
+  land_kind?: DraftWorkspaceLandKind;
   draft_effect?: "additional_pick";
 }
 
@@ -1333,6 +1386,17 @@ export interface DraftPlayerViewFields {
    * instruction to the players and never as a control.
    */
   play_first_chooser?: number | null;
+  /**
+   * Pick-by-pick draft log visible to this player (`draft_core::view::DraftLogView`).
+   *
+   * Before `DraftStatus::Complete`, `seats` contains only the viewer's own
+   * seat. Once `DraftStatus::Complete`, `seats` contains every seat with
+   * recorded picks, except in Commander Draft, where it still contains only the
+   * viewer's.
+   * Absent when no visible picks exist (Lobby, Sealed, Winston, before Pick 1,
+   * or older hosts).
+   */
+  draft_log?: DraftLogView | null;
 }
 
 export type DraftPlayerView = DraftPlayerViewFields
@@ -1475,12 +1539,30 @@ export interface DraftWorkspacePolicyRequest {
   addable_cards: string[];
   grantable_commander_fillers: GrantableCommanderFiller[];
   virtual_copies: DraftWorkspaceVirtualCopy[];
+  /** The names of the drafted copies in the Deck, one entry per copy. */
+  drafted_deck: string[];
+  /**
+   * CR 205.4c: the Deck's drafted names whose engine-owned `land_kind` is
+   * `"basic"`, forwarded from the drafted copies on the view so a P2P guest or
+   * offline workspace recognizes importable basics before loading card data.
+   */
+  deck_basic_lands?: string[];
 }
 
 export interface DraftWorkspaceAdditionCapacity {
   name: string;
   /** Already bounded by `remaining_materialization`. */
   remaining: number;
+}
+
+/** The Deck's copies of one name, drafted and added together. */
+export interface DraftWorkspaceDeckCount {
+  name: string;
+  count: number;
+  /** CR 205.4c: `"basic"` when classified by the drafted copy's `land_kind`,
+   *  the installed card database's off-stack card type, or the printed basic
+   *  fallback; otherwise `null`. */
+  land_kind: DraftWorkspaceLandKind | null;
 }
 
 /**
@@ -1493,6 +1575,8 @@ export interface DraftWorkspacePolicy {
   remaining_materialization: number;
   virtual_deck_only_ids: string[];
   remove_virtual_ids: string[];
+  /** Every name in the Deck, in name order, whatever the event lets a player add. */
+  deck_counts: DraftWorkspaceDeckCount[];
 }
 
 export type DraftWorkspaceSuggestionMode = "FullDeck" | "AutoLands";
@@ -1561,6 +1645,9 @@ export interface DraftWorkspaceAddition {
   basic_land: boolean | null;
   land: boolean | null;
   snow: boolean | null;
+  /** Colored mana this land can produce as far as the card alone tells, WUBRG
+   *  (the scope of `color_sources`); `null` when unresolved. */
+  mana_colors: boolean[] | null;
   spell_stack: { row: number; column: number } | null;
 }
 
@@ -1588,6 +1675,14 @@ export interface DraftWorkspaceDeckStatistics {
   type_rows: DraftWorkspaceTypeRow[];
   /** Mana symbols per color, WUBRG. */
   color_pips: number[];
+  /**
+   * Lands able to produce each color of mana as far as each card alone tells,
+   * WUBRG. A color the card names under a condition counts (River of Tears).
+   * Mana from a triggered ability (Crumbling Vestige) and a color the card
+   * leaves to other cards, a commander or other game state (Reflecting Pool,
+   * Command Tower) do not, so a display states that scope beside the counts.
+   */
+  color_sources: number[];
 }
 
 export interface DraftWorkspaceDeckAnalysis {
@@ -1620,6 +1715,8 @@ export interface DraftWorkspaceDeckRow {
   mana_value: number | null;
   colors: string[];
   land_kind: "basic" | "nonbasic" | "nonland" | null;
+  /** As `DraftWorkspaceAddition.mana_colors`. */
+  mana_colors: boolean[] | null;
 }
 
 /** One Deck section, its rows in order (`draft_core::workspace::DraftWorkspaceDeckSection`). */
@@ -1708,9 +1805,9 @@ export function workspacePolicyPrepared(): boolean {
 }
 
 /**
- * The engine's workspace policy for `request`, or `null` while the draft engine
- * is not prepared. Stateless: it reads no session and no card database, so it
- * runs outside the operation queue.
+ * Resolve workspace policy synchronously. Returns `null` until draft WASM is
+ * prepared. Basic-land classification uses the installed card database when
+ * available.
  */
 export function resolveWorkspacePolicy(
   request: DraftWorkspacePolicyRequest,

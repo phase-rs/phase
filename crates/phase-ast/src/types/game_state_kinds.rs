@@ -143,12 +143,19 @@ pub enum DistributionUnit {
     Life,
 }
 
-/// CR 115.7: Scope of retargeting — single target, all targets, or forced.
+/// CR 115.7: which targets a retargeting instruction changes. The parser reads
+/// `Single`, `OneOf` and `All` from the card's wording.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data")]
 pub enum RetargetScope {
+    /// CR 115.7a: "change the target of" changes every target, or none of them.
     Single,
+    /// CR 115.7b: "change a target of" changes only one of the targets. An
+    /// instruction only: `ForcedTo` is the choice it asks for.
+    OneOf,
+    /// CR 115.7d: "choose new targets for" may leave any of the targets unchanged.
     All,
+    /// CR 115.7b: the choice of which target changes to the one the effect names.
     ForcedTo(TargetRef),
 }
 

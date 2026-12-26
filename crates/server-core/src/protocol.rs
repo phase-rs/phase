@@ -248,6 +248,13 @@ pub struct PlayerSlotInfo {
     pub reservation_expires_at_ms: Option<u64>,
 }
 
+/// A seat the table waits for, and the seconds left until it lapses.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AwaitedSeat {
+    pub player: PlayerId,
+    pub grace_seconds: u32,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RankedPlayerResult {
@@ -1138,7 +1145,9 @@ pub enum ServerMessage {
         /// Monotonic server-authored snapshot revision. Every viewer of this
         /// authoritative state receives the same revision.
         state_revision: u64,
-        state: GameState,
+        /// Boxed: inline, `GameState` makes every `ServerMessage` value about 20 KB,
+        /// which overflows thread stacks in unoptimized builds. Wire format unchanged.
+        state: Box<GameState>,
         your_player: PlayerId,
         opponent_name: Option<String>,
         #[serde(default)]
@@ -1208,7 +1217,8 @@ pub enum ServerMessage {
         /// Monotonic server-authored snapshot revision. Reused for read-only
         /// snapshots and advanced only by authoritative state transitions.
         state_revision: u64,
-        state: GameState,
+        /// Boxed for the same stack-size reason as `GameStarted::state`.
+        state: Box<GameState>,
         events: Vec<GameEvent>,
         #[serde(default)]
         legal_actions: Vec<GameAction>,
@@ -1354,6 +1364,13 @@ pub enum ServerMessage {
         full_key: Option<FullSessionKey>,
         #[serde(default)]
         player: Option<PlayerId>,
+    },
+    /// Every seat the table waits for, in seat order; replaces any earlier
+    /// list.
+    AwaitedSeats {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        full_key: Option<FullSessionKey>,
+        seats: Vec<AwaitedSeat>,
     },
     GameOver {
         winner: Option<PlayerId>,
@@ -2427,7 +2444,7 @@ mod tests {
             engine::game::interaction::derive_viewer_interaction(&state, &state, PlayerId(0));
         let msg = ServerMessage::GameStarted {
             state_revision: 0,
-            state: state.clone(),
+            state: Box::new(state.clone()),
             your_player: PlayerId(0),
             opponent_name: Some("Opponent".to_string()),
             player_names: vec!["Me".to_string(), "Opponent".to_string()],
@@ -2485,7 +2502,7 @@ mod tests {
         let state = GameState::new_two_player(42);
         let msg = ServerMessage::GameStarted {
             state_revision: 0,
-            state: state.clone(),
+            state: Box::new(state.clone()),
             your_player: PlayerId(1),
             opponent_name: None,
             player_names: vec![],
@@ -4334,6 +4351,7 @@ mod tests {
             colors: vec!["W".to_string()],
             cmc: 1,
             type_line: "Creature — Test".to_string(),
+            land_kind: None,
             draft_effect: None,
         };
         let second_pull = DraftCardInstance {
@@ -4349,6 +4367,7 @@ mod tests {
             colors: Vec::new(),
             cmc: 0,
             type_line: "Artifact".to_string(),
+            land_kind: None,
             draft_effect: None,
         };
         let pool = vec![first_pull.clone(), second_pull.clone()];
@@ -4412,6 +4431,7 @@ mod tests {
             // wire shape.
             shared_stack: None,
             play_first_chooser: None,
+            draft_log: None,
         }
     }
 
@@ -5279,7 +5299,7 @@ mod tests {
         let build = |rewind_targets: Vec<RewindOption>| ServerMessage::StateUpdate {
             full_key: None,
             state_revision: 4,
-            state: state.clone(),
+            state: Box::new(state.clone()),
             events: vec![],
             legal_actions: vec![],
             auto_pass_recommended: false,
@@ -5516,6 +5536,29 @@ mod tests {
     }
 
     #[test]
+    fn awaited_seats_wire_shape_writes_out_an_empty_list() {
+        let list = |seats| ServerMessage::AwaitedSeats {
+            full_key: Some(FullSessionKey {
+                game_code: "GAME01".to_string(),
+                generation: 1,
+            }),
+            seats,
+        };
+        let one = AwaitedSeat {
+            player: PlayerId(2),
+            grace_seconds: 119,
+        };
+        assert_eq!(
+            serde_json::to_string(&list(vec![one])).unwrap(),
+            r#"{"type":"AwaitedSeats","data":{"full_key":{"game_code":"GAME01","generation":1},"seats":[{"player":2,"grace_seconds":119}]}}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&list(Vec::new())).unwrap(),
+            r#"{"type":"AwaitedSeats","data":{"full_key":{"game_code":"GAME01","generation":1},"seats":[]}}"#
+        );
+    }
+
+    #[test]
     fn optional_command_correlation_hello_preserves_old_server_fallback() {
         let legacy = serde_json::json!({
             "type": "ServerHello",
@@ -5547,5 +5590,15 @@ mod tests {
             serde_json::to_value(hello).unwrap()["data"]["command_correlation"],
             "CommandIdV1"
         );
+    }
+
+    /// `ServerMessage` is moved by value through the phase-server handlers, and
+    /// unoptimized builds give each temporary its own stack slot. An inline
+    /// `GameState` (about 17 KB) overflowed thread stacks, so keep large
+    /// payloads boxed.
+    #[test]
+    fn server_message_stays_small_on_the_stack() {
+        let size = std::mem::size_of::<ServerMessage>();
+        assert!(size <= 4096, "ServerMessage is {size} bytes");
     }
 }

@@ -2477,6 +2477,9 @@ fn prompt_identity_canonicalizes_both_combat_maps_and_keeps_requirement_sources(
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: P0,
             valid_attacker_ids: vec![ObjectId(1), ObjectId(2)],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![AttackTarget::Player(P1)],
             valid_attack_targets_by_attacker: Some(targets.into_iter().collect::<HashMap<_, _>>()),
             attacker_constraints: constraints.into_iter().collect(),

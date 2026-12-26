@@ -63,7 +63,7 @@ use super::lower::{
     fold_token_it_has_grants_into_token_statics, gate_other_revealed_card_on_multiplayer_reveal,
     gate_reflexive_rider_on_declined_optional_target, inherit_this_way_cause_from_antecedent,
     is_exile_until_hit_bottom_cleanup, is_land_enters_tapped_rider,
-    is_linked_exile_cast_bottom_cleanup, is_stable_branch_amount,
+    is_linked_exile_cast_bottom_cleanup, is_stable_branch_amount, is_won_flip_count,
     nest_whenever_this_turn_token_cleanup_delayed_trigger,
     normalize_exile_until_hit_bottom_cleanup, normalize_linked_exile_cast_bottom_cleanup,
     order_source_damage_prevention_disabled_before_its_damage,
@@ -108,7 +108,7 @@ use super::{
     rewrite_rounding_mode, rewrite_singular_battlefield_recall_to_self,
     rewrite_that_type_mana_instead, scan_contains_phrase, singular_battlefield_recall,
     stamp_delayed_returns, starts_with_plural_recall_anaphor, starts_with_plural_subject_anaphor,
-    starts_with_singular_subject_anaphor, try_fold_die_result_repeat_into_count,
+    starts_with_singular_subject_anaphor, try_fold_roll_result_repeat_into_count,
     try_fold_token_repeat_into_count, wire_optional_cast_decline_fallback, PrintedColorCarrier,
     PrintedColorCarrierScope,
 };
@@ -1751,6 +1751,46 @@ fn bind_chosen_number_anaphor(def: &mut AbilityDefinition, prior: &[AbilityDefin
         amount.rebind_event_context_amount(&QuantityRef::PlayerChosenNumber {
             player: PlayerScope::AllPlayers {
                 aggregate,
+                exclude: None,
+            },
+        });
+    }
+}
+
+/// CR 608.2c + CR 608.2d: Bind the "that many" / "that much" of the instruction
+/// right after a lone *"choose a number between …"* to the chosen number:
+/// "choose a number between 1 and 5. Flip that many coins." (Yusri, Fortune's
+/// Flame), "Choose a number between 0 and 13. Each player sacrifices that many
+/// creatures" (By Invitation Only).
+///
+/// Left alone, `EventContextAmount` reads the surrounding trigger event (for
+/// Yusri the number of attackers) or, for a spell, nothing.
+///
+/// Refused when the choice is made by several players or several times, or when
+/// an earlier clause also chose a number: "that many" then has no single
+/// antecedent here. With one choice made, the maximum over all players is that
+/// number, whoever made it, also inside a "each player" iteration that rebinds
+/// the controller.
+fn bind_lone_chosen_number(def: &mut AbilityDefinition, prior: &[AbilityDefinition]) {
+    let mut number_choices = prior.iter().enumerate().filter(|(_, d)| {
+        matches!(
+            &*d.effect,
+            Effect::Choose {
+                choice_type: ChoiceType::NumberRange { .. },
+                ..
+            }
+        )
+    });
+    let (Some((index, choice)), None) = (number_choices.next(), number_choices.next()) else {
+        return;
+    };
+    if index + 1 != prior.len() || choice.player_scope.is_some() || choice.repeat_for.is_some() {
+        return;
+    }
+    if let Some(count) = def.effect.count_expr_mut() {
+        count.rebind_event_context_amount(&QuantityRef::PlayerChosenNumber {
+            player: PlayerScope::AllPlayers {
+                aggregate: AggregateFunction::Max,
                 exclude: None,
             },
         });
@@ -3829,6 +3869,8 @@ pub(crate) fn assemble_effect_chain_with_provenance(
         // CR 608.2c + CR 101.4: bind a "that much … to them" pair back to the
         // number the earlier player selection was made by (Itazura).
         bind_chosen_number_anaphor(&mut def, &defs);
+        // CR 608.2c: "choose a number …. Flip that many coins" (Yusri).
+        bind_lone_chosen_number(&mut def, &defs);
         if let Some(prev) = defs.last() {
             if def.sub_link == SubAbilityLink::ContinuationStep
                 && prev.sub_ability.is_none()
@@ -4193,7 +4235,19 @@ pub(crate) fn assemble_effect_chain_with_provenance(
                                 super::lower::strip_temporal_prefix(&lower).0,
                             ).is_ok()
                         }));
-            if matches!(*def.effect, Effect::TargetOnly { .. }) {
+            if is_won_flip_count(qty)
+                && defs
+                    .last()
+                    .is_some_and(|run| matches!(*run.effect, Effect::FlipCoins { .. }))
+                && (clause_ir.parsed.sub_ability.is_some()
+                    || !matches!(*def.effect, Effect::Draw { .. } | Effect::DealDamage { .. }))
+            {
+                // CR 705.2: "for each flip you win, <create a token>" (Flock of Rabid
+                // Sheep) stays the flip run's per-win branch:
+                // `consolidate_die_and_coin_defs` attaches it, and the run pays all
+                // wins of a token or counter reward together. A repeat here would
+                // apply it twice.
+            } else if matches!(*def.effect, Effect::TargetOnly { .. }) {
                 if let Some(sub) = def.sub_ability.as_mut() {
                     sub.repeat_for = Some(qty.clone());
                     sub.repeat_timing = clause_ir.repeat_timing;
@@ -4202,13 +4256,14 @@ pub(crate) fn assemble_effect_chain_with_provenance(
                     def.repeat_timing = clause_ir.repeat_timing;
                 }
             } else if clause_ir.parsed.sub_ability.is_none()
-                && try_fold_die_result_repeat_into_count(def.effect.as_mut(), qty)
+                && try_fold_roll_result_repeat_into_count(def.effect.as_mut(), qty)
             {
-                // CR 706.4 + CR 701.7a + CR 122.6: one batched creation /
-                // placement for every matching die result (Clown Car, Attempted
-                // Murder). Not limited to single-clause abilities: a die-result
-                // iteration binds no per-iteration referent, and the folded batch
-                // still publishes every created token to `last_created_token_ids`.
+                // CR 706.4 + CR 705.2 + CR 701.7a + CR 122.6: one batched creation,
+                // placement, draw or damage for every matching result (Clown Car,
+                // Attempted Murder, Yusri). Not limited to single-clause abilities: a
+                // result iteration binds no per-iteration referent, and the folded
+                // batch still publishes every created token to
+                // `last_created_token_ids`.
             } else if (ir.clauses.len() == 1 || has_delayed_copy_cleanup)
                 && clause_ir.parsed.sub_ability.is_none()
                 && try_fold_token_repeat_into_count(def.effect.as_mut(), qty)

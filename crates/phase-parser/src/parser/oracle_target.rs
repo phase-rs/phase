@@ -5296,13 +5296,15 @@ fn parse_type_phrase_folding_unbound<'a>(
         }
     }
 
-    // CR 608.2c + CR 205.2b: "<type> except for <type-list>" — plain type-list
-    // exclusion (Scourglass: "Destroy all permanents except for artifacts and
-    // lands"; Elspeth Tirel: "except for lands and tokens"), distinct from the
-    // predicate-based "except those that" clause immediately above. Tried only
-    // when that block didn't match — "except those "/"other than those " vs
-    // "except for " diverge at the 8th character of "except ", so the two are
-    // mutually exclusive.
+    // CR 608.2c + CR 205.2b: "<type> except for <type-list>" and
+    // "<type> other than <type-list>" — plain type-list exclusion (Scourglass:
+    // "Destroy all permanents except for artifacts and lands"; Moonmist:
+    // "creatures other than Werewolves and Wolves"), distinct from the
+    // predicate-based "except those that" clause immediately above. The
+    // self-reference/attached-host reader and the "those that" block run first.
+    // "other than those …" also matches this head when that block declines, but
+    // "those" is not in the CR 205.3 subtype vocabulary, so the list reader
+    // declines the whole clause.
     {
         let rem = lower[pos..].trim_start();
         let ws = lower[pos..].len() - rem.len();
@@ -11421,6 +11423,17 @@ pub(crate) fn parse_shared_quality_clause<'a>(
     // plural head ("X cards that each share a color with …") — the same
     // per-object predicate as "that shares".
     let (rest, _) = opt(tag::<_, _, Vbe>("each ")).parse(rest)?;
+    parse_shared_quality_predicate(rest, ctx)
+}
+
+/// The predicate half of [`parse_shared_quality_clause`]: the relation verb,
+/// the shared quality and the optional "with <reference>", for callers whose
+/// subject is not introduced by "that" ("if it shares a card type with ...").
+pub(crate) fn parse_shared_quality_predicate<'a>(
+    input: &'a str,
+    ctx: &ParseContext,
+) -> nom::IResult<&'a str, FilterProp, OracleError<'a>> {
+    type Vbe<'a> = OracleError<'a>;
     let (rest, relation) = alt((
         value(
             SharedQualityRelation::DoesNotShare,
@@ -11442,7 +11455,7 @@ pub(crate) fn parse_shared_quality_clause<'a>(
             Ok((rest, relation))
         },
     ))
-    .parse(rest)?;
+    .parse(input)?;
     let (rest, _) = opt(alt((tag::<_, _, Vbe>("a "), tag("at least one ")))).parse(rest)?;
     let (rest, quality) = parse_shared_quality(rest)?;
     let (rest, reference) = opt(nom::sequence::preceded(tag::<_, _, Vbe>(" with "), |i| {
@@ -12546,16 +12559,24 @@ fn parse_except_for_head(input: &str) -> OracleResult<'_, ()> {
     value((), tag("except for")).parse(input)
 }
 
-fn parse_except_for_type_list_head(input: &str) -> OracleResult<'_, ()> {
-    terminated(parse_except_for_head, tag(" ")).parse(input)
+/// The head of a type-list exclusion suffix: "except for " or "other than ".
+fn parse_type_list_exclusion_head(input: &str) -> OracleResult<'_, ()> {
+    alt((
+        terminated(parse_except_for_head, tag(" ")),
+        value((), tag("other than ")),
+    ))
+    .parse(input)
 }
 
 /// CR 608.2c + CR 205.2b: "<type> except for <type-1>[, <type-2>]* and <type-N>"
 /// — a plain type-list exclusion suffix (Scourglass: "Destroy all permanents
 /// except for artifacts and lands"; Elspeth Tirel: "except for lands and
-/// tokens"). Distinct from `parse_that_isnt_subtype_suffix`/the "except those
-/// that <relative-clause>" suffix in `parse_type_phrase_folding_with_ctx`, which
-/// handle predicate-based exclusions, not bare type lists.
+/// tokens"). "other than `<type-list>`" is the second spelling of the same head
+/// (Moonmist: "creatures other than Werewolves and Wolves"), with the same list
+/// grammar and decline rules. Distinct from
+/// `parse_that_isnt_subtype_suffix`/the "except those that <relative-clause>"
+/// suffix in `parse_type_phrase_folding_with_ctx`, which handle predicate-based
+/// exclusions, not bare type lists.
 ///
 /// Reuses `classify_negation` per list item — it already produces
 /// `TypeFilter::Non(..)`-wrapped types and the matching `FilterProp`s
@@ -12600,7 +12621,7 @@ fn parse_except_for_type_list_head(input: &str) -> OracleResult<'_, ()> {
 fn parse_except_for_type_list_suffix(
     text: &str,
 ) -> Option<(Vec<TypeFilter>, Vec<FilterProp>, usize)> {
-    let (mut rest, ()) = parse_except_for_type_list_head(text).ok()?;
+    let (mut rest, ()) = parse_type_list_exclusion_head(text).ok()?;
     let mut consumed = text.len() - rest.len();
     let mut neg_types = Vec::new();
     let mut props = Vec::new();
@@ -12786,9 +12807,12 @@ pub(crate) fn parse_except_for_qualified_subset<'a>(
 ///
 /// Narrows the population by the parsed exclusion, or declines.
 ///
+/// Both spellings of the head ("except for", "other than") are covered by the
+/// parse and by the guard.
+///
 /// THREE outcomes, and the distinction between the last two is load-bearing:
 ///
-/// 1. **No `except for` tail** — returns `Some(filter)` unchanged. The path every
+/// 1. **No exclusion tail** — returns `Some(filter)` unchanged. The path every
 ///    mass return without an exclusion takes.
 /// 2. **Tail present and parsed** — the negations are pushed into the population
 ///    by [`narrow_population_for_exclusion`], which distributes over `Or`/`And`
@@ -12825,11 +12849,13 @@ pub(crate) fn apply_except_for_type_list_exclusion(
     // situations, and conflating them is a silent-widening bug (raised in review
     // of PR #8336):
     //
-    //   1. There is no "except for" tail at all. The population is unchanged —
-    //      the path every mass return without an exclusion takes.
+    //   1. There is no "except for"/"other than" tail at all. The population is
+    //      unchanged — the path every mass return without an exclusion takes.
     //   2. There IS a tail, and the parser REJECTED it: a card name or
     //      designation ("except for Mageta"), a mixed list containing one, or
     //      trailing text the grammar does not model.
+    //
+    // Both spellings of the head are probed.
     //
     // In case 2 the parser has recognized a rules-bearing exception and thrown it
     // away. Returning the population unchanged would emit a mass return BROADER
@@ -12851,8 +12877,7 @@ pub(crate) fn apply_except_for_type_list_exclusion(
     // `scan_at_word_boundaries` matches at word starts only. The corpus has
     // three mass returns carrying an exclusion (Whelming Wave, Slinn Voda,
     // Cyclone Summoner), and all three place it at offset 0.
-    if nom_primitives::scan_at_word_boundaries(&lowered, parse_except_for_type_list_head).is_some()
-    {
+    if nom_primitives::scan_at_word_boundaries(&lowered, parse_type_list_exclusion_head).is_some() {
         return None;
     }
     Some(filter)
@@ -16126,6 +16151,100 @@ mod tests {
             before,
             "the no-clause path must return the population byte-identically — it is \
              the path every mass return in the corpus takes"
+        );
+    }
+
+    /// CR 205.3a + CR 608.2c (issue #6899): "other than <type-list>" is the second
+    /// spelling of the type-list exclusion head, so every listed type becomes an
+    /// ANDed negation and the clause is consumed whole.
+    #[test]
+    fn parse_type_phrase_other_than_type_list() {
+        let subtype = |name: &str| TypeFilter::Non(Box::new(TypeFilter::Subtype(name.to_string())));
+        for (input, expected) in [
+            (
+                "creatures other than Werewolves and Wolves",
+                vec![TypeFilter::Creature, subtype("Werewolf"), subtype("Wolf")],
+            ),
+            (
+                "creatures other than Phyrexians",
+                vec![TypeFilter::Creature, subtype("Phyrexian")],
+            ),
+            (
+                "creatures other than Krakens, Leviathans, and Octopuses",
+                vec![
+                    TypeFilter::Creature,
+                    subtype("Kraken"),
+                    subtype("Leviathan"),
+                    subtype("Octopus"),
+                ],
+            ),
+            (
+                "permanents other than artifacts and lands",
+                vec![
+                    TypeFilter::Permanent,
+                    TypeFilter::Non(Box::new(TypeFilter::Artifact)),
+                    TypeFilter::Non(Box::new(TypeFilter::Land)),
+                ],
+            ),
+        ] {
+            let (filter, rest) = parse_type_phrase_folding(input);
+            assert_eq!(rest, "", "{input:?} must be consumed");
+            let tf = typed_leg(&filter).expect("expected typed filter");
+            assert_eq!(tf.type_filters, expected, "{input:?}");
+        }
+    }
+
+    /// Issue #6899: an "other than" tail that is not a readable type list is
+    /// refused whole: the filter stays the bare head noun and the suffix stays
+    /// unconsumed. `parse_type_phrase_other_than_type_list` proves the same arm
+    /// is reachable.
+    #[test]
+    fn parse_type_phrase_other_than_non_type_list_unchanged() {
+        for suffix in [
+            "other than Mageta",
+            "other than Krakens and Mageta",
+            "other than Serpentine",
+            "other than a basic land",
+            "other than basic land cards",
+            "other than creatures you control with flying",
+        ] {
+            let input = format!("creature {suffix}");
+            let expected_rest = format!(" {suffix}");
+            assert_eq!(
+                parse_type_phrase_folding(&input),
+                (
+                    TargetFilter::Typed(TypedFilter::creature()),
+                    expected_rest.as_str()
+                ),
+                "{input:?} must not gain an exclusion or consume the suffix"
+            );
+        }
+    }
+
+    /// CR 205.3a + CR 608.2c (issue #6899): an "other than" tail after a mass
+    /// population narrows it when the list is readable and declines otherwise.
+    #[test]
+    fn other_than_exclusion_narrows_or_declines_a_mass_population() {
+        let population = || {
+            TargetFilter::Typed(TypedFilter {
+                type_filters: vec![TypeFilter::Creature],
+                ..Default::default()
+            })
+        };
+
+        let narrowed = apply_except_for_type_list_exclusion(population(), " other than Krakens.")
+            .expect("a readable list must narrow");
+        assert_eq!(
+            typed_leg(&narrowed).expect("typed").type_filters,
+            vec![
+                TypeFilter::Creature,
+                TypeFilter::Non(Box::new(TypeFilter::Subtype("Kraken".to_string()))),
+            ]
+        );
+
+        assert!(
+            apply_except_for_type_list_exclusion(population(), " other than Mageta.").is_none(),
+            "a present-but-rejected exclusion tail must decline the effect"
         );
     }
 
@@ -19601,6 +19720,23 @@ mod tests {
                 TypedFilter::card().properties(vec![FilterProp::HasKeywordKind {
                     value: KeywordKind::Flashback,
                 },])
+            )
+        );
+    }
+
+    /// CR 702.1d: Arcbound Overseer's "with modular" means any modular ability.
+    #[test]
+    fn with_modular_suffix_uses_keyword_kind_filter() {
+        let (filter, rest) = parse_type_phrase_folding("creature you control with modular");
+        assert_eq!(rest, "");
+        assert_eq!(
+            filter,
+            TargetFilter::Typed(
+                TypedFilter::creature()
+                    .controller(ControllerRef::You)
+                    .properties(vec![FilterProp::HasKeywordKind {
+                        value: KeywordKind::Modular,
+                    }])
             )
         );
     }
