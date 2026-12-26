@@ -26,6 +26,8 @@ const mockWorkerClient = vi.hoisted(() => ({
   dispose: vi.fn(),
 }));
 
+vi.unmock("../../../hooks/useCardSupport");
+
 vi.mock("../../../adapter/engine-worker-client", () => ({
   EngineWorkerClient: vi.fn().mockImplementation(function () {
     return mockWorkerClient;

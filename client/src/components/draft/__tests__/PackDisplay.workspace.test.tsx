@@ -42,8 +42,6 @@ vi.mock("../../../services/scryfall", async (importOriginal) => ({
       : undefined
   ),
 }));
-// No engine answers here, so the real hook would schedule retries that the timer counts below include.
-vi.mock("../../../hooks/useCardSupport", () => ({ useCardSupport: () => null }));
 
 import { PackDisplay } from "../PackDisplay";
 import { menuButtonClass } from "../../menu/buttonStyles";

@@ -10,7 +10,9 @@ import type {
   SharedStackView,
 } from "../../../adapter/draft-adapter";
 import type { DeckCompatibilityResult, UnsupportedCard } from "../../../services/deckCompatibility";
+import { LONG_PRESS_DELAY_MS } from "../../../hooks/useLongPress";
 import { resetCardSupportCache } from "../../../services/cardSupport";
+import { usePreferencesStore } from "../../../stores/preferencesStore";
 import { useDraftStore } from "../../../stores/draftStore";
 import { CardSupportBadge } from "../CardSupportBadge";
 import { LimitedDeckBuilder } from "../LimitedDeckBuilder";
@@ -31,6 +33,8 @@ const adapterStub = vi.hoisted(() => ({
   checkDeckCompatibility: vi.fn(),
 }));
 
+vi.unmock("../../../hooks/useCardSupport");
+
 vi.mock("../../../adapter/wasm-adapter", () => ({
   getSharedAdapter: () => adapterStub,
   subscribeSharedCardDbReady: vi.fn(() => () => {}),
@@ -41,7 +45,12 @@ vi.mock("../../../adapter/draft-adapter", async (importOriginal) => ({
   ...(await import("../../../test/helpers/draftWorkspaceEngineFake")).draftWorkspaceEngineFakeExports,
 }));
 
-vi.mock("../../../hooks/useEngineCardData", () => ({ useEngineCardData: () => null }));
+vi.mock("../../../hooks/useEngineCardData", () => ({
+  useEngineCardData: () => null,
+  // The sealed pull's zoom reads these.
+  useCardParseDetails: () => null,
+  useCardRulings: () => [],
+}));
 
 vi.mock("../../../hooks/useCardImage", () => ({
   useCardImage: () => ({ src: "/card.png", isLoading: false }),
@@ -255,6 +264,52 @@ describe("draft card support surfaces (real lookup -> compatibility path)", () =
     expect(screen.getByRole("tooltip")).toHaveTextContent(AGENT_CLAUSE);
     expect(selectCard).not.toHaveBeenCalled();
     expect(confirmPick).not.toHaveBeenCalled();
+  });
+
+  it("says a card has no rules data in both the badge and CardInspector", async () => {
+    render(
+      <>
+        <CardSupportBadge cardName="Card Absent From The Database" />
+        <CardInspector card={{ name: "Card Absent From The Database" }} emptyLabel="" />
+      </>,
+    );
+
+    const badge = await screen.findByRole("button", { name: "The engine has no rules data for this card." });
+    expect(badge).toHaveAttribute("data-card-support", "unknown");
+    const notice = document.querySelector<HTMLElement>("[data-card-inspector-support='unknown']")!;
+    expect(notice).toHaveTextContent("The engine has no rules data for this card.");
+    expect(within(notice).queryByTestId("unsupported-gap-list")).toBeNull();
+  });
+
+  it("does not open the sealed pull's zoom when a press on its badge is held", async () => {
+    const agent = makeCard("sealed-hold", "Agent of Acquisitions", "54", 2);
+    const view = {
+      kind: "Sealed",
+      pool: [agent],
+      pool_groups: makePoolGroups([agent]),
+      sealed_packs: [[agent]],
+      pack_count: 1,
+    } as unknown as DraftPlayerView;
+    render(<SealedPackOpening view={view} onComplete={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Open pack" }));
+    const badge = await screen.findByRole("button", {
+      name: /Instead of drafting a card from a booster pack/,
+    });
+    const zoom = () => document.querySelector("[data-card-preview]");
+
+    usePreferencesStore.setState({ draftCardPreviewMode: "follow" });
+    vi.useFakeTimers();
+    fireEvent.pointerDown(badge, { pointerType: "touch", isPrimary: true, button: 0, pointerId: 1 });
+    act(() => { vi.advanceTimersByTime(LONG_PRESS_DELAY_MS); });
+    expect(zoom()).toBeNull();
+    fireEvent.pointerUp(badge, { pointerType: "touch", isPrimary: true, button: 0, pointerId: 1 });
+
+    // The same hold on the card itself does open it, so the check above can fail.
+    fireEvent.pointerDown(screen.getByRole("img", { name: agent.name }), {
+      pointerType: "touch", isPrimary: true, button: 0, pointerId: 2,
+    });
+    act(() => { vi.advanceTimersByTime(LONG_PRESS_DELAY_MS); });
+    expect(zoom()).not.toBeNull();
   });
 
   it("exposes SealedPackOpening gap details to both keyboard and touch users", async () => {

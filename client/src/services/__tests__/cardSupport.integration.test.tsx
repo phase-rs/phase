@@ -45,6 +45,8 @@ const adapterStub = vi.hoisted(() => ({
   checkDeckCompatibility: vi.fn(),
 }));
 
+vi.unmock("../../hooks/useCardSupport");
+
 vi.mock("../../adapter/wasm-adapter", () => ({
   getSharedAdapter: () => adapterStub,
   subscribeSharedCardDbReady: vi.fn(() => () => {}),
