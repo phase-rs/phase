@@ -24130,6 +24130,23 @@ fn optional_payment_is_unaffordable(state: &GameState, ability: &ResolvedAbility
     )
 }
 
+/// CR 608.2d: a pick of a fixed number of cards read directly from zones, which
+/// is impossible with no candidate. Limited to `Direct`, the only source a printed
+/// optional pick uses; an `Each` owner has no single pool to judge. Shared
+/// by the infeasibility probe and the auto-decline list, so an offer withheld
+/// for this shape is also declined.
+fn is_mandatory_direct_zone_pick(effect: &Effect) -> bool {
+    matches!(
+        effect,
+        Effect::ChooseFromZone {
+            up_to: false,
+            candidate_source: ZoneChoiceCandidateSource::Direct,
+            zone_owner,
+            ..
+        } if !matches!(zone_owner, crate::types::ability::ZoneOwner::Each(_))
+    )
+}
+
 /// The instruction-level arms of [`OptionalFeasibility::optional_effect_is_infeasible`].
 fn optional_instruction_is_infeasible(
     state: &GameState,
@@ -24138,6 +24155,13 @@ fn optional_instruction_is_infeasible(
 ) -> bool {
     match &ability.effect {
         Effect::LoseLife { .. } => life::optional_loss_is_infeasible(state, ability, pending),
+        // CR 608.2d: "you may choose a <card> in your hand" with no such card is
+        // an impossible option. Hydrate event-context targets first, exactly as
+        // resolution does.
+        effect if is_mandatory_direct_zone_pick(effect) => {
+            let effective = hydrate_event_context_targets(state, ability);
+            !choose_from_zone::zone_choice_has_candidates(state, effective.as_ref())
+        }
         // CR 608.2d + CR 800.4a: exiling from an empty library is impossible, and a
         // departed player's library left the game with them.
         Effect::ExileTop { player, .. } => {
@@ -34843,6 +34867,9 @@ fn resolve_chain_body(
                 | Effect::LoseLife { .. }
                 | Effect::GiveControl { .. }
         ))
+        // CR 608.2d + CR 608.2c: an impossible pick is a declined option, so its
+        // "If you do" follow-ups are treated as not performed.
+        || is_mandatory_direct_zone_pick(&ability.effect)
         || become_copy::linked_copy_filter(ability).is_some();
     // CR 608.2d + CR 118.3: an optional sacrifice that cannot be paid in full
     // (no legal selection of the printed count) is a declined option. Falling

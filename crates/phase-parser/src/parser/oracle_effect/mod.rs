@@ -58715,7 +58715,12 @@ fn parse_effect_chain_ir_body(
             && if_you_do.as_ref().is_none_or(|reflexive| {
                 reflexive.is_optional_effect_performed() || reflexive.has_when_you_do_marker()
             }) {
-            strip_same_quality_as_conditional(&text, ctx)
+            match strip_same_quality_as_conditional(&text, ctx) {
+                (None, unclaimed) => {
+                    conditions::strip_same_name_as_permanent_conditional(&unclaimed, ctx)
+                }
+                claimed => claimed,
+            }
         } else {
             (None, text)
         };

@@ -5476,6 +5476,33 @@ pub(super) fn parse_possessive_hand_look(
     Ok((rest, (target, random_count.clone(), random_count.is_some())))
 }
 
+/// CR 608.2d + CR 701.20a: "a [type] card from your hand" as a revealed card.
+/// Its controller privately picks one card matching `filter` (`None` is any
+/// card), then reveals only that card, which stays in hand (CR 701.20b).
+fn own_hand_card_reveal(filter: Option<TargetFilter>) -> (Effect, AbilityDefinition) {
+    let pick = Effect::ChooseFromZone {
+        count: 1,
+        zone: Zone::Hand,
+        additional_zones: vec![],
+        zone_owner: ZoneOwner::Controller,
+        filter,
+        chooser: Chooser::Controller.into(),
+        candidate_source: ZoneChoiceCandidateSource::Direct,
+        reciprocal_role: None,
+        gather_role: None,
+        up_to: false,
+        selection: CardSelectionMode::Chosen,
+        constraint: None,
+    };
+    let reveal = AbilityDefinition::new(
+        AbilityKind::Spell,
+        Effect::Reveal {
+            target: TargetFilter::ParentTarget,
+        },
+    );
+    (pick, reveal)
+}
+
 // CR 608.2d + CR 701.20a: choose the source before disclosing one card.
 #[inline(never)]
 pub(super) fn hand_or_top_reveal(
@@ -5512,30 +5539,10 @@ pub(super) fn hand_or_top_reveal(
             tp.original,
         )));
     }
-    let hand = AbilityDefinition::new(
-        AbilityKind::Spell,
-        Effect::ChooseFromZone {
-            count: 1,
-            zone: Zone::Hand,
-            additional_zones: vec![],
-            zone_owner: ZoneOwner::Controller,
-            filter: None,
-            chooser: Chooser::Controller.into(),
-            candidate_source: ZoneChoiceCandidateSource::Direct,
-            reciprocal_role: None,
-            gather_role: None,
-            up_to: false,
-            selection: CardSelectionMode::Chosen,
-            constraint: None,
-        },
-    )
-    .description(tp.slice(start, end).original.to_owned())
-    .sub_ability(AbilityDefinition::new(
-        AbilityKind::Spell,
-        Effect::Reveal {
-            target: TargetFilter::ParentTarget,
-        },
-    ));
+    let (pick, reveal) = own_hand_card_reveal(None);
+    let hand = AbilityDefinition::new(AbilityKind::Spell, pick)
+        .description(tp.slice(start, end).original.to_owned())
+        .sub_ability(reveal);
     let top = AbilityDefinition::new(
         AbilityKind::Spell,
         Effect::RevealTop {
@@ -5666,6 +5673,10 @@ pub(super) fn parse_hand_reveal_ast(
     // "reveal the top N" is now handled by parse_search_and_creation_ast → Dig path.
     // This function only handles hand-related reveals.
 
+    if let Some(ast) = parse_own_hand_single_reveal(after_reveal_lower.trim(), text, ctx) {
+        return Some(ast);
+    }
+
     if nom_primitives::scan_contains(lower, "hand") {
         let (target, card_filter, cardinality, choice_count) =
             parse_hand_reveal_target_and_card_filter(after_reveal_lower, ctx);
@@ -5685,7 +5696,8 @@ pub(super) fn parse_hand_reveal_ast(
         if cardinality == ObjectSelectionCardinality::AnyNumber
             && matches!(card_filter, TargetFilter::None)
         {
-            return Some(HandRevealImperativeAst::UnreadableAnyNumberFilter {
+            return Some(HandRevealImperativeAst::Unread {
+                gap: "reveal_any_number_card_filter",
                 fragment: text.to_string(),
             });
         }
@@ -5698,6 +5710,80 @@ pub(super) fn parse_hand_reveal_ast(
     }
 
     None
+}
+
+/// The "card from your hand" noun of a one-card own-hand reveal.
+fn parse_card_from_your_hand(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        (
+            tag("card "),
+            alt((tag("from "), tag("in "))),
+            tag("your hand"),
+        ),
+    )
+    .parse(input)
+}
+
+/// "a|an [descriptor] card from|in your hand", yielding the descriptor (empty
+/// when the clause names none).
+fn parse_own_hand_reveal_head(input: &str) -> OracleResult<'_, &str> {
+    preceded(
+        alt((tag("a "), tag("an "))),
+        alt((
+            value("", parse_card_from_your_hand),
+            terminated(take_until(" card "), (tag(" "), parse_card_from_your_hand)),
+        )),
+    )
+    .parse(input)
+}
+
+/// CR 701.20a + CR 608.2d: "reveal a [type] card from your hand [at random]"
+/// reveals one card, never the whole hand. `None` when the clause is not this
+/// shape; a clause that starts with it but can't be read in full is a gap.
+fn parse_own_hand_single_reveal(
+    after_reveal_lower: &str,
+    text: &str,
+    ctx: &mut ParseContext,
+) -> Option<HandRevealImperativeAst> {
+    let (rest, descriptor) = parse_own_hand_reveal_head(after_reveal_lower).ok()?;
+    let gap = || HandRevealImperativeAst::Unread {
+        gap: "reveal_own_hand_card",
+        fragment: text.to_string(),
+    };
+    let tail: OracleResult<'_, Option<&str>> =
+        all_consuming(terminated(opt(tag(" at random")), opt(tag(".")))).parse(rest);
+    let Ok((_, at_random)) = tail else {
+        return Some(gap());
+    };
+    if at_random.is_some() {
+        return Some(if descriptor.is_empty() {
+            HandRevealImperativeAst::RevealPartial {
+                count: QuantityExpr::Fixed { value: 1 },
+                target: TargetFilter::Controller,
+                selection: CardSelectionMode::Random,
+            }
+        } else {
+            gap()
+        });
+    }
+    if descriptor.is_empty() {
+        return Some(HandRevealImperativeAst::RevealChosen { filter: None });
+    }
+    let singular = format!("{} card", descriptor.trim());
+    let (filter, rem) =
+        parse_type_phrase_folding_with_ctx(&singular, &mut ctx.clone_player_antecedents());
+    Some(
+        if rem.trim().is_empty()
+            && matches!(filter, TargetFilter::Typed(_) | TargetFilter::Or { .. })
+        {
+            HandRevealImperativeAst::RevealChosen {
+                filter: Some(filter),
+            }
+        } else {
+            gap()
+        },
+    )
 }
 
 /// CR 701.20a: the counted reveal shape — "<count> card(s) [at random] from …".
@@ -5879,7 +5965,8 @@ fn parse_hand_reveal_target_and_card_filter(
         return (target, TargetFilter::None, cardinality, None);
     }
 
-    // CR 701.20a: "reveal a card from your hand" / "reveal an [type] card from ..."
+    // CR 701.20a: "reveal a [type] card from <player>'s hand". The controller's own
+    // hand is read earlier, by `parse_own_hand_single_reveal`.
     let Ok((after_article, _)) =
         alt((tag::<_, _, OracleError<'_>>("a "), tag("an "))).parse(after_reveal_lower)
     else {
@@ -5989,8 +6076,11 @@ pub(super) fn lower_hand_reveal_ast(ast: HandRevealImperativeAst) -> Effect {
         },
         // CR 701.20: Reveal a targeted object (Hauntwoods Shrieker).
         HandRevealImperativeAst::RevealObject { target } => Effect::Reveal { target },
-        HandRevealImperativeAst::UnreadableAnyNumberFilter { fragment } => {
-            Effect::unimplemented("reveal_any_number_card_filter", fragment)
+        HandRevealImperativeAst::Unread { gap, fragment } => Effect::unimplemented(gap, fragment),
+        // A bare `Effect` cannot hold both the pick and the reveal of it, so
+        // this entry point fails closed; the chain lowering emits both.
+        HandRevealImperativeAst::RevealChosen { filter: _ } => {
+            Effect::unimplemented("reveal_chosen_hand_card", "reveal a card from your hand")
         }
     }
 }
@@ -20740,6 +20830,17 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
                     chooser: CounterKindChooser::default(),
                 },
             )));
+            clause
+        }
+        // CR 701.20a + CR 608.2d: "reveal a card from your hand" — the pick is
+        // the head, and only the picked card is revealed (CR 701.20b: it stays
+        // in hand, so later instructions still name it).
+        ImperativeFamilyAst::Structured(ImperativeAst::HandReveal(
+            HandRevealImperativeAst::RevealChosen { filter },
+        )) => {
+            let (pick, reveal) = own_hand_card_reveal(filter);
+            let mut clause = parsed_clause(pick);
+            clause.sub_ability = Some(Box::new(reveal));
             clause
         }
         // CR 115.10a + CR 608.2d: untargeted object and player choices resolve

@@ -5307,6 +5307,57 @@ pub(super) fn strip_same_quality_as_conditional(
     )
 }
 
+/// CR 201.2a + CR 608.2c: Strip a trailing "<move that card> if it has the same
+/// name as a permanent" rider (Retraced Image) into a name-match test on the
+/// moved card. The sibling of [`strip_same_quality_as_conditional`] for the
+/// existential reference "a permanent". The instruction must move the single
+/// card "that card" / "it" names: a pick from a set ("put one of those cards",
+/// Mitotic Manipulation) belongs to the look that offers the set.
+pub(super) fn strip_same_name_as_permanent_conditional(
+    text: &str,
+    ctx: &ParseContext,
+) -> (Option<AbilityCondition>, String) {
+    let lower = text.to_lowercase();
+    let Some(if_pos) = find_trailing_condition_start(&lower) else {
+        return (None, text.to_string());
+    };
+    let predicate: OracleResult<'_, _> = all_consuming((
+        |i| parse_word_bounded(i, "it"),
+        tag(" has the same name as a permanent"),
+        opt(tag(".")),
+        multispace0,
+    ))
+    .parse(&lower[if_pos + " if ".len()..]);
+    if predicate.is_err() {
+        return (None, text.to_string());
+    }
+    let body = text[..if_pos].trim();
+    let moves_one_card: OracleResult<'_, _> = preceded(
+        (opt(tag("then ")), tag("put ")),
+        alt((
+            |i| parse_word_bounded(i, "that card"),
+            |i| parse_word_bounded(i, "it"),
+        )),
+    )
+    .parse(&lower[..if_pos]);
+    if moves_one_card.is_err()
+        || trailing_rider_subject(body, ctx) != Some(TargetFilter::ParentTarget)
+    {
+        return (None, text.to_string());
+    }
+    (
+        Some(referent_condition(
+            TargetFilter::Typed(TypedFilter::default().properties(vec![
+                FilterProp::NameMatchesAnyPermanent { controller: None },
+            ])),
+            ReferentTense::Present,
+            ObjectScope::Target,
+            None,
+        )),
+        body.to_string(),
+    )
+}
+
 /// CR 608.2c + CR 202.3: "it has the same <quality> as <object>" — the
 /// predicate of a trailing same-quality rider.
 fn parse_same_quality_as_predicate<'a>(
@@ -16639,6 +16690,47 @@ mod tests {
             ))),
             "aggregate filter should be creatures on the battlefield, got {filter:?}"
         );
+    }
+
+    /// CR 201.2a + CR 608.2c: Retraced Image's trailing name check gates the
+    /// move of the revealed card. Mitotic Manipulation's pick from a looked-at
+    /// pile keeps its reading as the look's own filter.
+    #[test]
+    fn same_name_as_a_permanent_rider_gates_the_moved_card() {
+        let name_match = TargetFilter::Typed(TypedFilter::default().properties(vec![
+            FilterProp::NameMatchesAnyPermanent { controller: None },
+        ]));
+        let retraced = parse_effect_chain(
+            "Reveal a card in your hand, then put that card onto the battlefield if it has the same name as a permanent.",
+            AbilityKind::Spell,
+        );
+        let moved = retraced
+            .sub_ability
+            .as_deref()
+            .and_then(|reveal| reveal.sub_ability.as_deref())
+            .expect("the move follows the pick and its reveal");
+        assert!(matches!(*moved.effect, Effect::ChangeZone { .. }));
+        assert_eq!(
+            moved.condition,
+            Some(AbilityCondition::TargetMatchesFilter {
+                filter: name_match.clone(),
+                use_lki: false,
+                subject_slot: None,
+                subject: ObjectScope::Target,
+            })
+        );
+
+        let mitotic = parse_effect_chain(
+            "Look at the top seven cards of your library. You may put one of those cards onto the battlefield if it has the same name as a permanent. Put the rest on the bottom of your library in any order.",
+            AbilityKind::Spell,
+        );
+        assert!(
+            matches!(&*mitotic.effect, Effect::Dig { filter, .. } if *filter == name_match),
+            "{:?}",
+            mitotic.effect
+        );
+        assert_eq!(mitotic.condition, None);
+        assert!(mitotic.sub_ability.is_none());
     }
 
     /// CR 608.2c + CR 202.3 + CR 201.2a + CR 208.1: the trailing same-quality

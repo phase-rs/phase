@@ -70,22 +70,7 @@ pub(super) fn advance_after_cleanup_settlement(
 /// untargeted `TargetOnly` chooser, whose pick is the whole choice (CR 115.10a).
 /// A `Stack`-timed `TargetOnly` is an ordinary wrapper and keeps the forward.
 fn continuation_forwards_unchosen_complement(chain: &ResolvedAbility) -> bool {
-    use crate::types::ability::{Effect, TargetChoiceTiming, TargetFilter};
-    // CR 608.2c + CR 701.20b: the move reads the same card just revealed.
-    if matches!(
-        chain.effect,
-        Effect::Reveal {
-            target: TargetFilter::ParentTarget
-        }
-    ) && matches!(
-        chain.sub_ability.as_deref().map(|next| &next.effect),
-        Some(Effect::ChangeZone {
-            target: TargetFilter::ParentTarget,
-            ..
-        })
-    ) {
-        return false;
-    }
+    use crate::types::ability::{Effect, TargetChoiceTiming};
     !matches!(
         chain.effect,
         Effect::PutCounter { .. }
@@ -98,6 +83,9 @@ fn continuation_forwards_unchosen_complement(chain: &ResolvedAbility) -> bool {
             // than becoming "the rest" for a trailing sibling clause (e.g.,
             // "Exile Mizzix's Mastery").
             | Effect::CastCopyOfCard { .. }
+            // CR 608.2c + CR 701.20b: a reveal moves nothing, so the cards not
+            // picked are not "the rest"; what follows reads the revealed card.
+            | Effect::Reveal { .. }
     ) && !(matches!(chain.effect, Effect::TargetOnly { .. })
         && chain.target_choice_timing == TargetChoiceTiming::Resolution)
 }
@@ -19503,6 +19491,14 @@ mod tests {
         assert!(!continuation_forwards_unchosen_complement(&chain(
             Effect::TurnFaceUp {
                 target: TargetFilter::Any,
+            },
+            TargetChoiceTiming::Resolution
+        )));
+        // CR 701.20b: a reveal moves nothing, so the unpicked cards are not
+        // "the rest".
+        assert!(!continuation_forwards_unchosen_complement(&chain(
+            Effect::Reveal {
+                target: TargetFilter::ParentTarget,
             },
             TargetChoiceTiming::Resolution
         )));

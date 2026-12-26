@@ -149,7 +149,6 @@ per-player target announcement.
 - Ashiok's Erasure
 - Ashiok, Nightmare Weaver
 - Assassin's Blade
-- Assembly Hall
 - Assembly-Worker
 - Autumn Willow and Baron Sengir
 - Autumn-Tail, Kitsune Sage
@@ -397,7 +396,6 @@ per-player target announcement.
 - Incubation Triformer
 - Indentured Oaf
 - Infectious Curse
-- Infernal Tutor
 - Infinite Authority
 - Inflame
 - Inquisitor's Snare
@@ -582,7 +580,6 @@ per-player target announcement.
 - Restore the Peace
 - Restrain
 - Retaliate
-- Retraced Image
 - Revered Elder
 - Riddle of Lightning
 - Riffsweeper-Riftsweeper

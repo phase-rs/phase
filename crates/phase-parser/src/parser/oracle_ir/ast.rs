@@ -2075,12 +2075,17 @@ pub(crate) enum HandRevealImperativeAst {
         /// <quantity>" count; `None` keeps `cardinality`.
         choice_count: Option<crate::types::ability::QuantityExpr>,
     },
-    /// CR 107.1c + CR 701.20a: "reveal any number of [type] cards" whose card
-    /// type phrase the parser cannot read (Sacellum Godspeaker's "creature cards
-    /// with power 5 or greater", Rosheen's "cards with {X} in their mana cost").
-    /// Without a filter the selection could reveal nothing, so it lowers to an
-    /// explicit unimplemented gap rather than a silently empty reveal.
-    UnreadableAnyNumberFilter { fragment: String },
+    /// CR 701.20a: a hand reveal the parser cannot read in full — an any-number
+    /// reveal with an unreadable card type (Sacellum Godspeaker's "creature
+    /// cards with power 5 or greater"), which could otherwise reveal nothing, or
+    /// a one-card own-hand reveal with an unread tail (Squirrel Farm). Lowers to
+    /// an explicit unimplemented gap named `gap`.
+    Unread { gap: &'static str, fragment: String },
+    /// CR 701.20a + CR 608.2d: "reveal a [type] card from your hand": the
+    /// controller chooses one matching card, and only that card is revealed.
+    /// `filter` is `None` when the text names no type. Lowers to `ChooseFromZone`
+    /// over the hand with a chained `Reveal`.
+    RevealChosen { filter: Option<TargetFilter> },
     /// CR 701.20a: a counted reveal from a hand — "reveals X cards from their
     /// hand, where X is …", "reveals a card at random from their hand". `target`
     /// is the hand's owner; `selection` is `Random` exactly when the text says
