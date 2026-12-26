@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameObject } from "../../../../adapter/types.ts";
-import { NAME_SWAP } from "../../../../animation/growMotion.ts";
+import { NAME_SWAP, TEXT_GONE_AT } from "../../../../animation/growMotion.ts";
 import type { PrintingEntry } from "../../../../services/scryfall.ts";
 import { useGameStore } from "../../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../../stores/preferencesStore.ts";
@@ -789,7 +789,8 @@ describe("createGrowTile", () => {
     "goes stale and removes the picture when the tile turns %s in flight",
     async (change) => {
       const { grow, tile, art } = await readyGrowTile();
-      expect(grow.paint(growPose())).toBe("drawn");
+      const t = change === "another printing" ? TEXT_GONE_AT / 2 : 0.5;
+      expect(grow.paint(growPose({ t, progress: t ** 1.6 }))).toBe("drawn");
       if (change === "face down") {
         const down = card({ face_down: true });
         useGameStore.setState({
@@ -818,7 +819,8 @@ describe("createGrowTile", () => {
 
   it("goes stale when the tile's requested art src changes while its currentSrc still shows the old picture", async () => {
     const { grow, art } = await readyGrowTile();
-    expect(grow.paint(growPose())).toBe("drawn");
+    const t = TEXT_GONE_AT / 2;
+    expect(grow.paint(growPose({ t, progress: t ** 1.6 }))).toBe("drawn");
     // The new picture is loading, so `currentSrc` is still the old one.
     Object.defineProperty(art, "currentSrc", { configurable: true, value: ART_CROP_URL });
     art.src = OTHER_ART_CROP_URL;
