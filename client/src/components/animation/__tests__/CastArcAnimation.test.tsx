@@ -355,9 +355,8 @@ it.each([
 ] as const)("shows both faces in the picture its request asks for (%s, arrival %s)", (imageSize, arrivalImageSize) => {
   const { advance } = frames();
   const from = { x: 40, y: 270, w: 90, h: 64, angleDeg: 0 };
-  const face = {} as NonNullable<BoardArcRequest["endFace"]>;
-  render(<CastArcAnimation snapshot={face} mode="activation-copy" onComplete={vi.fn()} board={{
-    objectId: 7, snapshotSeq: 1, from, aim: () => ({ ...from, x: 250 }), accepts: () => true, stillThere: () => true, endFace: face,
+  render(<CastArcAnimation snapshot={SNAPSHOT} mode="activation-copy" onComplete={vi.fn()} board={{
+    objectId: 7, snapshotSeq: 1, from, aim: () => ({ ...from, x: 250 }), accepts: () => true, stillThere: () => true, endFace: SNAPSHOT,
     imageSize, arrivalImageSize,
   }} />);
   advance(0);
@@ -662,9 +661,14 @@ it.each([2, 3, 4])("flies %i Classic arrivals on main's path and release clock",
   const progress = 0.25 ** 1.6; // The weighted curve at t = 1/4.
   const width = FROM.w + (TO.w - FROM.w) * progress;
   const left = FROM.x + (TO.x - FROM.x) * progress - width / 2;
+  // Compare CSSOM values after the DOM has serialized both lengths.
+  const expectedStyle = document.createElement("div").style;
+  expectedStyle.width = `${width}px`;
+  expectedStyle.transform = `translate(${left}px, 0px)`;
+  const expectedLeft = expectedStyle.transform.split(",")[0];
   for (const flight of flights) {
-    expect(flight.style.width).toBe(`${width}px`);
-    expect(flight.style.transform).toContain(`translate(${left}px,`);
+    expect(flight.style.width).toBe(expectedStyle.width);
+    expect(flight.style.transform).toContain(`${expectedLeft},`);
   }
   advance(1000 + BOARD_LAND_MS + BOARD_LAND_PRESS_PEAK_MS);
   for (const flight of flights) expect(flight.style.transform).toContain("scale(1.025, 0.96)");

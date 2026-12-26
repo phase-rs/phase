@@ -1149,7 +1149,6 @@ describe("owner printing remaining carrier surfaces (group 2)", () => {
       "components/stack/StackEntry.tsx": 1, "components/zone/CommandDock.tsx": 1,
       "components/zone/CommandZone.tsx": 1, "components/zone/CommanderCardZone.tsx": 3,
       "components/zone/GraveyardPile.tsx": 1, "components/zone/LibraryPile.tsx": 1,
-      "components/animation/GrowArtWarmers.tsx": 1,
       "components/animation/ResolvedAnimationImage.tsx": 1, "components/animation/RevealOverlay.tsx": 1,
       "components/hand/CompanionFanCard.tsx": 1, "components/animation/TilePictureProbe.tsx": 1,
     };
