@@ -109,21 +109,6 @@ function isNonVisualEvent(event: GameEvent): boolean {
     || (event.type === "PlayerPerformedAction" && event.data.action === "FaceDilemma");
 }
 
-/** Events the normalizer takes out of the timed stream and hands back for a
- *  later presenter: a regeneration shield consumed (CR 701.19a). They add no
- *  step, take no time, and never close or split the open beat. */
-export type CollectedEvent = Extract<GameEvent, { type: "Regenerated" }>;
-
-/** The timed steps and collected events from one normalization pass. */
-export interface NormalizedEventsResult {
-  steps: AnimationStep[];
-  collected: CollectedEvent[];
-}
-
-function isCollectedEvent(event: GameEvent): event is CollectedEvent {
-  return event.type === "Regenerated";
-}
-
 /** Events that always begin a new step, regardless of context. */
 const OWN_STEP_TYPES = new Set([
   "SpellCast",
@@ -1138,23 +1123,9 @@ export function normalizeEvents(
   reported: GameEvent[],
   options?: NormalizeEventsOptions,
 ): AnimationStep[] {
-  return normalizeEventsWithCollected(reported, options).steps;
-}
-
-/** Normalizes `reported` into timed steps, also returning the events collected
- *  out of the timed stream for the dispatcher to read without spending a beat. */
-export function normalizeEventsWithCollected(
-  reported: GameEvent[],
-  options?: NormalizeEventsOptions,
-): NormalizedEventsResult {
-  const collected: CollectedEvent[] = [];
-  let events = reported.some(isCollectedEvent)
-    ? reported.filter((event) => {
-        if (!isCollectedEvent(event)) return true;
-        collected.push(event);
-        return false;
-      })
-    : reported;
+  // A regeneration shield consumed (CR 701.19a) shows as a ring, which the
+  // dispatcher reads from the reported batch. It never closes or splits a beat.
+  let events = reported.filter((event) => event.type !== "Regenerated");
   // Pair a marker to the move it reports, not to an earlier tutor of the same
   // object. Gallery/replayed batches can also report the marker first.
   let pendingMoves = new Map<number, GameEvent>();
@@ -1491,11 +1462,8 @@ export function normalizeEventsWithCollected(
     step.duration = stepDuration(step.effects);
   }
 
-  return {
-    steps: holdNamedGainsInReportOrder(
-      attachTargetsIllegalReports(events, steps, targetsIllegalReports, pacingMultipliers),
-      options?.preEventState,
-    ),
-    collected,
-  };
+  return holdNamedGainsInReportOrder(
+    attachTargetsIllegalReports(events, steps, targetsIllegalReports, pacingMultipliers),
+    options?.preEventState,
+  );
 }

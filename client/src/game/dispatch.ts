@@ -8,7 +8,7 @@ import { actionRejectionError, AdapterError, AdapterErrorCode, LocalInstallation
 import { clearAutomaticPassHolds, isAutomaticPassHeld } from "./automaticPassHold";
 import { reportStructuredActionRejection } from "./actionRejectionReporter";
 import { attemptOwnedStateRehydrate, attemptStateRehydrate, handleOwnedLocalEngineFailure, isEnginePanic, notifyEngineLost, routePanic } from "./engineRecovery";
-import { normalizeEventsWithCollected } from "../animation/eventNormalizer";
+import { normalizeEvents } from "../animation/eventNormalizer";
 import { startRegenerationRings, type RegenerationRingTarget } from "../animation/regenerationRings";
 import { splitTrailingReports } from "../animation/choreography/targetsIllegal";
 import { announcedSince, arrivedNow, type EventArrival, type UpdateArrival } from "../animation/announcedEvents";
@@ -940,7 +940,7 @@ async function runAction(
     const pacingMultipliers = usePreferencesStore.getState().pacingMultipliers;
     const normalized = skipPresentation
       ? null
-      : normalizeEventsWithCollected(events, {
+      : normalizeEvents(events, {
           pacingMultipliers,
           announcementState: newState,
           // `gameState` was read before the action was submitted: this is the pre-event state.
@@ -950,7 +950,7 @@ async function runAction(
           skipDrawMotion: skipsDrawMotion(),
           quietRemovalPresentation: skipsDrawMotion() ? "instant" : useAnimationStore.getState().cardVfxReady ? "webgl" : "classic",
         });
-    const steps = normalized?.steps ?? [];
+    const steps = normalized ?? [];
     // A stale reply's events are not this board's. A board the store already shows still wears its rings.
     const pendingRegenerationRings = !normalized || result.stale
       ? []
@@ -1845,7 +1845,7 @@ async function processRemoteUpdateInner(
   const { gameState: preEventState } = useGameStore.getState();
   const normalized = skipAnimation
     ? null
-    : normalizeEventsWithCollected(events, {
+    : normalizeEvents(events, {
         pacingMultipliers,
         announcementState: state,
         preEventState,
@@ -1854,7 +1854,7 @@ async function processRemoteUpdateInner(
         skipBoardMotion: skipsDrawMotion(),
         quietRemovalPresentation: skipsDrawMotion() ? "instant" : useAnimationStore.getState().cardVfxReady ? "webgl" : "classic",
       });
-  const steps = normalized?.steps ?? [];
+  const steps = normalized ?? [];
   const pendingRegenerationRings = normalized
     ? regeneratedObjects(events, state)
     : [];
