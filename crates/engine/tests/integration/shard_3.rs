@@ -8,6 +8,10 @@
 // The auto-trait (`Send`) proof for the im-backed `GameState` exceeds the default
 // recursion limit of 128 (a future-incompatibility error on newer toolchains).
 #![recursion_limit = "512"]
+// Debug builds of these tests allocate stack frames above clippy's 512 KB
+// `large_unopt_stack_frames` default. Test threads run with RUST_MIN_STACK = 16 MiB
+// (.cargo/config.toml).
+#![allow(clippy::large_unopt_stack_frames)]
 
 mod copied_card_data_replay;
 mod empty_declaration_settlement;
@@ -201,6 +205,7 @@ mod exchange_control_up_to_one_target;
 mod exchange_life_totals_cards;
 mod exert_cost_bookkeeping;
 mod exhaust_keyword_once_per_permanent;
+mod exhaustion_next_untap_step;
 mod exhibition_tidecaller_target_player_mill;
 mod exile_dynamic_from_top;
 mod exile_one_card_from_each_graveyard_9213;
@@ -529,6 +534,7 @@ mod issue_1156_coin_of_mastery;
 mod issue_11594_theorist_jace_draw_step;
 mod issue_11610_big_game_hunter;
 mod issue_11674_repeated_token_instruction_referent;
+mod issue_11680_feed_the_cycle;
 mod issue_11684_forced_discard_cost;
 mod issue_11693_coat_of_arms_scute_swarm;
 mod issue_11696_extort_manual_mana_choice;
@@ -540,6 +546,7 @@ mod issue_1202_prepared_spell_cast_timing;
 mod issue_1206_shelob_spider_death_tokens;
 mod issue_12145_cancelled_cast_offer;
 mod issue_12204_threshold_additional_anthem;
+mod issue_12452_jolene_attacks_opponents;
 mod issue_1297_venture_initiative_triggers;
 mod issue_1299_ugin_labyrinth_imprint_mana;
 mod issue_1301_cauldron_of_essence_sacrifice_target;
