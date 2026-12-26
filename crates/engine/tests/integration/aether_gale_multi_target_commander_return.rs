@@ -670,3 +670,77 @@ fn retrieve_runs_its_exile_once_after_the_whole_return() {
         assert_eq!(zone(&runner, retrieve), Zone::Exile);
     }
 }
+
+/// G5. CR 903.9c + CR 101.4: Peel from Reality returns Arcades, P0's commander with
+/// Gemrazer mutated underneath, and then P1's commander Yargle. P0 is the active player and
+/// is asked first, about Arcades, although that choice belongs to a component and comes only
+/// while the merged permanent is being delivered. Gemrazer goes to P0's hand either way.
+#[test]
+fn peel_from_reality_asks_the_active_player_first_about_a_merged_commander() {
+    let db = shared_card_db().expect("integration card fixture must load");
+    for (wanted, arcades_to) in [
+        ("Move to command zone", Zone::Command),
+        ("Put into hand", Zone::Hand),
+    ] {
+        let mut scenario = GameScenario::new_with_format(FormatConfig::commander(), 2, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        for _ in 0..3 {
+            scenario.add_basic_land(P0, ManaColor::Green);
+        }
+        let arcades = scenario.add_real_card(P0, "Arcades, the Strategist", Zone::Battlefield, db);
+        let gemrazer = scenario.add_real_card(P0, "Gemrazer", Zone::Hand, db);
+        let yargle = scenario.add_real_card(P1, "Yargle, Glutton of Urborg", Zone::Battlefield, db);
+        let peel = free_spell(&mut scenario, "Peel from Reality", true, PEEL_FROM_REALITY);
+        let mut runner = scenario.build();
+        for commander in [arcades, yargle] {
+            runner
+                .state_mut()
+                .objects
+                .get_mut(&commander)
+                .expect("the commander exists")
+                .is_commander = true;
+        }
+        runner
+            .cast(gemrazer)
+            .alternative_cast(AlternativeCastDecision::Alternative)
+            .casting_variant(CastingVariant::Mutate)
+            .target_object(arcades)
+            .resolve();
+        runner
+            .act(GameAction::ChooseMutateMergeSide {
+                side: MergeSide::Bottom,
+            })
+            .expect("Gemrazer mutates under Arcades");
+        runner.advance_until_stack_empty();
+        assert_resolved(&runner);
+        assert_eq!(
+            runner.state().objects[&arcades].merged_components,
+            [arcades, gemrazer]
+        );
+
+        runner
+            .cast(peel)
+            .target_objects(&[arcades, yargle])
+            .resolve();
+
+        assert_eq!(
+            asked_commander(&runner),
+            (P0, arcades),
+            "the active player is asked first, about Arcades"
+        );
+        round_trip(&mut runner);
+        answer_commander(&mut runner, wanted);
+
+        assert_eq!(asked_commander(&runner), (P1, yargle));
+        assert_eq!(zone(&runner, yargle), Zone::Battlefield);
+        round_trip(&mut runner);
+        answer_commander(&mut runner, "Put into hand");
+
+        assert_resolved(&runner);
+        assert_eq!(zone(&runner, arcades), arcades_to);
+        let hands = [0, 1].map(|player| &runner.state().players[player].hand);
+        assert_eq!(hands[0].contains(&arcades), arcades_to == Zone::Hand);
+        assert!(hands[0].contains(&gemrazer), "Gemrazer is in P0's hand");
+        assert!(hands[1].contains(&yargle), "Yargle is in P1's hand");
+    }
+}

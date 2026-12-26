@@ -9,7 +9,8 @@
 //! graveyard and a creature on the battlefield. Each is checked on its own at resolution,
 //! each goes to its owner's hand (CR 400.3), and a returned creature that watches its
 //! controller's graveyard still sees the card leave (CR 603.10a). Commander owners answer
-//! CR 903.9b in turn order before either object moves (CR 101.4).
+//! CR 903.9b in turn order before either object moves (CR 101.4), except when a target is
+//! a merged commander (R7b).
 
 use engine::database::card_db::CardDatabase;
 use engine::game::merge::MergeSide;
@@ -1024,8 +1025,9 @@ fn rise_returns_every_card_of_a_merged_permanent() {
 /// with P1's commander Yargle. Each owner is asked once. Arcades goes where P0 chooses, and
 /// Gemrazer goes to P0's hand either way.
 ///
-/// The prompt order is not asserted: the choice about a merged permanent's commander
-/// component still comes while the permanent is being delivered.
+/// The prompt order is not asserted. The choice about a merged permanent's commander
+/// component comes while the permanent is being delivered, so this list is not joined and
+/// its owners are asked slot by slot, as before.
 #[test]
 fn rise_asks_once_about_a_merged_commander_and_returns_the_other_component() {
     for arcades_to in [Zone::Command, Zone::Hand] {
