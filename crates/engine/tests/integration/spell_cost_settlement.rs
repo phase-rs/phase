@@ -1688,7 +1688,8 @@ fn delve_reserves_evidence_in_a_large_graveyard() {
         s.add_real_card(P0, "Underworld Breach", Zone::Battlefield, db);
         s.add_real_card(P0, "Teval, Arbiter of Virtue", Zone::Battlefield, db);
         let spell = s.add_real_card(P0, "Deadly Cover-Up", Zone::Graveyard, db);
-        // The evidence rider targets a card in an opponent's graveyard.
+        // The engine currently asks for this card during casting. Oracle makes it an
+        // untargeted choice on resolution (CR 115.1a + CR 608.2d).
         s.add_real_card(P1, "Forest", Zone::Graveyard, db);
         let mut names = vec!["Grizzly Bears"; 3];
         names.extend(["Island"; 57]);
