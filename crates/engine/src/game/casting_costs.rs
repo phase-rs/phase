@@ -6168,23 +6168,21 @@ fn reverse_unpayable_announced_cost(
     player: PlayerId,
     pending: &PendingCast,
 ) -> Result<(), EngineError> {
-    let unpayable = match (pending.casting_variant, &pending.alternative_cost_keyword) {
+    use super::keywords::{
+        alternative_cost_instance_is_payable, default_keyword_instance, instance_elected_kind,
+    };
+    let card = pending.object_id;
+    let unpayable = match pending.casting_variant {
         // Their cost is only mana, so the cost read at announcement answers.
-        (CastingVariant::Harmonize | CastingVariant::Mayhem, _) => {
-            matches!(pending.cost, ManaCost::NoCost)
-        }
-        (_, Some(keyword)) => !super::keywords::alternative_cost_instance_is_payable(
-            state,
-            pending.object_id,
-            keyword,
-        ),
-        (_, None) => false,
+        CastingVariant::Harmonize | CastingVariant::Mayhem => pending.cost == ManaCost::NoCost,
+        // A save from before casts recorded the announced instance names none.
+        variant => (pending.alternative_cost_keyword.clone())
+            .or_else(|| default_keyword_instance(state, card, instance_elected_kind(variant)?))
+            .is_some_and(|keyword| !alternative_cost_instance_is_payable(state, card, &keyword)),
     };
     if unpayable {
-        return Err(EngineError::SpellCastReversed {
-            player,
-            pending: Box::new(pending.clone()),
-        });
+        let pending = Box::new(pending.clone());
+        return Err(EngineError::SpellCastReversed { player, pending });
     }
     Ok(())
 }

@@ -720,7 +720,7 @@ fn the_grim_captains_locker_escape_stays_payable_beside_underworld_breachs() {
 
 /// CR 118.6 + CR 601.2h + CR 733.1: a game saved at a prompt of a graveyard cast for a
 /// missing mana cost, which an older version announced for nothing, takes the cast back.
-/// The same cast for a printed {0} goes on.
+/// The same cast for a printed {0} goes on. Older saves don't name the keyword instance.
 #[test]
 fn a_saved_cast_for_a_missing_mana_cost_is_taken_back() {
     for (granter, mana, name) in [
@@ -731,7 +731,9 @@ fn a_saved_cast_for_a_missing_mana_cost_is_taken_back() {
         ("Green Goblin", "", VISION),
         ("Yawgmoth's Will", "BCC", VISION),
     ] {
-        for missing in [true, false] {
+        for (missing, instance_named) in
+            [(true, true), (true, false), (false, true), (false, false)]
+        {
             let mayhem = granter == "Green Goblin";
             let start = if mayhem { Zone::Hand } else { Zone::Graveyard };
             let from = if mana.is_empty() {
@@ -764,11 +766,19 @@ fn a_saved_cast_for_a_missing_mana_cost_is_taken_back() {
                 set_mana_cost(&mut r, card, ManaCost::NoCost);
             }
             let mut saved = save(&r);
-            if missing && name == VISION {
+            if name == VISION {
                 let pending = &mut saved["state"]["waiting_for"]["data"]["pending_cast"];
                 for cost in ["cost", "base_cost"] {
                     assert_eq!(pending[cost]["type"], "Cost", "{granter}");
-                    pending[cost] = serde_json::json!({ "type": "NoCost" });
+                    if missing {
+                        pending[cost] = serde_json::json!({ "type": "NoCost" });
+                    }
+                }
+                if !instance_named {
+                    let fields = pending.as_object_mut().expect("the pending cast");
+                    let named = fields.remove("alternative_cost_keyword").is_some();
+                    let elected = ["Underworld Breach", "Snapcaster Mage"].contains(&granter);
+                    assert_eq!(named, elected, "{granter}");
                 }
             }
             let mut r = GameRunner::from_state(restore(&saved).expect("the save loads"));
