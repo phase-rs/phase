@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 
 import type { ObjectId } from "../../adapter/types";
 import { creatureHeightDemand, fitBattlefieldLines } from "./boardSizing.ts";
+import { addRailSolver } from "../../hooks/railSolvers.ts";
 import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
 import { useIsPhoneScreen } from "../../hooks/useIsPhoneScreen.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
@@ -167,7 +168,7 @@ export function BattlefieldRow({
     if (!hasGroups || fixedSize || fitted) return;
     const el = containerRef.current?.parentElement;
     if (!el) return;
-    const observer = new ResizeObserver(([entry]) => {
+    const size = (contentWidth: number, contentHeight: number, besideRail: boolean) => {
       // Above 1080p, spend the split lane's existing inter-row gap before
       // shrinking a width-bound creature to make room for growing pile rails.
       // Cards are bottom-aligned, so this only uses empty space above the lane.
@@ -178,14 +179,29 @@ export function BattlefieldRow({
       // sizing them for the zoomed one makes them too big at full size, so the seat could never come off the zoom again.
       let zoom = 1;
       for (let node: Element | null = el; node; node = node.parentElement) zoom *= Number(getComputedStyle(node).zoom) || 1;
-      setContainerSize({
-        width: entry.contentRect.width * zoom,
-        height: (entry.contentRect.height + gap) * zoom,
-        besideRail: el.closest("[data-rail-padded]") !== null,
-      });
-    });
+      const next = { width: contentWidth * zoom, height: (contentHeight + gap) * zoom, besideRail };
+      // The same box read twice (this observer, and the rail measure) renders once.
+      return () => setContainerSize((previous) => previous && previous.besideRail === besideRail
+        && Math.abs(previous.width - next.width) < 0.01 && Math.abs(previous.height - next.height) < 0.01 ? previous : next);
+    };
+    const observer = new ResizeObserver(([entry]) =>
+      size(entry.contentRect.width, entry.contentRect.height, el.closest("[data-rail-padded]") !== null)());
     observer.observe(el);
-    return () => observer.disconnect();
+    const remove = addRailSolver(el, (besideRail) => {
+      const css = getComputedStyle(el);
+      const px = (value: string) => Number.parseFloat(value) || 0;
+      const inner = (outer: string, ...edges: string[]) =>
+        px(outer) - (css.boxSizing === "border-box" ? edges.reduce((sum, edge) => sum + px(edge), 0) : 0);
+      return size(
+        inner(css.width, css.paddingLeft, css.paddingRight, css.borderLeftWidth, css.borderRightWidth),
+        inner(css.height, css.paddingTop, css.paddingBottom, css.borderTopWidth, css.borderBottomWidth),
+        besideRail,
+      );
+    });
+    return () => {
+      remove();
+      observer.disconnect();
+    };
   }, [rowType, hasGroups, fixedSize, splitOverview, fitted]);
 
   useEffect(() => {
@@ -866,7 +882,7 @@ function FittedCreatures({ entries, frontEntry, splitOverview, opponent, classNa
   useLayoutEffect(() => {
     const cell = probe.current?.parentElement?.parentElement;
     if (!cell) return;
-    const measure = () => {
+    const read = (besideRail: boolean) => {
       const css = getComputedStyle(cell);
       const px = (value: string) => parseFloat(value) || 0;
       // Fit against the unzoomed seat's room, as the ordinary creature row does:
@@ -887,16 +903,17 @@ function FittedCreatures({ entries, frontEntry, splitOverview, opponent, classNa
       const controls = hasRegroup && matchMedia("(pointer: coarse)").matches ? REGROUP_RESERVE_PX : 0;
       const baseHeight = Math.max(0, (cell.clientHeight - px(css.paddingTop) - px(css.paddingBottom)) * zoom - controls);
       const height = Math.max(0, (cell.clientHeight - px(css.paddingTop) - px(css.paddingBottom) + gap) * zoom - controls);
-      const besideRail = cell.closest("[data-rail-padded]") !== null;
-      setLane(prev => prev?.width === width && prev.height === height && prev.baseHeight === baseHeight
+      return () => setLane(prev => prev?.width === width && prev.height === height && prev.baseHeight === baseHeight
         && prev.scale === scale && prev.besideRail === besideRail && prev.zoom === zoom
         ? prev : { width, height, baseHeight, scale, besideRail, zoom });
     };
+    const measure = () => read(cell.closest("[data-rail-padded]") !== null)();
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(cell);
     const stop = observeViewportSize(measure);
-    return () => { observer.disconnect(); stop(); };
+    const remove = addRailSolver(cell, read, { redraws: true });
+    return () => { remove(); observer.disconnect(); stop(); };
   }, [hasRegroup, splitOverview]);
   // The launcher's own zoom cancels the seat and row zoom (`KEEP_TAP_SIZE`), so its painted width is the
   // full-size width the lane arithmetic subtracts. Measure it after every render that mounts it: a
