@@ -1777,6 +1777,9 @@ fn attack_trigger_resolves_before_combat_damage_and_only_once() {
     state.waiting_for = WaitingFor::DeclareAttackers {
         player: PlayerId(0),
         valid_attacker_ids: vec![ajani, linden],
+        declarer_valid_attacker_ids: vec![],
+        valid_attacker_ids_by_owner: Default::default(),
+        reopened_reason: None,
         valid_attack_targets: vec![AttackTarget::Player(PlayerId(1))],
         valid_attack_targets_by_attacker: None,
         attacker_constraints: Default::default(),
@@ -1975,6 +1978,9 @@ fn lifelink_replacement_does_not_double_fire_life_gain_triggers() {
     state.waiting_for = WaitingFor::DeclareAttackers {
         player: PlayerId(0),
         valid_attacker_ids: vec![bat],
+        declarer_valid_attacker_ids: vec![],
+        valid_attacker_ids_by_owner: Default::default(),
+        reopened_reason: None,
         valid_attack_targets: vec![AttackTarget::Player(PlayerId(1))],
         valid_attack_targets_by_attacker: None,
         attacker_constraints: Default::default(),
@@ -5051,6 +5057,9 @@ fn declare_blockers_grants_ap_priority_when_no_legal_blockers() {
     state.waiting_for = WaitingFor::DeclareAttackers {
         player: PlayerId(0),
         valid_attacker_ids: vec![attacker],
+        declarer_valid_attacker_ids: vec![],
+        valid_attacker_ids_by_owner: Default::default(),
+        reopened_reason: None,
         valid_attack_targets: vec![AttackTarget::Player(PlayerId(1))],
         valid_attack_targets_by_attacker: None,
         attacker_constraints: Default::default(),
