@@ -539,11 +539,9 @@ export type DeckSizeRule =
   | { type: "Exactly"; data: number };
 
 /**
- * Host-chosen Universes Beyond card policy (issue #12701). `"banned"` rejects
- * decks holding a card whose every printing is from an MTGJSON
- * `isUniversesBeyond` set, at the deck gate for both AI and PvP; hosts/players
- * who set it only match each other (the host's room/queue config is the
- * authority). Absent on the wire means `"allowed"`.
+ * Host-chosen Universes Beyond deck policy. Absent on the wire means `"allowed"`.
+ * The lobby join check requires a banned room when the joining player has
+ * Universes Beyond turned off.
  */
 export type UniversesBeyondPolicy = "allowed" | "banned";
 

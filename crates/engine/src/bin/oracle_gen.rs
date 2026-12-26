@@ -770,9 +770,6 @@ fn insert_face_with_priority(
     }
 }
 
-/// CR 707.13 + CR 709.3c: gap every copy-by-name clause whose names the export
-/// cannot materialize as whole single-faced cards (see
-/// `database::name_copy_gate`). A single-faced export entry carries no `layout`.
 /// Stamps `universes_beyond` on every exported face: a card is a Universes Beyond
 /// card when it has printings and every one of them is from a set MTGJSON flags
 /// `isUniversesBeyond`. A card with any printing outside such sets (Sol Ring in
@@ -814,6 +811,9 @@ fn stamp_universes_beyond(
     }
 }
 
+/// CR 707.13 + CR 709.3c: gap every copy-by-name clause whose names the export
+/// cannot materialize as whole single-faced cards (see
+/// `database::name_copy_gate`). A single-faced export entry carries no `layout`.
 fn gate_unmaterializable_name_copies_in_export(face_index: &mut BTreeMap<String, CardExportEntry>) {
     let single_faced: HashSet<String> = face_index
         .iter()

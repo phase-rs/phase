@@ -1539,8 +1539,6 @@
     "config": {
       "universesBeyond": "Allow Universes Beyond cards",
       "universesBeyondHint": "Off by default: decks holding Universes Beyond cards are rejected for every seat (AI and multiplayer). Check to allow them.",
-      "universesBeyond": "Allow Universes Beyond cards",
-      "universesBeyondHint": "Off by default: decks holding Universes Beyond cards are rejected for every seat (AI and multiplayer). Check to allow them.",
       "startingLife": "Startleben",
       "commanderDamage": "Kommandeurschaden",
       "poisonCounters": "Giftmarken",

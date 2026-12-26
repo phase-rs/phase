@@ -301,7 +301,7 @@
     "poolBracketConflict": "Nenhum dos {{selected}} decks selecionados é legal com os filtros atuais, então os oponentes aleatórios escolhem entre os {{total}} decks."
   },
   "page": {
-    "roomUniversesBeyondMismatch": "This room allows Universes Beyond cards. Turn them off in your preferences to join, or pick another room.",
+    "roomUniversesBeyondMismatch": "Esta sala permite cartas de Universes Beyond. Ative Universes Beyond na configuração da partida para entrar ou escolha uma sala que as proíba.",
     "deckRejected": "O deck foi rejeitado pelo anfitrião.",
     "selectDeckFirst": "Selecione um deck antes de continuar.",
     "couldNotLoadDeck": "Não foi possível carregar o deck. Tente reimportá-lo.",

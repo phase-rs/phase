@@ -301,7 +301,7 @@
     "poolBracketConflict": "Keines der {{selected}} gewählten Decks ist unter den aktuellen Filtern legal, daher ziehen zufällige KI-Gegner aus allen {{total}} Decks."
   },
   "page": {
-    "roomUniversesBeyondMismatch": "This room allows Universes Beyond cards. Turn them off in your preferences to join, or pick another room.",
+    "roomUniversesBeyondMismatch": "Dieser Raum erlaubt Universes-Beyond-Karten. Aktiviere Universes Beyond in der Spieleinrichtung, um beizutreten, oder wähle einen Raum, der sie verbietet.",
     "deckRejected": "Das Deck wurde vom Host abgelehnt.",
     "selectDeckFirst": "Wähle ein Deck, bevor du fortfährst.",
     "couldNotLoadDeck": "Deck konnte nicht geladen werden. Versuche, es erneut zu importieren.",

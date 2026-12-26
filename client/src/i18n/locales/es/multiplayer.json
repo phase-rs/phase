@@ -301,7 +301,7 @@
     "poolBracketConflict": "Ninguno de los {{selected}} mazos elegidos es legal con los filtros actuales, así que los rivales aleatorios eligen entre los {{total}} mazos."
   },
   "page": {
-    "roomUniversesBeyondMismatch": "This room allows Universes Beyond cards. Turn them off in your preferences to join, or pick another room.",
+    "roomUniversesBeyondMismatch": "Esta sala permite cartas de Universes Beyond. Activa Universes Beyond en la configuración de la partida para unirte o elige una sala que las prohíba.",
     "deckRejected": "El anfitrión rechazó el mazo.",
     "selectDeckFirst": "Selecciona un mazo antes de continuar.",
     "couldNotLoadDeck": "No se pudo cargar el mazo. Intenta volver a importarlo.",
