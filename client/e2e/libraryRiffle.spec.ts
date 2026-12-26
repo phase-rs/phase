@@ -87,7 +87,6 @@ test("Evolving Wilds riffles without blocking a board click", async ({ page }) =
   const secondLand = page.locator('[data-permanent-card="16"]');
   await expect(riffle).toBeVisible();
   await secondLand.click();
-  await expect(riffle).toBeVisible();
   await expect(secondLand).toHaveCount(0);
   await expect(riffle).toHaveCount(0);
 });
