@@ -7575,6 +7575,18 @@ fn activation_cost_still_open(state: &GameState, waiting_for: &WaitingFor) -> bo
     })
 }
 
+/// CR 601.2d: whether the prompt asks to divide an effect among the targets of a spell that is
+/// being cast.
+pub(super) fn divides_among_cast_targets(state: &GameState) -> bool {
+    matches!(
+        state.waiting_for,
+        WaitingFor::DistributeAmong {
+            scope: DistributionScope::AnnouncedTargets,
+            ..
+        }
+    ) && state.pending_cast.is_some()
+}
+
 /// CR 601.2c + CR 601.2f: the controller of the activation whose cost lock
 /// waits for target settlement, when `action` answers the prompt it is paused on
 /// and may therefore settle it. `None` for a cancel (nothing to
@@ -16079,8 +16091,11 @@ fn apply_non_priority_pass_action(
     // CR 709.3 / CR 712.11b: choosing which half or face to cast is a step of
     // that cast, made before it is put onto the stack and before any
     // `PendingCast` exists.
+    // CR 601.2d: so is dividing an effect among its targets, a prompt whose `PendingCast` is
+    // held by the state.
     let answers_a_cast_step = state.waiting_for.has_pending_cast()
-        || matches!(state.waiting_for, WaitingFor::ModalFaceChoice { .. });
+        || matches!(state.waiting_for, WaitingFor::ModalFaceChoice { .. })
+        || divides_among_cast_targets(state);
     // CR 805.5a: under shared team turns the Priority submitter may be any
     // living teammate, acting for themselves. Resolve the acting member once
     // here (the match below moves `action`, so per-arm resolution cannot borrow

@@ -6102,10 +6102,12 @@ fn has_single_indicated_action_instruction(def: &AbilityDefinition) -> bool {
                 Some(TargetFilter::TriggeringSource)
             ))
     };
-    // CR 707.12 + CR 603.2h: casting a copy this chain put on the stack (Spellbinder's
-    // "copy the exiled card … you may cast the copy") is a cast, but the engine completes
-    // it through `cast_stack_spell_copy_during_resolution` → `casting_costs::commit_copy_cast`,
-    // which carries no indicated-action limit, so the guard fails closed.
+    // CR 707.12 + CR 603.2h: casting a copy this chain made is a cast, but the engine does
+    // not carry the indicated-action limit to every such cast: a copy that a chain put on the
+    // stack completes through `cast_stack_spell_copy_during_resolution` →
+    // `casting_costs::commit_copy_cast`, which has none. The guard fails closed for all of them,
+    // also for a copy made in exile (Spellbinder's "copy the exiled card … you may cast the
+    // copy").
     let chain_copies_a_spell = nodes.iter().any(|node| {
         matches!(
             &*node.effect,

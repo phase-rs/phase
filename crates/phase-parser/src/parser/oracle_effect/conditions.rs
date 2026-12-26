@@ -806,6 +806,47 @@ pub(super) fn strip_target_declaring_chosen_type_conditional(
     ))
 }
 
+/// CR 115.1a + CR 601.2c + CR 608.2c: A leading-if that DECLARES the target player
+/// and tests them, while the body names them only as "that player": "If target
+/// player has exactly 10 life, ~ deals 10 damage to that player" (Hidetsugu's
+/// Second Rite). The word "target" makes the ability targeted, but the life
+/// total is not part of the target's description, so it stays a condition read
+/// when the ability resolves. The declaring phrase is hoisted into the body's
+/// first "that player"; ordinary target parsing then declares the slot that the
+/// gate's `PlayerScope::Target` reads.
+///
+/// The player counterpart of [`strip_target_declaring_chosen_type_conditional`].
+/// Returns `None` when the body names no "that player" (Balance of Power) or
+/// when the condition is not understood. The condition grammar reads "target player" and
+/// "target opponent" only as `PlayerScope::Target` (`parse_that_player_has_conditions`), so
+/// every understood condition here reads the player the body then declares.
+pub(super) fn strip_target_declaring_player_conditional(
+    text: &str,
+    ctx: &ParseContext,
+) -> Option<(AbilityCondition, String)> {
+    let (condition_fragment, body) = split_leading_conditional(text)?;
+    let condition_lower = condition_fragment.to_lowercase();
+    let predicate = parse_leading_conditional_prefix(&condition_lower)?;
+    let (_, declared) = recognize((
+        tag::<_, _, OracleError<'_>>("target "),
+        alt((tag("player"), tag("opponent"))),
+    ))
+    .parse(predicate)
+    .ok()?;
+    let body_lower = body.to_ascii_lowercase();
+    let (before, (), after) =
+        nom_primitives::scan_preceded(&body_lower, |i| parse_word_bounded(i, "that player"))?;
+    let hoisted = format!(
+        "{}{declared}{}",
+        &body[..before.len()],
+        &body[body.len() - after.len()..]
+    );
+    // The recognizers may bind context; a clause that is not this shape must
+    // leave the caller's context untouched.
+    let condition = try_nom_condition_as_ability_condition(predicate, &mut ctx.clone())?;
+    Some((condition, hoisted))
+}
+
 /// CR 602.2a + CR 608.2c + CR 113.7a + CR 400.7: An activated ability that opens
 /// with "If <this object> is <zone>, …" checks at resolution whether the object
 /// it was activated from is still there.
@@ -12068,6 +12109,86 @@ mod tests {
             parse_cost_paid_object_matches_filter_condition("the sacrificed land was snowy")
                 .is_none()
         );
+    }
+
+    /// CR 115.1a + CR 608.2c: Hidetsugu's Second Rite targets the player its
+    /// condition names; the life total stays a check made on resolution.
+    #[test]
+    fn leading_target_player_condition_declares_the_target_and_gates_the_effect() {
+        let parsed = parse_oracle_text(
+            "If target player has exactly 10 life, Hidetsugu's Second Rite deals 10 damage to \
+             that player.",
+            "Hidetsugu's Second Rite",
+            &[],
+            &["Instant".to_string()],
+            &[],
+        );
+        let [ability] = parsed.abilities.as_slice() else {
+            panic!("expected one spell ability, got {:?}", parsed.abilities);
+        };
+        assert!(
+            matches!(
+                &*ability.effect,
+                Effect::DealDamage {
+                    amount: QuantityExpr::Fixed { value: 10 },
+                    target: TargetFilter::Player,
+                    ..
+                }
+            ),
+            "{:?}",
+            ability.effect
+        );
+        assert_eq!(
+            ability.condition,
+            Some(AbilityCondition::QuantityCheck {
+                lhs: QuantityExpr::Ref {
+                    qty: QuantityRef::LifeTotal {
+                        player: PlayerScope::Target,
+                    },
+                },
+                comparator: Comparator::EQ,
+                rhs: QuantityExpr::Fixed { value: 10 },
+            })
+        );
+        assert!(ability.sub_ability.is_none());
+        assert!(
+            parsed.parse_warnings.is_empty(),
+            "{:?}",
+            parsed.parse_warnings
+        );
+    }
+
+    /// The hoist needs both halves: a condition that is understood and a body that names the
+    /// target player as "that player".
+    #[test]
+    fn target_player_condition_is_hoisted_only_into_that_player() {
+        let strip =
+            |text| strip_target_declaring_player_conditional(text, &ParseContext::default());
+        // Synthetic: no printed card has this "target opponent" body (nearest: Hidetsugu's
+        // Second Rite, "target player").
+        let (_, body) =
+            strip("If target opponent has exactly 10 life, ~ deals 10 damage to that player.")
+                .expect("a target opponent is declared the same way");
+        assert_eq!(body, "~ deals 10 damage to target opponent.");
+
+        for (reason, text) in [
+            (
+                "Balance of Power's body does not name the player",
+                "If target opponent has more cards in hand than you, draw cards equal to the \
+                 difference.",
+            ),
+            (
+                "Vraska, Betrayal's Sting's body says \"they\"",
+                "If target player has fewer than nine poison counters, they get a number of \
+                 poison counters equal to the difference.",
+            ),
+            (
+                "synthetic: a condition that is not understood stays in place",
+                "If target player has exactly 10 dreams, ~ deals 10 damage to that player.",
+            ),
+        ] {
+            assert!(strip(text).is_none(), "{reason}");
+        }
     }
 
     /// SHAPE (CR 702.41a): an unmodeled Affinity qualifier declines here instead of

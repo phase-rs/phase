@@ -2285,9 +2285,9 @@ fn current_twincast_copy_retarget_restores_untouched() {
 }
 
 /// C7: a current three-player save at Panoptic Mirror's copy of Harmless
-/// Offering, announcing its targets (`CopyRetarget`, Announce mode). The
-/// prompt offers the recipient slot; it restores untouched and the announced
-/// opponent gains the Forest.
+/// Offering, announcing its targets (`TargetSelection`). The prompt offers the
+/// recipient slot; it restores untouched and the announced opponent gains the
+/// Forest.
 #[test]
 fn current_mizzix_copy_announcement_restores_untouched() {
     let db = shared_card_db().expect("integration card DB");
@@ -2323,7 +2323,7 @@ fn current_mizzix_copy_announcement_restores_untouched() {
         .expect("activate Panoptic Mirror imprint");
     for _ in 0..48 {
         match runner.state().waiting_for.clone() {
-            WaitingFor::CopyRetarget { .. } => break,
+            WaitingFor::TargetSelection { .. } => break,
             WaitingFor::ChooseXValue { .. } => {
                 runner
                     .act(GameAction::ChooseX { value: 3 })
@@ -2349,22 +2349,19 @@ fn current_mizzix_copy_announcement_restores_untouched() {
             other => panic!("unexpected prompt: {other:?}"),
         }
     }
-    let WaitingFor::CopyRetarget {
-        mode, target_slots, ..
-    } = runner.state().waiting_for.clone()
+    let WaitingFor::TargetSelection { target_slots, .. } = runner.state().waiting_for.clone()
     else {
         panic!(
-            "expected CopyRetarget, got {:?}",
+            "expected TargetSelection, got {:?}",
             runner.state().waiting_for
         );
     };
-    assert_eq!(mode, Some(CopyChoiceMode::Announce));
     assert!(
         target_slots
             .iter()
-            .any(|slot| !slot.legal_alternatives.is_empty()
+            .any(|slot| !slot.legal_targets.is_empty()
                 && slot
-                    .legal_alternatives
+                    .legal_targets
                     .iter()
                     .all(|target| matches!(target, TargetRef::Player(_)))),
         "REACH: the current announcement offers the recipient slot: {target_slots:?}"

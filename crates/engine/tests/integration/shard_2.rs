@@ -102,6 +102,7 @@ mod appended_token_batch_replacement_order;
 mod april_oneil_card_types_among_spells_cast;
 mod arashin_sovereign_self_tuck;
 mod arbalest_engineers_modal_pump_anaphor;
+mod arcane_bombardment_card_copies;
 mod arcbound_overseer_modular_upkeep;
 mod arcbound_tracker_nonfirst_spell;
 mod archdruids_charm_search_destination;

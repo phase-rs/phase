@@ -2187,7 +2187,10 @@ fn a_copy_cast_from_isochron_scepter_targets_what_it_is_cast_at() {
             _ => break,
         }
     }
-    let copy = copy_being_cast(&runner);
+    let copy = match &runner.state().waiting_for {
+        WaitingFor::TargetSelection { pending_cast, .. } => pending_cast.object_id,
+        other => panic!("expected the copy's target prompt, got {other:?}"),
+    };
     runner
         .act(GameAction::ChooseTarget {
             target: Some(TargetRef::Object(bear)),

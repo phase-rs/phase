@@ -9565,7 +9565,7 @@ pub(super) fn parse_utility_imperative_ast(
                         // fell back to a global scan, copying the wrong card.
                         // Binding to `ExiledBySource` makes the exile a linked
                         // consumer (`should_track_exiled_by_source`), publishing
-                        // the `ExileLink` that `copy_source_from_exiled_by_source`
+                        // the `ExileLink` that `linked_exiled_card`
                         // reads. The distinct CastFromZone "cast the exiled card"
                         // sites keep their own same-chain bindings.
                         return Some(UtilityImperativeAst::Copy {

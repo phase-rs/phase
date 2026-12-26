@@ -1084,6 +1084,41 @@ fn krarks_thumb_stale_census_row_is_retired() {
     assert_eq!(restored, raw);
 }
 
+/// Hidetsugu's Second Rite: "If target player has exactly 10 life, Hidetsugu's Second Rite
+/// deals 10 damage to that player." The parse targets the player the condition names and
+/// reads that player's life total as the spell resolves (CR 115.1a, CR 608.2c). Runtime
+/// evidence lives in `hidetsugus_second_rite.rs`.
+#[test]
+fn hidetsugus_second_rite_census_row_is_retired() {
+    const KEY: &str = "hidetsugu's second rite";
+    let committed = ConfirmedMisparses::committed();
+    assert_eq!(committed.class_of(KEY), None, "the fixed row is retired");
+
+    let raw: Map<String, Value> = [(KEY.to_string(), fixture()[KEY].clone())]
+        .into_iter()
+        .collect();
+    let db = database(&raw);
+    let face = db
+        .get_face_by_name(KEY)
+        .expect("Hidetsugu's Second Rite fixture");
+    assert_eq!(
+        face.metadata.confirmed_misparse, None,
+        "the committed fixture has no marker"
+    );
+    let current = report(&db);
+    assert!(current[KEY].supported, "{:?}", current[KEY].gap_details);
+    assert!(current[KEY].gap_details.is_empty());
+
+    let old = one_row(KEY, MisparseClass::ConditionWrong);
+    let marked = stamped_export(&raw, &old);
+    let before = report(&database(&marked));
+    assert!(!before[KEY].supported);
+    assert_eq!(handlers(&before[KEY]), ["Misparse:condition_wrong"]);
+
+    let restored = stamped_export(&marked, committed);
+    assert_eq!(restored, raw);
+}
+
 /// Yusri, Fortune's Flame: "Whenever Yusri attacks, choose a number between 1 and
 /// 5. Flip that many coins. For each flip you win, draw a card. For each flip you
 /// lose, Yusri deals 2 damage to you. If you won five flips this way, you may cast

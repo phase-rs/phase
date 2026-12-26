@@ -26,6 +26,9 @@ pub fn resolve(
     ability: &ResolvedAbility,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
+    if let Some(card) = card_copied_to_be_cast(state, ability) {
+        return copy_exiled_card(state, ability, card, events);
+    }
     let Some(copy) = prepare(state, ability)? else {
         emit_copy_resolved(ability.source_id, events);
         return Ok(());
@@ -58,6 +61,141 @@ pub fn resolve(
     emit_copy_resolved(ability.source_id, events);
     drain_spell_copied_observer_triggers(state, events, copied_spell.is_some());
     Ok(())
+}
+
+/// CR 707.12: the exiled card that an instruction copies for its controller to cast the copy
+/// ("You may copy the exiled card. If you do, you may cast the copy …", Spellbinder, Isochron
+/// Scepter). Such a copy is a copy of a card, not of a spell: it is created in exile, where the
+/// card is, and becomes a spell only if the next instruction casts it.
+///
+/// `None` keeps the CR 707.10 route, which puts the copy onto the stack: a spell or ability
+/// on the stack is copied there, and so is a card whose copy the next instruction does not
+/// bind (Eye of the Storm, whose cast doesn't parse), one copied with exceptions, which no such
+/// card prints, or one that the parser doesn't bind to the source's exile (Reversal of
+/// Fortune, Arcane Savant, Niv-Mizzet's Diary). "Copy each card exiled with …. You may cast any
+/// number of the copies" is one `CastCopyOfCard` ([`copy_linked_exiled_cards`]).
+fn card_copied_to_be_cast(state: &GameState, ability: &ResolvedAbility) -> Option<ObjectId> {
+    let Effect::CopySpell {
+        target,
+        additional_modifications,
+        ..
+    } = &ability.effect
+    else {
+        return None;
+    };
+    let casts_the_copy = ability.sub_ability.as_deref().is_some_and(|next| {
+        matches!(
+            &next.effect,
+            Effect::CastFromZone {
+                target: TargetFilter::ParentTarget,
+                driver,
+                ..
+            } if driver.is_during_resolution()
+        )
+    });
+    // CR 400.7: the stale-referent guard of `prepare` owns a delayed copy whose card moved on.
+    // CR 800.4d: its departed-player guard owns a copy for a player who has left the game, which
+    // isn't created in any zone.
+    if !casts_the_copy
+        || !additional_modifications.is_empty()
+        || ability.pinned_object_targets_all_stale(state)
+        || !crate::game::players::is_alive(state, resolve_copy_controller(state, ability))
+    {
+        return None;
+    }
+    target
+        .references_exiled_by_source()
+        .then(|| linked_exiled_cards(state, ability, target).first().copied())
+        .flatten()
+}
+
+/// CR 707.12: carry out "copy the exiled card" for a copy that the next instruction casts.
+fn copy_exiled_card(
+    state: &mut GameState,
+    ability: &ResolvedAbility,
+    card: ObjectId,
+    events: &mut Vec<GameEvent>,
+) -> Result<(), EffectError> {
+    let controller = resolve_copy_controller(state, ability);
+    create_copy_in_exile(state, ability.source_id, card, controller, events).map(drop)
+}
+
+/// CR 707.12: create the copy of `card` in exile. Nothing is copied on the stack, so no
+/// `StackPushed` or `SpellCopied` is emitted: "whenever you cast or copy" abilities see the
+/// cast alone. The completion event names the copy. A copy that isn't cast ceases to exist as
+/// a state-based action (CR 704.5e). "This spell can't be copied" doesn't stop it: that
+/// ability functions on the stack (CR 113.6g).
+fn create_copy_in_exile(
+    state: &mut GameState,
+    source_id: ObjectId,
+    card: ObjectId,
+    controller: PlayerId,
+    events: &mut Vec<GameEvent>,
+) -> Result<ObjectId, EffectError> {
+    let copy = super::cast_copy_of_card::synthesize_card_copy_for_cast(state, card, controller)
+        .map_err(EffectError::InvalidParam)?;
+    events.push(GameEvent::EffectResolved {
+        kind: EffectKind::CopySpell,
+        source_id,
+        subject: state.capture_event_object_snapshot(copy).map(Box::new),
+    });
+    Ok(copy)
+}
+
+/// CR 707.12 + CR 607.2a: copy each card exiled with the source ("Copy each card exiled with
+/// …. You may cast any number of the copies", Arcane Bombardment, Wizard's Spellbook), in the
+/// order in which they were exiled.
+pub(super) fn copy_linked_exiled_cards(
+    state: &mut GameState,
+    ability: &ResolvedAbility,
+    target: &TargetFilter,
+    events: &mut Vec<GameEvent>,
+) -> Result<Vec<ObjectId>, EffectError> {
+    let cards = linked_exiled_cards(state, ability, target);
+    if cards.is_empty() {
+        emit_copy_resolved(ability.source_id, events);
+    }
+    cards
+        .into_iter()
+        .map(|card| {
+            create_copy_in_exile(state, ability.source_id, card, ability.controller, events)
+        })
+        .collect()
+}
+
+/// Whether an instruction to copy each linked card found none ([`copy_linked_exiled_cards`]):
+/// its two completions follow each other, and no copy is named.
+pub(crate) fn copied_no_linked_card(events: &[GameEvent]) -> bool {
+    events.windows(2).any(|pair| {
+        matches!(
+            pair,
+            [
+                GameEvent::EffectResolved {
+                    kind: EffectKind::CopySpell,
+                    source_id: copied,
+                    subject: None,
+                },
+                GameEvent::EffectResolved {
+                    kind: EffectKind::CastCopyOfCard,
+                    source_id: cast,
+                    ..
+                },
+            ] if copied == cast
+        )
+    })
+}
+
+/// CR 707.12: the copies of cards that an instruction created in exile, from the completion
+/// events that name them. No other `CopySpell` completion has a subject.
+pub(crate) fn exiled_card_copies(events: &[GameEvent]) -> impl Iterator<Item = ObjectId> + '_ {
+    events.iter().filter_map(|event| match event {
+        GameEvent::EffectResolved {
+            kind: EffectKind::CopySpell,
+            subject: Some(copy),
+            ..
+        } => Some(copy.identity.object_id),
+        _ => None,
+    })
 }
 
 fn prepare(
@@ -741,6 +879,11 @@ pub(crate) fn copy_count_with_replacements(
         return 0;
     }
 
+    // CR 707.10 + CR 707.12: a copy of a card isn't a copied spell.
+    if card_copied_to_be_cast(state, ability).is_some() {
+        return base;
+    }
+
     match copy_source_entry(state, ability) {
         CopySourceLookup::Source(source) => {
             copy_count_for_source(state, ability, &source.entry, base)
@@ -921,7 +1064,11 @@ fn copy_source_entry(state: &GameState, ability: &ResolvedAbility) -> CopySource
     // exile-linked branch was never reached, so the copy silently no-op'd.
     if let Effect::CopySpell { target, .. } = &ability.effect {
         if target.references_exiled_by_source() {
-            return copy_source_from_exiled_by_source(state, ability, target)
+            return linked_exiled_cards(state, ability, target)
+                .first()
+                .and_then(|card| {
+                    stack_entry_from_exiled_spell_object(state, *card, ability.controller)
+                })
                 .map(|entry| Box::new(CopySource::on_stack(entry)))
                 .map_or(CopySourceLookup::Absent, CopySourceLookup::Source);
         }
@@ -1101,15 +1248,14 @@ fn tracked_set_id_from_filter(filter: &TargetFilter) -> Option<TrackedSetId> {
 /// same resolution chain (that case stays on the `TrackedSet` path via
 /// `copy_source_from_tracked_set`). Resolved via the source's durable
 /// `exile_links`, the same linked-ability lookup `cast_from_zone.rs` uses for
-/// `CastFromZone { ExiledBySource }`. At most one card is ever linked to a
-/// given source under this binding (a single Imprint / Hideaway exile per
-/// source), so `.find` on the first match is sufficient — no ordering
-/// ambiguity to resolve.
-fn copy_source_from_exiled_by_source(
+/// `CastFromZone { ExiledBySource }`. The cards come in the order in which they
+/// were exiled. "Each card exiled with" (Arcane Bombardment) takes all; "the
+/// exiled card" takes the first, also for a source that exiled several.
+fn linked_exiled_cards(
     state: &GameState,
     ability: &ResolvedAbility,
     target: &TargetFilter,
-) -> Option<StackEntry> {
+) -> Vec<ObjectId> {
     let ctx = FilterContext::from_ability(ability);
     // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link store once for this scan, not per candidate.
     let pile = crate::game::filter::scan_linked_pile(state, target, &ctx);
@@ -1117,17 +1263,17 @@ fn copy_source_from_exiled_by_source(
     // CR 607.2a: the lookup is scoped by `ability.source_id` but kind-agnostic
     // (it matches ANY `ExileLinkKind` linked to this source), mirroring the
     // pre-existing `cast_from_zone.rs` linked-exile pattern. Accepted
-    // limitation: no card links two different exile kinds to one source, so a
-    // first-match `.find` cannot pick the wrong pile.
-    let source_id = crate::game::players::linked_exile_cards_for_source(state, ability.source_id)
+    // limitation: no card links two different exile kinds to one source, so
+    // this cannot pick the wrong pile.
+    crate::game::players::linked_exile_cards_for_source(state, ability.source_id)
         .iter()
         .map(|link| link.exiled_id)
-        .find(|id| {
+        .filter(|id| {
             state.objects.get(id).is_some_and(|obj| {
                 obj.zone == Zone::Exile && matches_target_filter(state, *id, target, &ctx)
             })
-        })?;
-    stack_entry_from_exiled_spell_object(state, source_id, ability.controller)
+        })
+        .collect()
 }
 
 /// CR 707.10 + CR 702.153a (Isochron Scepter): `CopySpell { TrackedSet }` copies
@@ -4969,5 +5115,87 @@ mod tests {
              got stack of {} entries",
             state.stack.len()
         );
+    }
+
+    /// CR 707.12 + CR 608.2c: "Copy the exiled card. … cast the copy" makes a copy although
+    /// nothing goes onto the stack, and makes none once the card has left exile.
+    #[test]
+    fn a_copy_made_in_exile_counts_as_a_performed_copy() {
+        use crate::game::effects::mandatory_parent_effect_performed;
+        use crate::types::ability::{CardPlayMode, CastFromZoneDriver};
+        use crate::types::game_state::{ExileLink, ExileLinkKind};
+
+        let source_id = ObjectId(5);
+        let card_id = ObjectId(10);
+        let mut copy_ability = ResolvedAbility::new(
+            Effect::CopySpell {
+                target: TargetFilter::ExiledBySource,
+                retarget: CopyRetargetPermission::KeepOriginalTargets,
+                copier: None,
+                additional_modifications: vec![],
+                starting_loyalty_from_casualty_sacrifice: false,
+            },
+            vec![],
+            source_id,
+            PlayerId(0),
+        );
+        copy_ability.sub_ability = Some(Box::new(ResolvedAbility::new(
+            Effect::CastFromZone {
+                target: TargetFilter::ParentTarget,
+                without_paying_mana_cost: true,
+                mode: CardPlayMode::Cast,
+                cast_transformed: false,
+                alt_ability_cost: None,
+                constraint: None,
+                duration: None,
+                driver: CastFromZoneDriver::DuringResolution,
+                mana_spend_permission: None,
+                additional_cost: None,
+                cast_cost_modifier: None,
+            },
+            vec![],
+            source_id,
+            PlayerId(0),
+        )));
+
+        for (zone, made) in [(Zone::Exile, true), (Zone::Graveyard, false)] {
+            let mut state = GameState::new_two_player(42);
+            let mut card = GameObject::new(
+                card_id,
+                CardId(1),
+                PlayerId(0),
+                "Divination".to_string(),
+                zone,
+            );
+            card.card_types.core_types.push(CoreType::Sorcery);
+            card.abilities = std::sync::Arc::new(vec![AbilityDefinition::new(
+                AbilityKind::Spell,
+                Effect::Draw {
+                    count: QuantityExpr::Fixed { value: 2 },
+                    target: TargetFilter::Controller,
+                },
+            )]);
+            state.objects.insert(card_id, card);
+            state.exile_links.push(ExileLink {
+                source_id,
+                exiled_id: card_id,
+                kind: ExileLinkKind::TrackedBySource,
+                supplier: None,
+            });
+
+            let mut events = Vec::new();
+            assert_eq!(
+                resolve(&mut state, &copy_ability, &mut events).is_ok(),
+                made
+            );
+
+            assert!(state.stack.is_empty());
+            assert_eq!(exiled_card_copies(&events).count(), usize::from(made));
+            assert_eq!(
+                mandatory_parent_effect_performed(&copy_ability.effect, &events),
+                made,
+                "card in {zone:?}: {events:?}"
+            );
+        }
     }
 }

@@ -16134,7 +16134,6 @@ fn line_has_condition_text(lower: &str) -> Option<&'static str> {
             || lower.contains("if it targets")
             // --- Exact-count conditions ("if you have exactly N") — win condition / resolve-time ---
             || lower.contains("if you have exactly")
-            || lower.contains("if target player has exactly")
             // --- Total power conditions ("if creatures you control have total power") ---
             || lower.contains("total power")
             // --- Class/type transformation conditions (resolve-time state checks) ---
