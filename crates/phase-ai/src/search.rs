@@ -5104,9 +5104,23 @@ fn chooses_battlefield_entries(state: &GameState) -> bool {
         return false;
     };
     state.active_ability_continuation().is_some_and(|pending| {
+        // CR 701.20b: revealing the picked card moves nothing, so look past it
+        // to the instruction that does.
+        let mut node = pending.chain.as_ref();
+        while matches!(
+            node.effect,
+            engine::types::ability::Effect::Reveal {
+                target: engine::types::ability::TargetFilter::ParentTarget
+            }
+        ) {
+            let Some(next) = node.sub_ability.as_deref() else {
+                break;
+            };
+            node = next;
+        }
         pending.chain.source_id == *source_id
             && matches!(
-                pending.chain.effect,
+                node.effect,
                 engine::types::ability::Effect::ChangeZone {
                     destination: engine::types::zones::Zone::Battlefield,
                     target: engine::types::ability::TargetFilter::ParentTarget,
@@ -11820,6 +11834,69 @@ mod tests {
             !out.is_empty(),
             "K-sample ensemble must return a floor, never empty"
         );
+    }
+
+    /// CR 701.20b: the pick is revealed before it moves; the chooser must still
+    /// see that it is choosing what enters the battlefield.
+    #[test]
+    fn a_revealed_battlefield_pick_is_valued_as_an_entry() {
+        // Retraced Image puts the revealed card onto the battlefield; Infernal
+        // Tutor only searches for its name.
+        for (name, text, enters) in [
+            (
+                "Retraced Image",
+                "Reveal a card in your hand, then put that card onto the battlefield if it has the same name as a permanent.",
+                true,
+            ),
+            (
+                "Infernal Tutor",
+                "Reveal a card from your hand. Search your library for a card with the same name as that card, reveal it, put it into your hand, then shuffle.\nHellbent \u{2014} If you have no cards in hand, instead search your library for a card, put it into your hand, then shuffle.",
+                false,
+            ),
+        ] {
+            let mut scenario = GameScenario::new_n_player(3, 42);
+            scenario.at_phase(Phase::PreCombatMain);
+            let spell = scenario
+                .add_spell_to_hand_from_oracle(P0, name, false, text)
+                .id();
+            scenario.add_creature(P1, "Weak", 1, 1);
+            scenario.add_creature(P1, "Strong", 7, 7);
+            let weak = scenario.add_creature_to_hand(P0, "Weak", 1, 1).id();
+            let strong = scenario.add_creature_to_hand(P0, "Strong", 7, 7).id();
+            let mut runner = scenario.build();
+            let card_id = runner.state().objects[&spell].card_id;
+            runner
+                .act(GameAction::CastSpell {
+                    object_id: spell,
+                    card_id,
+                    targets: vec![],
+                    payment_mode: CastPaymentMode::Auto,
+                })
+                .expect("cast the spell");
+            runner.resolve_top();
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::ChooseFromZoneChoice { player: P0, .. }
+            ));
+            assert_eq!(chooses_battlefield_entries(runner.state()), enters);
+
+            let mut config = create_config(AiDifficulty::Hard, Platform::Native);
+            config.search.time_budget_ms = None;
+            config.temperature = 0.0;
+            let chosen = choose_action(
+                runner.state(),
+                P0,
+                &config,
+                &mut SmallRng::seed_from_u64(42),
+            );
+            let expected = if enters { strong } else { weak };
+            assert_eq!(
+                chosen,
+                Some(GameAction::SelectCards {
+                    cards: vec![expected]
+                })
+            );
+        }
     }
 
     #[test]
