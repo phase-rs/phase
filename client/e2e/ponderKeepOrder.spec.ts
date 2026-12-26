@@ -1,6 +1,6 @@
 /// <reference lib="dom" />
 import { readFileSync } from "node:fs";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { strFromU8, unzipSync } from "fflate";
 import type { TrustedGameStateEnvelope } from "../src/adapter/types";
 
@@ -9,28 +9,32 @@ import type { TrustedGameStateEnvelope } from "../src/adapter/types";
 const checkpoint = readFileSync(new URL("./ponderKeepOrder.state.json", import.meta.url), "utf8");
 const database: unknown = JSON.parse(readFileSync(new URL("./ponderKeepOrder.cards.json", import.meta.url), "utf8"));
 
-test("Enter keeps Ponder’s chosen order and draws the first card", async ({ page }) => {
+async function loadPrompt(page: Page, motion: { animationSpeedMultiplier: number; priorityPassingMode: string }) {
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.emulateMedia({ reducedMotion: motion.animationSpeedMultiplier > 0 ? "no-preference" : "reduce" });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
-  await page.addInitScript(() => {
+  await page.addInitScript((motion) => {
     // Use the browser download path for the game's Ctrl+D export.
     Object.defineProperty(window, "showSaveFilePicker", { value: undefined });
     localStorage.setItem("phase-preferences", JSON.stringify({
       version: 41,
       state: {
-        language: "en", nativeEngineEnabled: false, animationSpeedMultiplier: 0,
+        language: "en", nativeEngineEnabled: false, ...motion,
         masterVolume: 0, sfxVolume: 0, musicVolume: 0,
-        priorityPassingMode: "Standard", cardPreviewMode: "side", boardBackground: "none",
+        cardPreviewMode: "side", boardBackground: "none",
       },
     }));
-  });
+  }, motion);
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
   await page.getByRole("textbox").fill(checkpoint);
   await page.getByRole("button", { name: "Load", exact: true }).click();
+}
+
+test("Enter keeps Ponder’s chosen order and draws the first card", async ({ page }) => {
+  await loadPrompt(page, { animationSpeedMultiplier: 0, priorityPassingMode: "Standard" });
   const prompt = page.getByRole("dialog", { name: "Shuffle your library?", exact: true });
   await expect(prompt).toBeVisible();
   await expect(prompt.locator('p[lang="en"] mark')).toHaveText("You may shuffle.");
@@ -56,4 +60,20 @@ test("Enter keeps Ponder’s chosen order and draws the first card", async ({ pa
   const after: TrustedGameStateEnvelope = JSON.parse(strFromU8(save));
   expect(after.state.players[0].hand).toEqual([arranged[0]]);
   expect(after.state.players[0].library).toEqual(arranged.slice(1));
+});
+
+// The engine has the answer but the board has not caught up.
+test("an answered Ponder prompt fades out and is inert while it draws", async ({ page }) => {
+  await loadPrompt(page, { animationSpeedMultiplier: 2, priorityPassingMode: "FullControl" });
+  const prompt = page.getByRole("dialog", { name: "Shuffle your library?", exact: true });
+  await prompt.getByRole("button", { name: "Keep this order", exact: true }).click();
+
+  // The answered state's own classes: a closing dialog is inert too, but only after the next board.
+  const held = page.locator("[inert].opacity-0").filter({ has: page.locator("[role=dialog]") });
+  await held.waitFor({ state: "attached" });
+  await expect(held).toHaveCSS("opacity", "0");
+  // Still the gap, so what was checked is the answered prompt before the next board.
+  expect(await held.count()).toBe(1);
+
+  await expect(prompt).toHaveCount(0);
 });

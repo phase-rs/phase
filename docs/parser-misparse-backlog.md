@@ -4489,7 +4489,6 @@ are outside the detector's class.
 - Indrik Umbra
 - Infuse with Vitality
 - Ingenious Mastery
-- Irenicus's Vile Duplication
 - Koma, World-Eater
 - Mabel, Heir to Cragflame
 - Mage's Attendant

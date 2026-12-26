@@ -16,7 +16,7 @@ import { director } from "../animation/director";
 import { skipsDrawMotion } from "../animation/cardFlightTiming";
 import { commitPresentationTail, discardPresentationTail } from "../animation/presentationTail";
 import { SPECTATOR_PLAYER_ID } from "../constants/game";
-import { getPlayerId } from "../hooks/usePlayerId";
+import { getPlayerId, waitingPlayer } from "../hooks/usePlayerId";
 import { isSpectatorModeNow } from "../hooks/useSpectatorMode";
 import { audioManager } from "../audio/AudioManager";
 import { UNDOABLE_ACTIONS } from "../constants/game";
@@ -65,6 +65,7 @@ import { claimEngine, currentEngineClaim, isEngineRecovering, setLostStateHandle
 import { isCardGestureHeld, useUiStore } from "../stores/uiStore";
 import { recordStackResolutions } from "../utils/stackThroughput";
 import { applySpellPaymentPreference } from "./castPaymentMode";
+import { isHostDialogPrompt } from "../viewmodel/dialogPrompts";
 import { currentPass, currentPassTurn, needsBoundPass } from "../viewmodel/passAdmission";
 import { isGameVictory } from "../viewmodel/gameResult";
 import { turnDisplayFor } from "../viewmodel/stateDisplay";
@@ -530,7 +531,7 @@ export function actionsEqual(a: DispatchCommand, b: DispatchCommand): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
-function waitingForActorMatches(
+export function waitingForActorMatches(
   waitingFor: WaitingFor | null,
   gameState: GameState | null,
   actor: number,
@@ -538,29 +539,22 @@ function waitingForActorMatches(
   if (!waitingFor || !("data" in waitingFor)) return false;
   const data = waitingFor.data;
   if (typeof data !== "object" || data === null) return false;
-  const fields = data as Record<string, unknown>;
 
+  // `waitingPlayer` is the one authority for which field names the seat asked.
   // CR 723: under a turn-control effect (Emrakul, the Promised End;
-  // Mindslaver; etc.) a single-actor WaitingFor's `player` field names the
-  // semantic seat whose decision this is, which can differ from the
-  // authenticated actor actually submitting it (the controller). The engine
-  // keeps `gameState.priority_player` synced to the authorized submitter for
-  // whichever WaitingFor is current — for every single-actor variant, not
-  // just "Priority" (`sync_priority_player_from_waiting_for` in
-  // `public_state.rs` runs off `WaitingFor::acting_player()`, which every
-  // single-actor variant implements). Every variant carrying a `player`
-  // field must therefore consult it too, not only "Priority" — otherwise a
-  // queued action for e.g. a flashback sacrifice-cost PayCost prompt gets
-  // dropped as "stale" purely because the controller's id doesn't match the
-  // controlled seat's id (#6431).
-  if (waitingFor.type === "LibraryTopArrangement") {
-    return waitingFor.data.chooser === actor || gameState?.priority_player === actor;
-  }
-  if ("player" in fields) {
-    return fields.player === actor || gameState?.priority_player === actor;
-  }
+  // Mindslaver; etc.) that seat can differ from the authenticated actor
+  // actually submitting (the controller). The engine keeps
+  // `gameState.priority_player` synced to the authorized submitter for every
+  // single-actor variant but Resolve All consent, whose submitter is frozen at
+  // the proposal (`sync_priority_player_from_waiting_for` in
+  // `public_state.rs` runs off `WaitingFor::acting_player()`), so it must be
+  // consulted too — otherwise a queued action for e.g. a flashback
+  // sacrifice-cost PayCost prompt gets dropped as "stale" purely because the
+  // controller's id doesn't match the controlled seat's id (#6431).
+  const asked = waitingPlayer(waitingFor);
+  if (asked !== null) return asked === actor || gameState?.priority_player === actor;
 
-  const pending = fields.pending;
+  const pending = (data as Record<string, unknown>).pending;
   return (
     Array.isArray(pending) &&
     pending.some((entry) => {
@@ -791,17 +785,30 @@ async function processAction(
   pass?: PassBinding,
   observer?: OutcomeObserver,
 ): Promise<DispatchOutcome> {
+  // The prompt this dispatch marked answered, if it did.
+  let marked: WaitingFor | undefined;
   try {
     return await runAction(
       action, actor, generation, session, proposal, proposalOutcome, automated,
-      selection, retry, queuedPosition, pass, observer,
+      selection, retry, queuedPosition, pass, observer, (prompt) => { marked = prompt; },
     );
   } catch (error) {
     observer?.(isDispatchContextCurrent(generation, session)
       ? { status: "refused", error }
       : { status: "superseded", cause: lostContextCause() });
     throw error;
+  } finally {
+    // No new board arrived, so the prompt still stands: its dialog comes back.
+    const ui = useUiStore.getState();
+    if (marked && ui.answeredPrompt === marked && marked === useGameStore.getState().waitingFor) ui.setAnsweredPrompt(null);
   }
+}
+
+/** True when `next` asks nobody a choice, so the answered prompt's dialog has no
+ *  successor to stay up for. Another seat's prompt does not count: this player
+ *  may still be the one answering it (a controlled turn, a delegated vote). */
+function handsOver(next: WaitingFor): boolean {
+  return next.type === "Priority" || next.type === "GameOver";
 }
 
 async function runAction(
@@ -817,6 +824,7 @@ async function runAction(
   queuedPosition: string | undefined,
   pass: PassBinding | undefined,
   observer: OutcomeObserver | undefined,
+  onMarked?: (prompt: WaitingFor) => void,
 ): Promise<DispatchOutcome> {
   // One terminal outcome per dispatch: the first one decided is recorded and is
   // what every later `decide` returns, so a boundary that lands after the store
@@ -847,6 +855,7 @@ async function runAction(
   // 1. Capture snapshot before WASM call
   const snapshot = useAnimationStore.getState().captureSnapshot();
   currentSnapshot = snapshot;
+  const prompt = useGameStore.getState().waitingFor;
 
   // 2. Save undo history if applicable. Five conditions must hold:
   //    a) Action is unrevealed-information (UNDOABLE_ACTIONS).
@@ -942,6 +951,13 @@ async function runAction(
     if (!skipPresentation) animatedBatches.add(events);
     if (committed) for (const step of timed) audioManager.playSfxForStep(step.effects);
     else if (timed.length > 0) {
+      // The engine has taken the answer: the dialog need not sit over the animations.
+      // Not for an old reply, whose events belong to an earlier board.
+      if (prompt && isHostDialogPrompt(prompt, gameState.objects) && !result.stale && actor === getPlayerId()
+        && waitingForActorMatches(prompt, gameState, actor) && handsOver(newState.waiting_for)) {
+        useUiStore.getState().setAnsweredPrompt(prompt);
+        onMarked?.(prompt);
+      }
       await director.play({
         steps: timed, snapshotSeq: snapshot.seq, state: newState,
         legalActionsByObject: snapshot.legalResult.legalActionsByObject,

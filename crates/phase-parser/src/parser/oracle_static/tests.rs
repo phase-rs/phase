@@ -26530,12 +26530,15 @@ fn no_maximum_hand_size_and_loss_exemption_emits_both_statics() {
     }
 }
 
-/// CR 611.3a + CR 704.5a: Pact Weapon (verbatim line) protects only while it is
-/// attached to a creature.
+/// CR 611.3a + CR 704.5a: Pact Weapon (verbatim line, self-reference normalized
+/// as in the full pipeline) protects only while it is attached to a creature.
 #[test]
 fn conditional_loss_exemption_keeps_its_condition() {
-    let text = "As long as this Equipment is attached to a creature, you don't lose the game for having 0 or less life.";
-    let defs = parse_static_line_multi(text);
+    let text = crate::parser::oracle_util::normalize_card_name_refs(
+        "As long as this Equipment is attached to a creature, you don't lose the game for having 0 or less life.",
+        "Pact Weapon",
+    );
+    let defs = parse_static_line_multi(&text);
     assert_eq!(defs.len(), 1, "{defs:?}");
     assert_eq!(
         defs[0].mode,
@@ -26546,7 +26549,10 @@ fn conditional_loss_exemption_keeps_its_condition() {
         defs[0].condition,
         Some(StaticCondition::SourceAttachedToCreature)
     );
-    assert_eq!(defs[0].description.as_deref(), Some(text));
+    assert_eq!(
+        defs[0].description.as_deref(),
+        Some("As long as ~ is attached to a creature, you don't lose the game for having 0 or less life.")
+    );
 }
 
 /// CR 704.5a + CR 101.2: a line this parser does not know in full yields neither

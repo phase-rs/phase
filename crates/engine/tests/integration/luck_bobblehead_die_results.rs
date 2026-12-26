@@ -21,7 +21,7 @@ use engine::types::ability::{DieRollModifier, Effect, EffectKind, QuantityExpr};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
-use engine::types::game_state::{CastPaymentMode, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, GameRng, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -69,6 +69,20 @@ fn board(
     let mut runner = scenario.build();
     add_mana(&mut runner, ManaType::Colorless, 1);
     (runner, source)
+}
+
+/// [`board`] for any seed, parsing the cards and building the board only once.
+fn seeded_boards(
+    bobbleheads: usize,
+    extra: impl FnOnce(&mut GameScenario),
+) -> impl Fn(u64) -> (GameRunner, ObjectId) {
+    let (built, source) = board(0, bobbleheads, extra);
+    move |seed| {
+        let mut state = built.state().clone();
+        state.rng_seed = seed;
+        state.rng = GameRng::seed_from_u64(seed);
+        (GameRunner::from_state(state), source)
+    }
 }
 
 /// The post-modifier results of every surviving die, in roll order.
@@ -149,8 +163,7 @@ fn find_seed(what: &str, accept: impl Fn(u64) -> bool) -> u64 {
         .unwrap_or_else(|| panic!("no seed found for {what}"))
 }
 
-fn rolled(seed: u64, bobbleheads: usize) -> Vec<u8> {
-    let (mut runner, source) = board(seed, bobbleheads, |_| {});
+fn rolled((mut runner, source): (GameRunner, ObjectId)) -> Vec<u8> {
     die_results(&activate(&mut runner, source))
 }
 
@@ -159,9 +172,12 @@ fn rolled(seed: u64, bobbleheads: usize) -> Vec<u8> {
 /// under P0's control. Before the fix the ability rolled no dice at all.
 #[test]
 fn rolls_one_die_per_bobblehead_and_creates_a_tapped_treasure_per_even_result() {
+    let boards = seeded_boards(3, |_| {});
     for (what, wants_evens) in [("some even result", true), ("no even result", false)] {
-        let seed = find_seed(what, |seed| (evens(&rolled(seed, 3)) > 0) == wants_evens);
-        let (mut runner, source) = board(seed, 3, |_| {});
+        let seed = find_seed(what, |seed| {
+            (evens(&rolled(boards(seed))) > 0) == wants_evens
+        });
+        let (mut runner, source) = boards(seed);
         let events = activate(&mut runner, source);
         let results = die_results(&events);
         assert_eq!(results.len(), 3, "one die per Bobblehead: {results:?}");
@@ -196,8 +212,9 @@ fn counts_only_bobbleheads_the_activator_controls() {
 /// R3. CR 706.4 + CR 104.2b: exactly seven 6s wins the game.
 #[test]
 fn rolling_exactly_seven_sixes_wins_the_game() {
-    let seed = find_seed("exactly seven 6s", |seed| sixes(&rolled(seed, 20)) == 7);
-    let (mut runner, source) = board(seed, 20, |_| {});
+    let boards = seeded_boards(20, |_| {});
+    let seed = find_seed("exactly seven 6s", |seed| sixes(&rolled(boards(seed))) == 7);
+    let (mut runner, source) = boards(seed);
     let events = activate(&mut runner, source);
     let results = die_results(&events);
     assert_eq!(results.len(), 20);
@@ -214,9 +231,12 @@ fn rolling_exactly_seven_sixes_wins_the_game() {
 /// the win was unconditional once the roll parsed.
 #[test]
 fn rolling_six_or_eight_sixes_does_not_win() {
+    let boards = seeded_boards(20, |_| {});
     for count in [6, 8] {
-        let seed = find_seed("six or eight 6s", |seed| sixes(&rolled(seed, 20)) == count);
-        let (mut runner, source) = board(seed, 20, |_| {});
+        let seed = find_seed("six or eight 6s", |seed| {
+            sixes(&rolled(boards(seed))) == count
+        });
+        let (mut runner, source) = boards(seed);
         let events = activate(&mut runner, source);
         let results = die_results(&events);
         assert_eq!(results.len(), 20);
@@ -261,14 +281,16 @@ fn token_replacements(scenario: &mut GameScenario) {
 /// after it still reads this roll's results.
 #[test]
 fn win_gate_reads_the_results_across_a_replacement_ordering_choice() {
+    let boards = seeded_boards(20, |_| {});
+    let replaced = seeded_boards(20, token_replacements);
     for wants_win in [true, false] {
         let seed = find_seed("a replacement-ordered roll", |seed| {
-            let results = rolled(seed, 20);
+            let results = rolled(boards(seed));
             // An odd Treasure count makes Halving Season's rounding depend on
             // the order, so the engine asks instead of ordering silently.
             (sixes(&results) == 7) == wants_win && evens(&results) % 2 == 1
         });
-        let (mut runner, source) = board(seed, 20, token_replacements);
+        let (mut runner, source) = replaced(seed);
         let events = activate(&mut runner, source);
         let results = die_results(&events);
         assert_eq!((sixes(&results) == 7), wants_win, "{results:?}");
@@ -294,15 +316,15 @@ fn win_gate_reads_the_results_across_a_replacement_ordering_choice() {
 /// ignored; the ignored roll is not a result, even when it is even.
 #[test]
 fn an_ignored_roll_creates_no_treasure() {
-    let barbarian = |scenario: &mut GameScenario| {
+    let boards = seeded_boards(3, |scenario| {
         scenario.add_enchantment_from_oracle(P0, "Barbarian Class", BARBARIAN_CLASS_L1);
-    };
+    });
     let seed = find_seed("an even ignored roll", |seed| {
-        let (mut runner, source) = board(seed, 3, barbarian);
+        let (mut runner, source) = boards(seed);
         let events = activate(&mut runner, source);
         ignored_results(&events).first().is_some_and(|r| r % 2 == 0)
     });
-    let (mut runner, source) = board(seed, 3, barbarian);
+    let (mut runner, source) = boards(seed);
     let events = activate(&mut runner, source);
     let results = die_results(&events);
     let ignored = ignored_results(&events);
@@ -365,15 +387,15 @@ fn activate_to_prompt(runner: &mut GameRunner, source: ObjectId) -> Vec<GameEven
 /// lowest roll is even, so counting the ignored roll would add a Treasure.
 #[test]
 fn an_ignored_roll_chosen_at_a_tie_prompt_creates_no_treasure() {
-    let barbarian = |scenario: &mut GameScenario| {
+    let boards = seeded_boards(3, |scenario| {
         scenario.add_enchantment_from_oracle(P0, "Barbarian Class", BARBARIAN_CLASS_L1);
-    };
+    });
     let seed = find_seed("an even tied-lowest roll", |seed| {
-        let (mut runner, source) = board(seed, 3, barbarian);
+        let (mut runner, source) = boards(seed);
         activate_to_prompt(&mut runner, source);
         tie_prompt(&runner).is_some_and(|(results, tied)| results[tied[0]] % 2 == 0)
     });
-    let (mut runner, source) = board(seed, 3, barbarian);
+    let (mut runner, source) = boards(seed);
     let mut events = activate_to_prompt(&mut runner, source);
     let (naturals, tied) = tie_prompt(&runner).expect("reach guard: the tie prompt opens");
     assert_eq!(
@@ -418,7 +440,8 @@ fn an_ignored_roll_chosen_at_a_tie_prompt_creates_no_treasure() {
 /// spell starts resolving, or on rolling zero dice) is enough for it to pass.
 #[test]
 fn a_later_zero_dice_roll_reads_no_earlier_results() {
-    let seed = find_seed("some even result", |seed| evens(&rolled(seed, 1)) > 0);
+    let boards = seeded_boards(1, |_| {});
+    let seed = find_seed("some even result", |seed| evens(&rolled(boards(seed))) > 0);
     let mut victim = ObjectId(0);
     let mut murder = ObjectId(0);
     let (mut runner, source) = board(seed, 1, |scenario| {
