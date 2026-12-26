@@ -14534,6 +14534,7 @@ mod tests {
                     });
                     if matches!(leg, Leg::ScopedRider) {
                         let event = GameEvent::DamageDealt {
+                            damage_batch_id: Default::default(),
                             source_id: absent_source,
                             target: TargetRef::Player(PlayerId(3)),
                             amount: 1,

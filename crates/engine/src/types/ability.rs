@@ -2645,6 +2645,12 @@ pub struct SpellContext {
     /// The damage instruction that owns this suspended result or delivery node.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub damage_delivery_owner: Option<DamageDeliveryOwnerId>,
+    /// Display identity retained by this node while its damage batch is paused.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::types::display_only::DisplayOnly::is_none"
+    )]
+    pub damage_batch_id: crate::types::display_only::DisplayOnly<Option<u32>>,
     /// CR 400.7 + CR 614.5 + CR 615.8: the parser-produced targeted fan-out
     /// instruction whose noncombat damage batch is still in flight. This is
     /// carried with a parked/resumed node instead of being re-derived from a

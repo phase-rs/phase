@@ -8,7 +8,7 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
-use engine::types::game_state::WaitingFor;
+use engine::types::game_state::{DamageKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{parse_mtgjson_mana_cost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -90,7 +90,7 @@ fn player_target_sweeps_only_their_creatures_including_hexproof() {
             is_combat,
             ..
         } if *id == protected
-            && hits.get().iter().map(|hit| (hit.source_id, hit.amount)).eq([(fury, 1)])
+            && hits.get().iter().map(|hit| (hit.source_id, hit.amount, hit.kind, hit.ended)).eq([(fury, 1, Some(DamageKind::Noncombat), Some(1))])
             && *is_combat.get() == Some(false)
     )));
 }

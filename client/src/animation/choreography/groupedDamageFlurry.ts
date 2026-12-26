@@ -5,6 +5,7 @@ import {
 } from "../types.ts";
 import type { Choreography, Point } from "../presenters/types.ts";
 import { lifePopShows } from "../lifePop.ts";
+import { showPreventionShield } from "./preventionShield.ts";
 
 export const presentGroupedDamageFlurry: Choreography = (effect, context) => {
   const { event } = effect;
@@ -22,7 +23,10 @@ export const presentGroupedDamageFlurry: Choreography = (effect, context) => {
   // The card layer draws its own burst; Classic's is drawn as the hit lands.
   let drawnByLayer = false;
 
+  const hurts = total_damage > 0;
   const land = landings.registerHit(effect, () => {
+    showPreventionShield(context, { Player: player_id }, effect);
+    if (!hurts) return;
     audioManager.playSfx("DamageDealt");
     if (!lifePopShows(stepEffects, player_id)) classic.spawnFloat(to, -total_damage, "#ef4444");
 
@@ -44,6 +48,10 @@ export const presentGroupedDamageFlurry: Choreography = (effect, context) => {
     return;
   }
   classic.particles.damageFlurry(origins, to, hit_count, total_damage, impactDelay);
+  if (!hurts) {
+    landOnTimer();
+    return;
+  }
   // Whichever draws the impact reports it: the layer on its own frame, else
   // the timer the Classic cue runs on.
   drawnByLayer = true;

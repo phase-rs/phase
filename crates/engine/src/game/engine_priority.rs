@@ -1658,8 +1658,9 @@ mod tests {
 
     fn minimal_pending_replacement(proposed: ProposedEvent) -> PendingReplacement {
         PendingReplacement {
+            damage_batch_id: Default::default(),
             damage_delivery_owner: None,
-            settled_damage_guards: Vec::new(),
+            settled_damage_guards: Default::default(),
             proposed,
             token_substitute: None,
             sacrifice_provenance: None,
@@ -1964,6 +1965,7 @@ mod tests {
         // Guard 1: parked combat damage batch owns delayed triggers; pipeline must skip.
         let (mut combat_state, mut combat_events) = make_state(20);
         combat_state.pending_combat_lifelink = Some(Box::new(PendingCombatLifelink {
+            damage_batch_id: Default::default(),
             remaining: VecDeque::new(),
             staged_gains: Vec::new(),
             awaiting_staged_gain: false,

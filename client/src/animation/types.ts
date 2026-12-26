@@ -99,6 +99,13 @@ export interface StepEffect {
    *  the pre-event state. Absent for non-combat damage and for calls with no
    *  pre-event state (today's fixed slam). */
   strikeBand?: CombatStrikeBand;
+  /** The amount of each shield this hit shows, in order. The hit's own amount is what was dealt: 0 when
+   *  all of it was prevented, and then it swings but hurts nothing (`withPreventedHits`). */
+  prevented?: readonly number[];
+  /** How long each of its shields has before the next one on the same target, before pace; absent when none follows in its batch (`shareShieldTime`). */
+  shieldMs?: number;
+  /** Shields with the same number land together, so they take turns; a later hit's take the place of an earlier one's once those could be read (`shareShieldTime`). */
+  shieldHit?: number;
 }
 
 export interface AnimationStep {
@@ -277,7 +284,7 @@ function latestOf(effects: readonly StepEffect[], ms: (effect: StepEffect) => nu
 
 /** When `effect`'s damage visibly lands, or 0 for an effect that is not damage.
  *  A struck permanent takes as long to reach as a struck player. */
-function damageLandingMs(effect: StepEffect, causeState: GameState | null): number {
+export function damageLandingMs(effect: StepEffect, causeState: GameState | null): number {
   const { event, strikeBand } = effect;
   if (event.type === "DamageDealt" && !("Player" in event.data.target)) {
     return damageFlightMs(event, causeState, strikeBand);

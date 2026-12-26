@@ -46,6 +46,8 @@ export const GAME_Z = {
   handLifted: 31,
   /** A carried hand card, above the docked slim bar and below modals. */
   handDrag: 45,
+  /** What a hit was stopped by: readable over the dust, sparks and arrows of the hit itself. */
+  preventionShield: 46,
   modal: 50,
   floatingOverlay: 60,
   nestedDialog: 70,
@@ -64,6 +66,7 @@ export const GAME_Z_LAYER = {
   boardOverlay: "z-[38]",
   dialogHost: "z-40",
   handDrag: "z-[45]",
+  preventionShield: "z-[46]",
   modal: "z-50",
   floatingOverlay: "z-[60]",
   mobileHeldCard: "z-[180]",

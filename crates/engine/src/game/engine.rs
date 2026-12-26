@@ -33099,6 +33099,7 @@ mod damage_history_priority_cost_tests {
                 )),
                 condition: None,
                 trigger_event: Some(GameEvent::DamageDealt {
+                    damage_batch_id: Default::default(),
                     source_id: source,
                     source_incarnation: Some(incarnation),
                     target_incarnation: None,

@@ -48565,6 +48565,7 @@ mod sacrifice_cost_context_identity_tests {
             );
         }
         runner.state_mut().current_trigger_event = Some(GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Object(fodder),
             amount: 1,

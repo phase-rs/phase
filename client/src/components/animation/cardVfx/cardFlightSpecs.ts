@@ -214,6 +214,8 @@ export interface CardFlightSpecContext {
   draw?: DrawPresentation;
   quietRemoval?: QuietRemovalTiming | null;
   reportedBattlefieldExit?: Zone | null;
+  /** The amounts of the shields a hit shows (`StepEffect.prevented`). */
+  prevented?: readonly number[];
   quietRemovalPacing?: number;
   removalSignal?: AbortSignal;
   removalBounds?: PresentingBounds;

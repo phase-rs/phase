@@ -2047,6 +2047,7 @@ mod tests {
             Zone::Battlefield,
         );
         state.current_trigger_event = Some(GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: kain,
             target: TargetRef::Player(PlayerId(1)),
             amount: 2,
@@ -2127,6 +2128,7 @@ then lose that much life.";
             Zone::Battlefield,
         );
         state.current_trigger_event = Some(GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: kain,
             target: TargetRef::Player(PlayerId(1)),
             amount: 2,
