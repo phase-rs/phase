@@ -8568,7 +8568,7 @@ enum CombatClauseKind {
 /// bound to an earlier instruction's target, or "one of those creatures" bound to the
 /// creature targets an earlier instruction announced, gives `AnaphoricTarget`. A self-reference, or a
 /// pronoun whose antecedent is the source, gives `Source`. Any other antecedent, or none,
-/// has no subject, and the clause stays unconsumed for the swallow audit.
+/// has no subject, and the clause stays unconsumed.
 fn resolve_relation_subject(
     word: CombatRelationSubjectWord,
     kind: CombatClauseKind,
@@ -8631,8 +8631,9 @@ fn resolve_relation_subject(
 ///
 /// A `SelfName` subject anchors to the source outright; a bare "it" or "that
 /// creature" binds per `resolve_relation_subject`, otherwise the clause is left
-/// unconsumed for the swallow audit to report. `game::filter` evaluates both
-/// relations and every subject.
+/// unconsumed. The swallow audit reports the history and "blocked by" forms, not
+/// the active-voice ones. `game::filter` evaluates both relations and every
+/// subject.
 fn parse_combat_relation_suffix(text: &str, ctx: &ParseContext) -> Option<(FilterProp, usize)> {
     if let Ok((rest, clause)) = preceded(tag(" "), parse_block_history_clause).parse(text) {
         let HistoryPartner::Subject(word) = clause.partner else {
