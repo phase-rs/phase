@@ -42998,8 +42998,8 @@ fn parse_choose_filter_refuses_an_unread_restriction() {
     }
 }
 
-/// Every descriptor printed before "card from it" is read in full, so none of these cards is
-/// refused.
+/// Every printed descriptor before "card from it" except "a card other than a basic land"
+/// (Lobotomy, Double Cross) is read in full, so none of these cards is refused.
 #[test]
 fn parse_choose_filter_reads_every_printed_hand_descriptor() {
     for descriptor in [

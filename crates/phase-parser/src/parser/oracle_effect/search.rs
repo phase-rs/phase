@@ -916,9 +916,10 @@ pub(crate) fn parse_search_filter(text: &str, ctx: &mut ParseContext) -> TargetF
     parse_search_filter_fallback(type_word, suffix_text, is_basic, ctx)
 }
 
-/// [`parse_search_filter`] for a caller that offers cards by the filter: `None` when any of the
-/// text went unread, because the filter then admits cards the text excludes. The parse reports
-/// each unread part as a `TargetFallback`; those diagnostics stay on `ctx`.
+/// [`parse_search_filter`] for a caller that offers cards by the filter: `None` when the parse
+/// reports a `TargetFallback`, because the filter then admits cards the text excludes. Those
+/// diagnostics stay on `ctx`. Text that `search_filter_region` or a suffix sentinel cuts off is
+/// not reported.
 pub(super) fn parse_search_filter_in_full(
     text: &str,
     ctx: &mut ParseContext,
