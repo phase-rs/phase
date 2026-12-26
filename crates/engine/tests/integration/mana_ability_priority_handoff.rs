@@ -133,10 +133,11 @@ fn db() -> &'static CardDatabase {
 }
 
 fn priority_holder(runner: &GameRunner) -> Option<PlayerId> {
-    let WaitingFor::Priority { player } = runner.state().waiting_for else {
-        return None;
-    };
-    Some(player)
+    if let WaitingFor::Priority { player } = runner.state().waiting_for {
+        Some(player)
+    } else {
+        None
+    }
 }
 
 fn passes(runner: &GameRunner) -> BTreeSet<PlayerId> {
@@ -277,13 +278,11 @@ fn offered_mana_action(
         .flatten()
         .chain(flat.iter())
         .find(|action| {
-            let names_source = matches!(
+            let is_mana_action = matches!(
                 action,
-                GameAction::TapLandForMana { selection, .. }
-                    | GameAction::ActivateManaSource { selection }
-                    if selection.source.object_id == source
+                GameAction::TapLandForMana { .. } | GameAction::ActivateManaSource { .. }
             );
-            names_source && pick(action)
+            is_mana_action && action.source_object() == Some(source) && pick(action)
         })
         .cloned()
         .unwrap_or_else(|| {
