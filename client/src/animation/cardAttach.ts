@@ -56,9 +56,9 @@ export function isAttachedTo(state: GameState, viewing: ViewerInteraction | null
     : object.attached_to?.type === "Object" && object.attached_to.data === hostId;
 }
 
-/** A tile with attachments must move as a group on the board, not as a lone flight. */
-export function hasAttachedCards(state: GameState, id: ObjectId): boolean {
-  return state.objects[id].attachments.length > 0;
+/** A card with attachments of its own, or going onto a card that is itself attached, is left to the board. */
+export function isNested(state: GameState, id: ObjectId, hostId: ObjectId): boolean {
+  return state.objects[id].attachments.length > 0 || state.objects[hostId].attached_to != null;
 }
 
 type PowerToughnessEvent = Extract<GameEvent, { type: "PowerToughnessChanged" }>;
@@ -75,7 +75,7 @@ export function attachReadings(
   }
   if (!attach || !("Object" in attach.data.target)) return null;
   const { attachment_id: id, target: { Object: host } } = attach.data;
-  if (!isAttachedTo(after, viewing, id, host) || hasAttachedCards(after, id)) return null;
+  if (!isAttachedTo(after, viewing, id, host) || isNested(after, id, host)) return null;
   let left: ObjectId | undefined;
   let entering = false;
   for (const event of events) {
@@ -209,11 +209,11 @@ const easeOut = (t: number) => 1 - (1 - t) ** 3;
 const mix = (from: number, to: number, at: number) => from + (to - from) * at;
 const curve = (from: number, dip: number, to: number, at: number) =>
   (1 - at) ** 2 * from + 2 * (1 - at) * at * dip + at ** 2 * to;
-const mixPose = (from: AttachPose, to: AttachPose, at: number, angle = to.angleDeg): AttachPose => ({
+const mixPose = (from: AttachPose, to: AttachPose, at: number): AttachPose => ({
   x: mix(from.x, to.x, at),
   y: mix(from.y, to.y, at),
   w: mix(from.w, to.w, at),
-  angleDeg: mix(from.angleDeg, angle, at),
+  angleDeg: mix(from.angleDeg, to.angleDeg, at),
 });
 
 /** Half the height of the upright box around a turned card. */
@@ -227,7 +227,7 @@ function halfHeight({ w, h, angleDeg }: TileBox): number {
  * where they do in this frame. Without a `from` it only rises, from
  * `ATTACH_BELOW_MS` on.
  */
-export function attachFrame(from: AttachPose | null, host: TileBox, end: TileBox, clock: number, landingAngle = end.angleDeg): AttachFrame {
+export function attachFrame(from: AttachPose | null, host: TileBox, end: TileBox, clock: number): AttachFrame {
   const below: AttachPose = { ...end, y: host.y + halfHeight(host) + halfHeight(end) + GAP_PX };
   if (from && clock <= TRAVEL_MS) {
     const at = ease(clock / TRAVEL_MS);
@@ -248,7 +248,7 @@ export function attachFrame(from: AttachPose | null, host: TileBox, end: TileBox
   }
   const sunk = ease(Math.min(1, sinking / SINK_MS));
   return {
-    behind: { pose: mixPose(covered, end, sunk, landingAngle), opacity: 1 },
+    behind: { pose: mixPose(covered, end, sunk), opacity: 1 },
     front: { pose: { ...shown, w: shown.w * (1 - 0.12 * sunk) }, opacity: 1 - sunk },
   };
 }

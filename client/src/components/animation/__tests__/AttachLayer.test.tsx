@@ -252,7 +252,7 @@ function Board({ shown, hidden, glide, seat }: { shown: number; seat: number } &
         title={`box:${boxFor(object, objects)}`}
       >
         {attachments.slice(0, shown).map((one) => (
-          <div key={one.id} data-attach-peek="22" style={{ transform: object.tapped ? "rotate(-90deg)" : undefined }}>
+          <div key={one.id} data-attach-peek="22">
             {tileFor(one)}
           </div>
         ))}
@@ -289,6 +289,8 @@ const centreOf = (card: HTMLElement) => {
   const [x, y] = /translate\((-?[\d.]+)px, (-?[\d.]+)px\)/.exec(card.style.transform)!.slice(1).map(Number);
   return [x + Number.parseFloat(card.style.width) / 2, y + Number.parseFloat(card.style.height) / 2];
 };
+/** The angle painted on a flight card, in degrees. */
+const angleOf = (card: HTMLElement) => Number(/rotate\((-?[\d.]+)deg\)/.exec(card.style.transform)?.[1]);
 const centre = () => centreOf(copy());
 const middle = ([x, y, w, h]: number[]) => [x + w / 2, y + h / 2];
 const expectCentre = ([x, y]: number[]) => {
@@ -608,8 +610,13 @@ describe("AttachLayer", () => {
     await loadImages(whole()!);
     await pass(900);
 
+    // Held below the host, in front of its tile, until the tile's picture arrives.
     expect(whole()!.style.opacity).toBe("1");
+    expectCentre([182, 445]);
     expect(seen()).toBe(false);
+    await pass(200);
+    expectCentre([182, 445]);
+    expect(whole()!.style.opacity).toBe("1");
 
     await loadImages(tile());
     await pass(200);
@@ -718,22 +725,9 @@ describe("AttachLayer", () => {
     expect(copy().querySelectorAll(".card-attach-face")).toHaveLength(1);
   });
 
-  it("moves an attachment from its old host to the new one", async () => {
-    await board(equipped(GIANT));
-    commit(equipped(BEARS), [unattached(GIANT), attached(BEARS)]);
-    await loadImages();
-    await pass(16);
-
-    const [x, ...rest] = HOST_BOXES[GIANT];
-    expectCentre(middle([x + 22, ...rest]));
-    await pass(1000);
-    expect(tile(BEARS).contains(glows()[0])).toBe(true);
-  });
-
-  it("takes off at the Equipment's painted angle under a tapped host", async () => {
+  it("takes off at the tapped host's summed angle and lands at the next host's", async () => {
     const giant = card(GIANT, "Hill Giant", { tapped: true, attachments: [CARD], power: 5 });
     await board(table(giant, card(CARD, SPLITTER, on(GIANT))));
-    expect(tile().parentElement?.style.transform).toBe("rotate(-90deg)");
 
     commit(equipped(), [unattached(GIANT), attached(BEARS)]);
     await loadImages();
@@ -741,7 +735,12 @@ describe("AttachLayer", () => {
 
     const [x, ...rest] = HOST_BOXES[GIANT];
     expectCentre(middle([x + 22, ...rest]));
-    expect(copy().style.transform).toContain("rotate(0deg)");
+    expect(angleOf(copy())).toBeCloseTo(90, 0);
+
+    await pass(480);
+    expect(angleOf(copy())).toBeCloseTo(0, 0);
+    await pass(600);
+    expect(tile(BEARS).contains(glows()[0])).toBe(true);
   });
 
   it("leaves the number to its ordinary step when a counter arrives with the attachment", () => {
@@ -776,21 +775,26 @@ describe("AttachLayer", () => {
     expect([box(GIANT), box(BEARS)]).toEqual(["3/3", "4/2"]);
   });
 
-  it("flies above the outer tile and shows an Aura in front of its immediate host", async () => {
+  it("leaves an Aura onto an attached host to the ordinary board", async () => {
     const equipment = card(SECOND, SPLITTER, on(BEARS));
     await board(table(equipment, card(CARD, PRODUCTION, { zone: "Stack" })));
     stackEntry();
-    commit(table(
+    const after = table(
       { ...equipment, attachments: [CARD] },
       card(CARD, PRODUCTION, on(SECOND)),
-    ), [entered("Stack"), attached(SECOND)]);
+    );
+    const events = [entered("Stack"), attached(SECOND)];
+    expect(attachReadings(events, after)).toBeNull();
+    expect(attachSteps(after, events)).toEqual(attachSteps(after, events, false));
+    commit(after, events);
     await loadImages();
-    await pass(16);
-    expect(clips(drawn()[0])).toBe("");
+    await pass(32);
 
-    await pass(500);
-    const { left, top, width, height } = tile(SECOND).getBoundingClientRect();
-    expectCentre([left + width / 2, top + height / 2]);
+    expectAtRest();
+    expect(whole()).toBeNull();
+    expect(tile(SECOND)).toContainElement(tile(CARD));
+    expect(box(BEARS)).toBe("4/2");
+    expect(seen()).toBe(true);
   });
 
   it("leaves the real tile in its place on each new host", async () => {
@@ -896,19 +900,19 @@ describe("AttachLayer", () => {
     expect(glows()).toHaveLength(1);
   });
 
-  it("sinks to the upright Equipment's angle under a tapped host", async () => {
+  it("takes off upright and lands at the tapped host's summed angle", async () => {
     const tapped = card(BEARS, "Grizzly Bears", { tapped: true });
     await board(table(tapped, card(CARD, SPLITTER)));
     commit(table({ ...tapped, attachments: [CARD] }, card(CARD, SPLITTER, on(BEARS))), [attached(BEARS)]);
     await loadImages();
-    await pass(544);
+    await pass(16);
+    expect(angleOf(copy())).toBeCloseTo(0, 0);
 
-    expect(copy().style.transform).toContain("rotate(90deg)");
-    expect(tile().parentElement?.style.transform).toBe("rotate(-90deg)");
+    await pass(528);
+    expect(angleOf(copy())).toBeCloseTo(90, 0);
     await pass(272);
     const sinking = drawn()[0].querySelector<HTMLElement>(".card-attach-card")!;
-    const angle = /rotate\((-?[\d.]+)deg\)/.exec(sinking.style.transform);
-    expect(Number(angle?.[1])).toBeCloseTo(0, 0);
+    expect(angleOf(sinking)).toBeCloseTo(90, 0);
     await pass(32);
     expect(seen()).toBe(true);
   });
@@ -1350,12 +1354,11 @@ describe("AttachLayer", () => {
   it("keeps the ordinary reading when a coalesced delivery also brings in Glorious Anthem", async () => {
     const anthem = card(SECOND, "Glorious Anthem");
     const opponent = card(GIANT, "Hill Giant", { owner: 1, controller: 1 });
-    await board(table(card(CARD, STRENGTH, { zone: "Stack" }), { ...anthem, zone: "Stack" }, opponent));
-    stackEntry();
-    const after = table(card(CARD, STRENGTH, on(BEARS)), anthem, opponent);
-    after.objects[BEARS] = { ...after.objects[BEARS], power: 4, toughness: 5 };
-    const change = reading(BEARS, 2, 3);
-    const events: GameEvent[] = [...RESOLVES, {
+    await board(table(card(CARD, SPLITTER), { ...anthem, zone: "Stack" }, opponent));
+    const after = table(card(CARD, SPLITTER, on(BEARS)), anthem, opponent);
+    after.objects[BEARS] = { ...after.objects[BEARS], power: 5, toughness: 3 };
+    const change = reading(BEARS, 3, 1);
+    const events: GameEvent[] = [attached(BEARS), {
       type: "ZoneChanged", data: { object_id: SECOND, from: "Stack", to: "Battlefield" },
     }, change];
     expect(stepReadings(attachSteps(after, events))).toEqual([change]);
@@ -1364,7 +1367,7 @@ describe("AttachLayer", () => {
     await pass(32);
 
     expect(drawn()).toHaveLength(1);
-    expect(box(BEARS)).toBe("4/5");
+    expect(box(BEARS)).toBe("5/3");
     expect(numbers()).toEqual([]);
   });
 

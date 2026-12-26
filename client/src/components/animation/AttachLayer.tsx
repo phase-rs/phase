@@ -16,8 +16,8 @@ import {
   attachFrame,
   attachReadings,
   cutAround,
-  hasAttachedCards,
   isAttachedTo,
+  isNested,
   type AttachFrame,
   type AttachPose,
 } from "../../animation/cardAttach.ts";
@@ -531,9 +531,7 @@ export function AttachLayer() {
       const outerBox = tileBox(outer);
       const host = move.full || hostTile === outer ? outerBox : tileBox(hostTile);
       const end = move.full ? { ...host, w: host.w * HIDDEN_SCALE, h: host.h * HIDDEN_SCALE } : tileBox(tile);
-      // The peek wrapper cancels its parent's resting rotation at each nesting level.
-      const landingAngle = move.full ? end.angleDeg : Number(tile.dataset.tapAngle ?? 0);
-      const { behind, front } = attachFrame(move.from, host, end, move.clock, landingAngle);
+      const { behind, front } = attachFrame(move.from, host, end, move.clock);
       const width = move.full ? outer.offsetWidth : move.art?.[0].width ?? tile.offsetWidth;
       const height = move.full ? outer.offsetHeight : move.art?.[0].height ?? tile.offsetHeight;
       // The untransformed compositor layer covers the larger endpoint at native
@@ -638,8 +636,6 @@ export function AttachLayer() {
         ? visibleAnimationImageSnapshot(old) : null;
       const snapshot = full ? paintedPermanentSnapshot(object) : entering;
       const from = tile ? tileBox(tile) : snapshot && departedStack ? stackCardPose(id) : null;
-      // As at landing, the peek wrappers cancel ancestor rotation.
-      if (from && tile) from.angleDeg = Number(tile.dataset.tapAngle ?? 0);
       const fromStack = from !== null && old.zone === "Stack";
       const move: Move = {
         id, incarnation: object.incarnation ?? 0,
@@ -711,8 +707,8 @@ export function AttachLayer() {
         if (event.type === "Melded") changing.add(event.data.object_id);
       }
       for (const [id, hostId] of hosts) {
-        // Leave face changes, melds and whole attachment groups to the board.
-        if (changing.has(id) || hasAttachedCards(after, id)) continue;
+        // Leave face changes, melds and nested attachments to the board.
+        if (changing.has(id) || isNested(after, id, hostId)) continue;
         const tile = findTurnTile({ id, incarnation: before.objects[id]?.incarnation ?? 0 });
         // A second effect on a held tile ends the first and just shows the card.
         if (interrupted.has(id) || (tile && covered.has(tile))) {
