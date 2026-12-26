@@ -1935,6 +1935,26 @@ fn a_restored_older_save_counters_the_cast_trigger_that_targeted() {
     }
 }
 
+/// A save the released v0.104.0 engine wrote with ward on top of Ulamog's cast
+/// trigger. Provenance: `ulamog_ward_v0_104_v5.json.provenance`.
+#[test]
+fn the_released_v0_104_ulamog_save_counters_the_cast_trigger() {
+    const SAVE: &str = include_str!("../fixtures/ulamog_ward_v0_104_v5.json");
+    assert!(!SAVE.contains("targeter"));
+    let (ulamog, cast_trigger) = (ObjectId(1), ObjectId(4));
+    let state = serde_json::from_str::<PersistedGameState>(SAVE)
+        .expect("the save decodes")
+        .into_game_state()
+        .expect("the save restores");
+    let mut runner = GameRunner::from_state(state);
+    assert_eq!(trigger_of(&runner, ulamog), cast_trigger);
+
+    let trace = decline_ward(&mut runner, P0);
+    assert!(!on_stack(&runner, cast_trigger));
+    assert!(on_stack(&runner, ulamog));
+    assert_eq!(trace.countered(), vec![cast_trigger]);
+}
+
 /// Restored while the unless payment is being asked, the prompt's own copy of
 /// the event names the cast trigger too.
 #[test]
