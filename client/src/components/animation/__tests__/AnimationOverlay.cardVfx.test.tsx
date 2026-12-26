@@ -224,7 +224,6 @@ beforeEach(() => {
     vfxQuality: "full",
     stackDockSide: "right",
     animationSpeedMultiplier: 1,
-    battlefieldCardDisplay: "art_crop",
   });
 });
 
