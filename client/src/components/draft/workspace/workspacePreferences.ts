@@ -456,6 +456,20 @@ export function withBuilderLayoutChoices(
     : { ...current, builderLayout: next.builderLayout, phoneBuilderLayout: next.phoneBuilderLayout };
 }
 
+/**
+ * Whether two preference sets arrange cards alike on both boards. Everything
+ * else in them -- a collapsed Pool, headers, scales, the builder layout -- only
+ * changes how the same arrangement is shown.
+ */
+export function sameBoardArrangement(left: DraftWorkspacePreferences, right: DraftWorkspacePreferences): boolean {
+  return left === right || (["deck", "sideboard"] as const).every((zone) => (
+    left[zone].sort === right[zone].sort
+    && left[zone].order === right[zone].order
+    && left[zone].columnCount === right[zone].columnCount
+    && left[zone].rows === right[zone].rows
+  ));
+}
+
 /** Hears layout choices saved by `saveDraftBuilderLayoutChoices`; returns the unsubscribe. */
 export function subscribeDraftBuilderLayoutChoices(listener: (choices: DraftBuilderLayoutChoices) => void): () => void {
   builderLayoutListeners.add(listener);

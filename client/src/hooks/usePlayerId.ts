@@ -45,6 +45,24 @@ function currentLocalPlayerId(): PlayerId {
   );
 }
 
+/**
+ * The decision owner a viewer answers for on a DeclareAttackers prompt:
+ * the binding whose authorized actor is the viewer, or null when the
+ * viewer holds none (not their share to stage). The engine publishes one
+ * scoped attacker list per living team member; the client looks the
+ * viewer's owner up in that map instead of filtering by controller, so a
+ * teammate sees their own creatures and a Mindslaver controller sees the
+ * controlled seat's.
+ */
+export function resolveDeclareAttackersOwner(
+  gameState: GameState | null | undefined,
+  playerId: PlayerId,
+): PlayerId | null {
+  if (gameState?.waiting_for?.type !== "DeclareAttackers") return null;
+  const bindings = gameState.derived?.declare_attackers_decision_bindings;
+  return bindings?.find((binding) => binding.authorized_actor === playerId)?.semantic_owner ?? null;
+}
+
 /** React hook: the seat this client occupies. Solo modes are seat 0 by
  *  construction; every mode that takes its seat off a wire reads the assignment
  *  the server, P2P host, or draft pod delivered. */

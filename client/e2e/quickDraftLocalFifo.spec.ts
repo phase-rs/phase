@@ -392,7 +392,7 @@ test("launches, resumes, and rebuilds the frozen Quick Draft printing rows", asy
   await dialog.getByRole("button", { name: "Add Forest", exact: true }).evaluate((button) => {
     for (let copy = 0; copy < 40; copy++) (button as HTMLButtonElement).click();
   });
-  await dialog.getByRole("button", { name: "Add Lands", exact: true }).click();
+  await dialog.getByRole("button", { name: "Done", exact: true }).click();
   await page.getByRole("button", { name: "Submit Deck", exact: true }).click();
   await page.getByRole("button", { name: /^Full Run/ }).click();
   await page.getByRole("button", { name: "Start Match", exact: true }).click();
