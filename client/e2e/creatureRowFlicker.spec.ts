@@ -147,12 +147,11 @@ async function loadBoard(page: Page, state: BoardState, viewport: { width: numbe
       },
     }));
   }, preferences);
-  await page.goto("/");
+  await page.goto("/", { waitUntil: "domcontentloaded" });
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
   await page.getByRole("textbox").fill(JSON.stringify(state));
   await page.getByRole("button", { name: "Load", exact: true }).click();
   await expect(page.getByTestId("player-area-0")).toBeVisible();
-  await page.getByRole("button", { name: "Dismiss", exact: true }).click({ timeout: 1500 }).catch(() => undefined);
 }
 
 const landscape = { width: 1920, height: 1080 };
@@ -174,6 +173,20 @@ async function prepareRestore(page: Page, state: BoardState) {
 
 function restore(page: Page) {
   return page.getByRole("button", { name: "Restore", exact: true }).dispatchEvent("click");
+}
+
+// Put the actual action buttons over a card to make the starting overlap independent of the dock.
+function placeRailOver(page: Page, cardSelector: string) {
+  return page.locator(railSelector).evaluate((rail: HTMLElement, cardSelector) => {
+    const faces = Array.from(document.querySelectorAll(cardSelector), (card) => card.getBoundingClientRect());
+    const face = faces.filter(({ width, height }) => width > 0 && height > 0)
+      .sort((first, second) => second.right - first.right)[0];
+    const panel = rail.querySelector(".corner-action-panel")!.getBoundingClientRect();
+    if (!face || !panel.width || !panel.height) throw new Error("The rail panel and card must be painted");
+    const x = (face.left + face.right - panel.left - panel.right) / 2;
+    const y = (face.top + face.bottom - panel.top - panel.bottom) / 2;
+    return rail.style.translate = `${x}px ${y}px`;
+  }, cardSelector);
 }
 
 type Trigger =
@@ -200,11 +213,11 @@ type BoardFrame = {
   footprintWidths: number[];
   flightVisible: boolean;
   drawLanded: boolean;
-  rows: RowGeometry[];
 };
 
 type BoardWatch = {
   frames: BoardFrame[];
+  rows: RowGeometry[];
   settled: boolean;
   aimedAtDrawnCard: boolean;
   changedAt: number | null;
@@ -250,6 +263,7 @@ function startBoardWatch(page: Page, trigger: Trigger, row = creatureRow) {
     let releasedAt: number | null = null;
     let flight: HTMLElement | undefined;
     let aimedAtDrawnCard = false;
+    let rows: RowGeometry[] = [];
     const moveRail = () => {
       if (movedAt !== null) return;
       movedAt = performance.now();
@@ -323,7 +337,7 @@ function startBoardWatch(page: Page, trigger: Trigger, row = creatureRow) {
         channel.port1.close();
         channel.port2.close();
         if (trigger.kind === "rail") Element.prototype.getBoundingClientRect = rect;
-        resolve({ frames, settled, aimedAtDrawnCard, changedAt, releasedAt });
+        resolve({ frames, rows, settled, aimedAtDrawnCard, changedAt, releasedAt });
       };
       startBudget = () => {
         if (!finished) timeout ??= window.setTimeout(() => finish(false), 12_000);
@@ -360,7 +374,11 @@ function startBoardWatch(page: Page, trigger: Trigger, row = creatureRow) {
         const railBox = rect.call(rail);
         const areaBox = rect.call(area);
         const railClear = railBox.width > 0 && railBox.left >= areaBox.right;
-        const geometry = Array.from(area.querySelectorAll<HTMLElement>("[data-rail-yield]"), (row) => {
+        const released = trigger.kind === "still" || (movedAt !== null && railClear && !padded
+          && (trigger.kind !== "draw" || (drawLanded && !flightVisible)));
+        // While a restore is pending, the recorder only consumes the room flags.
+        const waitingForRestore = (trigger.kind === "added" || trigger.kind === "removed") && !released;
+        const geometry = waitingForRestore ? [] : Array.from(area.querySelectorAll<HTMLElement>("[data-rail-yield]"), (row) => {
           const cards = Array.from(row.querySelectorAll<HTMLElement>("[data-permanent-card]"), (card): CardGeometry => {
             const { x, y, width, height } = rect.call(card);
             return { id: card.dataset.groupedIds ?? card.dataset.permanentCard!, layoutWidth: card.offsetWidth, box: [x, y, width, height] };
@@ -372,18 +390,17 @@ function startBoardWatch(page: Page, trigger: Trigger, row = creatureRow) {
             scroll: [row.scrollTop, row.scrollHeight],
           };
         });
+        rows = geometry.map(({ row }) => row);
         const lines = currentLane && trigger.kind === "rail" ? linesIn(currentLane) : "";
         frames.push({
           sinceMove, padded, railClear, lines, footprintWidths,
-          flightVisible, drawLanded, rows: geometry.map(({ row }) => row),
+          flightVisible, drawLanded,
         });
         footprintWidths = [];
         footprint = undefined;
         const picture = JSON.stringify([geometry.map(({ row, box, scroll }) => [
           row.paddingLeft, row.paddingRight, row.cards.map((card) => [card.id, card.layoutWidth, card.box.map(Math.round)]), box, scroll,
         ]), roundedBox(railBox), padded, lines]);
-        const released = trigger.kind === "still" || (movedAt !== null && railClear && !padded
-          && (trigger.kind !== "draw" || (drawLanded && !flightVisible)));
         if (picture !== previous || !currentLane?.offsetWidth || !released) {
           quietSince = time;
           quietFrames = 0;
@@ -420,10 +437,16 @@ async function finishBoardWatch(page: Page) {
 
 async function stableBoard(page: Page, row = creatureRow) {
   await startBoardWatch(page, { kind: "still" }, row);
-  return (await finishBoardWatch(page)).frames.at(-1)!;
+  const { frames, rows } = await finishBoardWatch(page);
+  return { padded: frames.at(-1)!.padded, rows };
 }
 
-async function waitForRoom(page: Page, row = creatureRow) {
+async function waitForRoom(page: Page, row = creatureRow, overlapCard?: string) {
+  if (overlapCard && await page.locator(row).getAttribute("data-rail-padded") === null) {
+    await expect(page.locator(overlapCard).first()).toBeVisible({ timeout: 5000 });
+    await expect(page.locator(`${railSelector} .corner-action-panel`)).toBeVisible({ timeout: 5000 });
+    await placeRailOver(page, overlapCard);
+  }
   await expect(page.locator(row)).toHaveAttribute("data-rail-padded", "", { timeout: 5000 });
   const before = await stableBoard(page, row);
   expect(before.padded, "the starting row still reserves rail room after settling").toBe(true);
@@ -461,7 +484,7 @@ test("the creature row does not flip back between line layouts when the rail mov
   await loadBoard(page, boardState(BOARD(24)), landscape);
   await waitForRoom(page);
   await startBoardWatch(page, { kind: "rail" });
-  const { frames } = await finishBoardWatch(page);
+  const { frames, rows } = await finishBoardWatch(page);
   const release = frames.findIndex(({ padded }) => !padded);
   expect(release, "the creature row released its room").toBeGreaterThan(0);
   expect(frames[release]?.railClear, "the rail was clear when the row released its room").toBe(true);
@@ -471,8 +494,7 @@ test("the creature row does not flip back between line layouts when the rail mov
   expect(layouts[0]).toContain("|");
   expect(layouts.at(-1), "the wider row chose different line breaks").not.toBe(layouts[0]);
   expect(new Set(layouts).size, `the row revisited a line layout: ${layouts.join(" -> ")}`).toBe(layouts.length);
-  const last = frames.at(-1)!;
-  const settledWidth = last.rows.flatMap(({ cards }) => cards).find(({ id }) => id === "1050")?.layoutWidth;
+  const settledWidth = rows.flatMap(({ cards }) => cards).find(({ id }) => id === "1050")?.layoutWidth;
   expect(settledWidth, "the settled creature has a measurable width").toBeGreaterThan(0);
   expect(frames[release].footprintWidths.length, "the release frame includes a footprint measurement").toBeGreaterThan(0);
   const measuredWidths = frames.slice(0, release + 1).flatMap(({ footprintWidths }) => footprintWidths);
@@ -481,28 +503,30 @@ test("the creature row does not flip back between line layouts when the rail mov
 });
 
 test("restoring one more creature keeps the row beside the rail until the board settles", async ({ page }) => {
-  await loadBoard(page, boardState(BOARD(24)), landscape);
-  await prepareRestore(page, boardState(BOARD(25)));
-  await waitForRoom(page);
-  await expect(page.locator(creature(1074))).toHaveCount(0);
-  await watchAction(page, { kind: "added", selector: creature(1074) }, () => restore(page));
-  await expect(page.locator(creature(1074))).toBeVisible({ timeout: 5000 });
+  // Both boards still exceed the fitted-row threshold of twelve distinct groups.
+  await loadBoard(page, boardState(BOARD(16)), landscape);
+  await prepareRestore(page, boardState(BOARD(17)));
+  await waitForRoom(page, creatureRow, `${creatureRow} [data-permanent-card]`);
+  await expect(page.locator(creature(1066))).toHaveCount(0);
+  await watchAction(page, { kind: "added", selector: creature(1066) }, () => restore(page));
+  await expect(page.locator(creature(1066))).toBeVisible({ timeout: 5000 });
   await expectRoomReleased(page, "restore");
 });
 
 test("restoring one fewer creature keeps the row beside the rail until the board settles", async ({ page }) => {
-  await loadBoard(page, boardState(BOARD(25)), landscape);
-  await prepareRestore(page, boardState(BOARD(24)));
-  await waitForRoom(page);
-  await expect(page.locator(creature(1074))).toBeVisible({ timeout: 5000 });
-  await watchAction(page, { kind: "removed", selector: creature(1074) }, () => restore(page));
-  await expect(page.locator(creature(1074))).toHaveCount(0, { timeout: 5000 });
+  await loadBoard(page, boardState(BOARD(17)), landscape);
+  await prepareRestore(page, boardState(BOARD(16)));
+  await waitForRoom(page, creatureRow, `${creatureRow} [data-permanent-card]`);
+  await expect(page.locator(creature(1066))).toBeVisible({ timeout: 5000 });
+  await watchAction(page, { kind: "removed", selector: creature(1066) }, () => restore(page));
+  await expect(page.locator(creature(1066))).toHaveCount(0, { timeout: 5000 });
   await expectRoomReleased(page, "restore");
 });
 
 function landState(played: boolean) {
-  const state = boardState([{ lands: 7, creatures: 12, tokens: 0, artifacts: 7, commander: true }, { lands: 3, creatures: 2, tokens: 0 }]);
-  for (const id of [1000, 1001, 1002, 1003]) state.objects[id].counters = {};
+  const state = boardState([{ lands: 8, creatures: 12, tokens: 0, artifacts: 7, commander: true }, { lands: 3, creatures: 2, tokens: 0 }]);
+  // Five identical lands already use one representative. Restoring another must keep that face.
+  for (const id of [1000, 1001, 1002, 1003, 1004]) state.objects[id].counters = {};
   if (played) {
     const id = state.players[0].hand.shift()!;
     Object.assign(state.objects[id], { zone: "Battlefield", counters: {} });
@@ -515,25 +539,13 @@ function landState(played: boolean) {
 
 test("restoring a land into an existing pile keeps the row beside the rail until the board settles", async ({ page }) => {
   const lands = `${viewer} [data-debug-label="Lands"]`;
-  const pile = `${lands} [data-grouped-ids~="1000"]`;
+  const pile = `${lands} [data-permanent-card][data-grouped-ids~="1000"]`;
   const played = `${pile}[data-grouped-ids~="5000"]`;
-  await loadBoard(page, landState(false), portrait);
+  await loadBoard(page, landState(false), portrait, { collapseLands: "off" });
   const row = `${viewer} [data-rail-yield]:has([data-debug-label="Lands"])`;
-  await expect(page.locator(pile)).toBeVisible({ timeout: 5000 });
-  await expect(page.locator(`${railSelector} .corner-action-panel`)).toBeVisible({ timeout: 5000 });
-  if (await page.locator(row).getAttribute("data-rail-padded") === null) {
-    // If the portrait dock is below the lands, place the rail over the pile first.
-    await page.locator(railSelector).evaluate((rail: HTMLElement, pileSelector) => {
-      const face = document.querySelector(pileSelector)!.getBoundingClientRect();
-      const panel = rail.querySelector(".corner-action-panel")!.getBoundingClientRect();
-      const x = (face.left + face.right - panel.left - panel.right) / 2;
-      const y = (face.top + face.bottom - panel.top - panel.bottom) / 2;
-      const transform = getComputedStyle(rail).transform;
-      rail.style.transform = `translate(${x}px, ${y}px) ${transform === "none" ? "" : transform}`;
-    }, pile);
-  }
   await prepareRestore(page, landState(true));
-  await waitForRoom(page, row);
+  await expect(page.locator(pile)).toBeVisible({ timeout: 5000 });
+  await waitForRoom(page, row, pile);
   const face = await page.locator(pile).getAttribute("data-permanent-card");
   await expect(page.locator(played)).toHaveCount(0);
   await watchAction(page, { kind: "added", selector: played }, () => restore(page), row);
@@ -575,8 +587,13 @@ async function expectCreatures(page: Page, seats: Seat[]) {
 test("restoring a smaller board gives it the same card sizes and rail room as a fresh load", async ({ page }) => {
   test.setTimeout(55_000);
   const remaining = boardState(BOARD(2));
-  await loadBoard(page, boardState(BOARD(24)), landscape);
+  const preferences = {
+    dismissedFlowHelpNudge: true, dismissedSandboxToolsNudge: true, dismissedReportCardNudge: true,
+  };
+  await loadBoard(page, boardState(BOARD(24)), landscape, preferences);
   await prepareRestore(page, remaining);
+  await expect(page.locator(`${railSelector} .corner-action-panel`)).toBeVisible({ timeout: 5000 });
+  const railPosition = await placeRailOver(page, `${creatureRow} [data-permanent-card]`);
   const crowded = (await waitForRoom(page)).rows;
   await expectCreatures(page, BOARD(24));
   await restore(page);
@@ -600,7 +617,8 @@ test("restoring a smaller board gives it the same card sizes and rail room as a 
 
   const fresh = await page.context().newPage();
   try {
-    await loadBoard(fresh, remaining, landscape);
+    await loadBoard(fresh, remaining, landscape, preferences);
+    await fresh.locator(railSelector).evaluate((rail: HTMLElement, position) => { rail.style.translate = position; }, railPosition);
     await expectCreatures(fresh, BOARD(2));
     const expected = (await stableBoard(fresh)).rows;
     await expectCreatures(fresh, BOARD(2));
