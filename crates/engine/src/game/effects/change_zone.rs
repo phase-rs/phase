@@ -16815,6 +16815,61 @@ mod tests {
         );
     }
 
+    /// CR 608.2c + CR 609.3: only an at-random pick that finds no card records the
+    /// missing referent. A chosen pick from the same empty hand leaves it unset, and so
+    /// does a random pick that exiles a card.
+    #[test]
+    fn only_an_empty_random_pick_records_a_missing_referent() {
+        for (mode, cards, missing) in [
+            (
+                TargetSelectionMode::Random,
+                0,
+                Some(ParentTargetMissingReason::ChooseFromZone),
+            ),
+            (TargetSelectionMode::Chosen, 0, None),
+            (TargetSelectionMode::Random, 1, None),
+        ] {
+            let mut state = GameState::new_two_player(42);
+            for card in 0..cards {
+                create_object(
+                    &mut state,
+                    CardId(9750 + card),
+                    PlayerId(0),
+                    "Hand Card".to_string(),
+                    Zone::Hand,
+                );
+            }
+            let filter = card_leg(
+                Some(ControllerRef::You),
+                vec![FilterProp::InZone { zone: Zone::Hand }],
+            );
+            let mut ability = performer_test_pick_exile(
+                Some(Zone::Hand),
+                filter,
+                PlayerId(0),
+                LibraryInstructionActor::default(),
+            );
+            ability.target_selection_mode = mode;
+            let mut events = Vec::new();
+            resolve(&mut state, &ability, &mut events).expect("the pick resolves");
+
+            let ctx = format!("{mode:?} from {cards} card(s)");
+            assert_eq!(state.exile.len() as u64, cards, "{ctx}");
+            assert_eq!(state.last_effect_count, Some(cards as i32), "{ctx}");
+            assert!(
+                events.iter().any(|event| matches!(
+                    event,
+                    GameEvent::EffectResolved {
+                        kind: EffectKind::ChangeZone,
+                        ..
+                    }
+                )),
+                "{ctx}"
+            );
+            assert_eq!(state.last_parent_target_missing_reason, missing, "{ctx}");
+        }
+    }
+
     /// CR 701.23b + CR 609.3 + CR 608.2c: after a search that found nothing, an inherited
     /// object's put step (`Any` from no zone or the library, `TrackedSet`) moves nothing and
     /// hands the miss on only to a targetless, not-illegal sub of a put without

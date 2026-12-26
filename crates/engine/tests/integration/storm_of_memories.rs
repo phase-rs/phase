@@ -9,10 +9,11 @@
 //! at-random pick finds no card there is no "it", so "you may cast it" must not
 //! be offered. A Storm copy that takes the only eligible card leaves the
 //! original spell in exactly that position. Rona, Tolarian Obliterator reaches
-//! the same pick from a hand instead of a graveyard.
+//! the same pick from a hand instead of a graveyard; Sin, Spira's Punishment
+//! copies "that card" instead of casting it.
 //!
-//! Every card is the printed one: the fillers and Rona come from the card
-//! fixture, Storm of Memories is built from its verbatim Oracle text.
+//! Every card is the printed one: Storm of Memories is built from its verbatim
+//! Oracle text, the other cards come from the card fixture.
 
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{CastOutcome, GameRunner, GameScenario, P0, P1};
@@ -27,7 +28,7 @@ use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
-use crate::support::shared_card_db;
+use crate::support::{assert_complete, shared_card_db};
 
 const STORM_OF_MEMORIES: &str = "Storm (When you cast this spell, copy it for each spell cast before it this turn.)\nExile an instant or sorcery card with mana value 3 or less from your graveyard at random. You may cast it without paying its mana cost. If that spell would be put into a graveyard, exile it instead.";
 
@@ -42,7 +43,12 @@ fn card(s: &mut GameScenario, player: PlayerId, name: &str, zone: Zone) -> Objec
 
 /// P0's precombat main phase, both pools funded, and cards for Revitalize to draw.
 fn table() -> GameScenario {
-    let mut s = GameScenario::new();
+    seeded_table(42)
+}
+
+/// [`table`] with the game's random number generator seeded with `seed`.
+fn seeded_table(seed: u64) -> GameScenario {
+    let mut s = GameScenario::new_n_player(2, seed);
     s.at_phase(Phase::PreCombatMain);
     for player in [P0, P1] {
         let mana = [
@@ -84,7 +90,7 @@ fn zone(r: &GameRunner, id: ObjectId) -> Zone {
 
 #[track_caller]
 fn assert_settled(r: &GameRunner) {
-    assert!(r.state().stack.is_empty(), "{:?}", r.state().stack);
+    assert_complete(r.state());
     assert!(
         matches!(
             r.state().waiting_for,
@@ -181,6 +187,38 @@ fn exiles_an_eligible_card_casts_it_free_and_exiles_the_spell() {
     assert_eq!(zone(&r, storm), Zone::Graveyard);
 }
 
+/// "At random": the game's random number generator makes the pick, not the order of
+/// the graveyard. The mana value 3 card is picked under one seed and the mana value
+/// 2 card under the other, on the same board.
+#[test]
+fn the_pick_is_random_and_takes_a_mana_value_three_card() {
+    let play = |seed: u64| {
+        let mut s = seeded_table(seed);
+        let storm = storm_in_hand(&mut s);
+        let revitalize = card(&mut s, P0, "Revitalize", Zone::Graveyard);
+        let divination = card(&mut s, P0, "Divination", Zone::Graveyard);
+        let mut r = s.build();
+        cast_to_optional(&mut r, storm);
+        (r, revitalize, divination)
+    };
+
+    let (r, revitalize, divination) = play(3);
+    assert_offered(&r, revitalize);
+    assert_eq!(zone(&r, divination), Zone::Graveyard);
+
+    let (mut r, revitalize, divination) = play(2);
+    assert_offered(&r, divination);
+    assert_eq!(zone(&r, revitalize), Zone::Graveyard);
+    let hand = r.state().players[0].hand.len();
+    decide(&mut r, true);
+    r.advance_until_stack_empty();
+
+    assert_settled(&r);
+    assert_eq!(r.state().players[0].hand.len(), hand + 2);
+    assert_eq!(zone(&r, divination), Zone::Exile);
+    assert_eq!(zone(&r, revitalize), Zone::Graveyard);
+}
+
 /// CR 702.40a: two spells cast before it make two copies. Each copy and the
 /// original picks its own card, and the spell cast from one pick resolves before
 /// the next pick ("those spells will each resolve before more copies of Storm of
@@ -246,8 +284,9 @@ fn each_storm_copy_picks_and_resolves_its_own_card() {
     );
 }
 
-/// "If that spell would be put into a graveyard, exile it instead" covers a
-/// countered spell (CR 614.1a).
+/// A countered spell is put into its owner's graveyard (CR 701.6a), so "If that
+/// spell would be put into a graveyard, exile it instead" replaces that move
+/// (CR 614.1a).
 #[test]
 fn a_countered_free_cast_is_exiled() {
     let mut s = table();
@@ -347,11 +386,13 @@ fn a_card_with_no_legal_target_is_exiled_but_not_offered() {
     assert_eq!(zone(&r, storm), Zone::Graveyard);
 }
 
-/// CR 608.2d: with an empty graveyard nothing is exiled, so no cast is offered.
+/// CR 608.2d: with an empty graveyard nothing is exiled, so no cast is offered. The
+/// eligible instant in P1's graveyard is not in "your graveyard".
 #[test]
 fn an_empty_graveyard_offers_no_cast() {
     let mut s = table();
     let storm = storm_in_hand(&mut s);
+    let opposing = card(&mut s, P1, "Revitalize", Zone::Graveyard);
     let mut r = s.build();
 
     let outcome = cast_to_optional(&mut r, storm);
@@ -359,6 +400,7 @@ fn an_empty_graveyard_offers_no_cast() {
 
     assert_settled(&r);
     assert_eq!(zone(&r, storm), Zone::Graveyard);
+    assert_eq!(zone(&r, opposing), Zone::Graveyard);
     assert!(r.state().exile.is_empty());
 }
 
@@ -464,4 +506,45 @@ fn rona_offers_the_land_exiled_from_the_damage_sources_controllers_hand() {
     assert_eq!(zone(&r, forest), Zone::Battlefield);
     assert_eq!(r.state().objects[&forest].controller, P0);
     assert_eq!(r.state().objects[&forest].owner, P1);
+}
+
+/// "Exile a permanent card from your graveyard at random, then create a tapped token
+/// that's a copy of that card": with no permanent card in the graveyard there is no
+/// "that card", so no token is made. A creature card there is what makes one.
+#[test]
+fn sin_makes_no_token_when_the_graveyard_has_no_permanent_card() {
+    let play = |with_bears: bool| {
+        let mut s = table();
+        let sin = card(&mut s, P0, "Sin, Spira's Punishment", Zone::Hand);
+        let instant = card(&mut s, P0, "Revitalize", Zone::Graveyard);
+        let opposing = card(&mut s, P1, "Grizzly Bears", Zone::Graveyard);
+        if with_bears {
+            card(&mut s, P0, "Grizzly Bears", Zone::Graveyard);
+        }
+        let mut r = s.build();
+        let outcome = r.cast(sin).resolve();
+        assert_eq!(picks_resolved(outcome.events(), sin), 1);
+
+        assert_settled(&r);
+        assert_eq!(zone(&r, sin), Zone::Battlefield);
+        assert_eq!(zone(&r, instant), Zone::Graveyard);
+        assert_eq!(zone(&r, opposing), Zone::Graveyard);
+        let tokens: Vec<_> = r
+            .state()
+            .objects
+            .values()
+            .filter(|object| object.is_token)
+            .map(|token| (token.name.clone(), token.zone, token.tapped))
+            .collect();
+        (tokens, r.state().exile.len())
+    };
+
+    assert_eq!(
+        play(true),
+        (
+            vec![("Grizzly Bears".to_string(), Zone::Battlefield, true)],
+            1
+        )
+    );
+    assert_eq!(play(false), (vec![], 0));
 }

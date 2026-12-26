@@ -1,6 +1,7 @@
 //! Runtime witnesses for the nine rows released in batch 13. Each card lets a
-//! player cast a card from a graveyard and adds "If that spell would be put into
-//! [a / your / their] graveyard, exile it instead."
+//! player cast a card from a graveyard (Storm of Memories exiles it first and casts
+//! it from exile) and adds "If that spell would be put into [a / your / their]
+//! graveyard, exile it instead."
 //!
 //! Released: Arcane Heist; Efreet Flamepainter; Jace, Telepath Unbound; Sins of
 //! the Past; The Dawning Archaic; Victor Timely, Wily Tycoon; Vohar, Vodalian
@@ -28,6 +29,7 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{SpellStackToGraveyardReplacement, TargetRef};
 use engine::types::actions::{CastChoice, GameAction};
+use engine::types::confirmed_misparse::{ConfirmedMisparses, MisparseClass};
 use engine::types::game_state::{CastOfferKind, CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
@@ -35,7 +37,7 @@ use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
-use crate::support::shared_card_db;
+use crate::support::{assert_complete, shared_card_db};
 
 const VICTOR_TIMELY: &str = "When Victor Timely enters, you may cast target artifact, instant, or sorcery card with mana value 4 or less from your graveyard without paying its mana cost. If that spell would be put into your graveyard, exile it instead.";
 
@@ -62,9 +64,14 @@ fn mana(kind: ManaType, amount: usize) -> Vec<ManaUnit> {
 
 /// P0's precombat main phase with six Forests in each library.
 fn unfunded_table() -> GameScenario {
-    let mut s = GameScenario::new();
+    unfunded_table_for(&[P0, P1])
+}
+
+/// [`unfunded_table`] for `players`.
+fn unfunded_table_for(players: &[PlayerId]) -> GameScenario {
+    let mut s = GameScenario::new_n_player(players.len() as u8, 42);
     s.at_phase(Phase::PreCombatMain);
-    for player in [P0, P1] {
+    for &player in players {
         for _ in 0..6 {
             card(&mut s, player, "Forest", Zone::Library);
         }
@@ -100,7 +107,7 @@ fn pool(r: &GameRunner, player: PlayerId) -> usize {
 
 #[track_caller]
 fn assert_settled(r: &GameRunner) {
-    assert!(r.state().stack.is_empty(), "{:?}", r.state().stack);
+    assert_complete(r.state());
     assert!(
         matches!(
             r.state().waiting_for,
@@ -134,6 +141,37 @@ fn cast_free_and_resolve(r: &mut GameRunner, card: ObjectId) {
     assert_eq!(zone(r, card), Zone::Stack);
     assert_eq!(pool(r, P0), before, "cast without paying its mana cost");
     r.advance_until_stack_empty();
+}
+
+/// Cards that "target instant or sorcery card from your graveyard" can't target: a
+/// creature card in P0's graveyard and an instant in P1's.
+fn illegal_graveyard_cards(s: &mut GameScenario) {
+    card(s, P0, "Grizzly Bears", Zone::Graveyard);
+    card(s, P1, "Revitalize", Zone::Graveyard);
+}
+
+/// Cast `spell` and stop at its target prompt.
+#[track_caller]
+fn announce_spell(r: &mut GameRunner, spell: ObjectId) {
+    let card_id = r.state().objects[&spell].card_id;
+    r.act(GameAction::CastSpell {
+        object_id: spell,
+        card_id,
+        targets: vec![],
+        payment_mode: CastPaymentMode::Auto,
+    })
+    .expect("cast the spell");
+}
+
+/// Activate ability `ability_index` of `source` and stop at its target prompt.
+#[track_caller]
+fn announce_ability(r: &mut GameRunner, source: ObjectId, ability_index: usize) {
+    r.act(GameAction::ActivateAbility {
+        source_id: source,
+        ability_index,
+        payment_mode: CastPaymentMode::Auto,
+    })
+    .expect("activate the ability");
 }
 
 /// Attack P1 with `attacker` alone and stop when its attack is declared.
@@ -226,6 +264,29 @@ fn assert_permission_ends_with_the_turn(
     assert_eq!((r.life(P0), pool(r, P0)), (life + 3, 0));
     assert_eq!(zone(r, in_hand), Zone::Graveyard);
     assert_eq!(zone(r, permitted), Zone::Graveyard);
+}
+
+/// The nine released cards have no confirmed-misparse row; Emet-Selch keeps his.
+#[test]
+fn the_nine_rows_are_released_and_emet_selch_is_held() {
+    let committed = ConfirmedMisparses::committed();
+    for key in [
+        "arcane heist",
+        "efreet flamepainter",
+        "jace, telepath unbound",
+        "sins of the past",
+        "storm of memories",
+        "the dawning archaic",
+        "victor timely, wily tycoon",
+        "vohar, vodalian desecrator",
+        "wrexial, the risen deep",
+    ] {
+        assert_eq!(committed.class_of(key), None, "{key}");
+    }
+    assert_eq!(
+        committed.class_of("emet-selch of the third seat"),
+        Some(MisparseClass::DroppedQualifier)
+    );
 }
 
 // ---- Victor Timely, Wily Tycoon ----
@@ -339,6 +400,7 @@ fn the_dawning_archaic_exiles_the_card_it_cast_when_attacking() {
         .id();
     let blessing = card(&mut s, P0, "Chaplain's Blessing", Zone::Graveyard);
     let revitalize = card(&mut s, P0, "Revitalize", Zone::Graveyard);
+    illegal_graveyard_cards(&mut s);
     let mut r = s.build();
     let life = r.life(P0);
 
@@ -407,6 +469,7 @@ fn efreet_flamepainter_exiles_the_card_it_cast_and_leaves_the_declined_one() {
         .id();
     let blessing = card(&mut s, P0, "Chaplain's Blessing", Zone::Graveyard);
     let revitalize = card(&mut s, P0, "Revitalize", Zone::Graveyard);
+    illegal_graveyard_cards(&mut s);
     let mut r = s.build();
     let (life, opposing_life) = (r.life(P0), r.life(P1));
 
@@ -458,6 +521,40 @@ fn wrexial_casts_from_the_damaged_players_graveyard_and_exiles_the_card() {
     assert_eq!(zone(&r, own), Zone::Graveyard);
 }
 
+/// "That player's graveyard" is the damaged player's, not any opponent's: P2, who
+/// was dealt no damage, also has an instant and a sorcery card in their graveyard.
+#[test]
+fn wrexial_does_not_offer_the_undamaged_opponents_cards() {
+    let p2 = PlayerId(2);
+    let mut s = unfunded_table_for(&[P0, P1, p2]);
+    let wrexial = card(&mut s, P0, "Wrexial, the Risen Deep", Zone::Battlefield);
+    let blessing = card(&mut s, P1, "Chaplain's Blessing", Zone::Graveyard);
+    let revitalize = card(&mut s, P1, "Revitalize", Zone::Graveyard);
+    let undamaged =
+        ["Chaplain's Blessing", "Revitalize"].map(|name| card(&mut s, p2, name, Zone::Graveyard));
+    let mut r = s.build();
+    let life = [P0, P1, p2].map(|player| r.life(player));
+
+    attack(&mut r, wrexial);
+    r.combat_damage();
+    assert_eq!(
+        [P0, P1, p2].map(|player| r.life(player)),
+        [life[0], life[1] - 5, life[2]]
+    );
+    choose_target(&mut r, &[blessing, revitalize], revitalize);
+    r.advance_until_stack_empty();
+    cast_free_and_resolve(&mut r, revitalize);
+
+    assert_settled(&r);
+    assert_eq!(r.life(P0), life[0] + 3);
+    assert_eq!(zone(&r, revitalize), Zone::Exile);
+    assert_eq!(zone(&r, blessing), Zone::Graveyard);
+    assert_eq!(
+        undamaged.map(|id| zone(&r, id)),
+        [Zone::Graveyard, Zone::Graveyard]
+    );
+}
+
 // ---- Arcane Heist ----
 
 fn arcane_heist(s: &mut GameScenario) -> ObjectId {
@@ -482,14 +579,7 @@ fn arcane_heist_exiles_the_opponents_card_it_cast() {
     let mut r = s.build();
     let life = r.life(P0);
 
-    let card_id = r.state().objects[&heist].card_id;
-    r.act(GameAction::CastSpell {
-        object_id: heist,
-        card_id,
-        targets: vec![],
-        payment_mode: CastPaymentMode::Auto,
-    })
-    .expect("cast Arcane Heist");
+    announce_spell(&mut r, heist);
     choose_target(&mut r, &[blessing, revitalize], revitalize);
     r.advance_until_stack_empty();
     cast_free_and_resolve(&mut r, revitalize);
@@ -564,10 +654,13 @@ fn sins_of_the_past_exiles_the_card_cast_later_in_the_turn() {
     let sins = card(&mut s, P0, "Sins of the Past", Zone::Hand);
     let blessing = card(&mut s, P0, "Chaplain's Blessing", Zone::Graveyard);
     let revitalize = card(&mut s, P0, "Revitalize", Zone::Graveyard);
+    illegal_graveyard_cards(&mut s);
     let mut r = s.build();
     let life = r.life(P0);
 
-    r.cast(sins).target_object(revitalize).resolve();
+    announce_spell(&mut r, sins);
+    choose_target(&mut r, &[blessing, revitalize], revitalize);
+    r.advance_until_stack_empty();
     assert_settled(&r);
     assert_eq!(zone(&r, sins), Zone::Exile);
     assert_eq!(zone(&r, revitalize), Zone::Graveyard);
@@ -631,10 +724,13 @@ fn vohar_exiles_the_card_cast_with_his_sacrifice_ability() {
     let vohar = card(&mut s, P0, "Vohar, Vodalian Desecrator", Zone::Battlefield);
     let blessing = card(&mut s, P0, "Chaplain's Blessing", Zone::Graveyard);
     let revitalize = card(&mut s, P0, "Revitalize", Zone::Graveyard);
+    illegal_graveyard_cards(&mut s);
     let mut r = s.build();
     let life = r.life(P0);
 
-    r.activate(vohar, 1).target_object(revitalize).resolve();
+    announce_ability(&mut r, vohar, 1);
+    choose_target(&mut r, &[blessing, revitalize], revitalize);
+    r.advance_until_stack_empty();
     assert_settled(&r);
     assert_eq!(zone(&r, vohar), Zone::Graveyard);
     assert_eq!(zone(&r, revitalize), Zone::Graveyard);
@@ -674,10 +770,13 @@ fn jace_minus_three_exiles_the_card_cast_from_the_graveyard() {
     let jace = card(&mut s, P0, "Jace, Telepath Unbound", Zone::Battlefield);
     let blessing = card(&mut s, P0, "Chaplain's Blessing", Zone::Graveyard);
     let revitalize = card(&mut s, P0, "Revitalize", Zone::Graveyard);
+    illegal_graveyard_cards(&mut s);
     let mut r = s.build();
     let life = r.life(P0);
 
-    r.activate(jace, 1).target_object(revitalize).resolve();
+    announce_ability(&mut r, jace, 1);
+    choose_target(&mut r, &[blessing, revitalize], revitalize);
+    r.advance_until_stack_empty();
     assert_settled(&r);
     assert_eq!(r.state().objects[&jace].loyalty(Reader::Outside), Some(2));
     assert_eq!(zone(&r, revitalize), Zone::Graveyard);
