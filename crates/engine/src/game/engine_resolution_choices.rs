@@ -10567,6 +10567,13 @@ pub(super) fn handle_resolution_choice(
                 true,
             ) {
                 if let Some(frame) = state.active_ability_continuation_frame_mut() {
+                    if matches!(effect_kind, EffectKind::ChangeZone) {
+                        effects::become_copy::bind_moved_pick(
+                            &mut frame.pending.chain,
+                            source_id,
+                            &snapshot,
+                        );
+                    }
                     frame
                         .pending
                         .chain

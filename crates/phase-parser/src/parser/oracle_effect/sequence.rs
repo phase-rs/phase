@@ -9327,25 +9327,20 @@ pub(super) fn parse_dig_from_among(
         let before_milled = before_milled.trim();
         // CR 701.20a vs 701.20e: capture whether the stripped verb is "reveal"
         // (public) so the patch arm promotes the Dig to `reveal: true`.
-        let (after_put, prefix_optional, reveal_verb) = if let Ok((rest, is_reveal)) = alt((
-            value(false, tag::<_, _, OracleError<'_>>("you may put ")),
-            value(true, tag("you may reveal ")),
-            value(false, tag("you may return ")),
+        let (after_put, verb, prefix_optional) = alt((
+            parse_dig_keep_lead,
+            value((None, DigKeepVerb::Put), tag("puts ")),
         ))
         .parse(before_milled)
-        {
-            (rest, true, is_reveal)
-        } else if let Ok((rest, is_reveal)) = alt((
-            value(false, tag::<_, _, OracleError<'_>>("put ")),
-            value(false, tag("puts ")),
-            value(true, tag("reveal ")),
-            value(false, tag("return ")),
-        ))
-        .parse(before_milled)
-        {
-            (rest, false, is_reveal)
+        .map_or((before_milled, None, false), |(rest, (you_may, verb))| {
+            (rest, Some(verb), you_may.is_some())
+        });
+        let reveal_verb = verb == Some(DigKeepVerb::Reveal);
+        // CR 701.13a: "exile <n> ... milled this way" sends the pick to exile.
+        let destination = if verb == Some(DigKeepVerb::Exile) {
+            Some(Zone::Exile)
         } else {
-            (before_milled, false, false)
+            destination
         };
 
         // CR 701.17c: A mass quantifier ("put all/each creature cards milled this
@@ -9746,6 +9741,20 @@ pub(super) fn parse_exile_from_among_keep_clause(input: &str) -> OracleResult<'_
     let (input, _) = many_till(anychar, peek(parse_from_among_anaphor)).parse(input)?;
     let (input, _) = parse_from_among_anaphor(input)?;
     let (input, _) = opt(preceded(tag(" "), (parse_rest_anaphor, rest))).parse(input)?;
+    let (input, _) = opt(tag(".")).parse(input)?;
+    let (input, _) = eof(input)?;
+    Ok((input, ()))
+}
+
+/// CR 701.13a + CR 701.17c: "[you may] exile <count> <filter> ... milled this
+/// way" as a whole clause. All-consuming, so a tail or a clause that only
+/// mentions the milled cards ("when ... are milled this way, exile ...") is
+/// not read as the mill's own pick.
+fn parse_exile_milled_keep_clause(input: &str) -> OracleResult<'_, ()> {
+    let (input, _) =
+        verify(parse_dig_keep_lead, |(_, verb)| *verb == DigKeepVerb::Exile).parse(input)?;
+    let (input, _) = take_until("milled this way").parse(input)?;
+    let (input, _) = tag("milled this way").parse(input)?;
     let (input, _) = opt(tag(".")).parse(input)?;
     let (input, _) = eof(input)?;
     Ok((input, ()))
@@ -11371,6 +11380,10 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
         // Dig's keep so the picked card is the only one exiled and the following
         // "the exiled card" anaphor binds to it.
         Effect::Dig { .. } if parse_exile_from_among_keep_clause(lower.trim()).is_ok() => {
+            parse_dig_from_among(&lower, text, ctx)
+        }
+        // CR 701.17c + CR 608.2c: the same pick from the cards a `Mill` milled.
+        Effect::Mill { .. } if parse_exile_milled_keep_clause(lower.trim()).is_ok() => {
             parse_dig_from_among(&lower, text, ctx)
         }
         // "put the rest on the bottom" / "put them back" after Dig — sets
@@ -18197,6 +18210,38 @@ mod tests {
                 assert_eq!(**filter, TargetFilter::Any);
             }
             other => panic!("expected TrackedSetFiltered target, got {other:?}"),
+        }
+    }
+
+    /// SHAPE. CR 701.13a + CR 701.17c: "[you may] exile <a card> from among the
+    /// cards milled this way" after a mill is a pick into exile, optional only
+    /// with "you may".
+    #[test]
+    fn exile_from_among_the_milled_cards_after_a_mill() {
+        for (lead, optional) in [("Exile", false), ("You may exile", true)] {
+            let def = parse_effect_chain(
+                &format!(
+                    "Mill three cards. {lead} a creature card from among the cards milled this way."
+                ),
+                AbilityKind::Spell,
+            );
+            assert!(matches!(&*def.effect, Effect::Mill { .. }), "{def:?}");
+            let pick = def.sub_ability.as_deref().expect("a pick follows the mill");
+            let Effect::ChangeZone {
+                destination,
+                up_to,
+                target,
+                ..
+            } = &*pick.effect
+            else {
+                panic!("expected a ChangeZone pick, got {:?}", pick.effect);
+            };
+            assert_eq!(*destination, Zone::Exile, "{lead}");
+            assert_eq!(*up_to, optional, "{lead}");
+            assert!(
+                matches!(target, TargetFilter::TrackedSetFiltered { .. }),
+                "{lead}: {target:?}"
+            );
         }
     }
 
