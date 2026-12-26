@@ -13,12 +13,13 @@ use engine::game::game_object::AttachTarget;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{AbilityKind, EffectKind, TargetRef};
-use engine::types::actions::GameAction;
+use engine::types::actions::{GameAction, LearnOption};
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{CastPaymentMode, ReplacementChoiceKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
+use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -102,6 +103,20 @@ const HISTORIANS_WISDOM: &str =
     "Enchant artifact or creature\nWhen this Aura enters, if enchanted \
 permanent is a creature with the greatest power among creatures on the battlefield, draw a card.\n\
 As long as enchanted permanent is a creature, it gets +2/+1.";
+
+const RITE_OF_HARMONY: &str = "Whenever a creature or enchantment you control enters this turn, \
+draw a card.\nFlashback {2}{G}{W} (You may cast this card from your graveyard for its flashback \
+cost. Then exile it.)";
+const MIND_STONE: &str = "{T}: Add {C}.\n{1}, {T}, Sacrifice this artifact: Draw a card.";
+const FIRST_DAY_OF_CLASS: &str = "Whenever a creature you control enters this turn, put a +1/+1 \
+counter on it and it gains haste until end of turn.\nLearn. (You may reveal a Lesson card you own \
+from outside the game and put it into your hand, or discard a card to draw a card.)";
+const PREEMINENT_CAPTAIN: &str =
+    "First strike (This creature deals combat damage before creatures \
+without first strike.)\nWhenever this creature attacks, you may put a Soldier creature card from \
+your hand onto the battlefield tapped and attacking.";
+const YORE_TILLER_NEPHILIM: &str = "Whenever this creature attacks, return target creature card \
+from your graveyard to the battlefield tapped and attacking.";
 
 /// Where a commander's owner can send it, and the zone that leaves it in.
 const DESTINATIONS: [(&str, Zone); 2] = [("hand", Zone::Hand), ("command zone", Zone::Command)];
@@ -1428,5 +1443,208 @@ fn a_lone_aura_checks_the_creature_it_entered_enchanting() {
         kodama_puts_aura(&mut runner, giant, wisdom, host, &mut events);
         assert_eq!(draws(&events), usize::from(on_kodama));
         assert_eq!(completed_moves(&events, kodama), 1);
+    }
+}
+
+// --- "Whenever ... enters this turn" ------------------------------------------------------
+
+/// CR 603.7b: the entry of an Aura whose host was asked for is offered to Rite of
+/// Harmony once. Mind Stone, which Rite ignores, triggers Kodama.
+#[test]
+fn rite_of_harmony_sees_a_lone_aura_enter_once_after_its_host_is_chosen() {
+    let mut scenario = main_phase(FormatConfig::standard());
+    let kodama = add_kodama(&mut scenario);
+    let bears = scenario
+        .add_creature(P0, "Grizzly Bears", 2, 2)
+        .with_subtypes(vec!["Bear"])
+        .id();
+    let rite = scenario
+        .add_spell_to_hand_from_oracle(P0, "Rite of Harmony", true, RITE_OF_HARMONY)
+        .with_mana_cost(cost(vec![ManaCostShard::Green, ManaCostShard::White], 0))
+        .id();
+    let mind_stone = scenario
+        .add_artifact_to_hand_from_oracle(P0, "Mind Stone", MIND_STONE)
+        .with_mana_cost(cost(vec![], 2))
+        .id();
+    let pacifism = scenario
+        .add_creature_to_hand(P0, "Pacifism", 0, 0)
+        .as_enchantment()
+        .with_subtypes(vec!["Aura"])
+        .from_oracle_text_with_keywords(&["Enchant"], PACIFISM)
+        .with_mana_cost(cost(vec![ManaCostShard::White], 1))
+        .id();
+    add_lands(&mut scenario, ManaColor::Green, 2);
+    add_lands(&mut scenario, ManaColor::White, 2);
+    scenario.with_library_top(P0, &["Library A", "Library B", "Library C"]);
+    let mut runner = scenario.build();
+    let mut events = Vec::new();
+    cast(&mut runner, rite, &mut events);
+    resolve(&mut runner, &mut events);
+    assert_done(&runner, P0);
+    kodama_puts_aura(&mut runner, mind_stone, pacifism, bears, &mut events);
+    assert_eq!(draws(&events), 1);
+    assert_eq!(completed_moves(&events, kodama), 1);
+}
+
+/// First Day of Class, in P0's hand.
+fn add_first_day(scenario: &mut GameScenario) -> ObjectId {
+    scenario
+        .add_spell_to_hand_from_oracle(P0, "First Day of Class", true, FIRST_DAY_OF_CLASS)
+        .with_mana_cost(cost(vec![ManaCostShard::Red], 1))
+        .id()
+}
+
+/// P0 casts First Day of Class and declines to learn; P0 owns no Lesson.
+fn resolve_first_day(runner: &mut GameRunner, spell: ObjectId, events: &mut Vec<GameEvent>) {
+    cast(runner, spell, events);
+    resolve(runner, events);
+    if !runner.state().players[0].hand.is_empty() {
+        match &runner.state().waiting_for {
+            WaitingFor::LearnChoice { player, .. } => assert_eq!(*player, P0),
+            other => panic!("expected the learn choice, got {other:?}"),
+        }
+        act(
+            runner,
+            GameAction::LearnDecision {
+                choice: LearnOption::Skip,
+            },
+            events,
+        );
+    }
+    assert_done(runner, P0);
+}
+
+/// First Day of Class triggered for `creature` exactly once.
+fn assert_first_day_once(runner: &GameRunner, creature: ObjectId, what: &str) {
+    let object = &runner.state().objects[&creature];
+    assert_eq!(object.zone, Zone::Battlefield, "{what}");
+    assert_eq!(
+        object
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .copied(),
+        Some(1),
+        "{what}"
+    );
+    assert!(object.has_keyword(&Keyword::Haste), "{what}");
+}
+
+fn add_soldier(scenario: &mut GameScenario, name: &str, toughness: i32) -> ObjectId {
+    scenario
+        .add_creature_to_hand(P0, name, 2, toughness)
+        .with_subtypes(vec!["Human", "Soldier"])
+        .id()
+}
+
+/// CR 508.4 + CR 603.7b: the question of what the creature attacks holds its entry;
+/// the answer offers that entry to First Day of Class once. Preeminent Captain puts
+/// a lone or a chosen Soldier, Yore-Tiller Nephilim its target.
+#[test]
+fn first_day_of_class_sees_a_creature_put_attacking_once() {
+    for route in ["lone", "chosen", "targeted"] {
+        let mut scenario = main_phase(FormatConfig::standard());
+        let first_day = add_first_day(&mut scenario);
+        add_lands(&mut scenario, ManaColor::Red, 2);
+        let (attacker, entrant, other) = if route == "targeted" {
+            let nephilim = scenario
+                .add_creature(P0, "Yore-Tiller Nephilim", 2, 2)
+                .with_subtypes(vec!["Nephilim"])
+                .from_oracle_text(YORE_TILLER_NEPHILIM)
+                .id();
+            (nephilim, add_bears_to_graveyard(&mut scenario), None)
+        } else {
+            let captain = scenario
+                .add_creature(P0, "Preeminent Captain", 2, 2)
+                .with_subtypes(vec!["Kithkin", "Soldier"])
+                .from_oracle_text_with_keywords(&["First strike"], PREEMINENT_CAPTAIN)
+                .id();
+            let vanguard = add_soldier(&mut scenario, "Elite Vanguard", 1);
+            let other = (route == "chosen").then(|| add_soldier(&mut scenario, "Glory Seeker", 2));
+            (captain, vanguard, other)
+        };
+        let mut runner = scenario.build();
+        let mut events = Vec::new();
+        resolve_first_day(&mut runner, first_day, &mut events);
+        runner.advance_to_combat();
+        events.extend(
+            runner
+                .declare_attackers(&[(attacker, AttackTarget::Player(P1))])
+                .expect("the attack on P1")
+                .events,
+        );
+        resolve(&mut runner, &mut events);
+        if route != "targeted" {
+            decide(&mut runner, true, &mut events);
+        }
+        if let Some(other) = other {
+            choose_card(&mut runner, &[entrant, other], entrant, &mut events);
+        }
+        match &runner.state().waiting_for {
+            WaitingFor::EntryAttackTargetChoice {
+                player, object_id, ..
+            } => assert_eq!((*player, *object_id), (P0, entrant), "{route}"),
+            other => panic!("{route}: expected what it attacks, got {other:?}"),
+        }
+        act(
+            &mut runner,
+            GameAction::ChooseEntryAttackTarget {
+                target: AttackTarget::Player(P2),
+            },
+            &mut events,
+        );
+        resolve(&mut runner, &mut events);
+        assert_done(&runner, P0);
+        assert_first_day_once(&runner, entrant, route);
+        assert_eq!(completed_moves(&events, attacker), 1, "{route}");
+    }
+}
+
+/// CR 603.2c: the same count with no question, and with Clone's, whose own entry is
+/// held until it is answered.
+#[test]
+fn first_day_of_class_sees_a_lone_creature_put_by_howlpack_piper_once() {
+    for clone in [false, true] {
+        let mut scenario = main_phase(FormatConfig::standard());
+        let first_day = add_first_day(&mut scenario);
+        let piper = scenario
+            .add_creature(P0, "Howlpack Piper", 2, 2)
+            .with_subtypes(vec!["Human", "Werewolf"])
+            .from_oracle_text_with_keywords(&["Daybound"], HOWLPACK_PIPER)
+            .id();
+        add_lands(&mut scenario, ManaColor::Red, 2);
+        add_lands(&mut scenario, ManaColor::Green, 2);
+        let giant = scenario
+            .add_creature(P1, "Hill Giant", 3, 3)
+            .with_subtypes(vec!["Giant"])
+            .id();
+        let entrant = if clone {
+            scenario
+                .add_creature_to_hand(P0, "Clone", 0, 0)
+                .with_subtypes(vec!["Shapeshifter"])
+                .from_oracle_text(CLONE)
+                .id()
+        } else {
+            scenario
+                .add_creature_to_hand(P0, "Grizzly Bears", 2, 2)
+                .with_subtypes(vec!["Bear"])
+                .id()
+        };
+        let mut runner = scenario.build();
+        let mut events = Vec::new();
+        resolve_first_day(&mut runner, first_day, &mut events);
+        activate(&mut runner, piper, &mut events);
+        resolve(&mut runner, &mut events);
+        decide(&mut runner, true, &mut events);
+        if clone {
+            decide_copy(&mut runner, true, &mut events);
+            copy(&mut runner, entrant, giant, &mut events);
+        }
+        resolve(&mut runner, &mut events);
+        assert_done(&runner, P0);
+        assert_first_day_once(
+            &runner,
+            entrant,
+            if clone { "Clone" } else { "Grizzly Bears" },
+        );
     }
 }

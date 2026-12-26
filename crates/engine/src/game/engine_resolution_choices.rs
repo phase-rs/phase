@@ -9761,7 +9761,7 @@ pub(super) fn handle_resolution_choice(
                             // "exile ... until ~ leaves the battlefield" move
                             // must keep its bound on the interactive
                             // multi-candidate path, not just the
-                            // single-candidate shortcut (issue #4235 review).
+                            // lone pick (issue #4235 review).
                             duration: duration.clone(),
                             track_exiled_by_source,
                             face_down_in_exile,

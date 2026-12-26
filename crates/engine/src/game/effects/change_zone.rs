@@ -1881,7 +1881,7 @@ pub(super) fn resolve_with_arrivals(
     let with_entry_effect = crate::game::effects::with_entry_effect(state, ability);
     let library_placement = member_library_placement(dest_zone, None, library_shuffle);
     // CR 303.4f + CR 303.4i: the attach host the untargeted resolution-time
-    // pick delivers with its entry, resolved once here for both shortcuts (the
+    // pick delivers with its entry, resolved once here for a lone or random pick (the
     // multi-candidate pause parks the same authority's answer on its own
     // continuation frame, `effects::resolve_chain_body`).
     let pick_attach_host = untargeted_pick_attach_host(state, ability);
@@ -5842,7 +5842,7 @@ mod tests {
 
     /// CR 609.3 + CR 402.3: a mandatory hand pick takes what exists. Three or
     /// two eligible cards ask for exactly that many; one eligible card takes
-    /// the prompt-free single-eligible shortcut. Reverted, the exact-3 spec
+    /// the prompt-free lone pick. Reverted, the exact-3 spec
     /// errors at every population below three and nothing is exiled.
     #[test]
     fn counted_mandatory_hand_exile_takes_what_exists() {
@@ -5884,7 +5884,7 @@ mod tests {
         resolve(&mut state, &ability, &mut Vec::new()).unwrap();
         assert!(
             !matches!(state.waiting_for, WaitingFor::EffectZoneChoice { .. }),
-            "one eligible card takes the single-eligible shortcut, got {:?}",
+            "one eligible card takes the lone pick, got {:?}",
             state.waiting_for
         );
         assert_eq!(state.objects[&only].zone, Zone::Exile);
