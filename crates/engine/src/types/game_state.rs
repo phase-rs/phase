@@ -38225,9 +38225,10 @@ pub enum CardIdentityRules {
 
 /// Whether leaving the battlefield removes an old object's effects from the stored face too.
 ///
-/// A double-faced permanent turns to its front as it leaves the battlefield (CR 712.8a), and
-/// a flip card returns to its normal half (CR 710.4), so an effect put on the face that was up
-/// is in the stored face when the old object's effects end (CR 400.7, CR 611.2b). The same
+/// The engine restores the destination-zone characteristics before it sweeps the departing
+/// object's effects. That can move the old battlefield face into storage, so an effect put on
+/// it is in the stored face when the old object's effects end (CR 400.7, CR 611.2b). CR 712.8a
+/// and CR 710.4 describe the card after departure. The same
 /// rule decides whether losing control of a lock's source also ends a lock in the stored face.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum StoredFaceCleanupRules {

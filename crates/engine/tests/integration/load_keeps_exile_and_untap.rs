@@ -978,9 +978,9 @@ fn known_limit_exile_clause_stays_with_the_stored_front() {
 
 /// CR 614.1a + CR 400.7 + CR 712.8a: P1's Kessig Naturalist is in the graveyard and it is night
 /// (CR 702.145b). Gruesome Encore returns it with the exile clause, and the daybound card enters
-/// as Lord of the Ulvenwald. Cloudshift exiles it and returns it: the card turns back to Kessig
-/// Naturalist as it leaves, so the clause is in the stored face when the old object ends and the
-/// new Lord of the Ulvenwald has no clause. Murder puts that permanent into the graveyard, with
+/// as Lord of the Ulvenwald. Cloudshift exiles it and returns it. During departure
+/// the engine puts the old back face into storage, where cleanup removes the clause. The returned
+/// Lord of the Ulvenwald is a new object under CR 400.7 and has no clause. Murder puts that permanent into the graveyard, with
 /// zero and one load.
 #[test]
 fn exile_clause_of_a_nightbound_creature_ends_with_the_object() {

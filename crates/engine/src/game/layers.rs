@@ -1478,10 +1478,10 @@ pub(crate) fn prune_lapsed_controller_controls_source(state: &mut GameState) {
 /// same storage key).
 ///
 /// `back_face` is swept too, unless the replay's `StoredFaceCleanupRules` predates the
-/// stored-face clean-up format. A departing double-faced permanent has already been
-/// turned to its front (CR 712.8a), and a flipped one to its normal half
-/// (CR 710.4), so an effect installed while the other face was up is in the
-/// stored face by now and would come back when the new object turns over.
+/// stored-face clean-up format. The engine restores the destination-zone characteristics
+/// before this sweep, which can move the old battlefield face into storage, so an effect
+/// installed on it is in the stored face by now and would come back when the new object
+/// turns over. CR 712.8a and CR 710.4 describe the card after departure.
 pub(crate) fn prune_controller_controls_source_on_leave(
     state: &mut GameState,
     departed_id: ObjectId,
