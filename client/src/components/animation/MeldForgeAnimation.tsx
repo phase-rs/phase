@@ -11,7 +11,6 @@ import {
   TURN_PICTURE_WAIT_MS,
   tilePaintsFace,
   UNPAINTED_ATTRIBUTE,
-  type DetachedTileCopy,
   type TilePictureRequest,
 } from "../../animation/cardTurn.ts";
 import type { ForgeCues } from "../../animation/presenters/types.ts";
@@ -31,6 +30,13 @@ import {
 } from "./ResolvedAnimationImage.tsx";
 import { TilePictureProbe } from "./TilePictureProbe.tsx";
 
+/** A copy of what a board tile painted, at the tile's own layout size. */
+export interface MeldStandIn {
+  node: HTMLElement;
+  width: number;
+  height: number;
+}
+
 /** One card of the meld pair, as it looked on the board before melding. */
 export interface MeldForgePiece {
   snapshot: AnimationImageSnapshot | null;
@@ -39,8 +45,7 @@ export interface MeldForgePiece {
   /** The angle and size, against `cardSize`, its tile stands at. */
   tilt: number;
   size: number;
-  /** What its board tile painted. */
-  standIn?: DetachedTileCopy;
+  standIn?: MeldStandIn;
 }
 
 interface MeldForgeAnimationProps {
@@ -106,7 +111,7 @@ function strikeSquash(): { times: number[]; scaleX: number[]; scaleY: number[] }
 }
 
 /** The card as its tile stood, as wide as the piece and centred on it. */
-function TileStandIn({ standIn, width }: { standIn: DetachedTileCopy; width: number }) {
+function TileStandIn({ standIn, width }: { standIn: MeldStandIn; width: number }) {
   const host = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     host.current?.append(standIn.node);

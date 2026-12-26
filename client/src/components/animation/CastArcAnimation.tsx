@@ -1,10 +1,11 @@
 import { type Ref, useLayoutEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import {
-  boardFlightFinished, boardFlightFrame, boardFlightMs, boardFlightWashAmount, BOARD_LAND_PRESS_MS,
+  boardFlightFrame, boardFlightMs, boardFlightWashAmount, BOARD_LAND_PRESS_MS,
   type BoardFlightMode,
 } from "../../animation/boardMotion.ts";
 import type { BoardArcRequest } from "../../animation/presenters/types.ts";
+import { landingSpecFor } from "../../animation/landingSpec.ts";
 import type { BackPresentation } from "../../services/sleeves.ts";
 import { GAME_Z } from "../../constants/ui.ts";
 import type { BoardFlightLayer } from "../../animation/boardMotion.ts";
@@ -100,6 +101,7 @@ export function CastArcAnimation({
     const origin = board.from;
     const duration = boardFlightMs(mode) * timeScale;
     const pressMs = mode === "resolve-permanent" ? BOARD_LAND_PRESS_MS * timeScale : 0;
+    const landingSpec = mode === "resolve-permanent" ? landingSpecFor(board.objectId) : null;
     const departureSize = board.imageSize ?? "normal";
     // A flight that names its arriving picture's size may arrive as another picture: it keeps the face it
     // left with until that one has decoded, and fades across to it.
@@ -124,7 +126,7 @@ export function CastArcAnimation({
     let landedShown = false;
     let frame: number;
     const paint = (destination: CardPose, elapsed: number, now: number) => {
-      const { t, x, y, w, h, angleDeg, scaleX, scaleY, alpha } = boardFlightFrame(mode, origin, destination, elapsed, duration, pressMs);
+      const { t, x, y, w, h, angleDeg, scaleX, scaleY, alpha } = boardFlightFrame(mode, origin, destination, elapsed, duration, pressMs, landingSpec);
       node.style.width = `${w}px`;
       node.style.height = `${h}px`;
       node.style.transform = `translate(${x - w / 2}px, ${y - h / 2}px) rotate(${angleDeg}deg) scale(${scaleX}, ${scaleY})`;
@@ -211,7 +213,7 @@ export function CastArcAnimation({
       const fadeBefore = shownFade;
       paint(destination, elapsed, now);
       lastDestination = destination;
-      const landed = boardFlightFinished(elapsed, duration, pressMs);
+      const landed = elapsed >= duration + pressMs;
       // Any limit on the hold runs from the first paint of the landing, not from the frame after it.
       if (landed && !landedShown) board.holdLanding?.();
       // A self-timed flight stays one more frame after painting its landing, so that the landing is shown.

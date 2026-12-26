@@ -3,8 +3,6 @@
  * tile, or moves its card, holds it until it ends, and no other effect covers
  * it meanwhile.
  */
-import { dropPileParts, fitMarkers, tileMembers, TURNING_ATTRIBUTE } from "./cardTurn.ts";
-
 /** Set on a tile whose parts an effect enlarges: the row keeps the room they
  *  took at rest. */
 const HELD_ATTRIBUTE = "data-tile-held";
@@ -14,11 +12,6 @@ export interface TileOwner {
   tile: HTMLElement | null;
   /** Ends the effect, leaving the real tile. */
   end: () => void;
-}
-
-export interface TileHolder extends TileOwner {
-  /** The old face, taken before React repainted. */
-  copy: HTMLElement;
 }
 
 const holders = new Map<HTMLElement, TileOwner>();
@@ -44,27 +37,6 @@ export function releaseTile(owner: TileOwner): void {
     holders.delete(owner.tile!);
   }
   owner.tile = null;
-}
-
-/** Lays the copy on a tile nothing else holds. */
-export function coverTile(holder: TileHolder, tile: HTMLElement): boolean {
-  if (!ownTile(holder, tile)) return false;
-  if (tileMembers(tile).length === 1) dropPileParts(holder.copy);
-  fitMarkers(holder.copy, tile);
-  tile.append(holder.copy);
-  tile.setAttribute(TURNING_ATTRIBUTE, "");
-  return true;
-}
-
-/** Takes the copy off; the tile stays held. */
-export function uncoverTile(holder: TileHolder): void {
-  holder.copy.remove();
-  if (holdsTile(holder)) holder.tile!.removeAttribute(TURNING_ATTRIBUTE);
-}
-
-export function disownTile(holder: TileHolder): void {
-  uncoverTile(holder);
-  releaseTile(holder);
 }
 
 export function endTileHolder(tile: HTMLElement): void {

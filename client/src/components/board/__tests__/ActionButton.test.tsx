@@ -19,7 +19,11 @@ import {
   buildPriorityWaitingFor,
   buildStackEntry,
 } from "../../../test/factories/gameStateFactory.ts";
-import { buildObjectMap, gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
+import {
+  buildGameObject,
+  buildObjectMap,
+  gameObjectFactory,
+} from "../../../test/factories/gameObjectFactory.ts";
 import { seedBlockRooms } from "../../../test/helpers/gameStoreHelpers";
 import { ActionButton } from "../ActionButton";
 
@@ -288,6 +292,96 @@ describe("ActionButton", () => {
     fade(0.5);
     press("Tap Again: Block with None");
     expect(dispatchAction).toHaveBeenCalledExactlyOnceWith({ type: "DeclareBlockers", data: { assignments: [] } });
+  });
+
+  it("Attack with All stages only the declaring player's creatures on a shared team turn", () => {
+    const target = { type: "Player", data: 1 } as const;
+    const teamWindow: WaitingFor = {
+      type: "DeclareAttackers",
+      data: {
+        player: 0,
+        valid_attacker_ids: [100, 101],
+        declarer_valid_attacker_ids: [100],
+        valid_attacker_ids_by_owner: { "0": [100], "1": [101] },
+        valid_attack_targets: [target],
+        valid_attack_targets_by_attacker: { "100": [target], "101": [target] },
+      },
+    };
+    useGameStore.setState({
+      gameState: {
+        ...createGameState(teamWindow),
+        phase: "DeclareAttackers",
+        active_player: 0,
+        objects: buildObjectMap(
+          buildGameObject({ id: 100, controller: 0 }),
+          buildGameObject({ id: 101, controller: 1 }),
+        ),
+        derived: {
+          declare_attackers_decision_bindings: [
+            { semantic_owner: 0, authorized_actor: 0 },
+            { semantic_owner: 1, authorized_actor: 1 },
+          ],
+        },
+      },
+      waitingFor: teamWindow,
+    });
+
+    render(<ActionButton />);
+
+    // The engine's valid set covers the whole attacking team (CR 805.10a),
+    // so the button follows this viewer's owner-scoped list instead of
+    // selecting the ally's creature with ours.
+    fireEvent.click(screen.getByRole("button", { name: "Attack with All" }));
+    expect(useUiStore.getState().selectedAttackers).toEqual([100]);
+  });
+
+  // The prompt parks on the first head, but the second head answers for
+  // itself: both the bulk button and single clicks must offer the teammate
+  // their own creatures, not the prompt holder's.
+  it("Attack with All offers the teammate their own creatures before either submits", () => {
+    const target = { type: "Player", data: 2 } as const;
+    const teamWindow: WaitingFor = {
+      type: "DeclareAttackers",
+      data: {
+        player: 0,
+        valid_attacker_ids: [100, 101],
+        declarer_valid_attacker_ids: [100],
+        valid_attacker_ids_by_owner: { "0": [100], "1": [101] },
+        valid_attack_targets: [target],
+        valid_attack_targets_by_attacker: { "100": [target], "101": [target] },
+      },
+    };
+    useGameStore.setState({
+      gameMode: "online",
+      gameState: {
+        ...createGameState(teamWindow),
+        phase: "DeclareAttackers",
+        active_player: 0,
+        objects: buildObjectMap(
+          buildGameObject({ id: 100, controller: 0 }),
+          buildGameObject({ id: 101, controller: 1 }),
+        ),
+        derived: {
+          declare_attackers_decision_bindings: [
+            { semantic_owner: 0, authorized_actor: 0 },
+            { semantic_owner: 1, authorized_actor: 1 },
+          ],
+        },
+      },
+      waitingFor: teamWindow,
+      legalActions: [],
+    });
+    useMultiplayerStore.setState({ activePlayerId: 1, actionPending: false });
+    useUiStore.setState({ selectedAttackers: [], blockerAssignments: new Map() });
+
+    render(<ActionButton />);
+    fireEvent.click(screen.getByRole("button", { name: "Attack with All" }));
+    const confirm = screen.getByRole("button", { name: "Confirm Attackers (1)" });
+    fireEvent.click(confirm);
+    expect(vi.mocked(dispatchAction)).toHaveBeenCalledWith({
+      type: "DeclareAttackers",
+      data: { attacks: [[101, target]] },
+    });
   });
 
   it("shows resolve when turn decision controller differs from priority player (issue #1218)", () => {
@@ -658,10 +752,223 @@ describe("ActionButton", () => {
     });
   });
 
+  // CR 805.10b + CR 723.5: "Attack with All" selects the engine's
+  // declarer-scoped list unchanged — never a local controller filter. On a
+  // controlled turn the viewer (seat 0) controls none of the declarable
+  // creatures, so the old filter selected nothing; the declarer (seat 1)
+  // owns creature 101 and that is what gets selected and dispatched.
+  it("Attack with All selects each controlled head's creatures across a Mindslaver handoff", () => {
+    const target = { type: "Player", data: 0 } as const;
+    const firstWf: WaitingFor = {
+      type: "DeclareAttackers",
+      data: {
+        player: 1,
+        valid_attacker_ids: [101, 102],
+        declarer_valid_attacker_ids: [101],
+        valid_attacker_ids_by_owner: { "1": [101], "2": [102] },
+        valid_attack_targets: [target],
+        valid_attack_targets_by_attacker: { "101": [target], "102": [target] },
+      },
+    };
+    const objects = buildObjectMap(
+      buildGameObject({ id: 100, controller: 0 }),
+      buildGameObject({ id: 101, controller: 1 }),
+      buildGameObject({ id: 102, controller: 2 }),
+    );
+    useGameStore.setState({
+      gameState: {
+        ...createGameState(firstWf),
+        phase: "DeclareAttackers",
+        active_player: 1,
+        turn_decision_controller: 0,
+        auto_pass: {},
+        objects,
+        derived: {
+          declare_attackers_decision_bindings: [
+            { semantic_owner: 1, authorized_actor: 0 },
+            { semantic_owner: 2, authorized_actor: 0 },
+          ],
+        },
+      },
+      waitingFor: firstWf,
+      legalActions: [],
+    });
+    useMultiplayerStore.setState({ activePlayerId: 0, actionPending: false });
+    useUiStore.setState({ selectedAttackers: [], blockerAssignments: new Map() });
+
+    const { rerender } = render(<ActionButton />);
+    fireEvent.click(screen.getByRole("button", { name: "Attack with All" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Attackers (1)" }));
+    expect(vi.mocked(dispatchAction)).toHaveBeenCalledWith({
+      type: "DeclareAttackers",
+      data: { attacks: [[101, target]] },
+    });
+
+    vi.mocked(dispatchAction).mockClear();
+    const secondWf: WaitingFor = {
+      type: "DeclareAttackers",
+      data: {
+        player: 2,
+        valid_attacker_ids: [102],
+        declarer_valid_attacker_ids: [102],
+        valid_attacker_ids_by_owner: { "1": [], "2": [102] },
+        valid_attack_targets: [target],
+        valid_attack_targets_by_attacker: { "102": [target] },
+      },
+    };
+    act(() => {
+      useGameStore.setState({
+        gameState: {
+          ...createGameState(secondWf),
+          phase: "DeclareAttackers",
+          active_player: 1,
+          turn_decision_controller: 0,
+          auto_pass: {},
+          objects,
+          derived: {
+            declare_attackers_decision_bindings: [{ semantic_owner: 2, authorized_actor: 0 }],
+          },
+        },
+        waitingFor: secondWf,
+        legalActions: [],
+      });
+      useUiStore.setState({ selectedAttackers: [], blockerAssignments: new Map() });
+    });
+    rerender(<ActionButton />);
+    fireEvent.click(screen.getByRole("button", { name: "Attack with All" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Attackers (1)" }));
+    expect(vi.mocked(dispatchAction)).toHaveBeenCalledWith({
+      type: "DeclareAttackers",
+      data: { attacks: [[102, target]] },
+    });
+  });
+
+  // CR 805.8 + CR 723.5: arming "Attack with None" on the first controlled head
+  // must not carry over when the second head's same-mode prompt arrives within
+  // the 1.2s confirmation window — only two fresh presses submit the second
+  // head's empty share.
+  it("disarms Attack with None across a same-controller Mindslaver handoff", () => {
+    const target = { type: "Player", data: 0 } as const;
+    const firstWf: WaitingFor = {
+      type: "DeclareAttackers",
+      data: {
+        player: 1,
+        valid_attacker_ids: [101, 102],
+        declarer_valid_attacker_ids: [101],
+        valid_attacker_ids_by_owner: { "1": [101], "2": [102] },
+        valid_attack_targets: [target],
+        valid_attack_targets_by_attacker: { "101": [target], "102": [target] },
+      },
+    };
+    const objects = buildObjectMap(
+      buildGameObject({ id: 100, controller: 0 }),
+      buildGameObject({ id: 101, controller: 1 }),
+      buildGameObject({ id: 102, controller: 2 }),
+    );
+    useGameStore.setState({
+      gameState: {
+        ...createGameState(firstWf),
+        phase: "DeclareAttackers",
+        active_player: 1,
+        turn_decision_controller: 0,
+        auto_pass: {},
+        objects,
+        derived: {
+          declare_attackers_decision_bindings: [
+            { semantic_owner: 1, authorized_actor: 0 },
+            { semantic_owner: 2, authorized_actor: 0 },
+          ],
+        },
+      },
+      waitingFor: firstWf,
+      legalActions: [],
+    });
+    useMultiplayerStore.setState({ activePlayerId: 0, actionPending: false });
+    useUiStore.setState({ selectedAttackers: [], blockerAssignments: new Map() });
+
+    const { rerender } = render(<ActionButton />);
+    // Arm empty attack on head 1 (within the 1.2s window).
+    fireEvent.click(screen.getByRole("button", { name: "Attack with None" }));
+    expect(screen.getByRole("button", { name: "Tap Again: Attack with None" })).toBeInTheDocument();
+    expect(vi.mocked(dispatchAction)).not.toHaveBeenCalled();
+
+    // Head 2's prompt arrives immediately within the confirmation window.
+    const secondWf: WaitingFor = {
+      type: "DeclareAttackers",
+      data: {
+        player: 2,
+        valid_attacker_ids: [102],
+        declarer_valid_attacker_ids: [102],
+        valid_attacker_ids_by_owner: { "1": [], "2": [102] },
+        valid_attack_targets: [target],
+        valid_attack_targets_by_attacker: { "102": [target] },
+      },
+    };
+    act(() => {
+      useGameStore.setState({
+        gameState: {
+          ...createGameState(secondWf),
+          phase: "DeclareAttackers",
+          active_player: 1,
+          turn_decision_controller: 0,
+          auto_pass: {},
+          objects,
+          derived: {
+            declare_attackers_decision_bindings: [{ semantic_owner: 2, authorized_actor: 0 }],
+          },
+        },
+        waitingFor: secondWf,
+        legalActions: [],
+      });
+    });
+    rerender(<ActionButton />);
+
+    // Head 2 must start unarmed; one fresh press only arms, two submit.
+    const headTwoNone = screen.getByRole("button", { name: "Attack with None" });
+    fireEvent.click(headTwoNone);
+    expect(vi.mocked(dispatchAction)).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Tap Again: Attack with None" }));
+    expect(vi.mocked(dispatchAction)).toHaveBeenCalledWith({
+      type: "DeclareAttackers",
+      data: { attacks: [] },
+    });
+  });
+
+  // A failed multi-share completion re-parks with the merged failure reason
+  // attached; the attackers panel surfaces it verbatim so the team knows
+  // what to rebuild differently.
+  it("shows the reopen reason on a re-parked declaration", () => {
+    const reason = "Declaration obeys 0 attack requirement(s) but 1 are obtainable";
+    const wf: WaitingFor = {
+      type: "DeclareAttackers",
+      data: {
+        player: 0,
+        valid_attacker_ids: [100],
+        declarer_valid_attacker_ids: [100],
+        reopened_reason: reason,
+        valid_attack_targets: [{ type: "Player", data: 1 }],
+      },
+    };
+    useGameStore.setState({
+      gameState: {
+        ...createGameState(wf),
+        phase: "DeclareAttackers",
+        objects: buildObjectMap(buildGameObject({ id: 100, controller: 0 })),
+      },
+      waitingFor: wf,
+      legalActions: [],
+    });
+    useMultiplayerStore.setState({ activePlayerId: 0, actionPending: false });
+    useUiStore.setState({ selectedAttackers: [], blockerAssignments: new Map() });
+
+    render(<ActionButton />);
+    expect(screen.getByRole("status")).toHaveTextContent(reason);
+  });
+
   it("keeps Confirm Attackers away from the spot Attack with All was in, so a double click cannot submit", () => {
     const wf = attackerPrompt();
     useGameStore.setState({
-      gameState: { ...createGameState(wf), phase: "DeclareAttackers", active_player: 0, auto_pass: {} },
+      gameState: { ...createGameState(wf), phase: "DeclareAttackers", active_player: 0, auto_pass: {}, objects: buildObjectMap(buildGameObject({ id: 100, controller: 0 })) },
       waitingFor: wf,
       legalActions: [],
     });
@@ -688,7 +995,7 @@ describe("ActionButton", () => {
   it("puts the primary control first in tab order, then every secondary one, whatever the layout draws", () => {
     const wf = attackerPrompt();
     useGameStore.setState({
-      gameState: { ...createGameState(wf), phase: "DeclareAttackers", active_player: 0, auto_pass: {} },
+      gameState: { ...createGameState(wf), phase: "DeclareAttackers", active_player: 0, auto_pass: {}, objects: buildObjectMap(buildGameObject({ id: 100, controller: 0 })) },
       waitingFor: wf,
       legalActions: [],
     });

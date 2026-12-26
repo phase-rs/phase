@@ -658,7 +658,11 @@ describe("WinstonPileTable", () => {
    *  stub the band therefore collapses to `clientY <= 0`, and `fireEvent`
    *  defaults an unset `clientY` to 0 — so every row below would pass or fail
    *  for a reason nobody chose. */
-  function stubCardRect(el: HTMLElement, top: number): void {
+  function liftOf(revealed: HTMLElement): HTMLElement {
+  return revealed.querySelector<HTMLElement>("[data-winston-card-lift]")!;
+}
+
+function stubCardRect(el: HTMLElement, top: number): void {
     el.getBoundingClientRect = () => ({
       top, left: 0, right: 100, bottom: top + 139, width: 100, height: 139,
       x: 0, y: top, toJSON: () => ({}),
@@ -678,13 +682,14 @@ describe("WinstonPileTable", () => {
     );
 
     const revealed = document.querySelector<HTMLElement>("[data-winston-revealed-card='c1']")!;
-    stubCardRect(revealed, 100);
+    const lift = liftOf(revealed);
+    stubCardRect(lift, 100);
     expect(revealed).not.toHaveClass("z-10");
 
-    fireEvent.pointerEnter(revealed, { clientY: 115, pointerType: "mouse" });
+    fireEvent.pointerEnter(lift, { clientY: 115, pointerType: "mouse" });
     expect(revealed).toHaveClass("z-10");
 
-    fireEvent.pointerLeave(revealed, { pointerType: "mouse" });
+    fireEvent.pointerLeave(lift, { pointerType: "mouse" });
     expect(revealed).not.toHaveClass("z-10");
   });
 
@@ -705,10 +710,11 @@ describe("WinstonPileTable", () => {
     );
 
     const revealed = document.querySelector<HTMLElement>("[data-winston-revealed-card='c1']")!;
-    stubCardRect(revealed, 100);
+    const lift = liftOf(revealed);
+    stubCardRect(lift, 100);
 
-    fireEvent.pointerEnter(revealed, { clientY: 115, pointerId: 1, pointerType: "touch" });
-    fireEvent.pointerMove(revealed, { clientY: 115, pointerId: 1, pointerType: "touch" });
+    fireEvent.pointerEnter(lift, { clientY: 115, pointerId: 1, pointerType: "touch" });
+    fireEvent.pointerMove(lift, { clientY: 115, pointerId: 1, pointerType: "touch" });
 
     expect(revealed).not.toHaveClass("z-10");
   });
@@ -727,8 +733,9 @@ describe("WinstonPileTable", () => {
     );
 
     const revealed = document.querySelector<HTMLElement>("[data-winston-revealed-card='c1']")!;
-    fireEvent.pointerDown(revealed, { pointerType: "touch" });
-    fireEvent.click(revealed);
+    const lift = liftOf(revealed);
+    fireEvent.pointerDown(lift, { pointerType: "touch" });
+    fireEvent.click(lift);
 
     expect(revealed).toHaveClass("z-10");
   });
@@ -745,13 +752,14 @@ describe("WinstonPileTable", () => {
     );
 
     const revealed = document.querySelector<HTMLElement>("[data-winston-revealed-card='c1']")!;
+    const lift = liftOf(revealed);
 
-    fireEvent.pointerDown(revealed, { pointerType: "touch" });
-    fireEvent.click(revealed);
+    fireEvent.pointerDown(lift, { pointerType: "touch" });
+    fireEvent.click(lift);
     expect(revealed).toHaveClass("z-10");
 
-    fireEvent.pointerDown(revealed, { pointerType: "touch" });
-    fireEvent.click(revealed);
+    fireEvent.pointerDown(lift, { pointerType: "touch" });
+    fireEvent.click(lift);
     expect(revealed).not.toHaveClass("z-10");
   });
 
@@ -772,10 +780,11 @@ describe("WinstonPileTable", () => {
     );
 
     const revealed = document.querySelector<HTMLElement>("[data-winston-revealed-card='c1']")!;
+    const lift = liftOf(revealed);
 
-    fireEvent.pointerDown(revealed, { pointerType: "touch" });
-    fireEvent.focus(revealed);
-    fireEvent.click(revealed);
+    fireEvent.pointerDown(lift, { pointerType: "touch" });
+    fireEvent.focus(lift);
+    fireEvent.click(lift);
 
     expect(revealed).toHaveClass("z-10");
   });
@@ -795,12 +804,13 @@ describe("WinstonPileTable", () => {
     );
 
     const revealed = document.querySelector<HTMLElement>("[data-winston-revealed-card='c1']")!;
+    const lift = liftOf(revealed);
 
-    fireEvent.click(revealed);
+    fireEvent.click(lift);
     expect(revealed).not.toHaveClass("z-10");
 
-    fireEvent.pointerDown(revealed, { pointerType: "mouse" });
-    fireEvent.click(revealed);
+    fireEvent.pointerDown(lift, { pointerType: "mouse" });
+    fireEvent.click(lift);
     expect(revealed).not.toHaveClass("z-10");
   });
 
@@ -819,16 +829,17 @@ describe("WinstonPileTable", () => {
     );
 
     const revealed = document.querySelector<HTMLElement>("[data-winston-revealed-card='c1']")!;
+    const lift = liftOf(revealed);
 
-    fireEvent.pointerDown(revealed, { pointerType: "touch" });
-    fireEvent.click(revealed);
+    fireEvent.pointerDown(lift, { pointerType: "touch" });
+    fireEvent.click(lift);
     expect(revealed).toHaveClass("z-10");
 
-    fireEvent.focus(revealed);
-    fireEvent.blur(revealed);
+    fireEvent.focus(lift);
+    fireEvent.blur(lift);
     expect(revealed).not.toHaveClass("z-10");
 
-    fireEvent.click(revealed); // bare click, no preceding pointerdown
+    fireEvent.click(lift); // bare click, no preceding pointerdown
     expect(revealed).not.toHaveClass("z-10");
   });
 
@@ -847,12 +858,12 @@ describe("WinstonPileTable", () => {
     const c1 = document.querySelector<HTMLElement>("[data-winston-revealed-card='c1']")!;
     const c2 = document.querySelector<HTMLElement>("[data-winston-revealed-card='c2']")!;
 
-    fireEvent.pointerDown(c1, { pointerType: "touch" });
-    fireEvent.click(c1);
+    fireEvent.pointerDown(liftOf(c1), { pointerType: "touch" });
+    fireEvent.click(liftOf(c1));
     expect(c1).toHaveClass("z-10");
 
-    fireEvent.pointerDown(c2, { pointerType: "touch" });
-    fireEvent.click(c2);
+    fireEvent.pointerDown(liftOf(c2), { pointerType: "touch" });
+    fireEvent.click(liftOf(c2));
     expect(c2).toHaveClass("z-10");
     expect(c1).not.toHaveClass("z-10");
   });
@@ -876,16 +887,17 @@ describe("WinstonPileTable", () => {
 
     const a = document.querySelector<HTMLElement>("[data-winston-revealed-card='c1']")!;
     const b = document.querySelector<HTMLElement>("[data-winston-revealed-card='c2']")!;
-    stubCardRect(b, 100);
+    const bLift = liftOf(b);
+    stubCardRect(bLift, 100);
 
-    fireEvent.focus(a);
+    fireEvent.focus(liftOf(a));
     expect(a).toHaveClass("z-10");
 
-    fireEvent.pointerEnter(b, { clientY: 115, pointerType: "mouse" });
+    fireEvent.pointerEnter(bLift, { clientY: 115, pointerType: "mouse" });
     expect(b).toHaveClass("z-10");
     expect(a).not.toHaveClass("z-10"); // sanity: the pile's one slot moved to B
 
-    fireEvent.blur(a);
+    fireEvent.blur(liftOf(a));
     expect(b).toHaveClass("z-10");
   });
 
@@ -901,9 +913,10 @@ describe("WinstonPileTable", () => {
     );
 
     const revealed = document.querySelector<HTMLElement>("[data-winston-revealed-card='c1']")!;
-    stubCardRect(revealed, 100);
+    const lift = liftOf(revealed);
+    stubCardRect(lift, 100);
 
-    fireEvent.pointerEnter(revealed, { clientY: 115, pointerType: "pen" });
+    fireEvent.pointerEnter(lift, { clientY: 115, pointerType: "pen" });
 
     expect(revealed).toHaveClass("z-10");
   });
@@ -931,16 +944,18 @@ describe("WinstonPileTable", () => {
 
     const above = document.querySelector<HTMLElement>("[data-winston-revealed-card='c1']")!;
     const below = document.querySelector<HTMLElement>("[data-winston-revealed-card='c2']")!;
-    stubCardRect(above, 100);
-    stubCardRect(below, 116);
+    const aboveLift = liftOf(above);
+    const belowLift = liftOf(below);
+    stubCardRect(aboveLift, 100);
+    stubCardRect(belowLift, 116);
 
-    fireEvent.pointerMove(above, { clientY: 115, pointerType: "mouse" });
+    fireEvent.pointerMove(aboveLift, { clientY: 115, pointerType: "mouse" });
     expect(above).toHaveClass("z-10");
 
-    fireEvent.pointerMove(above, { clientY: 117, pointerType: "mouse" });
+    fireEvent.pointerMove(aboveLift, { clientY: 117, pointerType: "mouse" });
     expect(above).not.toHaveClass("z-10");
 
-    fireEvent.pointerEnter(below, { clientY: 117, pointerType: "mouse" });
+    fireEvent.pointerEnter(belowLift, { clientY: 117, pointerType: "mouse" });
     expect(below).toHaveClass("z-10");
   });
 
@@ -956,12 +971,13 @@ describe("WinstonPileTable", () => {
     );
 
     const revealed = document.querySelector<HTMLElement>("[data-winston-revealed-card='c1']")!;
-    stubCardRect(revealed, 100);
+    const lift = liftOf(revealed);
+    stubCardRect(lift, 100);
 
-    fireEvent.focus(revealed);
+    fireEvent.focus(lift);
     expect(revealed).toHaveClass("z-10");
 
-    fireEvent.pointerMove(revealed, { clientY: 130, pointerType: "mouse" });
+    fireEvent.pointerMove(lift, { clientY: 130, pointerType: "mouse" });
     expect(revealed).not.toHaveClass("z-10");
   });
 
@@ -981,11 +997,12 @@ describe("WinstonPileTable", () => {
     );
 
     const revealed = document.querySelector<HTMLElement>("[data-winston-revealed-card='c1']")!;
+    const lift = liftOf(revealed);
 
-    fireEvent.focus(revealed);
+    fireEvent.focus(lift);
     expect(revealed).toHaveClass("z-10");
 
-    fireEvent.pointerLeave(revealed, { pointerType: "mouse" });
+    fireEvent.pointerLeave(lift, { pointerType: "mouse" });
     expect(revealed).not.toHaveClass("z-10");
   });
 
@@ -1016,10 +1033,11 @@ describe("WinstonPileTable", () => {
     );
 
     const revealed = document.querySelector<HTMLElement>("[data-winston-revealed-card]")!;
-    fireEvent.focus(revealed);
+    const lift = liftOf(revealed);
+    fireEvent.focus(lift);
     expect(revealed).toHaveClass("z-10");
 
-    fireEvent.blur(revealed);
+    fireEvent.blur(lift);
     expect(revealed).not.toHaveClass("z-10");
   });
 
@@ -1162,9 +1180,10 @@ describe("WinstonPileTable", () => {
     renderTable(activeTurn([pile(0, 2, [card("c1", "Ponder"), card("c2", "Opt")], null, null)], 0));
 
     const revealed = document.querySelector<HTMLElement>("[data-winston-revealed-card='c1']")!;
-    stubCardRect(revealed, 100);
-    fireEvent.pointerEnter(revealed, { clientY: 115, pointerType: "mouse" });
-    fireEvent.focus(revealed);
+    const lift = liftOf(revealed);
+    stubCardRect(lift, 100);
+    fireEvent.pointerEnter(lift, { clientY: 115, pointerType: "mouse" });
+    fireEvent.focus(lift);
 
     expect(document.querySelector("[data-card-preview]")).toBeNull();
   });
@@ -1181,9 +1200,10 @@ describe("WinstonPileTable", () => {
 
     const revealed = document.querySelector<HTMLElement>("[data-winston-revealed-card]");
     expect(revealed).not.toBeNull();
-    expect(revealed!.tabIndex).toBe(0);
-    expect(revealed!.getAttribute("aria-label")).toBe("Ponder");
-    expect(revealed!.getAttribute("role")).toBe("button");
+    const lift = liftOf(revealed!);
+    expect(lift.tabIndex).toBe(0);
+    expect(lift.getAttribute("aria-label")).toBe("Ponder");
+    expect(lift.getAttribute("role")).toBe("button");
   });
 
   it("toggles the lift when the focused card takes Enter", () => {
@@ -1198,18 +1218,19 @@ describe("WinstonPileTable", () => {
     );
 
     const revealed = document.querySelector<HTMLElement>("[data-winston-revealed-card='c1']")!;
-    expect(revealed).toHaveAttribute("aria-pressed", "false");
-    fireEvent.focus(revealed);
+    const lift = liftOf(revealed);
+    expect(lift).toHaveAttribute("aria-pressed", "false");
+    fireEvent.focus(lift);
     expect(revealed).toHaveClass("z-10");
-    expect(revealed).toHaveAttribute("aria-pressed", "true");
+    expect(lift).toHaveAttribute("aria-pressed", "true");
 
-    fireEvent.keyDown(revealed, { key: "Enter" });
+    fireEvent.keyDown(lift, { key: "Enter" });
     expect(revealed).not.toHaveClass("z-10");
-    expect(revealed).toHaveAttribute("aria-pressed", "false");
+    expect(lift).toHaveAttribute("aria-pressed", "false");
 
-    fireEvent.keyDown(revealed, { key: "Enter" });
+    fireEvent.keyDown(lift, { key: "Enter" });
     expect(revealed).toHaveClass("z-10");
-    expect(revealed).toHaveAttribute("aria-pressed", "true");
+    expect(lift).toHaveAttribute("aria-pressed", "true");
   });
 
   it("toggles the lift when the focused card takes Space", () => {
@@ -1222,13 +1243,14 @@ describe("WinstonPileTable", () => {
     );
 
     const revealed = document.querySelector<HTMLElement>("[data-winston-revealed-card='c1']")!;
-    fireEvent.focus(revealed);
+    const lift = liftOf(revealed);
+    fireEvent.focus(lift);
     expect(revealed).toHaveClass("z-10");
 
-    fireEvent.keyDown(revealed, { key: " " });
+    fireEvent.keyDown(lift, { key: " " });
     expect(revealed).not.toHaveClass("z-10");
 
-    fireEvent.keyDown(revealed, { key: " " });
+    fireEvent.keyDown(lift, { key: " " });
     expect(revealed).toHaveClass("z-10");
   });
 
@@ -1244,10 +1266,11 @@ describe("WinstonPileTable", () => {
     );
 
     const revealed = document.querySelector<HTMLElement>("[data-winston-revealed-card='c1']")!;
-    fireEvent.focus(revealed);
+    const lift = liftOf(revealed);
+    fireEvent.focus(lift);
     expect(revealed).toHaveClass("z-10");
 
-    fireEvent.keyDown(revealed, { key: "Tab" });
+    fireEvent.keyDown(lift, { key: "Tab" });
     expect(revealed).toHaveClass("z-10");
   });
 

@@ -444,8 +444,10 @@ describe("AttachLayer", () => {
     await board(casting());
     stackEntry("box:770,58,160,224");
     const arrive = vi.fn();
-    rememberCardLanding(CARD, 1, useGameStore.getState().gameSessionGeneration, 1, arrive);
+    const dropped = vi.fn();
+    rememberCardLanding(CARD, 1, useGameStore.getState().gameSessionGeneration, 1, arrive, dropped);
     commit(enchanted(), RESOLVES);
+    expect(dropped).toHaveBeenCalledTimes(1);
     await loadImages();
     await pass(16);
 

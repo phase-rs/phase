@@ -213,7 +213,7 @@ async function addForests(page: Page, count: number) {
   await picker.getByRole("button", { name: "Add Forest", exact: true }).evaluate((button, n) => {
     for (let i = 0; i < n; i += 1) (button as HTMLButtonElement).click();
   }, count);
-  await picker.getByRole("button", { name: "Add Lands", exact: true }).click();
+  await picker.getByRole("button", { name: "Done", exact: true }).click();
 }
 
 test("Quick Draft keeps both card lists usable and Submit reachable in a short desktop window", async ({ page }) => {
@@ -761,7 +761,10 @@ test("Sealed Deck Stats and status agree on the engine's land and spell counts",
   const colorRows = stats.locator("table").first().locator("tbody tr");
   await expect(colorRows).toHaveCount(5);
   for (const [index, color] of ["W", "U", "B", "R", "G"].entries()) {
-    await expect(colorRows.nth(index).locator("td")).toHaveText(spellCard.colors.includes(color) ? "1" : "0");
+    await expect(colorRows.nth(index).locator("td")).toHaveText([
+      spellCard.colors.includes(color) ? "1" : "0",
+      color === "G" ? "2" : "0",
+    ]);
   }
 });
 
@@ -806,7 +809,7 @@ test("a cube's virtual nonbasic land and spell count in the status, curve and De
     await expect(add).toBeEnabled();
     await add.click();
   }
-  await picker.getByRole("button", { name: "Add Cards", exact: true }).click();
+  await picker.getByRole("button", { name: "Done", exact: true }).click();
   for (const name of [CUSTOM_LAND, CUSTOM_SPELL]) {
     await expect(deck.getByRole("img", { name, exact: true })).toHaveCount(1);
   }
@@ -826,8 +829,75 @@ test("a cube's virtual nonbasic land and spell count in the status, curve and De
   await expect(colorRows).toHaveCount(5);
   for (const [index, color] of ["W", "U", "B", "R", "G"].entries()) {
     await expect(colorRows.nth(index).locator("th")).toContainText(color);
-    await expect(colorRows.nth(index).locator("td")).toHaveText(color === "B" ? "1" : "0");
+    await expect(colorRows.nth(index).locator("td")).toHaveText([color === "B" ? "1" : "0", "0"]);
   }
+});
+
+// The Lands picker through the real draft WASM: a Custom-only cube authorizes
+// Island alone, so the drafted Forest's row can only come from the engine's
+// Deck counts, and its pips from the engine's reading of the drafted Bear.
+test("the Lands picker counts a drafted Forest a cube does not let the player add, beside the Deck's green pips", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await serveDraftData(page);
+  await page.goto("/draft");
+  await page.getByRole("button", { name: /^Cube Draft/ }).click();
+  await page.getByLabel("Seats", { exact: true }).fill("2");
+  await page.getByLabel("Packs", { exact: true }).fill("1");
+  await page.getByLabel("Pack Size", { exact: true }).fill(String(CARDS_PER_BOOSTER));
+  await page.getByRole("button", { name: "Deck Addables", exact: true }).click();
+  await page.getByRole("option", { name: "Custom only", exact: true }).click();
+  await page.getByLabel("Custom Addable Cards", { exact: true }).fill("Island");
+  const bear = "Grizzly Bears";
+  await page.getByPlaceholder("1 Lightning Bolt").fill(`4 ${bear}\n4 Forest`);
+  await page.getByRole("button", { name: "Start Cube Draft", exact: true }).click();
+  await page.getByRole("button", { name: "Start Drafting", exact: true }).click();
+  // Take whichever of the two cards is still missing: however the eight cards
+  // fall into the two packs, four picks reach both.
+  const missing = new Set(["Forest", bear]);
+  for (let pick = 0; pick < CARDS_PER_BOOSTER; pick += 1) {
+    await expect(page.locator("[data-pack-toolbar]")).toContainText(`Pack 1 Pick ${pick + 1}`);
+    const cards = page.locator("[data-pack-card-activation]");
+    await expect(cards.first()).toBeVisible();
+    let choice = cards.first();
+    for (const name of missing) {
+      const wanted = cards.and(page.getByRole("button", { name, exact: true }));
+      if (await wanted.count() === 0) continue;
+      choice = wanted.first();
+      missing.delete(name);
+      break;
+    }
+    await choice.click();
+    await page.getByRole("button", { name: "Confirm Pick", exact: true }).click();
+  }
+  expect([...missing]).toEqual([]);
+  await expect(page.getByRole("button", { name: "Submit Deck", exact: true })).toBeVisible();
+
+  const workspace = page.locator('[data-workspace-composition="pool-first"]');
+  const deck = workspace.locator('[data-zone="deck"]');
+  for (const name of ["Forest", bear]) {
+    await workspace.locator('[data-zone="sideboard"] [data-instance-id]')
+      .filter({ has: page.getByRole("img", { name, exact: true }) }).first()
+      .locator("button").first().click({ position: { x: 12, y: 6 } });
+    await expect(deck.getByRole("img", { name, exact: true })).toHaveCount(1);
+  }
+
+  await page.getByRole("button", { name: "Add Lands", exact: true }).click();
+  const picker = page.getByRole("dialog", { name: "Add Lands" });
+  await expect(picker.locator("[data-land-row]")).toHaveCount(2);
+  // Grizzly Bears costs {1}{G}: one green symbol, and no blue one.
+  await expect(picker.locator('[data-land-pips="Forest"] [data-land-pip="4"]')).toHaveText("Green G1");
+  await expect(picker.locator('[data-land-pips="Forest"]')).toMatchAriaSnapshot("- text: Green 1");
+  await expect(picker.locator('[data-land-pips="Island"] [data-land-pip="1"]')).toHaveText("Blue U0");
+  await expect(picker.locator('[data-land-pips="Island"]')).toMatchAriaSnapshot("- text: Blue 0");
+  await expect(picker.locator('[data-land-count="Forest"]')).toHaveText("1");
+  await expect(picker.locator('[data-land-count="Island"]')).toHaveText("0");
+  await expect(picker.getByRole("button", { name: "Add Forest", exact: true })).toBeDisabled();
+  await picker.getByRole("button", { name: "Add Island", exact: true }).click();
+  await expect(picker.locator('[data-land-count="Island"]')).toHaveText("1");
+  await picker.getByRole("button", { name: "Remove Forest", exact: true }).click();
+  await expect(picker.locator('[data-land-row="Forest"]')).toHaveCount(0);
+  await expect(deck.getByRole("img", { name: "Forest", exact: true })).toHaveCount(0);
+  await expect(deck.locator("[data-instance-id]")).toHaveCount(2);
 });
 
 for (const mode of ["Sealed", "Quick Draft"] as const) {

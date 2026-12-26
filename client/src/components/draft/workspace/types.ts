@@ -221,6 +221,15 @@ export interface WorkspaceEditBaseline {
   workspace: DraftWorkspaceState;
 }
 
+/** One accepted edit: the workspace it replaced and the one the store installed. */
+export interface WorkspaceCommit {
+  before: DraftWorkspaceState;
+  installed: DraftWorkspaceState;
+}
+
+/** Seats a proposed workspace on the boards that will show it, just before a store installs it. */
+export type WorkspaceArrangement = (next: DraftWorkspaceState, view: DraftPlayerView) => DraftWorkspaceState;
+
 export function workspaceStatesEqual(
   left: DraftWorkspaceState,
   right: DraftWorkspaceState,

@@ -3,7 +3,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import type { GameEvent, GameObject, GameState, ObjectId, PlayerId, Zone } from "../../adapter/types.ts";
-import { BOARD_LAND_MS, BOARD_LAND_PRESS_MS, boardFlightFinished } from "../../animation/boardMotion.ts";
+import { BOARD_LAND_MS, BOARD_LAND_PRESS_MS } from "../../animation/boardMotion.ts";
 import {
   ATTACH_BELOW_MS,
   ATTACH_END_MS,
@@ -26,14 +26,14 @@ import { dropCardLanding } from "../../animation/cardLanding.ts";
 import {
   animateTileParts,
   cloneTileCopy,
-  detachedTileCopy,
+  copyTileFace,
+  dropPileParts,
   faceKey,
   findTurnTile,
   tileEffectPace,
   tilePaintsFace,
   TURN_PICTURE_WAIT_MS,
   turningObjects,
-  type DetachedTileCopy,
   type TurningObject,
 } from "../../animation/cardTurn.ts";
 import { presentPowerToughnessChanged } from "../../animation/choreography/powerToughnessChanged.ts";
@@ -70,6 +70,31 @@ import {
   visibleAnimationImageSnapshot,
   type AnimationImageSnapshot,
 } from "./ResolvedAnimationImage.tsx";
+
+/** What a tile paints now, to stand anywhere on the page. */
+interface DetachedTileCopy {
+  node: HTMLElement;
+  /** The tile's own layout size, which is the copy's. */
+  width: number;
+  height: number;
+}
+
+/** A copy of one card's tile that no longer needs the board around it. */
+function detachedTileCopy(tile: HTMLElement): DetachedTileCopy {
+  const node = copyTileFace(tile);
+  // One card leaves, so its copy must not carry a status only some of its pile has.
+  dropPileParts(node);
+  const { offsetWidth: width, offsetHeight: height } = tile;
+  const paint = window.getComputedStyle(tile);
+  node.style.opacity = paint.opacity;
+  // Out of the board, the copy no longer inherits the board's card sizes.
+  for (const name of ["--card-w", "--art-crop-w"]) node.style.setProperty(name, `${width}px`);
+  for (const name of ["--card-h", "--art-crop-h"]) node.style.setProperty(name, `${height}px`);
+  for (const name of ["--screen-scale", "--deco-scale"]) {
+    node.style.setProperty(name, paint.getPropertyValue(name));
+  }
+  return { node, width, height };
+}
 
 /** Cards the copy passes behind, whatever they do to each other. */
 const OTHER_CARDS = "[data-permanent-card], [data-hand-card], [data-library-pile], [data-stack-entry]";
@@ -559,7 +584,7 @@ export function AttachLayer() {
       draw(move.front, riseOnFlightLayer ? null : front, rasterWidth, rasterHeight, frontClip);
       const hosts = move.whole?.hosts;
       if (hosts && move.fromStack && !move.full) {
-        const landedPicture = move.art !== undefined && boardFlightFinished(move.clock, BOARD_LAND_MS, BOARD_LAND_PRESS_MS);
+        const landedPicture = move.art !== undefined && move.clock >= BOARD_LAND_MS + BOARD_LAND_PRESS_MS;
         if (landedPicture && hosts[0].style.opacity !== "0") {
           hosts[0].style.opacity = "0";
           move.behind.face!.style.opacity = "1";
