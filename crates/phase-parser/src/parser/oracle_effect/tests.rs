@@ -130366,9 +130366,9 @@ fn targeted_tap_and_for_each_sacrifice_keep_their_readings() {
         matches!(
             &*sacrifice.effect,
             Effect::Sacrifice {
-                count: QuantityExpr::Ref {
+                count: crate::types::ability::SacrificeSelection::Count(QuantityExpr::Ref {
                     qty: QuantityRef::CountersOn { .. }
-                },
+                }),
                 ..
             }
         ),
