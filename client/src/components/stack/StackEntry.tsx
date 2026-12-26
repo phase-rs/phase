@@ -12,6 +12,7 @@ import type { TFunction } from "i18next";
 import { CardArtFallback } from "../card/CardArtFallback.tsx";
 import { UnimplementedMechanicsBadge } from "../card/UnimplementedMechanicsBadge.tsx";
 import { useCardImage } from "../../hooks/useCardImage.ts";
+import { stackEntryPicture, stackEntrySourceName } from "./stackEntryPicture.ts";
 import { useFlightVeil } from "../../hooks/useFlightVeil.ts";
 import { useIsMobile } from "../../hooks/useIsMobile.ts";
 import { useClickPointerType } from "../../hooks/useClickPointerType.ts";
@@ -21,7 +22,6 @@ import { CardTextReference } from "../card/CardTextReference.tsx";
 import { useCanActForWaitingState, usePlayerId } from "../../hooks/usePlayerId.ts";
 import { useSeatColor } from "../../hooks/useSeatColor.ts";
 import { dispatchAction } from "../../game/dispatch.ts";
-import { objectImageProps } from "../../services/cardImageLookup.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { getPlayerDisplayName, useMultiplayerStore } from "../../stores/multiplayerStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
@@ -40,6 +40,7 @@ import {
   stackNameTitleFontPx, stackTargetsChipHeightPx, stackChipFontPx, stackCornerBadgeStyle,
   stackCalloutToggleBox, stackCalloutToggleHitBox, stackNameTagLeftPx, stackSpellTargetsLeftPx, stackSpellTargetsRightInsetPx, stackToggleClearRightPx, STACK_NAME_TAG_LEFT_PX,
 } from "./stackLayout.ts";
+import { flightVeilCovers, useAnimationStore } from "../../stores/animationStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { ManaCostPips } from "../mana/ManaCostPips.tsx";
 import { CastingBadge } from "./CastingBadge.tsx";
@@ -104,6 +105,8 @@ interface StackEntryProps {
   choiceObjectId?: ObjectId;
   /** All object identities represented by a compact group. */
   groupedObjectIds?: ObjectId[];
+  /** Entries whose targets were all illegal, which `groupCount` already leaves out. */
+  failedIds?: ReadonlySet<ObjectId>;
   details?: StackEntryDisplay;
   /** Touch/pen inspection pins this entry's target arcs, independently of hover. */
   onTap?: () => void;
@@ -164,7 +167,7 @@ function useTargetsIllegalSlotCue(objectIds: readonly ObjectId[]): string | null
   return key;
 }
 
-export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds, failedMemberIds = NO_MEMBERS, heldState, heldStackEmpty = false, index, isTop, isPending, calloutOpen = false, calloutSide = "left", cardSize, style, onHoverChange, onHoverRestCancel, onFocusChange, pacingMultiplier = 1, groupCount = 1, details, onTap, onDismissCallout, onAskCallout, onClaimCallout, toggleRoom = false, coveredToggles = [] }: StackEntryProps) {
+export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds, failedMemberIds = NO_MEMBERS, failedIds, heldState, heldStackEmpty = false, index, isTop, isPending, calloutOpen = false, calloutSide = "left", cardSize, style, onHoverChange, onHoverRestCancel, onFocusChange, pacingMultiplier = 1, groupCount = 1, details, onTap, onDismissCallout, onAskCallout, onClaimCallout, toggleRoom = false, coveredToggles = [] }: StackEntryProps) {
   const { t } = useTranslation(["game", "common"]);
   const held = heldState !== undefined;
   const isMobile = useIsMobile();
@@ -217,6 +220,9 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   // targets the flight waits, so the veil must not hide it.
   const flightVeil = useFlightVeil(entry.id, "Stack", panelLeaving);
   const flightHidden = targetsIllegalCue !== null ? false : flightVeil;
+  // A member that joins this group counts once its own flight lands on it. A failed one is already out of the count.
+  const landedCount = groupCount - useAnimationStore((s) =>
+    groupedObjectIds?.filter((id) => id !== entry.id && !failedIds?.has(id) && flightVeilCovers(s, id, "Stack")).length ?? 0);
   const isPresent = useIsPresent();
   const isLive = isPresent && !panelLeaving && !held;
   const isLiveRef = useRef(isLive);
@@ -404,30 +410,22 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   // nothing. The engine names those abilities now, so the invention has nothing
   // left to cover; if a name is ever missing again, an empty label is the honest
   // answer and the engine-side guard is what should fail.
-  const sourceName = details?.source_name || triggerSourceName || sourceObj?.name || "";
+  const sourceName = stackEntrySourceName(entry, sourceObj, details);
   const localized = useLocalizedCardContent(sourceName);
   const displaySourceName = localized?.name || sourceName;
-  const imageProps = sourceObj ? objectImageProps(sourceObj, sourceName) : null;
-  const sourceIsToken = sourceObj?.display_source === "Token" || Boolean(details?.token_image_ref);
-  const sourceTokenImageRef =
-    sourceObj?.display_source === "Token" ? sourceObj.token_image_ref : details?.token_image_ref;
-  const rowOwnerRef = details?.printed_ref ?? undefined;
+  const picture = stackEntryPicture(sourceObj, details, sourceName);
 
-  const { src, isLoading, rungs, advanceFailedSource, ownerFace } = useCardImage(
-    imageProps?.cardName ?? sourceName,
-    {
+  const { src, isLoading, rungs, advanceFailedSource, ownerFace } = useCardImage(picture.cardName, {
     size: "normal",
-    faceIndex: imageProps?.faceIndex ?? 0,
-    isToken: sourceIsToken,
-    tokenFilters: imageProps?.tokenFilters,
-    tokenImageRef: sourceTokenImageRef,
-    oracleId: imageProps?.oracleId,
-    faceName: imageProps?.faceName,
-    // A present row owns both printing and identity; never borrow a stale live identity.
-    ownerPrinting: details ? (rowOwnerRef ? details.printing : undefined) : imageProps?.ownerPrinting,
-    ownerPrintedRef: rowOwnerRef,
-    },
-  );
+    faceIndex: picture.faceIndex,
+    isToken: picture.isToken,
+    tokenFilters: picture.tokenFilters,
+    tokenImageRef: picture.tokenImageRef,
+    oracleId: picture.oracleId,
+    faceName: picture.faceName,
+    ownerPrinting: picture.ownerPrinting,
+    ownerPrintedRef: picture.ownerPrintedRef,
+  });
 
   const isSpell = entry.kind.type === "Spell";
   const displayManaCost =
@@ -593,7 +591,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   // until the panel is gone. With one of its dialogs open it stays, so the dialog stays readable
   // and closable through the panel's exit like the stack's other dialogs (#11537); closing it
   // lets the bubble fade.
-  const showCallout = calloutOpen && !isSpell && (!panelLeaving || calloutMenuOpen);
+  const showCallout = calloutOpen && !isSpell && !flightHidden && (!panelLeaving || calloutMenuOpen);
   // The bolt tab shut the bubble: it shrinks back into its card (StackCallout's exit) rather
   // than only fading. Any later opening clears it.
   const [shrinkExit, setShrinkExit] = useState(false);
@@ -1018,15 +1016,17 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
             : {}),
         }}
         className={`relative overflow-hidden rounded-lg shadow-lg ${ringClass}`}
+        data-stack-art-label={displaySourceName}
       >
         {isLoading ? (
           <div
+            data-stack-art-loading=""
             className="animate-pulse rounded-lg bg-gray-700 border border-gray-600"
             style={{ width: cardSize.width, height: cardSize.height }}
           />
         ) : !src ? (
           // Issue #6156 on the stack: this path is explicitly token-aware
-          // (`sourceIsToken` / `sourceTokenImageRef` above), so an artless
+          // (`stackEntryPicture`), so an artless
           // token's triggered or activated ability landed here and pulsed
           // forever — worse than a blank square, since it implies the art is
           // still coming. Name the source instead.
@@ -1067,13 +1067,13 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       <UnimplementedMechanicsBadge mechanics={sourceObj?.unimplemented_mechanics} variant="corner" />
 
       {/* Badge: ×N coalesce count for engine-grouped mass triggers. */}
-      {groupCount > 1 && (
+      {landedCount > 1 && (
         <span
           data-testid="stack-group-count"
           className="pointer-events-none absolute -left-1.5 -top-2 z-30 rounded-full bg-purple-600 px-2 py-0.5 text-[10px] font-bold leading-none text-white shadow-md"
           style={{ fontSize: stackChipFontPx(cardSize.height) }}
         >
-          ×{groupCount}
+          ×{landedCount}
         </span>
       )}
 

@@ -1,6 +1,5 @@
 import { useTranslation } from "react-i18next";
 
-import type { CardPrinting } from "../../../adapter/types";
 import { useCardSupport } from "../../../hooks/useCardSupport";
 import { useEngineCardData } from "../../../hooks/useEngineCardData";
 import { formatTypeLine } from "../../../viewmodel/cardProps";
@@ -10,17 +9,12 @@ import { UnsupportedGapList } from "../../deck-builder/UnsupportedGapList";
 import { RichLabel } from "../../mana/RichLabel";
 import { useDraftCardFace } from "../DraftCardFace";
 
-/** A card to inspect: its hover identity, and the owner's opened printing when the card shows one. */
-export interface InspectedCardInfo extends CardHoverInfo {
-  printing?: CardPrinting;
-}
-
 /**
  * A docked card inspector: the hovered or focused card at a large size, with
  * its name, type line and rules text from the engine's card data. The art comes
  * from the same card face the boards show, so the exact printing matches.
  */
-export function CardInspector({ card, emptyLabel }: { card: InspectedCardInfo | null; emptyLabel: string }) {
+export function CardInspector({ card, emptyLabel }: { card: CardHoverInfo | null; emptyLabel: string }) {
   if (card === null) {
     return (
       <div
@@ -40,7 +34,7 @@ export function CardInspector({ card, emptyLabel }: { card: InspectedCardInfo | 
   );
 }
 
-function InspectedCard({ card }: { card: InspectedCardInfo }) {
+function InspectedCard({ card }: { card: CardHoverInfo }) {
   // The owner's opened printing, as the board card it came from shows it.
   const { src, rungs, displayName } = useDraftCardFace(card.name, card.sourcePrinting, card.printing);
   const face = useEngineCardData(card.name);
