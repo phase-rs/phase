@@ -259,9 +259,12 @@ test("a solo Quick Draft samples hands, reviews its picks and revises its deck a
   const log = page.getByRole("dialog", { name: "Draft Log" });
   await expect(log.locator("[data-draft-log-card]")).toHaveCount(CARDS_PER_BOOSTER);
   await expect(log.locator('[data-draft-log-picked="true"]')).toContainText(NONBASIC);
-  const download = page.waitForEvent("download");
-  await log.getByRole("button", { name: "Save log", exact: true }).click();
-  expect((await download).suggestedFilename()).toBe("draft-log.txt");
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await log.getByRole("button", { name: "Copy log", exact: true }).click();
+  await expect(log.getByRole("button", { name: "Copied", exact: true })).toBeVisible();
+  const copied = await page.evaluate(() => navigator.clipboard.readText());
+  expect(copied.match(/^Pack \d+ pick \d+:$/gm)).toHaveLength(CARDS_PER_BOOSTER * 3);
+  expect(copied).toContain(`--> ${NONBASIC}`);
   await page.keyboard.press("Escape");
 
   await page.getByRole("button", { name: "Submit Deck", exact: true }).click();
