@@ -1882,7 +1882,7 @@ export async function analyzeWorkspaceDeck(
 
 /**
  * Project committing candidate pack card(s) (and any activated draft-effect
- * cards returning to the pack per CR 905.2c) onto the drafter's pool, returning
+ * cards their abilities return to the pack) onto the drafter's pool, returning
  * the projected analysis and engine-computed signed deltas.
  */
 export async function analyzePickPreview(
