@@ -465,6 +465,7 @@ pub(super) fn opponent_wants_card_in_graveyard(ctx: &PolicyContext<'_>, player: 
 /// Whether the instruction that targets `card` does anything but exile it. "Choose target
 /// card. Exile it" targets with one instruction and exiles with the next. A later exile
 /// ("if that spell would be put into a graveyard, exile it instead") changes nothing.
+/// Surgical Extraction, which goes on to search the hand and library, does more.
 fn does_more_than_exile(ability: &ResolvedAbility, card: ObjectId) -> bool {
     if !ability.targets.contains(&TargetRef::Object(card)) {
         return ability

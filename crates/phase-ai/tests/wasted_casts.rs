@@ -713,16 +713,32 @@ fn graveyard_exile_answers_a_reanimate_aimed_at_our_graveyard() {
             &[ManaColor::Black],
         );
         assert!(verdict(runner.state(), crypt).is_some());
+        let mut runner = runner;
+        act(
+            &mut runner,
+            GameAction::ActivateAbility {
+                source_id: crypt,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::Auto,
+            },
+        );
+        let scores = score_candidates(runner.state(), P0, &config(AiDifficulty::VeryEasy));
+        let score = |player| {
+            let target = Some(TargetRef::Player(player));
+            scores
+                .iter()
+                .find(|(action, _)| {
+                    *action
+                        == GameAction::ChooseTarget {
+                            target: target.clone(),
+                        }
+                })
+                .expect("reach guard: the engine offers both players")
+                .1
+        };
+        assert!(score(P0) > score(P1), "{theirs} opposing: {scores:?}");
         let answered = tally(&format!("Crypt, {theirs} opposing"), |level, seed| {
             let mut runner = GameRunner::from_state(runner.state().clone());
-            act(
-                &mut runner,
-                GameAction::ActivateAbility {
-                    source_id: crypt,
-                    ability_index: 0,
-                    payment_mode: CastPaymentMode::Auto,
-                },
-            );
             let choice = answer(runner.state(), level, seed);
             act(&mut runner, choice);
             runner.resolve_top();
