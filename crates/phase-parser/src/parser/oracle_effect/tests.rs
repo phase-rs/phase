@@ -72845,6 +72845,65 @@ fn put_zone_change_lifts_transformed_and_finality_counter_suffix() {
     }
 }
 
+/// CR 109.2a + CR 122.6 — SHAPE: the put clause reads an entry-counter rider
+/// only after the destination. A "with a <kind> counter on it" phrase before
+/// it describes which card moves, like the dig keep's filter-side phrase
+/// (`sequence::tests::dig_keep_entry_counters_ignores_filter_side_and_non_battlefield`).
+///
+/// The two clauses are the whole printed class: Karn, Scion of Urza's "−1: Put
+/// a card you own with a silver counter on it from exile into your hand." and
+/// Imbraham, Dean of Theory's "Then you may put a card you own in exile with a
+/// study counter on it into your hand.", each as the put parser receives it.
+/// The rider after the destination stays lifted:
+/// `put_zone_change_lifts_with_counters_suffix`.
+#[test]
+fn put_zone_change_reads_entry_counters_only_after_the_destination() {
+    for (text, kind) in [
+        (
+            "put a card you own with a silver counter on it from exile into your hand",
+            "silver",
+        ),
+        (
+            "put a card you own in exile with a study counter on it into your hand",
+            "study",
+        ),
+    ] {
+        let lower = text.to_lowercase();
+        let effect = try_parse_put_zone_change(&lower, text).expect("the put clause parses");
+        let Effect::ChangeZone {
+            destination,
+            target,
+            enter_with_counters,
+            ..
+        } = effect
+        else {
+            panic!("expected ChangeZone for {text:?}, got {effect:?}");
+        };
+        assert_eq!(destination, Zone::Hand, "{text}");
+        // Reach guard: the phrase was read, as a property of the moved card.
+        let TargetFilter::Typed(typed) = &target else {
+            panic!("expected a typed card filter for {text:?}, got {target:?}");
+        };
+        assert!(
+            typed.properties.iter().any(|prop| matches!(
+                prop,
+                FilterProp::Counters {
+                    counters: crate::types::counter::CounterMatch::OfType(CounterType::Generic(name)),
+                    comparator: Comparator::GE,
+                    count: QuantityExpr::Fixed { value: 1 },
+                } if name == kind
+            )),
+            "{text}: the {kind}-counter qualifier stays on the filter, got {:?}",
+            typed.properties
+        );
+        // CR 122.2: the card reaches the hand with no counters; this clause adds none.
+        assert!(
+            enter_with_counters.is_empty(),
+            "{text}: a filter-side counter is not an entry rider, got {enter_with_counters:?}"
+        );
+    }
+}
+
 /// CR 614.1c + CR 122.1 — Osteomancer Adept / The Tomb of Aclazotz: the bare
 /// "the creature cast this way enters with a finality counter on it" rider
 /// must parse to `AddPendingETBCounters` (consumed by `CastFromZone` as

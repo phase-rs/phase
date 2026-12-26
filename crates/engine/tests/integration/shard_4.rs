@@ -249,6 +249,7 @@ mod kaito_integration;
 mod kallist_rhoka_copy_exchange;
 mod kamahls_summons_reveal;
 mod kamigawa_flip_cards;
+mod karn_scion_of_urza_silver_counters;
 mod karona_false_god;
 mod karplusan_yeti_fight_back;
 mod kav_landseeker_delayed_sacrifice;

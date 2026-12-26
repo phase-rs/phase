@@ -22513,6 +22513,111 @@ mod tests {
         assert!(audit.flagged_cards.is_empty(), "{:?}", audit.flagged_cards);
     }
 
+    /// CR 109.2a + CR 122.2: Karn, Scion of Urza, built through the production
+    /// MTGJSON→face path, parses "[−1]: Put a card you own with a silver counter on
+    /// it from exile into your hand." with the counter as a qualifier only, reads
+    /// supported with no gap, and is audited by `audit_semantic` with no finding.
+    /// The in-tree counterpart of the card's `cargo coverage` row and of
+    /// `cargo semantic-audit`.
+    #[test]
+    fn karn_scion_of_urza_is_supported_and_clean_in_the_semantic_audit() {
+        const NAME: &str = "Karn, Scion of Urza";
+        const ORACLE: &str = "[+1]: Reveal the top two cards of your library. An opponent chooses one of them. Put that card into your hand and exile the other with a silver counter on it.\n[−1]: Put a card you own with a silver counter on it from exile into your hand.\n[−2]: Create a 0/0 colorless Construct artifact creature token with \"This token gets +1/+1 for each artifact you control.\"";
+
+        let card = AtomicCard {
+            name: NAME.to_string(),
+            mana_cost: Some("{4}".to_string()),
+            colors: vec![],
+            color_identity: vec![],
+            power: None,
+            toughness: None,
+            loyalty: Some("5".to_string()),
+            defense: None,
+            text: Some(ORACLE.to_string()),
+            layout: "normal".to_string(),
+            type_line: Some("Legendary Planeswalker — Karn".to_string()),
+            types: vec!["Planeswalker".to_string()],
+            subtypes: vec!["Karn".to_string()],
+            supertypes: vec!["Legendary".to_string()],
+            keywords: None,
+            side: None,
+            face_name: None,
+            mana_value: 4.0,
+            legalities: Default::default(),
+            leadership_skills: None,
+            printings: Vec::new(),
+            rulings: Vec::new(),
+            is_game_changer: false,
+            identifiers: AtomicIdentifiers {
+                scryfall_oracle_id: Some("karn-scion-of-urza-oracle".to_string()),
+                scryfall_id: Some("karn-scion-of-urza-face".to_string()),
+            },
+            foreign_data: Vec::new(),
+            related_cards: crate::database::mtgjson::SetRelatedCards::default(),
+        };
+        let face = build_oracle_face(&card, None);
+
+        // Reach guard: three loyalty abilities; the −1 moves a card from exile to
+        // hand, keeps the silver-counter qualifier on its filter, and gives the
+        // moved card nothing.
+        let [_, minus_one, _] = face.abilities.as_slice() else {
+            panic!("expected three abilities, got {:#?}", face.abilities);
+        };
+        let Effect::ChangeZone {
+            origin: Some(Zone::Exile),
+            destination: Zone::Hand,
+            target: TargetFilter::Typed(filter),
+            enter_with_counters,
+            ..
+        } = &*minus_one.effect
+        else {
+            panic!(
+                "expected the exile-to-hand put, got {:#?}",
+                minus_one.effect
+            );
+        };
+        assert!(
+            filter.properties.iter().any(|prop| matches!(
+                prop,
+                FilterProp::Counters {
+                    counters: crate::types::counter::CounterMatch::OfType(
+                        crate::types::counter::CounterType::Generic(name),
+                    ),
+                    ..
+                } if name == "silver"
+            )),
+            "{:?}",
+            filter.properties
+        );
+        assert!(enter_with_counters.is_empty(), "{enter_with_counters:?}");
+
+        // The audit is live for this face: the appended line is synthetic, not
+        // card text, and is the only silent drop.
+        let control = format!("{ORACLE}\nThis long line was silently dropped by the parser.");
+        let silent_drops: Vec<_> = audit_card_lines(&control, &face)
+            .into_iter()
+            .filter(|finding| matches!(finding, SemanticFinding::SilentDrop { .. }))
+            .collect();
+        assert_eq!(silent_drops.len(), 1, "the audit is live: {silent_drops:?}");
+
+        let coverage = coverage_result_for_face(face.clone());
+        assert_eq!(coverage.oracle_text.as_deref(), Some(ORACLE));
+        assert!(coverage.supported, "{:?}", coverage.gap_details);
+        assert_eq!(coverage.gap_count, 0, "{:?}", coverage.gap_details);
+
+        let mut export = serde_json::Map::new();
+        export.insert(
+            NAME.to_lowercase(),
+            serde_json::to_value(face).expect("test face should serialize"),
+        );
+        let db = CardDatabase::from_json_str(&serde_json::Value::Object(export).to_string())
+            .expect("test export should deserialize");
+        let audit = audit_semantic(&db);
+        // Reach guard: the card is supported, so the audit read it.
+        assert_eq!(audit.total_supported_audited, 1);
+        assert!(audit.flagged_cards.is_empty(), "{:?}", audit.flagged_cards);
+    }
+
     /// CR 603.8: a state trigger has no triggering event, so its `EventTime`
     /// head must not be labelled as an event read; an event trigger's must.
     #[test]
