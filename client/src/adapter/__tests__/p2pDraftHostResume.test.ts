@@ -224,6 +224,17 @@ describe("P2PDraftHost.restoreFromPersisted — pairing-window recovery", () => 
     expect(adapter.generatePairings).not.toHaveBeenCalled();
   });
 
+  it("loads the pick-clock classification when nothing loaded it before the restore", async () => {
+    const { host, adapter } = makeHost(
+      viewFor("MatchInProgress", 1, [pairing(1, 0)]),
+    );
+
+    await host.restoreFromPersisted(persistedSession());
+
+    expect(adapter.importSession).toHaveBeenCalled();
+    expect(adapter.draftLobbyMetadata).toHaveBeenCalledOnce();
+  });
+
   it("replays the frozen private room without rebuilding either registration", async () => {
     const active = { ...pairing(1, 0), status: "InProgress" as const };
     const view = viewFor("MatchInProgress", 1, [active]);
