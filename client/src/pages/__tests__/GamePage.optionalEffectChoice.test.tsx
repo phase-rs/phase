@@ -1,3 +1,4 @@
+import { paymentFrame } from "../../adapter/__tests__/resolutionPaymentFixture";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter, Route, Routes } from "react-router";
@@ -158,6 +159,18 @@ describe("GamePage optional-effect routed player gate", () => {
       useGameStore.setState({ gameId: null, gameState: null, waitingFor: null, adapter: null });
       useMultiplayerStore.setState({ activePlayerId: null, isSpectator: false });
     });
+  });
+
+  it("routes a captured resolution answer from the live game page", async () => {
+    const { wait, view } = paymentFrame("Dawn");
+    const current = useGameStore.getState().gameState!;
+    act(() => {
+      useGameStore.setState({ waitingFor: wait, gameState: { ...current, waiting_for: wait,
+        derived: { ...current.derived, choice_presentation: view } as typeof current.derived } });
+    });
+    renderGamePage();
+    fireEvent.click(await screen.findByRole("button", { name: "Don't pay" }));
+    expect(dispatchMock).toHaveBeenCalledExactlyOnceWith({ type: "DecideOptionalEffect", data: { accept: false } });
   });
 
   it("shows the projected subject only for the routed acting seat", async () => {

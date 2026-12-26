@@ -2731,6 +2731,12 @@
     "keep": "Não descartar um terreno"
   },
   "choicePrompt": {
+    "payQuestion": "Pagar {{cost}}?",
+    "payPlayerQuestion": "Fazer {{player}} pagar {{cost}}?",
+    "pay": "Pagar {{cost}}",
+    "dontPay": "Não pagar",
+    "payPlayer": "Fazer {{player}} pagar {{cost}}",
+    "declinePlayer": "Fazer {{player}} recusar",
     "step": {
       "lookAtTop_one": "Olhar {{count}} card",
       "lookAtTop_few": "Olhar {{count}} cards",
