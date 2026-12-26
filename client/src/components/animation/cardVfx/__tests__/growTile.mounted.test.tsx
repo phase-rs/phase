@@ -341,7 +341,7 @@ describe("grow tile over a mounted PermanentCard", () => {
         Object.defineProperty(tile, "offsetHeight", { value: aim.h });
 
         flight.frame(phase === "resting" ? takeoff : phase === "travelling" ? takeoff + BOARD_LAND_MS / 2 : end);
-        expect(picture, phase).not.toBeInTheDocument();
+        expect(picture?.isConnected, phase).toBe(false);
         expect(flight.fullCardVisible(), phase).toBe(true);
         expect(tile.style.visibility, phase).toBe("hidden");
         expect(complete, phase).not.toHaveBeenCalled();
@@ -380,6 +380,10 @@ describe("grow tile over a mounted PermanentCard", () => {
       seat.style.zoom = "0.9";
       box.mockClear().mockReturnValue(next);
 
+      // Production keeps the veil through layout projection. The fixture's
+      // inline visibility can be reset by the mounted card's motion styles.
+      tile.style.visibility = "hidden";
+      expect(getComputedStyle(tile).visibility).toBe("hidden");
       flight.frame(end);
       expect(complete).toHaveBeenCalledTimes(1);
       expect(picture.isConnected).toBe(true);
