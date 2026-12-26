@@ -291,6 +291,31 @@ describe("useRailFootprintReserve", () => {
     },
   );
 
+  it("does not remeasure an unpadded row just because a lunge starts or ends", async () => {
+    board = { ...board, card: rect(600, 450, 100, 90) };
+    render(<Seat permanents="1,2" />);
+    await askedFor();
+    expect(padding()).toBe("");
+    const card = element("card");
+    const other = element("second");
+    const boxes = vi.mocked(Element.prototype.getBoundingClientRect);
+    const otherReads = () => boxes.mock.contexts.filter((node) => node === other).length;
+    boxes.mockClear();
+
+    card.setAttribute("data-card-lunging", "");
+    card.style.transform = "translateY(-40px) scale(1.1)";
+    await askedFor();
+    const onStart = otherReads();
+    boxes.mockClear();
+
+    card.removeAttribute("data-card-lunging");
+    card.style.transform = "translateY(-8px)";
+    await askedFor();
+    expect({ onStart, onEnd: otherReads() }).toEqual({ onStart: 0, onEnd: 0 });
+    expect(card.style.transform).toBe("translateY(-8px)");
+    expect(padding()).toBe("");
+  });
+
   it("pads at once for a card that reaches further mid-flight, and measures once the flight is over", async () => {
     board = { ...board, rail: [rect(800, 500, 200, 40), rect(600, 560, 400, 30)] };
     const view = render(<Seat permanents="1" />);

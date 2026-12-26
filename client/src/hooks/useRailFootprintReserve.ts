@@ -233,6 +233,8 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
     const rows = () => area.querySelectorAll<HTMLElement>("[data-rail-yield]");
     let rail: HTMLElement | null = null;
     let frame = 0;
+    let fitDeferredByMotion = false;
+    const inMotion = () => hasFlight(useAnimationStore.getState()) || document.querySelector(SWING) !== null;
     // What each row with room was judged by: its cards at full size.
     const judged = new WeakMap<HTMLElement, {
       place: string; height: number; cards: ReturnType<typeof painted>[];
@@ -293,7 +295,8 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       for (const row of pending.keys()) if (!area.contains(row)) forget(row);
       // A press on a card must keep its card and a held seat its picture.
       if (busy()) return;
-      const moving = hasFlight(useAnimationStore.getState()) || document.querySelector(SWING) !== null;
+      const moving = inMotion();
+      fitDeferredByMotion = false;
       const seatArea = area.getBoundingClientRect();
       const footprints = rail ? railFootprints(rail, seatArea) : [];
       // From the bottom row up. A row that makes room can grow taller (its support cards wrap), which lifts the rows
@@ -305,8 +308,13 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
         if (settled.get(row) === question) continue;
         const restoreScroll = keepScroll(row);
         // As on main, a row without room is asked every time: its cards can grow under the rail with all else the same.
-        if (judge(row, footprints, restoreScroll, moving) && row.dataset.railPadded !== undefined) settled.set(row, question);
-        else settled.delete(row);
+        const done = judge(row, footprints, restoreScroll, moving);
+        const padded = row.dataset.railPadded !== undefined;
+        if (done && padded) settled.set(row, question);
+        else {
+          settled.delete(row);
+          if (moving && padded) fitDeferredByMotion = true;
+        }
         restoreScroll();
       }
       shiftPlate();
@@ -463,6 +471,16 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       plate.style.removeProperty("scale");
       const widget = plate.querySelector<HTMLElement>("[data-flex-zone='playerHud']");
       if (widget && getComputedStyle(widget).transform !== "none") return;
+      const box = plate.getBoundingClientRect();
+      // Only a row that made room can have moved a card under the plate.
+      // Negative where the room was made on the left.
+      const shift = Array.from(rows(), (row) => {
+        if (row.dataset.railPadded === undefined) return 0;
+        const { top, bottom } = row.getBoundingClientRect();
+        if (box.bottom <= top || box.top >= bottom) return 0;
+        return ((Number.parseFloat(row.style.paddingRight) || 0) - (Number.parseFloat(row.style.paddingLeft) || 0)) / 2;
+      }).reduce((most, next) => (Math.abs(next) > Math.abs(most) ? next : most), 0);
+      if (shift === 0) return;
       // The phase chips hang outside the anchor's own box, so each thing it draws is asked.
       const drawn = () => Array.from(plate.querySelectorAll("*"), (part) => part.getBoundingClientRect())
         .filter((rect) => rect.width && rect.height);
@@ -471,15 +489,6 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
         .filter((card) => card.left < part.right && card.right > part.left && card.top < part.bottom && card.bottom > part.top)
         .map((card) => card.bottom - part.top));
       if (under().length === 0) return;
-      const box = plate.getBoundingClientRect();
-      // Only a row that made room can have moved a card under the plate.
-      // Negative where the room was made on the left.
-      const shift = Array.from(rows(), (row) => {
-        const { top, bottom } = row.getBoundingClientRect();
-        if (box.bottom <= top || box.top >= bottom || row.dataset.railPadded === undefined) return 0;
-        return ((Number.parseFloat(row.style.paddingRight) || 0) - (Number.parseFloat(row.style.paddingLeft) || 0)) / 2;
-      }).reduce((most, next) => (Math.abs(next) > Math.abs(most) ? next : most), 0);
-      if (shift === 0) return;
       plate.style.setProperty("--rail-shift", `${shift}px`);
       // Rects are screen pixels; a zoomed seat (split view) lays the plate's margins out in its own.
       const zoom = area.offsetWidth ? area.getBoundingClientRect().width / area.offsetWidth : 1;
@@ -539,15 +548,20 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
     window.addEventListener("pointerup", lift, true);
     window.addEventListener("pointercancel", lift, true);
 
+    // A swing never changes its row's layout. The end only matters if a layout change
+    // asked for a fit while motion held it up.
+    const resumeDeferredFit = () => {
+      if (fitDeferredByMotion && !inMotion()) schedule();
+    };
     // The rail can mount after the board, and nothing on the board need change size when it does.
     const mounted = new MutationObserver((records) => {
-      if ((rail ? !rail.isConnected : document.querySelector("[data-flex-zone='actionRail']") !== null)
-        || records.some((record) => record.type === "attributes" || Array.from(record.removedNodes).some((node) =>
-          node instanceof Element && (node.matches(SWING) || node.querySelector(SWING) !== null)))) schedule();
+      if (rail ? !rail.isConnected : document.querySelector("[data-flex-zone='actionRail']") !== null) schedule();
+      if (fitDeferredByMotion && records.some((record) => record.type === "attributes" || Array.from(record.removedNodes).some((node) =>
+        node instanceof Element && (node.matches(SWING) || node.querySelector(SWING) !== null)))) resumeDeferredFit();
     });
     mounted.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: SWING_MARKERS });
     const unsubscribeFlight = useAnimationStore.subscribe((next, previous) => {
-      if (hasFlight(previous) && !hasFlight(next)) schedule();
+      if (hasFlight(previous) && !hasFlight(next)) resumeDeferredFit();
     });
     lookAgainRef.current = schedule;
 
