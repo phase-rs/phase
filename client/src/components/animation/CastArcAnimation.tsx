@@ -121,8 +121,7 @@ export function CastArcAnimation({
     const previousTakeoff = isPermanentArrival ? takeoff.current : null;
     let landing = previousTakeoff ? previousTakeoff.landing : isPermanentArrival ? board.timing?.landing ?? null : null;
     let began = previousTakeoff?.at ?? board.timing?.startedAtMs;
-    // A renderer taking over in flight has no grow picture ready at takeoff.
-    const mayGrow = began === undefined && canPrepareGrow(board.objectId, mode, board.timing);
+    const face = board.endFace ?? snapshot;
     const selfTimed = mode === "activation-copy" && board.timing === undefined;
     // Start a copy's clock on the tick after its first aimed paint. A long first
     // frame can reach the screen much later than its frame timestamp.
@@ -151,12 +150,9 @@ export function CastArcAnimation({
     };
     /** The grow tile, built once its face has loaded. `null` stays
      *  "no grow" for this flight. */
-    const growTileFor = (): GrowTile | null => {
+    const growTileFor = (img: HTMLImageElement | null): GrowTile | null => {
       const current = growRef.current;
       if (current !== undefined) return current;
-      // The arriving face's picture, else the departure one without a separate end face.
-      const img = (board.endFace ? arrivalRef.current : departureRef.current)
-        ?.querySelector<HTMLImageElement>("img") ?? null;
       if (!img || !img.complete || img.naturalWidth === 0) return null;
       const created = createGrowTile(board.objectId, img, boardFlightZIndex(board.layer) - 1);
       growRef.current = created;
@@ -279,29 +275,31 @@ export function CastArcAnimation({
         });
       }
       let discardGrow = false;
-      if (!mayGrow) began ??= Math.max(now, board.timing?.leaveAtMs ?? now);
       if (began === undefined) {
-        dueAt ??= Math.max(now, board.timing?.leaveAtMs ?? now);
-        const due = dueAt;
-        if (now < due) {
-          // Still resting at the origin before its leave time.
-          return prepareRest(now);
+        const img = (board.endFace ? arrivalRef.current : departureRef.current)
+          ?.querySelector<HTMLImageElement>("img") ?? null;
+        const imageUrl = face && exhaustedFace.current !== face ? img?.src || undefined : null;
+        if (!canPrepareGrow(board.objectId, mode, board.timing, imageUrl)) {
+          began = Math.max(now, board.timing?.leaveAtMs ?? now);
+          discardGrow = growRef.current != null;
+          if (heldForGrow) takeoff.current = { at: began, landing, differ };
+        } else {
+          dueAt ??= Math.max(now, board.timing?.leaveAtMs ?? now);
+          const due = dueAt;
+          if (now < due) return prepareRest(now);
+          const tile = growTileFor(img);
+          if (growRef.current !== null && (tile === null || tile.poll() === "wait")) {
+            growWaitUntilMs ??= growWaitEndMs(due, now);
+            heldForGrow = true;
+            if (now < growWaitUntilMs) return prepareRest(now);
+          }
+          // Make the choice while resting, even when the arriving face is still turned away.
+          landing = landingAtTakeoff(board.objectId, tile);
+          discardGrow = landing === null;
+          if (landing) differ = facesDiffer();
+          began = heldForGrow ? now : due;
+          takeoff.current = { at: began, landing, differ };
         }
-        const tile = growTileFor();
-        // Hold at the origin while a visible face or the grow tile loads.
-        const face = board.endFace ?? snapshot;
-        if (face && exhaustedFace.current !== face
-          && growRef.current !== null && (tile === null || tile.poll() === "wait")) {
-          growWaitUntilMs ??= growWaitEndMs(due, now);
-          heldForGrow = true;
-          if (now < growWaitUntilMs) return prepareRest(now);
-        }
-        // Make the choice while resting, even when the arriving face is still turned away.
-        landing = landingAtTakeoff(board.objectId, tile);
-        discardGrow = landing === null;
-        if (landing) differ = facesDiffer();
-        began = heldForGrow ? now : due;
-        takeoff.current = { at: began, landing, differ };
       }
       const elapsed = Math.max(0, now - began);
       const pose = boardFlightFrame(mode, origin, destination, elapsed, duration, pressMs, landing);

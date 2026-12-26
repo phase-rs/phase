@@ -9,6 +9,7 @@ import { audioManager } from "../../../../audio/AudioManager.ts";
 import { useCardBackImage, useCardImage } from "../../../../hooks/useCardImage.ts";
 import { useGameSleeveImage } from "../../../../services/gameSleeves";
 import { CARD_BACK_URL } from "../../../../services/scryfall.ts";
+import * as scryfall from "../../../../services/scryfall.ts";
 import { assetKey, catalogRoot, packId } from "../../../../services/visualPacks/types.ts";
 import { DAMAGE_CAUSE_IMPACT_MS } from "../../../../animation/types.ts";
 import { resetDrawApproachEstimate } from "../../../../animation/drawApproach.ts";
@@ -249,6 +250,8 @@ function committedBoard(
 
 // Stand in for the DOM grow picture while the real flight and scene draw.
 function stubGrowPicture(readiness: "grow" | "wait") {
+  vi.spyOn(scryfall, "resolveOracleIdSync").mockImplementation((name) => name.toLowerCase());
+  vi.spyOn(scryfall, "residentCardLayoutSync").mockReturnValue("normal");
   const startTravel = vi.fn(() => readiness === "grow");
   vi.spyOn(growTile, "createGrowTile").mockReturnValue({
     poll: () => readiness, startTravel, paint: () => "card",

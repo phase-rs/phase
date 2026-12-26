@@ -25,10 +25,11 @@ const NON_GROW_SUBTYPES: Readonly<Record<string, true>> = {
   Planet: true,
 };
 
-export function canPrepareGrow(objectId: ObjectId, mode: BoardFlightMode | undefined, timing?: BoardFlightTiming): boolean {
+export function canPrepareGrow(
+  objectId: ObjectId, mode: BoardFlightMode | undefined, timing?: BoardFlightTiming, imageUrl?: string | null,
+): boolean {
   return mode === "resolve-permanent" && !timing?.skipGrow && timing?.startedAtMs === undefined
-    && usePreferencesStore.getState().battlefieldCardDisplay === "art_crop" && !skipsDrawMotion()
-    && growCandidate(objectId) !== null;
+    && growVerdict(objectId, imageUrl) !== "today";
 }
 
 function hasNormalSingleFaceLayout(obj: GameObject): boolean {
@@ -92,25 +93,29 @@ export function useGrowWarmEnabled(): boolean {
   return artCrop && quality !== "minimal" && !liveReducedMotion && !reduceMotion && moving;
 }
 
-/** `unknown` while the card could grow but its printing list is not loaded. */
+/** `unknown` while an eligible card's picture or printing list is pending. */
 export type GrowVerdict = "grow" | "today" | "unknown";
 
 export function growVerdict(
   objectId: ObjectId,
-  shownImageUrl: string | null,
+  shownImageUrl: string | null | undefined,
 ): GrowVerdict {
   if (usePreferencesStore.getState().battlefieldCardDisplay !== "art_crop") return "today";
   if (skipsDrawMotion()) return "today";
   const obj = growCandidate(objectId);
   if (!obj) return "today";
-  const identity = scryfallImageIdentity(shownImageUrl);
-  if (!identity) return "today";
   const oracleId = oracleIdFor(obj);
   if (!oracleId) return "today";
   // Levelers and prototypes print a second cost and P/T box below the first,
   // so their lower half does not line up with a plain `normal` frame.
   if (residentCardLayoutSync(oracleId) !== "normal") return "today";
   const printings = residentOraclePrintings(oracleId);
+  // Undefined means an image is still possible; null means there is none.
+  if (shownImageUrl === undefined) {
+    return !printings || printings.some(isPlainModernFramePrinting) ? "unknown" : "today";
+  }
+  const identity = scryfallImageIdentity(shownImageUrl);
+  if (!identity) return "today";
   if (!printings) return "unknown";
   const printing = printings.find((entry) =>
     entry.faces.some((face) => scryfallImageIdentity(face.normal) === identity));

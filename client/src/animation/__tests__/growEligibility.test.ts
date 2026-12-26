@@ -493,6 +493,12 @@ describe("warmGrowPrintings", () => {
 });
 
 describe("growVerdict", () => {
+  it("rejects a card before its picture arrives when all resident printings have incompatible frames", () => {
+    useGameStore.setState({ gameState: buildGameState({ objects: buildObjectMap(card()) }) });
+    scryfallMock.resident.set(LLANOWAR_ORACLE, [printing("old-frame", { frame: "1997" })]);
+    expect(growVerdict(X, undefined)).toBe("today");
+  });
+
   it("returns unknown while an otherwise growable card's printings are not resident", () => {
     useGameStore.setState({ gameState: buildGameState({ objects: buildObjectMap(card()), battlefield: [X] }) });
     scryfallMock.resident.clear();

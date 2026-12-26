@@ -3,6 +3,7 @@ import { type ReactNode, useEffect } from "react";
 import { flushSync } from "react-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { audioManager } from "../../../audio/AudioManager.ts";
+import type { GameObject } from "../../../adapter/types.ts";
 
 import {
   BOARD_LAND_MS,
@@ -47,6 +48,12 @@ const growMock = vi.hoisted(() => ({
 }));
 vi.mock("../cardVfx/growTile.ts", () => ({ createGrowTile: growMock.create }));
 
+vi.mock("../../../services/scryfall.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../services/scryfall.ts")>()),
+  resolveOracleIdSync: (name: string) => name.toLowerCase(),
+  residentCardLayoutSync: (oracleId: string) => oracleId === HEXDRINKER_ORACLE ? "leveler" : "normal",
+}));
+
 const flightStyleTrace = vi.hoisted(() => ({
   record: null as ((element: HTMLElement, property: string) => void) | null,
 }));
@@ -63,6 +70,7 @@ vi.mock("../flightStyle.ts", async (importOriginal) => {
 });
 
 const SNAPSHOT = { objectId: 7, cardName: "Llanowar Elves", faceIndex: 0, isToken: false };
+const HEXDRINKER_ORACLE = "69bc2afd-9f53-47f2-b9c8-f12732784e10";
 const LANDING_CARD = gameObjectFactory.withId(SNAPSHOT.objectId).named(SNAPSHOT.cardName).onBattlefield();
 const LANDING_OBJECTS = buildObjectMap(LANDING_CARD.creature(1, 1).build());
 const FROM = { x: 100, y: 200, w: 63, h: 88, angleDeg: 0 };
@@ -640,34 +648,55 @@ it.each([2, 3, 4])("flies %i Classic arrivals on main's path and release clock",
   expect(complete).toHaveBeenCalledTimes(count);
 });
 
+const coldLandings: { label: string; object: GameObject; missing?: boolean }[] = [
+  { label: "a leveler", object: LANDING_CARD.named("Hexdrinker").creature(2, 1).build({
+    printed_ref: { oracle_id: HEXDRINKER_ORACLE, face_name: "Hexdrinker" },
+  }) },
+  { label: "a Class", object: LANDING_CARD.named("Ranger Class").enchantment().params({ card_types: { subtypes: ["Class"] } }).build() },
+  { label: "a Saga", object: LANDING_CARD.named("History of Benalia").enchantment().params({ card_types: { subtypes: ["Saga"] } }).build() },
+  { label: "a split card", object: LANDING_CARD.named("Dollmaker's Shop // Porcelain Gallery").enchantment().build() },
+  { label: "a battle", object: LANDING_CARD.named("Invasion of Zendikar").params({ card_types: { core_types: ["Battle"] } }).build() },
+  { label: "a planeswalker", object: LANDING_CARD.named("Jace, the Mind Sculptor").planeswalker().build() },
+  { label: "a token without a picture", object: LANDING_CARD.named("Soldier").creature().build({ is_token: true, display_source: "Token" }), missing: true },
+  { label: "a face-down card", object: LANDING_CARD.named("Face-down card").creature().build({ face_down: true }) },
+];
+
 it.each([
   { label: "full-card display", display: "full_card", wait: 0 },
   { label: "a late picture", display: "art_crop", wait: GROW_READY_MAX_MS },
   { label: "a single card without a picture", display: "art_crop", wait: 0, missing: true },
-  { label: "a planeswalker with an unloaded picture", display: "art_crop", wait: 0, cold: true },
+  { label: "an incompatible image source", display: "art_crop", wait: 0, incompatible: true },
+  ...coldLandings.map((row) => ({ ...row, display: "art_crop" as const, wait: 0 })),
 ] as const)("matches main's Classic arc, press and release for $label", (row) => {
   const { display, wait } = row;
   const { battlefieldCardDisplay } = usePreferencesStore.getState();
   usePreferencesStore.setState({ battlefieldCardDisplay: display });
   try {
-    const planeswalker = LANDING_CARD.named("Jace, the Mind Sculptor").planeswalker().build();
-    if ("cold" in row) useGameStore.setState({
-      gameState: buildGameState({ objects: buildObjectMap(planeswalker) }),
+    const object = "object" in row ? row.object : undefined;
+    if (object) useGameStore.setState({
+      gameState: buildGameState({ objects: buildObjectMap(object) }),
     });
     const grow = makeGrowTile("wait");
     growMock.create.mockReturnValue(grow.tile);
     const { advance } = frames();
     const complete = vi.fn();
-    const cardName = "missing" in row ? "" : "cold" in row ? planeswalker.name : SNAPSHOT.cardName;
+    const missing = "missing" in row && row.missing;
+    const cardName = missing ? "" : object?.name ?? SNAPSHOT.cardName;
     const snapshot = { ...SNAPSHOT, cardName };
     render(<CastArcAnimation snapshot={snapshot} mode="resolve-permanent" onComplete={complete}
       board={growBoard({ leaveAtMs: 1000 })} />);
     const shell = document.querySelector<HTMLElement>("[data-board-card-flight]")!;
-    if ("cold" in row) expect(shell.querySelector("img")?.naturalWidth).toBe(0);
-    else if (!("missing" in row)) loadedFace(shell);
-    advance(1000);
+    if ("incompatible" in row) shell.querySelector("img")!.src = "/incompatible.png";
+    if (!missing && (object || "incompatible" in row)) expect(shell.querySelector("img")?.naturalWidth).toBe(0);
+    else if (!missing) loadedFace(shell);
     const takeoff = 1000 + wait;
+    advance(999);
+    const restingTransform = shell.style.transform;
+    advance(1000);
+    expect(shell.style.transform).toBe(restingTransform);
     if (wait > 0) advance(takeoff);
+    advance(takeoff + 1);
+    expect(shell.style.transform).not.toBe(restingTransform);
     advance(takeoff + 70);
     const x = Number(/translate\(([-\d.]+)px/.exec(shell.style.transform)?.[1]);
     expect(x).toBeCloseTo(FROM.x + (TO.x - FROM.x) * 0.15625 - (FROM.w + (TO.w - FROM.w) * 0.15625) / 2, 6);

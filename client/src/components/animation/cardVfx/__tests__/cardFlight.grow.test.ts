@@ -29,6 +29,12 @@ vi.mock("../growTile.ts", () => ({
   createGrowTile: growMock.create,
 }));
 
+vi.mock("../../../../services/scryfall.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../../services/scryfall.ts")>()),
+  resolveOracleIdSync: (name: string) => name.toLowerCase(),
+  residentCardLayoutSync: (oracleId: string) => oracleId === "hexdrinker" ? "leveler" : "normal",
+}));
+
 const X = 7;
 const LANDING_CARD = gameObjectFactory.withId(X).onBattlefield();
 const CARD_H = 88;
@@ -375,20 +381,33 @@ it("draws the card again and releases after the press when a painted grow tile g
   expect(harness.releases).toEqual(["land"]);
 });
 
-it("flies a planeswalker immediately with an unloaded front texture", () => {
+it.each([
+  { label: "a leveler", card: LANDING_CARD.named("Hexdrinker").creature(2, 1) },
+  { label: "a Class", card: LANDING_CARD.enchantment().params({ card_types: { subtypes: ["Class"] } }) },
+  { label: "a Saga", card: LANDING_CARD.enchantment().params({ card_types: { subtypes: ["Saga"] } }) },
+  { label: "a split card", card: LANDING_CARD.named("Dollmaker's Shop // Porcelain Gallery").enchantment() },
+  { label: "a battle", card: LANDING_CARD.params({ card_types: { core_types: ["Battle"] } }) },
+  { label: "a planeswalker", card: LANDING_CARD.planeswalker() },
+  { label: "a token without a picture", card: LANDING_CARD.creature().params({ is_token: true, display_source: "Token" }), front: null },
+  { label: "a face-down card", card: LANDING_CARD.creature().params({ face_down: true }) },
+])("matches main's WebGL takeoff and release for $label", ({ card, front }) => {
   useGameStore.setState({
-    gameState: buildGameState({ objects: buildObjectMap(LANDING_CARD.planeswalker().build()) }),
+    gameState: buildGameState({ objects: buildObjectMap(card.build()) }),
   });
   setupGrow("wait");
-  const timing: BoardFlightTiming = { leaveAtMs: 0 };
-  const harness = flyGrow({ board: { ...boardFor("resolve-permanent"), timing } });
+  const due = 1000;
+  const timing: BoardFlightTiming = { leaveAtMs: due };
+  const harness = flyGrow({ front, board: { ...boardFor("resolve-permanent"), timing } });
   expect(harness.faceImage.naturalWidth).toBe(0);
-  expect(harness.frame(0)).toBe(true);
-  expect(timing.startedAtMs).toBe(0);
+  harness.frame(due - 1);
+  expect(timing.startedAtMs).toBeUndefined();
+  expect(harness.frame(due)).toBe(true);
+  expect(timing.startedAtMs).toBe(due);
+  expect(timing.growWaitUntilMs).toBeUndefined();
   expect(growMock.create).not.toHaveBeenCalled();
-  expect(harness.frame(PRESS_DONE_MS - 1)).toBe(true);
+  expect(harness.frame(due + PRESS_DONE_MS - 1)).toBe(true);
   expect(harness.releases).toEqual([]);
-  expect(harness.frame(PRESS_DONE_MS)).toBe(false);
+  expect(harness.frame(due + PRESS_DONE_MS)).toBe(false);
   expect(harness.releases).toEqual(["land"]);
 });
 
