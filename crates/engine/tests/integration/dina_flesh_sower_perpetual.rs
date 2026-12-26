@@ -1432,9 +1432,10 @@ fn save(state: &GameState) -> serde_json::Value {
     serde_json::to_value(PersistedGameState::capture(state.clone())).expect("the save encodes")
 }
 
-/// `save` without the recorded bases, as an older version writes it. That is exact for
-/// bonuses given to a face-up spell or permanent. Older versions lost a bonus given in
-/// hand when the card was cast face down.
+/// `save` without the recorded bases. For a bonus given to a face-up spell or permanent,
+/// both faces and the list of edits are then as v0.150.0 wrote them; other parts, such as
+/// Rothga's parsed boon, are this version's. Older versions lost a bonus given in hand
+/// when the card was cast face down.
 fn old_save(state: &GameState) -> serde_json::Value {
     fn forget(value: &mut serde_json::Value, forgotten: &mut usize) {
         match value {

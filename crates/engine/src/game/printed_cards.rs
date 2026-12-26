@@ -3787,8 +3787,9 @@ mod tests {
     }
 
     /// CR 208.4b: a v0.150.0 save establishes the base without the bonus when every way
-    /// to reach the saved base agrees on it. The first five rows are printed cards edited by Dina,
-    /// Flesh Sower, Rothga, Bonded Engulfer, High Fae Prankster and Three Tree Battalion.
+    /// to reach the saved base agrees on it. The first five rows are printed cards edited
+    /// by Dina, Flesh Sower, Rothga, Bonded Engulfer, High Fae Prankster and Blood Age
+    /// Muster.
     #[test]
     fn legacy_unboosted_bases_lists_every_reading() {
         let bonus = legacy_bonus;
