@@ -8584,9 +8584,13 @@ mod tests {
 
         assert_eq!(
             fold_copy_exceptions_into_face(&face, Some((2, 2)), &[], &[], &[], &[]),
-            (face, Some((2, 2))),
+            (face.clone(), Some((2, 2))),
             "no exceptions leave the face as it is"
         );
+        // Helm of the Host: "That token gains haste."
+        let (_, base) =
+            fold_copy_exceptions_into_face(&face, Some((2, 2)), &[], &[Keyword::Haste], &[], &[]);
+        assert_eq!(base, Some((2, 2)), "haste leaves the base as it is");
     }
 
     /// CR 608.2c + CR 614.6: declined replacements preserve each batch's tokens

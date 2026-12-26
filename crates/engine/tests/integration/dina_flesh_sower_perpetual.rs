@@ -1433,7 +1433,8 @@ fn save(state: &GameState) -> serde_json::Value {
 }
 
 /// `save` without the recorded bases, as an older version writes it. That is exact for
-/// a game whose only perpetual power and toughness edits are bonuses.
+/// bonuses given to a face-up spell or permanent. Older versions lost a bonus given in
+/// hand when the card was cast face down.
 fn old_save(state: &GameState) -> serde_json::Value {
     fn forget(value: &mut serde_json::Value, forgotten: &mut usize) {
         match value {
@@ -1521,19 +1522,27 @@ fn a_saved_boosted_werewolf_keeps_the_base_of_its_other_face() {
     }
 }
 
-/// CR 708.8 + CR 208.4b: a boosted card saved face down by an older version has its
-/// printed base once it is turned face up.
+/// CR 708.8 + CR 208.4b: a boosted creature turned face down by Cyber Conversion and
+/// saved by an older version has its printed base once it is turned face up.
 #[test]
 fn an_old_save_keeps_the_base_of_a_boosted_face_down_card() {
-    let (mut runner, craghorn) = murder_dina_holding(|scenario| {
-        add_mana(scenario, ManaType::Red, 3);
-        add_db_card(scenario, "Battering Craghorn", Zone::Hand)
-    });
-    choose_from_hand(&mut runner, &[craghorn], craghorn);
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    add_mana(&mut scenario, ManaType::Green, 4);
+    add_mana(&mut scenario, ManaType::Red, 7);
+    let rothga = add_db_card(&mut scenario, "Rothga, Bonded Engulfer", Zone::Hand);
+    let craghorn = add_db_card(&mut scenario, "Battering Craghorn", Zone::Hand);
+    let conversion = add_spell(&mut scenario, "Cyber Conversion", true, CYBER_CONVERSION);
+    let mut runner = scenario.build();
+    runner.cast(rothga).resolve();
+    runner.advance_until_stack_empty();
     runner
         .cast(craghorn)
-        .alternative_cast(AlternativeCastDecision::Alternative)
+        .alternative_cast(AlternativeCastDecision::Normal)
         .resolve();
+    runner.advance_until_stack_empty();
+    assert_eq!(base_and_live(&runner, craghorn), [3, 1, 6, 4]);
+    runner.cast(conversion).target_object(craghorn).resolve();
     assert_settled(&runner);
 
     let mut runner = restore(old_save(runner.state()));
@@ -1547,7 +1556,7 @@ fn an_old_save_keeps_the_base_of_a_boosted_face_down_card() {
         })
         .expect("pay the morph cost");
     assert!(!runner.state().objects[&craghorn].face_down);
-    assert_eq!(base_and_live(&runner, craghorn), [3, 1, 4, 2]);
+    assert_eq!(base_and_live(&runner, craghorn), [3, 1, 6, 4]);
 }
 
 /// The parser drops the "wasn't chosen during your last combat" limit, so the

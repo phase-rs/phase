@@ -3787,7 +3787,7 @@ mod tests {
     }
 
     /// CR 208.4b: a v0.150.0 save establishes the base without the bonus when every way
-    /// to reach the saved base agrees on it. The rows are printed cards edited by Dina,
+    /// to reach the saved base agrees on it. The first five rows are printed cards edited by Dina,
     /// Flesh Sower, Rothga, Bonded Engulfer, High Fae Prankster and Three Tree Battalion.
     #[test]
     fn legacy_unboosted_bases_lists_every_reading() {
@@ -3819,7 +3819,9 @@ mod tests {
                 vec![(2, 2), (3, 3)],
             ),
             (
-                // Brutal Cathar: Three Tree Battalion, Scour the Scene twice, Skyline Savior.
+                // No printed game reaches this: a conjured duplicate has no back face until a
+                // reload, which also drops the setter. Nearest: a Brutal Cathar duplicate
+                // from Three Tree Battalion.
                 "edits of two faces",
                 (3, 2),
                 (2, 2),
