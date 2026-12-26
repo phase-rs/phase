@@ -1494,8 +1494,9 @@ struct RawActionApplication {
     cast_undo_action: Option<super::engine_casting::CastUndoAction>,
     independent_cast_action: Option<(PlayerId, PlayerId, GameAction)>,
     is_actor_scoped_preference: bool,
-    /// A private standing-preference write whose only public effect is the pass it causes
-    /// (`SetAutoPass`): its boundary publishes a new priority window only when the decision moved.
+    /// An action whose only public effect is the decision it may move: a private
+    /// standing-preference write (`SetAutoPass`), or declining an offer nobody else knows of
+    /// (`MiracleReveal`). Its boundary publishes a new priority window only when the decision moved.
     publishes_window_on_progress_only: bool,
     carries_answer_receipts: bool,
     suppress_auto_pass_once: bool,
@@ -1694,7 +1695,16 @@ fn apply_action_boundary_core(
         && !action.is_submitter_scoped())
     .then(|| super::engine_casting::CastUndoAction::of(&action));
     let is_actor_scoped_preference = action.is_actor_scoped_preference();
-    let publishes_window_on_progress_only = matches!(&action, GameAction::SetAutoPass { .. });
+    // CR 702.94a: the refused offer already opened its window (`advance_priority_window`), and
+    // another number would tell the other players that something was refused.
+    let publishes_window_on_progress_only = matches!(
+        (&state.waiting_for, &action),
+        (_, GameAction::SetAutoPass { .. })
+            | (
+                WaitingFor::MiracleReveal { .. },
+                GameAction::DecideOptionalEffect { accept: false }
+            )
+    );
     let carries_answer_receipts = carries_answer_receipts(&action);
     let touch_submission = match &action {
         GameAction::UnAction {
@@ -3433,10 +3443,14 @@ pub(super) fn finalize_action_rules_state(state: &mut GameState, events: &mut Ve
 
 /// Whether a boundary moved the public priority decision: the coordinates every pass, resolution
 /// or step change rewrites. Private preference state (`auto_pass`, sessions, stops, passing modes)
-/// is deliberately not compared.
+/// is deliberately not compared, and a concealed prompt counts as the Priority shown for it.
 // CR 117.3d: a pass hands priority on; CR 117.4: all-pass resolves the top object or ends the step.
 fn priority_decision_moved(before: &GameState, after: &GameState) -> bool {
-    before.waiting_for != after.waiting_for
+    let public_wait = |state: &GameState| {
+        super::visibility::concealed_prompt_for_viewer(state, None)
+            .unwrap_or_else(|| state.waiting_for.clone())
+    };
+    public_wait(before) != public_wait(after)
         || before.priority_player != after.priority_player
         || before.priority_passes != after.priority_passes
         || before.priority_pass_count != after.priority_pass_count

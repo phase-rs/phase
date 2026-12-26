@@ -75,6 +75,38 @@ pub(crate) fn redact_waiting_for_iteration_members(waiting_for: &mut WaitingFor)
     }
 }
 
+/// What `viewer` receives in place of a prompt whose existence is private, or
+/// `None` when the viewer may know of the prompt. `viewer` is `None` for the
+/// unseated audience.
+pub(crate) fn concealed_prompt_for_viewer(
+    state: &GameState,
+    viewer: Option<PlayerId>,
+) -> Option<WaitingFor> {
+    match &state.waiting_for {
+        // CR 708.5: even the X range and cost can identify a face-down card.
+        // Until commitment, everyone but the submitter still sees ordinary priority.
+        WaitingFor::PayAmountChoice { player, .. }
+            if state.waiting_for.is_turn_face_up_announcement()
+                && viewer
+                    != Some(turn_control::authorized_submitter_for_player(
+                        state, *player,
+                    )) =>
+        {
+            Some(WaitingFor::Priority { player: *player })
+        }
+        // CR 702.94a + CR 402.3: until its owner reveals it, a card with miracle is an
+        // unknown card in hand. CR 723.4: a player controlling its owner sees the offer.
+        WaitingFor::MiracleReveal { player, .. }
+            if !viewer.is_some_and(|viewer| {
+                viewer_has_private_access_to_player(state, viewer, *player)
+            }) =>
+        {
+            Some(WaitingFor::Priority { player: *player })
+        }
+        _ => None,
+    }
+}
+
 /// CR 400.2 + CR 603.3b: A recipient prompt is either live or parked behind
 /// trigger ordering (the `OrderTriggers` resume). Its paid activation and
 /// source snapshot are server authority in both places, even while that prompt
@@ -2634,18 +2666,9 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     filtered.liminal_entries.clear();
     filtered.pending_liminal_entry_resume = None;
 
-    // CR 708.5: even the X range and cost can identify a face-down card.
-    // Until commitment, everyone but the submitter still sees ordinary priority.
-    if let WaitingFor::PayAmountChoice { player, .. } = &state.waiting_for {
-        if state.waiting_for.is_turn_face_up_announcement()
-            && viewer
-                != Some(turn_control::authorized_submitter_for_player(
-                    state, *player,
-                ))
-        {
-            filtered.waiting_for = WaitingFor::Priority { player: *player };
-            filtered.allows_cancel_cast = false;
-        }
+    if let Some(window) = concealed_prompt_for_viewer(state, viewer) {
+        filtered.waiting_for = window;
+        filtered.allows_cancel_cast = false;
     }
 
     let replacement_choice_authorized = matches!(
@@ -4852,6 +4875,13 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         .retain(|pid, _| viewer.is_some_and(|viewer| *pid == viewer));
     filtered
         .cards_drawn_this_turn
+        .retain(|pid, _| can_view_private_for_player(*pid));
+    // CR 702.94a + CR 402.3: the queued offer and the first-draw record each name a card in hand.
+    filtered
+        .pending_miracle_offers
+        .retain(|offer| can_view_private_for_player(offer.player));
+    filtered
+        .first_card_drawn_this_turn
         .retain(|pid, _| can_view_private_for_player(*pid));
     filtered
         .outside_game_cards_brought_in

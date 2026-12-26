@@ -135,7 +135,7 @@ For executable examples, use the named production-entry recipes in [card-test](.
 ### Phase 7 — Multiplayer State Filtering (if hidden info)
 
 - [ ] **`crates/engine/src/game/visibility.rs` — `filter_state_for_viewer()`**
-  Trace the analogous choice's visibility and cleanup through this engine authority. Distinguish private "look at" information from public reveals; do not put every choice's cards in `state.revealed_cards`. `server-core/src/filter.rs::filter_state_for_player` is a thin delegate. Verify the intended viewer and an unauthorized opponent during and after the choice.
+  Trace the analogous choice's visibility and cleanup through this engine authority. Distinguish private "look at" information from public reveals; do not put every choice's cards in `state.revealed_cards`. `server-core/src/filter.rs::filter_state_for_player` is a thin delegate. Verify the intended viewer and an unauthorized opponent during and after the choice. A prompt whose existence is private goes in `concealed_prompt_for_viewer`: everyone who may not know of it receives `Priority` instead. If the prompt is installed in place of a `Priority`, also add it to `advance_priority_window`, or the unchanged window number gives it away.
 
 ### Phase 8 — Tests
 
