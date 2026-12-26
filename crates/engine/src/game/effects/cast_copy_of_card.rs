@@ -1806,13 +1806,10 @@ mod tests {
         }
     }
 
-    /// CR 707.12 + CR 113.6f: A copy of a graveyard card synthesized physically
-    /// in exile preserves its logical graveyard origin (`copied_from_zone`) for
-    /// `OnlyFromZones` (`Haakon, Stromgald Scourge`), `cast_from_zone`,
-    /// `spells_cast_this_turn_by_player`, and physical exile cleanup.
     /// CR 113.6f: v0.149.0 never offered Haakon ("You may cast this card from your graveyard, but
     /// not from anywhere else.") from exile. For a player who has left, the completion names the
-    /// card only where that engine offered it.
+    /// card only where that engine offered it. The position is built by hand: in a game, a card
+    /// that this player owns leaves with them (CR 800.4a).
     #[test]
     fn a_departed_players_completion_names_only_a_card_that_was_offered() {
         for (zone, offered) in [(Zone::Exile, false), (Zone::Graveyard, true)] {
@@ -1859,6 +1856,10 @@ mod tests {
         }
     }
 
+    /// CR 707.12 + CR 113.6f: A copy of a graveyard card synthesized physically
+    /// in exile preserves its logical graveyard origin (`copied_from_zone`) for
+    /// `OnlyFromZones` (`Haakon, Stromgald Scourge`), `cast_from_zone`,
+    /// `spells_cast_this_turn_by_player`, and physical exile cleanup.
     #[test]
     fn cast_copy_from_graveyard_preserves_cr707_12_origin_for_haakon() {
         let haakon_text = "You may cast this card from your graveyard, but not from anywhere else.\nAs long as Haakon is on the battlefield, you may cast Knight spells from your graveyard.\nWhen Haakon dies, you lose 2 life.";
