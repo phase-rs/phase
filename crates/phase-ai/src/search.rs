@@ -726,6 +726,7 @@ fn choose_action_with_session_inner(
         contract,
         priority_shortcut,
     };
+    let ranks_x = mana_x_preference(&state.waiting_for);
     let mut draw = SelectionDraw::default();
     let mut root_deadline = RootSearchDeadline::default();
     let mut score_and_select = |prompt_answers: PromptAnswerValidation| {
@@ -797,6 +798,7 @@ fn choose_action_with_session_inner(
                         index,
                         config.temperature,
                         selected.clone(),
+                        ranks_x,
                     )
                 })
             })
@@ -805,8 +807,12 @@ fn choose_action_with_session_inner(
     }
 }
 
-pub(crate) fn ranks_x(action: &GameAction) -> bool {
-    matches!(action, GameAction::ChooseX { .. })
+fn mana_x_preference(waiting: &WaitingFor) -> impl Fn(&GameAction) -> bool + Copy {
+    // For activations the engine has already extracted the mana leg into
+    // pending_cast.cost. The remaining activation cost may contain a different kind of X.
+    let mana_x = matches!(waiting, WaitingFor::ChooseXValue { pending_cast, .. }
+        if pending_cast.cost.has_x());
+    move |action| mana_x && matches!(action, GameAction::ChooseX { .. })
 }
 
 /// Keep draws outside the group and tied maxima. A lower draw moves to
@@ -14408,14 +14414,15 @@ mod tests {
         ));
     }
 
-    fn ballista_x_prompt() -> GameRunner {
+    fn spell_x_prompt(card: &str) -> GameRunner {
         let db = CardDatabase::from_integration_fixture_cached().unwrap();
         let mut scenario = GameScenario::new();
         scenario.at_phase(Phase::PreCombatMain);
-        for _ in 0..4 {
-            scenario.add_real_card(P0, "Forest", Zone::Battlefield, &db);
+        for land in ["Swamp", "Mountain", "Forest", "Forest"] {
+            scenario.add_real_card(P0, land, Zone::Battlefield, &db);
         }
-        let id = scenario.add_real_card(P0, "Walking Ballista", Zone::Hand, &db);
+        scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, &db);
+        let id = scenario.add_real_card(P0, card, Zone::Hand, &db);
         let mut runner = scenario.build();
         let cast = engine::ai_support::candidate_actions(runner.state()).into_iter()
             .find(|c| matches!(c.action, GameAction::CastSpell { object_id, payment_mode: CastPaymentMode::Auto, .. } if object_id == id))
@@ -14423,15 +14430,80 @@ mod tests {
         runner.act(cast.action).unwrap();
         assert!(
             matches!(&runner.state().waiting_for, WaitingFor::ChooseXValue {
-            player: P0, min: 0, max: 2, pending_cast, ..
-        } if pending_cast.object_id == id)
+            player: P0, min: 0, max, pending_cast, ..
+        } if pending_cast.object_id == id && *max >= 2)
         );
         runner
     }
 
     #[test]
+    fn x_preference_preserves_life_draw_and_receipt() {
+        use crate::decision_receipt::{chooser_receipt, ranked_receipt};
+
+        let scored = [
+            (GameAction::ChooseX { value: 1 }, 1.0),
+            (GameAction::ChooseX { value: 2 }, 3.0),
+        ];
+        let runner = spell_x_prompt("Fire Covenant");
+        let state = runner.state();
+        let contract = issue_chooser_contract(state, P0);
+        for (action, _) in &scored {
+            assert!(contract.candidates.iter().any(|c| c.action == *action));
+        }
+        let ranks = mana_x_preference(&state.waiting_for);
+        let selected = preferred_index(&scored, 0, ranks);
+        assert_eq!(selected, 0);
+        let receipt = chooser_receipt(
+            &contract,
+            &scored,
+            0,
+            selected,
+            1.0,
+            scored[selected].0.clone(),
+            ranks,
+        );
+        let raw = ranked_receipt(&contract, &scored, Some(0), 1.0, scored[0].0.clone());
+        assert_eq!(
+            serde_json::to_value(receipt).unwrap(),
+            serde_json::to_value(raw).unwrap()
+        );
+
+        let ballista = spell_x_prompt("Walking Ballista");
+        assert_eq!(
+            preferred_index(&scored, 0, mana_x_preference(&ballista.state().waiting_for)),
+            1
+        );
+    }
+
+    #[test]
+    fn x_preference_reads_activation_mana_from_the_prompt() {
+        let db = CardDatabase::from_integration_fixture_cached().unwrap();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        for _ in 0..5 {
+            scenario.add_real_card(P0, "Forest", Zone::Battlefield, &db);
+        }
+        let id = scenario.add_real_card(P0, "Hydra Broodmaster", Zone::Battlefield, &db);
+        let mut runner = scenario.build();
+        let activation = engine::ai_support::candidate_actions(runner.state()).into_iter()
+            .find(|c| matches!(c.action, GameAction::ActivateAbility { source_id, ability_index: 0, .. } if source_id == id))
+            .expect("issued monstrosity activation");
+        runner.act(activation.action).unwrap();
+        let waiting = &runner.state().waiting_for;
+        assert!(matches!(waiting, WaitingFor::ChooseXValue {
+            player: P0, min: 0, max: 2, pending_cast, ..
+        } if pending_cast.object_id == id && pending_cast.activation_ability_index == Some(0)));
+        let scored = [
+            (GameAction::ChooseX { value: 1 }, 1.0),
+            (GameAction::ChooseX { value: 2 }, 3.0),
+        ];
+        assert_eq!(preferred_index(&scored, 0, mana_x_preference(waiting)), 1);
+    }
+
+    #[test]
     fn x_preference_uses_scores_and_preserves_tied_draws() {
-        let runner = ballista_x_prompt();
+        let runner = spell_x_prompt("Walking Ballista");
+        let ranks_x = mana_x_preference(&runner.state().waiting_for);
         let issued = engine::ai_support::candidate_actions(runner.state());
         let mut scored = Vec::new();
         for (value, score) in [(0, f64::NEG_INFINITY), (1, 3.0), (2, 1.0)] {
@@ -14452,7 +14524,8 @@ mod tests {
 
     #[test]
     fn x_chooser_receipt_matches_funded_selection() {
-        let mut runner = ballista_x_prompt();
+        let mut runner = spell_x_prompt("Walking Ballista");
+        let ranks_x = mana_x_preference(&runner.state().waiting_for);
         let state = runner.state();
         let config =
             create_config_for_players(AiDifficulty::Hard, Platform::Native, 2).into_measurement(42);

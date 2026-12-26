@@ -160,8 +160,9 @@ pub(crate) fn chooser_receipt(
     selected: usize,
     temperature: f64,
     selected_action: GameAction,
+    ranks_x: impl Fn(&GameAction) -> bool + Copy,
 ) -> AiDecisionDiagnosticReceipt {
-    use crate::search::{preferred_index, ranks_x};
+    use crate::search::preferred_index;
 
     let mut receipt = ranked_receipt(
         contract,
@@ -268,6 +269,7 @@ mod tests {
             (GameAction::PassPriority, 2.0),
         ];
         let contract = contract(scored.iter().map(|(a, _)| a.clone()).collect());
+        let ranks_x = |action: &GameAction| matches!(action, GameAction::ChooseX { .. });
         let raw = ranked_receipt(&contract, &scored, Some(1), 1.0, scored[1].0.clone());
         for (sampled, selected) in [(0, 1), (2, 2), (3, 3)] {
             let receipt = chooser_receipt(
@@ -277,6 +279,7 @@ mod tests {
                 selected,
                 1.0,
                 scored[selected].0.clone(),
+                ranks_x,
             );
             let rows = &receipt.candidates;
             assert!(rows[selected].is_selected);
@@ -295,7 +298,8 @@ mod tests {
             assert_eq!(rows[3].probability, Some(p(3)));
             assert!((rows.iter().map(|r| r.probability.unwrap()).sum::<f64>() - 1.0).abs() < 1e-12);
         }
-        let degenerate = chooser_receipt(&contract, &scored, 0, 1, 0.0, scored[1].0.clone());
+        let degenerate =
+            chooser_receipt(&contract, &scored, 0, 1, 0.0, scored[1].0.clone(), ranks_x);
         assert!(degenerate
             .candidates
             .iter()

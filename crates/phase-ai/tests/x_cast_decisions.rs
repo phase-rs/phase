@@ -16,7 +16,7 @@ use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 use phase_ai::config::{create_config_for_players, AiDifficulty, Platform};
-use phase_ai::search::{choose_action, score_candidates};
+use phase_ai::search::{choose_action, score_candidates, select_safe_action_from_scores};
 use rand::{rngs::SmallRng, SeedableRng};
 use std::sync::OnceLock;
 
@@ -78,6 +78,53 @@ rows! {
     x2_goldvein: "Goldvein Hydra", &[F;4], None, 3, Choose(3);
     x2_hooded: "Hooded Hydra", &[F;5], None, 3, Choose(3);
     x2_genesis: "Genesis Hydra", &[F;5], None, 3, Choose(3);
+}
+
+#[test]
+fn x3_fire_covenant_keeps_softmax_draws() {
+    let db = CardDatabase::from_integration_fixture_cached().unwrap();
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_life(P0, 8);
+    for land in ["Swamp", "Mountain", "Forest"] {
+        scenario.add_real_card(P0, land, Zone::Battlefield, &db);
+    }
+    for creature in ["Grizzly Bears", "Hill Giant"] {
+        scenario.add_real_card(P1, creature, Zone::Battlefield, &db);
+    }
+    let id = scenario.add_real_card(P0, "Fire Covenant", Zone::Hand, &db);
+    let mut runner = scenario.build();
+    let cast = candidate_actions(runner.state()).into_iter()
+        .find(|c| matches!(c.action, GameAction::CastSpell { object_id, payment_mode: CastPaymentMode::Auto, .. } if object_id == id))
+        .expect("issued Fire Covenant cast");
+    runner.act(cast.action).unwrap();
+    let state = runner.state();
+    assert!(matches!(&state.waiting_for, WaitingFor::ChooseXValue {
+        player: P0, pending_cast, max: 8, ..
+    } if pending_cast.object_id == id && !pending_cast.cost.has_x()));
+
+    let config =
+        create_config_for_players(AiDifficulty::Hard, Platform::Native, 2).into_measurement(42);
+    let mut scores = score_candidates(state, P0, &config);
+    scores.sort_by(|a, b| a.0.cmp_stable(&b.0));
+    let mut sampled_lower = false;
+    for seed in 0..64 {
+        let expected = select_safe_action_from_scores(
+            state,
+            &scores,
+            config.temperature,
+            &mut SmallRng::seed_from_u64(seed),
+        )
+        .unwrap();
+        let choice = choose_action(state, P0, &config, &mut SmallRng::seed_from_u64(seed)).unwrap();
+        assert_eq!(choice, expected, "seed {seed}, scores {scores:?}");
+        assert!(matches!(choice, GameAction::ChooseX { .. }));
+        let (_, sampled) = scores.iter().find(|(action, _)| *action == choice).unwrap();
+        sampled_lower |= scores
+            .iter()
+            .any(|(action, score)| matches!(action, GameAction::ChooseX { .. }) && score > sampled);
+    }
+    assert!(sampled_lower, "expected a below-best draw in {scores:?}");
 }
 
 fn run(
