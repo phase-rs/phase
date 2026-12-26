@@ -4426,6 +4426,7 @@ mod tests {
             // wire shape.
             shared_stack: None,
             play_first_chooser: None,
+            draft_log: None,
         }
     }
 
