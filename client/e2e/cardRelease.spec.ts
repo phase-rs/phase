@@ -554,27 +554,26 @@ for (const seats of [2, 4]) {
   }
 }
 
-/** Record where every hand card's face is painted in the hand, frame by frame. The hand as a whole
- *  can move to stay centred over the bar. */
+/** Record each hand face relative to the hand, after advancing the paused clock. */
 async function recordHandPaths(page: Page) {
   await page.evaluate(() => {
-    const paths: Record<string, { x: number; y: number }[]> = {};
-    const previews: boolean[] = [];
-    const shifts: number[] = [];
-    Object.assign(window, { handPaths: paths, handPreviews: previews, handShifts: shifts });
-    const read = () => {
-      shifts.push(Number.parseFloat(document.documentElement.style.getPropertyValue("--band-centre-shift")) || 0);
-      previews.push(document.querySelector("[data-card-preview]") !== null);
+    Object.assign(window, { handPaths: {}, handPreviews: [] });
+  });
+  return async () => {
+    await page.clock.runFor(16);
+    await page.evaluate(() => {
+      const { handPaths, handPreviews } = window as unknown as {
+        handPaths: Record<string, { x: number; y: number }[]>;
+        handPreviews: boolean[];
+      };
+      handPreviews.push(document.querySelector("[data-card-preview]") !== null);
       const hand = document.querySelector("[data-player-hand]")!.getBoundingClientRect();
       document.querySelectorAll("[data-hand-card]").forEach((card) => {
         const face = card.querySelector("[data-hand-card-face]")!.getBoundingClientRect();
-        (paths[card.getAttribute("data-object-id")!] ??= []).push({ x: face.left + face.width / 2 - hand.left, y: face.top + face.height / 2 });
+        (handPaths[card.getAttribute("data-object-id")!] ??= []).push({ x: face.left + face.width / 2 - hand.left, y: face.top + face.height / 2 });
       });
-    };
-    // Behind the frame's own callbacks, so this reads what the frame painted.
-    const frame = () => { setTimeout(read); requestAnimationFrame(frame); };
-    requestAnimationFrame(frame);
-  });
+    });
+  };
 }
 
 /** Per card: `extra`, how far it went sideways beyond the straight way from its first recorded place to its last,
@@ -592,11 +591,31 @@ const detours = (page: Page) => page.evaluate(() => {
   }));
 });
 
-/** How far apart the places are at which the hand and the bar were centred. */
-const centreMoved = (page: Page) => page.evaluate(() => {
-  const { handShifts } = window as unknown as { handShifts: number[] };
-  return Math.max(...handShifts) - Math.min(...handShifts);
-});
+/** Watch the shared centre offset at its source, while this drag uses the real clock. */
+async function recordCentreShift(page: Page) {
+  const watch = await page.evaluateHandle(() => {
+    const root = document.documentElement;
+    const read = () => Number.parseFloat(root.style.getPropertyValue("--band-centre-shift")) || 0;
+    const range = { min: read(), max: read() };
+    const observer = new MutationObserver(() => {
+      const shift = read();
+      range.min = Math.min(range.min, shift);
+      range.max = Math.max(range.max, shift);
+    });
+    observer.observe(root, { attributes: true, attributeFilter: ["style"] });
+    return { range, observer };
+  });
+  return async () => {
+    try {
+      return await watch.evaluate(({ range, observer }) => {
+        observer.disconnect();
+        return range.max - range.min;
+      });
+    } finally {
+      await watch.dispose();
+    }
+  };
+}
 
 /** Whether the large preview showed while the card was still on its way. */
 const previewedOnItsWay = (page: Page, id: number) => page.evaluate((id) => {
@@ -667,7 +686,6 @@ for (const [name, width, height, hasTouch] of [
       await pointer.to(to.x + 5, from.y);
       // Let the hand open its gap, and the pointer come to rest.
       await page.waitForTimeout(500);
-      await recordHandPaths(page);
       await page.clock.pauseAt(await page.evaluate(() => Date.now() + 10_000));
       // A real clock moves on within a frame; on a frozen one Motion can leave a card's transform cleared.
       await page.evaluate(() => {
@@ -680,7 +698,8 @@ for (const [name, width, height, hasTouch] of [
           return time + Math.min(++calls * 0.001, 8);
         };
       });
-      const frames = async (count: number) => { for (let i = 0; i < count; i++) await page.clock.runFor(16); };
+      const frame = await recordHandPaths(page);
+      const frames = async (count: number) => { for (let i = 0; i < count; i++) await frame(); };
       // A few frames of the hand as it stands before the drop.
       await frames(3);
       await pointer.up();
@@ -759,13 +778,13 @@ for (const [name, width, height, hasTouch] of [
         await pointer.down(from.x, from.y);
         await pointer.to(to.x + past, from.y);
         await page.waitForTimeout(500);
-        await recordHandPaths(page);
+        const centreMoved = await recordCentreShift(page);
         await page.waitForTimeout(50);
         await pointer.up();
         await expect.poll(() => shownHand(page)).toEqual(expected);
         // Longer than the hand takes to find its centre again.
         await page.waitForTimeout(1000);
-        return centreMoved(page);
+        return centreMoved();
       };
       const [first, second] = order;
       const last = order[count - 1];

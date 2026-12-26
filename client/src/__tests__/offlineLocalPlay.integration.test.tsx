@@ -5,13 +5,7 @@ import "fake-indexeddb/auto";
 import { Outlet } from "react-router";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { disposeConnectivity, initializeConnectivity, useConnectivityStore } from "../stores/connectivityStore";
-import { useCardImage } from "../hooks/useCardImage";
-import { useCloudSyncStore } from "../stores/cloudSyncStore";
-import { clearActiveGame, loadActiveGame, useGameStore } from "../stores/gameStore";
-import { buildGameState } from "../test/factories/gameStateFactory";
 import type * as Scryfall from "../services/scryfall";
-import { audioManager } from "../audio/AudioManager";
 import type * as AudioManagerModule from "../audio/AudioManager";
 
 /*
@@ -418,7 +412,17 @@ vi.mock("../services/nativeEngine", () => ({
 }));
 vi.mock("../services/nativeEngineSocket", () => ({ NativeEngineSocket: class NativeEngineSocket { constructor() { test.ledger.nativeConstructor += 1; throw new Error("native socket must stay unreachable"); } } }));
 
-import { App } from "../App";
+let App: typeof import("../App").App;
+let audioManager: typeof AudioManagerModule.audioManager;
+let buildGameState: typeof import("../test/factories/gameStateFactory").buildGameState;
+let clearActiveGame: typeof import("../stores/gameStore").clearActiveGame;
+let disposeConnectivity: typeof import("../stores/connectivityStore").disposeConnectivity;
+let initializeConnectivity: typeof import("../stores/connectivityStore").initializeConnectivity;
+let loadActiveGame: typeof import("../stores/gameStore").loadActiveGame;
+let useCardImage: typeof import("../hooks/useCardImage").useCardImage;
+let useCloudSyncStore: typeof import("../stores/cloudSyncStore").useCloudSyncStore;
+let useConnectivityStore: typeof import("../stores/connectivityStore").useConnectivityStore;
+let useGameStore: typeof import("../stores/gameStore").useGameStore;
 
 function setOffline(value: boolean): void {
   act(() => useConnectivityStore.getState().setForcedOffline(value));
@@ -475,27 +479,43 @@ let pwaServiceWorkerProfileActive = false;
 // ledger before they read it, so that is checked here.
 beforeAll(async () => {
   const before = ledgerSnapshot();
-  const { forcedOffline, browserOnline } = useConnectivityStore.getState();
-  const storageKey = useConnectivityStore.persist.getOptions().name;
-  const savedPreference = storageKey ? localStorage.getItem(storageKey) : null;
+  const originalDev = import.meta.env.DEV;
   vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
     test.ledger.unexpectedFetches.push(String(input));
     return Promise.reject(new Error(`unexpected remote fetch: ${String(input)}`));
   }));
   try {
-    useConnectivityStore.setState({ forcedOffline: true, browserOnline: true });
-    await import("../pages/GameSetupPage");
-    await import("../pages/DeckBuilderPage");
-    await import("../pages/GamePage");
-    await import("../components/menu/PreconDeckModal");
-    expect(ledgerSnapshot()).toEqual(before);
-  } finally {
-    vi.unstubAllGlobals();
-    useConnectivityStore.setState({ forcedOffline, browserOnline });
-    if (storageKey) {
-      if (savedPreference === null) localStorage.removeItem(storageKey);
-      else localStorage.setItem(storageKey, savedPreference);
+    vi.stubEnv("DEV", false);
+    // The fixture also uses modules shared with the lazy pages. Import those
+    // here so their first evaluation runs under the same DEV and fetch guards.
+    ({ disposeConnectivity, initializeConnectivity, useConnectivityStore } = await import("../stores/connectivityStore"));
+    const { forcedOffline, browserOnline } = useConnectivityStore.getState();
+    const storageKey = useConnectivityStore.persist.getOptions().name;
+    const savedPreference = storageKey ? localStorage.getItem(storageKey) : null;
+    try {
+      useConnectivityStore.setState({ forcedOffline: true, browserOnline: true });
+      ({ useCardImage } = await import("../hooks/useCardImage"));
+      ({ useCloudSyncStore } = await import("../stores/cloudSyncStore"));
+      ({ clearActiveGame, loadActiveGame, useGameStore } = await import("../stores/gameStore"));
+      ({ buildGameState } = await import("../test/factories/gameStateFactory"));
+      ({ audioManager } = await import("../audio/AudioManager"));
+      ({ App } = await import("../App"));
+      await import("../pages/GameSetupPage");
+      await import("../pages/DeckBuilderPage");
+      await import("../pages/GamePage");
+      await import("../components/menu/PreconDeckModal");
+      expect(ledgerSnapshot(), "production offline import warmup must leave the ledger unchanged").toEqual(before);
+    } finally {
+      useConnectivityStore.setState({ forcedOffline, browserOnline });
+      if (storageKey) {
+        if (savedPreference === null) localStorage.removeItem(storageKey);
+        else localStorage.setItem(storageKey, savedPreference);
+      }
     }
+  } finally {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+    expect(import.meta.env.DEV, "warmup restores DEV").toBe(originalDev);
   }
 }, 120_000);
 
