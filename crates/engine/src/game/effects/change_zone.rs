@@ -1267,7 +1267,8 @@ fn expected_move_origin(
 }
 
 /// The objects a move acts on: the resolver's subject binding plus, for a
-/// returned merged permanent, its component cards.
+/// returned merged permanent, its component cards, less any that fail the
+/// move's own subject gate.
 pub(crate) fn bound_move_members(
     state: &GameState,
     ability: &ResolvedAbility,
@@ -1299,12 +1300,17 @@ pub(crate) fn bound_move_members(
     // permanent's survivor, act on the component cards it split into as well, so
     // the whole pile is moved — not just the survivor. Only a referent whose own
     // departure is recorded expands; a fresh choice (one exiled card) does not.
-    crate::game::merge::expand_returned_merge_components(
+    let mut members = crate::game::merge::expand_returned_merge_components(
         state,
         ability,
         targeted_objects,
         target_filter,
-    )
+    );
+    if let Some(gate) = super::move_subject_gate(state, ability, target_filter) {
+        let ctx = crate::game::filter::FilterContext::from_ability(ability);
+        members.retain(|&id| crate::game::filter::matches_target_filter(state, id, gate, &ctx));
+    }
+    members
 }
 
 /// The single per-member test for "this object can no longer undergo the

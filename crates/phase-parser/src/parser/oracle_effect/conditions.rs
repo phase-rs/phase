@@ -1884,22 +1884,46 @@ pub(super) fn card_type_condition_as_entry_this_way(
     else {
         return None;
     };
-    let type_filter = match card_types.as_slice() {
-        [] => return None,
-        [core] => core_type_to_type_filter(*core),
-        types => TypeFilter::AnyOf(
+    Some(AbilityCondition::ZoneChangedThisWay {
+        filter: TargetFilter::Typed(TypedFilter::new(card_types_type_filter(card_types)?)),
+        destination: Some(Zone::Battlefield),
+        arrival_controller: None,
+    })
+}
+
+/// CR 608.2c + CR 400.7e: "exile it if it's an instant or sorcery card", where "it" is the
+/// trigger's subject, describes the object that instruction acts on, not a revealed card.
+pub(super) fn card_type_condition_as_trigger_subject_match(
+    cond: &AbilityCondition,
+) -> Option<AbilityCondition> {
+    let AbilityCondition::RevealedHasCardType {
+        card_types,
+        additional_filter: None,
+        subtype_filter: None,
+    } = cond
+    else {
+        return None;
+    };
+    Some(referent_condition(
+        TargetFilter::Typed(TypedFilter::new(card_types_type_filter(card_types)?)),
+        ReferentTense::Present,
+        ObjectScope::Target,
+        None,
+    ))
+}
+
+fn card_types_type_filter(card_types: &[CoreType]) -> Option<TypeFilter> {
+    match card_types {
+        [] => None,
+        [core] => Some(core_type_to_type_filter(*core)),
+        types => Some(TypeFilter::AnyOf(
             types
                 .iter()
                 .copied()
                 .map(core_type_to_type_filter)
                 .collect(),
-        ),
-    };
-    Some(AbilityCondition::ZoneChangedThisWay {
-        filter: TargetFilter::Typed(TypedFilter::new(type_filter)),
-        destination: Some(Zone::Battlefield),
-        arrival_controller: None,
-    })
+        )),
+    }
 }
 
 /// CR 614.1c + CR 614.12: parse the distributive two-rider form whose second

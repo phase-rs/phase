@@ -2915,6 +2915,12 @@ fn effect_acts_on_parent_target(effect: &Effect) -> bool {
         .any(|filter| matches!(filter, TargetFilter::ParentTarget))
 }
 
+fn effect_acts_on_trigger_subject(effect: &Effect) -> bool {
+    crate::types::ability::effect_parent_ref_slots(effect)
+        .into_iter()
+        .any(|filter| matches!(filter, TargetFilter::TriggeringSource))
+}
+
 pub(crate) fn assemble_effect_chain_with_provenance(
     ir: &EffectChainIr,
 ) -> crate::parser::oracle_ir::history_provenance::Lowered<AbilityDefinition> {
@@ -4394,9 +4400,15 @@ pub(crate) fn assemble_effect_chain_with_provenance(
             .iter()
             .any(|d| effect_publishes_revealed_subject(&d.effect));
         let converted_condition = effective_condition.and_then(|cond| {
-            (!chain_has_revealed_subject && effect_acts_on_parent_target(&def.effect))
-                .then(|| super::conditions::card_type_condition_as_target_match(cond))
-                .flatten()
+            if chain_has_revealed_subject {
+                None
+            } else if effect_acts_on_parent_target(&def.effect) {
+                super::conditions::card_type_condition_as_target_match(cond)
+            } else if effect_acts_on_trigger_subject(&def.effect) {
+                super::conditions::card_type_condition_as_trigger_subject_match(cond)
+            } else {
+                None
+            }
         });
         let effective_condition = converted_condition.as_ref().or(effective_condition);
         if let Some(cond) = effective_condition {
