@@ -111,8 +111,8 @@ impl Board {
     /// Taps an untapped land with this name for mana.
     fn tap_for_mana(&mut self, name: &str) {
         let state = self.runner.state();
-        let (actions, ..) = legal_actions_full(state);
-        let tap = actions.into_iter().find(|action| {
+        let (.., grouped) = legal_actions_full(state);
+        let tap = grouped.into_values().flatten().find(|action| {
             matches!(action, GameAction::TapLandForMana { selection, .. }
                 if state.objects[&selection.source.object_id].name == name)
         });
@@ -413,15 +413,17 @@ fn an_offered_spell_can_be_completed() {
 fn what_the_last_resort_leaves_out_is_never_offered_in_vain() {
     // The rules allow these casts, but the engine doesn't find them. Should they be offered
     // one day, they must also be completed.
-    for (spell, permanents, life) in [
+    for (zone, spell, permanents, life) in [
         // Each Pristine Talisman gains 1 life only when it is tapped: 1 + 2 - 2 leaves 1.
         (
+            Zone::Hand,
             "Phyrexian Metamorph",
             &["Pristine Talisman", "Pristine Talisman", "Prismatic Lens"][..],
             1,
         ),
         // {4}{B}{B/P}: the Petal's sacrifice is the player's choice.
         (
+            Zone::Hand,
             "Vraska, Betrayal's Sting",
             &[
                 "Forest",
@@ -432,8 +434,15 @@ fn what_the_last_resort_leaves_out_is_never_offered_in_vain() {
             ],
             20,
         ),
+        // The exile of the escape cost waits for the mana.
+        (
+            Zone::Graveyard,
+            "Phyrexian Metamorph",
+            &["Underworld Breach", "Mana Crypt", "Talon Gates of Madara"],
+            20,
+        ),
     ] {
-        let board = board(spell, permanents, life);
+        let board = board_with_spell_in(zone, spell, permanents, life);
         assert!(
             board.offer().is_none() || board.least_life().is_some(),
             "{spell}: {permanents:?}"
