@@ -92,12 +92,23 @@ const PAGES = {
   solo: {
     Page: DraftPage,
     install: (view: DraftPlayerView) => useDraftStore.setState({ phase: "drafting", view, workspaceState }),
+    /** Replaces the store's effect-pick submit, to read what the pack commits. */
+    spyEffectPick: () => {
+      const submit = vi.fn(async () => ({ status: "ignored" as const, reason: "stale" as const }));
+      useDraftStore.setState({ pickCardWithDraftEffect: submit });
+      return submit;
+    },
   },
   pod: {
     Page: DraftPodPage,
     install: (view: DraftPlayerView) => useMultiplayerDraftStore.setState({
       phase: "drafting", role: "host", seatIndex: 0, view, workspaceState,
     }),
+    spyEffectPick: () => {
+      const submit = vi.fn(async () => ({ status: "ignored" as const, reason: "stale" as const }));
+      useMultiplayerDraftStore.setState({ submitPickWithDraftEffect: submit });
+      return submit;
+    },
   },
 };
 
@@ -131,7 +142,7 @@ describe.each([
   ["pod", "legacy", legacyView],
   ["pod", "FIFO", fifoView],
 ] as const)("the %s drafting page on a %s view", (page, _flow, makeView) => {
-  const { Page, install } = PAGES[page];
+  const { Page, install, spyEffectPick } = PAGES[page];
 
   it("projects returning Cogwork Librarian only with the complete effect pick", async () => {
     install(makeView([librarian]));
@@ -187,6 +198,7 @@ describe.each([
   });
 
   it("keeps projecting a checked effect when the step advances without using it", async () => {
+    const submit = spyEffectPick();
     install(makeView([librarian]));
     render(<MemoryRouter><Page /></MemoryRouter>);
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
@@ -204,12 +216,15 @@ describe.each([
     fireEvent.click(packButton("Lightning Bolt"));
     await waitFor(() => expect(meterText("1")).toBe("0 (+2 preview)"));
     expect(meterText("4")).toBe("1 (-1 preview)");
+    fireEvent.doubleClick(packButton("Lightning Bolt"));
+    await waitFor(() => expect(submit).toHaveBeenCalled());
+    expect(submit.mock.calls[0]).toEqual(expect.arrayContaining([librarian.instance_id, ["shock", "bolt"]]));
   });
 });
 
 it("waits for all three cards of a Commander Draft effect pick, as the engine counts it", async () => {
   // CR 903.13b: the step takes two cards, so with the Librarian it takes three.
-  PAGES.pod.install({ ...fifoView([librarian], 2), kind: "CommanderDraft" });
+  PAGES.pod.install({ ...fifoView([librarian], 2), kind: "CommanderDraft", pick_selection_mode: "Ordered" });
   render(<MemoryRouter><DraftPodPage /></MemoryRouter>);
   fireEvent.click(screen.getByRole("button", { name: "Continue" }));
   await waitFor(() => expect(meterText("4")).toBe("1"));

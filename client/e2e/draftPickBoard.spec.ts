@@ -259,9 +259,13 @@ test("an effect pick previews returning Cogwork Librarian only once it is comple
   await page.getByRole("checkbox", { name: "Cogwork Librarian" }).check();
 
   // The passed pack lacks one card, so choose among several of each kind.
-  const offered = await page.locator("[data-pack-card-activation]").allTextContents();
-  const [first, second] = ["Shock", "Murder", "Naturalize"].filter((name) => offered.includes(name));
-  const [compared] = ["Craw Wurm", "Serra Angel"].filter((name) => offered.includes(name));
+  // Found by accessible name: a card shows its name as text only until its art loads.
+  const offered = async (names: string[]) => {
+    const counts = await Promise.all(names.map((name) => packCard(page, name).count()));
+    return names.filter((_, index) => counts[index] > 0);
+  };
+  const [first, second] = await offered(["Shock", "Murder", "Naturalize"]);
+  const [compared] = await offered(["Craw Wurm", "Serra Angel"]);
   // The pointer parked off the pack leaves the selection itself as the candidate.
   const leavePack = () => page.mouse.move(5, 5);
 
