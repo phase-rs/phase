@@ -548,6 +548,8 @@ pub(crate) struct PlayTrace {
     /// For each resolution entry, the identity of the stack entry directly beneath the one that
     /// resolved; `None` when it resolved alone.
     beneath: im::HashMap<usize, Option<crate::game::period_confirm::TopOfStack>>,
+    /// For each resolution entry, the CR 603.3b placement of the stack entry that resolved.
+    placed: im::HashMap<usize, Placement>,
 }
 
 /// What a rebuild of the window's trace carries instead of re-recording; each index in it counts
@@ -620,6 +622,7 @@ impl PlayTrace {
             ordered: [None, None],
             held: None,
             beneath: im::HashMap::new(),
+            placed: im::HashMap::new(),
         }
     }
 
@@ -794,6 +797,9 @@ impl PlayTrace {
         self.record(&prior, entry, from.mana_ability_entries.get(&at).copied());
         if let Some(beneath) = from.beneath.get(&at) {
             self.beneath.insert(to, beneath.clone());
+        }
+        if let Some(placed) = from.placed.get(&at) {
+            self.placed.insert(to, *placed);
         }
         if begins_play {
             self.begin_play(Box::new(prior));
@@ -1783,10 +1789,43 @@ fn reverse(state: &mut GameState, reversal: Reversal) {
     state.play_trace = Some(Box::new(restored));
 }
 
-/// The stack and object-id counter as they stood before a priority pass resolved its top.
+/// CR 603.3b: the batch of triggered abilities put on the stack since a player last received
+/// priority.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Placement(u64);
+
+/// CR 603.3b: which triggered stack entries were put on the stack in one batch.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct TriggerPlacements {
+    priorities: u64,
+    placed: im::HashMap<ObjectId, Placement>,
+}
+
+impl TriggerPlacements {
+    /// CR 603.3b: a player received priority, so later triggers go on the stack in a new batch.
+    pub(crate) fn priority_received(&mut self) {
+        self.priorities += 1;
+    }
+
+    /// CR 603.3b: stamps `entry` with the current batch, dropping entries that left `stack`.
+    pub(crate) fn place(&mut self, entry: ObjectId, stack: &im::Vector<StackEntry>) {
+        self.placed
+            .retain(|id, _| stack.iter().any(|standing| standing.id == *id));
+        self.placed.insert(entry, Placement(self.priorities));
+    }
+
+    /// CR 603.3b: the batch `entry` was put on the stack in, when it was recorded.
+    pub(crate) fn of(&self, entry: ObjectId) -> Option<Placement> {
+        self.placed.get(&entry).copied()
+    }
+}
+
+/// The stack, object-id counter and trigger placements as they stood before a priority pass
+/// resolved its top.
 pub(crate) struct BeforeResolution {
     stack: im::Vector<StackEntry>,
     next_object_id: u64,
+    placements: TriggerPlacements,
 }
 
 /// The stack as it stood before a priority pass resolves its top, when the trace records it or a
@@ -1812,6 +1851,7 @@ pub(crate) fn stack_before_resolution(state: &mut GameState) -> Option<BeforeRes
     Some(BeforeResolution {
         stack: state.stack.clone(),
         next_object_id: state.next_object_id,
+        placements: state.trigger_placements.clone(),
     })
 }
 
@@ -1870,11 +1910,10 @@ fn record_held(
 pub(crate) fn record_resolutions(state: &mut GameState, before: &BeforeResolution, consumed: u32) {
     let consumed = usize::try_from(consumed).unwrap_or(usize::MAX);
     if crate::game::period_confirm::cycle_resolutions_held() {
-        for (resolved, entry) in before.stack.iter().rev().take(consumed).enumerate() {
+        for entry in before.stack.iter().rev().take(consumed) {
             crate::game::period_confirm::note_cycle_resolution(
                 crate::game::period_confirm::entry_identity(entry),
-                before.stack.len() - resolved,
-                beneath_identity(&before.stack, resolved),
+                before.placements.of(entry.id),
             );
         }
     }
@@ -1906,6 +1945,9 @@ pub(crate) fn record_resolutions(state: &mut GameState, before: &BeforeResolutio
                 trace
                     .beneath
                     .insert(at, beneath_identity(&before.stack, resolved));
+                if let Some(placed) = before.placements.of(entry.id) {
+                    trace.placed.insert(at, placed);
+                }
             }
             record_held(state, &mut held, Some(entry.id));
         }
@@ -2061,25 +2103,15 @@ fn trigger_top_cause(
     (!answered).then_some((start, NamingCause::MandatoryRecurrence))
 }
 
-/// CR 603.3b: instances of one trigger put on the stack together are one point of the
-/// repetition, so a resolution of `top` at `depth` (counting itself) whose preceding resolution of
-/// it sat one deeper, directly on an instance of it, is a sibling in that batch.
-pub(crate) fn batched_sibling(
-    top: &crate::game::period_confirm::TopOfStack,
-    depth: usize,
-    preceding: Option<(usize, Option<&crate::game::period_confirm::TopOfStack>)>,
-) -> bool {
-    preceding.is_some_and(|(preceding_depth, beneath)| {
-        preceding_depth == depth + 1 && beneath == Some(top)
-    })
+/// CR 603.3b: two instances of one trigger put on the stack together, as recorded at placement.
+pub(crate) fn batched_sibling(placed: Option<Placement>, preceding: Option<Placement>) -> bool {
+    placed.is_some() && placed == preceding
 }
 
-/// CR 104.4b + CR 732.2a: a period's frame, by its depth, its top and the entry directly beneath
-/// its top.
+/// CR 104.4b + CR 732.2a: a period's frame, by its depth and the entry directly beneath its top.
 #[derive(Clone, Debug)]
 pub(crate) struct FrameBase {
     depth: usize,
-    top: Option<crate::game::period_confirm::TopOfStack>,
     beneath: Option<crate::game::period_confirm::TopOfStack>,
 }
 
@@ -2087,30 +2119,26 @@ impl FrameBase {
     pub(crate) fn of(stack: &im::Vector<StackEntry>) -> Self {
         Self {
             depth: stack.len(),
-            top: stack
-                .back()
-                .map(crate::game::period_confirm::entry_identity),
             beneath: beneath_identity(stack, 0),
         }
     }
 
-    /// Whether the frame's top node resolving at `depth` over `beneath`, after its `preceding`
-    /// resolution, is the frame again rather than a point inside its period (CR 603.2: a printed
-    /// trigger can resolve more than once a period); at another depth the frame may hold
-    /// accumulation beneath, which the replay's end admits, but a batched sibling is no new point.
+    /// Whether the frame's top node resolving at `depth` over `beneath`, placed as `placed`, is
+    /// the frame again rather than a point inside its period (CR 603.2: a printed trigger can
+    /// resolve more than once a period); at another depth the frame may hold accumulation
+    /// beneath, which the replay's end admits, but a batched sibling of its preceding resolution
+    /// is no new point.
     fn admits(
         &self,
         depth: usize,
         beneath: Option<&Option<crate::game::period_confirm::TopOfStack>>,
-        preceding: Option<(usize, Option<&crate::game::period_confirm::TopOfStack>)>,
+        placed: Option<Placement>,
+        preceding: Option<Placement>,
     ) -> bool {
         if depth == self.depth {
             return beneath == Some(&self.beneath);
         }
-        !self
-            .top
-            .as_ref()
-            .is_some_and(|top| batched_sibling(top, depth, preceding))
+        !batched_sibling(placed, preceding)
     }
 
     /// Whether the stack is at the same depth with a matching signature for the entry immediately
@@ -2135,12 +2163,7 @@ fn period_start(
         (0..at)
             .rev()
             .find(|&before| resolves_node(before))
-            .map(|before| {
-                (
-                    trace.entries[before].depth,
-                    trace.beneath.get(&before).and_then(Option::as_ref),
-                )
-            })
+            .and_then(|before| trace.placed.get(&before).copied())
     };
     // CR 104.4b + CR 732.2a: a period runs from a frame back to that frame.
     (0..=*trace.last.get(&node)?)
@@ -2151,6 +2174,7 @@ fn period_start(
                 && frame.admits(
                     trace.entries[at].depth,
                     trace.beneath.get(&at),
+                    trace.placed.get(&at).copied(),
                     preceding(at),
                 )
         })
@@ -3262,10 +3286,9 @@ mod tests {
         }
     }
 
-    /// CR 603.3b: of two Brain Maggot triggers put on the stack together, the second, resolving
-    /// one shallower after the first sat directly on it, is no new point of the repetition, so
-    /// the period starts at the first; a resolution at another depth after one that sat on
-    /// something else starts it. No card text is exercised.
+    /// CR 603.3b: of two Brain Maggot triggers put on the stack together, the second is no new
+    /// point of the repetition, so the period starts at the first; triggers placed in separate
+    /// batches each start one, whatever the stack's shape. No card text is exercised.
     #[test]
     fn a_batched_siblings_resolution_is_passed_over_as_a_period_start() {
         let stack = |names: &[&str]| -> im::Vector<StackEntry> {
@@ -3290,13 +3313,16 @@ mod tests {
                 })
                 .collect()
         };
-        let start = |first_on: &str| {
+        let start = |first_on: &str, placements: [u64; 2]| {
             let mut trace = PlayTrace::new(WindowKey::of(&GameState::new_two_player(1)));
             let node = trace.intern(NodeKey::Unkeyed(0));
-            for (depth, before) in [
+            for ((depth, before), placed) in [
                 (3, stack(&["Rest in Peace", first_on, "Brain Maggot"])),
                 (2, stack(&["Rest in Peace", "Brain Maggot"])),
-            ] {
+            ]
+            .into_iter()
+            .zip(placements)
+            {
                 let at = trace.entries.len();
                 let prior = trace.clone();
                 let entry = TraceEntry {
@@ -3310,6 +3336,7 @@ mod tests {
                 };
                 trace.record(&prior, entry, None);
                 trace.beneath.insert(at, beneath_identity(&before, 0));
+                trace.placed.insert(at, Placement(placed));
             }
             let frame = stack(&[
                 "Rest in Peace",
@@ -3319,8 +3346,9 @@ mod tests {
             ]);
             period_start(&trace, node, &frame, None)
         };
-        assert_eq!(start("Brain Maggot"), Some(0), "batched");
-        assert_eq!(start("Animate Dead"), Some(1), "lone");
+        assert_eq!(start("Brain Maggot", [1, 1]), Some(0), "batched");
+        assert_eq!(start("Brain Maggot", [1, 2]), Some(1), "separate");
+        assert_eq!(start("Animate Dead", [1, 2]), Some(1), "lone");
     }
 
     /// CR 732.1b + CR 732.2a: a carried trigger's span holding an optional answer and no play is

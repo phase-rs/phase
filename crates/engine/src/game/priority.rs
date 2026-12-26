@@ -255,6 +255,8 @@ pub(crate) fn handle_priority_pass_with_limit(
     // seat, and the team advances only when every living member has passed.
     state.priority_passes.insert(current_seat);
     note_pass(state, current_seat);
+    // CR 117.3d: a pass gives the next player priority.
+    state.trigger_placements.priority_received();
 
     // Also maintain legacy counter for transition period. Saturating: under
     // unanimous team pass a window legitimately accumulates one pass per

@@ -17093,6 +17093,7 @@ fn push_pending_trigger_to_stack_with_firing_and_duration_events(
         },
     };
     stack::push_triggered_to_stack(state, entry, firing, events);
+    state.trigger_placements.place(entry_id, &state.stack);
     // CR 603.2: the ability triggered and reached the stack.
     emit_ability_triggered(
         state,

@@ -229,6 +229,15 @@ fn authority_matrix() -> Value {
             "classification": "out_of_reachable_closure",
             "reason": "Written only by a player's own SetPriorityPassingMode, the turn-start and between-games end of a standing AutoPass, a rewind's preference carry and the probe clear; no ability-cost, mana-ability or replacement-resolution writer."
         }));
+    // CR 603.3b: live-only bookkeeping of which triggers went onto the stack together.
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "trigger_placements",
+            "classification": "out_of_reachable_closure",
+            "reason": "Written only by the trigger-placement record at the CR 603.3b placement authority (push_pending_trigger_to_stack_with_firing_and_duration_events), which prunes entries that left the stack, and by the batch bump at a priority pass (handle_priority_pass_with_limit) or an action at priority (apply_action_boundary_core); serde-skipped and excluded from the comparison destructure; no ability-cost, mana-ability or replacement-resolution writer."
+        }));
     matrix["fields"]
         .as_array_mut()
         .expect("CR733 authority matrix must contain a fields array")

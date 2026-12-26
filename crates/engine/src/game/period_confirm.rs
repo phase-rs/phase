@@ -1271,9 +1271,8 @@ pub(crate) fn entry_identity(entry: &StackEntry) -> TopOfStack {
     }
 }
 
-/// Each entry a replayed cycle resolved, by its identity, its depth counting itself, and the
-/// identity of the entry directly beneath it.
-type CycleLog = Vec<(TopOfStack, usize, Option<TopOfStack>)>;
+/// Each entry a replayed cycle resolved, by its identity and CR 603.3b placement.
+type CycleLog = Vec<(TopOfStack, Option<play_trace::Placement>)>;
 
 thread_local! {
     static CYCLE_RESOLUTIONS: std::cell::RefCell<Option<CycleLog>> =
@@ -1302,32 +1301,32 @@ pub(crate) fn cycle_resolutions_held() -> bool {
 }
 
 /// Logs one resolution of the replayed cycle, while its log is held.
-pub(crate) fn note_cycle_resolution(
-    identity: TopOfStack,
-    depth: usize,
-    beneath: Option<TopOfStack>,
-) {
+pub(crate) fn note_cycle_resolution(identity: TopOfStack, placed: Option<play_trace::Placement>) {
     CYCLE_RESOLUTIONS.with(|log| {
         if let Some(log) = log.borrow_mut().as_mut() {
-            log.push((identity, depth, beneath));
+            log.push((identity, placed));
         }
     });
 }
 
-/// CR 603.3b: whether `state`'s top is an instance the cycle's last resolution of its trigger sat
-/// directly on, one deeper, so the batch that went onto the stack with it is still resolving.
+/// CR 603.3b: whether `state`'s top went onto the stack with the cycle's last resolution of its
+/// trigger, so that batch is still resolving.
 fn top_is_batched_sibling(state: &GameState) -> bool {
     let Some(top) = top_of_stack(state) else {
         return false;
     };
+    let placed = state
+        .stack
+        .back()
+        .and_then(|entry| state.trigger_placements.of(entry.id));
     CYCLE_RESOLUTIONS.with(|log| {
         log.borrow().as_ref().is_some_and(|log| {
             let preceding = log
                 .iter()
                 .rev()
-                .find(|(identity, ..)| *identity == top)
-                .map(|(_, depth, beneath)| (*depth, beneath.as_ref()));
-            play_trace::batched_sibling(&top, state.stack.len(), preceding)
+                .find(|(identity, _)| *identity == top)
+                .and_then(|(_, logged)| *logged);
+            play_trace::batched_sibling(placed, preceding)
         })
     })
 }
@@ -11696,5 +11695,38 @@ mod tests {
         assert!(over_x.due(&under_y, &end(1)), "at the standing depth");
         let empty = at(&[], p0);
         assert!(play(0, &empty).due(&empty, &end(0)), "an empty stack");
+    }
+
+    /// CR 603.3b: the replay's top is a batched sibling only when it went onto the stack with the
+    /// cycle's last resolution of its trigger. The log and the top entry are the seam, so a
+    /// hand-built triggered entry stands in for a card.
+    #[test]
+    fn a_top_is_a_batched_sibling_only_by_its_recorded_placement() {
+        use crate::types::game_state::StackEntryKind;
+        let sibling = |top_name: &str, one_batch: bool| {
+            let mut state = with_stack(&[1]);
+            if let StackEntryKind::TriggeredAbility { source_name, .. } = &mut state.stack[0].kind {
+                *source_name = top_name.to_owned();
+            }
+            let stack = state.stack.clone();
+            state.trigger_placements.place(ObjectId(1), &stack);
+            let logged = state.trigger_placements.of(ObjectId(1));
+            if !one_batch {
+                state.trigger_placements.priority_received();
+                state.trigger_placements.place(ObjectId(1), &stack);
+            }
+            let _log = CycleResolutions::enter();
+            note_cycle_resolution(
+                TopOfStack::Trigger(Occurrence::of("Soul's Attendant", None)),
+                logged,
+            );
+            top_is_batched_sibling(&state)
+        };
+        assert!(sibling("Soul's Attendant", true), "one batch");
+        assert!(!sibling("Soul's Attendant", false), "separate batches");
+        assert!(
+            !sibling("Soul Warden", true),
+            "no logged resolution of the top's trigger"
+        );
     }
 }

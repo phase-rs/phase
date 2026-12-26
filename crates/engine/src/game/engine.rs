@@ -1586,6 +1586,10 @@ fn apply_action_boundary_core(
     answer: AnswerJournal,
 ) -> Result<RawActionApplication, EngineError> {
     let _damage_scope = effects::DamageDeliveryScope::enter(None);
+    // CR 117.3c: a player acting at priority receives priority again afterward.
+    if matches!(state.waiting_for, WaitingFor::Priority { .. }) {
+        state.trigger_placements.priority_received();
+    }
     // One prompt node per action; a payment shadow's re-entry continues the live action's node.
     if !state.payment_transaction_replay {
         state.action_prompt_node = None;

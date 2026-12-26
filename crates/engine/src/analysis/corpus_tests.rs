@@ -2463,6 +2463,95 @@ fn a_mill_an_observer_reads_is_not_offered_with_its_library() {
     assert!(!library_offered(&watched), "{watched:?}");
 }
 
+/// CR 603.3b: under Vedalken Orrery + Omniscience, Shrieking Drake recast over one Soul's
+/// Attendant's trigger puts its own trigger and a second Attendant trigger on the stack in one
+/// batch, apart from the first Attendant trigger, put on the stack before a player received
+/// priority.
+#[test]
+fn triggers_put_on_the_stack_together_share_a_placement_apart_from_an_earlier_one() {
+    use crate::types::game_state::StackEntryKind;
+    let state = corpus::drake_attendants_board(card_db(), 1)
+        .expect("Vedalken Orrery + Omniscience + Soul's Attendant + Shrieking Drake's board")
+        .played_until(|s| s.stack.len() == 3);
+    let names: Vec<&str> = state
+        .stack
+        .iter()
+        .map(|entry| match &entry.kind {
+            StackEntryKind::TriggeredAbility { source_name, .. } => source_name.as_str(),
+            _ => "",
+        })
+        .collect();
+    assert_eq!(
+        names,
+        ["Soul's Attendant", "Soul's Attendant", "Shrieking Drake"],
+        "reach"
+    );
+    let placed: Vec<_> = state
+        .stack
+        .iter()
+        .map(|entry| state.trigger_placements.of(entry.id))
+        .collect();
+    assert!(placed.iter().all(Option::is_some), "{placed:?}");
+    assert_eq!(
+        placed[1], placed[2],
+        "the second Attendant and Drake's trigger"
+    );
+    assert_ne!(placed[0], placed[1], "the first and second Attendant");
+}
+
+/// Shrieking Drake's loop under Vedalken Orrery + Omniscience with `attendants` Soul's Attendants,
+/// played to its offer.
+fn drake_offer(attendants: usize) -> Box<LoopCertificate> {
+    let (reading, _) = corpus::drake_attendants_board(card_db(), attendants)
+        .expect("Vedalken Orrery + Omniscience + Soul's Attendant + Shrieking Drake's board")
+        .played_to();
+    let Some(corpus::Driven::Offered { certificate, .. }) = reading else {
+        panic!("{attendants} Soul's Attendants offered: {reading:?}");
+    };
+    certificate
+}
+
+/// P0's life change over one repetition of `certificate`'s period.
+fn life_per_repetition(certificate: &LoopCertificate) -> Option<i64> {
+    certificate
+        .per_cycle
+        .as_ref()
+        .and_then(|signature| signature.period.delta.life.get(&P0).copied())
+}
+
+/// CR 603.3b + CR 732.2a: two Soul's Attendants' triggers put on the stack together by each
+/// Shrieking Drake entry are one point of the repetition, so the loop is offered with both
+/// resolving inside it.
+#[test]
+fn co_stacked_attendant_triggers_are_one_point_of_the_offered_repetition() {
+    let certificate = drake_offer(2);
+    assert!(
+        certificate.unbounded.contains(&ResourceAxis::Life(P0)),
+        "{certificate:?}"
+    );
+    assert_eq!(
+        life_per_repetition(&certificate),
+        Some(2),
+        "{certificate:?}"
+    );
+}
+
+/// CR 603.3b + CR 732.2a: one Soul's Attendant's triggers, put on the stack at separate
+/// priorities, keep the repetition's boundary between them, so the loop is offered with life and
+/// casts unbounded, gaining 1 life a repetition.
+#[test]
+fn separately_placed_attendant_triggers_keep_the_offered_repetition() {
+    let certificate = drake_offer(1);
+    for axis in [ResourceAxis::Life(P0), ResourceAxis::Casts] {
+        assert!(certificate.unbounded.contains(&axis), "{certificate:?}");
+    }
+    assert_eq!(
+        life_per_repetition(&certificate),
+        Some(1),
+        "{certificate:?}"
+    );
+}
+
 /// CR 732.2b + CR 405.5: from every P0 priority of Worldgorger Dragon + Animate Dead's loop the
 /// proposer can still perform it: each play waits for the entry it was made over, and a run
 /// started at the taps' point comes round only once its own entries resolve.

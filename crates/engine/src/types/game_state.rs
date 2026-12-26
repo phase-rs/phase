@@ -38617,6 +38617,10 @@ declare_game_state! {
     /// steps. Live-only: never persisted, compared, or shown to a viewer.
     #[serde(skip, default)]
     pub(crate) play_trace: Option<Box<crate::game::play_trace::PlayTrace>>,
+    /// CR 603.3b: which triggered entries went onto the stack together. Live-only: never
+    /// persisted, compared, or shown.
+    #[serde(skip, default)]
+    pub(crate) trigger_placements: crate::game::play_trace::TriggerPlacements,
     /// Live-only authority for the finite pre-cast shortcut. It is absent from
     /// raw/public serialization; trusted persistence uses the explicit codec
     /// envelope in `game::precast_copy_shortcut`.
@@ -52187,6 +52191,7 @@ impl GameState {
             static_mode_presence: crate::types::statics::StaticModePresence::all_present(),
             loop_decision_tally: LoopDecisionTally::default(),
             play_trace: None,
+            trigger_placements: Default::default(),
             precast_shortcut_runtime: PrecastShortcutRuntime::default(),
             life_safety_probe: Box::default(),
             next_timestamp: 1,
@@ -57086,6 +57091,7 @@ impl GameState {
             static_mode_presence: _,
             loop_decision_tally: _,
             play_trace: _,
+            trigger_placements: _,
             precast_shortcut_runtime: _,
             // Un-card (no CR entry): engine-minted u64 identity and host-stamped
             // u64/u32 progress — no object or incarnation id, so it is out of
@@ -58524,6 +58530,8 @@ fn _gamestate_partition_is_total(s: &GameState) {
         // A monotone counter: comparing it would split every recurring position.
         loop_decision_tally: _,
         play_trace: _,
+        // Analysis bookkeeping keyed by stack entry id, outside the position.
+        trigger_placements: _,
         precast_shortcut_runtime: _,
         life_safety_probe: _,
         next_timestamp: _,

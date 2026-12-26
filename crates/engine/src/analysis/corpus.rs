@@ -3187,6 +3187,23 @@ impl Board {
         });
         (reading, self.runner.state().clone())
     }
+
+    /// The board played until `reached` holds at P0's priority, or to its stop: the state it
+    /// stopped at.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn played_until(mut self, reached: impl Fn(&GameState) -> bool) -> GameState {
+        let answer = scored(self.play, self.score);
+        for _ in 0..self.stop {
+            let state = self.runner.state();
+            if holds_priority(state) && reached(state) {
+                break;
+            }
+            if self.runner.act(answer(state)).is_err() {
+                break;
+            }
+        }
+        self.runner.state().clone()
+    }
 }
 
 /// `armed`'s card in P1's hand and its lands on P1's battlefield.
@@ -5584,6 +5601,54 @@ pub(crate) fn emiel_kiki_dementia_board(
                 + targets_player(a, P1) * 3
                 - accepts(a)
         },
+    })
+}
+
+/// Vedalken Orrery's "You may cast spells as though they had flash" and Omniscience's "You may
+/// cast spells from your hand without paying their mana costs" cast Shrieking Drake free at any
+/// priority, whose "When this creature enters, return a creature you control to its owner's hand"
+/// returns itself, under `attendants` Soul's Attendants ("Whenever another creature enters, you
+/// may gain 1 life"). Drake is cast while the stack holds at most one entry per Attendant, with its
+/// trigger put on the stack last (CR 603.3b).
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn drake_attendants_board(db: &CardDatabase, attendants: usize) -> Option<Board> {
+    let mut sc = scenario(db, 30)?;
+    put(&mut sc, db, P0, "Vedalken Orrery", Zone::Battlefield)?;
+    put_n(
+        &mut sc,
+        db,
+        P0,
+        "Soul's Attendant",
+        Zone::Battlefield,
+        attendants,
+    )?;
+    put(&mut sc, db, P0, "Omniscience", Zone::Battlefield)?;
+    put(&mut sc, db, P0, "Shrieking Drake", Zone::Hand)?;
+    Some(Board {
+        runner: finish(sc),
+        stop: 200,
+        play: |s| match &s.waiting_for {
+            WaitingFor::EffectZoneChoice { cards, .. } => {
+                let drakes: Vec<ObjectId> = cards
+                    .iter()
+                    .copied()
+                    .filter(|id| s.objects[id].name == "Shrieking Drake")
+                    .collect();
+                (!drakes.is_empty()).then_some(GameAction::SelectCards { cards: drakes })
+            }
+            WaitingFor::OrderTriggers { triggers, .. } => {
+                let (drake, others): (Vec<usize>, Vec<usize>) = (0..triggers.len())
+                    .partition(|&at| triggers[at].source_name == "Shrieking Drake");
+                Some(GameAction::OrderTriggers {
+                    order: others.into_iter().chain(drake).collect(),
+                })
+            }
+            _ if holds_priority(s) && s.stack.len() <= on_bf(s, "Soul's Attendant").len() => {
+                cast(s, Zone::Hand, "Shrieking Drake")
+            }
+            _ => None,
+        },
+        score: |s, a| accepts(a) * 4 + names_card(s, a, "Shrieking Drake") * 2,
     })
 }
 
