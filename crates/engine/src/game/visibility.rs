@@ -5723,6 +5723,176 @@ fn hidden_search_audiences(state: &GameState, events: &[GameEvent]) -> Vec<Hidde
     snapshots
 }
 
+/// Who may learn of an event. Every event has a class: a new `GameEvent` variant does
+/// not compile until it is given one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EventAudience {
+    /// Neither the event nor any field tells a player something they may not know.
+    Everyone,
+    /// `event_visible_to_viewer` or `filter_events_for_viewer` decides, in an arm that
+    /// names the variant. One with no arm is withheld.
+    ByHand,
+}
+
+fn event_audience(event: &GameEvent) -> EventAudience {
+    match event {
+        GameEvent::LibraryPileDisclosed(..)
+        | GameEvent::HiddenSearchViewed { .. }
+        | GameEvent::SpellCast { .. }
+        | GameEvent::SpellCopied { .. }
+        | GameEvent::ZoneChanged { .. }
+        | GameEvent::Explored { .. }
+        | GameEvent::CardDrawn { .. }
+        | GameEvent::LandPlayed { .. }
+        | GameEvent::AbilityTriggered { .. }
+        | GameEvent::Milled { .. }
+        | GameEvent::SagaChapterAbilityResolved { .. }
+        | GameEvent::ObjectIntensified { .. }
+        | GameEvent::ObjectConjured { .. }
+        | GameEvent::EffectResolved { .. }
+        | GameEvent::CardsRevealed { .. }
+        | GameEvent::CreatureExploited { .. } => EventAudience::ByHand,
+        GameEvent::GameStarted
+        | GameEvent::TurnStarted { .. }
+        | GameEvent::ExtraTurnCreated { .. }
+        | GameEvent::PhaseChanged { .. }
+        | GameEvent::PhaseChangedFor { .. }
+        | GameEvent::PriorityPassed { .. }
+        | GameEvent::Mutated { .. }
+        | GameEvent::Augmented { .. }
+        | GameEvent::Melded { .. }
+        | GameEvent::XValueChosen { .. }
+        | GameEvent::AbilityActivated { .. }
+        | GameEvent::LifeChanged { .. }
+        | GameEvent::ManaAdded { .. }
+        | GameEvent::TappedForMana { .. }
+        | GameEvent::ManaAbilityProduced { .. }
+        | GameEvent::ManaPoolEmptied { .. }
+        | GameEvent::ManaBurn { .. }
+        | GameEvent::ManaRecolored { .. }
+        | GameEvent::PermanentTapped { .. }
+        | GameEvent::CreatureExerted { .. }
+        | GameEvent::CreatureEnlisted { .. }
+        | GameEvent::ArmyAmassed { .. }
+        | GameEvent::Foretold { .. }
+        | GameEvent::BecameForetold { .. }
+        | GameEvent::PlayerLost { .. }
+        | GameEvent::MulliganStarted
+        | GameEvent::CardsDrawn { .. }
+        | GameEvent::PermanentUntapped { .. }
+        | GameEvent::PermanentPhasedOut { .. }
+        | GameEvent::PermanentPhasedIn { .. }
+        | GameEvent::PlayerPhasedOut { .. }
+        | GameEvent::PlayerPhasedIn { .. }
+        | GameEvent::StackPushed { .. }
+        | GameEvent::StackResolved { .. }
+        | GameEvent::Discarded { .. }
+        | GameEvent::DamageCleared { .. }
+        | GameEvent::GameOver { .. }
+        | GameEvent::ResolutionHalted { .. }
+        | GameEvent::ShortcutRepetition { .. }
+        | GameEvent::DamageDealt { .. }
+        | GameEvent::DamagePrevented { .. }
+        | GameEvent::SpellCountered { .. }
+        | GameEvent::SpellCastCancelled { .. }
+        | GameEvent::CounterAdded { .. }
+        | GameEvent::Evolved { .. }
+        | GameEvent::UnTellPerformed { .. }
+        | GameEvent::PhraseSaid { .. }
+        | GameEvent::GotchaSaid { .. }
+        | GameEvent::ObjectTouched { .. }
+        | GameEvent::CounterRemoved { .. }
+        | GameEvent::TokenCreated { .. }
+        | GameEvent::CardCopyCreated { .. }
+        | GameEvent::CreatureDestroyed { .. }
+        | GameEvent::PermanentSacrificed { .. }
+        | GameEvent::ControllerChanged { .. }
+        | GameEvent::Attached { .. }
+        | GameEvent::Unattached { .. }
+        | GameEvent::ContinuousEffectEnded { .. }
+        | GameEvent::AttackersDeclared { .. }
+        | GameEvent::BlockersDeclared { .. }
+        | GameEvent::AttackerBecameBlocked { .. }
+        | GameEvent::AttackerBecameBlockedByFilteredBlocker { .. }
+        | GameEvent::CombatTaxPaid { .. }
+        | GameEvent::CombatTaxDeclined { .. }
+        | GameEvent::BecomesTarget { .. }
+        | GameEvent::VehicleCrewed { .. }
+        | GameEvent::Stationed { .. }
+        | GameEvent::Saddled { .. }
+        | GameEvent::ReplacementApplied { .. }
+        | GameEvent::Transformed { .. }
+        | GameEvent::Flipped { .. }
+        | GameEvent::Specialized { .. }
+        | GameEvent::DayNightChanged { .. }
+        | GameEvent::TurnedFaceUp { .. }
+        | GameEvent::TurnedFaceDown { .. }
+        | GameEvent::ChosenNumbersRevealed { .. }
+        | GameEvent::CombatDamageDealtToPlayer { .. }
+        | GameEvent::PlayerEliminated { .. }
+        | GameEvent::CrimeCommitted { .. }
+        | GameEvent::Cycled { .. }
+        | GameEvent::PlayerPerformedAction { .. }
+        | GameEvent::CardPredicateGuessMade { .. }
+        | GameEvent::FaceDilemmaPlaced { .. }
+        | GameEvent::CardNamed { .. }
+        | GameEvent::Regenerated { .. }
+        | GameEvent::CreatureSuspected { .. }
+        | GameEvent::CreatureNoLongerSuspected { .. }
+        | GameEvent::Detained { .. }
+        | GameEvent::BecamePrepared { .. }
+        | GameEvent::BecameUnprepared { .. }
+        | GameEvent::CaseSolved { .. }
+        | GameEvent::ClassLevelGained { .. }
+        | GameEvent::MonarchChanged { .. }
+        | GameEvent::CityBlessingGained { .. }
+        | GameEvent::EnduringStoryGained { .. }
+        | GameEvent::DieRolled { .. }
+        | GameEvent::DieRollIgnored { .. }
+        | GameEvent::StartingPlayerContest { .. }
+        | GameEvent::CoinFlipped { .. }
+        | GameEvent::RingTemptsYou { .. }
+        | GameEvent::RoomEntered { .. }
+        | GameEvent::RoomDoorUnlocked { .. }
+        | GameEvent::BecomesPlotted { .. }
+        | GameEvent::DungeonCompleted { .. }
+        | GameEvent::Planeswalked { .. }
+        | GameEvent::ChaosEnsued { .. }
+        | GameEvent::PlanarDieRolled { .. }
+        | GameEvent::SchemeSetInMotion { .. }
+        | GameEvent::SchemeAbandoned { .. }
+        | GameEvent::InitiativeTaken { .. }
+        | GameEvent::AttractionOpened { .. }
+        | GameEvent::ContraptionAssembled { .. }
+        | GameEvent::StickerPlaced { .. }
+        | GameEvent::AttractionsRolledToVisit { .. }
+        | GameEvent::AttractionVisited { .. }
+        | GameEvent::ContraptionCranked { .. }
+        | GameEvent::Firebend { .. }
+        | GameEvent::Airbend { .. }
+        | GameEvent::Earthbend { .. }
+        | GameEvent::Waterbend { .. }
+        | GameEvent::CompanionRevealed { .. }
+        | GameEvent::CompanionMovedToHand { .. }
+        | GameEvent::NinjutsuActivated { .. }
+        | GameEvent::KeywordAbilityActivated { .. }
+        | GameEvent::EnergyChanged { .. }
+        | GameEvent::SpeedChanged { .. }
+        | GameEvent::PlayerCounterChanged { .. }
+        | GameEvent::ManaExpended { .. }
+        | GameEvent::PhysicalContestStarted { .. }
+        | GameEvent::PhysicalContestResolved { .. }
+        | GameEvent::Clash { .. }
+        | GameEvent::VoteCast { .. }
+        | GameEvent::VoteResolved { .. }
+        | GameEvent::PowerToughnessChanged { .. }
+        | GameEvent::CascadeMissed { .. }
+        | GameEvent::DebugActionUsed { .. }
+        | GameEvent::DebugPermissionGranted { .. }
+        | GameEvent::DebugPermissionRevoked { .. } => EventAudience::Everyone,
+    }
+}
+
 pub fn filter_events_for_viewer(
     events: &[GameEvent],
     state: &GameState,
@@ -5808,7 +5978,20 @@ pub fn filter_events_for_viewer(
             GameEvent::CardDrawn { .. } => {
                 project_card_drawn_for_viewer(event, events, index, state, viewer)
             }
-            other => Some(other.clone()),
+            event if matches!(event_audience(event), EventAudience::Everyone) => {
+                Some(event.clone())
+            }
+            GameEvent::HiddenSearchViewed { .. }
+            | GameEvent::SpellCast { .. }
+            | GameEvent::SpellCopied { .. }
+            | GameEvent::ZoneChanged { .. }
+            | GameEvent::LandPlayed { .. }
+            | GameEvent::Milled { .. }
+            | GameEvent::SagaChapterAbilityResolved { .. }
+            | GameEvent::ObjectConjured { .. }
+            | GameEvent::ObjectIntensified { .. }
+            | GameEvent::CreatureExploited { .. } => Some(event.clone()),
+            _ => None,
         })
         .map(|mut event| {
             match &mut event {
@@ -5832,6 +6015,10 @@ fn event_visible_to_viewer(
     viewer: PlayerId,
     hidden_search_viewers: &HiddenSearchAudiences,
 ) -> bool {
+    if matches!(event_audience(event), EventAudience::Everyone) {
+        return true;
+    }
+
     let can_view_private_for_player =
         |player: PlayerId| viewer_has_private_access_to_player(state, viewer, player);
     let search_audience = |record: &ZoneChangeRecord| {
@@ -6013,14 +6200,30 @@ fn event_visible_to_viewer(
         } if origin.is_none() => {
             *to == Zone::Hand && can_view_private_for_player(record.arrival.owner)
         }
+        // Intensity is digital-only and has no CR entry. CR 400.2 + CR 402.3 + CR 401.2: an
+        // effect that intensifies every owned copy also names the copies in hidden zones.
+        GameEvent::ObjectIntensified { object_id, .. } => {
+            unseated_identity(state, *object_id).is_none()
+                || state.objects.get(object_id).is_some_and(|object| {
+                    object.zone == Zone::Hand && can_view_private_for_player(object.owner)
+                })
+        }
         GameEvent::ObjectConjured { audience, .. } => {
             conjured_card_visible_to(*audience, can_view_private_for_player)
         }
-        // CR 400.2 + CR 405.1: the stack is public, the spell was announced to
-        // everyone (CR 601.2a); the event carries only ids and a zone, no card
-        // identity.
-        GameEvent::SpellCastCancelled { .. } => true,
-        _ => true,
+        GameEvent::LibraryPileDisclosed(..)
+        | GameEvent::SpellCast { .. }
+        | GameEvent::SpellCopied { .. }
+        | GameEvent::ZoneChanged { .. }
+        | GameEvent::Explored { .. }
+        | GameEvent::LandPlayed { .. }
+        | GameEvent::AbilityTriggered { .. }
+        | GameEvent::SagaChapterAbilityResolved { .. }
+        | GameEvent::EffectResolved { .. }
+        | GameEvent::CardsRevealed { .. }
+        | GameEvent::CreatureExploited { .. } => true,
+        // Classed `ByHand` but named by no arm: withhold it.
+        _ => false,
     }
 }
 
@@ -22245,6 +22448,23 @@ mod tests {
             assert_eq!(
                 concealed_prompt_for_viewer(&state, None),
                 Some(WaitingFor::Priority { player })
+            );
+        }
+    }
+
+    #[test]
+    fn a_public_event_reaches_everyone() {
+        let state = GameState::new_two_player(42);
+        let events = [GameEvent::LifeChanged {
+            player_id: PlayerId(0),
+            amount: -1,
+            new_total: Default::default(),
+            damage_source: Default::default(),
+        }];
+        for viewer in [PlayerId(1), PlayerId(u8::MAX)] {
+            assert_eq!(
+                filter_events_for_viewer(&events, &state, viewer),
+                events.to_vec()
             );
         }
     }

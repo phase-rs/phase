@@ -226,6 +226,8 @@ Only needed if the effect reveals or hides information (hands, face-down cards, 
 - [ ] **`crates/engine/src/game/visibility.rs` — `filter_state_for_viewer()`**
   New state is visible to everyone unless you hide it here. Hide what only some players may see, and check the result as the entitled player and as an opponent. `state.revealed_cards` is only for cards revealed to all. The server and the browser call this function; add no filter of your own there.
 
+- [ ] **A new `GameEvent` needs a class in `event_audience` (`crates/engine/src/game/visibility.rs`).** It does not compile without one. `Everyone`: no field tells a player something they may not know, including through an object id that names a hidden card. `ByHand`: add an arm to `event_visible_to_viewer`, or the event is withheld. The game log is separate: leave a line out in `resolve_log_entries` if it names a hidden card.
+
 ### Phase 6 — Frontend Events & Animations (if applicable)
 
 **Goal:** The frontend reacts visually to the effect.
