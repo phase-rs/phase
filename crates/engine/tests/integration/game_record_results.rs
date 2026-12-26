@@ -5738,7 +5738,7 @@ fn one_commander_behind_a_shared_life_and_a_commander_loss_names_itself() {
             "player {player:?}"
         );
         assert_eq!(left.life, Some(-4), "player {player:?}");
-        assert_eq!(left.final_blow, both, "player {player:?}");
+        assert_eq!(final_blow(state, player), both, "player {player:?}");
     }
     assert_eq!(
         departed_player(state, P2).commander,
