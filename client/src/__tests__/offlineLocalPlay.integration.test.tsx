@@ -480,14 +480,17 @@ let pwaServiceWorkerProfileActive = false;
 beforeAll(async () => {
   const before = ledgerSnapshot();
   const originalDev = import.meta.env.DEV;
+  const originalProd = import.meta.env.PROD;
   vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
     test.ledger.unexpectedFetches.push(String(input));
     return Promise.reject(new Error(`unexpected remote fetch: ${String(input)}`));
   }));
   try {
     vi.stubEnv("DEV", false);
+    // Vite sets the two apart: a fetch behind either one has to be met here.
+    vi.stubEnv("PROD", true);
     // The fixture also uses modules shared with the lazy pages. Import those
-    // here so their first evaluation runs under the same DEV and fetch guards.
+    // here so their first evaluation runs under the same environment and fetch guards.
     ({ disposeConnectivity, initializeConnectivity, useConnectivityStore } = await import("../stores/connectivityStore"));
     const { forcedOffline, browserOnline } = useConnectivityStore.getState();
     const storageKey = useConnectivityStore.persist.getOptions().name;
@@ -516,6 +519,7 @@ beforeAll(async () => {
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
     expect(import.meta.env.DEV, "warmup restores DEV").toBe(originalDev);
+    expect(import.meta.env.PROD, "warmup restores PROD").toBe(originalProd);
   }
 }, 120_000);
 
