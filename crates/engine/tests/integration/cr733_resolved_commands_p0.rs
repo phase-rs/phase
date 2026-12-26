@@ -129,6 +129,26 @@ fn authority_matrix() -> Value {
             "classification": "out_of_reachable_closure",
             "reason": "Serde-skipped presentation receipt, overwritten at the successful end of every action boundary (finish_action_boundary_with_lifecycle) and cleared on clones by the viewer projection and the loop normalizer; a rejection or takeback restores it only with the whole board, and a load starts with none. No ability-cost, mana-ability or replacement-resolution writer, and no rule reads it."
         }));
+    // The compressed P0 snapshot also predates the record of departures and finished games.
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "game_record",
+            "classification": "derived",
+            "derivability": "DisplayOnly record of who left the game and how each game of the match ended, for the end screen. No rule reads it. Elimination and the end of the game write it, the next game of a match keeps the finished games, and the viewer projection clears it on its clone.",
+            "rebuild_entry": "crate::game::game_record::record_departure"
+        }));
+    // The compressed P0 snapshot also predates the count of the damage each card dealt.
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "damage_tally",
+            "classification": "derived",
+            "derivability": "DisplayOnly count of the damage each card dealt to opponents, for the end screen. No rule reads it. The DamageDealt ledger applier adds each hit, a loop the engine rules won marks it incomplete, and the viewer projection clears it on its clone.",
+            "rebuild_entry": "crate::game::game_record::count_damage"
+        }));
     matrix["fields"]
         .as_array_mut()
         .expect("CR733 authority matrix must contain a fields array")

@@ -1145,6 +1145,14 @@ fn storage_shared_members(before: &GameState, after: &GameState) -> BTreeSet<&'s
                 .resolved_rules_journal
                 .shares_storage_with(&after.resolved_rules_journal),
         ),
+        (
+            "damage_tally",
+            match (before.damage_tally.get(), after.damage_tally.get()) {
+                (Some(before), Some(after)) => std::sync::Arc::ptr_eq(before, after),
+                (None, None) => true,
+                (Some(_), None) | (None, Some(_)) => false,
+            },
+        ),
     ])
     .filter_map(|(key, shared)| shared.then_some(key))
     .collect()
@@ -2549,7 +2557,7 @@ pub(super) fn handle_exile_for_cost(
     count: usize,
     legal_cards: &[ObjectId],
     chosen: &[ObjectId],
-    paid_cost: Option<&AbilityCost>,
+    paid_cost: Option<casting_costs::SpellCostPayment<'_>>,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
     casting_costs::handle_exile_for_cost(

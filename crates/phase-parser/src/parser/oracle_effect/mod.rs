@@ -2179,10 +2179,13 @@ fn reveal_this_way_gate_condition() -> AbilityCondition {
 /// selections, and peek-and-put-back forms are excluded: the count gate's
 /// population proof needs a fixed, unconditional reveal.
 fn is_plain_reveal_top_dig(effect: &Effect) -> bool {
-    matches!(
-        effect,
+    plain_reveal_top_player(effect) == Some(&TargetFilter::Controller)
+}
+
+fn plain_reveal_top_player(effect: &Effect) -> Option<&TargetFilter> {
+    match effect {
         Effect::Dig {
-            player: TargetFilter::Controller,
+            player,
             count: QuantityExpr::Fixed { .. },
             destination: None,
             keep_count: None,
@@ -2192,8 +2195,9 @@ fn is_plain_reveal_top_dig(effect: &Effect) -> bool {
             rest_destination: None,
             reveal: true,
             ..
-        }
-    )
+        } => Some(player),
+        _ => None,
+    }
 }
 
 /// CR 701.20a + CR 608.2c: the into-hand completion of a plain reveal-top
@@ -2287,11 +2291,21 @@ fn strip_reveal_top_count_gate(
 /// reveal-top is the chain's sole instruction, so the set holds only its
 /// revealed cards.
 fn reveal_top_gate_condition(filter: TargetFilter) -> AbilityCondition {
-    AbilityCondition::when_you_do_with_guard(revealed_set_contains(filter))
+    AbilityCondition::when_you_do_with_guard(revealed_set_contains(
+        filter,
+        conditions::ReferentPolarity::Affirmative,
+    ))
 }
 
 // CR 701.20a + CR 608.2c: test existence in the producer's disclosed set.
-fn revealed_set_contains(filter: TargetFilter) -> AbilityCondition {
+fn revealed_set_contains(
+    filter: TargetFilter,
+    polarity: conditions::ReferentPolarity,
+) -> AbilityCondition {
+    let (comparator, value) = match polarity {
+        conditions::ReferentPolarity::Affirmative => (Comparator::GE, 1),
+        conditions::ReferentPolarity::Negative => (Comparator::EQ, 0),
+    };
     AbilityCondition::QuantityCheck {
         lhs: QuantityExpr::Ref {
             qty: QuantityRef::FilteredTrackedSetSize {
@@ -2300,8 +2314,8 @@ fn revealed_set_contains(filter: TargetFilter) -> AbilityCondition {
                 destination: None,
             },
         },
-        comparator: Comparator::GE,
-        rhs: QuantityExpr::Fixed { value: 1 },
+        comparator,
+        rhs: QuantityExpr::Fixed { value },
     }
 }
 
@@ -14880,6 +14894,10 @@ fn parse_effect_clause_inner_with_damage_context(
         return clause;
     }
 
+    if let Some(clause) = imperative::hand_or_top_reveal(tp, ctx) {
+        return clause;
+    }
+
     // CR 608.2d: Inline binary-choice imperative — "discard a card
     // or sacrifice a land" (Highway Robbery) and analogous "A or B" patterns
     // that are not bulleted `Choose one —` modals. The split happens BEFORE
@@ -25716,22 +25734,9 @@ fn try_parse_proliferate_target(text: &str) -> Option<Effect> {
         .to_lowercase()
         .trim_end_matches(['.', ' '])
         .to_string();
-    let (rem, _) = tag::<_, _, E>("give ").parse(rem_lower.as_str()).ok()?;
-    let (rem, _) = alt((
-        tag::<_, _, E>("that permanent or player"),
-        tag("that permanent"),
-        tag("that player"),
-        tag("them"),
-        tag("it"),
-    ))
-    .parse(rem)
-    .ok()?;
-    let (rem, _) = tag::<_, _, E>(" another counter of that kind")
-        .parse(rem)
+    all_consuming(counter::parse_give_another_counter_of_that_kind)
+        .parse(rem_lower.as_str())
         .ok()?;
-    if !rem.is_empty() {
-        return None;
-    }
 
     Some(Effect::ProliferateTarget { target })
 }
@@ -27017,6 +27022,7 @@ fn try_parse_verb_and_target<'a>(
                 let enters_under = bind_control_clause(
                     d.control,
                     name_entry_control_antecedent(Some(&target), ctx),
+                    ctx.entry_controller_for(Zone::Battlefield),
                 );
                 // CR 400.7: Mass returns to the battlefield route to
                 // `ChangeZoneAll` regardless of `enter_with_counters`, threading
@@ -34698,7 +34704,7 @@ fn declared_object_target_controller_antecedent(clauses: &[ClauseIr]) -> Option<
 /// shape; `TriggeringPlayer`, the third-party-voice shape). Every other payer
 /// fails closed to `None` (current behavior): per-player-iteration payers
 /// (`ScopedPlayer`) must fall through to the `ScopedPlayer` rung (Tariff
-/// class), `Controller` would merely restate the `You` fallback, and
+/// class), `OriginalController` would merely restate the `You` fallback, and
 /// `AllPlayers`/`Opponent`/disjunctive payers name no single antecedent. The
 /// declared-target payer shape (`Typed`, "target player pays") likewise fails
 /// closed: no `TargetFilter::TargetPlayer` variant exists, and a `Typed` shape
@@ -45284,16 +45290,9 @@ fn parse_any_mana_word(input: &str) -> OracleResult<'_, ManaSpendPermission> {
 pub(crate) fn parse_typed_mana_spend_concession(
     input: &str,
 ) -> OracleResult<'_, crate::types::ability::ManaSpendConcession> {
-    use crate::types::mana::ManaType;
     let (input, _) = tag("spend ").parse(input)?;
-    let (input, input_type) = opt(terminated(
-        alt((
-            value(ManaType::Colorless, tag("colorless")),
-            map(nom_primitives::parse_color, ManaType::from),
-        )),
-        tag(" "),
-    ))
-    .parse(input)?;
+    let (input, input_type) =
+        opt(terminated(nom_primitives::parse_mana_type_word, tag(" "))).parse(input)?;
     let (input, _) = tag("mana as though it were mana of any ").parse(input)?;
     let (input, permission) = parse_any_mana_word(input)?;
     Ok((
@@ -45612,13 +45611,30 @@ fn granted_graveyard_permission_awaits_mana_spend_permission(effect: &Effect) ->
         })
 }
 
-/// CR 106.4 + CR 514.2: Recognise mana-retention riders that modify the mana
-/// produced by the previous clause rather than creating a standalone effect.
+/// CR 106.4 + CR 500.5a + CR 514.2: Recognise mana-retention riders that modify
+/// the mana produced by the previous clause rather than creating a standalone
+/// effect.
+///
+/// The two productions are deliberately not crossed. "Unspent mana" until end of
+/// combat is all of that mana, not "this mana", and belongs to
+/// `oracle_static::try_parse_retain_unspent_mana_static`. "As steps end" until
+/// end of turn says nothing about phase ends; until end of combat it is
+/// complete, because the only phase end in that window is the one that closes it.
 fn try_parse_mana_retention_rider(text: &str) -> Option<ManaExpiry> {
-    nom_on_lower(text, &text.to_lowercase(), |input| {
+    fn player_does_not_lose(input: &str) -> OracleResult<'_, ()> {
+        value(
+            (),
+            (
+                alt((tag("you "), tag("they "))),
+                alt((tag("don't lose "), tag("don\u{2019}t lose "))),
+            ),
+        )
+        .parse(input)
+    }
+
+    fn end_of_turn(input: &str) -> OracleResult<'_, ManaExpiry> {
         let (input, _) = tag::<_, _, OracleError<'_>>("until end of turn, ").parse(input)?;
-        let (input, _) = alt((tag("you "), tag("they "))).parse(input)?;
-        let (input, _) = alt((tag("don't lose "), tag("don\u{2019}t lose "))).parse(input)?;
+        let (input, ()) = player_does_not_lose(input)?;
         let (input, _) = alt((
             value((), tag("this mana")),
             value((), tag("unspent mana")),
@@ -45631,10 +45647,21 @@ fn try_parse_mana_retention_rider(text: &str) -> Option<ManaExpiry> {
             ),
         ))
         .parse(input)?;
-        let (input, _) = tag(" as steps and phases end").parse(input)?;
-        let (input, _) = nom::combinator::opt(tag(".")).parse(input)?;
-        nom::combinator::eof(input)?;
-        Ok((input, ManaExpiry::EndOfTurn))
+        value(ManaExpiry::EndOfTurn, tag(" as steps and phases end")).parse(input)
+    }
+
+    fn end_of_combat(input: &str) -> OracleResult<'_, ManaExpiry> {
+        let (input, _) = verify(
+            terminated(super::oracle_nom::duration::parse_duration, tag(", ")),
+            |duration: &Duration| *duration == Duration::UntilEndOfCombat,
+        )
+        .parse(input)?;
+        let (input, ()) = player_does_not_lose(input)?;
+        value(ManaExpiry::EndOfCombat, tag("this mana as steps end")).parse(input)
+    }
+
+    nom_on_lower(text, &text.to_lowercase(), |input| {
+        terminated(alt((end_of_turn, end_of_combat)), (opt(tag(".")), eof)).parse(input)
     })
     .map(|(expiry, _)| expiry)
 }
@@ -55214,10 +55241,17 @@ fn is_plain_effect_clause(clause: &ClauseIr) -> bool {
 
 // A possessive subject can carry its only instruction as a wrapped child.
 fn is_plain_clause_head(clause: &ClauseIr) -> bool {
+    clause.player_scope.is_none()
+        && clause.repeat_for.is_none()
+        && clause.condition.is_none()
+        && has_no_instruction_riders(clause)
+}
+
+// Scope, repetition and the leading condition are checked by the caller.
+fn has_no_instruction_riders(clause: &ClauseIr) -> bool {
     !clause.is_optional
         && !clause.parsed.optional
         && !clause.parsed.optional_targeting
-        && clause.condition.is_none()
         && clause.parsed.condition.is_none()
         && clause.parsed.unlowered_guard.is_none()
         && clause.unless_pay.is_none()
@@ -55225,9 +55259,7 @@ fn is_plain_clause_head(clause: &ClauseIr) -> bool {
         && clause.parsed.duration.is_none()
         && clause.delayed_condition.is_none()
         && clause.prefix_delayed_condition.is_none()
-        && clause.player_scope.is_none()
         && clause.opponent_may_scope.is_none()
-        && clause.repeat_for.is_none()
         && clause.multi_target.is_none()
         && clause.parsed.multi_target.is_none()
         && clause.parsed.distribute.is_none()
@@ -55420,7 +55452,9 @@ fn leading_reveal_guard(
     clauses: &[ClauseIr],
     hand_or_search: bool,
 ) -> Result<Option<LeadingRevealGuard>, UnboundRevealGuard> {
-    let adjacent = clauses.last().is_some_and(single_top_reveal);
+    let adjacent = clauses
+        .last()
+        .is_some_and(|clause| single_top_reveal(clause) || single_reveal_choice(clause));
     let guard = conditions::single_reveal_guard(text, |description| {
         if let Some(gate) = conditions::named_reveal_condition(description) {
             Some(gate)
@@ -55508,6 +55542,74 @@ fn named_hand_reveal(clauses: &[ClauseIr]) -> bool {
     }
 }
 
+// CR 701.20a: whose library a one-card public reveal shows. Assembly demotes
+// an unpatched public library Dig to RevealTop, so both shapes are the reveal.
+fn single_top_reveal_player(effect: &Effect) -> Option<&TargetFilter> {
+    match effect {
+        Effect::RevealTop { player, count: 1 } => Some(player),
+        Effect::Dig {
+            count: QuantityExpr::Fixed { value: 1 },
+            source,
+            ..
+        } if source.is_library() => plain_reveal_top_player(effect),
+        _ => None,
+    }
+}
+
+// CR 608.2c + CR 701.20a: one public disclosure per seat, then one copy
+// per matching card. The independent sibling must run even at zero copies.
+fn bind_revealed_copies(clauses: &mut [ClauseIr], filter: &TargetFilter) -> Option<()> {
+    let [reveal, copy, guard] = clauses else {
+        return None;
+    };
+    if ![&*reveal, &*copy, &*guard].iter().all(|c| {
+        c.disposition.is_plain_emit()
+            && has_no_instruction_riders(c)
+            && c.parsed.sub_ability.is_none()
+    }) || reveal.player_scope != Some(PlayerFilter::All)
+        || reveal.repeat_for.is_some()
+        || reveal.condition.is_some()
+        || single_top_reveal_player(&reveal.parsed.effect) != Some(&TargetFilter::ScopedPlayer)
+        || copy.incoming_link(reveal.boundary) != SubAbilityLink::SequentialSibling
+        || copy.player_scope.is_some()
+        || copy.condition.is_some()
+        || copy.repeat_timing != RepeatForTiming::SimultaneousInstances
+        || guard.incoming_link(copy.boundary) != SubAbilityLink::SequentialSibling
+        || guard.player_scope.is_some()
+        || guard.repeat_for.is_some()
+        || guard.condition
+            != Some(revealed_set_contains(
+                filter.clone(),
+                conditions::ReferentPolarity::Negative,
+            ))
+    {
+        return None;
+    }
+    let Some(AbilityCondition::QuantityCheck { lhs, .. }) = &guard.condition else {
+        return None;
+    };
+    if copy.repeat_for.as_ref() != Some(lhs) {
+        return None;
+    }
+    let Effect::CopyTokenOf {
+        target: target @ TargetFilter::ParentTarget,
+        source_filter: None,
+        owner: TargetFilter::Controller,
+        count: QuantityExpr::Fixed { value: 1 },
+        ..
+    } = &mut copy.parsed.effect
+    else {
+        return None;
+    };
+    *target = TargetFilter::TrackedSetFiltered {
+        id: TrackedSetId(0),
+        filter: Box::new(filter.clone()),
+        caused_by: None,
+    };
+    (copy.repeat_for, copy.repeat_timing) = RepeatCount::into_parts(None);
+    Some(())
+}
+
 /// CR 608.2c + CR 701.20a: bind a pile only across the placement of all
 /// its members. Before assembly a public library reveal can still be a Dig.
 fn placed_library_reveal(clauses: &[ClauseIr]) -> bool {
@@ -55535,26 +55637,24 @@ fn placed_library_reveal(clauses: &[ClauseIr]) -> bool {
     }
 }
 
-/// CR 701.20a + CR 608.2c: assembly turns an unpatched public Dig into
-/// RevealTop. Only its immediate child receives that reveal's object.
+/// CR 701.20a + CR 608.2c: only a single reveal's immediate child receives
+/// that reveal's object.
 fn single_top_reveal(clause: &ClauseIr) -> bool {
-    let effect = &clause.parsed.effect;
     clause.disposition.is_plain_emit()
         && clause.parsed.sub_ability.is_none()
         && clause.repeat_for.is_none()
         && clause.player_scope.is_none()
         && clause.delayed_condition.is_none()
         && clause.prefix_delayed_condition.is_none()
-        && (matches!(
-            effect,
-            Effect::RevealTop {
-                player: TargetFilter::Controller,
-                count: 1
-            }
-        ) || (is_plain_reveal_top_dig(effect)
-            && matches!(effect, Effect::Dig {
-                count: QuantityExpr::Fixed { value: 1 }, source, ..
-            } if source.is_library())))
+        && single_top_reveal_player(&clause.parsed.effect) == Some(&TargetFilter::Controller)
+}
+
+/// CR 608.2d + CR 701.20a: a choice between a card in hand and the top card
+/// also reveals exactly one card, which the next instruction reads.
+fn single_reveal_choice(clause: &ClauseIr) -> bool {
+    crate::types::ability::is_hand_or_top_reveal(&clause.parsed.effect)
+        && clause.disposition.is_plain_emit()
+        && is_plain_effect_clause(clause)
 }
 
 /// CR 701.20e + CR 608.2d: "revealed it" names the optional disclosure of
@@ -56305,6 +56405,7 @@ fn parse_effect_chain_ir_body(
     // the leading duration a later coordinated chunk of the sentence cannot see.
     let sentence_leading_duration = compute_sentence_leading_duration(&chunks);
     let mut builder = ClauseIrBuilder::new(full_text);
+    let mut plural_reveal_filter = None;
     let mut search_local_where_x = HashSet::new();
     let mut search_delivery_evidence = HashMap::new();
     let mut search_actor_carry = None;
@@ -58276,6 +58377,27 @@ fn parse_effect_chain_ir_body(
         } else {
             (condition, text)
         };
+        // CR 608.2c + CR 701.20a: reserve the plural route before hand and
+        // search fallback. Check the final sibling after clause construction.
+        let (condition, text) = if let Some((filter, body)) = conditions::plural_reveal_guard(&text)
+        {
+            if condition.is_some() || builder.clauses().len() != 2 || plural_reveal_filter.is_some()
+            {
+                unimplemented_clause(
+                    &mut builder,
+                    "reveal_outcome_unbound",
+                    normalized_text,
+                    chunk.boundary_after,
+                );
+                continue;
+            }
+            let gate =
+                revealed_set_contains(filter.clone(), conditions::ReferentPolarity::Negative);
+            plural_reveal_filter = Some(filter);
+            (Some(gate), body)
+        } else {
+            (condition, text)
+        };
         // CR 608.2c + CR 701.23a + CR 701.20a: a revealing search's reveal-outcome guard.
         let (condition, text) = if condition.is_none() {
             match search_result_reveal_guard(&text, builder.clauses(), ctx) {
@@ -58292,11 +58414,15 @@ fn parse_effect_chain_ir_body(
             Some(Effect::RevealHand { .. } | Effect::SearchLibrary { .. })
         );
         let mut named_hand_guard = false;
+        let mut instructed_entry_controller = None;
         let (condition, text) = if condition.is_none() {
             match leading_reveal_guard(&text, builder.clauses(), hand_or_search) {
                 Ok(None) => (None, text),
                 Ok(Some(guard)) => {
                     named_hand_guard = guard.named_hand;
+                    if builder.clauses().last().is_some_and(single_reveal_choice) {
+                        instructed_entry_controller = Some(ControllerRef::You);
+                    }
                     (Some(guard.gate), guard.body)
                 }
                 Err(UnboundRevealGuard) => {
@@ -59973,6 +60099,7 @@ fn parse_effect_chain_ir_body(
             .then(|| unless_payer_controller_antecedent(builder.clauses()))
             .flatten();
         let mut chunk_ctx = ParseContext {
+            instructed_entry_controller,
             subject: chunk_subject,
             // CR 608.2k: precedence for a bare object anaphor, nearest antecedent
             // first. A referent established by an EARLIER CLAUSE OF THIS CHAIN wins
@@ -63871,6 +63998,13 @@ fn parse_effect_chain_ir_body(
     // anywhere in the chain is seen.
     let repeats_a_process = builder.repeats_a_process();
     demote_unproven_reveal_this_way_gates(builder.clauses_mut(), repeats_a_process);
+    if let Some(filter) = plural_reveal_filter {
+        if repeats_a_process || bind_revealed_copies(builder.clauses_mut(), &filter).is_none() {
+            if let Some(guard) = builder.clauses_mut().get_mut(2) {
+                guard.replace_with_gap("reveal_outcome_unbound");
+            }
+        }
+    }
 
     // CR 113.10 + chunk-splitter normalization: Bronzehide Lion's "and it loses
     // all other abilities" was pre-split by
@@ -64490,6 +64624,25 @@ fn try_parse_put_zone_change_parts(
             } else {
                 (false, target_text)
             };
+            // CR 608.2c + CR 400.1: "all <type> cards from it" moves cards out of
+            // the hand an earlier clause revealed. An unreadable "it" is a gap,
+            // never a sweep of the battlefield.
+            let (target_text, revealed_hand) =
+                match nom_on_lower(target_text, &target_text.to_ascii_lowercase(), |input| {
+                    all_consuming(terminated(
+                        map(take_until::<_, _, OracleError<'_>>(" from it"), str::len),
+                        tag(" from it"),
+                    ))
+                    .parse(input)
+                })
+                .filter(|_| is_mass)
+                {
+                    Some((head_len, _)) => (
+                        &target_text[..head_len],
+                        Some(imperative::revealed_hand_owner(ctx)?),
+                    ),
+                    None => (target_text, None),
+                };
             let up_to = parse_up_to_one_target_prefix(before.lower) || choice_count.is_some();
             // CR 608.2c + CR 608.2k + CR 406.6 + CR 607.2a: a bare plural
             // anaphor whose antecedent is the trigger's linked-exile pool
@@ -64688,6 +64841,11 @@ fn try_parse_put_zone_change_parts(
                 || target_names_multiple_origins
             {
                 None
+            } else if let Some(owner) = revealed_hand {
+                // CR 608.2c + CR 400.1: only that player's hand is scanned.
+                target = add_filter_props(target, &[FilterProp::InZone { zone: Zone::Hand }]);
+                attach_controller_if_absent(&mut target, owner);
+                Some(Zone::Hand)
             } else {
                 let origin_text = format!("{}{}", before.lower, after.lower);
                 let origin = infer_origin_zone(&origin_text);
@@ -64705,6 +64863,7 @@ fn try_parse_put_zone_change_parts(
             let enters_under_spec = bind_control_clause(
                 fold_control_clauses(after_put_tp.lower),
                 name_entry_control_antecedent(Some(&target), ctx),
+                ctx.entry_controller_for(destination),
             );
             let enters_under = enters_under_spec.as_controller_ref();
             // CR 122.1 + CR 614.1c: Detect a trailing "with [N] [type] counter(s)
@@ -65680,7 +65839,7 @@ fn extract_resolution_unless_pay_modifier(
                 {
                     TargetFilter::ScopedPlayer
                 } else {
-                    TargetFilter::Controller
+                    TargetFilter::OriginalController
                 };
                 return (
                     cleaned,
@@ -65830,7 +65989,7 @@ fn parse_unless_says_payer(input: &str) -> OracleResult<'_, TargetFilter> {
                         tag("that permanent's controller"),
                     )),
                 ),
-                value(TargetFilter::Controller, tag("you")),
+                value(TargetFilter::OriginalController, tag("you")),
             )),
             alt((tag(" says "), tag(" say "))),
         ),
@@ -65872,7 +66031,7 @@ fn parse_resolution_unless_payer(input: &str) -> OracleResult<'_, TargetFilter> 
                     tag("pays "),
                 ),
             ),
-            value(TargetFilter::Controller, tag("you pay ")),
+            value(TargetFilter::OriginalController, tag("you pay ")),
             // CR 118.12a: "unless they pay ..." — `they` is anaphoric to the
             // effect's player subject. Emitted as `Player` provisionally;
             // `extract_resolution_unless_pay_modifier` resolves it to

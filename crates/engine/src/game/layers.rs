@@ -698,8 +698,9 @@ impl PermissionSeam {
 /// `Controller` and `AnyTurn` are the two
 /// `oracle_nom::duration::step_deadline_scope` emits from Oracle text.
 /// `SpecificPlayer` names its player outright and so needs no keying; its only
-/// producer is `effects::force_attack`, which builds no permissions, so that
-/// arm is written for the shape rather than for a card. The rest are
+/// producer is `effects::force_attack::lower_target_scoped_duration`, whose
+/// callers install continuous effects and no permissions, so that arm is
+/// written for the shape rather than for a card. The rest are
 /// target/recipient-relative, resolved where the effect is installed and never
 /// at a turn boundary.
 fn permission_scope_is_keyable(scope: &PlayerScope) -> bool {
@@ -1096,35 +1097,39 @@ pub fn prune_until_next_turn_effects(state: &mut GameState, active_player: Playe
 /// `prune_until_next_end_step_effects` / `prune_until_next_upkeep_effects`.
 pub fn prune_controller_untap_step_effects(state: &mut GameState, active_player: PlayerId) {
     state.retire_and_journal_continuous_effects(|state, e| {
-        if matches!(
-            e.duration,
-            Duration::UntilNextStepOf {
-                step: Phase::Untap,
-                player: PlayerScope::AnyTurn
-            }
-        ) {
-            return true;
-        }
-        if !matches!(
-            e.duration,
-            Duration::UntilNextStepOf {
-                step: Phase::Untap,
-                player: PlayerScope::Controller
-            }
-        ) {
+        let Duration::UntilNextStepOf {
+            step: Phase::Untap,
+            player,
+        } = &e.duration
+        else {
             return false;
-        }
-        // The effect applies to specific objects — it ends when the affected
-        // object is controlled by the active player (whose untap step is happening).
-        match &e.affected {
-            TargetFilter::SpecificObject { id } => state
-                .objects
-                .get(id)
-                .is_some_and(|obj| obj.controller == active_player),
-            // CR 109.5 + CR 611.2a: A filter-scoped restriction such as
-            // "Lands you control don't untap during your next untap step"
-            // expires after the resolving spell controller's next untap.
-            _ => e.controller == active_player,
+        };
+        match player {
+            PlayerScope::AnyTurn => true,
+            // CR 611.2a: a declared player's untap step ("creatures and lands
+            // target opponent controls don't untap during their next untap
+            // step"), bound to that player as the effect was installed.
+            PlayerScope::SpecificPlayer { id } => *id == active_player,
+            // The effect applies to specific objects — it ends when the affected
+            // object is controlled by the active player (whose untap step is happening).
+            PlayerScope::Controller => match &e.affected {
+                TargetFilter::SpecificObject { id } => state
+                    .objects
+                    .get(id)
+                    .is_some_and(|obj| obj.controller == active_player),
+                // CR 109.5 + CR 611.2a: A filter-scoped restriction such as
+                // "Lands you control don't untap during your next untap step"
+                // expires after the resolving spell controller's next untap.
+                _ => e.controller == active_player,
+            },
+            PlayerScope::ScopedPlayer
+            | PlayerScope::Target
+            | PlayerScope::Opponent { .. }
+            | PlayerScope::AllPlayers { .. }
+            | PlayerScope::RecipientController
+            | PlayerScope::DefendingPlayer { .. }
+            | PlayerScope::ParentObjectTarget { .. }
+            | PlayerScope::SourceChosenPlayer => false,
         }
     });
 }
@@ -16053,11 +16058,15 @@ pub(super) fn apply_type_or_color_values(
         // non-CDA grants (e.g., Volatile Claws, Mutavault animation).
         ContinuousModification::AddAllCreatureTypes => {
             if characteristic_defining || can_have_creature_subtypes(card_types) {
-                for subtype in all_creature_types {
-                    if !card_types.subtypes.iter().any(|s| s == subtype) {
-                        card_types.subtypes.push(subtype.clone());
-                    }
-                }
+                // The list holds every creature type, so membership is a set lookup.
+                let mut held: HashSet<&str> =
+                    card_types.subtypes.iter().map(String::as_str).collect();
+                let gained: Vec<String> = all_creature_types
+                    .iter()
+                    .filter(|subtype| held.insert(subtype))
+                    .cloned()
+                    .collect();
+                card_types.subtypes.extend(gained);
             }
         }
         // CR 305.6 + CR 305.7: Add all five basic land types (additive).

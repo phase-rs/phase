@@ -1,7 +1,8 @@
 //! X-reference detection — the single authority for "does this spell/ability's
 //! payoff depend on the chosen X?", shared by the ramp policy (`x_value.rs`,
-//! which prefers max X) and the no-op gate (`x_cast_gate.rs`, which rejects a
-//! cast whose only affordable X is 0).
+//! which prefers max X) and the no-op gate (`x_cast_gate.rs`, which vetoes or
+//! discourages a cast whose only affordable X is 0). Both also share the proof
+//! that an amount is zero at X=0 ([`quantity_is_proven_zero_at_x_zero`]).
 //!
 //! All detectors walk an ability/effect/static tree and delegate the per-`QuantityExpr`
 //! test to the engine's single authority `QuantityExpr::contains_x`
@@ -28,7 +29,14 @@ use engine::types::game_state::GameState;
 use engine::types::identifiers::ObjectId;
 use engine::types::statics::{HandSizeModification, StaticMode};
 
-use crate::ability_chain::AbilityWalk;
+use super::registry::CRITICAL_MAX;
+use crate::ability_chain::{collect_scoped_nodes, AbilityScope, AbilityWalk};
+
+/// Penalty for spending a card, or a prepared copy, on X=0 and getting nothing.
+/// Sits at the bottom of the critical band: the strongest finite discouragement,
+/// so passing outranks the waste, while a line the search finds worth it (a
+/// creature dying for revolt) can still be chosen.
+pub(crate) const X_ZERO_WASTE_PENALTY: f64 = -CRITICAL_MAX;
 
 /// True when the spell-object-on-stack's printed triggers or replacement
 /// effects reference X. Covers X-cost creature spells whose X is consumed by
@@ -395,6 +403,88 @@ pub(crate) fn effect_references_previous_amount(effect: &Effect) -> bool {
         }
         _ => false,
     }
+}
+
+/// The scalar payloads whose zero behavior is explicit. Effects outside this
+/// set still report X-dependence through `x_reference`, but are `Unknown` for
+/// the modal veto rather than guessed to be zero.
+pub(crate) fn effect_quantity(effect: &Effect) -> Option<&QuantityExpr> {
+    match effect {
+        Effect::DealDamage { amount, .. }
+        | Effect::DamageAll { amount, .. }
+        | Effect::DamageEachPlayer { amount, .. }
+        | Effect::GainLife { amount, .. }
+        | Effect::LoseLife { amount, .. } => Some(amount),
+        Effect::Draw { count, .. }
+        | Effect::Mill { count, .. }
+        | Effect::Discard { count, .. }
+        | Effect::Scry { count, .. }
+        | Effect::Surveil { count, .. }
+        | Effect::Dig { count, .. }
+        | Effect::ExileTop { count, .. }
+        | Effect::PutAtLibraryPosition { count, .. }
+        | Effect::PutCounter { count, .. }
+        | Effect::PutCounterAll { count, .. }
+        | Effect::CopyTokenOf { count, .. }
+        | Effect::SearchLibrary { count, .. } => Some(count),
+        Effect::Sacrifice { count, .. } => count.count_expr(),
+        Effect::Token { count, .. } => Some(count),
+        _ => None,
+    }
+}
+
+/// Exact structural zero proof for a `QuantityExpr` that already references X.
+/// In particular, an `Offset { inner: X, offset: 1 }` (X+1) is not zero.
+///
+/// CR 107.3a + CR 107.3m: an entry replacement reads the X announced for the
+/// spell as `CostXPaid`, so both forms are zero when X is announced as 0.
+pub(crate) fn quantity_is_proven_zero_at_x_zero(expr: &QuantityExpr) -> bool {
+    match expr {
+        QuantityExpr::Ref {
+            qty: QuantityRef::Variable { name },
+        } => name == "X",
+        QuantityExpr::Ref {
+            qty: QuantityRef::CostXPaid,
+        } => true,
+        QuantityExpr::Fixed { value } => *value == 0,
+        QuantityExpr::Offset { inner, offset } => {
+            *offset == 0 && quantity_is_proven_zero_at_x_zero(inner)
+        }
+        QuantityExpr::ClampMin { inner, minimum } => {
+            *minimum <= 0 && quantity_is_proven_zero_at_x_zero(inner)
+        }
+        QuantityExpr::Multiply { inner, .. }
+        | QuantityExpr::DivideRounded { inner, .. }
+        | QuantityExpr::UpTo { max: inner } => quantity_is_proven_zero_at_x_zero(inner),
+        QuantityExpr::Sum { exprs } | QuantityExpr::Max { exprs } => {
+            !exprs.is_empty() && exprs.iter().all(quantity_is_proven_zero_at_x_zero)
+        }
+        QuantityExpr::Difference { left, right } => {
+            quantity_is_proven_zero_at_x_zero(left) && quantity_is_proven_zero_at_x_zero(right)
+        }
+        QuantityExpr::Power { .. } | QuantityExpr::Ref { .. } => false,
+    }
+}
+
+/// The node of `definition` that carries `effect`, when that effect happens
+/// whatever branch or mode is taken: it sits in the unconditional chain and has
+/// no condition of its own. `effect` must be a node of `definition`'s tree.
+pub(crate) fn unconditional_node<'a>(
+    definition: &'a AbilityDefinition,
+    effect: &Effect,
+) -> Option<&'a AbilityDefinition> {
+    collect_scoped_nodes(definition, AbilityScope::Unconditional)
+        .into_iter()
+        .find(|node| node.condition.is_none() && std::ptr::eq(&*node.effect, effect))
+}
+
+/// CR 107.3a + CR 601.2c: "up to X" and "X target" objects are none at X=0, so
+/// the node affects nothing.
+pub(crate) fn chooses_nothing_at_x_zero(node: &AbilityDefinition) -> bool {
+    node.multi_target
+        .as_ref()
+        .and_then(|spec| spec.max.as_ref())
+        .is_some_and(|max| expr_references_chosen_x(max) && quantity_is_proven_zero_at_x_zero(max))
 }
 
 /// True when `expr` references the chosen X either as the on-stack

@@ -42,6 +42,7 @@
 //! predicates into a `PolicyVerdict`.
 
 use super::stack_awareness::StackForecast;
+use engine::game::ability_utils::{build_resolved_from_def, build_target_slots};
 use engine::game::effects::counters::{preview_counter_addition, CounterAdditionPreview};
 use engine::game::effects::draw::{preview_draw_delivery, DrawDeliveryPreview};
 use engine::game::filter::{matches_target_filter, FilterContext};
@@ -53,7 +54,7 @@ use engine::game::quantity::resolve_quantity;
 use engine::types::ability::{
     effect_parent_ref_slots, filter_grammar_any, mass_population_target, AbilityCondition,
     AbilityCost, AbilityDefinition, CostCategory, DestinationConstraint, Effect, FilterGrammarNode,
-    FilterProp, QuantityExpr, TargetFilter, TriggerDefinition, EXILE_COST_ANY_NUMBER,
+    FilterProp, QuantityExpr, TargetFilter, TargetRef, TriggerDefinition, EXILE_COST_ANY_NUMBER,
 };
 use engine::types::card_type::CoreType;
 use engine::types::counter::{CounterMatch, CounterType};
@@ -66,19 +67,25 @@ use engine::types::zones::Zone;
 use crate::ability_chain::{collect_chain_effects, collect_scoped_nodes, AbilityScope};
 use crate::config::PolicyPenalties;
 use crate::eval::board_stats;
+use crate::features::blink::effects_include_flicker;
 use crate::features::landfall::ability_searches_library_for_land;
 use crate::features::mana_ramp::target_filter_references_land;
 use crate::features::DeckFeatures;
+use crate::plan::{controlled_lands, controlled_mana_sources};
 
 use super::effect_classify::{
     aggregate_player_impact_in, extract_target_filter, filter_admits_player, lethal_to_creature,
     targeted_player_impact_in_with_bound_parent_target, PLAYER_IMPACT_PREFERENCE_BAND,
 };
+use super::sacrifice_land_protection::LOW_LAND_COUNT_FLOOR;
 use super::self_protection_classify::{
     any_immediate_threat, is_self_protection_effect, self_protection_effect_payoff,
     target_filter_self_scoped,
 };
-use super::strategy_helpers::{sacrifice_cost, targetable_threat_value, SINGLE_CARD_VALUE};
+use super::strategy_helpers::{
+    removal_takes_effect, removal_target_is_worthwhile, sacrifice_cost, targetable_threat_value,
+    SINGLE_CARD_VALUE,
+};
 
 /// A fixed face-damage payoff at or below this value is trivial — a 1- or
 /// 2-point ping for no board effect is not worth spending a real resource on.
@@ -86,6 +93,10 @@ const FACE_DAMAGE_TRIVIAL_CEILING: i32 = 2;
 /// Gaining this much life or less, with the AI not under life pressure, is not
 /// worth a real self-cost (Zuran Orb's 2 is the flagship case).
 const TRIVIAL_LIFEGAIN_CEILING: i32 = 3;
+/// The most the AI gives up, priced by [`real_self_cost`], to remove a permanent
+/// that isn't a creature worth removing. 5.0 is the price of a plain 2/2: a
+/// token, a 1/1, a land or Qasali Pridemage may pay, a 3/3 or a 5/5 may not.
+const NONCREATURE_REMOVAL_COST_CEILING: f64 = 5.0;
 /// Multiplier applied to the per-point pay-life cost when the AI's life is a
 /// pressured resource (mirrors `LifeTotalResourcePolicy`'s criticality test).
 const PAY_LIFE_CRITICALITY_MULT: f64 = 4.0;
@@ -475,9 +486,11 @@ enum RecipientClass {
 /// Ordered state shared by the classifier while it walks one payoff chain.
 /// Opponent draws can only make later mandatory parent-target discards trivial
 /// up to the cards they supplied.
-#[derive(Default)]
-struct BenefitClassificationContext {
+struct BenefitClassificationContext<'a> {
     remaining_opponent_draw_churn: u32,
+    /// Prices the ability's own cost. `None` when the caller asks only about the
+    /// payoff.
+    cost_penalties: Option<&'a PolicyPenalties>,
 }
 
 /// Ordered state shared by pricing while it walks one classified payoff chain.
@@ -513,7 +526,14 @@ pub(crate) fn appraise_benefit(
 ) -> BenefitAppraisal {
     let state = stack.state();
     let effects = collect_chain_effects(ability);
-    let classified = classify_effects(stack, ai_player, source_id, ability, &effects);
+    let classified = classify_effects(
+        stack,
+        ai_player,
+        source_id,
+        ability,
+        &effects,
+        Some(penalties),
+    );
     let mut total = 0.0;
     let mut any_nontrivial = false;
     let mut any_unmodeled = false;
@@ -659,10 +679,14 @@ fn classify_effects<'a>(
     source_id: ObjectId,
     ability: &AbilityDefinition,
     effects: &[&'a Effect],
+    cost_penalties: Option<&PolicyPenalties>,
 ) -> Vec<(&'a Effect, RecipientClass, EffectTriviality)> {
     let state = stack.state();
     let recipients = recipient_classes(state, ai_player, source_id, ability, effects);
-    let mut context = BenefitClassificationContext::default();
+    let mut context = BenefitClassificationContext {
+        remaining_opponent_draw_churn: 0,
+        cost_penalties,
+    };
     effects
         .iter()
         .copied()
@@ -697,6 +721,7 @@ pub(crate) fn chain_effect_trivialities(
         source_id,
         ability,
         &effects,
+        None,
     )
     .into_iter()
     .map(|(_, _, triviality)| triviality)
@@ -720,7 +745,8 @@ pub(crate) fn residual_effects_at_x_zero(
     effects: &[&Effect],
 ) -> ResidualVerdict {
     let mut verdict = ResidualVerdict::TrivialAtXZero;
-    for (_, _, triviality) in classify_effects(stack, ai_player, source_id, ability, effects) {
+    for (_, _, triviality) in classify_effects(stack, ai_player, source_id, ability, effects, None)
+    {
         match triviality {
             EffectTriviality::Trivial => {}
             EffectTriviality::Unmodeled => return ResidualVerdict::Unknown,
@@ -873,10 +899,10 @@ fn recipient_class_for_filter(
 /// returns as a new object, so whatever was aimed at it no longer applies.
 ///
 /// This arm exists because the removal arms price a zone change through
-/// `removal_is_trivial` → `targetable_threat_value`, which is 0 for a permanent
-/// the AI already controls. Without it every self-bounce is "trivial", and the
-/// materiality veto forbids Selenia, Dark Angel ("Pay 2 life: Return Selenia to
-/// its owner's hand") from saving itself with a Doom Blade on the stack.
+/// `removal_is_trivial`, which counts only opponents' permanents. Without it
+/// every self-bounce is "trivial", and the materiality veto forbids Selenia,
+/// Dark Angel ("Pay 2 life: Return Selenia to its owner's hand") from saving
+/// itself with a Doom Blade on the stack.
 ///
 /// **Class, not a card.** In `data/card-data.json` the activated-ability shape
 /// `Bounce { target: SelfRef }` covers 67 cards (Selenia, Crovax Ascendant Hero,
@@ -939,7 +965,7 @@ fn effect_triviality(
     ability: &AbilityDefinition,
     effect: &Effect,
     recipient: RecipientClass,
-    context: &mut BenefitClassificationContext,
+    context: &mut BenefitClassificationContext<'_>,
 ) -> EffectTriviality {
     let state = stack.state();
     match effect {
@@ -1001,10 +1027,16 @@ fn effect_triviality(
         effect if is_self_scoped_save_effect(effect) => {
             save_shape_triviality(stack, ai_player, source_id, effect)
         }
-        // Removal is non-trivial when a worthwhile opponent creature can be hit.
+        // Removal is non-trivial when a worthwhile opponent permanent can be hit.
         Effect::Destroy { target, .. } | Effect::Bounce { target, .. } => {
             EffectTriviality::from_is_trivial(removal_is_trivial(
-                state, ai_player, source_id, target,
+                stack,
+                ai_player,
+                source_id,
+                ability,
+                effect,
+                target,
+                context.cost_penalties,
             ))
         }
         Effect::ChangeZone {
@@ -1012,7 +1044,13 @@ fn effect_triviality(
             target,
             ..
         } => EffectTriviality::from_is_trivial(removal_is_trivial(
-            state, ai_player, source_id, target,
+            stack,
+            ai_player,
+            source_id,
+            ability,
+            effect,
+            target,
+            context.cost_penalties,
         )),
         // A beneficial counter (e.g. an indestructible keyword counter) is
         // non-trivial by default; a harmful counter is removal. The one trivial
@@ -1041,7 +1079,7 @@ fn effect_triviality(
             target,
             ..
         } => EffectTriviality::from_is_trivial(if counter_is_harmful(counter_type) {
-            removal_is_trivial(state, ai_player, source_id, target)
+            creature_removal_is_trivial(state, ai_player, source_id, target)
         } else {
             false
         }),
@@ -1134,7 +1172,167 @@ fn damage_kills_creature(
     })
 }
 
+/// True when `removal` can hit no opponent's creature worth removing and isn't
+/// proven to remove another permanent worth a card.
 fn removal_is_trivial(
+    stack: &mut StackForecast<'_>,
+    ai_player: PlayerId,
+    source_id: ObjectId,
+    ability: &AbilityDefinition,
+    removal: &Effect,
+    target: &TargetFilter,
+    cost_penalties: Option<&PolicyPenalties>,
+) -> bool {
+    creature_removal_is_trivial(stack.state(), ai_player, source_id, target)
+        && !removes_worthwhile_permanent(
+            stack,
+            ai_player,
+            source_id,
+            ability,
+            removal,
+            cost_penalties,
+        )
+}
+
+/// Whether `removal`, an instruction of `ability`, must hit one target, can take
+/// a worthwhile opposing permanent off the battlefield for good, and costs at
+/// most one permanent, which isn't a land the AI's hand still needs and, priced
+/// with `cost_penalties`, isn't worth more than
+/// [`NONCREATURE_REMOVAL_COST_CEILING`].
+fn removes_worthwhile_permanent(
+    stack: &mut StackForecast<'_>,
+    ai_player: PlayerId,
+    source_id: ObjectId,
+    ability: &AbilityDefinition,
+    removal: &Effect,
+    cost_penalties: Option<&PolicyPenalties>,
+) -> bool {
+    let state = stack.state();
+    if !costs_at_most_one_permanent(ability)
+        || ability
+            .cost
+            .as_ref()
+            .zip(cost_penalties)
+            .is_some_and(|(cost, penalties)| {
+                real_self_cost(state, ai_player, source_id, cost, penalties)
+                    > NONCREATURE_REMOVAL_COST_CEILING
+            })
+        || (cost_sacrifices_land(state, source_id, ability)
+            && hand_needs_every_land(state, ai_player))
+        || matches!(removal, Effect::Bounce { .. })
+        || returns_what_it_exiles(ability)
+    {
+        return false;
+    }
+    let Some(node) = std::iter::successors(Some(ability), |node| node.sub_ability.as_deref())
+        .find(|node| std::ptr::eq(&*node.effect, removal))
+    else {
+        return false;
+    };
+    let mut instruction = node.clone();
+    instruction.sub_ability = None;
+    instruction.else_ability = None;
+    // CR 115.6 + CR 601.2c: the engine's own slots leave out a hexproof
+    // permanent and mark a target that may be declined. An amount or a filter
+    // that needs X has no slots yet.
+    let Ok(slots) = build_target_slots(
+        state,
+        &build_resolved_from_def(&instruction, source_id, ai_player),
+    ) else {
+        return false;
+    };
+    let [slot] = slots.as_slice() else {
+        return false;
+    };
+    !slot.optional
+        && slot.legal_targets.iter().any(|target| {
+            matches!(target, TargetRef::Object(id)
+                if removal_target_is_worthwhile(state, ai_player, *id)
+                    && removal_takes_effect(stack, removal, *id))
+        })
+}
+
+/// CR 603.7: whether `ability` exiles a permanent and returns it, at once or
+/// with a delayed trigger.
+fn returns_what_it_exiles(ability: &AbilityDefinition) -> bool {
+    let mut effects = collect_chain_effects(ability);
+    let delayed: Vec<_> = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::CreateDelayedTrigger { effect, .. } => Some(collect_chain_effects(effect)),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    effects.extend(delayed);
+    effects_include_flicker(&effects)
+}
+
+/// CR 701.21a: whether the ability's cost sacrifices no more than one permanent
+/// and pays no life.
+fn costs_at_most_one_permanent(ability: &AbilityDefinition) -> bool {
+    let Some(cost) = &ability.cost else {
+        return true;
+    };
+    cost.payment_components()
+        .into_iter()
+        .try_fold(0, |total: u32, component| match component {
+            AbilityCost::Sacrifice(sacrifice) => {
+                Some(total.saturating_add(sacrifice.requirement.fixed_count()?))
+            }
+            AbilityCost::PayLife { .. } => None,
+            _ => Some(total),
+        })
+        .is_some_and(|total| total <= 1)
+}
+
+/// CR 701.21a: whether paying the ability's cost can sacrifice one of the AI's
+/// lands, the source itself included.
+fn cost_sacrifices_land(
+    state: &GameState,
+    source_id: ObjectId,
+    ability: &AbilityDefinition,
+) -> bool {
+    let is_land = |id| {
+        state
+            .objects
+            .get(&id)
+            .is_some_and(|object| object.card_types.core_types.contains(&CoreType::Land))
+    };
+    ability.cost.as_ref().is_some_and(|cost| {
+        cost.payment_components()
+            .into_iter()
+            .any(|component| match component {
+                AbilityCost::Sacrifice(sacrifice) => match &sacrifice.target {
+                    TargetFilter::SelfRef => is_land(source_id),
+                    filter => target_filter_references_land(filter),
+                },
+                _ => false,
+            })
+    })
+}
+
+/// Whether a card in the AI's hand needs every mana source it has: the card is
+/// castable this turn or next with all of them, or it costs more and the AI is
+/// still short on lands. Colours, alternative costs and the command zone are not
+/// read.
+fn hand_needs_every_land(state: &GameState, ai_player: PlayerId) -> bool {
+    let sources = controlled_mana_sources(state, ai_player);
+    let lands = controlled_lands(state, ai_player);
+    state.players[ai_player.0 as usize]
+        .hand
+        .iter()
+        .filter_map(|id| state.objects.get(id))
+        .filter(|card| !card.card_types.core_types.contains(&CoreType::Land))
+        .map(|card| card.mana_cost.mana_value() as usize)
+        .any(|mana_value| {
+            mana_value >= sources && (mana_value <= sources + 1 || lands < LOW_LAND_COUNT_FLOOR)
+        })
+}
+
+/// True when the filter reaches no opponent's creature worth removing: the whole
+/// test for a harmful counter, which only a creature minds.
+fn creature_removal_is_trivial(
     state: &GameState,
     ai_player: PlayerId,
     source_id: ObjectId,
@@ -1155,7 +1353,7 @@ fn put_counter_is_trivial(
     target: &TargetFilter,
 ) -> bool {
     if counter_is_harmful(counter_type) {
-        return removal_is_trivial(state, ai_player, source_id, target);
+        return creature_removal_is_trivial(state, ai_player, source_id, target);
     }
     put_counter_fizzles(state, ai_player, source_id, ability, target)
 }

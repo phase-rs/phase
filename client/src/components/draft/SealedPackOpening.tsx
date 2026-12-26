@@ -1,10 +1,15 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
 import type { DraftCardInstance, DraftPoolGroup, DraftPlayerView } from "../../adapter/draft-adapter";
+import { useLongPress } from "../../hooks/useLongPress";
+import { usePreferencesStore } from "../../stores/preferencesStore";
 import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay";
-import { useDraftCardFace } from "./DraftCardFace";
+import type { CardHoverInfo } from "../card/CardPreview";
+import { HoverCardPreview } from "../card/HoverCardPreview";
+import { mouseHoverPreview } from "../deck-builder/hoverPreview";
+import { draftCardHoverInfo, useDraftCardFace } from "./DraftCardFace";
 import { menuButtonClass } from "../menu/buttonStyles";
 import { getCardImageSrcSetProps } from "../card/cardImageSrcSet.ts";
 import { POOL_GROUP_LABEL_KEYS } from "./poolGroupLabels";
@@ -14,25 +19,86 @@ interface SealedPackOpeningProps {
   onComplete: () => void;
 }
 
-function PullCard({ card, index, delay }: { card: DraftCardInstance; index: number; delay?: number }) {
-  const { src, isLoading, rungs, advanceFailedSource, ownerFace } = useDraftCardFace(
+/** The pull whose zoom is open, so only that pull can replace it. */
+interface HoveredPull {
+  instanceId: string;
+  info: CardHoverInfo;
+}
+
+interface PullHover {
+  /** The pull whose zoom is open. */
+  openId: string | null;
+  show: (pull: HoveredPull | null) => void;
+  /** Replaces the zoom only while it is this pull's. */
+  refresh: (pull: HoveredPull) => void;
+}
+
+/** Callout styling for the rarities a Limited player scans a pull for. */
+const RARITY_CALLOUTS = {
+  rare: {
+    ring: "ring-2 ring-amber-300/90 shadow-[0_0_14px_rgba(252,211,77,0.35)]",
+    badge: "bg-amber-300 text-amber-950",
+  },
+  mythic: {
+    ring: "ring-2 ring-orange-500 shadow-[0_0_16px_rgba(249,115,22,0.5)]",
+    badge: "bg-orange-500 text-orange-950",
+  },
+} as const;
+
+function calloutRarity(rarity: string): keyof typeof RARITY_CALLOUTS | null {
+  return rarity === "rare" || rarity === "mythic" ? rarity : null;
+}
+
+function PullCard({ card, index, delay, hover }: {
+  card: DraftCardInstance;
+  index: number;
+  delay?: number;
+  hover: PullHover;
+}) {
+  const { t } = useTranslation("draft");
+  const {
+    src, isLoading, rungs, advanceFailedSource, ownerFace, displayName, hasAlternateFace, toggleFace,
+    otherFaceName,
+  } = useDraftCardFace(
     card.name,
     { setCode: card.set_code, collectorNumber: card.collector_number },
     card.printing,
   );
   const reduceMotion = useReducedMotion();
   const resolvedDelay = delay ?? index * 0.045;
+  // The pull owns the side shown: its own button and the zoom's both turn it here.
+  const pull = useMemo<HoveredPull>(() => ({
+    instanceId: card.instance_id,
+    info: {
+      ...draftCardHoverInfo(card, otherFaceName),
+      ...(hasAlternateFace && { onSwitchFace: toggleFace }),
+    },
+  }), [card, otherFaceName, hasAlternateFace, toggleFace]);
+  const longPress = useLongPress(() => hover.show(pull));
+  const mouseHover = mouseHoverPreview(
+    (info) => hover.show(info && { instanceId: card.instance_id, info }),
+    pull.info,
+  );
+  const { refresh } = hover;
+  useEffect(() => refresh(pull), [pull, refresh]);
+  const rarity = calloutRarity(card.rarity);
 
   return (
     <motion.div
       initial={reduceMotion ? false : { opacity: 0, y: 26, rotate: index % 2 ? 2 : -2 }}
       animate={{ opacity: 1, y: 0, rotate: 0 }}
       transition={{ delay: reduceMotion ? 0 : resolvedDelay, type: "spring", stiffness: 230, damping: 22 }}
-      className="relative overflow-hidden rounded-[14px] ring-1 ring-white/10"
+      className={`relative select-none overflow-hidden rounded-[14px] ${rarity ? RARITY_CALLOUTS[rarity].ring : "ring-1 ring-white/10"}`}
+      {...mouseHover}
+      {...longPress.handlers}
+      onPointerLeave={(event) => {
+        longPress.handlers.onPointerLeave?.(event);
+        mouseHover.onPointerLeave(event);
+      }}
     >
       {isLoading || !src ? (
         <div className="flex aspect-[488/680] animate-pulse items-center justify-center bg-white/5 px-2 text-center text-xs text-white/40">
-          {card.name}
+          {displayName}
         </div>
       ) : (
         <CardFoilImage
@@ -40,15 +106,35 @@ function PullCard({ card, index, delay }: { card: DraftCardInstance; index: numb
           ownerFace={ownerFace}
           src={src}
           {...getCardImageSrcSetProps(src, rungs)}
-          alt={card.name}
+          alt={displayName}
           draggable={false}
           onError={() => advanceFailedSource?.(src)}
           className="aspect-[488/680] w-full object-cover"
         />
       )}
       <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 to-transparent px-2 pb-1.5 pt-5">
-        <span className="line-clamp-1 text-[10px] leading-tight text-white/85">{card.name}</span>
+        <div className="flex items-end justify-between gap-1">
+          <span className="line-clamp-1 text-[10px] leading-tight text-white/85">{displayName}</span>
+          {rarity && (
+            <span className={`shrink-0 rounded px-1 text-[9px] font-bold uppercase leading-tight ${RARITY_CALLOUTS[rarity].badge}`}>
+              {t(POOL_GROUP_LABEL_KEYS[rarity])}
+            </span>
+          )}
+        </div>
       </div>
+      {hasAlternateFace && (
+        <button
+          type="button"
+          aria-label={t("sealedOpening.flipCard", { card: card.name })}
+          // Flips an open zoom of this pull too, so the press must not close it.
+          data-keeps-card-preview={hover.openId === card.instance_id ? "" : undefined}
+          onPointerDown={(event) => event.stopPropagation()}
+          onClick={toggleFace}
+          className="absolute right-1 top-8 flex h-7 w-7 items-center justify-center rounded-full bg-black/75 text-sm text-white ring-1 ring-white/20 hover:bg-black"
+        >
+          ↺
+        </button>
+      )}
     </motion.div>
   );
 }
@@ -97,11 +183,12 @@ function PackBack({ onOpen, packNumber, packCount }: {
   );
 }
 
-function OpenedPack({ cards, packNumber, packCount, onNext }: {
+function OpenedPack({ cards, packNumber, packCount, onNext, hover }: {
   cards: DraftCardInstance[];
   packNumber: number;
   packCount: number;
   onNext: () => void;
+  hover: PullHover;
 }) {
   const { t } = useTranslation("draft");
 
@@ -121,7 +208,9 @@ function OpenedPack({ cards, packNumber, packCount, onNext }: {
         <span className="text-sm text-white/45">{t("pack.cardsInPack", { count: cards.length })}</span>
       </div>
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-7">
-        {cards.map((card, index) => <PullCard key={card.instance_id} card={card} index={index} />)}
+        {cards.map((card, index) => (
+          <PullCard key={card.instance_id} card={card} index={index} hover={hover} />
+        ))}
       </div>
       <div className="flex justify-center pt-2">
         <button type="button" onClick={onNext} className={menuButtonClass({ tone: "emerald", size: "lg" })}>
@@ -132,11 +221,11 @@ function OpenedPack({ cards, packNumber, packCount, onNext }: {
   );
 }
 
-function OpenedAllPacks({ packs, startPackNumber, packCount, onFinish }: {
+function OpenedAllPacks({ packs, startPackNumber, packCount, hover }: {
   packs: DraftCardInstance[][];
   startPackNumber: number;
   packCount: number;
-  onFinish: () => void;
+  hover: PullHover;
 }) {
   const { t } = useTranslation("draft");
   let cardIndex = 0;
@@ -164,25 +253,22 @@ function OpenedAllPacks({ packs, startPackNumber, packCount, onFinish }: {
               {cards.map((card) => {
                 const delay = packOffset * 0.12 + (cardIndex % cards.length) * 0.02;
                 cardIndex += 1;
-                return <PullCard key={card.instance_id} card={card} index={cardIndex} delay={delay} />;
+                return (
+                  <PullCard key={card.instance_id} card={card} index={cardIndex} delay={delay} hover={hover} />
+                );
               })}
             </div>
           </section>
         );
       })}
-      <div className="flex justify-center pt-2">
-        <button type="button" onClick={onFinish} className={menuButtonClass({ tone: "emerald", size: "lg" })}>
-          {t("sealedOpening.viewPool")}
-        </button>
-      </div>
     </motion.div>
   );
 }
 
-function SealedPoolReview({ groups, poolSize, onComplete }: {
+function SealedPoolReview({ groups, poolSize, hover }: {
   groups: DraftPoolGroup[];
   poolSize: number;
-  onComplete: () => void;
+  hover: PullHover;
 }) {
   const { t } = useTranslation("draft");
 
@@ -200,7 +286,7 @@ function SealedPoolReview({ groups, poolSize, onComplete }: {
           <div className="grid grid-cols-3 gap-2 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-8">
             {group.cards.map(({ card, count }, index) => (
               <div key={card.instance_id} className="relative">
-                <PullCard card={card} index={index} />
+                <PullCard card={card} index={index} hover={hover} />
                 {count > 1 && (
                   <span className="absolute right-1 top-1 flex h-5 min-w-5 items-center justify-center rounded-full bg-black/75 px-1 text-[10px] font-bold text-white ring-1 ring-white/15">
                     {count}
@@ -211,39 +297,66 @@ function SealedPoolReview({ groups, poolSize, onComplete }: {
           </div>
         </section>
       ))}
-      <div className="flex justify-center pt-2">
-        <button type="button" onClick={onComplete} className={menuButtonClass({ tone: "emerald", size: "lg" })}>
-          {t("sealedOpening.buildDeck")}
-        </button>
-      </div>
     </motion.div>
   );
 }
 
-/** Displays the engine-provided sealed packs one at a time before deckbuilding. */
+/** Displays the engine-provided sealed packs, one at a time or all at once, before deckbuilding. */
 export function SealedPackOpening({ view, onComplete }: SealedPackOpeningProps) {
   const { t } = useTranslation("draft");
   const packs = view.sealed_packs ?? [];
   const [packIndex, setPackIndex] = useState(0);
   const [opened, setOpened] = useState(false);
   const [openAllMode, setOpenAllMode] = useState(false);
+  const [hoveredPull, setHoveredPull] = useState<HoveredPull | null>(null);
+  const cardPreviewMode = usePreferencesStore((s) => s.draftCardPreviewMode);
+  const dismissPreview = useCallback(() => setHoveredPull(null), []);
+  const refreshPreview = useCallback((pull: HoveredPull) => {
+    setHoveredPull((current) => current?.instanceId === pull.instanceId ? pull : current);
+  }, []);
+  const hover = { openId: hoveredPull?.instanceId ?? null, show: setHoveredPull, refresh: refreshPreview };
 
   useEffect(() => {
     setOpened(false);
   }, [packIndex]);
+
+  // A card swapped out under the pointer never reports leaving it.
+  useEffect(() => {
+    setHoveredPull(null);
+  }, [packIndex, opened, openAllMode]);
 
   if (packs.length === 0) return null;
 
   const packNumber = packIndex + 1;
   const showReview = packIndex >= packs.length;
   const advance = () => setPackIndex((current) => current + 1);
-  const finishOpeningAll = () => {
-    setOpenAllMode(false);
-    setPackIndex(packs.length);
-  };
+  const allRevealed = showReview || openAllMode;
+  const hasPacksToOpen = !allRevealed && (!opened || packNumber < packs.length);
 
   return (
-    <div className="mx-auto w-full max-w-6xl py-4" aria-live="polite">
+    <div className="mx-auto w-full max-w-6xl pb-4" aria-live="polite">
+      {/* Centered, so the fixed corner chrome never covers a button. */}
+      <div
+        data-sealed-action-bar
+        className="sticky top-0 z-20 mb-5 flex flex-wrap items-center justify-center gap-3 border-b border-white/10 bg-slate-950/95 py-3 backdrop-blur-md"
+      >
+        {hasPacksToOpen && (
+          <button
+            type="button"
+            onClick={() => setOpenAllMode(true)}
+            className={menuButtonClass({ tone: "slate", size: "sm" })}
+          >
+            {t("sealedOpening.openAllPacks")}
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={onComplete}
+          className={menuButtonClass({ tone: "emerald", size: "sm" })}
+        >
+          {allRevealed ? t("sealedOpening.buildDeck") : t("sealedOpening.skipToBuilder")}
+        </button>
+      </div>
       {!showReview && (
         <div className="mb-5 flex flex-col items-center gap-3 text-center">
           <div>
@@ -252,15 +365,6 @@ export function SealedPackOpening({ view, onComplete }: SealedPackOpeningProps) 
               {t("sealedOpening.subtitle", { count: view.pack_count })}
             </p>
           </div>
-          {!openAllMode && !opened && packIndex < packs.length && (
-            <button
-              type="button"
-              onClick={() => setOpenAllMode(true)}
-              className={menuButtonClass({ tone: "slate", size: "sm" })}
-            >
-              {t("sealedOpening.openAllPacks")}
-            </button>
-          )}
         </div>
       )}
       <AnimatePresence mode="wait">
@@ -269,7 +373,7 @@ export function SealedPackOpening({ view, onComplete }: SealedPackOpeningProps) 
             key="pool-review"
             groups={view.pool_groups.type_groups}
             poolSize={view.pool.length}
-            onComplete={onComplete}
+            hover={hover}
           />
         ) : openAllMode ? (
           <OpenedAllPacks
@@ -277,7 +381,7 @@ export function SealedPackOpening({ view, onComplete }: SealedPackOpeningProps) 
             packs={packs.slice(packIndex)}
             startPackNumber={packNumber}
             packCount={packs.length}
-            onFinish={finishOpeningAll}
+            hover={hover}
           />
         ) : opened ? (
           <OpenedPack
@@ -286,6 +390,7 @@ export function SealedPackOpening({ view, onComplete }: SealedPackOpeningProps) 
             packNumber={packNumber}
             packCount={packs.length}
             onNext={advance}
+            hover={hover}
           />
         ) : (
           <PackBack
@@ -296,6 +401,13 @@ export function SealedPackOpening({ view, onComplete }: SealedPackOpeningProps) 
           />
         )}
       </AnimatePresence>
+      <HoverCardPreview
+        card={hoveredPull?.info ?? null}
+        mode={cardPreviewMode}
+        hoverDelayMs={0}
+        mobileLayout="compact"
+        onDismiss={dismissPreview}
+      />
     </div>
   );
 }

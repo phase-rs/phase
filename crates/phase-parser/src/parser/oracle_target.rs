@@ -19605,6 +19605,23 @@ mod tests {
         );
     }
 
+    /// CR 702.1d: Arcbound Overseer's "with modular" means any modular ability.
+    #[test]
+    fn with_modular_suffix_uses_keyword_kind_filter() {
+        let (filter, rest) = parse_type_phrase_folding("creature you control with modular");
+        assert_eq!(rest, "");
+        assert_eq!(
+            filter,
+            TargetFilter::Typed(
+                TypedFilter::creature()
+                    .controller(ControllerRef::You)
+                    .properties(vec![FilterProp::HasKeywordKind {
+                        value: KeywordKind::Modular,
+                    }])
+            )
+        );
+    }
+
     #[test]
     fn card_with_augment_uses_keyword_kind_filter() {
         let (f, _) = parse_type_phrase_folding("card with augment");

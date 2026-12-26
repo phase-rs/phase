@@ -1368,10 +1368,16 @@ fn apply_copy_values_to_recipients(
             .collect(),
         crate::types::ability::CopyRecipient::Untargeted(filter) => {
             let ctx = FilterContext::from_ability(ability);
+            // CR 608.2c: "each OTHER creature becomes a copy of target creature"
+            // (Mirrorweave) leaves out the creature being copied. The filter's
+            // `Another` names only the ability's source.
+            let copied = super::destroy::filter_excludes_other(filter)
+                .then_some(copy.duration_subject.object_id);
             state
                 .battlefield
                 .iter()
                 .copied()
+                .filter(|id| Some(*id) != copied)
                 .filter(|id| matches_target_filter(state, *id, filter, &ctx))
                 .collect()
         }

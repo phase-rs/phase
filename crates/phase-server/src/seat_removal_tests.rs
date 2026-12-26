@@ -35,6 +35,8 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 const WAIT: Duration = Duration::from_secs(20);
 /// Bounds everything a single frame's wait does not, such as a stuck lock.
 const TEST_LIMIT: Duration = Duration::from_secs(120);
+/// How long AI players left to themselves may take to reach their action limit.
+const AI_RUN: Duration = Duration::from_secs(90);
 
 fn room_test<F: Future<Output = ()>>(test: impl FnOnce() -> F + Send + 'static) {
     run_async_test(move || async move {
@@ -88,6 +90,20 @@ impl Frame {
 
     fn data(&self) -> &Value {
         &self.json["data"]
+    }
+
+    /// The seats this frame says the table waits for, when it is such a list.
+    fn awaited(&self) -> Option<Vec<u64>> {
+        if self.kind() != "AwaitedSeats" {
+            return None;
+        }
+        let seats = self.data()["seats"].as_array().expect("a seat list");
+        Some(
+            seats
+                .iter()
+                .map(|seat| seat["player"].as_u64().expect("a seat number"))
+                .collect(),
+        )
     }
 
     fn slots(&self) -> Vec<PlayerSlotInfo> {
@@ -205,7 +221,16 @@ impl Client {
     }
 
     async fn wait_until(&mut self, awaited: &str, matches: impl Fn(&Frame) -> bool) -> Frame {
-        let deadline = Instant::now() + WAIT;
+        self.wait_within(WAIT, awaited, matches).await
+    }
+
+    async fn wait_within(
+        &mut self,
+        limit: Duration,
+        awaited: &str,
+        matches: impl Fn(&Frame) -> bool,
+    ) -> Frame {
+        let deadline = Instant::now() + limit;
         let from = self.frames.len();
         loop {
             let Ok(received) = tokio::time::timeout_at(deadline, self.socket.next()).await else {
@@ -249,6 +274,14 @@ impl Client {
     async fn wait_for(&mut self, kinds: &[&str]) -> Frame {
         self.wait_until(&kinds.join(" or "), |frame| kinds.contains(&frame.kind()))
             .await
+    }
+
+    /// Reads until this client is told the table waits for exactly `seats`.
+    async fn wait_for_awaited(&mut self, seats: &[u64]) {
+        self.wait_until(&format!("the awaited seats {seats:?}"), |frame| {
+            frame.awaited().is_some_and(|named| named == seats)
+        })
+        .await;
     }
 
     async fn wait_for_slots(
@@ -826,6 +859,172 @@ fn a_renumbered_guests_lapsed_grace_still_counts_against_them_alone() {
             [room.code.clone()],
             "the sweep still finds A's lapse"
         );
+    });
+}
+
+#[test]
+fn a_seat_edit_sends_the_awaited_seats_at_their_new_numbers() {
+    room_test(|| async {
+        let mut room = Room::with_an_empty_seat_below_the_guests().await;
+        room.a_drops_from(2).await;
+        room.remove_seat(1).await;
+        for player in [&mut room.host, &mut room.b] {
+            player.wait_for_awaited(&[1]).await;
+        }
+        // A is still away when the host empties A's seat.
+        room.empty_seat(1).await;
+        for player in [&mut room.host, &mut room.b] {
+            player.wait_for_awaited(&[]).await;
+        }
+    });
+}
+
+#[test]
+fn a_return_to_the_waiting_room_ends_the_wait_for_everyone() {
+    room_test(|| async {
+        let mut room = Room::open(3, &[]).await;
+        room.a_drops_from(1).await;
+        for player in [&mut room.host, &mut room.b] {
+            player.wait_for_awaited(&[1]).await;
+        }
+        room.a_reconnects().await;
+        for player in room.players() {
+            player.wait_for_awaited(&[]).await;
+        }
+    });
+}
+
+/// C joins a room that goes on waiting, D fills it and so starts the game.
+#[test]
+fn a_guest_already_away_is_named_to_those_who_join_and_at_the_start() {
+    room_test(|| async {
+        let mut room = Room::open(5, &[]).await;
+        room.a_drops_from(1).await;
+        let c = Client::connect(&room.url, "C", "Island").await;
+        let mut c = c.join(&room.code, 3).await;
+        c.wait_for_awaited(&[1]).await;
+
+        room.session().await.start_when_full = true;
+        let mut d = Client::connect(&room.url, "D", "Swamp").await;
+        d.send(&ClientMessage::JoinGameWithPassword {
+            game_code: room.code.clone(),
+            deck: deck_of(d.land),
+            display_name: d.name.to_string(),
+            password: None,
+            reservation_token: None,
+        })
+        .await;
+        for player in [&mut room.host, &mut room.b, &mut c, &mut d] {
+            player.wait_for(&["GameStarted"]).await;
+            player.wait_for_awaited(&[1]).await;
+        }
+    });
+}
+
+/// Earthquake's Oracle text, verbatim.
+const EARTHQUAKE: &str =
+    "Earthquake deals X damage to each creature without flying and each player.";
+
+/// Two absent players and the host lose at once to an AI player's Earthquake,
+/// and the AI players play on. With no human left in, the absent players'
+/// grace is what ends the game, so they are awaited although they are out.
+#[test]
+fn a_return_once_only_ai_players_are_in_names_who_is_still_away() {
+    use engine::game::scenario::{GameRunner, GameScenario};
+    use engine::types::identifiers::ObjectId;
+    use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
+    use engine::types::phase::Phase;
+
+    room_test(|| async {
+        // The host at 0, A at 2 and B at 4.
+        let mut room = Room::open(5, &[1, 3]).await;
+        room.set_grace(Duration::from_secs(600)).await;
+        room.start().await;
+        for player in room.players() {
+            player.wait_for(&["GameStarted"]).await;
+        }
+        room.a_drops_from(2).await;
+        room.b.socket.close(None).await.expect("close B's socket");
+        room.host.wait_for_awaited(&[2, 4]).await;
+        {
+            let mut session = room.session().await;
+            let caster = PlayerId(1);
+            let mut scratch = GameScenario::new();
+            let card = scratch
+                .add_spell_to_hand_from_oracle(caster, "Earthquake", false, EARTHQUAKE)
+                .with_mana_cost(ManaCost::Cost {
+                    shards: vec![ManaCostShard::X, ManaCostShard::Red],
+                    generic: 0,
+                })
+                .id();
+            let scratch = scratch.build();
+            let mut earthquake = scratch.state().objects[&card].clone();
+            let id = ObjectId(session.state.next_object_id);
+            session.state.next_object_id += 1;
+            earthquake.id = id;
+            session.state.objects.insert(id, earthquake);
+            session.state.players[1].hand.push_back(id);
+            for seat in [0, 2, 4] {
+                session.state.players[seat].life = 3;
+            }
+            session.state.phase = Phase::PreCombatMain;
+            session.state.active_player = caster;
+            session.state.priority_player = caster;
+            session.state.waiting_for = WaitingFor::Priority { player: caster };
+            for _ in 0..4 {
+                let _ = session
+                    .state
+                    .add_mana_to_pool(caster, ManaUnit::new(ManaType::Red, id, false, Vec::new()));
+            }
+            let mut runner = GameRunner::from_state(session.state.clone());
+            {
+                let mut cast = runner.cast(id).x(3).commit();
+                for seat in 1..5 {
+                    cast.act(GameAction::PassPriority)
+                        .unwrap_or_else(|error| panic!("seat {seat} passes: {error:?}"));
+                }
+            }
+            session.state = runner.state().clone();
+            assert_eq!(session.state.stack.len(), 1, "reach guard");
+            assert!(
+                matches!(
+                    session.state.waiting_for,
+                    WaitingFor::Priority {
+                        player: PlayerId(0)
+                    }
+                ),
+                "reach guard: the host holds the last pass, not {:?}",
+                session.state.waiting_for
+            );
+        }
+
+        room.submit(0, &GameAction::PassPriority).await;
+        // The AI players play on until their run's action limit, which ends in
+        // this notice after its last state.
+        room.host
+            .wait_within(AI_RUN, "the end of the AI players' run", |frame| {
+                frame.kind() == "AiDriverFault"
+            })
+            .await;
+        {
+            // CR 704.5a: a player with 0 or less life loses the game.
+            let session = room.session().await;
+            for seat in [0, 2, 4] {
+                let out = &session.state.eliminated_players;
+                assert!(out.contains(&PlayerId(seat)), "reach guard: {out:?}");
+            }
+            assert!(
+                !matches!(session.state.waiting_for, WaitingFor::GameOver { .. }),
+                "reach guard: the AI players are still in"
+            );
+        }
+
+        room.a_reconnects().await;
+        let back = room.a.wait_for(&["GameStarted", "Error"]).await;
+        assert_eq!(back.kind(), "GameStarted", "{}", back.summary());
+        for player in [&mut room.a, &mut room.host] {
+            player.wait_for_awaited(&[4]).await;
+        }
     });
 }
 
