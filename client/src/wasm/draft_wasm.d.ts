@@ -296,12 +296,6 @@ export function local_fifo_bot_deck(owner: number, bot_seat: number): any;
 export function local_fifo_build_llm_requests(owner: number, endpoint_json: string, set_names_json: string): any;
 
 /**
- * The local human's pick log, as [`pick_log`] publishes it for the legacy
- * runtime.
- */
-export function local_fifo_pick_log(owner: number): any;
-
-/**
  * Resolve one LLM seat's head with its reply at `now_ms`, then run the bots
  * that resolution releases.
  *
@@ -373,12 +367,6 @@ export function local_fifo_suggest_lands(owner: number, spells_json: string): an
  * refused before the session is read.
  */
 export function local_fifo_view(owner: number): any;
-
-/**
- * The local human's pick log (`draft_core::pick_log::pick_log`), refused until
- * the draft is over (CR 905.1c).
- */
-export function pick_log(): any;
 
 /**
  * The exact virtual-addition edit that applies a suggestion through the
@@ -664,7 +652,6 @@ export interface InitOutput {
     readonly local_fifo_booster_pack_pool_for_game: (a: number) => [number, number, number];
     readonly local_fifo_bot_deck: (a: number, b: number) => [number, number, number];
     readonly local_fifo_build_llm_requests: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
-    readonly local_fifo_pick_log: (a: number) => [number, number, number];
     readonly local_fifo_resolve_llm_pick: (a: number, b: number, c: number, d: bigint) => [number, number, number];
     readonly local_fifo_select: (a: number, b: number, c: number, d: bigint) => [number, number, number];
     readonly local_fifo_set_llm_drafting: (a: number, b: number, c: number, d: bigint) => [number, number, number];
@@ -672,7 +659,6 @@ export interface InitOutput {
     readonly local_fifo_suggest_deck: (a: number) => [number, number, number];
     readonly local_fifo_suggest_lands: (a: number, b: number, c: number) => [number, number, number];
     readonly local_fifo_view: (a: number) => [number, number, number];
-    readonly pick_log: () => [number, number, number];
     readonly plan_workspace_suggestion: (a: number, b: number) => [number, number, number];
     readonly pool_filter_options: (a: number, b: number) => [number, number, number];
     readonly prepare_bot_deck: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];

@@ -360,9 +360,10 @@ describe("Set draft to real bot match", () => {
       expect(revised).toMatchObject({ status: submittedStatus, submitted_main_deck: [...mainDeck, "Forest"] });
       await withDraftEngineOperation((lease) =>
         lease.quickSession(runtime).submitDeck(mainDeck, [], PROOF_NOW_MS, null, mainCopySelection));
-      const picks = await withDraftEngineOperation((lease) => lease.quickSession(runtime).pickLog());
-      expect(picks.flatMap((pick) => pick.offered.filter((item) => item.selection === "picked").map((item) => item.card.instance_id)))
-        .toEqual(sealed ? [] : view.pool.map((card) => card.instance_id));
+      // Seat 0's published draft log holds its pool, pick by pick (a Sealed event drafts nothing).
+      const picked = revised.draft_log?.seats.find((seat) => seat.seat_index === 0)?.packs
+        .flatMap((pack) => pack.picks.flatMap((pick) => pick.picked_instance_ids)) ?? [];
+      expect(picked).toEqual(sealed ? [] : view.pool.map((card) => card.instance_id));
       expect(await withDraftEngineOperation((lease) => started ? lease.localFifoView(started.owner) : lease.getView()))
         .toMatchObject({ status: submittedStatus, submitted_main_printings: rows });
 

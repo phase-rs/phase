@@ -46,6 +46,54 @@ export type DraftSeatDeckSubmission = DraftPlayerView & {
   } | null;
 };
 
+/** Engine-authoritative visibility state for `DraftLogView` (`draft_core::view::DraftLogVisibility`). */
+export type DraftLogVisibility =
+  | "OwnSeatUntilComplete"
+  | "OwnSeatOnly"
+  | "AllSeats";
+
+/** One card inside a recorded pack snapshot (`draft_core::view::DraftLogPackCardView`). */
+export interface DraftLogPackCardView {
+  instance_id: string;
+  picked: boolean;
+}
+
+/** One display-ready pick step (`draft_core::view::DraftLogPickView`). */
+export interface DraftLogPickView {
+  pack_number: number;
+  pick_number: number;
+  pack_cards: DraftLogPackCardView[];
+  picked_instance_ids: string[];
+}
+
+/** One pack's picks for a seat (`draft_core::view::DraftLogPackGroupView`). */
+export interface DraftLogPackGroupView {
+  pack_number: number;
+  picks: DraftLogPickView[];
+}
+
+/** One seat's visible pick history (`draft_core::view::SeatDraftLogView`). */
+export interface SeatDraftLogView {
+  seat_index: number;
+  packs: DraftLogPackGroupView[];
+}
+
+/**
+ * Engine-projected pick history for a player view (`draft_core::view::DraftLogView`).
+ *
+ * `visibility` is published by `draft_log_for_player` as the single authority:
+ * - `OwnSeatUntilComplete`: only the viewer's seat is exposed until completion.
+ * - `OwnSeatOnly`: only the viewer's seat is exposed because post-draft
+ *   multiplayer play occurs outside the draft session (e.g. Commander Draft).
+ * - `AllSeats`: every seat with recorded picks is exposed.
+ * `cards` holds metadata only for instance IDs referenced by visible entries.
+ */
+export interface DraftLogView {
+  visibility: DraftLogVisibility;
+  seats: SeatDraftLogView[];
+  cards: Record<string, DraftCardInstance>;
+}
+
 export interface DraftCardInstance {
   instance_id: string;
   name: string;
@@ -192,22 +240,6 @@ export interface SampleHand {
   cards_to_bottom: number;
   available_actions: SampleHandAction[];
   library_count: number;
-}
-
-/** Engine-authoritative selection status of an offered card (`draft_core::pick_log::PickLogCardSelection`). */
-export type PickLogCardSelection = "picked" | "passed";
-
-/** One card offered in a recorded pick step (`draft_core::pick_log::DraftPickLogCard`). */
-export interface DraftPickLogCard {
-  card: DraftCardInstance;
-  selection: PickLogCardSelection;
-}
-
-/** One recorded pick step (`draft_core::pick_log::DraftPickLogEntry`); both numbers are zero-based. */
-export interface DraftPickLogEntry {
-  pack_number: number;
-  pick_number: number;
-  offered: DraftPickLogCard[];
 }
 
 /** One display request for a listing (`draft_core::view::PoolListingRequest`). */
@@ -923,7 +955,6 @@ export type LocalDraftRuntime =
  */
 export interface QuickDraftSession {
   exportSession(): string;
-  pickLog(): DraftPickLogEntry[];
   boosterPackPoolForGame(): string[] | null;
   botDeck(botSeat: number): SuggestedDeck;
   suggestDeck(): SuggestedDeck;
@@ -1393,6 +1424,17 @@ export interface DraftPlayerViewFields {
    * instruction to the players and never as a control.
    */
   play_first_chooser?: number | null;
+  /**
+   * Pick-by-pick draft log visible to this player (`draft_core::view::DraftLogView`).
+   *
+   * Before `DraftStatus::Complete`, `seats` contains only the viewer's own
+   * seat. Once `DraftStatus::Complete`, `seats` contains every seat with
+   * recorded picks, except in Commander Draft, where it still contains only the
+   * viewer's.
+   * Absent when no visible picks exist (Lobby, Sealed, Winston, before Pick 1,
+   * or older hosts).
+   */
+  draft_log?: DraftLogView | null;
 }
 
 export type DraftPlayerView = DraftPlayerViewFields
@@ -2487,12 +2529,6 @@ export class DraftEngineOperationLease {
     return this.wasm.export_draft_session();
   }
 
-  pickLog(): DraftPickLogEntry[] {
-    this.assertActive();
-    this.assertNotBlocked();
-    return this.wasm.pick_log() as DraftPickLogEntry[];
-  }
-
   /**
    * Host-only original cube multiset for the next game launch. This is never
    * projected onto a participant or spectator draft view.
@@ -2667,12 +2703,6 @@ export class DraftEngineOperationLease {
     return this.wasm.local_fifo_booster_pack_pool_for_game(this.engineOwner(owner)) as string[] | null;
   }
 
-  localFifoPickLog(owner: LocalFifoOwner): DraftPickLogEntry[] {
-    this.assertActive();
-    this.assertNotBlocked();
-    return this.wasm.local_fifo_pick_log(this.engineOwner(owner)) as DraftPickLogEntry[];
-  }
-
   exportLocalFifoSession(owner: LocalFifoOwner): string {
     this.assertActive();
     this.assertNotBlocked();
@@ -2761,7 +2791,6 @@ export class DraftEngineOperationLease {
       case "legacy":
         return {
           exportSession: () => this.exportSession(),
-          pickLog: () => this.pickLog(),
           boosterPackPoolForGame: () => this.boosterPackPoolForGame(),
           botDeck: (botSeat) => this.getBotDeck(botSeat),
           suggestDeck: () => this.suggestDeck(),
@@ -2773,7 +2802,6 @@ export class DraftEngineOperationLease {
         const owner = runtime.owner;
         return {
           exportSession: () => this.exportLocalFifoSession(owner),
-          pickLog: () => this.localFifoPickLog(owner),
           boosterPackPoolForGame: () => this.localFifoBoosterPackPoolForGame(owner),
           botDeck: (botSeat) => this.localFifoBotDeck(owner, botSeat),
           suggestDeck: () => this.localFifoSuggestDeck(owner),

@@ -468,7 +468,6 @@ describe("DraftPage local deckbuilding wiring", () => {
     fireEvent.click(screen.getByRole("button", { name: "Edit Deck" }));
     expect(screen.getByTestId("limited-deck-builder")).toBeInTheDocument();
     expect(captured.local!.initialCompanion).toBe("Lurrus");
-    expect(captured.local!.loadPickLog).toBeDefined();
 
     act(() => captured.local!.onKeepSubmittedDeck!());
     expect(screen.getByRole("button", { name: launch })).toBeEnabled();
@@ -483,12 +482,11 @@ describe("DraftPage local deckbuilding wiring", () => {
     expect(screen.queryByRole("button", { name: "Edit Deck" })).toBeNull();
   });
 
-  it("offers a Sealed event no pick log, and a first build nothing to go back to", async () => {
+  it("offers a first build nothing to go back to", async () => {
     wasm.start_sealed_draft.mockReturnValue(view({ kind: "Sealed", distribution: "AllAtOnce", status: "Deckbuilding" }));
     await act(async () => useDraftStore.getState().startSealedDraft("pool", "TST", "Test", 2));
     act(() => useDraftStore.getState().completeSealedOpening());
     render(<MemoryRouter><DraftPage /></MemoryRouter>);
-    expect(captured.local!.loadPickLog).toBeUndefined();
     expect(captured.local!.onKeepSubmittedDeck).toBeUndefined();
   });
 
@@ -818,10 +816,10 @@ describe("DraftPage local deckbuilding wiring", () => {
           contentWidthClass="max-w-none"
           compactTopPadding={
             (phoneLayout && (phase === "drafting" || phase === "deckbuilding"))
-            || tabletDeckbuilding || desktopDeckbuilding
+            || tabletDeckbuilding || scrollsInPage
           }
           fillEmbeddedHeight={fillEmbeddedHeight}
-          embeddedOverflow={desktopDeckbuilding ? "grow" : "contain"}
+          embeddedOverflow={scrollsInPage ? "grow" : "contain"}
         >`);
   });
 
@@ -890,6 +888,8 @@ describe("DraftPage local deckbuilding wiring", () => {
     render(<MemoryRouter><DraftPage /></MemoryRouter>);
     expect(screen.getByTestId("complete-opening")).toBeInTheDocument();
     expect(screen.queryByTestId("limited-deck-builder")).toBeNull();
+    // The opening scrolls below the shell chrome rather than underneath it.
+    expect(captured.shellMode).toBe("sealed-opening");
 
     fireEvent.click(screen.getByTestId("complete-opening"));
 

@@ -35032,6 +35032,17 @@ fn bestowed_aura_targets(
         .unwrap_or_default()
 }
 
+/// CR 702.103b + CR 303.4a: what `object_id` could enchant if cast bestowed.
+pub(crate) fn bestow_targets(
+    state: &GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+) -> Vec<TargetRef> {
+    bestowed_form(state, object_id)
+        .map(|bestowed| bestowed_aura_targets(&bestowed, player, object_id))
+        .unwrap_or_default()
+}
+
 /// A Blitz cast on offer for this object: its effective mana sub-cost, its
 /// non-mana residual, and whether both are payable now.
 struct BlitzOffer {
@@ -46030,8 +46041,7 @@ pub(super) fn hand_cast_may_begin(
 /// CR 602.5 + CR 605.1a: shared predicate — does one `CantBeActivated` static
 /// (`bf_obj`/`def`) prohibit `activating_ability` on `activating_source_id` for
 /// `caster`? Sole authority the bool enforcement shim and the source collector
-/// both consult, so they can never drift. The who/kind/filter/exemption axes are
-/// preserved verbatim from the former core body.
+/// both consult, so they can never drift.
 fn cant_be_activated_static_hits(
     state: &GameState,
     caster: PlayerId,
@@ -46067,6 +46077,17 @@ fn cant_be_activated_static_hits(
         {
             return false;
         }
+    }
+    // CR 109.2: "artifacts" (Karn, the Great Creator) means permanents, so a card
+    // in a hand or graveyard is exempt. "Sources" (Pithing Needle) are in any
+    // zone (CR 109.2c).
+    if super::filter::filter_denotes_battlefield_permanent(source_filter)
+        && state
+            .objects
+            .get(&activating_source_id)
+            .is_none_or(|obj| obj.zone != Zone::Battlefield)
+    {
+        return false;
     }
     // CR 602.5: The permanent-axis — does the object whose ability is being
     // activated match the static's filter? `ControllerRef` is resolved against
@@ -46139,11 +46160,12 @@ fn cant_be_activated_sources(
 /// - Chalice of Life (`who=AllPlayers, source_filter=SelfRef`): prohibits Chalice's own
 ///   activations regardless of controller.
 /// - Clarion Conqueror (`who=AllPlayers, source_filter=Artifact/Creature/Planeswalker`):
-///   prohibits activation of any artifact/creature/planeswalker's activated abilities.
+///   prohibits activation of any artifact/creature/planeswalker permanent's activated
+///   abilities (CR 109.2).
 /// - Karn, the Great Creator (`who=AllPlayers, source_filter=Artifact with ControllerRef::Opponent`):
-///   prohibits activation of opponent-controlled artifacts' activated abilities.
+///   prohibits activation of opponent-controlled artifact permanents' activated abilities.
 /// - Pithing Needle (`source_filter=HasChosenName, exemption=ManaAbilities`): prohibits
-///   activation of named-card sources except their mana abilities.
+///   activation of named-card sources in any zone (CR 109.2c) except their mana abilities.
 ///
 /// CR 602.5 + CR 605.1a: reason core for the `CantBeActivated` static gate
 /// (Pithing Needle's named source, The Immortal Sun's loyalty abilities).

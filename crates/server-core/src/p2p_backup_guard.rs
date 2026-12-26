@@ -142,6 +142,7 @@ const NESTED_DRAFT_SECRET_KEYS: &[&str] = &[
     "booster_pack_pool",
     "submitted_decks",
     "pick_log",
+    "removed_pick_log_cards",
 ];
 
 /// Private deck and authority fields on both launch descriptor shapes.
@@ -479,7 +480,6 @@ mod tests {
             "draft_code": "ABC123",
             "config": { "rng_seed": 42, "pod_size": 8 },
             "packs_by_seat": [[{"card_id": "secret-pack"}]],
-            "pick_log": [{"pack_number": 0, "pick_number": 0, "offered_card_instance_ids": ["c1"], "picked_card_instance_ids": ["c1"]}],
             "status": "Drafting"
         });
         let raw = serde_json::json!({
@@ -496,7 +496,6 @@ mod tests {
             serde_json::from_str(parsed["draftSessionJson"].as_str().unwrap()).unwrap();
         assert_eq!(nested_out["config"]["rng_seed"], 0);
         assert!(nested_out.get("packs_by_seat").is_none());
-        assert!(nested_out.get("pick_log").is_none());
         assert_eq!(nested_out["status"], "Drafting");
     }
 
@@ -632,7 +631,6 @@ mod tests {
                 "draft_code": "ABC123",
                 "config": { "rng_seed": 42, "pod_size": 8 },
                 "packs_by_seat": [[{"card_id": "secret-pack"}]],
-                "pick_log": [{"pack_number": 0, "pick_number": 0, "offered_card_instance_ids": ["c1"], "picked_card_instance_ids": ["c1"]}],
                 "status": "Drafting"
             },
             "seatTokens": { "0": "host-secret" }
@@ -646,7 +644,6 @@ mod tests {
         let nested_out = &parsed["draftSessionJson"];
         assert_eq!(nested_out["config"]["rng_seed"], 0);
         assert!(nested_out.get("packs_by_seat").is_none());
-        assert!(nested_out.get("pick_log").is_none());
         // Untouched fields survive, and the field keeps the shape it arrived in.
         assert_eq!(nested_out["status"], "Drafting");
         assert_eq!(nested_out["config"]["pod_size"], 8);
@@ -759,6 +756,39 @@ mod tests {
             assert!(!redacted.contains("direct-array-private-cube-sentinel"));
             assert_eq!(public["public_note"], "retain this outer field", "{shape}");
         }
+    }
+
+    #[test]
+    fn redact_p2p_backup_snapshot_secrets_strips_pick_log_and_removed_cards() {
+        let nested = serde_json::json!({
+            "draft_code": "ABC123",
+            "config": { "rng_seed": 42, "pod_size": 8 },
+            "status": "Drafting",
+            "pick_log": [[{
+                "pack_number": 0,
+                "pick_number": 0,
+                "pack_instance_ids": ["secret-card-1"],
+                "picked_instance_ids": ["secret-card-1"]
+            }]],
+            "removed_pick_log_cards": [{
+                "instance_id": "burned-secret-card",
+                "name": "Black Lotus",
+                "set_code": "LEA",
+                "collector_number": "232",
+                "rarity": "rare"
+            }]
+        });
+        let raw = serde_json::json!({
+            "draftSessionJson": nested.to_string()
+        });
+        let redacted = redact_p2p_backup_snapshot_secrets(&raw.to_string()).unwrap();
+        assert!(!redacted.contains("secret-card-1"));
+        assert!(!redacted.contains("burned-secret-card"));
+        let outer: Value = serde_json::from_str(&redacted).unwrap();
+        let inner: Value =
+            serde_json::from_str(outer["draftSessionJson"].as_str().unwrap()).unwrap();
+        assert!(inner.get("pick_log").is_none());
+        assert!(inner.get("removed_pick_log_cards").is_none());
     }
 
     #[test]

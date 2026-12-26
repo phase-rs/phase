@@ -391,21 +391,6 @@
     "matchInProgress": "对局进行中",
     "pairing": "配对中"
   },
-  "pickLog": {
-    "open": "选牌记录",
-    "title": "轮抽选牌记录",
-    "pick": "第 {{pack}} 包，第 {{pick}} 抓",
-    "choose": "要查看的选牌",
-    "previous": "上一抓",
-    "next": "下一抓",
-    "picked": "已选",
-    "pending": "正在读取你的选牌…",
-    "empty": "此次轮抽没有选牌记录。",
-    "unavailable": "目前无法查看选牌记录。",
-    "copy": "复制记录",
-    "copied": "已复制",
-    "save": "保存记录"
-  },
   "podPhaseView": {
     "backToStandings": "返回积分榜",
     "connectingOpponent": "正在连接对手…",
@@ -609,6 +594,8 @@
     "buildDeck": "构筑套牌",
     "nextPack": "下一个补充包",
     "openAllPacks": "开启全部补充包",
+    "skipToBuilder": "直接前往构筑套牌",
+    "flipCard": "显示{{card}}的另一面",
     "openPack": "开启补充包",
     "openPackArt": "打开补充包插画",
     "packProgress": "第 {{current}} / {{total}} 个补充包",
@@ -962,5 +949,33 @@
       "deck": "套牌",
       "sideboard": "牌池"
     }
+  },
+  "draftLog": {
+    "copyLog": "复制记录",
+    "copied": "已复制",
+    "saveLog": "保存记录",
+    "openButton": "轮抽记录",
+    "title": "轮抽记录",
+    "close": "关闭",
+    "seatLabel": "座位",
+    "seatFallback": "座位 {{index}}",
+    "botBadge": "机器人",
+    "otherSeatsHidden": "其他座位的抓牌记录将在轮抽结束后解锁。",
+    "otherSeatsHiddenOutsideDraft": "由于轮抽后的对局在此会话之外进行，其他座位的抓牌记录将保持隐藏。",
+    "packTab": "第 {{pack}} 包",
+    "packPickHeading": "第 {{pack}} 包，第 {{pick}} 抓",
+    "stepProgress": "第 {{current}} / {{total}} 抓",
+    "pickPill": "P{{pack}}P{{pick}}",
+    "previousPick": "上一抓",
+    "nextPick": "下一抓",
+    "pickedBadge": "已选",
+    "pickedSummary": "已选：{{cards}}",
+    "packCardsCount_one": "补充包内 {{count}} 张牌",
+    "packCardsCount_few": "补充包内 {{count}} 张牌",
+    "packCardsCount_many": "补充包内 {{count}} 张牌",
+    "packCardsCount_other": "补充包内 {{count}} 张牌",
+    "unknownCard": "未知卡牌（{{id}}）",
+    "empty": "此轮抽暂无抓牌记录。",
+    "keyboardHint": "使用 ← 和 → 方向键切换抓牌步骤"
   }
 }

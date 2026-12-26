@@ -1,20 +1,25 @@
 //! Who the AI points a multi-part effect at: the target slot is read for what
-//! each instruction does to the object or player that fills it (CR 608.2c).
+//! each instruction does to the object or player that fills it (CR 608.2c). Also
+//! whether it casts or activates at all when no recipient gains anything, how it
+//! casts a bestow card, and which duplicate legend it keeps.
 //!
 //! Every row reaches its prompt through a real cast, activation or trigger and
 //! first checks that the engine offers both the good and the bad target. Hard
 //! and VeryHard take the top-ranked candidate, so they must agree on every seed;
 //! Medium samples by design, so there the ranking is asserted. Search runs in
-//! measurement mode, which has no wall-clock limit.
+//! measurement mode, which has no wall-clock limit. Rows that count right picks
+//! hold at every seed at all three levels.
 //!
 //! Oracle text verbatim from MTGJSON.
 
 use engine::ai_support::{legal_actions, AiDecisionContract};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
-use engine::types::ability::TargetRef;
-use engine::types::actions::GameAction;
-use engine::types::game_state::{CastPaymentMode, GameState, WaitingFor};
+use engine::types::ability::{TargetFilter, TargetRef, TypeFilter, TypedFilter};
+use engine::types::actions::{AlternativeCastDecision, GameAction};
+use engine::types::card_type::CoreType;
+use engine::types::game_state::{CastPaymentMode, CastingVariant, GameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
+use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -493,4 +498,771 @@ fn mindslaver_never_takes_the_ais_own_turn() {
         .id();
     let state = activate(sc, slaver, 0);
     assert_picks("Mindslaver", &state, &[player(P1)], &[player(P0)]);
+}
+
+// ─── The form, permanent or activation the AI picks ─────────────────────────
+
+const GLYPH_ELEMENTAL: &str = "Bestow {1}{W} (If you cast this card for its bestow cost, it's an Aura spell with enchant creature. It becomes a creature again if it's not attached.)\nLandfall — Whenever a land you control enters, put a +1/+1 counter on this permanent.\nEnchanted creature gets +1/+1 for each +1/+1 counter on this Aura.";
+const EVERFLAME_EIDOLON: &str = "Bestow {2}{R} (If you cast this card for its bestow cost, it's an Aura spell with enchant creature. It becomes a creature again if it's not attached.)\n{R}: This creature gets +1/+0 until end of turn. If it's an Aura, enchanted creature gets +1/+0 until end of turn instead.\nEnchanted creature gets +1/+1.";
+const HYPNOTIC_SIREN: &str = "Bestow {5}{U}{U} (If you cast this card for its bestow cost, it's an Aura spell with enchant creature. It becomes a creature again if it's not attached.)\nFlying\nYou control enchanted creature.\nEnchanted creature gets +1/+1 and has flying.";
+const BLASTODERM: &str = "Shroud (This creature can't be the target of spells or abilities.)\nFading 3 (This creature enters with three fade counters on it. At the beginning of your upkeep, remove a fade counter from it. If you can't, sacrifice it.)";
+const TANNUK: &str = "Other creatures you control have haste.\nArtifact cards and red creature cards in your hand have warp {2}{R}. (You may cast a card from your hand for its warp cost. Exile that permanent at the beginning of the next end step, then you may cast it from exile on a later turn.)";
+const LIGHTNING_GREAVES: &str = "Equipped creature has haste and shroud. (It can't be the target of spells or abilities.)\nEquip {0}";
+const SPIRIT_AWAY: &str = "Enchant creature\nYou control enchanted creature.\nEnchanted creature gets +2/+2 and has flying.";
+const ANNEX: &str = "Enchant land (Target a land as you cast this. This card enters attached to that land.)\nYou control enchanted land.";
+const CONFISCATE: &str = "Enchant permanent\nYou control enchanted permanent.";
+const JACE_BELEREN: &str = "[+2]: Each player draws a card.\n[−1]: Target player draws a card.\n[−10]: Target player mills twenty cards.";
+const SAHEELI: &str = "Whenever you cast a noncreature spell, create a 1/1 colorless Servo artifact creature token.\n[−2]: Target artifact you control becomes a copy of another target artifact or creature you control until end of turn, except it's an artifact in addition to its other types.";
+const KIORA: &str = "When Kiora enters, draw two cards, then discard two cards.\nThreshold — Whenever Kiora attacks, if there are seven or more cards in your graveyard, you may create Scion of the Deep, a legendary 8/8 blue Octopus creature token.";
+const SEEDSHARK: &str = "Flying\nWhenever you cast a noncreature spell, incubate X, where X is that spell's mana value. (Create an Incubator token with X +1/+1 counters on it and \"{2}: Transform this token.\" It transforms into a 0/0 Phyrexian artifact creature.)";
+const LEGION_LEADERSHIP: &str =
+    "Until end of turn, double target creature's power and it gains first strike.";
+const RISE_FROM_THE_GRAVE: &str = "Put target creature card from a graveyard onto the battlefield under your control. That creature is a black Zombie in addition to its other colors and types.";
+const UNCTUS: &str = "Other blue creatures you control have \"Whenever this creature becomes tapped, draw a card, then discard a card.\"\nOther artifact creatures you control get +1/+1.\n{U/P}: Until end of turn, target creature you control becomes a blue artifact in addition to its other colors and types. Activate only as a sorcery. ({U/P} can be paid with either {U} or 2 life.)";
+const TANGLE_TUMBLER: &str = "Vigilance\n{3}, {T}: Put a +1/+1 counter on target creature.\nTap two untapped tokens you control: This Vehicle becomes an artifact creature until end of turn.";
+
+const LEVELS: [AiDifficulty; 3] = [
+    AiDifficulty::Medium,
+    AiDifficulty::Hard,
+    AiDifficulty::VeryHard,
+];
+
+/// P0's main phase with `lands` untapped basics.
+fn land_board(color: ManaColor, lands: usize) -> GameScenario {
+    let mut sc = GameScenario::new_n_player(2, 42);
+    sc.at_phase(Phase::PreCombatMain);
+    for seat in [P0, P1] {
+        sc.with_library_top(
+            seat,
+            &["Card A", "Card B", "Card C", "Card D", "Card E", "Card F"],
+        );
+    }
+    for _ in 0..lands {
+        sc.add_basic_land(P0, color);
+    }
+    sc
+}
+
+/// How many of `seeds` pick one of `wanted`, at Medium, Hard and VeryHard.
+fn count_picks(state: &GameState, seeds: u64, wanted: &[GameAction]) -> [u64; 3] {
+    LEVELS.map(|difficulty| {
+        (0..seeds)
+            .filter(|&seed| {
+                let config = create_config(difficulty, Platform::Native).into_measurement(seed);
+                let chosen = choose_action(state, P0, &config, &mut SmallRng::seed_from_u64(seed))
+                    .expect("the AI answers its prompt");
+                wanted.contains(&chosen)
+            })
+            .count() as u64
+    })
+}
+
+fn assert_offered(row: &str, state: &GameState, actions: &[GameAction]) {
+    let offered = legal_actions(state);
+    for action in actions {
+        assert!(
+            offered.contains(action),
+            "{row}: {action:?} is not offered: {offered:?}"
+        );
+    }
+}
+
+/// One of `good` at every seed and level, although `bad` is offered too.
+fn assert_always(
+    row: &str,
+    state: &GameState,
+    seeds: u64,
+    good: &[GameAction],
+    bad: &[GameAction],
+) {
+    assert_offered(row, state, good);
+    assert_offered(row, state, bad);
+    assert_eq!(
+        count_picks(state, seeds, good),
+        [seeds; 3],
+        "{row}: right picks at Medium, Hard and VeryHard"
+    );
+}
+
+fn cast_action(state: &GameState, card: ObjectId) -> GameAction {
+    GameAction::CastSpell {
+        object_id: card,
+        card_id: state.objects[&card].card_id,
+        targets: vec![],
+        payment_mode: CastPaymentMode::Auto,
+    }
+}
+
+fn activation(source: ObjectId, ability_index: usize) -> GameAction {
+    GameAction::ActivateAbility {
+        source_id: source,
+        ability_index,
+        payment_mode: CastPaymentMode::Auto,
+    }
+}
+
+/// The state after P0 takes `actions` in turn.
+fn after(state: &GameState, actions: &[GameAction]) -> GameState {
+    let mut runner = GameRunner::from_state(state.clone());
+    for action in actions {
+        runner.act(action.clone()).expect("the action is legal");
+    }
+    runner.state().clone()
+}
+
+/// Passes priority until the stack is empty or P0 has a choice to make.
+fn resolve_stack(state: GameState) -> GameState {
+    let mut runner = GameRunner::from_state(state);
+    while matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
+        && !runner.state().stack.is_empty()
+    {
+        runner.act(GameAction::PassPriority).expect("pass");
+    }
+    runner.state().clone()
+}
+
+fn aura(
+    sc: &mut GameScenario,
+    name: &str,
+    text: &str,
+    enchant: TypeFilter,
+    mana_cost: ManaCost,
+) -> ObjectId {
+    sc.add_enchantment_to_hand_from_oracle(P0, name, text)
+        .with_subtypes(vec!["Aura"])
+        .with_keyword(Keyword::Enchant(TargetFilter::Typed(TypedFilter::new(
+            enchant,
+        ))))
+        .with_mana_cost(mana_cost)
+        .id()
+}
+
+fn blastoderm(sc: &mut GameScenario) -> ObjectId {
+    sc.add_creature_from_oracle(P0, "Blastoderm", 5, 5, BLASTODERM)
+        .with_keyword(Keyword::Shroud)
+        .id()
+}
+
+fn legion_leadership(sc: &mut GameScenario) -> ObjectId {
+    instant(
+        sc,
+        "Legion Leadership",
+        LEGION_LEADERSHIP,
+        cost(1, &[ManaCostShard::RedWhite]),
+    )
+}
+
+const AS_CREATURE: GameAction = GameAction::ChooseAlternativeCast {
+    choice: AlternativeCastDecision::Normal,
+};
+const BESTOWED: GameAction = GameAction::ChooseAlternativeCast {
+    choice: AlternativeCastDecision::Alternative,
+};
+
+/// The bestow prompt for Glyph Elemental.
+fn glyph_prompt(mut sc: GameScenario) -> GameState {
+    let glyph = sc
+        .add_creature_to_hand_from_oracle(P0, "Glyph Elemental", 2, 2, GLYPH_ELEMENTAL)
+        .with_mana_cost(cost(1, &[ManaCostShard::White]))
+        .id();
+    let state = sc.build().state().clone();
+    let cast = cast_action(&state, glyph);
+    after(&state, &[cast])
+}
+
+/// CR 702.103a. With no creature of its own to enchant, the card is a creature.
+#[test]
+fn glyph_elemental_is_a_creature_without_a_friendly_host() {
+    for (row, life, opposing) in [
+        (
+            "low life",
+            4,
+            [("Llanowar Elves", 1, 1), ("Air Elemental", 5, 5)],
+        ),
+        (
+            "two bears",
+            20,
+            [("Grizzly Bears", 2, 2), ("Grizzly Bears", 2, 2)],
+        ),
+    ] {
+        let mut sc = land_board(ManaColor::White, 2);
+        sc.with_life(P0, life);
+        sc.add_land_to_hand(P0, "Plains");
+        for (name, power, toughness) in opposing {
+            sc.add_creature(P1, name, power, toughness);
+        }
+        assert_always(row, &glyph_prompt(sc), 10, &[AS_CREATURE], &[BESTOWED]);
+    }
+}
+
+/// CR 702.18a. An own creature with shroud cannot be the host.
+#[test]
+fn glyph_elemental_is_a_creature_beside_an_own_shroud_creature() {
+    let mut sc = land_board(ManaColor::White, 2);
+    let own = blastoderm(&mut sc);
+    sc.add_creature(P1, "Grizzly Bears", 2, 2);
+    sc.add_creature(P1, "Centaur Courser", 3, 3);
+    let state = glyph_prompt(sc);
+    assert!(state.objects[&own].has_keyword(&Keyword::Shroud));
+    assert_always("Blastoderm", &state, 10, &[AS_CREATURE], &[BESTOWED]);
+}
+
+/// Good play: a friendly host leaves the choice to search, and gets the Aura.
+#[test]
+fn glyph_elemental_is_still_bestowed_on_an_own_creature() {
+    let mut sc = board(2);
+    let own = sc.add_creature(P0, "Rumbling Baloth", 4, 4).id();
+    let opposing = sc.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let state = glyph_prompt(sc);
+    assert_offered("Glyph Elemental", &state, &[AS_CREATURE, BESTOWED]);
+    let [_, hard, very_hard] = count_picks(&state, 10, &[BESTOWED]);
+    assert_eq!([hard, very_hard], [10, 10]);
+
+    assert_always(
+        "bestowed",
+        &after(&state, &[BESTOWED]),
+        10,
+        &[object(own)],
+        &[object(opposing)],
+    );
+}
+
+/// The same choice when a granted warp makes it a three-way prompt.
+#[test]
+fn everflame_eidolon_is_not_bestowed_without_a_friendly_host() {
+    let mut sc = land_board(ManaColor::Red, 4);
+    sc.with_life(P0, 4);
+    let tannuk = sc
+        .add_creature_from_oracle(P0, "Tannuk, Steadfast Second", 3, 5, TANNUK)
+        .as_legendary()
+        .with_color(vec![ManaColor::Red])
+        .id();
+    let greaves = sc
+        .add_artifact_from_oracle(P0, "Lightning Greaves", LIGHTNING_GREAVES)
+        .with_subtypes(vec!["Equipment"])
+        .id();
+    sc.add_creature(P1, "Llanowar Elves", 1, 1);
+    sc.add_creature(P1, "Air Elemental", 5, 5);
+    let eidolon = sc
+        .add_creature_to_hand_from_oracle(P0, "Everflame Eidolon", 1, 1, EVERFLAME_EIDOLON)
+        .with_color(vec![ManaColor::Red])
+        .with_mana_cost(cost(1, &[ManaCostShard::Red]))
+        .id();
+    let state = resolve_stack(after(sc.build().state(), &[activation(greaves, 0)]));
+    assert!(state.objects[&tannuk].has_keyword(&Keyword::Shroud));
+
+    let cast = cast_action(&state, eidolon);
+    let state = after(&state, &[cast]);
+    let WaitingFor::CastingVariantChoice { options, .. } = &state.waiting_for else {
+        panic!("expected three ways to cast: {:?}", state.waiting_for);
+    };
+    let option = |variant| GameAction::ChooseCastingVariant {
+        index: options
+            .iter()
+            .position(|option| option.variant == variant)
+            .expect("the way to cast is offered"),
+    };
+    assert_always(
+        "Everflame Eidolon",
+        &state,
+        10,
+        &[option(CastingVariant::Normal)],
+        &[option(CastingVariant::Warp), option(CastingVariant::Bestow)],
+    );
+}
+
+/// CR 613.1b. Taking control is a loss for the creature's controller.
+#[test]
+fn spirit_away_takes_the_opposing_creature() {
+    let mut sc = board(2);
+    let own = sc.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let opposing = sc.add_creature(P1, "Colossal Dreadmaw", 6, 6).id();
+    let spirit_away = aura(
+        &mut sc,
+        "Spirit Away",
+        SPIRIT_AWAY,
+        TypeFilter::Creature,
+        cost(5, &[ManaCostShard::Blue, ManaCostShard::Blue]),
+    );
+    let state = sc.build().state().clone();
+    let cast = cast_action(&state, spirit_away);
+    assert_always(
+        "cast",
+        &state,
+        10,
+        std::slice::from_ref(&cast),
+        &[GameAction::PassPriority],
+    );
+    assert_always(
+        "target",
+        &after(&state, &[cast]),
+        10,
+        &[object(opposing)],
+        &[object(own)],
+    );
+}
+
+#[test]
+fn a_bestowed_hypnotic_siren_takes_the_opposing_creature() {
+    let mut sc = board(2);
+    let own = sc.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let opposing = sc.add_creature(P1, "Colossal Dreadmaw", 6, 6).id();
+    let siren = sc
+        .add_creature_to_hand_from_oracle(P0, "Hypnotic Siren", 1, 1, HYPNOTIC_SIREN)
+        .with_mana_cost(cost(0, &[ManaCostShard::Blue]))
+        .id();
+    let state = sc.build().state().clone();
+    let cast = cast_action(&state, siren);
+    assert_always(
+        "Hypnotic Siren",
+        &after(&state, &[cast, BESTOWED]),
+        10,
+        &[object(opposing)],
+        &[object(own)],
+    );
+}
+
+/// A control Aura is worth casting for an opposing permanent of any type, and
+/// takes that permanent rather than one of the AI's own.
+#[test]
+fn control_auras_take_an_opposing_permanent() {
+    let annex = (
+        "Annex",
+        ANNEX,
+        TypeFilter::Land,
+        cost(2, &[ManaCostShard::Blue; 2]),
+    );
+    let confiscate = (
+        "Confiscate",
+        CONFISCATE,
+        TypeFilter::Permanent,
+        cost(4, &[ManaCostShard::Blue; 2]),
+    );
+    type AddOpposing = fn(&mut GameScenario);
+    let rows: [(_, AddOpposing); 3] = [
+        (annex.clone(), |_| {}),
+        (annex, |sc| {
+            sc.add_creature(P1, "Centaur Courser", 3, 3);
+        }),
+        (confiscate, |sc| {
+            sc.add_planeswalker_from_oracle(P1, "Jace Beleren", "Jace", 3, JACE_BELEREN)
+                .as_legendary()
+                .with_mana_cost(cost(1, &[ManaCostShard::Blue; 2]));
+        }),
+    ];
+    for ((name, text, enchant, mana_cost), add_opposing) in rows {
+        let mut sc = land_board(ManaColor::Blue, mana_cost.mana_value() as usize);
+        sc.add_creature(P0, "Grizzly Bears", 2, 2);
+        for _ in 0..3 {
+            sc.add_basic_land(P1, ManaColor::Green);
+        }
+        add_opposing(&mut sc);
+        let card = aura(&mut sc, name, text, enchant, mana_cost);
+        let state = sc.build().state().clone();
+        let cast = cast_action(&state, card);
+        assert_always(
+            &format!("{name} cast"),
+            &state,
+            10,
+            std::slice::from_ref(&cast),
+            &[GameAction::PassPriority],
+        );
+
+        let state = after(&state, &[cast]);
+        let (own, opposing): (Vec<_>, Vec<_>) = legal_actions(&state)
+            .into_iter()
+            .filter_map(|action| match action {
+                GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(id)),
+                } => Some(id),
+                _ => None,
+            })
+            .partition(|id| state.objects[id].controller == P0);
+        assert!(!own.is_empty() && !opposing.is_empty());
+        let targets = |ids: Vec<ObjectId>| ids.into_iter().map(object).collect::<Vec<_>>();
+        assert_always(
+            &format!("{name} target"),
+            &state,
+            10,
+            &targets(opposing),
+            &targets(own),
+        );
+    }
+}
+
+fn saheeli(sc: &mut GameScenario) -> ObjectId {
+    sc.add_planeswalker_from_oracle(P0, "Saheeli, Sublime Artificer", "Saheeli", 5, SAHEELI)
+        .as_legendary()
+        .id()
+}
+
+fn kiora(sc: &mut GameScenario) -> ObjectId {
+    sc.add_creature_from_oracle(P0, "Kiora, the Rising Tide", 3, 2, KIORA)
+        .as_legendary()
+        .with_mana_cost(cost(2, &[ManaCostShard::Blue]))
+        .id()
+}
+
+fn seedshark(sc: &mut GameScenario) -> ObjectId {
+    sc.add_creature_from_oracle(P0, "Chrome Host Seedshark", 2, 4, SEEDSHARK)
+        .with_mana_cost(cost(2, &[ManaCostShard::Blue]))
+        .id()
+}
+
+fn small_artifact(sc: &mut GameScenario, name: &str, power: i32, toughness: i32) -> ObjectId {
+    sc.add_creature(P0, name, power, toughness)
+        .as_artifact_creature()
+        .id()
+}
+
+/// The board as built, with `tokens` made tokens.
+fn state_with_tokens(sc: GameScenario, tokens: &[ObjectId]) -> GameState {
+    let mut state = sc.build().state().clone();
+    for id in tokens {
+        state.objects.get_mut(id).unwrap().is_token = true;
+    }
+    state
+}
+
+/// CR 704.5j. A copy that ends this turn is worth less than the real card, on a
+/// token or not. At Medium the token row went wrong only after seed 9 of 0 to 19.
+#[test]
+fn the_real_legend_outlives_saheelis_copy() {
+    for (name, power, toughness, is_token, seeds) in
+        [("Ornithopter", 0, 2, false, 10), ("Servo", 1, 1, true, 20)]
+    {
+        let mut sc = board(2);
+        let source = saheeli(&mut sc);
+        let real = kiora(&mut sc);
+        seedshark(&mut sc);
+        let recipient = small_artifact(&mut sc, name, power, toughness);
+        let tokens: &[ObjectId] = if is_token { &[recipient] } else { &[] };
+        let state = resolve_stack(after(
+            &state_with_tokens(sc, tokens),
+            &[activation(source, 0), object(recipient), object(real)],
+        ));
+        assert_eq!(state.objects[&recipient].name, "Kiora, the Rising Tide");
+        assert_always(
+            name,
+            &state,
+            seeds,
+            &[GameAction::ChooseLegend { keep: real }],
+            &[GameAction::ChooseLegend { keep: recipient }],
+        );
+    }
+}
+
+/// CR 306.5c. Two of one planeswalker differ in loyalty.
+#[test]
+fn the_legend_rule_keeps_the_higher_loyalty() {
+    for old_loyalty in [7, 1] {
+        let mut sc = land_board(ManaColor::Blue, 3);
+        let mana_cost = cost(1, &[ManaCostShard::Blue; 2]);
+        let old = sc
+            .add_planeswalker_from_oracle(P0, "Jace Beleren", "Jace", old_loyalty, JACE_BELEREN)
+            .as_legendary()
+            .with_mana_cost(mana_cost.clone())
+            .id();
+        let fresh = sc
+            .add_creature_to_hand_from_oracle(P0, "Jace Beleren", 0, 0, JACE_BELEREN)
+            .as_planeswalker_with_loyalty("Jace", 3)
+            .as_legendary()
+            .with_mana_cost(mana_cost)
+            .id();
+        let state = sc.build().state().clone();
+        let cast = cast_action(&state, fresh);
+        let state = resolve_stack(after(&state, &[cast]));
+        let (best, worst) = if old_loyalty > 3 {
+            (old, fresh)
+        } else {
+            (fresh, old)
+        };
+        assert_always(
+            &format!("loyalty {old_loyalty} against 3"),
+            &state,
+            20,
+            &[GameAction::ChooseLegend { keep: best }],
+            &[GameAction::ChooseLegend { keep: worst }],
+        );
+    }
+}
+
+/// CR 704.5j. Copying a legend only trades it for a temporary one.
+#[test]
+fn saheeli_copies_the_nonlegendary_creature() {
+    let mut sc = board(2);
+    let source = saheeli(&mut sc);
+    let legend = kiora(&mut sc);
+    let shark = seedshark(&mut sc);
+    let recipient = small_artifact(&mut sc, "Servo", 1, 1);
+    let state = after(
+        &state_with_tokens(sc, &[recipient]),
+        &[activation(source, 0)],
+    );
+    assert_always("recipient", &state, 10, &[object(recipient)], &[]);
+    assert_always(
+        "source",
+        &after(&state, &[object(recipient)]),
+        10,
+        &[object(shark)],
+        &[object(legend)],
+    );
+}
+
+#[test]
+fn saheeli_does_not_copy_her_only_legend() {
+    let mut sc = board(2);
+    let source = saheeli(&mut sc);
+    kiora(&mut sc);
+    let servo = small_artifact(&mut sc, "Servo", 1, 1);
+    assert_always(
+        "only Kiora to copy",
+        &state_with_tokens(sc, &[servo]),
+        10,
+        &[GameAction::PassPriority],
+        &[activation(source, 0)],
+    );
+}
+
+/// Good play: a small artifact becomes the 6/6.
+#[test]
+fn saheeli_copies_the_biggest_creature() {
+    let mut sc = board(2);
+    let source = saheeli(&mut sc);
+    let legend = kiora(&mut sc);
+    let dreadmaw = sc.add_creature(P0, "Colossal Dreadmaw", 6, 6).id();
+    let ornithopter = small_artifact(&mut sc, "Ornithopter", 0, 2);
+    let servo = small_artifact(&mut sc, "Servo", 1, 1);
+    let state = state_with_tokens(sc, &[servo]);
+    let activate = activation(source, 0);
+    assert_always(
+        "activation",
+        &state,
+        10,
+        std::slice::from_ref(&activate),
+        &[GameAction::PassPriority],
+    );
+    assert_always(
+        "source",
+        &after(&state, &[activate, object(servo)]),
+        10,
+        &[object(dreadmaw)],
+        &[object(legend), object(ornithopter)],
+    );
+}
+
+/// Turning one Servo into another buys nothing. The counts are what the AI did
+/// before a copy was priced against its recipient; fewer is better.
+#[test]
+fn saheeli_swaps_equal_servos_no_more_often_than_before() {
+    let mut sc = land_board(ManaColor::Blue, 0);
+    let source = saheeli(&mut sc);
+    let servos = [(); 2].map(|()| small_artifact(&mut sc, "Servo", 1, 1));
+    let state = state_with_tokens(sc, &servos);
+    let activate = [activation(source, 0)];
+    assert_offered("two Servos", &state, &activate);
+    let activations = count_picks(&state, 20, &activate);
+    assert!(
+        activations
+            .iter()
+            .zip([8, 6, 19])
+            .all(|(&count, ceiling)| count <= ceiling),
+        "activations of 20 at Medium, Hard and VeryHard: {activations:?}"
+    );
+}
+
+#[test]
+fn saheeli_turns_a_servo_into_the_bears() {
+    let mut sc = land_board(ManaColor::Blue, 0);
+    let source = saheeli(&mut sc);
+    let servos = [(); 2].map(|()| small_artifact(&mut sc, "Servo", 1, 1));
+    let bears = sc.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    sc.add_creature(P1, "Centaur Courser", 3, 3);
+    let state = after(
+        &state_with_tokens(sc, &servos),
+        &[activation(source, 0), object(servos[0])],
+    );
+    assert_always("source", &state, 10, &[object(bears)], &[object(servos[1])]);
+}
+
+/// CR 702.18a. The AI's own creature cannot be the target, so the spell can only
+/// help an opponent. The second board has no creature of the AI's at all.
+#[test]
+fn legion_leadership_is_held_without_a_friendly_target() {
+    for own_shroud in [true, false] {
+        let mut sc = land_board(ManaColor::Red, 3);
+        let own = own_shroud.then(|| blastoderm(&mut sc));
+        sc.add_creature(P1, "Grizzly Bears", 2, 2);
+        sc.add_creature(P1, "Centaur Courser", 3, 3);
+        let legion = legion_leadership(&mut sc);
+        let state = sc.build().state().clone();
+        if let Some(own) = own {
+            assert!(state.objects[&own].has_keyword(&Keyword::Shroud));
+        }
+        let cast = cast_action(&state, legion);
+        assert_always(
+            &format!("own shroud creature: {own_shroud}"),
+            &state,
+            10,
+            &[GameAction::PassPriority],
+            &[cast],
+        );
+    }
+}
+
+/// Good play: an own creature it may target gets the bonus.
+#[test]
+fn legion_leadership_is_cast_on_an_own_creature() {
+    let mut sc = board(2);
+    let own = sc.add_creature(P0, "Rumbling Baloth", 4, 4).id();
+    let opposing = sc.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let legion = legion_leadership(&mut sc);
+    let state = sc.build().state().clone();
+    let cast = cast_action(&state, legion);
+    assert_always(
+        "cast",
+        &state,
+        10,
+        std::slice::from_ref(&cast),
+        &[GameAction::PassPriority],
+    );
+    assert_always(
+        "target",
+        &after(&state, &[cast]),
+        10,
+        &[object(own)],
+        &[object(opposing)],
+    );
+}
+
+/// Good play: the creature card may come from the opponent's graveyard, so the
+/// spell needs no friendly target.
+#[test]
+fn rise_from_the_grave_is_cast_for_an_opposing_creature_card() {
+    let mut sc = land_board(ManaColor::Black, 5);
+    sc.add_creature(P0, "Grizzly Bears", 2, 2);
+    sc.add_creature_to_graveyard(P1, "Colossal Dreadmaw", 6, 6);
+    let rise = sorcery(
+        &mut sc,
+        "Rise from the Grave",
+        RISE_FROM_THE_GRAVE,
+        cost(4, &[ManaCostShard::Black]),
+    );
+    let state = sc.build().state().clone();
+    let cast = cast_action(&state, rise);
+    assert_always(
+        "Rise from the Grave",
+        &state,
+        10,
+        &[cast],
+        &[GameAction::PassPriority],
+    );
+}
+
+fn unctus(sc: &mut GameScenario) -> ObjectId {
+    sc.add_creature_from_oracle(P0, "Unctus, Grand Metatect", 2, 4, UNCTUS)
+        .as_legendary()
+        .as_artifact_creature()
+        .with_color(vec![ManaColor::Blue])
+        .with_mana_cost(cost(1, &[ManaCostShard::Blue; 2]))
+        .id()
+}
+
+/// CR 105.3 + CR 205.1b. Unctus is a blue artifact already; the Bears are not.
+/// How often to pay for the bonus is left open, so that row only keeps it possible.
+#[test]
+fn unctus_improves_another_creature_and_not_himself() {
+    let mut sc = land_board(ManaColor::Blue, 2);
+    let source = unctus(&mut sc);
+    let bears = sc
+        .add_creature(P0, "Grizzly Bears", 2, 2)
+        .with_color(vec![ManaColor::Green])
+        .id();
+    let state = sc.build().state().clone();
+    let activate = activation(source, 0);
+    let activations = count_picks(&state, 10, std::slice::from_ref(&activate));
+    assert!(
+        activations.iter().all(|&count| count > 0),
+        "activations of 10 at Medium, Hard and VeryHard: {activations:?}"
+    );
+    assert_always(
+        "target",
+        &after(&state, &[activate]),
+        10,
+        &[object(bears)],
+        &[object(source)],
+    );
+}
+
+/// Every creature is a blue artifact already, so the activation buys nothing.
+#[test]
+fn unctus_is_not_activated_when_nothing_would_change() {
+    for (row, lands, with_sculptor) in [
+        ("alone, paying life", 0, false),
+        ("alone", 2, false),
+        ("beside Etherium Sculptor", 2, true),
+    ] {
+        let mut sc = land_board(ManaColor::Blue, lands);
+        let source = unctus(&mut sc);
+        if with_sculptor {
+            sc.add_creature_from_oracle(
+                P0,
+                "Etherium Sculptor",
+                1,
+                2,
+                "Artifact spells you cast cost {1} less to cast.",
+            )
+            .as_artifact_creature()
+            .with_color(vec![ManaColor::Blue])
+            .with_mana_cost(cost(1, &[ManaCostShard::Blue]));
+        }
+        assert_always(
+            row,
+            sc.build().state(),
+            10,
+            &[GameAction::PassPriority],
+            &[activation(source, 0)],
+        );
+    }
+}
+
+/// The untargeted form: a Vehicle that is a creature is not animated again.
+#[test]
+fn tangle_tumbler_is_not_animated_twice() {
+    let mut sc = land_board(ManaColor::Green, 0);
+    let vehicle = sc
+        .add_artifact_from_oracle(P0, "Tangle Tumbler", TANGLE_TUMBLER)
+        .with_subtypes(vec!["Vehicle"])
+        .id();
+    let clues = [(); 5].map(|()| sc.add_artifact_from_oracle(P0, "Clue", "").id());
+    sc.add_creature(P1, "Centaur Courser", 3, 3);
+    let state = state_with_tokens(sc, &clues);
+    let animate = activation(vehicle, 1);
+    let first = count_picks(&state, 10, std::slice::from_ref(&animate));
+    assert!(
+        first.iter().all(|&count| count > 0),
+        "first animations of 10 at Medium, Hard and VeryHard: {first:?}"
+    );
+
+    let mut runner = GameRunner::from_state(state);
+    runner.act(animate.clone()).expect("the first animation");
+    while !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+        let payment = legal_actions(runner.state())
+            .into_iter()
+            .find(|action| !matches!(action, GameAction::CancelCast))
+            .expect("tokens to tap");
+        runner.act(payment).expect("tap the tokens");
+    }
+    let state = resolve_stack(runner.state().clone());
+    assert!(state.objects[&vehicle]
+        .card_types
+        .core_types
+        .contains(&CoreType::Creature));
+    assert_always(
+        "second animation",
+        &state,
+        10,
+        &[GameAction::PassPriority],
+        &[animate],
+    );
 }

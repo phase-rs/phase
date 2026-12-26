@@ -50,7 +50,7 @@ use crate::planner::{
 };
 use crate::policies::activation_patience::HeldLine;
 use crate::policies::context::{PolicyContext, PolicySweep, SearchDepth};
-use crate::policies::copy_value::score_legend_rule_keep;
+use crate::policies::copy_value::legend_rule_keep;
 use crate::policies::effect_classify::{
     ability_is_temporary_combat_modifier, aura_polarity, EffectPolarity,
 };
@@ -2829,6 +2829,7 @@ pub fn fallback_action(
             actor,
             controller,
             candidate_objects,
+            withdrawn_candidates,
             ..
         } => {
             // CR 701.38b: object-pool votes (Council's Judgment, Prime
@@ -2836,10 +2837,14 @@ pub fn fallback_action(
             // by option word — the engine's `handle_resolution_choice` rejects
             // `ChooseOption` whenever `candidate_objects` is non-empty. The
             // deadlock-safety fallback must mirror that shape, so vote for the
-            // first candidate object rather than emitting an action the engine
-            // would reject.
+            // first candidate object that can still be voted for rather than
+            // emitting an action the engine would reject.
             if !candidate_objects.is_empty() {
-                return gate(Some(GameAction::SubmitVoteCandidate { candidate_index: 0 }));
+                return gate(
+                    (0..candidate_objects.len() as u32)
+                        .find(|index| !withdrawn_candidates.contains(index))
+                        .map(|candidate_index| GameAction::SubmitVoteCandidate { candidate_index }),
+                );
             }
             // The friend-or-foe heuristic only fires when the controller is
             // labeling other players (the delegated shape) — matching
@@ -2865,14 +2870,9 @@ pub fn fallback_action(
         }
 
         // CR 704.5j: keep the commander / original over ephemeral copy tokens.
-        WaitingFor::ChooseLegend { candidates, .. } => candidates
-            .iter()
-            .max_by(|&&left, &&right| {
-                score_legend_rule_keep(state, left)
-                    .partial_cmp(&score_legend_rule_keep(state, right))
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            })
-            .map(|&keep| GameAction::ChooseLegend { keep }),
+        WaitingFor::ChooseLegend { candidates, .. } => {
+            legend_rule_keep(state, candidates)
+        }
 
         // Battle protector: pick the first candidate.
         WaitingFor::BattleProtectorChoice { candidates, .. } => candidates
@@ -3951,6 +3951,32 @@ fn evoke_variant_choice(state: &GameState, ai_player: PlayerId) -> Option<GameAc
             ..
         } => Some(evoke_action),
     }
+}
+
+fn legend_rule_choice(state: &GameState, ai_player: PlayerId) -> Option<GameAction> {
+    match &state.waiting_for {
+        WaitingFor::ChooseLegend {
+            player, candidates, ..
+        } if *player == ai_player => legend_rule_keep(state, candidates),
+        _ => None,
+    }
+}
+
+/// CR 702.103a: bestowing is optional. A bestowed Aura that helps its creature is
+/// wasted on an opponent's, so with no friendly creature to enchant the card is
+/// cast as a creature.
+fn bestow_variant_choice(state: &GameState, ai_player: PlayerId) -> Option<GameAction> {
+    let facts =
+        engine::ai_support::bestow_prompt_facts(state).filter(|facts| facts.player == ai_player)?;
+    if aura_polarity(state.objects.get(&facts.object_id)?) != EffectPolarity::Beneficial {
+        return None;
+    }
+    let has_friendly_host = facts.legal_targets(state).iter().any(|target| {
+        matches!(target, TargetRef::Object(id) if state.objects.get(id).is_some_and(|host| {
+            !engine::game::players::is_opponent(state, ai_player, host.controller)
+        }))
+    });
+    (!has_friendly_host).then_some(facts.creature_action)
 }
 
 /// Rank the root beam after validation and gating, retaining already-witnessed
@@ -5125,6 +5151,8 @@ pub(crate) fn deterministic_choice_with_deadline(
     }
     if let Some(action) = resolving_effect_mana_choice(state, ai_player, actions)
         .or_else(|| evoke_variant_choice(state, ai_player))
+        .or_else(|| bestow_variant_choice(state, ai_player))
+        .or_else(|| legend_rule_choice(state, ai_player))
         .or_else(|| {
             crate::policies::graveyard_authority::same_method_announcement(
                 state,
@@ -15988,6 +16016,9 @@ mod tests {
             outcome_template: None,
             visibility: engine::types::ability::VoteVisibility::Open,
             chain_root_targets: Vec::new(),
+            voter_scope: engine::types::ability::VoterScope::ControllerLabels,
+            candidate_filter: None,
+            withdrawn_candidates: Vec::new(),
         }
     }
 
@@ -16436,6 +16467,29 @@ mod tests {
         assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
     }
 
+    /// CR 608.2d: the object-vote fallback skips a candidate that can no longer
+    /// be voted for, which the engine would reject.
+    #[test]
+    fn object_vote_fallback_skips_a_withdrawn_candidate() {
+        let mut state = make_state();
+        let voter = PlayerId(0);
+        let mut vote = vote_choice_for_subject(&state, voter, voter);
+        if let WaitingFor::VoteChoice {
+            candidate_objects,
+            withdrawn_candidates,
+            ..
+        } = &mut vote
+        {
+            *candidate_objects = [ObjectId(11), ObjectId(12)].into_iter().collect();
+            *withdrawn_candidates = vec![0];
+        }
+        state.waiting_for = vote;
+        assert!(matches!(
+            fallback_action_default(&state),
+            Some(GameAction::SubmitVoteCandidate { candidate_index: 1 })
+        ));
+    }
+
     /// A classic vote (`actor == player`) keeps the pre-existing "first
     /// option" fallback — the friend-or-foe heuristic must not leak into
     /// Council's-dilemma votes.
@@ -16460,6 +16514,9 @@ mod tests {
             outcome_template: None,
             visibility: engine::types::ability::VoteVisibility::Open,
             chain_root_targets: Vec::new(),
+            voter_scope: engine::types::ability::VoterScope::AllPlayers,
+            candidate_filter: None,
+            withdrawn_candidates: Vec::new(),
         };
         let action = fallback_action_default(&state).expect("fallback returns an action");
         assert!(
@@ -19772,10 +19829,11 @@ mod tests {
             assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
             assert!(state
                 .counter_added_this_turn
+                .entries()
                 .iter()
-                .any(|record| record.object_id == recipient
-                    && record.counter_type == CounterType::Minus1Minus1
-                    && record.count == 2));
+                .any(|entry| entry.record.object_id == recipient
+                    && entry.record.counter_type == CounterType::Minus1Minus1
+                    && entry.record.count == 2));
         } else {
             assert_eq!(state.objects[&recipient].zone, Zone::Battlefield);
             assert_eq!(state.players[1].life, 0);

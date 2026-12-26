@@ -84,7 +84,6 @@ const wasm = vi.hoisted(() => ({
   local_fifo_build_llm_requests: vi.fn(),
   local_fifo_resolve_llm_pick: vi.fn(),
   local_fifo_view: vi.fn(),
-  local_fifo_pick_log: vi.fn(),
   // draft-core's workspace operations, served by contract-faithful fakes
   // (installed in beforeEach) through the real adapter's JSON boundary.
   resolve_workspace_policy: vi.fn((_json: string): unknown => null),
@@ -5172,14 +5171,6 @@ describe("draft store workspace authority", () => {
         useDraftStore.getState().editSubmittedDeck();
         expect(useDraftStore.getState().phase).toBe("launching");
       });
-    });
-
-    it("reads_the_pick_log_through_its_owner", async () => {
-      await resumeFifo();
-      const log = [{ pack_number: 0, pick_number: 0, offered: [card("a")], picked_card_instance_ids: ["a"] }];
-      wasm.local_fifo_pick_log.mockReturnValue(log);
-      await expect(useDraftStore.getState().loadPickLog()).resolves.toEqual(log);
-      expect(wasm.local_fifo_pick_log).toHaveBeenCalledExactlyOnceWith(7);
     });
 
     it.each([false, true])("freezes the accepted deck through a stale workspace and checks retry rows (next=%s)", async (next) => {

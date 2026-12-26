@@ -1651,22 +1651,6 @@ fn submit_deck_inner(
     })
 }
 
-/// The local human's pick log (`draft_core::pick_log::pick_log`), refused until
-/// the draft is over (CR 905.1c).
-#[wasm_bindgen]
-pub fn pick_log() -> Result<JsValue, JsValue> {
-    with_draft_inner(session_pick_log)
-        .map(|log| to_js(&log))
-        .map_err(|error| JsValue::from_str(&error))
-}
-
-/// The pick log both local runtimes publish.
-fn session_pick_log(
-    session: &DraftSession,
-) -> Result<Vec<draft_core::pick_log::DraftPickLogEntry>, String> {
-    draft_core::pick_log::pick_log(session).map_err(|e| format!("Pick log unavailable: {e}"))
-}
-
 fn parse_copy_selection(json: Option<&str>) -> Result<Option<Vec<Option<String>>>, String> {
     let Some(json) = json else {
         return Ok(None);
@@ -3898,15 +3882,6 @@ fn local_fifo_submit_deck_inner(
         .map_err(deck_submission_message)?;
         Ok(filter_for_player(session, LOCAL_HUMAN_SEAT))
     })
-}
-
-/// The local human's pick log, as [`pick_log`] publishes it for the legacy
-/// runtime.
-#[wasm_bindgen]
-pub fn local_fifo_pick_log(owner: u32) -> Result<JsValue, JsValue> {
-    with_local_fifo_inner(LocalOwner::from_raw(owner), session_pick_log)
-        .map(|log| to_js(&log))
-        .map_err(|error| JsValue::from_str(&error))
 }
 
 /// Auto-suggest a playable Limited deck from the local human's pool, as
@@ -11514,21 +11489,24 @@ mod local_fifo_runtime_tests {
         .expect("a solo run's deck may be revised");
         assert_eq!(revised.status, DraftStatus::Complete);
         assert_eq!(revised.submitted_main_deck.unwrap().len(), 41);
-        let log = with_local_fifo_inner(restored.owner, session_pick_log).unwrap();
+        // The revised run still publishes its draft log (every seat, now that
+        // the draft is complete), and seat 0's picks are its pool in order.
+        let log = revised.draft_log.expect("a completed draft keeps its log");
         let picked: Vec<_> = log
+            .seats
             .iter()
-            .flat_map(|entry| {
-                entry.offered.iter().filter_map(|item| {
-                    (item.selection == draft_core::pick_log::PickLogCardSelection::Picked)
-                        .then_some(&item.card.instance_id)
-                })
-            })
+            .find(|seat| seat.seat_index == 0)
+            .expect("seat 0 has a log")
+            .packs
+            .iter()
+            .flat_map(|pack| &pack.picks)
+            .flat_map(|pick| pick.picked_instance_ids.clone())
             .collect();
         assert_eq!(
             picked,
             end.pool
                 .iter()
-                .map(|card| &card.instance_id)
+                .map(|card| card.instance_id.clone())
                 .collect::<Vec<_>>()
         );
         reset();

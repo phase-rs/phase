@@ -12,6 +12,7 @@ import type {
   PoolListingProjection,
 } from "../../adapter/draft-adapter";
 import type { CardHoverInfo } from "../card/CardPreview";
+import { draftCardHoverInfo } from "./DraftCardFace";
 import { POOL_GROUP_LABEL_KEYS } from "./poolGroupLabels";
 import {
   activateWorkspaceInstance,
@@ -220,13 +221,12 @@ function ControlledPoolPanel({
   const renderCard = (instanceId: string, card?: DraftCardInstance) => {
     const basic = value.workspace.virtualBasics.find((entry) => entry.instanceId === instanceId);
     const name = card?.name ?? basic?.name ?? instanceId;
-    const sourcePrinting = card === undefined ? undefined : {
-      setCode: card.set_code,
-      collectorNumber: card.collector_number,
-    };
     const zone = value.workspace.placements[instanceId]?.zone ?? "deck";
     const targetZone = zone === "deck" ? "sideboard" : "deck";
-    const preview = { name, sourcePrinting };
+    // A Deck card previews the art the Deck shows it in; a Pool card, the copy opened.
+    const preview: CardHoverInfo = card === undefined
+      ? { name }
+      : { ...draftCardHoverInfo(card), ...(zone === "deck" && { printing: undefined }) };
     return (
       <div
         key={instanceId}
@@ -484,7 +484,7 @@ export function PoolPanel({
                   {group.cards.map(({ card, count }) => (
                     <div
                       key={card.instance_id}
-                      onMouseEnter={onCardHover ? () => onCardHover({ name: card.name, sourcePrinting: { setCode: card.set_code, collectorNumber: card.collector_number } }) : undefined}
+                      onMouseEnter={onCardHover ? () => onCardHover(draftCardHoverInfo(card)) : undefined}
                       onMouseLeave={onCardHover ? () => onCardHover(null) : undefined}
                       className="flex items-center gap-2 rounded-[10px] px-2 py-1 text-xs transition-colors hover:bg-white/5"
                     >

@@ -15,7 +15,6 @@ import {
   sameDraftPrompt,
   withDraftEngineOperation,
   type CubeDraftSettings,
-  type DraftPickLogEntry,
   type DraftEngineOperationLease,
   type DraftPlayerView,
   type FifoPromptId,
@@ -285,8 +284,6 @@ interface DraftStoreActions {
   editSubmittedDeck(): void;
   /** Leave the edit and play on with the deck as submitted. */
   discardDeckEdit(): void;
-  /** The human's pick log; refused by the engine until the draft is over. */
-  loadPickLog(): Promise<DraftPickLogEntry[]>;
   setPoolSortMode(mode: PoolSortMode): void;
   togglePoolPanel(): void;
   setDifficulty(difficulty: number): void;
@@ -2613,12 +2610,6 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
       patch: { phase: edit.returnPhase, submittedDeckEdit: null },
       persistence: "skip",
     });
-  },
-
-  loadPickLog: () => {
-    const { runtime } = get();
-    if (!runtime) return Promise.reject(new Error("No draft session"));
-    return withDraftEngineOperation((lease) => lease.quickSession(runtime).pickLog());
   },
 
   setPoolSortMode: (poolSortMode) => { set({ poolSortMode }); schedulePersistence(); },

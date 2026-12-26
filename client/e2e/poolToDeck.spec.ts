@@ -141,7 +141,6 @@ async function startBuilder(page: Page, mode: "Sealed" | "Quick Draft", input: "
     await page.getByRole("button", { name: `Fill the remaining 5 packs with ${SET_NAME}` }).click();
     await page.getByRole("button", { name: "Start Sealed", exact: true }).click();
     await page.getByRole("button", { name: "Open all packs", exact: true }).click();
-    await page.getByRole("button", { name: "View your pool", exact: true }).click();
     await page.getByRole("button", { name: "Build deck", exact: true }).click();
   } else {
     await page.getByRole("button", { name: "Start Draft", exact: true }).click();
@@ -256,14 +255,13 @@ test("a solo Quick Draft samples hands, reviews its picks and revises its deck a
   await expect(hand).toHaveCount(7);
   await page.keyboard.press("Escape");
 
-  await page.getByRole("button", { name: "Pick Log", exact: true }).click();
-  const log = page.getByRole("dialog", { name: "Draft pick log" });
-  await expect(log.getByRole("option")).toHaveCount(CARDS_PER_BOOSTER * 3);
-  const firstPack = log.getByRole("list", { name: "Pack 1, pick 1" });
-  await expect(firstPack.getByRole("listitem")).toHaveCount(CARDS_PER_BOOSTER);
-  await expect(firstPack.locator("[data-picked]")).toContainText("Picked");
-  await expect(firstPack.locator("[data-picked]").getByText(NONBASIC, { exact: true })
-    .or(firstPack.locator("[data-picked]").getByRole("img", { name: NONBASIC }))).toBeVisible();
+  await page.getByRole("button", { name: "Draft Log", exact: true }).click();
+  const log = page.getByRole("dialog", { name: "Draft Log" });
+  await expect(log.locator("[data-draft-log-card]")).toHaveCount(CARDS_PER_BOOSTER);
+  await expect(log.locator('[data-draft-log-picked="true"]')).toContainText(NONBASIC);
+  const download = page.waitForEvent("download");
+  await log.getByRole("button", { name: "Save log", exact: true }).click();
+  expect((await download).suggestedFilename()).toBe("draft-log.txt");
   await page.keyboard.press("Escape");
 
   await page.getByRole("button", { name: "Submit Deck", exact: true }).click();

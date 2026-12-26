@@ -16,7 +16,6 @@ const wasm = vi.hoisted(() => ({
   local_fifo_resolve_llm_pick: vi.fn(),
   local_fifo_suggest_deck: vi.fn(),
   local_fifo_suggest_lands: vi.fn(),
-  local_fifo_pick_log: vi.fn(),
   project_pool_listing: vi.fn(),
   card_database_loaded: vi.fn(() => false),
   local_fifo_bot_deck: vi.fn(),
@@ -820,7 +819,6 @@ describe("local runtime restoration", () => {
     ["localFifoSubmitDeck with a copy selection", "local_fifo_submit_deck", (lease) =>
       lease.localFifoSubmitDeck(holderOwner, ["Island"], [], 5, null, ["Island"])],
     ["localFifoSuggestDeck", "local_fifo_suggest_deck", (lease) => lease.localFifoSuggestDeck(holderOwner)],
-    ["localFifoPickLog", "local_fifo_pick_log", (lease) => lease.localFifoPickLog(holderOwner)],
     ["localFifoSuggestLands", "local_fifo_suggest_lands", (lease) =>
       lease.localFifoSuggestLands(holderOwner, ["Island"])],
     ["localFifoBotDeck", "local_fifo_bot_deck", (lease) => lease.localFifoBotDeck(holderOwner, 1)],

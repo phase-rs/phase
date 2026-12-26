@@ -3,7 +3,6 @@ pub mod cube;
 pub mod extraction;
 pub mod pack_generator;
 pub mod pack_source;
-pub mod pick_log;
 pub mod pick_pass;
 pub mod sample_hand;
 pub mod session;

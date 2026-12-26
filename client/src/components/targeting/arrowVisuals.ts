@@ -1,5 +1,7 @@
 /** An arrow that steps back while the player looks closely at another card's. */
 export const ARROW_DIMMED_OPACITY = 0.3;
+/** An arrow of a spell or ability that waits below another on the stack. */
+export const ARROW_WAITING_OPACITY = 0.35;
 
 /** What the pointer or keyboard focus currently rests on. A stack entry carries
  *  both `data-stack-entry` and `data-object-id`, and both resolve to the object

@@ -2,7 +2,7 @@ import type { GameState } from "../adapter/types.ts";
 import type { AnimationEvent, AnimationStep, StepEffect } from "./types.ts";
 import type { CardPose } from "../components/animation/cardVfx/cardAnchors.ts";
 
-export type BoardFlightMode = "cast" | "resolve-permanent" | "resolve-spell" | "stack-transfer";
+export type BoardFlightMode = "cast" | "resolve-permanent" | "resolve-spell" | "stack-transfer" | "activation-copy";
 
 export interface BoardFlightWash {
   startMs: number;
@@ -45,6 +45,8 @@ export function boardFlightWashAmount(now: number, wash: BoardFlightWash): numbe
 export const BOARD_CAST_MS = 260;
 export const BOARD_STACK_SLIDE_MS = 180;
 export const BOARD_LAND_MS = 280;
+/** An activated permanent's copy travels straight, on the same curve as a cast. */
+export const ACTIVATION_COPY_MS = 264;
 export const BOARD_LAND_PRESS_MS = 110;
 /** The still highlight an arrival gets where motion is reduced or quality is minimal. */
 export const BOARD_ARRIVAL_FLASH_MS = 400;
@@ -57,6 +59,7 @@ export function boardFlightMs(mode: BoardFlightMode): number {
   switch (mode) {
     case "cast": return BOARD_CAST_MS;
     case "resolve-permanent": return BOARD_LAND_MS;
+    case "activation-copy": return ACTIVATION_COPY_MS;
     case "resolve-spell":
     case "stack-transfer": return BOARD_SPELL_FADE_MS;
   }
@@ -113,8 +116,10 @@ export function boardFlightFrame(
   mode: BoardFlightMode, from: CardPose, to: CardPose, elapsed: number, duration: number, pressMs: number,
 ) {
   const t = Math.min(1, elapsed / duration);
+  const straight = mode === "activation-copy";
+  // A slow start: after a short delay past the first paint, the card is still near its source.
   const progress = t * t * (3 - 2 * t);
-  const swell = Math.sin(Math.PI * t);
+  const swell = straight ? 0 : Math.sin(Math.PI * t);
   const lift = mode === "cast" ? 22 : mode === "resolve-permanent" ? 16 : 0;
   const tilt = mode === "cast" ? 2 : mode === "resolve-permanent" ? -2 : 0;
   const turn = ((to.angleDeg - from.angleDeg + 540) % 360) - 180;
