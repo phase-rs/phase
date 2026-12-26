@@ -2028,10 +2028,28 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             reveal: _,
             destination: _,
             source_pool: _,
+            selection_constraint,
+            opponent_choice: _,
         } => {
             let mut acc = Axes::NONE;
             acc = acc.or(scan_target_filter(filter, target_ctx, mode));
             acc = acc.or(scan_quantity_expr(count, mode));
+            match selection_constraint {
+                SearchSelectionConstraint::MatchEachFilter { filters } => {
+                    for f in filters {
+                        acc = acc.or(scan_target_filter(f, target_ctx, mode));
+                    }
+                }
+                SearchSelectionConstraint::None
+                | SearchSelectionConstraint::SharesQualities {
+                    qualities: _,
+                    relation: _,
+                }
+                | SearchSelectionConstraint::TotalManaValue {
+                    comparator: _,
+                    value: _,
+                } => {}
+            }
             acc
         }
         // CR 400.11b: identical scan shape to `SearchOutsideGame` — the only

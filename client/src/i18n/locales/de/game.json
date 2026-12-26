@@ -1710,8 +1710,11 @@
     },
     "outsideGame": {
       "title": "Aus dem Sideboard wählen",
+      "titleRevealed": "Aus aufgedeckten Karten wählen",
       "subtitleExact": "Wähle {{count}}",
-      "subtitleUpTo": "Wähle bis zu {{count}}"
+      "subtitleUpTo": "Wähle bis zu {{count}}",
+      "subtitleDifferentNames": "Wähle {{count}} mit unterschiedlichen Namen",
+      "subtitleUpToDifferentNames": "Wähle bis zu {{count}} mit unterschiedlichen Namen"
     },
     "chooseFromZone": {
       "title": "Karten wählen",
@@ -3029,6 +3032,7 @@
   "outsideGame": {
     "fromExile": "Aus dem Exil",
     "fromCompanion": "Als Gefährte",
+    "fromBasicLandSupply": "Aus dem Standardland-Vorrat",
     "fromSideboard": "Aus dem Sideboard",
     "fromBoosterPack": "Aus einem {{setCode}}-Booster",
     "fromCubeBoosterPack": "Aus einem Cube-Booster"

@@ -342,6 +342,32 @@ fn scan_distinct_qualities_constraint(lower: &str) -> Option<SearchSelectionCons
         .map(|(constraint, _)| constraint)
 }
 
+/// CR 608.2c + CR 201.2b: Parse a full distinct-qualities selection restriction
+/// ("with different names", "that have different ...", "that don't share ...
+/// with each other") using pure nom combinators. Callers wrap in
+/// `all_consuming` when unrecognized post-owner qualifiers must fail closed.
+pub(super) fn parse_distinct_qualities_constraint_all_consuming(
+    input: &str,
+) -> OracleResult<'_, SearchSelectionConstraint> {
+    alt((
+        preceded(tag("with different "), parse_quality_list_constraint),
+        preceded(tag("that have different "), parse_quality_list_constraint),
+        preceded(
+            tag("that each have different "),
+            parse_quality_list_constraint,
+        ),
+        preceded(
+            tag("that don't share "),
+            parse_each_other_quality_constraint,
+        ),
+        preceded(
+            tag("that do not share "),
+            parse_each_other_quality_constraint,
+        ),
+    ))
+    .parse(input)
+}
+
 fn parse_quality_list_constraint(
     input: &str,
 ) -> Result<(&str, SearchSelectionConstraint), nom::Err<OracleError<'_>>> {

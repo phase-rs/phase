@@ -1710,8 +1710,11 @@
     },
     "outsideGame": {
       "title": "Choisir depuis la réserve",
+      "titleRevealed": "Choisir parmi les cartes révélées",
       "subtitleExact": "Choisissez {{count}}",
-      "subtitleUpTo": "Choisissez jusqu'à {{count}}"
+      "subtitleUpTo": "Choisissez jusqu'à {{count}}",
+      "subtitleDifferentNames": "Choisissez {{count}} avec des noms différents",
+      "subtitleUpToDifferentNames": "Choisissez jusqu'à {{count}} avec des noms différents"
     },
     "chooseFromZone": {
       "title": "Choisir des cartes",
@@ -3029,6 +3032,7 @@
   "outsideGame": {
     "fromExile": "Depuis l'exil",
     "fromCompanion": "Depuis le compagnon",
+    "fromBasicLandSupply": "Depuis la réserve de terrains de base",
     "fromSideboard": "Depuis la réserve",
     "fromBoosterPack": "D'un booster {{setCode}}",
     "fromCubeBoosterPack": "D'un booster du cube"

@@ -1710,8 +1710,11 @@
     },
     "outsideGame": {
       "title": "Scegli dalla sideboard",
+      "titleRevealed": "Scegli tra le carte rivelate",
       "subtitleExact": "Scegli {{count}}",
-      "subtitleUpTo": "Scegli fino a {{count}}"
+      "subtitleUpTo": "Scegli fino a {{count}}",
+      "subtitleDifferentNames": "Scegli {{count}} con nomi diversi",
+      "subtitleUpToDifferentNames": "Scegli fino a {{count}} con nomi diversi"
     },
     "chooseFromZone": {
       "title": "Scegli carte",
@@ -3029,6 +3032,7 @@
   "outsideGame": {
     "fromExile": "Dall'esilio",
     "fromCompanion": "Dal compagno",
+    "fromBasicLandSupply": "Dalla riserva di terre base",
     "fromSideboard": "Dalla sideboard",
     "fromBoosterPack": "Da una busta {{setCode}}",
     "fromCubeBoosterPack": "Da una busta del cube"

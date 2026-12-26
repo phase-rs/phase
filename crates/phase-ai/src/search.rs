@@ -2320,20 +2320,56 @@ pub fn fallback_action(
                 .copied()
                 .collect(),
         }),
-        WaitingFor::OutsideGameChoice { choices, count, .. } => {
-            // CR 400.11 + CR 406.3: Take the first `count` available picks
-            // across the unified sideboard + face-up-exile pool. Sideboard
-            // entries can be picked up to their remaining `count`; face-up
-            // exile entries are unique objects (count fixed at 1) per the
-            // resolver. The selection wire format is one discriminated
-            // `OutsideGameSelection` per pick.
+        WaitingFor::OutsideGameChoice {
+            choices,
+            count,
+            up_to,
+            constraint,
+            ..
+        } => {
+            // CR 400.11 + CR 406.3 + CR 201.2b + CR 709.4a: Take the first `count`
+            // legal picks across the unified outside-game pool. When the constraint
+            // forbids sharing a name, track ALL names each entry carries (both
+            // halves of an off-stack split card), take at most one copy per entry,
+            // and fall back to `ai_support::legal_actions` whenever greedy
+            // selection ends under-sized (`!up_to && len < count`) or violates the
+            // constraint.
+            use engine::types::ability::{
+                SearchSelectionConstraint, SharedQuality, SharedQualityRelation,
+            };
             use engine::types::actions::OutsideGameSelection;
             use engine::types::game_state::OutsideGameChoiceSource;
-            let selections: Vec<OutsideGameSelection> = choices
-                .iter()
-                .flat_map(|choice| {
-                    let count = choice.count as usize;
-                    (0..count).map(move |_| match &choice.source {
+            let distinct_names = matches!(
+                constraint,
+                SearchSelectionConstraint::SharesQualities {
+                    qualities,
+                    relation: SharedQualityRelation::DoesNotShare,
+                } if qualities.contains(&SharedQuality::Name)
+            );
+            let mut seen_names: std::collections::HashSet<String> =
+                std::collections::HashSet::new();
+            let mut selections: Vec<OutsideGameSelection> = Vec::with_capacity(*count);
+            'outer: for choice in choices {
+                if distinct_names {
+                    let Some(names) =
+                        engine::game::effects::search_outside_game::entry_name_values(
+                            state, choice,
+                        )
+                    else {
+                        continue;
+                    };
+                    if names.is_empty() || names.iter().any(|name| seen_names.contains(name)) {
+                        continue;
+                    }
+                    seen_names.extend(names);
+                }
+                let copies = if distinct_names {
+                    (choice.count as usize).min(1)
+                } else {
+                    choice.count as usize
+                };
+                for _ in 0..copies {
+                    selections.push(match &choice.source {
                         OutsideGameChoiceSource::Sideboard {
                             sideboard_index, ..
                         } => OutsideGameSelection::Sideboard {
@@ -2354,11 +2390,32 @@ pub fn fallback_action(
                         OutsideGameChoiceSource::Companion { .. } => {
                             OutsideGameSelection::Companion
                         }
-                    })
-                })
-                .take(*count)
-                .collect();
-            Some(GameAction::ChooseOutsideGameCards { selections })
+                        // MTR 7.2 + CR 305.6: Limited basic-land supply.
+                        OutsideGameChoiceSource::LimitedBasicLand { land_type, .. } => {
+                            OutsideGameSelection::LimitedBasicLand {
+                                land_type: *land_type,
+                            }
+                        }
+                    });
+                    if selections.len() == *count {
+                        break 'outer;
+                    }
+                }
+            }
+            if (*up_to || selections.len() == *count)
+                && engine::game::effects::search_outside_game::selection_satisfies_constraint(
+                    state,
+                    choices,
+                    &selections,
+                    constraint,
+                )
+            {
+                Some(GameAction::ChooseOutsideGameCards { selections })
+            } else {
+                engine::ai_support::legal_actions(state)
+                    .into_iter()
+                    .find(|a| matches!(a, GameAction::ChooseOutsideGameCards { .. }))
+            }
         }
 
         // Sylvan Library-style choices: topdeck the required cards rather than
@@ -9000,6 +9057,471 @@ mod tests {
             applied.waiting_for,
             WaitingFor::Priority { player: P0 }
         ));
+    }
+
+    /// VM-9: `fallback_action` on a constrained distinct-names `OutsideGameChoice`
+    /// with 4 copies of the first sideboard entry must NOT pick two copies of the
+    /// same card; it selects `[Doom Blade, Dark Ritual]` and passes `apply_as_current`.
+    #[test]
+    fn fallback_outside_game_distinct_names_skips_duplicate_copies() {
+        use engine::game::deck_loading::DeckEntry;
+        use engine::types::ability::{
+            Chooser, SearchSelectionConstraint, SharedQuality, SharedQualityRelation,
+        };
+        use engine::types::actions::OutsideGameSelection;
+        use engine::types::card::CardFace;
+        use engine::types::game_state::{
+            OutsideGameChoiceEntry, OutsideGameChoiceSource, OutsideGameChoiceStage,
+            OutsideGameSelectionMode, PlayerDeckPool,
+        };
+        use std::sync::Arc;
+
+        let doom = CardFace {
+            name: "Doom Blade".to_string(),
+            ..Default::default()
+        };
+        let ritual = CardFace {
+            name: "Dark Ritual".to_string(),
+            ..Default::default()
+        };
+        let mut state = GameState::new_two_player(42);
+        state.deck_pools = vec![PlayerDeckPool {
+            player: P0,
+            current_sideboard: Arc::new(vec![
+                DeckEntry {
+                    card: doom.clone(),
+                    count: 4,
+                },
+                DeckEntry {
+                    card: ritual.clone(),
+                    count: 1,
+                },
+            ]),
+            ..Default::default()
+        }];
+        state.waiting_for = WaitingFor::OutsideGameChoice {
+            player: P0,
+            source_id: ObjectId(1),
+            choices: vec![
+                OutsideGameChoiceEntry {
+                    source: OutsideGameChoiceSource::Sideboard {
+                        sideboard_index: 0,
+                        card: doom,
+                    },
+                    count: 4,
+                    name: "Doom Blade".to_string(),
+                    max_selectable: None,
+                    conflict_keys: Vec::new(),
+                },
+                OutsideGameChoiceEntry {
+                    source: OutsideGameChoiceSource::Sideboard {
+                        sideboard_index: 1,
+                        card: ritual,
+                    },
+                    count: 1,
+                    name: "Dark Ritual".to_string(),
+                    max_selectable: None,
+                    conflict_keys: Vec::new(),
+                },
+            ],
+            count: 2,
+            reveal: true,
+            up_to: false,
+            destination: Zone::Hand,
+            constraint: SearchSelectionConstraint::SharesQualities {
+                qualities: vec![SharedQuality::Name],
+                relation: SharedQualityRelation::DoesNotShare,
+            },
+            stage: OutsideGameChoiceStage::RevealForSubsetChoice {
+                chooser: Chooser::Opponent,
+                choose_count: 1,
+            },
+            selection_mode: OutsideGameSelectionMode::DifferentNames,
+        };
+
+        let action =
+            fallback_action_default(&state).expect("distinct-names fallback must be issued");
+        assert_eq!(
+            action,
+            GameAction::ChooseOutsideGameCards {
+                selections: vec![
+                    OutsideGameSelection::Sideboard { sideboard_index: 0 },
+                    OutsideGameSelection::Sideboard { sideboard_index: 1 },
+                ],
+            }
+        );
+        let mut applied = state;
+        engine::game::engine::apply_as_current(&mut applied, action)
+            .expect("distinct-names fallback must be accepted by the engine");
+        assert!(matches!(
+            applied.waiting_for,
+            WaitingFor::OutsideGameChoice {
+                player: P1,
+                count: 1,
+                stage: OutsideGameChoiceStage::ChooseRevealedSubset { owner: P0 },
+                ..
+            }
+        ));
+    }
+
+    /// F2 (CR 709.4a + CR 201.2b): `fallback_action` on `[Fire, Ice, Dark Ritual]`
+    /// must recognize that `Fire` and `Ice` both carry `off_stack_names = ["Fire", "Ice"]`
+    /// and therefore share names; it picks `[Fire, Dark Ritual]` and applies cleanly.
+    #[test]
+    fn fallback_outside_game_skips_same_split_card_halves_for_distinct_names() {
+        use engine::game::deck_loading::DeckEntry;
+        use engine::types::ability::{
+            Chooser, SearchSelectionConstraint, SharedQuality, SharedQualityRelation,
+        };
+        use engine::types::actions::OutsideGameSelection;
+        use engine::types::card::{CardFace, CardMetadata};
+        use engine::types::game_state::{
+            OutsideGameChoiceEntry, OutsideGameChoiceSource, OutsideGameChoiceStage,
+            OutsideGameSelectionMode, PlayerDeckPool,
+        };
+        use std::sync::Arc;
+
+        let split_names = vec!["Fire".to_string(), "Ice".to_string()];
+        let fire = CardFace {
+            name: "Fire".to_string(),
+            metadata: CardMetadata {
+                off_stack_names: split_names.clone(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let ice = CardFace {
+            name: "Ice".to_string(),
+            metadata: CardMetadata {
+                off_stack_names: split_names,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let ritual = CardFace {
+            name: "Dark Ritual".to_string(),
+            ..Default::default()
+        };
+        let mut state = GameState::new_two_player(42);
+        state.deck_pools = vec![PlayerDeckPool {
+            player: P0,
+            current_sideboard: Arc::new(vec![
+                DeckEntry {
+                    card: fire.clone(),
+                    count: 1,
+                },
+                DeckEntry {
+                    card: ice.clone(),
+                    count: 1,
+                },
+                DeckEntry {
+                    card: ritual.clone(),
+                    count: 1,
+                },
+            ]),
+            ..Default::default()
+        }];
+        state.waiting_for = WaitingFor::OutsideGameChoice {
+            player: P0,
+            source_id: ObjectId(1),
+            choices: vec![
+                OutsideGameChoiceEntry {
+                    source: OutsideGameChoiceSource::Sideboard {
+                        sideboard_index: 0,
+                        card: fire,
+                    },
+                    count: 1,
+                    name: "Fire".to_string(),
+                    max_selectable: Some(1),
+                    conflict_keys: vec!["Name:fire".to_string(), "Name:ice".to_string()],
+                },
+                OutsideGameChoiceEntry {
+                    source: OutsideGameChoiceSource::Sideboard {
+                        sideboard_index: 1,
+                        card: ice,
+                    },
+                    count: 1,
+                    name: "Ice".to_string(),
+                    max_selectable: Some(1),
+                    conflict_keys: vec!["Name:fire".to_string(), "Name:ice".to_string()],
+                },
+                OutsideGameChoiceEntry {
+                    source: OutsideGameChoiceSource::Sideboard {
+                        sideboard_index: 2,
+                        card: ritual,
+                    },
+                    count: 1,
+                    name: "Dark Ritual".to_string(),
+                    max_selectable: Some(1),
+                    conflict_keys: vec!["Name:dark ritual".to_string()],
+                },
+            ],
+            count: 2,
+            reveal: true,
+            up_to: false,
+            destination: Zone::Hand,
+            constraint: SearchSelectionConstraint::SharesQualities {
+                qualities: vec![SharedQuality::Name],
+                relation: SharedQualityRelation::DoesNotShare,
+            },
+            stage: OutsideGameChoiceStage::RevealForSubsetChoice {
+                chooser: Chooser::Opponent,
+                choose_count: 1,
+            },
+            selection_mode: OutsideGameSelectionMode::DifferentNames,
+        };
+
+        let action = fallback_action_default(&state)
+            .expect("split-card distinct-names fallback must be issued");
+        assert_eq!(
+            action,
+            GameAction::ChooseOutsideGameCards {
+                selections: vec![
+                    OutsideGameSelection::Sideboard { sideboard_index: 0 },
+                    OutsideGameSelection::Sideboard { sideboard_index: 2 },
+                ],
+            }
+        );
+        let mut applied = state;
+        engine::game::engine::apply_as_current(&mut applied, action)
+            .expect("split-card fallback [Fire, Dark Ritual] must be accepted by engine");
+    }
+
+    /// F2 (CR 709.4a + CR 201.2b): When greedy selection ends under-sized
+    /// (`selections.len() < count` with `up_to: false`) or hits a multi-value
+    /// dead end, `fallback_action` must fall through to `legal_actions(state)`
+    /// rather than returning an illegal under-sized selection.
+    #[test]
+    fn fallback_outside_game_falls_through_when_greedy_pick_dead_ends_under_sized() {
+        use engine::game::deck_loading::DeckEntry;
+        use engine::types::ability::{
+            Chooser, SearchSelectionConstraint, SharedQuality, SharedQualityRelation,
+        };
+        use engine::types::actions::OutsideGameSelection;
+        use engine::types::card::{CardFace, CardMetadata};
+        use engine::types::card_type::{CardType, CoreType};
+        use engine::types::game_state::{
+            OutsideGameChoiceEntry, OutsideGameChoiceSource, OutsideGameChoiceStage,
+            OutsideGameSelectionMode, PlayerDeckPool,
+        };
+        use std::sync::Arc;
+
+        // Case A: Real printed `[Bind // Liberate, Bind, Liberate]` with
+        // `DoesNotShare([Name]), count: 2, up_to: false`. Greedy picks
+        // `Bind // Liberate` (recording both "bind" and "liberate"), skips
+        // `Bind` and `Liberate`, and ends with len == 1 < 2. The
+        // `(*up_to || selections.len() == *count)` guard forces fallthrough to
+        // `legal_actions`, yielding `[Bind, Liberate]`.
+        let bind_liberate = CardFace {
+            name: "Bind".to_string(),
+            metadata: CardMetadata {
+                off_stack_names: vec!["Bind".to_string(), "Liberate".to_string()],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let bind = CardFace {
+            name: "Bind".to_string(),
+            ..Default::default()
+        };
+        let liberate = CardFace {
+            name: "Liberate".to_string(),
+            ..Default::default()
+        };
+        let mut state_a = GameState::new_two_player(42);
+        state_a.deck_pools = vec![PlayerDeckPool {
+            player: P0,
+            current_sideboard: Arc::new(vec![
+                DeckEntry {
+                    card: bind_liberate.clone(),
+                    count: 1,
+                },
+                DeckEntry {
+                    card: bind.clone(),
+                    count: 1,
+                },
+                DeckEntry {
+                    card: liberate.clone(),
+                    count: 1,
+                },
+            ]),
+            ..Default::default()
+        }];
+        state_a.waiting_for = WaitingFor::OutsideGameChoice {
+            player: P0,
+            source_id: ObjectId(1),
+            choices: vec![
+                OutsideGameChoiceEntry {
+                    source: OutsideGameChoiceSource::Sideboard {
+                        sideboard_index: 0,
+                        card: bind_liberate,
+                    },
+                    count: 1,
+                    name: "Bind".to_string(),
+                    max_selectable: Some(1),
+                    conflict_keys: vec!["Name:bind".to_string(), "Name:liberate".to_string()],
+                },
+                OutsideGameChoiceEntry {
+                    source: OutsideGameChoiceSource::Sideboard {
+                        sideboard_index: 1,
+                        card: bind,
+                    },
+                    count: 1,
+                    name: "Bind".to_string(),
+                    max_selectable: Some(1),
+                    conflict_keys: vec!["Name:bind".to_string()],
+                },
+                OutsideGameChoiceEntry {
+                    source: OutsideGameChoiceSource::Sideboard {
+                        sideboard_index: 2,
+                        card: liberate,
+                    },
+                    count: 1,
+                    name: "Liberate".to_string(),
+                    max_selectable: Some(1),
+                    conflict_keys: vec!["Name:liberate".to_string()],
+                },
+            ],
+            count: 2,
+            reveal: true,
+            up_to: false,
+            destination: Zone::Hand,
+            constraint: SearchSelectionConstraint::SharesQualities {
+                qualities: vec![SharedQuality::Name],
+                relation: SharedQualityRelation::DoesNotShare,
+            },
+            stage: OutsideGameChoiceStage::RevealForSubsetChoice {
+                chooser: Chooser::Opponent,
+                choose_count: 1,
+            },
+            selection_mode: OutsideGameSelectionMode::DifferentNames,
+        };
+        let action_a = fallback_action_default(&state_a)
+            .expect("under-sized greedy Name dead-end must fall through to legal_actions");
+        assert_eq!(
+            action_a,
+            GameAction::ChooseOutsideGameCards {
+                selections: vec![
+                    OutsideGameSelection::Sideboard { sideboard_index: 1 },
+                    OutsideGameSelection::Sideboard { sideboard_index: 2 },
+                ],
+            }
+        );
+        let mut applied_a = state_a;
+        engine::game::engine::apply_as_current(&mut applied_a, action_a)
+            .expect("fallthrough [Bind, Liberate] must be accepted by engine");
+
+        // Case B: Real printed `[Dryad Arbor (Land Creature), Forest (Land), Grizzly Bears (Creature)]`
+        // with `DoesNotShare([CardType]), count: 2, up_to: false`.
+        let dryad_arbor = CardFace {
+            name: "Dryad Arbor".to_string(),
+            card_type: CardType {
+                core_types: vec![CoreType::Land, CoreType::Creature],
+                subtypes: vec!["Forest".to_string(), "Dryad".to_string()],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let forest = CardFace {
+            name: "Forest".to_string(),
+            card_type: CardType {
+                core_types: vec![CoreType::Land],
+                subtypes: vec!["Forest".to_string()],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let bears = CardFace {
+            name: "Grizzly Bears".to_string(),
+            card_type: CardType {
+                core_types: vec![CoreType::Creature],
+                subtypes: vec!["Bear".to_string()],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut state_b = GameState::new_two_player(42);
+        state_b.deck_pools = vec![PlayerDeckPool {
+            player: P0,
+            current_sideboard: Arc::new(vec![
+                DeckEntry {
+                    card: dryad_arbor.clone(),
+                    count: 1,
+                },
+                DeckEntry {
+                    card: forest.clone(),
+                    count: 1,
+                },
+                DeckEntry {
+                    card: bears.clone(),
+                    count: 1,
+                },
+            ]),
+            ..Default::default()
+        }];
+        state_b.waiting_for = WaitingFor::OutsideGameChoice {
+            player: P0,
+            source_id: ObjectId(2),
+            choices: vec![
+                OutsideGameChoiceEntry {
+                    source: OutsideGameChoiceSource::Sideboard {
+                        sideboard_index: 0,
+                        card: dryad_arbor,
+                    },
+                    count: 1,
+                    name: "Dryad Arbor".to_string(),
+                    max_selectable: Some(1),
+                    conflict_keys: vec![
+                        "CardType:creature".to_string(),
+                        "CardType:land".to_string(),
+                    ],
+                },
+                OutsideGameChoiceEntry {
+                    source: OutsideGameChoiceSource::Sideboard {
+                        sideboard_index: 1,
+                        card: forest,
+                    },
+                    count: 1,
+                    name: "Forest".to_string(),
+                    max_selectable: Some(1),
+                    conflict_keys: vec!["CardType:land".to_string()],
+                },
+                OutsideGameChoiceEntry {
+                    source: OutsideGameChoiceSource::Sideboard {
+                        sideboard_index: 2,
+                        card: bears,
+                    },
+                    count: 1,
+                    name: "Grizzly Bears".to_string(),
+                    max_selectable: Some(1),
+                    conflict_keys: vec!["CardType:creature".to_string()],
+                },
+            ],
+            count: 2,
+            reveal: true,
+            up_to: false,
+            destination: Zone::Hand,
+            constraint: SearchSelectionConstraint::SharesQualities {
+                qualities: vec![SharedQuality::CardType],
+                relation: SharedQualityRelation::DoesNotShare,
+            },
+            stage: OutsideGameChoiceStage::Direct,
+            selection_mode: OutsideGameSelectionMode::Standard,
+        };
+        let action_b = fallback_action_default(&state_b)
+            .expect("Dryad Arbor multi-type dead-end must fall through to legal_actions");
+        assert_eq!(
+            action_b,
+            GameAction::ChooseOutsideGameCards {
+                selections: vec![
+                    OutsideGameSelection::Sideboard { sideboard_index: 1 },
+                    OutsideGameSelection::Sideboard { sideboard_index: 2 },
+                ],
+            }
+        );
+        let mut applied_b = state_b;
+        engine::game::engine::apply_as_current(&mut applied_b, action_b)
+            .expect("fallthrough [Forest, Grizzly Bears] must be accepted by engine");
     }
 
     /// Cancel-01: `fallback_action` in a keyword-activation selection state

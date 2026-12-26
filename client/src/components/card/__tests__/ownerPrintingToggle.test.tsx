@@ -1176,7 +1176,7 @@ describe("owner printing remaining carrier surfaces (group 2)", () => {
       "components/hand/PlayerHand.tsx": 2, "components/hand/MobileHeldHandCard.tsx": 1,
       "components/hud/BattlefieldPeekPopover.tsx": 1, "components/hud/IncomingAttackersPopover.tsx": 1,
       "components/hud/DialogAttachmentCard.tsx": 1, "components/zone/ZoneViewer.tsx": 1,
-      "components/modal/CardChoiceModal.tsx": 22, "components/modal/cardChoice/libraryModals.tsx": 7,
+      "components/modal/CardChoiceModal.tsx": 23, "components/modal/cardChoice/libraryModals.tsx": 7,
       "components/modal/reorder/PlacementOrderStrip.tsx": 1,
       "components/modal/cardChoice/SelectableCardGrid.tsx": 1, "components/modal/RetargetChoiceModal.tsx": 1,
       "components/modal/SeparatePilesModal.tsx": 2, "components/chrome/DebugLibraryViewer.tsx": 1,
@@ -1186,7 +1186,7 @@ describe("owner printing remaining carrier surfaces (group 2)", () => {
       "components/animation/ResolvedAnimationImage.tsx": 1, "components/stack/stackEntryPicture.ts": 1,
       "components/zone/CommandDock.tsx": 1, "components/zone/CommanderCardZone.tsx": 3,
       "components/zone/GraveyardPile.tsx": 1, "components/zone/LibraryPile.tsx": 1,
-      "components/zone/ZoneViewer.tsx": 1, "components/modal/CardChoiceModal.tsx": 20,
+      "components/zone/ZoneViewer.tsx": 1, "components/modal/CardChoiceModal.tsx": 21,
       "components/modal/cardChoice/libraryModals.tsx": 7,
       "components/modal/reorder/PlacementOrderStrip.tsx": 1,
       "components/modal/cardChoice/SelectableCardGrid.tsx": 1, "components/modal/RetargetChoiceModal.tsx": 1,
@@ -1286,7 +1286,10 @@ describe("owner printing remaining carrier surfaces (group 2)", () => {
               const excluded = file === "components/modal/BoosterPackModal.tsx"
                 || file === "pages/GamePage.tsx" && enclosing(node) === "CompanionRevealPrompt"
                 // The pile publication contains only a card name, without an object or printing.
-                || file === "components/modal/SeparatePilesModal.tsx" && enclosing(node) === "renderPublicCard";
+                || file === "components/modal/SeparatePilesModal.tsx" && enclosing(node) === "renderPublicCard"
+                // A card outside the game is published as a card face, without an object or printing.
+                || file === "components/modal/CardChoiceModal.tsx" && enclosing(node) === "OutsideGameModal"
+                  && attr("cardName")?.getText(source) === "cardName={entry.name}";
               if (excluded) exclusions[file] = (exclusions[file] ?? 0) + 1;
               else {
                 images[file] = (images[file] ?? 0) + 1;
@@ -1319,13 +1322,14 @@ describe("owner printing remaining carrier surfaces (group 2)", () => {
     expect(draftCarriers).toEqual(expectedDraftCarriers);
     expect(Object.values(objectHooks).reduce((sum, count) => sum + count, 0)).toBe(19);
     expect(images).toEqual(expectedImages);
-    expect(Object.values(images).reduce((sum, count) => sum + count, 0)).toBe(52);
+    expect(Object.values(images).reduce((sum, count) => sum + count, 0)).toBe(53);
     expect(helpers).toEqual(expectedHelpers);
-    expect(Object.values(helpers).reduce((sum, count) => sum + count, 0)).toBe(40);
+    expect(Object.values(helpers).reduce((sum, count) => sum + count, 0)).toBe(41);
     expect(Object.keys(helpers)).toHaveLength(13);
     expect(exclusions).toEqual({
       "components/modal/BoosterPackModal.tsx": 1,
       "components/modal/SeparatePilesModal.tsx": 1,
+      "components/modal/CardChoiceModal.tsx": 1,
       "pages/GamePage.tsx": 1,
     });
     expect(intermediates).toEqual({ HandCard: 1, ZoneFanCard: 2, DrawerCard: 1, CardTextboxPreview: 4 });

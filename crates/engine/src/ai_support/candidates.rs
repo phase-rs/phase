@@ -1706,19 +1706,55 @@ pub fn candidate_actions_broad_with_probe(
             choices,
             count,
             up_to,
+            constraint,
             ..
         } => {
-            // CR 400.11 + CR 406.3: Expand each offered choice into one
-            // selection per available copy (sideboard copies multiply, face-up
-            // exile is always count=1 — a unique in-game object).
+            // CR 400.11 + CR 406.3 + CR 201.2b: Expand each offered choice into
+            // one selection per available copy. When the constraint forbids
+            // sharing a name (`DoesNotShare` containing `SharedQuality::Name`),
+            // expand at most one copy per unique name so a 4-of sideboard card
+            // does not consume the combinatorial pool cap.
+            use crate::types::ability::{
+                SearchSelectionConstraint, SharedQuality, SharedQualityRelation,
+            };
             use crate::types::game_state::OutsideGameChoiceSource;
+            let distinct_names = matches!(
+                constraint,
+                SearchSelectionConstraint::SharesQualities {
+                    qualities,
+                    relation: SharedQualityRelation::DoesNotShare,
+                } if qualities.contains(&SharedQuality::Name)
+            );
+            let mut seen_name_sets: std::collections::HashSet<Vec<String>> =
+                std::collections::HashSet::new();
             let mut pool: Vec<OutsideGameSelection> = Vec::new();
             for choice in choices.iter() {
+                if distinct_names {
+                    let Some(names) =
+                        crate::game::effects::search_outside_game::entry_name_values(state, choice)
+                    else {
+                        continue;
+                    };
+                    // CR 201.2b: Nameless objects cannot satisfy different names.
+                    if names.is_empty() {
+                        continue;
+                    }
+                    let mut key: Vec<String> = names.into_iter().collect();
+                    key.sort();
+                    if !seen_name_sets.insert(key) {
+                        continue;
+                    }
+                }
                 match &choice.source {
                     OutsideGameChoiceSource::Sideboard {
                         sideboard_index, ..
                     } => {
-                        for _ in 0..choice.count {
+                        let copies = if distinct_names {
+                            choice.count.min(1)
+                        } else {
+                            choice.count
+                        };
+                        for _ in 0..copies {
                             pool.push(OutsideGameSelection::Sideboard {
                                 sideboard_index: *sideboard_index,
                             });
@@ -1739,6 +1775,19 @@ pub fn candidate_actions_broad_with_probe(
                     OutsideGameChoiceSource::Companion { .. } => {
                         pool.push(OutsideGameSelection::Companion);
                     }
+                    // MTR 7.2 + CR 305.6: basic land from Limited supply.
+                    OutsideGameChoiceSource::LimitedBasicLand { land_type, .. } => {
+                        let copies = if distinct_names {
+                            choice.count.min(1)
+                        } else {
+                            choice.count
+                        };
+                        for _ in 0..copies {
+                            pool.push(OutsideGameSelection::LimitedBasicLand {
+                                land_type: *land_type,
+                            });
+                        }
+                    }
                 }
             }
             let sizes = if *up_to {
@@ -1748,6 +1797,11 @@ pub fn candidate_actions_broad_with_probe(
             };
             bounded_combinations_generic(&pool, sizes, SELECTION_POOL_CAP, SELECTION_CANDIDATE_CAP)
                 .into_iter()
+                .filter(|selections| {
+                    crate::game::effects::search_outside_game::selection_satisfies_constraint(
+                        state, choices, selections, constraint,
+                    )
+                })
                 .map(|selections| {
                     candidate(
                         GameAction::ChooseOutsideGameCards { selections },

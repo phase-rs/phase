@@ -1759,8 +1759,11 @@
     },
     "outsideGame": {
       "title": "Choose From Sideboard",
+      "titleRevealed": "Choose From Revealed Cards",
       "subtitleExact": "Choose {{count}}",
-      "subtitleUpTo": "Choose up to {{count}}"
+      "subtitleUpTo": "Choose up to {{count}}",
+      "subtitleDifferentNames": "Choose {{count}} with different names",
+      "subtitleUpToDifferentNames": "Choose up to {{count}} with different names"
     },
     "chooseFromZone": {
       "title": "Choose Cards",
@@ -3070,6 +3073,7 @@
   "outsideGame": {
     "fromExile": "From exile",
     "fromCompanion": "From companion",
+    "fromBasicLandSupply": "From basic land supply",
     "fromSideboard": "From sideboard",
     "fromBoosterPack": "From {{setCode}} booster pack",
     "fromCubeBoosterPack": "From a Cube booster pack"

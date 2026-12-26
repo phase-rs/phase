@@ -359,6 +359,20 @@ fn authority_matrix() -> Value {
             "rebuild_entry": "crate::game::combat::build_declare_attackers_waiting_for_cached",
             "derivability": "Pure derived cache of the unstaged attacker-target support for the live DeclareAttackers prompt. Never serialized, cleared by any non-DeclareAttackers/SetAutoPass action, departure, refresh, tax decline, empty attackers, or combat commit, and recomputed on demand."
         }));
+    // The compressed P0 snapshot predates the canonical multi-face pairs for
+    // outside-the-game pools. `rehydrate_game_from_card_db` rebuilds this
+    // serde-skipped cache from the card database; payment shadows copy it from
+    // the live state, the repetition comparison includes it, and the manual
+    // `GameState` equality ignores it.
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "outside_game_back_faces",
+            "classification": "derived",
+            "rebuild_entry": "crate::game::printed_cards::rehydrate_game_from_card_db",
+            "derivability": "Rehydrates the skipped canonical database-order face pairs for multi-face cards in outside-the-game pools (CR 709.3 + CR 702.102d + CR 712.8a + CR 400.11b) from the card database."
+        }));
     // The resolution_stack row owns the rules operands of frame transitions.
     // The nested pending_look, predecessor_look and completed_look are derived
     // DisplayOnly values. record_frame_transition omits them from the journal

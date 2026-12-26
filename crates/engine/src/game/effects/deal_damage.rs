@@ -2428,7 +2428,8 @@ fn for_each_outside_card_face(
             match &choice.source {
                 // CR 400.11b: an opened pack's cards remain selectable.
                 OutsideGameChoiceSource::BoosterPack { card, .. }
-                | OutsideGameChoiceSource::Companion { card } => read(card),
+                | OutsideGameChoiceSource::Companion { card }
+                | OutsideGameChoiceSource::LimitedBasicLand { card, .. } => read(card),
                 // Selecting a sideboard choice takes the pool entry, read
                 // above; a face-up exiled card is an object.
                 OutsideGameChoiceSource::Sideboard { .. }

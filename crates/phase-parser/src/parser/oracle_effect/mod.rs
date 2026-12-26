@@ -62595,6 +62595,31 @@ fn parse_effect_chain_ir_body(
                             constraint: None,
                         })
                     }
+                    Some(ContinuationAst::OutsideGameSubsetChoice { count, chooser }) => {
+                        // CR 400.11b + CR 608.2d: Simulate the absorbed subset
+                        // choice patching `opponent_choice` onto the preceding
+                        // `SearchOutsideGame` so a trailing "You put that card
+                        // into your hand." sees `opponent_choice: Some(_)`.
+                        builder.clauses().iter().rev().skip(1).find_map(|prior| {
+                            if matches!(prior.disposition, ClauseDisposition::Continue { .. }) {
+                                return None;
+                            }
+                            let mut eff = prior.parsed.effect.clone();
+                            if let Effect::SearchOutsideGame {
+                                opponent_choice, ..
+                            } = &mut eff
+                            {
+                                *opponent_choice =
+                                    Some(crate::types::ability::OutsideGameOpponentChoice {
+                                        chooser: *chooser,
+                                        count: *count,
+                                    });
+                                Some(eff)
+                            } else {
+                                None
+                            }
+                        })
+                    }
                     _ => None,
                 }
             } else {

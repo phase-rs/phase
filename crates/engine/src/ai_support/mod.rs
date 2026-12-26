@@ -683,6 +683,7 @@ fn cheap_reject_candidate(state: &GameState, action: &GameAction) -> bool {
                 choices,
                 count,
                 up_to,
+                constraint,
                 ..
             },
             GameAction::ChooseOutsideGameCards { selections },
@@ -695,6 +696,10 @@ fn cheap_reject_candidate(state: &GameState, action: &GameAction) -> bool {
                 selections.len() == *count
             };
             let mut sideboard_counts: HashMap<usize, usize> = HashMap::new();
+            let mut limited_basic_counts: HashMap<
+                crate::types::ability::BasicLandType,
+                usize,
+            > = HashMap::new();
             let mut exile_seen: HashSet<ObjectId> = HashSet::new();
             let mut exile_dup = false;
             let mut pack_slots_seen: HashSet<usize> = HashSet::new();
@@ -704,6 +709,9 @@ fn cheap_reject_candidate(state: &GameState, action: &GameAction) -> bool {
                 match selection {
                     OutsideGameSelection::Sideboard { sideboard_index } => {
                         *sideboard_counts.entry(*sideboard_index).or_insert(0) += 1;
+                    }
+                    OutsideGameSelection::LimitedBasicLand { land_type } => {
+                        *limited_basic_counts.entry(*land_type).or_insert(0) += 1;
                     }
                     OutsideGameSelection::FaceUpExile { object_id } => {
                         if !exile_seen.insert(*object_id) {
@@ -735,6 +743,18 @@ fn cheap_reject_candidate(state: &GameState, action: &GameAction) -> bool {
                     })
                     .is_none_or(|choice| *count > choice.count as usize)
             });
+            let bad_limited_basic = limited_basic_counts.iter().any(|(land_type, count)| {
+                choices
+                    .iter()
+                    .find(|choice| {
+                        matches!(
+                            &choice.source,
+                            OutsideGameChoiceSource::LimitedBasicLand { land_type: lt, .. }
+                                if lt == land_type
+                        )
+                    })
+                    .is_none_or(|choice| *count > choice.count as usize)
+            });
             let bad_exile =
                 exile_seen.iter().any(|object_id| {
                     !choices.iter().any(|choice| matches!(
@@ -752,9 +772,13 @@ fn cheap_reject_candidate(state: &GameState, action: &GameAction) -> bool {
                 || exile_dup
                 || pack_slot_dup
                 || bad_sideboard
+                || bad_limited_basic
                 || bad_exile
                 || bad_pack_slot
                 || bad_companion
+                || !crate::game::effects::search_outside_game::selection_satisfies_constraint(
+                    state, choices, selections, constraint,
+                )
         }
         (WaitingFor::PairChoice { choices, .. }, GameAction::ChoosePair { partner }) => {
             partner.is_some_and(|partner| !choices.contains(&partner))
@@ -9705,6 +9729,89 @@ mod tests {
         assert!(
             !super::auto_pass_recommended(&state, &actions),
             "G2 on_own_turn: a meaningful action on the OPPONENT's upkeep now HOLDS"
+        );
+    }
+
+    /// VM-9: `cheap_reject_candidate` must reject a duplicate-name outside-game
+    /// selection under `SharesQualities { [Name], DoesNotShare }` and admit a
+    /// distinct-name selection.
+    #[test]
+    fn cheap_reject_candidate_enforces_outside_game_selection_constraint() {
+        use crate::types::ability::{
+            Chooser, SearchSelectionConstraint, SharedQuality, SharedQualityRelation,
+        };
+        use crate::types::actions::OutsideGameSelection;
+        use crate::types::card::CardFace;
+        use crate::types::game_state::{
+            OutsideGameChoiceEntry, OutsideGameChoiceSource, OutsideGameChoiceStage,
+            OutsideGameSelectionMode,
+        };
+
+        let mut state = GameState::new_two_player(42);
+        state.waiting_for = WaitingFor::OutsideGameChoice {
+            player: PlayerId(0),
+            source_id: ObjectId(1),
+            choices: vec![
+                OutsideGameChoiceEntry {
+                    source: OutsideGameChoiceSource::Sideboard {
+                        sideboard_index: 0,
+                        card: CardFace {
+                            name: "Doom Blade".to_string(),
+                            ..Default::default()
+                        },
+                    },
+                    count: 4,
+                    name: "Doom Blade".to_string(),
+                    max_selectable: None,
+                    conflict_keys: Vec::new(),
+                },
+                OutsideGameChoiceEntry {
+                    source: OutsideGameChoiceSource::Sideboard {
+                        sideboard_index: 1,
+                        card: CardFace {
+                            name: "Dark Ritual".to_string(),
+                            ..Default::default()
+                        },
+                    },
+                    count: 1,
+                    name: "Dark Ritual".to_string(),
+                    max_selectable: None,
+                    conflict_keys: Vec::new(),
+                },
+            ],
+            count: 2,
+            reveal: true,
+            up_to: false,
+            destination: Zone::Hand,
+            constraint: SearchSelectionConstraint::SharesQualities {
+                qualities: vec![SharedQuality::Name],
+                relation: SharedQualityRelation::DoesNotShare,
+            },
+            stage: OutsideGameChoiceStage::RevealForSubsetChoice {
+                chooser: Chooser::Opponent,
+                choose_count: 1,
+            },
+            selection_mode: OutsideGameSelectionMode::DifferentNames,
+        };
+        let dup = GameAction::ChooseOutsideGameCards {
+            selections: vec![
+                OutsideGameSelection::Sideboard { sideboard_index: 0 },
+                OutsideGameSelection::Sideboard { sideboard_index: 0 },
+            ],
+        };
+        let distinct = GameAction::ChooseOutsideGameCards {
+            selections: vec![
+                OutsideGameSelection::Sideboard { sideboard_index: 0 },
+                OutsideGameSelection::Sideboard { sideboard_index: 1 },
+            ],
+        };
+        assert!(
+            super::cheap_reject_candidate(&state, &dup),
+            "duplicate-name selection must be rejected by cheap_reject_candidate"
+        );
+        assert!(
+            !super::cheap_reject_candidate(&state, &distinct),
+            "distinct-name selection must be admitted by cheap_reject_candidate"
         );
     }
 }

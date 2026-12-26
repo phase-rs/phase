@@ -4153,6 +4153,7 @@ fn open_arranger_election(
         candidates: election.candidates,
         ability: Box::new(ability),
         purpose: ZoneOpponentChooserPurpose::SubstituteArranger,
+        outside_game_subset: None,
         suspended_vote: None,
     });
     state.pending_mass_library_order_choice = Some(pending);
