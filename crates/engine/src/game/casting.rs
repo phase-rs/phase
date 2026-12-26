@@ -14605,6 +14605,22 @@ pub(super) fn apply_target_dependent_cost_modifiers(
     );
 }
 
+/// CR 601.2f: what `pending` would cost, before cost floors are reapplied, if its
+/// target slots were answered with `slots`, one entry per announced slot and
+/// `None` for each slot left empty. `None` when the ability cannot take these slots.
+pub fn pending_cast_cost_with_targets(
+    state: &GameState,
+    player: PlayerId,
+    pending: &PendingCast,
+    slots: &[Option<TargetRef>],
+) -> Option<ManaCost> {
+    let mut ability = (*pending.ability).clone();
+    super::ability_utils::assign_selected_slots_in_chain(state, &mut ability, slots).ok()?;
+    let mut cost = pending.cost.clone();
+    apply_target_dependent_cost_modifiers(state, player, pending.object_id, &ability, &mut cost);
+    Some(cost)
+}
+
 /// CR 601.2f: as [`apply_target_dependent_cost_modifiers`], but against an
 /// already-collected modifier set and honoring the caster's elected reduction
 /// order when one has been made.
@@ -25119,6 +25135,20 @@ fn pending_cast_from_prepared(
     pending
 }
 
+/// CR 303.4a: the ability of a spell with no spell ability (an Aura, a mutating
+/// creature), which only carries the targets its keyword declares.
+fn keyword_spell_placeholder(object_id: ObjectId, controller: PlayerId) -> ResolvedAbility {
+    ResolvedAbility::new(
+        Effect::Unimplemented {
+            name: String::new(),
+            description: None,
+        },
+        Vec::new(),
+        object_id,
+        controller,
+    )
+}
+
 /// CR 115.1b + CR 115.1e + CR 601.2c: the selected spell form can require a target
 /// independently of its effect chain. `None` means no keyword declaration;
 /// an empty pool in `Some` means that its required target cannot be chosen.
@@ -25427,16 +25457,7 @@ fn continue_with_prepared(
         // `Each opponent mills N cards.` to mill the controller instead.
         build_resolved_from_def(ability_def, prepared.object_id, player)
     } else {
-        // Aura placeholder — will carry targets from Enchant keyword targeting
-        ResolvedAbility::new(
-            Effect::Unimplemented {
-                name: String::new(),
-                description: None,
-            },
-            Vec::new(),
-            prepared.object_id,
-            player,
-        )
+        keyword_spell_placeholder(prepared.object_id, player)
     };
 
     // CR 601.2b: X is announced BEFORE targets are chosen (CR 601.2c). A text-defined,
@@ -28277,10 +28298,10 @@ const TARGET_DEPENDENT_PRICING_ASSIGNMENT_LIMIT: usize = 4096;
 /// X = 0, the cheapest announcement (CR 107.3a). Both reductions are priced
 /// together per assignment, so a spell payable only with both is castable.
 ///
-/// Only targets of the spell ability are enumerated — for a modal spell, of
-/// each legal mode selection (CR 700.2a, [`target_pricing_chains`]). An Aura (CR 303.4a) or
-/// a mutating spell (CR 702.140a) targets through its keyword, not its spell
-/// ability, so its target-dependent reductions are not priced here.
+/// An Aura (CR 303.4a) or a mutating spell (CR 702.140a) targets through its
+/// keyword, so the targets of its [`keyword_spell_target_slot`] are priced.
+/// Any other spell prices the targets of its spell ability — for a modal spell,
+/// of each legal mode selection (CR 700.2a, [`target_pricing_chains`]).
 ///
 /// The scan runs only when a target-dependent reduction can apply to the
 /// spell at all. The target-independent modifiers and floors are collected
@@ -28299,9 +28320,6 @@ fn target_dependent_reduction_makes_payable(
     prepared: &PreparedSpellCast,
     probe: Option<&PriorityCastProbe>,
 ) -> bool {
-    let Some(ability_def) = prepared.ability_def.as_ref() else {
-        return false;
-    };
     // With clean layers the live state is authoritative, so the common
     // no-reduction case is decided without the flush clone.
     let layers_dirty = state.layers_dirty.is_dirty();
@@ -28326,8 +28344,20 @@ fn target_dependent_reduction_makes_payable(
         {
             return false;
         }
-        let resolved = build_resolved_from_def(ability_def, prepared.object_id, player);
-        let chains = target_pricing_chains(flushed, player, prepared, ability_def, &resolved);
+        // CR 601.2c: the same precedence as the cast, where a keyword target
+        // declaration replaces the spell ability's.
+        let keyword_slot = keyword_spell_target_slot(flushed, prepared.object_id, player);
+        let ability_def = prepared.ability_def.as_ref();
+        let resolved = match ability_def {
+            Some(def) => build_resolved_from_def(def, prepared.object_id, player),
+            None if keyword_slot.is_some() => keyword_spell_placeholder(prepared.object_id, player),
+            None => return false,
+        };
+        let chains = match (&keyword_slot, ability_def) {
+            (Some(slot), _) => vec![(resolved.clone(), vec![slot.clone()], Vec::new())],
+            (None, Some(def)) => target_pricing_chains(flushed, player, prepared, def, &resolved),
+            (None, None) => Vec::new(),
+        };
         if chains.is_empty() {
             return false;
         }
@@ -28428,15 +28458,26 @@ fn target_dependent_reduction_makes_payable(
         let mut overflowed = false;
         let mut checked: Vec<(ManaCost, Option<ManaCost>)> = Vec::new();
         let assignments = chains.iter().flat_map(|(chain, slots, constraints)| {
-            build_target_assignments_for_ability_with_limit(
-                flushed,
-                chain,
-                slots,
-                constraints,
-                Some(TARGET_DEPENDENT_PRICING_ASSIGNMENT_LIMIT + 1),
-            )
-            .into_iter()
-            .map(move |assignment| (chain, assignment))
+            // A keyword declaration is one required slot whose pool is already
+            // the legal targets.
+            let choices = match &keyword_slot {
+                Some(slot) => slot
+                    .legal_targets
+                    .iter()
+                    .take(TARGET_DEPENDENT_PRICING_ASSIGNMENT_LIMIT + 1)
+                    .map(|target| vec![Some(target.clone())])
+                    .collect(),
+                None => build_target_assignments_for_ability_with_limit(
+                    flushed,
+                    chain,
+                    slots,
+                    constraints,
+                    Some(TARGET_DEPENDENT_PRICING_ASSIGNMENT_LIMIT + 1),
+                ),
+            };
+            choices
+                .into_iter()
+                .map(move |assignment| (chain, assignment))
         });
         for (chain, assignment) in assignments {
             if budget == 0 {
