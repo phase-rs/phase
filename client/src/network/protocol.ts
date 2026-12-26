@@ -846,7 +846,7 @@ export type P2PMessage = P2PAuthorityWire & (
       saying?: boolean;
     }
   | { type: "action_rejected"; rejection: ActionRejection; requestId?: number }
-  | { type: "action_failed"; message: string; requestId?: number }
+  | { type: "action_failed"; message: string; requestId?: number; delivery?: "not-sent" | "maybe-sent" }
   /** Host → guest: the outcome of one spoken-payment observation, correlated by
    *  the engine-authored payment id and the observation's own sequence. A
    *  saying is submitted without waiting for ordinary command completion, so

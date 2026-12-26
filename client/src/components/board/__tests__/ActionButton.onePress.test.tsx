@@ -434,14 +434,14 @@ describe("one press passes one window", () => {
     expect(passes()).toBe(1);
   });
 
-  it("keeps a held Pass All press when a late takeback notice keeps the same window", async () => {
+  function mountPassAll(priorityPassingMode: "SkipLowUseWindows" | "FullControl" = "SkipLowUseWindows") {
     const submission = {
       interactionId: "pass-turn.0.1" as InteractionId,
       response: { type: "choose", data: { choiceId: "pass-turn.0.1.pass_turn" as InteractionChoiceId } },
     } as const;
     const state = board(0, 1);
-    vi.mocked(dispatchPassTurnInteraction).mockResolvedValueOnce(undefined);
-    act(() => usePreferencesStore.setState({ priorityPassingMode: "SkipLowUseWindows" }));
+    vi.mocked(dispatchPassTurnInteraction).mockReset().mockResolvedValue(undefined);
+    act(() => usePreferencesStore.setState({ priorityPassingMode }));
     commit({
       ...state,
       active_player: 1,
@@ -455,11 +455,68 @@ describe("one press passes one window", () => {
     later(400);
     const button = screen.getByRole("button", { name: "Pass All" });
     expect(off(button)).toBe(false);
+    return { button, submission };
+  }
+
+  it("keeps a held Pass All press when a late takeback notice keeps the same window", async () => {
+    const { button, submission } = mountPassAll();
     fireEvent.pointerDown(button);
     later(20);
     act(() => useGameStore.setState((s) => ({ rewindCount: s.rewindCount + 1 })));
     await act(async () => { fireEvent.click(button, { detail: 1 }); });
     expect(dispatchPassTurnInteraction).toHaveBeenCalledExactlyOnceWith(submission, 0);
+  });
+
+  it("keeps a held Pass All press through a brief lock on the same offer", async () => {
+    const { button, submission } = mountPassAll();
+    fireEvent.keyDown(document.body, { key: "Tab", code: "Tab" });
+    button.focus();
+    expect(keyDown(button, " ")).toBe(true);
+    later(20);
+    act(() => useMultiplayerStore.setState({ actionPending: true }));
+    expect(off(button)).toBe(true);
+    later(20);
+    act(() => useMultiplayerStore.setState({ actionPending: false }));
+    expect(off(button)).toBe(false);
+
+    await act(async () => { keyUp(button, " "); });
+    expect(dispatchPassTurnInteraction).toHaveBeenCalledExactlyOnceWith(submission, 0);
+    expect(sent()).toEqual([]);
+  });
+
+  it.each([
+    { from: "SkipLowUseWindows", to: "FullControl", change: "Fewer stops changes to Full Control" },
+    { from: "FullControl", to: "SkipLowUseWindows", change: "Full Control changes to Fewer stops" },
+    { from: "FullControl", to: "FullControl", change: "Full Control is restored after Fewer stops" },
+  ] as const)("drops held Pass All Space when $change", async ({ from, to }) => {
+    const { button, submission } = mountPassAll(from);
+    fireEvent.keyDown(document.body, { key: "Tab", code: "Tab" });
+    button.focus();
+    expect(keyDown(button, " ")).toBe(true);
+    later(20);
+    if (from === "SkipLowUseWindows") {
+      fireEvent.keyDown(button, { key: "f", code: "KeyF" });
+    } else {
+      act(() => usePreferencesStore.setState({ priorityPassingMode: "SkipLowUseWindows" }));
+      if (to === from) {
+        later(20);
+        fireEvent.keyDown(button, { key: "f", code: "KeyF" });
+      }
+    }
+    expect(usePreferencesStore.getState().priorityPassingMode).toBe(to);
+    expect(screen.getByRole("button", { name: "Pass All" })).toBe(button);
+    await act(async () => { keyUp(button, " "); });
+    expect(sent()).toEqual([]);
+    expect(dispatchPassTurnInteraction).not.toHaveBeenCalled();
+
+    await act(async () => { keyDown(button, " "); keyUp(button, " "); });
+    if (to === "SkipLowUseWindows") {
+      expect(dispatchPassTurnInteraction).toHaveBeenCalledExactlyOnceWith(submission, 0);
+      expect(sent()).toEqual([]);
+    } else {
+      expect(sent()).toEqual(["SetAutoPass"]);
+      expect(dispatchPassTurnInteraction).not.toHaveBeenCalled();
+    }
   });
 
   it("keeps a press across board updates with the same legacy pass interaction", async () => {

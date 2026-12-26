@@ -353,7 +353,8 @@ export function ActionButton() {
   // keeps the words it had; everything else in the panel is as in any window of this player's.
   const windowKey = useGameStore(passWindowKey);
   const turnWindowKey = useGameStore(passTurnWindowKey);
-  const boundPassTurn = useEffectivePriorityPassingMode() === "SkipLowUseWindows";
+  const priorityMode = useEffectivePriorityPassingMode();
+  const boundPassTurn = priorityMode === "SkipLowUseWindows";
   const drawnTurnWindow = useRef<DrawnPassWindow | null>(null);
   const automatic = usePassPress((s) => s.automaticWindow === null || s.automaticWindow === windowKey ? s.automatic : null);
   const awaitingPassDecision = automatic === null && canActForWaitingState && waitingFor?.type === "Priority";
@@ -615,9 +616,9 @@ export function ActionButton() {
       data-corner-guard-keys=""
       disabled={blocked || autoPassRefused}
       onClick={showIdle ? undefined : () => {
-        const liveBound = effectivePriorityPassingMode() === "SkipLowUseWindows";
-        if (boundPassTurn !== liveBound) return;
-        if (liveBound && !pressAnswersWindow(drawnTurnWindow.current, passTurnWindowKey(useGameStore.getState()), pressBegan.current)) return;
+        if (priorityMode !== effectivePriorityPassingMode()) return;
+        const liveKey = boundPassTurn ? passTurnWindowKey(useGameStore.getState()) : priorityMode;
+        if (!pressAnswersWindow(drawnTurnWindow.current, liveKey, pressBegan.current)) return;
         void dispatchPassTurn();
       }}
       aria-describedby={showIdle ? undefined : passToEndTooltipId}
@@ -905,9 +906,10 @@ export function ActionButton() {
     });
   }, [offered]);
   useEffect(() => () => showPassWindow(undefined), []);
-  // The bound Pass turn offer can change while the same button stays on screen.
-  const turnOffered = boundPassTurn && showPriorityPanel && turnControl === passTurnButton && !blocked && !autoPassRefused
-    ? turnWindowKey : null;
+  // The offer or mode can change while the same button stays on screen. A lock
+  // disables clicks without changing when the offer was drawn.
+  const turnOffered = showPriorityPanel && turnControl === passTurnButton && !autoPassRefused
+    ? (boundPassTurn ? turnWindowKey : priorityMode) : null;
   useLayoutEffect(() => {
     drawnTurnWindow.current = drawPassWindow(drawnTurnWindow.current, turnOffered);
   }, [turnOffered]);

@@ -1488,10 +1488,14 @@ function actionFailureFrame(
   if (error instanceof AdapterError && isActionRejection(error.rejection)) {
     return { type: "action_rejected", rejection: error.rejection, requestId };
   }
+  const code = error instanceof AdapterError ? error.code : undefined;
+  const delivery = code === AdapterErrorCode.ACTION_NOT_SENT ? "not-sent"
+    : code === "WS_CLOSED" ? "maybe-sent" : undefined;
   return {
     type: "action_failed",
     message: error instanceof Error ? error.message : String(error),
     requestId,
+    ...(delivery ? { delivery } : {}),
   };
 }
 
@@ -6810,8 +6814,7 @@ export class P2PHostAdapter implements EngineAdapter {
           appliedAction = action;
           transition = await this.applyBrowserAction(action, pid);
         } catch (err) {
-          // The engine refused the action: nothing applied, so this — and only
-          // this — is an action failure the guest must hear about. Reply to the
+          // The submission failed or lost its upstream reply. Reply to the
           // submitting session even if the seat has reconnected: a deferred
           // refusal must never be routed to a replacement session reusing the
           // id (a closed session drops it, which is the point).
@@ -8923,7 +8926,9 @@ export class P2PGuestAdapter implements EngineAdapter {
         break;
       }
       case "action_failed": {
-        const failure = new AdapterError("P2P_ERROR", msg.message, true);
+        const code = msg.delivery === "not-sent" ? AdapterErrorCode.ACTION_NOT_SENT
+          : msg.delivery === "maybe-sent" ? AdapterErrorCode.ACTION_OUTCOME_UNKNOWN : "P2P_ERROR";
+        const failure = new AdapterError(code, msg.message, true);
         if (!this.settlePendingSubmission({ kind: "reject", error: failure }, msg.requestId)
           && this.submissions.unmatched(msg.requestId).surfaces) {
           this.emit({ type: "operationFailed", message: msg.message });
