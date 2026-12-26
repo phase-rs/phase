@@ -30,18 +30,20 @@ use engine::game::combat::AttackTarget;
 use engine::game::game_object::AttachTarget;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
-use engine::game::zones::move_to_zone;
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{EffectKind, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::confirmed_misparse::ConfirmedMisparses;
 use engine::types::counter::CounterType;
-use engine::types::events::GameEvent;
+use engine::types::events::{GameEvent, StackResolutionOutcome};
 use engine::types::game_state::{CastPaymentMode, GameState, TargetSelectionSlot, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
+
+use crate::support::shared_card_db;
 
 const GRAPPLING_KRAKEN: &str = "Landfall — Whenever a land you control enters, tap target creature an opponent controls and put a stun counter on it. (If a permanent with a stun counter would become untapped, remove one from it instead.)";
 const FEAR_OF_SLEEP_PARALYSIS: &str = "Flying\nEerie — Whenever this creature or another enchantment you control enters and whenever you fully unlock a Room, tap up to one target creature and put a stun counter on it.\nStun counters can't be removed from permanents your opponents control. (They won't untap if they have stun counters.)";
@@ -450,7 +452,11 @@ struct SpriteBoard {
 /// {2}" with `pay`. `theirs` gives the tapped state of each creature the opponent controls.
 /// Stops at the reflexive's target prompt, or settled when there is none.
 fn sprite_board(pay: bool, theirs: &[bool]) -> SpriteBoard {
-    let mut s = GameScenario::new();
+    sprite_board_in(GameScenario::new(), pay, theirs)
+}
+
+/// [`sprite_board`] in a scenario that already holds other cards.
+fn sprite_board_in(mut s: GameScenario, pay: bool, theirs: &[bool]) -> SpriteBoard {
     s.at_phase(Phase::PreCombatMain);
     // No mana cost: the floating mana pays the trigger only.
     let sprite = s
@@ -594,22 +600,43 @@ fn snaremaster_sprite_without_a_legal_target_does_nothing() {
 /// nothing falls back to the ability's source.
 #[test]
 fn snaremaster_sprite_target_gone_does_not_fall_back_to_the_source() {
+    let db = shared_card_db().expect("integration card fixture must load");
+    let mut s = GameScenario::new();
+    let murder = s.add_real_card(P1, "Murder", Zone::Hand, db);
+    s.with_mana_pool(
+        P1,
+        vec![ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]); 3],
+    );
     let SpriteBoard {
         mut runner,
         sprite,
         own,
         theirs,
-    } = sprite_board(true, &[false, false]);
+    } = sprite_board_in(s, true, &[false, false]);
     choose(&mut runner, Some(theirs[1]));
     assert_eq!(
         runner.state().stack.len(),
         1,
         "the reflexive is on the stack"
     );
-    let mut events = Vec::new();
-    move_to_zone(runner.state_mut(), theirs[1], Zone::Graveyard, &mut events);
-    settle(&mut runner);
-    assert_untouched(runner.state(), &[sprite, own, theirs[0]]);
+    let reflexive = runner.state().stack[0].id;
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes priority with the reflexive on the stack");
+    let outcome = runner.cast(murder).target_object(theirs[1]).resolve();
+    assert_eq!(
+        outcome.zone_of(theirs[1]),
+        Zone::Graveyard,
+        "reach guard: Murder destroyed the chosen creature"
+    );
+    assert!(
+        outcome.events().contains(&GameEvent::StackResolved {
+            object_id: reflexive,
+            outcome: StackResolutionOutcome::AllTargetsIllegal,
+        }),
+        "the reflexive's only target is illegal, so it doesn't resolve"
+    );
+    assert_untouched(outcome.state(), &[sprite, own, theirs[0]]);
 }
 
 /// The prompts a spell raised on its way from hand to resolution.
