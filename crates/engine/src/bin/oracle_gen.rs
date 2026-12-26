@@ -2973,6 +2973,48 @@ mod tests {
         );
     }
 
+    /// CR 702.127a: aftermath is found on split cards, so the export keeps both halves.
+    #[test]
+    fn export_layout_keeps_both_aftermath_halves() {
+        let faces = |layout: &str| {
+            [
+                (
+                    "Commit",
+                    "Instant",
+                    "Put target spell or nonland permanent into its owner's library second from the top.",
+                ),
+                (
+                    "Memory",
+                    "Sorcery",
+                    "Aftermath (Cast this spell only from your graveyard. Then exile it.)\nEach player shuffles their hand and graveyard into their library, then draws seven cards.",
+                ),
+            ]
+            .map(|(face_name, card_type, text)| AtomicCard {
+                face_name: Some(face_name.to_string()),
+                text: Some(text.to_string()),
+                types: vec![card_type.to_string()],
+                layout: layout.to_string(),
+                ..atomic_single("Commit // Memory", Some("commit-oracle"))
+            })
+        };
+        let exported = |layout: &str| {
+            let faces = faces(layout);
+            let layout = build_export_layout(&faces, None, map_layout(&faces[0].layout));
+            layout_faces(&layout)
+                .into_iter()
+                .map(|face| {
+                    // allow-raw-authority: an exported face, before there is a game object
+                    let aftermath = face.keywords.contains(&Keyword::Aftermath);
+                    (face.name.clone(), aftermath)
+                })
+                .collect::<Vec<_>>()
+        };
+        let halves = [("Commit".to_string(), false), ("Memory".to_string(), true)];
+        assert_eq!(exported("aftermath"), halves);
+        assert_eq!(exported("split"), halves);
+        assert_eq!(exported("normal"), halves[..1]);
+    }
+
     #[test]
     fn is_homonym_atomic_group_does_not_fall_back_to_multiface_for_missing_oracle_id() {
         let faces = vec![

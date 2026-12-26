@@ -336,7 +336,8 @@ pub enum LayoutKind {
 pub fn map_layout(layout_str: &str) -> LayoutKind {
     match layout_str {
         "normal" | "saga" | "class" | "case" | "leveler" => LayoutKind::Single,
-        "split" => LayoutKind::Split,
+        // CR 702.127a: aftermath is found on split cards.
+        "split" | "aftermath" => LayoutKind::Split,
         "flip" => LayoutKind::Flip,
         "transform" => LayoutKind::Transform,
         "meld" => LayoutKind::Meld,
@@ -609,18 +610,18 @@ mod tests {
 
     #[test]
     fn is_multi_face_group_separates_multi_face_cards_from_homonyms() {
-        // This stops testing the oracle-id check once `aftermath` maps to `LayoutKind::Split`,
-        // because the layout check then returns first. `oracle_gen.rs` still covers it in
-        // `is_homonym_atomic_group_rejects_duplicate_known_oracle_ids`.
-        let commit_memory = ["Commit", "Memory"].map(|face_name| AtomicCard {
-            face_name: Some(face_name.to_string()),
-            ..group_face(
-                "Commit // Memory",
-                "aftermath",
-                "56fd8895-3be2-4591-86fa-87567d9cdc14",
-            )
-        });
-        assert!(is_multi_face_group(&commit_memory));
+        // Both faces share an oracle id, which the layout can't show: `map_layout` reads
+        // `reversible_card` as `LayoutKind::Single`.
+        let bloomvine_regent =
+            ["Bloomvine Regent", "Claim Territory"].map(|face_name| AtomicCard {
+                face_name: Some(face_name.to_string()),
+                ..group_face(
+                    "Bloomvine Regent // Claim Territory // Bloomvine Regent // Claim Territory",
+                    "reversible_card",
+                    "da1e019c-2ffb-412d-90d7-f2e5e5c44c4b",
+                )
+            });
+        assert!(is_multi_face_group(&bloomvine_regent));
 
         // Two unrelated cards that share a printed name.
         let pick_your_poison = [
@@ -629,7 +630,7 @@ mod tests {
         ]
         .map(|oracle_id| group_face("Pick Your Poison", "normal", oracle_id));
         assert!(!is_multi_face_group(&pick_your_poison));
-        assert!(!is_multi_face_group(&commit_memory[..1]));
+        assert!(!is_multi_face_group(&bloomvine_regent[..1]));
     }
 
     #[test]

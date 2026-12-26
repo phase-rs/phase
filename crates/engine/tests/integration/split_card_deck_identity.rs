@@ -19,7 +19,10 @@
 use engine::database::{CardDatabase, ComboTable};
 use engine::game::deck_loading::{resolve_player_deck_list, DeckEntry, PlayerDeckList};
 use engine::game::deck_validation::companion_eligibility_for_deck;
+use engine::types::card_type::CoreType;
 use serde_json::{json, Value};
+
+use crate::support::shared_card_db;
 
 const CEASE_DESIST: &str = "ba4d644f-1931-4fc4-aed5-681a476a5a58";
 const BIND: &str = "2b9557df-7158-4ada-be77-5c346851a568";
@@ -239,4 +242,25 @@ fn lutri_refuses_a_repeated_name_and_admits_distinct_names() {
         eligible(&db, LUTRI, &["Fire // Ice", "Divination"]),
         Some(true)
     );
+}
+
+/// CR 709.4c + CR 702.127a: an aftermath card is a split card. Its full printed name finds
+/// it, and Destined // Lead (Destined {1}{B} Instant, Lead {3}{G} Sorcery with aftermath) is
+/// both an instant and a sorcery in a deck, whichever half names it.
+#[test]
+fn an_aftermath_card_is_one_split_card_in_a_deck() {
+    let db = shared_card_db().expect("integration card fixture");
+    let memory = db.get_face_by_name("Memory").expect("Memory is loaded");
+    let whole = db
+        .get_face_by_name("Commit // Memory")
+        .expect("the full name finds the card");
+    assert_eq!(whole.name, "Commit");
+    assert_eq!(whole.scryfall_oracle_id, memory.scryfall_oracle_id);
+
+    for named in ["Destined", "Lead"] {
+        let [entry] = main_deck(db, &[named]).try_into().expect("one entry");
+        let types = &entry.off_stack_card_type().core_types;
+        assert_eq!(types, &[CoreType::Instant, CoreType::Sorcery], "{named}");
+        assert_eq!(entry.off_stack_mana_value(), 6, "{named}");
+    }
 }
