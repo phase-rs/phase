@@ -1896,13 +1896,14 @@ pub fn shortened_priority_state(
 /// `None` for a `WithoutEnd` suggestion, or when no repetition leaves those cards.
 pub(crate) fn proposer_count(window: &GameState) -> Option<u32> {
     use crate::analysis::decision_template::IterationCount;
-    use crate::analysis::resource::PeriodSignature;
+    use crate::analysis::resource::SignatureScope;
 
     let WaitingFor::LoopShortcut {
         proposer,
         predicted_winner,
         schema,
         certificate,
+        period,
         ..
     } = &window.waiting_for
     else {
@@ -1912,33 +1913,37 @@ pub(crate) fn proposer_count(window: &GameState) -> Option<u32> {
         return None;
     };
     let proposer = *proposer;
-    // A take the proposer wins needs no library afterwards (CR 104.2a), and a signature with no
-    // every-repetition movement states no count's library consequence.
-    let Some(period) = certificate
-        .per_cycle
-        .as_ref()
-        .and_then(PeriodSignature::every_repetition)
-        .filter(|period| {
-            *predicted_winner != Some(proposer)
-                && period
-                    .delta
-                    .library_delta
-                    .get(&proposer)
-                    .is_some_and(|moved| *moved < 0)
-        })
-    else {
+    // A take the proposer wins needs no library afterwards (CR 104.2a); every scope's `period`
+    // states its first repetition, so one that leaves the library is outside the draw class.
+    let Some(signature) = certificate.per_cycle.as_ref().filter(|signature| {
+        *predicted_winner != Some(proposer)
+            && signature
+                .period
+                .delta
+                .library_delta
+                .get(&proposer)
+                .is_some_and(|moved| *moved < 0)
+    }) else {
         return Some(suggestion);
     };
     let library = i64::try_from(window.library_of(proposer).len()).unwrap_or(i64::MAX);
     let buffer = i64::try_from(draw_buffer(window, proposer)).unwrap_or(i64::MAX);
-    (1..=suggestion).rev().find(|&n| {
-        let moved = period
-            .total_over(n)
-            .library_delta
-            .get(&proposer)
-            .copied()
-            .unwrap_or(0);
-        library.saturating_add(moved) >= buffer
+    (1..=suggestion).rev().find(|&n| match signature.scope {
+        SignatureScope::EveryRepetition | SignatureScope::Unbounded => {
+            let moved = signature
+                .period
+                .total_over(n)
+                .library_delta
+                .get(&proposer)
+                .copied()
+                .unwrap_or(0);
+            library.saturating_add(moved) >= buffer
+        }
+        // The counting replay counted this offer from its frame and recorded each repetition's
+        // library; a repetition past the record keeps nothing.
+        SignatureScope::OneRepetition => period
+            .replayed_library(n)
+            .is_some_and(|cards| i64::from(cards) >= buffer),
     })
 }
 

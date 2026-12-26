@@ -12592,6 +12592,20 @@ impl CertifiedDelta {
         (&self.budget.0, &self.budget.1)
     }
 
+    /// CR 121.4: `seat`'s library change over the first repetition the delta applies and its rise
+    /// per later repetition; `None` for a law that does not state it.
+    pub(crate) fn library_rate(&self, seat: PlayerId) -> Option<(i64, i64)> {
+        let rate = |vector: &ResourceVector| vector.library_delta.get(&seat).copied().unwrap_or(0);
+        match &self.stride {
+            Stride::Steady { leaf, .. } => match leaf {
+                GrowthLeaf::Linear => Some((rate(&self.budget.0), rate(&self.budget.1))),
+                GrowthLeaf::Constant => Some((rate(&self.budget.0) - rate(&self.budget.1), 0)),
+                GrowthLeaf::SelfMultiplying => None,
+            },
+            Stride::Grouped(_) | Stride::Occurrences(_) => None,
+        }
+    }
+
     /// Whether `state` is the frame the delta applies from.
     pub(crate) fn starts_at(&self, state: &GameState) -> bool {
         Marks::of(state) == self.start
