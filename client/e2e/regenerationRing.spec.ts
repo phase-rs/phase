@@ -403,15 +403,24 @@ async function ringUp(page: Page, waitingFor?: Json, extra?: Json, stackEntries:
   const bolt = gameObject("lightning bolt", BOLT, 0, "Graveyard");
   const permanents = [gameObject("river boa", BOA, 0, "Battlefield"), ...(extra ? [extra] : [])];
   const before = withSpellOnStack(permanents, bolt, [{ Object: BOA }]);
+  // The last stack entry is the top: old entries resolve after Bolt.
   const { deliver } = await openOnlineFixture(page,
-    { ...before, stack: [...(before.stack as StackEntry[]), ...stackEntries] }, {
+    { ...before, stack: [...stackEntries, ...(before.stack as StackEntry[])] }, {
       database: {}, playerCount: 2, preferences: { animationSpeedMultiplier: 6 },
     });
   const boa = page.locator(`[data-permanent-card="${BOA}"]`);
   await expect(boa).toBeVisible({ timeout: 20_000 });
   await page.waitForTimeout(1200);
   const after = extra ? alsoOnBoard(boardState(true, bolt), extra) : boardState(true, bolt);
-  deliver({ ...after, stack: stackEntries, ...(waitingFor ? { waiting_for: waitingFor } : {}) }, [
+  // resolve_top pops each entry as it starts resolving, so Bolt has left the stack
+  // and the next entry, if any, is the one resolving while the prompt waits.
+  const resolving = waitingFor ? stackEntries.at(-1) : undefined;
+  deliver({
+    ...after,
+    stack: resolving ? stackEntries.slice(0, -1) : [],
+    ...(resolving ? { resolving_stack_entry: resolving } : {}),
+    ...(waitingFor ? { waiting_for: waitingFor } : {}),
+  }, [
     { type: "ZoneChanged", data: { object_id: BOLT, from: "Stack", to: "Graveyard" } },
     { type: "Regenerated", data: { object_id: BOA } },
   ]);
@@ -784,9 +793,10 @@ for (const device of VIEWPORTS) {
       const card = `[data-battlefield-drawer] [data-permanent-card="${SOL_RING}"]`;
       await expect(page.locator(card)).toBeVisible();
       await page.waitForTimeout(600);
+      // Shatter's destroy is replaced during its resolution, before it leaves the stack.
       deliver(resolved(), [
-        { type: "ZoneChanged", data: { object_id: SHATTER, from: "Stack", to: "Graveyard" } },
         { type: "Regenerated", data: { object_id: SOL_RING } },
+        { type: "ZoneChanged", data: { object_id: SHATTER, from: "Stack", to: "Graveyard" } },
       ]);
       await expect(page.locator(RING)).toHaveCount(1, { timeout: 8_000 });
       await expect(page.locator(RING)).toBeVisible();
