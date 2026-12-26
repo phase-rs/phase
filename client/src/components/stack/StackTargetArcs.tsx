@@ -122,5 +122,5 @@ export function StackTargetArcs({
     && !game?.stack.some(({ id }) => id === source);
   const visible = panelLeaving || isCollapsed ? NONE : hosts?.size ? relations.filter((arrow) => !liftedOff(arrow)) : relations;
   return <ArrowPlane level={GAME_Z_LAYER.spellArrow} cover="[data-stack-panel]" relations={visible}
-    removeImmediately={liftedOff} focus={null} striking={false} run={null} damageDone={false} />;
+    fadeAfterSourceHides={liftedOff} focus={null} striking={false} run={null} damageDone={false} />;
 }

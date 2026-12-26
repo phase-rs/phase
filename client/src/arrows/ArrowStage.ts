@@ -57,8 +57,8 @@ const LONGEST_FRAME_MS = 50;
 
 export interface StageInput {
   readonly relations: readonly ArrowRelation[];
-  /** Departing arrows whose presentation ends in this update, without a fade. */
-  readonly removeImmediately?: (relation: ArrowRelation) => boolean;
+  /** Departing arrows that keep fading after their source is hidden. */
+  readonly fadeAfterSourceHides?: (relation: ArrowRelation) => boolean;
   /** What the player looks at closely: its arrows stay, the others step back. */
   readonly focus: ArrowFocusTarget | null;
   /** A panel that lies over the board, under the arrows: tips keep to what it leaves in view. */
@@ -130,7 +130,7 @@ interface Arrow {
   head: Place;
   tail: Place;
   strength: number;
-  leaving: boolean;
+  leaving: false | "fade" | "with-source";
   lostAt: number | null;
 }
 
@@ -185,9 +185,8 @@ export class ArrowStage {
         if (relation.to[0] !== arrow.relation.to[0]) arrow.turned = true;
         arrow.relation = relation;
         arrow.leaving = false;
-      } else if (input.removeImmediately?.(arrow.relation)) {
-        arrow.drawing.group.remove();
-        this.arrows.delete(key);
+      } else if (input.fadeAfterSourceHides?.(arrow.relation)) {
+        arrow.leaving = "fade";
       } else if (!arrow.leaving) {
         freed.push(arrow);
       }
@@ -209,9 +208,8 @@ export class ArrowStage {
         this.arrows.set(key, this.create(relation, present));
       }
     }
-    for (const arrow of freed) arrow.leaving = true;
+    for (const arrow of freed) arrow.leaving = arrow.relation.tone === "target" ? "with-source" : "fade";
     if (this.arrows.size > 0) this.wake();
-    else if (this.stopWatching) this.rest(false);
   }
 
   dispose(): void {
@@ -382,7 +380,7 @@ export class ArrowStage {
         if (end.missing !== missing || movedFrom(found, end.found)) changed = true;
       }
       // A spell's row that is hidden or folded away takes its arrows along at once.
-      if (arrow.leaving && arrow.relation.tone === "target" && !isPainted(arrow.from.found?.element)) arrow.from = freshEnd();
+      if (arrow.leaving === "with-source" && !isPainted(arrow.from.found?.element)) arrow.from = freshEnd();
       // Nothing shows its new target: it doesn't go on pointing at the old one.
       if (arrow.turned && arrow.to.missing) arrow.to = freshEnd();
       arrow.lostAt = arrow.from.missing || arrow.to.missing ? arrow.lostAt ?? now : null;

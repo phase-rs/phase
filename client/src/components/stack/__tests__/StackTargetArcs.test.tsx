@@ -187,7 +187,7 @@ describe("StackTargetArcs", () => {
 
   describe("when an Equipment's ability has resolved", () => {
     const equipping = [buildStackEntry({ id: 9, source_id: 8 })];
-    const slots = { "9": { ...details["7"], source_name: "Bonesplitter", kind_label: "Ability" } };
+    const slots = { ...details, "9": { ...details["7"], source_name: "Bonesplitter", kind_label: "Ability" } };
     const board = (host: number | null, entries: typeof stack) => buildGameState({
       objects: buildObjectMap(
         grizzlyBears(1),
@@ -199,33 +199,48 @@ describe("StackTargetArcs", () => {
     });
 
     it.each([
-      ["goes at lift-off during panel exit", null, 42, true, true, true],
-      ["goes at lift-off on a local read-forward delivery", null, 42, true, false, true],
-      ["goes at lift-off with another entry still on the stack", null, 42, false, false, true],
-      ["fades with the panel when the Equipment went nowhere", null, null, true, false, false],
-      ["fades with the panel when Equip targets its current host", 42, 42, true, false, false],
-    ] as const)("the arrow %s", (_name, before, after, leaving, paired, immediate) => {
-      anchor("data-stack-entry", "9", 500);
+      ["fades at lift-off during panel exit", null, 42, true, true],
+      ["fades at lift-off on a local read-forward delivery", null, 42, true, false],
+      ["fades at lift-off with another entry still on the stack", null, 42, false, false],
+      ["fades with the panel when the Equipment went nowhere", null, null, true, false],
+      ["fades with the panel when Equip targets its current host", 42, 42, true, false],
+    ] as const)("the arrow %s", (_name, before, after, leaving, paired) => {
+      const row = anchor("data-stack-entry", "9", 500);
       anchor("data-object-id", "42", 100);
       const remaining = leaving ? [] : stack;
+      if (!leaving) anchor("data-stack-entry", "7", 650);
       const entries = [...remaining, ...equipping];
       setGameStoreForTest({ gameState: board(before, entries) });
       const view = render(arcs(false, slots, entries, false, 9));
       settle();
-      expect(drawn("9-0")).toBeTruthy();
+      expect(strength("9-0")).toBe(1);
+      if (!leaving) expect(strength("7-0")).toBe(0.35);
 
       const events: GameEvent[] = before !== after && after !== null
         ? [{ type: "Attached", data: { attachment_id: 8, target: { Object: after } } }] : [];
       const gameState = board(after, remaining);
+      if (events.length) row.style.visibility = "hidden";
       act(() => {
         setGameStoreForTest({ gameState, events, eventsPresented: true, presentedEvents: paired ? new Set(events) : null });
-        view.rerender(arcs(leaving, slots, leaving ? entries : remaining, false, 9));
+        // Keep the outgoing entry's props while the row exits.
+        view.rerender(arcs(leaving, slots, entries, false, 9));
       });
-      if (immediate) expect(document.querySelector('[data-arrow-key="9-0"]')).toBeNull();
-      else expect(drawn("9-0")).toBeTruthy();
-      setGameStoreForTest({ gameState, events: [], eventsPresented: false, presentedEvents: null });
+      act(() => { vi.advanceTimersToNextFrame(); });
+      expect(strength("9-0")).toBeGreaterThan(0);
+      for (let frame = 0; frame < 3; frame++) act(() => { vi.advanceTimersToNextFrame(); });
+      expect(strength("9-0")).toBeGreaterThan(0);
+      expect(strength("9-0")).toBeLessThan(1);
+      if (!leaving) expect(strength("7-0")).toBe(0.35);
+
+      act(() => {
+        view.rerender(arcs(leaving, slots, remaining, false, 9));
+        setGameStoreForTest({ gameState, events: [], eventsPresented: false, presentedEvents: null });
+      });
+      act(() => { vi.advanceTimersToNextFrame(); });
+      expect(strength("9-0")).toBeGreaterThan(0);
       settle();
-      expect(drawn("9-0")).toBeUndefined();
+      expect(document.querySelector('[data-arrow-key="9-0"]')).toBeNull();
+      if (!leaving) expect(strength("7-0")).toBe(0.35);
     });
   });
 
