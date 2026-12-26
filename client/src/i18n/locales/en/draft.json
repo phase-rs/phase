@@ -118,7 +118,12 @@
     "draftedCardCount_many": "{{count}} cards drafted by {{player}}",
     "draftedCardCount_other": "{{count}} cards drafted by {{player}}"
   },
+  "cardSupport": {
+    "unsupported": "The engine does not fully support this card.",
+    "unknown": "The engine has no rules data for this card."
+  },
   "setSelector": {
+    "supportNotice": "Some cards are not fully supported yet. They are marked with ! in your packs and pool.",
     "botDifficulty": "Bot Difficulty",
     "pickEnhancements": {
       "label": "Use built-in AI with draft pick enhancements",
@@ -413,6 +418,9 @@
     "lands": "Lands",
     "snowCovered": "Snow-covered",
     "autoLands": "Auto Lands",
+    "pips": "Pips",
+    "inDeck": "In Deck",
+    "done": "Done",
     "visualBuilder": "Visual builder",
     "textBasedBuilder": "Text-based builder",
     "textBuilder": "Text builder",
@@ -420,12 +428,15 @@
     "deckStats": "Deck Stats",
     "manaColor": "Mana Color",
     "countInCost": "Count in Cost",
+    "manaSources": "Sources",
+    "manaSourcesNote": "Sources counts lands by the colors their own cards name, including any color you could choose and colors that need a condition (River of Tears). Not counted: mana from triggered abilities (Crumbling Vestige), and colors a card leaves to other cards, a commander or the game (Reflecting Pool, Command Tower).",
     "type": "Type",
     "count": "Count",
     "percent": "%",
     "basicLand": "Basic Land",
     "total": "Total",
     "suggestDeck": "Suggest Deck",
+    "deckSuggested": "Deck suggested",
     "submitDeck": "Submit Deck",
     "validationTitle": "Deck needs attention",
     "submitFailed": "Unable to submit deck",
@@ -453,8 +464,7 @@
     "statisticsUnavailable": "Deck statistics are unavailable right now — some cards could not be identified.",
     "addCards": "Add Cards",
     "cards": "Cards",
-    "queueReduced": "Fewer copies can be added now, so the queue was reduced. Review it and add again.",
-    "queueRefused": "Some copies could not be added. The rest are still queued.",
+    "addCardRefused": "That copy could not be added.",
     "cardDetailsPending": "Loading card details — snow basics are listed with the others for now.",
     "cardDataUnavailable": "Card details could not be loaded, so deck statistics and Clear are unavailable.",
     "retryCardData": "Retry",

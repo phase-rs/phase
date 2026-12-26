@@ -7,7 +7,7 @@ mod blight_value;
 mod board_development;
 mod board_wipe_telegraph;
 mod card_advantage;
-mod chalice_avoidance;
+pub(crate) mod chalice_avoidance;
 mod combat_withdrawal;
 pub(crate) mod combo_line;
 mod commander_zone_return;
