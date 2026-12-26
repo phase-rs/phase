@@ -1,4 +1,6 @@
-use crate::game::ability_utils::build_resolved_from_def;
+use crate::game::ability_utils::{
+    build_resolved_from_def, chain_retarget_slots, reseat_changed_fanout_targets,
+};
 use crate::game::filter::{matches_target_filter, FilterContext};
 use crate::game::game_object::GameObject;
 use crate::game::game_object::ObjectIncarnationRefExt;
@@ -159,7 +161,8 @@ fn prepare_from_source(
     // copy this spell"): the targeted player. CR 702.144a (Demonstrate): the
     // `copier` override routes the copy to a player relative to the controller.
     let copy_controller = resolve_copy_controller(state, ability);
-    // CR 800.4d: a player who has left the game creates no copy.
+    // CR 800.4b + CR 800.4d: nothing is put onto the stack under the control of
+    // a player who has left the game, and the copy they would own isn't created.
     if !crate::game::players::is_alive(state, copy_controller) {
         return Ok(None);
     }
@@ -391,7 +394,25 @@ fn prepare_from_source(
                 .map(ObjectIncarnationRef::from_object);
             if let Some(copy_ability) = entry.ability_mut() {
                 rewrite_copy_spell_object_targets(copy_ability, member, member_pin);
-                follow_fanout_seats(state, copy_ability);
+                // CR 707.10d + CR 102.3: a per-player fanout judges the member under
+                // the player it belongs to. When it is a legal target for none of
+                // them, or would be the target for two, no copy is created.
+                let positions: Vec<_> = chain_retarget_slots(copy_ability)
+                    .into_iter()
+                    .map(|binding| binding.address)
+                    .collect();
+                if !reseat_changed_fanout_targets(
+                    state,
+                    copy_ability,
+                    positions.iter(),
+                    copy_controller,
+                    Some(crate::game::targeting::StackTriggerContext::for_entry(
+                        state,
+                        &top_entry.entry,
+                    )),
+                ) {
+                    return Ok(None);
+                }
             }
         }
     }
@@ -1380,17 +1401,6 @@ fn rewrite_copy_spell_object_targets(
     ability.replace_target_occurrences(occurrences);
     for (_, child) in ability.child_links_mut() {
         rewrite_copy_spell_object_targets(child, new_target, new_target_pin);
-    }
-}
-
-/// CR 707.10d + CR 102.3: a per-opponent copy judges its new target under the
-/// opponent who controls it, on every link of the chain.
-fn follow_fanout_seats(state: &GameState, ability: &mut ResolvedAbility) {
-    for slot in 0..ability.targets.len() {
-        crate::game::ability_utils::follow_fanout_seat(state, ability, slot);
-    }
-    for (_, child) in ability.child_links_mut() {
-        follow_fanout_seats(state, child);
     }
 }
 

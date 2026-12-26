@@ -811,9 +811,12 @@ fn helvault_all_illegal_does_not_resolve() {
     assert!(!helvault_chapter_resolved(&mut runner, saga, chapter));
 }
 
-/// CR 115.7d: existing targets may stay unchanged, but a replacement must be legal.
+/// "For each player, put a +1/+1 counter on up to one target creature that player controls."
+/// CR 115.7d + CR 115.7e: existing targets may stay unchanged, even one Ray of Command moved to
+/// another player, and the final set holds at most one target for each player. The third target may
+/// then become P2's other creature, but not one of P0's while the target chosen for P0 is kept.
 #[test]
-fn nils_deflecting_swat_keeps_the_announced_seat_binding() {
+fn nils_deflecting_swat_keeps_one_target_for_each_player() {
     let (mut scenario, nils, ids) = nils_scenario(false);
     let ids = ids.map(Option::unwrap);
     for _ in 0..4 {
@@ -869,10 +872,11 @@ fn nils_deflecting_swat_keeps_the_announced_seat_binding() {
         panic!("Swat must ask for new targets");
     };
     assert_eq!(current_targets, &ids.map(TargetRef::Object));
-    assert!(slot_pools[2].contains(&TargetRef::Object(replacement)));
-    assert!(!slot_pools[2].contains(&TargetRef::Object(nils)));
-    assert!(!slot_pools[2].contains(&TargetRef::Object(ids[2])));
-    assert!(slot_pools[0].contains(&TargetRef::Object(ids[2])));
+    for pool in slot_pools {
+        for offered in [nils, ids[0], ids[1], ids[2], replacement] {
+            assert!(pool.contains(&TargetRef::Object(offered)), "{offered:?}");
+        }
+    }
     assert!(
         runner
             .act(GameAction::RetargetSpell {
@@ -886,11 +890,23 @@ fn nils_deflecting_swat_keeps_the_announced_seat_binding() {
             new_targets: vec![None, None, Some(TargetRef::Object(nils))],
         })
         .is_err());
+    assert!(
+        runner
+            .act(GameAction::RetargetSpell {
+                new_targets: vec![
+                    Some(TargetRef::Object(nils)),
+                    None,
+                    Some(TargetRef::Object(ids[0]))
+                ],
+            })
+            .is_err(),
+        "two of P0's creatures",
+    );
     runner
         .act(GameAction::RetargetSpell {
             new_targets: vec![None, None, Some(TargetRef::Object(replacement))],
         })
-        .expect("retarget to a creature controlled by the same seat");
+        .expect("one creature for each player");
     complete(&mut runner);
     assert_eq!(counters(&runner, replacement), 1);
     assert_eq!(counters(&runner, nils), 0);
@@ -2376,7 +2392,7 @@ fn twinning_staffs_added_copy_starts_from_the_original_targets() {
 }
 
 /// CR 800.4a + CR 800.4d: when the copying player leaves between two copies,
-/// the repetition finishes without another copy.
+/// the repetition finishes without another copy, before any player gets priority.
 #[test]
 fn a_departed_caster_makes_no_further_bonus_round_copy() {
     let mut scenario = table(3, Phase::PreCombatMain);
@@ -2398,29 +2414,16 @@ fn a_departed_caster_makes_no_further_bonus_round_copy() {
             .events,
     );
 
-    // The repetition is still parked under Bonus Round's trigger. Priority here
-    // is a known defect, not the rule (CR 117.2e: no player has priority while an
-    // ability is resolving); it is asserted only to show that the repetition is
-    // unfinished when P0 leaves.
+    // CR 117.2e: the trigger has finished resolving when the active player gets
+    // priority.
     assert_eq!(
         runner.state().waiting_for,
         WaitingFor::Priority { player: P1 }
     );
-    assert!(runner.state().resolving_stack_entry.is_some());
-    let parked = runner
-        .state()
-        .active_repeat_for()
-        .expect("the parked repetition");
-    assert_eq!((parked.next_iteration, parked.total_iterations), (1, 2));
-
-    events.extend(pass(&mut runner));
     assert!(runner.state().resolution_stack.is_empty());
     assert!(runner.state().resolving_stack_entry.is_none());
+    assert!(runner.state().stack.is_empty(), "the spell left with P0");
     assert_eq!(copy_controllers(&events), [P0]);
-    assert!(matches!(
-        runner.state().waiting_for,
-        WaitingFor::Priority { player } if player != P0
-    ));
     assert_eq!([P1, P2].map(|player| runner.life(player)), [20; 2]);
 }
 
