@@ -5741,7 +5741,10 @@ function MeldChoiceModal() {
   const { t } = useTranslation("game");
   const dispatch = useGameDispatch();
   const waitingFor = useGameStore((s) => s.waitingFor);
+  const canActForWaitingState = useCanActForWaitingState();
   const objects = useGameStore((s) => s.gameState?.objects);
+
+  if (!canActForWaitingState) return null;
 
   if (waitingFor?.type === "MeldPairChoice") {
     const choices = waitingFor.data.choices;

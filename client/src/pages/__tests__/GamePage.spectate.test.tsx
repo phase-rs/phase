@@ -90,6 +90,11 @@ const SIDEBOARDING: WaitingFor = {
   },
 };
 
+const ATTACK_TARGET: WaitingFor = {
+  type: "EntryAttackTargetChoice",
+  data: { player: 0, object_id: 7, valid_targets: [{ type: "Player", data: 1 }, { type: "Planeswalker", data: 8 }] },
+};
+
 const PROMPTS: { name: string; waitingFor: WaitingFor; shows: RegExp }[] = [
   {
     name: "the companion question",
@@ -144,6 +149,26 @@ const PROMPTS: { name: string; waitingFor: WaitingFor; shows: RegExp }[] = [
     name: "the cover while another player chooses who starts",
     waitingFor: { type: "ChooseStartingPlayer", data: { player: 1, candidates: [0, 1] } },
     shows: /is choosing who plays first/,
+  },
+  { name: "the attack target of a creature that enters attacking", waitingFor: ATTACK_TARGET, shows: /Choose What It Attacks/ },
+  {
+    name: "the cards to meld",
+    waitingFor: {
+      type: "MeldPairChoice",
+      data: {
+        player: 0,
+        choices: [{
+          source_id: 7,
+          partner_id: 8,
+          controller: 0,
+          expected_source: "Mishra, Claimed by Gix",
+          expected_partner: "Phyrexian Dragon Engine",
+          result: "Mishra, Lost to Phyrexia",
+          entry: { type: "TappedAndAttacking", data: { destination: { type: "AnyDefender" } } },
+        }],
+      },
+    },
+    shows: /Choose Cards to Meld/,
   },
 ];
 
@@ -221,6 +246,14 @@ describe("GamePage watching a game", () => {
     // The page is up.
     await screen.findByTestId("menu");
     expect(screen.queryAllByText(shows)).toHaveLength(0);
+  });
+
+  it("does not show a player another player's attack target choice", async () => {
+    act(() => useMultiplayerStore.setState({ activePlayerId: 1, isSpectator: false }));
+    showGame("join", ATTACK_TARGET);
+
+    await screen.findByTestId("menu");
+    expect(screen.queryAllByText(/Choose What It Attacks/)).toHaveLength(0);
   });
 
   it.each([
