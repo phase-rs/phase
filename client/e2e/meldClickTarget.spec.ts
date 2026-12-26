@@ -73,7 +73,8 @@ function boardState(cards: ReturnType<typeof permanent>[], choosing: boolean) {
     seat_order: [0, 1],
     objects: Object.fromEntries(onBoard.map((object) => [object.id, object])),
     battlefield: objects.map((object) => object.id),
-    // CR 601.2a: the announced spell is a placeholder on the stack, its card still in the caster's hand.
+    // CR 601.2a puts the announced spell on the stack. The engine shows it as a provisional stack entry
+    // and leaves the card in its origin zone until the cast is final.
     stack: casting ? [{ id: BOOMERANG, source_id: BOOMERANG, controller: 0, kind: { type: "Spell", data: { card_id: BOOMERANG, casting_variant: "Normal", actual_mana_spent: 0 } } }] : [],
     exile: [], command_zone: [], next_object_id: 5000,
     priority_player: 0, priority_passes: [], priority_passing_modes: { 0: "FullControl" },
@@ -634,8 +635,8 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
     await turnTo(page, "closing", 0.99);
     const clip = await tile.evaluate((node) => (node as HTMLElement).style.getPropertyValue("--turn-hit-clip"));
 
-    // Ashcoat Bear has flash: cast with the Trickster's trigger on the stack and resolved after it, it
-    // joins the row, so the row refits its cards smaller, and the turn goes on.
+    // Ashcoat Bear has flash: cast and resolved once the Trickster's trigger has resolved, while the turn
+    // still plays, it joins the row, so the row refits its cards smaller, and the turn goes on.
     deliver(boardState([turned, rancor, ...companions, newcomer], false), []);
     await page.waitForFunction(({ selector, width }) => {
       const box = document.querySelector(selector)?.getBoundingClientRect();
