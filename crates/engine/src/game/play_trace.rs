@@ -15,6 +15,7 @@ use crate::analysis::ability_graph::{
 use crate::analysis::resource::ResourceAxis;
 use crate::game::engine::in_simulation_probe;
 use crate::game::game_object::GameObject;
+use crate::game::period_confirm::{Approach, AwaitedCrossing};
 use crate::types::ability::{
     AbilityDefinition, AbilityKind, DelayedAbilityOrigin, ObjectSelectionCardinality,
     TriggerDefinitionOccurrenceRef, TriggerDefinitionRef, TriggerPrintedOrigin,
@@ -558,12 +559,26 @@ struct WindowMarks {
     living: BTreeSet<PlayerId>,
     /// The entry count when the trace last found one of `living` gone.
     departed_at: Option<usize>,
+    /// CR 104.4b: how near the loop has come to each crossing its conditions await. A play, an
+    /// optional answer or a departure clears it as it is recorded: the loop after it is another
+    /// one, whose approach an older and nearer distance would hide.
+    awaited: im::Vector<AwaitedRecord>,
+}
+
+/// The nearest a window's loop has come to one crossing.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct AwaitedRecord {
+    /// The crossing at the smallest `nearest` and the smallest `farthest` any reading gave it.
+    crossing: AwaitedCrossing,
+    /// The trace's entry count when either last got smaller.
+    at: usize,
 }
 
 impl WindowMarks {
     fn look(&mut self, living: BTreeSet<PlayerId>, end: usize) {
         if !self.living.is_subset(&living) {
             self.departed_at = Some(end);
+            self.awaited.clear();
         }
         self.living = living;
     }
@@ -574,6 +589,7 @@ impl WindowMarks {
             offered,
             living,
             departed_at,
+            awaited,
         } = self;
         let remap = |index: usize| kept_at.iter().filter(|&&at| at < index).count();
         Self {
@@ -585,6 +601,13 @@ impl WindowMarks {
                 .map(|(span, prefix)| (span, remap(prefix))),
             living: living.clone(),
             departed_at: departed_at.map(remap),
+            awaited: awaited
+                .iter()
+                .map(|record| AwaitedRecord {
+                    crossing: record.crossing.clone(),
+                    at: remap(record.at),
+                })
+                .collect(),
         }
     }
 }
@@ -664,6 +687,7 @@ impl PlayTrace {
             // CR 117.1a + CR 117.1b: casting a spell or activating an ability is optional.
             self.last_optional = Some(at);
             self.last_play = Some(at);
+            self.marks.awaited.clear();
             if self.restored.get(&node) == Some(&None) {
                 self.restored.insert(node, Some(at));
             }
@@ -758,6 +782,7 @@ impl PlayTrace {
             }
             | EntryKind::Remembered { asked_by } => {
                 self.last_optional = Some(self.entries.len());
+                self.marks.awaited.clear();
                 // CR 603.5: a trigger whose resolution asked an optional answer.
                 if let Some(node) = asked_by {
                     self.optional_triggers.insert(*node);
@@ -2192,6 +2217,65 @@ pub(crate) fn note_order_proof(
     }
 }
 
+/// CR 104.4b: the current window's records once a reading found the loop on its way to `crossings`,
+/// and whether any of those is still being approached: it got nearer, by its nearest or its
+/// farthest frame, since the loop last resolved `cycle` triggered abilities, one cycle's. Both
+/// distances only shrink, so a loop that never ends stalls after finitely many readings.
+pub(crate) fn awaited(
+    state: &GameState,
+    crossings: Vec<AwaitedCrossing>,
+    cycle: usize,
+) -> (im::Vector<AwaitedRecord>, Approach) {
+    let Some(trace) = current(state) else {
+        return (im::Vector::new(), Approach::Stalled);
+    };
+    let now = trace.entries.len();
+    let mut records = trace.marks.awaited.clone();
+    let mut approach = Approach::Stalled;
+    for crossing in crossings {
+        let known = records
+            .iter_mut()
+            .find(|record| record.crossing.same_crossing(&crossing));
+        let at = match known {
+            Some(record) => {
+                let held = &mut record.crossing;
+                if crossing.nearest < held.nearest || crossing.farthest < held.farthest {
+                    held.nearest = held.nearest.min(crossing.nearest);
+                    held.farthest = held.farthest.min(crossing.farthest);
+                    record.at = now;
+                }
+                record.at
+            }
+            None => {
+                records.push_back(AwaitedRecord { crossing, at: now });
+                now
+            }
+        };
+        let resolved = trace
+            .entries
+            .iter()
+            .skip(at)
+            .filter(|entry| matches!(entry.kind, EntryKind::Resolution { .. }))
+            .count();
+        if resolved < cycle {
+            approach = Approach::Nearing;
+        }
+    }
+    (records, approach)
+}
+
+/// Keeps `records` for the current window.
+pub(crate) fn note_awaited(state: &mut GameState, records: im::Vector<AwaitedRecord>) {
+    let window = WindowKey::of(state);
+    if let Some(trace) = state
+        .play_trace
+        .as_deref_mut()
+        .filter(|trace| trace.window == window)
+    {
+        trace.marks.awaited = records;
+    }
+}
+
 /// The window's naming, at the base's priority window: a play the period made is named once it
 /// is available again (CR 732.1b, CR 732.2a), before it is repeated. Returns every span named
 /// since the window before, repeats first, in the order they were named.
@@ -2508,8 +2592,11 @@ pub(crate) fn discard_seat(state: &mut GameState, holder: PlayerId) {
         .filter(|span| span.seat != holder)
         .cloned()
         .collect();
+    // CR 732.2a: the records outlive the entries, so a loop its holder declines is still found to
+    // have stalled.
     state.play_trace =
-        (!kept.entries.is_empty() || !kept.carried.is_empty()).then(|| Box::new(kept));
+        (!kept.entries.is_empty() || !kept.carried.is_empty() || !kept.marks.awaited.is_empty())
+            .then(|| Box::new(kept));
 }
 
 /// CR 732.2a: a seat's evidence never spans a change of its loop-recording key, so no period
@@ -2744,19 +2831,213 @@ mod tests {
         }
     }
 
+    /// The crossing `comparator` awaits as its margin moves from `first` to `second`, on P1's
+    /// `source`: P1's life against 20, as Transcendence reads it ("When you have 20 or more life,
+    /// you lose the game.").
+    fn awaited_crossing(
+        source: u64,
+        comparator: crate::types::ability::Comparator,
+        first: i64,
+        second: i64,
+    ) -> Option<AwaitedCrossing> {
+        use crate::game::ability_scan::{ComparatorRead, ConditionComparator, ReadScope};
+        use crate::types::ability::{PlayerScope, QuantityExpr, QuantityRef};
+        let condition = crate::analysis::resource::FunctioningComparator {
+            source: ObjectId(source),
+            controller: PlayerId(1),
+            scoped: None,
+            read: ComparatorRead::Stated(ConditionComparator {
+                lhs: QuantityExpr::Ref {
+                    qty: QuantityRef::LifeTotal {
+                        player: PlayerScope::Controller,
+                    },
+                },
+                comparator,
+                rhs: QuantityExpr::Fixed { value: 20 },
+                scope: ReadScope::Source,
+            }),
+        };
+        AwaitedCrossing::between(&condition, first, second)
+    }
+
+    /// The record of a loop one short of Transcendence's threshold, last nearer at `at`.
+    fn awaited_record(at: usize) -> AwaitedRecord {
+        let crossing = awaited_crossing(1, crate::types::ability::Comparator::GE, -1, 0);
+        AwaitedRecord {
+            crossing: crossing.expect("the threshold is reached"),
+            at,
+        }
+    }
+
+    /// Records an entry of `seat` whose nodes `trace` has interned.
+    fn record_entry(trace: &mut PlayTrace, seat: PlayerId, kind: EntryKind) {
+        let prior = trace.clone();
+        let entry = TraceEntry {
+            seat,
+            kind,
+            depth: 1,
+            prompt: PromptClass::Priority,
+            next_object_id: 0,
+            pile_disclosure: None,
+        };
+        trace.record(&prior, entry, None);
+    }
+
+    /// Records the resolution of a triggered ability `seat` controls.
+    fn record_resolved(trace: &mut PlayTrace, seat: PlayerId) {
+        let node = trace.intern(NodeKey::Unkeyed(trace.entries.len()));
+        record_entry(trace, seat, EntryKind::Resolution { node });
+    }
+
+    /// The awaited records `trace` holds once P1's entries are discarded from it; `None` when no
+    /// trace is left.
+    fn awaited_after_p1_discards(trace: PlayTrace) -> Option<(usize, Vec<AwaitedRecord>)> {
+        let mut state = GameState::new_two_player(1);
+        assert_eq!(trace.window, WindowKey::of(&state));
+        state.play_trace = Some(Box::new(trace));
+        discard_seat(&mut state, PlayerId(1));
+        let kept = state.play_trace?;
+        Some((
+            kept.entries.len(),
+            kept.marks.awaited.iter().cloned().collect(),
+        ))
+    }
+
+    /// CR 732.2a: a trace whose every entry the discarding seat made is kept for the records it
+    /// holds, and is dropped without any.
+    #[test]
+    fn a_discard_of_every_entry_keeps_the_awaited_records() {
+        let mut trace = PlayTrace::new(WindowKey::of(&GameState::new_two_player(1)));
+        for _ in 0..2 {
+            record_resolved(&mut trace, PlayerId(1));
+        }
+        assert_eq!(awaited_after_p1_discards(trace.clone()), None);
+        trace.marks.awaited.push_back(awaited_record(2));
+        assert_eq!(
+            awaited_after_p1_discards(trace),
+            Some((0, vec![awaited_record(0)]))
+        );
+    }
+
+    /// CR 104.4b + CR 732.2a: a play or an optional answer ends the loop the records measured, even
+    /// where a later discard drops that play or answer from the trace.
+    #[test]
+    fn a_play_or_an_optional_answer_clears_the_awaited_records() {
+        let mut trace = PlayTrace::new(WindowKey::of(&GameState::new_two_player(1)));
+        record_resolved(&mut trace, PlayerId(0));
+        record_resolved(&mut trace, PlayerId(1));
+        trace.marks.awaited.push_back(awaited_record(2));
+
+        let mut played = trace.clone();
+        let node = played.intern(NodeKey::Unkeyed(played.entries.len()));
+        let play = EntryKind::Play {
+            action: GameAction::PassPriority,
+            node,
+            locus: PlayLocus::Unread,
+        };
+        record_entry(&mut played, PlayerId(1), play);
+        assert_eq!(awaited_after_p1_discards(played), Some((1, vec![])));
+
+        let answer = |optional| EntryKind::Answer {
+            action: GameAction::DecideOptionalEffect { accept: true },
+            optional,
+            asked_by: None,
+            cost_move: None,
+            point: None,
+            ordered: None,
+            trigger_source: None,
+        };
+        let mut answered = trace.clone();
+        record_entry(
+            &mut answered,
+            PlayerId(1),
+            answer(AnswerOptionality::Optional),
+        );
+        assert_eq!(awaited_after_p1_discards(answered), Some((1, vec![])));
+
+        let mut forced = trace.clone();
+        record_entry(
+            &mut forced,
+            PlayerId(1),
+            answer(AnswerOptionality::Mandatory),
+        );
+        for kept in [trace, forced] {
+            assert_eq!(
+                awaited_after_p1_discards(kept),
+                Some((1, vec![awaited_record(1)]))
+            );
+        }
+    }
+
+    /// Whether each reading of `margins`, one a cycle of two resolutions and each moving its margin
+    /// to the next one round, finds the loop still approaching; `source` names each reading's
+    /// source.
+    fn approaches(
+        comparator: crate::types::ability::Comparator,
+        margins: &[(i64, i64)],
+        source: impl Fn(usize) -> u64,
+    ) -> Vec<Approach> {
+        let mut state = GameState::new_two_player(1);
+        let mut trace = PlayTrace::new(WindowKey::of(&state));
+        record_resolved(&mut trace, PlayerId(0));
+        state.play_trace = Some(Box::new(trace));
+        (0..2 * margins.len())
+            .map(|reading| {
+                let trace = state.play_trace.as_deref_mut().expect("installed above");
+                record_resolved(trace, PlayerId(0));
+                record_resolved(trace, PlayerId(1));
+                let (first, second) = margins[reading % margins.len()];
+                let crossing = awaited_crossing(source(reading), comparator, first, second)
+                    .expect("each reading awaits a crossing");
+                let (records, approach) = awaited(&state, vec![crossing], 2);
+                note_awaited(&mut state, records);
+                approach
+            })
+            .collect()
+    }
+
+    /// CR 104.4b: a loop whose distances repeat is found stalled on its second pass, whether each
+    /// cycle's condition stands on a source made afresh or one margin swings across its threshold
+    /// both ways.
+    #[test]
+    fn a_loop_that_comes_no_nearer_than_before_is_stalled() {
+        use crate::types::ability::Comparator::{GE, GT};
+        use Approach::{Nearing, Stalled};
+        let fresh = approaches(GE, &[(-3, -2), (-2, -1), (-1, 0)], |reading| reading as u64);
+        assert_eq!(
+            fresh,
+            [Nearing, Nearing, Nearing, Stalled, Stalled, Stalled]
+        );
+        let swinging = approaches(
+            GT,
+            &[(-3, -1), (-1, 1), (1, -2), (-2, 0), (0, 2), (2, -3)],
+            |_| 1,
+        );
+        assert_eq!(
+            swinging[..6],
+            [Nearing, Nearing, Nearing, Stalled, Nearing, Stalled]
+        );
+        assert_eq!(swinging[6..], [Stalled; 6]);
+    }
+
     /// CR 800.4a: the seats a window starts with are its first look, and a rebuild keeps both
-    /// marks with the departure's index remapped to the kept entries.
+    /// marks with the departure's index remapped to the kept entries. The departure clears the
+    /// awaited records, and one made after it is kept where its index meets the departure's.
     #[test]
     fn window_marks_note_a_departure_from_the_first_entry_and_survive_a_rebuild() {
         let mut state = GameState::new_two_player(1);
         let mut trace = PlayTrace::for_window(&state);
         state.players[1].is_eliminated = true;
+        trace.marks.awaited.push_back(awaited_record(3));
         trace
             .marks
             .look(crate::game::period_confirm::seats(&state), 4);
         assert_eq!(trace.marks.departed_at, Some(4));
+        assert!(trace.marks.awaited.is_empty());
+        trace.marks.awaited.push_back(awaited_record(5));
         let kept = trace.marks.kept(&[0, 2, 5]);
         assert_eq!(kept.departed_at, Some(2));
+        assert_eq!(kept.awaited, im::Vector::unit(awaited_record(2)));
         assert_eq!(kept.living, BTreeSet::from([PlayerId(0)]));
     }
 
