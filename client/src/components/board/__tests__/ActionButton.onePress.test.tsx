@@ -145,7 +145,7 @@ describe("one press passes one window", () => {
     expect(passes()).toBe(1);
   });
 
-  it("a key that went down on a held End turn does not end the turn when it is let go", async () => {
+  it.each([["alone", []], ["with Shift pressed meanwhile", ["Shift"]], ["with Enter pressed meanwhile", ["Enter"]]])("a key that went down on a held End turn does not end the turn when it is let go (%s)", async (_, others) => {
     // Reached by Tab, the page's Space belongs to the focused button.
     fireEvent.keyDown(document.body, { key: "Tab", code: "Tab" });
     main().focus();
@@ -157,17 +157,35 @@ describe("one press passes one window", () => {
     expect(endTurn()).toHaveAttribute("aria-disabled", "true");
     // The key goes down while End turn is held, and is let go once the viewer's next window is there.
     fireEvent.keyDown(endTurn(), { key: " ", code: "Space" });
+    for (const key of others) {
+      fireEvent.keyDown(endTurn(), { key, code: key });
+      if (key === "Enter") fireEvent.click(endTurn(), { detail: 0 });
+      fireEvent.keyUp(endTurn(), { key, code: key });
+    }
     later(20);
     commit(board(0, 1));
     await settle();
     later(400);
     expect(off(endTurn())).toBe(false);
+    fireEvent.keyUp(endTurn(), { key: " ", code: "Space" });
     fireEvent.click(endTurn(), { detail: 0 });
     expect(sent()).not.toContain("SetAutoPass");
+    later(0);
     // A fresh press counts, once, and the page's Space does not pass behind it.
     fireEvent.keyDown(endTurn(), { key: " ", code: "Space" });
     fireEvent.click(endTurn(), { detail: 0 });
     expect(sent()).toEqual(["PassPriority", "SetAutoPass"]);
+  });
+
+  it("a key the page took leaves nothing behind: a click made without a key acts on any button", () => {
+    commit(board(0, 1));
+    later(1000);
+    main().focus();
+    fireEvent.keyDown(main(), { key: "Enter", code: "Enter" });
+    fireEvent.keyUp(main(), { key: "Enter", code: "Enter" });
+    later(0);
+    fireEvent.click(screen.getByRole("button", { name: "Resolve all" }), { detail: 0 });
+    expect(dispatchResolveAll).toHaveBeenCalledTimes(1);
   });
 
   it("a click that a blocked page hands over seconds late counts from when it was made", () => {

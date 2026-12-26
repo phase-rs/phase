@@ -258,8 +258,8 @@ export function ActionButton() {
   useCornerMotion(panelRef);
   const pressGuard = useCornerPressGuard();
   const pressBegan = useRef(0);
-  /** When the key held down on one of the buttons went down. */
-  const keyBegan = useRef<{ at: number; press: string | null } | null>(null);
+  /** The key held down on one of the buttons: when it went down and on which one, until it is let go or the focus leaves. */
+  const keyBegan = useRef<{ key: string; at: number; press: string | null } | null>(null);
   const priorityTooltipId = useId();
   const resolveTooltipId = useId();
   const resolveAllTooltipId = useId();
@@ -889,7 +889,6 @@ export function ActionButton() {
     // A key's click may come only when it is let go: the press began with the key.
     const key = event.detail === 0 ? keyBegan.current : null;
     if (event.detail === 0) pressBegan.current = key?.at ?? pressTime(event.nativeEvent);
-    keyBegan.current = null;
     // Only the pointer's own click ends its press: a keyboard click in between leaves the record alone.
     const beganHeld = key ? key.press !== (pressOf(event.target) ?? null) : event.detail > 0 && pressBeganHeld.current;
     if (event.detail > 0) pressBeganHeld.current = false;
@@ -900,16 +899,21 @@ export function ActionButton() {
   // A key that went down on a held row, or on a button that has become another one, presses nothing when it is let go.
   // A held Enter clicks a focused button again and again: the main button takes one pass per press.
   const onPanelKeyDownCapture = (event: KeyboardEvent) => {
-    if (!event.repeat) {
-      keyBegan.current = event.key === " " || event.key === "Enter"
-        ? { at: pressTime(event.nativeEvent), press: held.holding && !acts(event.target) ? null : pressOf(event.target) ?? null } : null;
+    // Another key while one is held changes nothing about where that one began.
+    if (!event.repeat && (event.key === " " || event.key === "Enter") && (keyBegan.current?.key ?? event.key) === event.key) {
+      keyBegan.current = { key: event.key, at: pressTime(event.nativeEvent), press: held.holding && !acts(event.target) ? null : pressOf(event.target) ?? null };
     }
     if (event.repeat && event.key === "Enter" && (event.target as Element).closest('[data-corner-slot="main"]')) event.preventDefault();
+  };
+  // The click of a Space comes right after its keyup, so the record goes only once that is through.
+  const onPanelKeyUpCapture = (event: KeyboardEvent) => {
+    const began = keyBegan.current;
+    if (began?.key === event.key) window.setTimeout(() => { if (keyBegan.current === began) keyBegan.current = null; });
   };
 
   return (
     <>
-      <div ref={panelRef} className="corner-action-panel rounded-[9px] border border-white/10 bg-slate-950/92 shadow-[0_12px_32px_rgba(15,23,42,0.45)]" data-action-button-panel onPointerDownCapture={onPanelPointerDownCapture} onClickCapture={onPanelClickCapture} onKeyDownCapture={onPanelKeyDownCapture} onBlurCapture={() => { keyBegan.current = null; }} data-corner-held={held.holding ? "" : undefined}>
+      <div ref={panelRef} className="corner-action-panel rounded-[9px] border border-white/10 bg-slate-950/92 shadow-[0_12px_32px_rgba(15,23,42,0.45)]" data-action-button-panel onPointerDownCapture={onPanelPointerDownCapture} onClickCapture={onPanelClickCapture} onKeyDownCapture={onPanelKeyDownCapture} onKeyUpCapture={onPanelKeyUpCapture} onBlurCapture={() => { keyBegan.current = null; }} data-corner-held={held.holding ? "" : undefined}>
         {held.rows}
       </div>
 
