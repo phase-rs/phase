@@ -3570,8 +3570,8 @@ fn parse_reflexive_object_property(input: &str) -> OracleResult<'_, FilterProp> 
 /// CR 608.2c + CR 400.7: which spelling of a referent clause a recognizer claims. The owner
 /// combinator [`parse_referent_predicate`] composes one grammar from three orthogonal axes —
 /// the subject (`it`, `that creature|permanent|card`, possessive `that X's <stat>` /
-/// `X has <stat>`, bare possessive `its <stat>`), the tense/polarity, and the predicate leaf —
-/// and a surface selects which subject × form pairings a given recognizer is licensed to
+/// `X has <stat>`, bare `its <stat>` / `it has <stat>`), the tense/polarity, and the predicate
+/// leaf — and a surface selects which subject × form pairings a given recognizer is licensed to
 /// claim, so each entry point keeps exactly the claim set it had before the owner existed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ReferentSurface {
@@ -3599,7 +3599,8 @@ enum ReferentSurface {
     /// quality is a bare, optionally negated supertype adjective or an article-led type
     /// phrase; the noun's own matching axis is conjoined to it.
     PastNounQuality,
-    /// Bare possessive "its power|toughness is <threshold>".
+    /// Bare pronoun "its power|toughness is <threshold>" (Ent's Fury) / "it has
+    /// power|toughness <threshold>" (Hog-Monkey Rampage).
     ItsStat,
     /// `that spell|permanent|card` + "'s mana value was N or less|greater" / " has mana value N
     /// or less|greater". The noun names the referent (see [`ReferentNoun`]). The present-tense
@@ -3878,8 +3879,13 @@ fn parse_referent_predicate(
             ))
         }
         ReferentSurface::ItsStat => {
-            let (rest, stat) =
-                delimited(tag("its "), parse_reflexive_pt_stat, tag("is ")).parse(input)?;
+            // CR 208.1 + CR 608.2c: one stat comparison on the same pronoun, spelled with
+            // the copula or with "has".
+            let (rest, stat) = alt((
+                delimited(tag("its "), parse_reflexive_pt_stat, tag("is ")),
+                preceded(tag("it has "), parse_reflexive_pt_stat),
+            ))
+            .parse(input)?;
             let threshold = rest.trim_end_matches('.');
             let (comparator, value) =
                 parse_comparison_suffix(threshold).ok_or_else(|| oracle_err(input))?;
@@ -3909,7 +3915,7 @@ fn parse_referent_predicate(
     }
 }
 
-/// Who a bare possessive "its <stat>" names, bound by [`bind_possessive_it`].
+/// Who the bare pronoun of "its <stat>" / "it has <stat>" names, bound by [`bind_possessive_it`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ItsReferent {
     /// The gated instruction's one declared object target (Ent's Fury).
@@ -3922,8 +3928,8 @@ enum ItsReferent {
 }
 
 /// CR 115.1 + CR 608.2c + CR 208.1: when the gated instruction declares one object target,
-/// "its" refers to that target (Ent's Fury). Otherwise the existing source vs. cost/trigger
-/// referent rule applies (Amalia, Lily Bowen, Tribute to the World Tree). The instruction is
+/// the "it" of "its <stat>" and "it has <stat>" refers to that target (Ent's Fury). Otherwise
+/// the existing source vs. cost/trigger referent rule applies (Amalia, Lily Bowen, Tribute to the World Tree). The instruction is
 /// parsed without its condition on a throwaway context; a multi-target or non-object
 /// instruction is not enough evidence to bind the anaphor to the first target slot.
 fn bind_possessive_it(ctx: &ParseContext, gated_instruction: &str) -> ItsReferent {
@@ -4370,10 +4376,10 @@ pub(super) fn strip_turn_conditional(text: &str) -> (Option<AbilityCondition>, S
     (None, text.to_string())
 }
 
-/// CR 208.1 + CR 608.2c: strip a trailing "if its power|toughness is <threshold>" rider. The
-/// clause boundary is the only thing decided here: the grammar is the owner's
-/// ([`ReferentSurface::ItsStat`]), the binding of "its" is [`bind_possessive_it`], and the
-/// lowering is [`lower_referent_stat`].
+/// CR 208.1 + CR 608.2c: strip a trailing "if its power|toughness is <threshold>" or
+/// "if it has power|toughness <threshold>" rider. The clause boundary is the only thing
+/// decided here: the grammar is the owner's ([`ReferentSurface::ItsStat`]), the binding of the
+/// pronoun is [`bind_possessive_it`], and the lowering is [`lower_referent_stat`].
 ///
 /// The former "if that creature was/is a <type>" half is gone: it claimed no clause in the
 /// corpus, and the same words are claimed by the router (leading) and the suffix path with an
@@ -21018,6 +21024,11 @@ mod referent_owner_tests {
             ReferentSurface::ItsStat,
         ),
         (
+            "Hog-Monkey Rampage",
+            "it has power 4 or greater",
+            ReferentSurface::ItsStat,
+        ),
+        (
             "Break Out",
             "that card has mana value 2 or less",
             ReferentSurface::NounManaValue,
@@ -21474,7 +21485,7 @@ mod referent_owner_tests {
         assert!(parse_target_supertype_condition_text("that creature isn't legendary").is_some());
     }
 
-    /// `strip_property_conditional`: the seven clauses of the corpus. Declared and event
+    /// `strip_property_conditional`: the printed clauses of the corpus. Declared and event
     /// referents are predicates on the referent (the owner's `PtComparison` form); the ability's
     /// own source (B1) and a cost-paid "X" threshold (B2) keep the quantity form.
     #[test]
@@ -21536,6 +21547,25 @@ mod referent_owner_tests {
             condition,
             Some(stat_filter(PtStat::Power, Comparator::GE, 3)),
             "Tribute"
+        );
+        // Hog-Monkey Rampage: the "it has <stat>" spelling, same predicate, body kept whole.
+        assert_eq!(
+            strip_property_conditional(
+                "Put a +1/+1 counter on the creature you control if it has power 4 or greater",
+                &target_ctx,
+            ),
+            (
+                Some(stat_filter(PtStat::Power, Comparator::GE, 4)),
+                "Put a +1/+1 counter on the creature you control".to_string()
+            ),
+            "Hog-Monkey Rampage"
+        );
+        // Level Up: the same words LEAD their sentence, so this trailing reader declines them.
+        let level_up = "Then if it has power 10 or greater, draw a card.";
+        assert_eq!(
+            strip_property_conditional(level_up, &target_ctx),
+            (None, level_up.to_string()),
+            "Level Up"
         );
         // B2: Welcome to the Fold's madness clause keeps the quantity form, threshold `X`.
         let (condition, _) = strip_property_conditional(
