@@ -4884,6 +4884,9 @@ fn filter_node_reads_zone(node: FilterGrammarNode<'_>, zone: Zone) -> bool {
             | FilterProp::Cmc { value, .. }
             | FilterProp::PtComparison { value, .. },
         ) => quantity_expr_reads_zone(value, zone),
+        // CR 607.2a + CR 611.3a: the names are read from the linked cards in
+        // exile each time, so exile membership changes can change the answer.
+        FilterGrammarNode::Prop(FilterProp::SameNameAsExiledBySource) => zone == Zone::Exile,
         FilterGrammarNode::Filter(_) | FilterGrammarNode::Prop(_) => false,
         // No wildcard: a missed reader leaves a stale board, so a new variant
         // must be classified here. The walker already routes nested filters.
@@ -16582,6 +16585,18 @@ mod tests {
                 "phase {phase:?} with {begin_combat_starts} BeginCombat start(s)"
             );
         }
+    }
+
+    /// CR 607.2a + CR 611.3a: a filter naming the linked exiled cards reads exile
+    /// membership, and no other zone's.
+    #[test]
+    fn linked_exile_name_filter_reads_exile_membership() {
+        use crate::types::ability::{FilterProp, TargetFilter, TypedFilter};
+        let filter = TargetFilter::Typed(
+            TypedFilter::land().properties(vec![FilterProp::SameNameAsExiledBySource]),
+        );
+        assert!(target_filter_reads_zone(&filter, Zone::Exile));
+        assert!(!target_filter_reads_zone(&filter, Zone::Graveyard));
     }
 
     /// CR 201.5a: the predicate is true exactly for grant bodies that name their granter.

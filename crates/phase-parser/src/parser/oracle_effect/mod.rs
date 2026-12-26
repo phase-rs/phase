@@ -2850,10 +2850,9 @@ pub(super) fn propagate_committed_choice_type_to_guesses(ability: &mut AbilityDe
 
 /// CR 608.2c: a verbless "all / each ..." continuation re-heads with the
 /// previous verb only when the shared target grammar reads the WHOLE tail as
-/// its population. A tail with an unconsumed qualifier ("all other cards from
-/// graveyards with the same name as that card" — Moratorium Stone) would
-/// otherwise re-head into a broader population than the card names, so it
-/// stays an honest gap.
+/// its population. A tail with an unconsumed qualifier ("all permanents with
+/// that name" — Moratorium Stone) would otherwise re-head into a broader
+/// population than the card names, so it stays an honest gap.
 fn mass_tail_names_whole_population(text: &str, ctx: &ParseContext) -> bool {
     let only_punctuation = |s: &str| {
         s.chars()

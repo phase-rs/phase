@@ -2,8 +2,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::game::game_object::{ExileSupplier, ObjectIdentityBindingExt};
 use crate::types::ability::{
-    AggregateFunction, ControllerRef, PlayerRelation, RelativeTurnOrderAnchor, SeatDirection,
-    TurnOrderAnchor,
+    AggregateFunction, ControllerRef, PlayerRelation, RelativeTurnOrderAnchor, ResolvedAbility,
+    SeatDirection, TurnOrderAnchor,
 };
 use crate::types::events::{GameEvent, LifeProjection, PlayerActionKind, ReportedLife};
 use crate::types::game_state::GameState;
@@ -777,6 +777,30 @@ pub fn exiled_by_source_holds(
         None => linked_exile_cards_for_source(state, source_id)
             .iter()
             .any(|entry| entry.exiled_id == object_id && entry.is_still_exiled(state)),
+    }
+}
+
+/// CR 607.2a: the linked-exile pile a filter predicate about the exiled cards
+/// themselves (their names) is read against. A trigger-bound read answers from
+/// the pile of the trigger's bound incarnation; a read made by a resolving or
+/// activated ability falls back to last-known information for a departed source
+/// (CR 113.7a); a static read sees only the links of the object as it now
+/// exists (CR 400.7), never the pile an older incarnation's resolving ability
+/// reads.
+pub(crate) fn linked_exile_for_filter(
+    state: &GameState,
+    source_id: ObjectId,
+    trigger_source: Option<&TriggerSourceContext>,
+    ability: Option<&ResolvedAbility>,
+) -> Vec<LinkedExileSnapshot> {
+    match (trigger_source, ability) {
+        (Some(source), _) => linked_exile_pile(state, source),
+        (None, Some(_)) => linked_exile_cards_for_source(state, source_id),
+        (None, None) => crate::game::exile_links::live_links_for_source(state, source_id)
+            .filter_map(|link| {
+                crate::game::exile_links::exiled_card_snapshot(state, link.exiled_id, link.supplier)
+            })
+            .collect(),
     }
 }
 

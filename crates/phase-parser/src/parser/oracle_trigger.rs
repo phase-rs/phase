@@ -18215,19 +18215,6 @@ fn parse_taps_for_mana_actor_line(
     Ok(("", (actor_controller, subject_text, produced_filter)))
 }
 
-/// CR 605.1b: Parse a passive "a land ... is tapped for mana" trigger subject.
-/// This is structurally distinct from the actor-led forms above because it
-/// constrains the mana source, not who performed the tap.
-fn parse_passive_taps_for_mana_line(i: &str) -> OracleResult<'_, String> {
-    let (rest, _) = opt(alt((tag("whenever "), tag("when ")))).parse(i)?;
-    let (rest, subject) = terminated(
-        take_until(" is tapped for mana"),
-        tag(" is tapped for mana"),
-    )
-    .parse(rest)?;
-    Ok((rest, subject.to_string()))
-}
-
 /// CR 608.2p + CR 106.12: Matches resolution of a source's mana ability,
 /// including a mana ability without a tap cost.
 fn parse_self_mana_ability_resolves_trigger(i: &str) -> OracleResult<'_, ()> {
@@ -24150,26 +24137,6 @@ fn try_parse_player_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefiniti
         def.valid_target = Some(TargetFilter::Controller);
         def.mana_ability_produced = Some(ManaAbilityProducedFilter::SourceChosenColor);
         return Some((TriggerMode::ManaAbilityProduced, def));
-    }
-
-    if let Ok((_, subject_text)) = parse_passive_taps_for_mana_line(lower) {
-        let suffix = " with the same name as the exiled card";
-        if let Ok((_, subject)) =
-            terminated(take_until::<_, _, OracleError<'_>>(suffix), tag(suffix))
-                .parse(subject_text.as_str())
-        {
-            if all_consuming(tag::<_, _, OracleError<'_>>("a land"))
-                .parse(subject)
-                .is_ok()
-            {
-                let mut def = make_base();
-                def.mode = TriggerMode::TapsForMana;
-                def.valid_card = Some(TargetFilter::Typed(
-                    TypedFilter::land().properties(vec![FilterProp::SameNameAsExiledBySource]),
-                ));
-                return Some((TriggerMode::TapsForMana, def));
-            }
-        }
     }
 
     for prefix in ["whenever you tap ", "when you tap "] {

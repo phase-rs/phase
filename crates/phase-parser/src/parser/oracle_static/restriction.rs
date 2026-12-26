@@ -1648,13 +1648,25 @@ pub(crate) fn parse_cant_cast_type_spells(
         return attach_parsed_static_gate(def, gate_condition_text);
     }
 
-    // --- "spells with the same name as ..." ---
-    // CR 101.2: "can't cast spells with the same name as [reference]" — approximate as
-    // blanket prohibition; the name-matching filter is too dynamic for static representation.
-    if nom_tag_lower(trimmed, trimmed, "spells with the same name as ").is_some() {
-        let def =
-            StaticDefinition::new(StaticMode::CantBeCast { who }).description(text.to_string());
-        return attach_parsed_static_gate(def, gate_condition_text);
+    // --- "spells with the same name as the exiled card / a card exiled with ~" ---
+    // CR 101.2 + CR 601.3 + CR 607.2a: only spells sharing a name with a card
+    // linked as exiled with the source are prohibited. The referent grammar is
+    // the shared `parse_same_name_suffix`; any other referent is declined here,
+    // never widened to a prohibition on every spell.
+    if let Some(rest) = nom_tag_lower(trimmed, trimmed, "spells") {
+        if let Ok((tail, prop @ FilterProp::SameNameAsExiledBySource)) =
+            crate::parser::oracle_target::parse_same_name_suffix(rest)
+        {
+            if tail.trim().is_empty() {
+                let def = StaticDefinition::new(StaticMode::CantBeCast { who })
+                    .affected(TargetFilter::Typed(TypedFilter {
+                        properties: vec![prop],
+                        ..TypedFilter::default()
+                    }))
+                    .description(text.to_string());
+                return attach_parsed_static_gate(def, gate_condition_text);
+            }
+        }
     }
 
     // --- "spells with even mana values" / "spells with odd mana values" ---
