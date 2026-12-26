@@ -28,6 +28,7 @@ use crate::analysis::resource::ResourceAxis;
 use crate::database::card_db::CardDbHandle;
 use crate::game::ability_utils::{declared_target_entries_in_chain, map_targets_in_chain};
 use crate::game::casting::activated_ability_definitions;
+use crate::game::client_view::ClientView;
 use crate::game::combat::{
     active_attack_target, AttackTarget, BattlefieldGoadSources, TrampleKind,
 };
@@ -2932,6 +2933,16 @@ impl<'a> ClientGameStateRef<'a> {
         viewer: Option<PlayerId>,
     ) -> Self {
         Self::from_projection(authoritative_state, Cow::Borrowed(filtered_state), viewer)
+    }
+
+    /// The envelope for a [`ClientView`]. `authoritative_state` is the state the view was
+    /// built from; the rules-authoritative fields come from it.
+    pub fn from_view(authoritative_state: &GameState, view: &'a ClientView) -> Self {
+        Self::from_projection(
+            authoritative_state,
+            Cow::Borrowed(view.state()),
+            view.viewer().seated(),
+        )
     }
 
     fn from_projection(

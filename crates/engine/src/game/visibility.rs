@@ -8511,6 +8511,7 @@ fn redact_hidden_library_identity_carriers(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::client_view::{client_view, Viewer};
     use crate::game::effects::dig::constrained_dig_fixture::{
         budget_dig, budget_le_4, library_card, main_phase_state, resolve_dig,
     };
@@ -16160,6 +16161,12 @@ mod tests {
         assert_eq!(owner.objects[&own_card].name, "Grizzly Bears");
         assert_eq!(revealed.objects[&hidden_card].name, "Runeclaw Bear");
 
+        let local = client_view(
+            &state,
+            &[],
+            &[],
+            Viewer::Seat(P0, HandDisclosure::DebugRevealAll),
+        );
         let views = [
             // Server messages, P2P guests, native bridge, saved final views.
             ("own seat", to_value(&owner)),
@@ -16178,11 +16185,7 @@ mod tests {
             // replay viewer (`replay_seek_js`) and the unseated form.
             (
                 "local seat",
-                to_value(ClientGameStateRef::wrap_with_hand_disclosure(
-                    &state,
-                    P0,
-                    HandDisclosure::DebugRevealAll,
-                )),
+                to_value(ClientGameStateRef::from_view(&state, &local)),
             ),
             (
                 "guest snapshot",

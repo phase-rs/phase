@@ -33,6 +33,7 @@ pub mod cipher;
 #[cfg(test)]
 #[path = "cipher_tests.rs"]
 mod cipher_tests;
+pub mod client_view;
 pub mod combat;
 pub mod combat_damage;
 pub mod commander;
@@ -272,6 +273,10 @@ pub use bracket_explanation::{
     BracketCard, BracketCardRole, BracketCut, BracketExplanation, BracketLadderStep, BracketReason,
     BracketReasonSource, ExplainedCombo,
 };
+pub use client_view::{
+    client_view, ClientEvents, ClientLog, ClientState, ClientView, Viewer, UNSEATED_VIEWER,
+};
+pub use visibility::HandDisclosure;
 // Plumbing: read-only re-export of the X-affordability authority
 // (`max_x_value`) and the cost-leg extractors that feed it
 // (`extract_x_mana_cost`, `extract_mana_leg`) so the `phase-ai` consumer crate

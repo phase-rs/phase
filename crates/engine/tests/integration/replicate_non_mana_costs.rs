@@ -319,7 +319,8 @@ fn dalek_board(spare_mana: bool, conspire_helpers: Option<usize>) -> DalekBoard 
 #[test]
 fn exterminate_tap_cost_display_round_trips_through_client_adapters() {
     use engine::game::derived_views::{ClientGameState, ClientGameStateRef};
-    use engine::game::visibility::{filter_state_for_viewer, HandDisclosure};
+    use engine::game::visibility::filter_state_for_viewer;
+    use engine::game::{client_view, Viewer};
     use engine::types::game_state::GameState;
     use serde_json::{json, Value};
 
@@ -362,12 +363,8 @@ fn exterminate_tap_cost_display_round_trips_through_client_adapters() {
     };
 
     let state = runner.state();
-    let local = serde_json::to_value(ClientGameStateRef::wrap_with_hand_disclosure(
-        state,
-        P0,
-        HandDisclosure::Rules,
-    ))
-    .unwrap();
+    let view = client_view(state, &[], &[], Viewer::seat(P0));
+    let local = serde_json::to_value(ClientGameStateRef::from_view(state, &view)).unwrap();
     assert_display(&local["state"]);
     let local: ClientGameState = serde_json::from_value(local).unwrap();
     assert_display(&serde_json::to_value(local.state).unwrap());
