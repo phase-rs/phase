@@ -286,6 +286,7 @@ mod celes_kotis_graveyard_origin_batch;
 mod celestial_kirin_cast_spell_mana_value;
 mod celestial_reunion_behold_choose_type;
 mod cellar_door_bottom_card;
+mod cemetery_protector_linked_exile_if;
 mod cemetery_prowler_shared_card_types;
 mod census_exile_instead_replacement_class;
 mod census_release_batch_1;

@@ -1390,8 +1390,6 @@ per-player target announcement.
 - Burn Away
 - Call of the Death-Dweller
 - Celeborn the Wise
-- Cemetery Gatekeeper
-- Cemetery Protector
 - Chandra's Firemaw
 - Chandra's Incinerator
 - Chaos Warp
