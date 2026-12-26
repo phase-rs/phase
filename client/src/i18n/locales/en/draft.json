@@ -118,7 +118,12 @@
     "draftedCardCount_many": "{{count}} cards drafted by {{player}}",
     "draftedCardCount_other": "{{count}} cards drafted by {{player}}"
   },
+  "cardSupport": {
+    "unsupported": "The engine does not fully support this card.",
+    "unknown": "The engine has no rules data for this card."
+  },
   "setSelector": {
+    "supportNotice": "Some cards are not fully supported yet. They are marked with ! in your packs and pool.",
     "botDifficulty": "Bot Difficulty",
     "pickEnhancements": {
       "label": "Use built-in AI with draft pick enhancements",

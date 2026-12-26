@@ -118,7 +118,12 @@
     "draftedCardCount_many": "{{player}}が{{count}}枚獲得",
     "draftedCardCount_other": "{{player}}が{{count}}枚獲得"
   },
+  "cardSupport": {
+    "unsupported": "このカードはエンジンで完全には対応していません。",
+    "unknown": "このカードのルールデータがエンジンにありません。"
+  },
   "setSelector": {
+    "supportNotice": "一部のカードはまだ完全には対応していません。パックとプールで ! が付きます。",
     "botDifficulty": "ボットの強さ",
     "pickEnhancements": {
       "label": "ドラフトのピック強化を備えた内蔵AIを使用する",
