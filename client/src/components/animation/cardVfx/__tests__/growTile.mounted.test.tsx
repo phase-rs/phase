@@ -3,7 +3,7 @@ import { Scene, Texture } from "three";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { BOARD_LAND_MS, BOARD_LAND_PRESS_MS } from "../../../../animation/boardMotion.ts";
-import { NAME_SWAP } from "../../../../animation/growMotion.ts";
+import { TEXT_GONE_AT } from "../../../../animation/growMotion.ts";
 import type { PrintingEntry } from "../../../../services/scryfall.ts";
 import { useGameStore } from "../../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../../stores/preferencesStore.ts";
@@ -107,6 +107,12 @@ function markLoaded(img: HTMLImageElement): void {
   Object.defineProperty(img, "naturalWidth", { configurable: true, value: 1000 });
 }
 
+function paintedGrowPicture(): HTMLElement {
+  const picture = document.querySelector<HTMLElement>("[data-grow-tile]");
+  expect(picture).toBeVisible();
+  return picture!;
+}
+
 function mountTile() {
   const { container } = render(<PermanentCard objectId={X} />);
   const tile = container.querySelector<HTMLElement>(`[data-permanent-card="${X}"]`);
@@ -130,11 +136,15 @@ function mountClassicFlight(complete: () => void) {
       accepts: () => true, stillThere: () => true, endFace: null }}
     onComplete={complete}
   />);
-  const shell = document.querySelector<HTMLElement>("[data-board-card-flight]")!;
-  markLoaded(shell.querySelector("img")!);
+  const shell = document.querySelector<HTMLElement>("[data-board-card-flight]");
+  expect(shell).toBeInTheDocument();
+  // The arrival card back also renders an image. This flight grows the departing face.
+  const departure = shell!.querySelector<HTMLImageElement>(`img[src="${NORMAL_URL}"]`);
+  expect(departure).toBeInTheDocument();
+  markLoaded(departure!);
   return {
     frame: (ms: number) => act(() => flushAnimationFrame(ms)),
-    fullCardVisible: () => shell.style.visibility === "visible",
+    fullCardVisible: () => shell!.style.visibility === "visible",
     dispose: unmount,
   };
 }
@@ -235,7 +245,38 @@ describe("grow tile over a mounted PermanentCard", () => {
     expect(tile.isConnected).toBe(true);
   });
 
-  it.each(["Classic", "WebGL"])("%s keeps the grow picture through a late art change and hands off once", async (renderer) => {
+  it.each(["Classic", "WebGL"])("%s falls back if art changes before a frame conceals the text", async (renderer) => {
+    const { tile, art } = mountTile();
+    tile.style.visibility = "hidden";
+    const complete = vi.fn();
+    const flight = renderer === "Classic" ? mountClassicFlight(complete) : mountWebGlFlight(tile, complete);
+
+    try {
+      flight.frame(0);
+      await settle();
+      const takeoff = 16;
+      flight.frame(takeoff);
+      flight.frame(takeoff + BOARD_LAND_MS * (TEXT_GONE_AT - 0.01));
+      const picture = paintedGrowPicture();
+      const textPlate = picture.firstElementChild?.lastElementChild as HTMLElement;
+      expect(Number(textPlate.style.opacity)).toBeLessThan(1);
+      expect(flight.fullCardVisible()).toBe(false);
+
+      art.src = NEW_ART_URL;
+      flight.frame(takeoff + BOARD_LAND_MS * (TEXT_GONE_AT + 0.01));
+      expect(picture.isConnected).toBe(false);
+      expect(flight.fullCardVisible()).toBe(true);
+    } finally {
+      flight.dispose();
+    }
+  });
+
+  it.each([
+    ["Classic", "just after the text is concealed", TEXT_GONE_AT + 0.01],
+    ["WebGL", "just after the text is concealed", TEXT_GONE_AT + 0.01],
+    ["Classic", "at 65% of travel", 0.65],
+    ["WebGL", "at 65% of travel", 0.65],
+  ] as const)("%s keeps the grow picture through unveil when art changes %s", async (renderer, _phase, t) => {
     const { tile, art } = mountTile();
     tile.style.visibility = "hidden";
     const complete = vi.fn();
@@ -248,14 +289,17 @@ describe("grow tile over a mounted PermanentCard", () => {
       const touchdown = takeoff + BOARD_LAND_MS;
       const end = touchdown + BOARD_LAND_PRESS_MS;
       flight.frame(takeoff);
-      flight.frame(takeoff + BOARD_LAND_MS * NAME_SWAP + 1);
-      const picture = document.querySelector<HTMLElement>("[data-grow-tile]")!;
+      const beforeChange = takeoff + BOARD_LAND_MS * t;
+      flight.frame(beforeChange);
+      const picture = paintedGrowPicture();
       const printedFace = picture.firstElementChild as HTMLElement;
-      expect(printedFace.style.opacity).toBe("0");
+      const textPlate = printedFace.lastElementChild as HTMLElement;
+      expect(printedFace.style.opacity).toBe("1");
+      expect(textPlate.style.opacity).toBe("1");
       expect(flight.fullCardVisible()).toBe(false);
 
       art.src = NEW_ART_URL;
-      for (const ms of [touchdown - 1, touchdown, end - 1]) {
+      for (const ms of [beforeChange + 1, touchdown - 1, touchdown, end - 1]) {
         flight.frame(ms);
         await settle();
         expect(flight.fullCardVisible()).toBe(false);
@@ -270,10 +314,12 @@ describe("grow tile over a mounted PermanentCard", () => {
       // The release owner unveils the mounted tile in a later commit.
       flushAnimationFrame(end + 1);
       expect(picture.isConnected).toBe(true);
+      expect(flight.fullCardVisible()).not.toBe(true);
       tile.style.visibility = "";
       await settle();
       flushAnimationFrame(end + 2);
       expect(picture.isConnected).toBe(false);
+      expect(flight.fullCardVisible()).not.toBe(true);
       expect(art).toBeVisible();
       expect(art.src).toBe(NEW_ART_URL);
       expect(complete).toHaveBeenCalledTimes(1);

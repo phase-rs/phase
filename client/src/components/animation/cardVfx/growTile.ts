@@ -9,7 +9,6 @@ import {
   type Box,
   type GrowFrame,
   growFrame,
-  NAME_SWAP,
   partOf,
   type Placed,
   PT,
@@ -318,7 +317,7 @@ function buildPicture(
   let dirty = false;
   let changed = false;
   let artMatches = true;
-  let printedFaceGone = false;
+  let printedTextHidden = false;
   let copyAttempt = 0;
   const markDirty = (records: MutationRecord[]) => {
     for (const record of records) {
@@ -349,7 +348,7 @@ function buildPicture(
     if (!object || object.face_down || growVerdict(id, url) !== "grow") return true;
     const currentArt = artOf(el);
     artMatches = currentArt !== null && sameCardPicture(currentArt.src, artSrc);
-    if (!artMatches && !printedFaceGone) return true;
+    if (!artMatches && !printedTextHidden) return true;
     const nowStyle = getComputedStyle(el);
     const w = parseFloat(nowStyle.width) || el.offsetWidth;
     const h = parseFloat(nowStyle.height) || el.offsetHeight;
@@ -448,9 +447,14 @@ function buildPicture(
         setFlightStyle(full.holder, "opacity", done ? "1" : "0");
         if (done) setFlightStyle(full.holder, "transform", `translate(${(-W * k) / 2}px, ${(-H * k) / 2}px) scale(${k})`);
         for (const node of layers) setFlightStyle(node, "display", done ? "none" : "block");
-        if (!done) apply(growFrame(measured, pose, pips));
-        // Both printed layers are hidden from NAME_SWAP on.
-        printedFaceGone ||= t >= NAME_SWAP;
+        if (done) {
+          printedTextHidden = true;
+        } else {
+          const frame = growFrame(measured, pose, pips);
+          apply(frame);
+          // The blank plate is opaque once it fully covers the printed text.
+          printedTextHidden ||= frame.textFade === 1;
+        }
         return "drawn";
       };
     },
