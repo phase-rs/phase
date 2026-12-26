@@ -101,10 +101,14 @@ fn exile(runner: &mut GameRunner, dawnhand: ObjectId, card: ObjectId, bearer: Ob
 
 fn finish_combat_and_reach_end_step(runner: &mut GameRunner) {
     runner.advance_to_combat();
-    if matches!(
-        runner.state().waiting_for,
-        WaitingFor::DeclareAttackers { .. }
-    ) {
+    // Submit an empty declaration while the engine still requests attackers.
+    for _ in 0..16 {
+        if !matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareAttackers { .. }
+        ) {
+            break;
+        }
         runner.declare_attackers(&[]).expect("declare no attacks");
     }
     runner.advance_to_end_step();

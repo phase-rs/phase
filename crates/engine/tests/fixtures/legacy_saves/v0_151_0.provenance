@@ -1,0 +1,227 @@
+Frozen unedited v0.151.0 saves for PR #12460. Never regenerate with a newer engine.
+Generating tag and commit: v0.151.0, bb52f3c1a3da2775d0a82d956de255f15b0cf3be
+Toolchain: rustc 1.102.0-nightly (65ce8611f 2026-11-18), nightly-2026-11-19.
+
+The released writer holds chosen exile cards through ManaPayment. No queue exists yet.
+- forage: Feed the Cycle (17) targeting Grizzly Bears, with Swamp, Forest and Island
+  (9, 10, 11) reserved for forage. Molt Tender cannot spend those cards.
+- escape: Grizzly Bears (16) via Underworld Breach with the same three cards held.
+- shoal: Nourishing Shoal (13) under Sphere of Resistance. Grizzly Bears (11)
+  defines X = 2. Molt Tender remains in hand.
+- forage_replacement: Feed the Cycle (19) after two mana were paid, at the first
+  ReplacementChoice. The pending move now owns the Forage action.
+
+GameScenario with public actions and the tag's integration database. Feed the Cycle
+is absent there, so the writer uses the tag's issue_11680_feed_the_cycle Oracle text
+and printed mana cost. For the last save the same test's two synthetic replacement
+sources force a choice on each graveyard-to-exile move. No engine changes or edits
+to the serialized state. The host rehydrates printed faces before the cast.
+The writer captures the RNG position and serializes PersistedGameState::capture.
+
+Commands (Linux, from the repository root, with source ~/.phase-env and RUST_MIN_STACK unset)
+  mkdir ../v151 ../save151
+  git archive v0.151.0 | tar x -C ../v151
+  # Put the source below in ../v151/crates/engine/examples/export_151.rs
+  cd ../v151
+  CARGO_TARGET_DIR=/mnt/data/dev/cargo-targets/kg3-340-v151 cargo run -p phase-engine --example export_151 -- ../save151
+  gzip -9nc ../save151/<name>.json > <name>.json.gz
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_151_0/escape.json.gz
+  gzip size: 6628 bytes
+  gzip SHA-256: 0d943350509aab30287f9d8d73f4b7c4e40d3dc572701a61b06242b069a7c85e
+  uncompressed JSON: 78861 bytes, SHA-256
+    90a4f2c28a26a19cd4824ae2adb3e74bee159e63ef7ad7e81d0a2e9c5b3248ee
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_151_0/forage.json.gz
+  gzip size: 8249 bytes
+  gzip SHA-256: ee552d0ea537e4e3d2116c0fca1fc607ddc194bd772ba92d78dc5e779c5bebdb
+  uncompressed JSON: 123347 bytes, SHA-256
+    a0fe9657b778c79527b6351409698abfa1895c3baf794ead762b49f0bb0fbc00
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_151_0/forage_replacement.json.gz
+  gzip size: 11166 bytes
+  gzip SHA-256: 718f67d8962d58eb592ab57f3a4cc4cad8097fb17f6c1790fa527c667dcf3555
+  uncompressed JSON: 152194 bytes, SHA-256
+    ca3604517aafcee50c9192fa78f299025228088b8b1f62dc505668c9aa959fa7
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_151_0/shoal.json.gz
+  gzip size: 6783 bytes
+  gzip SHA-256: 211df3fa766c6754fc84ab24c0a85891923f3694ae20bf711a35406a00565bbe
+  uncompressed JSON: 79047 bytes, SHA-256
+    952bb6249846432af7e324d3acf793d13749f6ef38ad1546102e5599c7809c5d
+
+Generator source
+
+use engine::database::card_db::CardDatabase;
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::ability::{
+    AbilityDefinition, AbilityKind, Effect, EffectScope, ReplacementDefinition, TapStateChange,
+    TargetFilter, TargetRef,
+};
+use engine::types::actions::GameAction;
+use engine::types::game_state::{CastPaymentMode, PersistedGameState, WaitingFor};
+use engine::types::mana::{ManaCost, ManaCostShard};
+use engine::types::phase::Phase;
+use engine::types::replacements::ReplacementEvent;
+use engine::types::zones::Zone;
+const FEED_THE_CYCLE: &str = "As an additional cost to cast this spell, forage or pay {B}. (To forage, exile three cards from your graveyard or sacrifice a Food.)\nDestroy target creature or planeswalker.";
+fn zone_tap_state_replacement(
+    destination: Zone,
+    state: TapStateChange,
+    description: &str,
+) -> ReplacementDefinition {
+    ReplacementDefinition::new(ReplacementEvent::Moved)
+        .destination_zone(destination)
+        .execute(AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::SetTapState {
+                target: TargetFilter::SelfRef,
+                scope: EffectScope::Single,
+                state,
+            },
+        ))
+        .description(description.to_string())
+}
+fn add_competing_exile_replacements(scenario: &mut GameScenario) {
+    // No printed pair produces two competing CR 616.1 replacements on a
+    // Graveyard -> Exile cost move (nearest printed competing pair: two Rest in
+    // Peace on a Battlefield -> Graveyard cost move, exercised in
+    // `feed_the_cycle_forage_publishes_after_replacement_choices`).
+    for (name, tap_state) in [
+        ("Synthetic Exile Tap", TapStateChange::Tap),
+        ("Synthetic Exile Untap", TapStateChange::Untap),
+    ] {
+        scenario
+            .add_creature(P1, name, 0, 1)
+            .as_enchantment()
+            .with_replacement_definition(zone_tap_state_replacement(
+                Zone::Exile,
+                tap_state,
+                "If a card would be exiled, modify that event.",
+            ));
+    }
+}
+fn save(r: &mut GameRunner, name: &str) {
+    let state = r.state_mut();
+    state.capture_rng_word_pos();
+    let json = serde_json::to_string(&PersistedGameState::capture(state.clone())).unwrap();
+    std::fs::write(
+        format!("{}/{name}.json", std::env::args().nth(1).unwrap()),
+        json,
+    )
+    .unwrap();
+}
+fn main() {
+    let db = &CardDatabase::from_integration_fixture_cached().unwrap();
+    for name in ["forage", "escape", "shoal", "forage_replacement"] {
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        for p in [P0, P1] {
+            for _ in 0..4 {
+                s.add_real_card(p, "Island", Zone::Library, db);
+            }
+        }
+        let mut cards = vec![];
+        let mut target = None;
+        if name != "shoal" {
+            for n in ["Swamp", "Forest", "Island"] {
+                cards.push(s.add_real_card(P0, n, Zone::Graveyard, db));
+            }
+            s.add_real_card(P0, "Molt Tender", Zone::Battlefield, db);
+        }
+        let spell = match name {
+            "shoal" => {
+                s.add_real_card(P0, "Sphere of Resistance", Zone::Battlefield, db);
+                s.add_real_card(P0, "Island", Zone::Battlefield, db);
+                cards.push(s.add_real_card(P0, "Grizzly Bears", Zone::Hand, db));
+                s.add_real_card(P0, "Molt Tender", Zone::Hand, db);
+                s.add_real_card(P0, "Nourishing Shoal", Zone::Hand, db)
+            }
+            "escape" => {
+                s.add_real_card(P0, "Underworld Breach", Zone::Battlefield, db);
+                for _ in 0..2 {
+                    s.add_real_card(P0, "Forest", Zone::Battlefield, db);
+                }
+                s.add_real_card(P0, "Grizzly Bears", Zone::Graveyard, db)
+            }
+            _ => {
+                if name == "forage_replacement" {
+                    add_competing_exile_replacements(&mut s);
+                }
+                for _ in 0..3 {
+                    s.add_real_card(P0, "Swamp", Zone::Battlefield, db);
+                }
+                target = Some(s.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db));
+                s.add_spell_to_hand_from_oracle(P0, "Feed the Cycle", true, FEED_THE_CYCLE)
+                    .with_mana_cost(ManaCost::Cost {
+                        generic: 1,
+                        shards: vec![ManaCostShard::Black],
+                    })
+                    .id()
+            }
+        };
+        let mut r = s.build();
+        engine::game::rehydrate_game_from_card_db(r.state_mut(), db);
+        let card_id = r.state().objects[&spell].card_id;
+        r.act(GameAction::CastSpell {
+            object_id: spell,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Manual,
+        })
+        .unwrap();
+        for _ in 0..5 {
+            println!("{name} {:?} {cards:?} {}", spell, r.waiting_for_kind());
+            let action = match r.state().waiting_for {
+                WaitingFor::TargetSelection { .. } => GameAction::ChooseTarget {
+                    target: target.map(TargetRef::Object),
+                },
+                WaitingFor::OptionalCostChoice { .. } => {
+                    GameAction::DecideOptionalCost { index: 0 }
+                }
+                WaitingFor::PayCost { .. } => GameAction::SelectCards {
+                    cards: cards.clone(),
+                },
+                WaitingFor::ManaPayment { .. } => break,
+                _ => panic!("{}", r.waiting_for_kind()),
+            };
+            r.act(action).unwrap();
+        }
+        assert!(matches!(
+            r.state().waiting_for,
+            WaitingFor::ManaPayment { .. }
+        ));
+        assert_eq!(
+            r.state()
+                .pending_cast
+                .as_ref()
+                .unwrap()
+                .deferred_exiled_objects
+                .iter()
+                .next()
+                .unwrap()
+                .object_ids,
+            cards
+        );
+        if name == "forage_replacement" {
+            for _ in 0..2 {
+                let (_, _, grouped) = engine::ai_support::legal_actions_full(r.state());
+                let tap = grouped
+                    .values()
+                    .flatten()
+                    .find(|a| matches!(a, GameAction::TapLandForMana { .. }))
+                    .unwrap()
+                    .clone();
+                r.act(tap).unwrap();
+            }
+            r.act(GameAction::PassPriority).unwrap();
+            assert!(
+                matches!(r.state().waiting_for, WaitingFor::ReplacementChoice { .. }),
+                "{}",
+                r.waiting_for_kind()
+            );
+        }
+        save(&mut r, name);
+    }
+}

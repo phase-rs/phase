@@ -118,7 +118,12 @@
     "draftedCardCount_many": "{{count}} kart wybranych przez {{player}}",
     "draftedCardCount_other": "{{count}} kart wybranych przez {{player}}"
   },
+  "cardSupport": {
+    "unsupported": "Silnik nie obsługuje w pełni tej karty.",
+    "unknown": "Silnik nie ma danych o zasadach tej karty."
+  },
   "setSelector": {
+    "supportNotice": "Niektóre karty nie są jeszcze w pełni obsługiwane. W boosterach i puli są oznaczone znakiem !.",
     "botDifficulty": "Poziom trudności botów",
     "pickEnhancements": {
       "label": "Użyj wbudowanej SI z ulepszeniami wyborów w draftcie",
@@ -404,6 +409,9 @@
     "addLands": "Dodaj ziemie",
     "snowCovered": "Pokryte śniegiem",
     "autoLands": "Automatyczne ziemie",
+    "pips": "Symbole",
+    "inDeck": "W talii",
+    "done": "Gotowe",
     "lands": "Ziemie",
     "visualBuilder": "Kreator wizualny",
     "textBasedBuilder": "Kreator tekstowy",
@@ -412,12 +420,15 @@
     "deckStats": "Statystyki talii",
     "manaColor": "Kolor many",
     "countInCost": "Liczba w koszcie",
+    "manaSources": "Źródła",
+    "manaSourcesNote": "Źródła liczą ziemie według kolorów wymienionych na ich własnej karcie, w tym każdy kolor, który możesz wybrać, oraz kolory zależne od warunku (River of Tears). Nie są liczone mana ze zdolności wyzwalanych (Crumbling Vestige) ani kolory, które karta uzależnia od innych kart, dowódcy lub przebiegu gry (Reflecting Pool, Command Tower).",
     "type": "Typ",
     "count": "Liczba",
     "percent": "%",
     "basicLand": "Ziemia podstawowa",
     "total": "Razem",
     "suggestDeck": "Zaproponuj talię",
+    "deckSuggested": "Zaproponowano talię",
     "submitDeck": "Zatwierdź talię",
     "validationTitle": "Talia wymaga uwagi",
     "submitFailed": "Nie można zatwierdzić talii",
@@ -445,8 +456,7 @@
     "statisticsUnavailable": "Statystyki talii są teraz niedostępne — nie udało się rozpoznać niektórych kart.",
     "addCards": "Dodaj karty",
     "cards": "Karty",
-    "queueReduced": "Można teraz dodać mniej kopii, więc wybór został zmniejszony. Sprawdź go i dodaj ponownie.",
-    "queueRefused": "Nie udało się dodać niektórych kopii. Pozostałe są nadal wybrane.",
+    "addCardRefused": "Nie udało się dodać tej kopii.",
     "cardDetailsPending": "Wczytywanie szczegółów kart — śnieżne lądy podstawowe są na razie na liście razem z innymi.",
     "cardDataUnavailable": "Nie udało się wczytać szczegółów kart, więc statystyki talii i Wyczyść są niedostępne.",
     "retryCardData": "Spróbuj ponownie",

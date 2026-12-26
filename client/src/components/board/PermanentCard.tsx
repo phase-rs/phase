@@ -1392,6 +1392,15 @@ export const PermanentCard = memo(function PermanentCard({
           permanents; internal host/attachment ordering stays unchanged. */}
       {renderableAttachmentIds.map((attachId, i) => {
         const peekPx = attachmentPeekPx(i);
+        // Attachments are their own permanents (CR 301.5a/303.4): tapping the
+        // host must not read as the attachment tapping with it. They mount
+        // inside the host's rotating frame so they track it positionally, but
+        // the frame's rest rotation is countered here so an attachment keeps
+        // its own posture instead of inheriting the host's tilt. The counter
+        // composes across nesting (each level un-spins its own host), so a
+        // tapped attachment of an untapped host still reads tapped.
+        const attachmentCounterRotate =
+          restingRotate === 0 ? "" : ` rotate(${-restingRotate}deg)`;
         return (
           <div
             key={attachId}
@@ -1399,7 +1408,11 @@ export const PermanentCard = memo(function PermanentCard({
             className="absolute top-0"
             style={{
               left: "100%",
-              transform: `translateX(calc(-100% + ${peekPx}px * var(--deco-scale, var(--screen-scale))))`,
+              // There is no remaining inline space at left:100%. An auto
+              // width lets the image's max-width:100% shrink a full-card
+              // attachment to its borders. Give it the row's face width.
+              width: useArtCrop ? undefined : "var(--card-w)",
+              transform: `translateX(calc(-100% + ${peekPx}px * var(--deco-scale, var(--screen-scale))))${attachmentCounterRotate}`,
               zIndex: 5 - i,
             }}
           >

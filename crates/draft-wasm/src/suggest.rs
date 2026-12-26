@@ -827,6 +827,7 @@ mod tests {
             colors: colors.iter().map(|s| s.to_string()).collect(),
             cmc,
             type_line: type_line.to_string(),
+            land_kind: None,
             draft_effect: None,
         }
     }
@@ -2034,5 +2035,24 @@ mod tests {
             &DeckAddableCards::standard_basics(),
         );
         assert!(!deck.main_deck.iter().any(|i| i == "On Color Dual"));
+    }
+
+    #[test]
+    fn suggest_lands_returns_16_islands_for_24_drafted_blue_spells_and_retained_custom_additions() {
+        let pool: Vec<DraftCardInstance> = (0..24)
+            .map(|i| {
+                let mut card = instance("Wind Drake", &["U"], 3, "Creature — Bird");
+                card.instance_id = format!("drake-{i}");
+                card
+            })
+            .collect();
+        let mut main_deck: Vec<String> = pool.iter().map(|c| c.name.clone()).collect();
+        main_deck.extend(std::iter::repeat_n("Relentless Rats".to_string(), 984));
+        let addable = DeckAddableCards {
+            policy: DeckAddableCardPolicy::CustomOnly,
+            custom: vec!["Plains".into(), "Island".into(), "Relentless Rats".into()],
+        };
+        let suggested = suggest_lands(&main_deck, &pool, 40, &addable);
+        assert_eq!(suggested, HashMap::from([("Island".to_string(), 16)]));
     }
 }
