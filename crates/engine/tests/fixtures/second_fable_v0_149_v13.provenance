@@ -34,8 +34,9 @@ Header: FormatConfig::historic(), default MatchConfig, player_count 2,
   finds below, and the decks in the generator: P0 has 4 Fable of the
   Mirror-Breaker, 4 Unsummon, 26 Mountain, 26 Island; P1 has 4 Spider-Woman,
   Secret Agent, 56 Island. Both players keep their opening hand, play a land in
-  each of their first main phases, and pass otherwise. Decks were not checked
-  against format legality; reconstruction does not validate it.
+  each of their first main phases, and pass otherwise. Both decks pass the
+  tag's `validate_player_deck_for_format` for the header's format (Historic),
+  checked on a clean checkout of v0.149.0.
 
 Play: P0 casts Fable of the Mirror-Breaker when it has no Fable or Reflection
   on the battlefield; its chapter II optional discard is declined. P1 casts

@@ -21,8 +21,8 @@ Writer: ReplayLog::new(header), then ReplayLog::push_action(actor, action) after
   serde_json::to_string. Public actions only; no Debug action. Card data:
   v0.149.0's committed integration fixture. Header and decks are in the
   generator; the seed is the first one that plays the line. Before recording, the
-generator asserts that both decks pass the tag's deck admission check
-(`validate_player_deck_for_format`) for the header's format.
+  generator asserts that both decks pass the tag's deck admission check
+  (`validate_player_deck_for_format`) for the header's format.
 
 Command, in a clean checkout of the tag, with the generator below saved as
 crates/engine/tests/integration/zz_gen_lapse_recording.rs and a matching
