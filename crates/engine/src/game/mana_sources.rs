@@ -5843,6 +5843,56 @@ pub(crate) fn snapshot_with_produceable_mana_types(
     lki
 }
 
+/// The colors a mana production's descriptor gives with no game state to read:
+/// what a card alone says, for callers such as drafting that have no game.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StaticProductionColors {
+    /// CR 106.1a: exactly these colors, in descriptor order without repeats.
+    /// Empty for colorless mana, which has no color (CR 105.1 + CR 106.1b).
+    Concrete(Vec<ManaColor>),
+    /// CR 105.4: a color a player chooses, alone or beside a fixed one. The
+    /// card fixes no color set, so each caller decides what the choice is
+    /// worth to it.
+    Chosen,
+    /// The colors come from other objects, a commander's color identity or a
+    /// triggering event (CR 106.7 for "could produce"), so the card alone
+    /// gives none.
+    StateDependent,
+}
+
+/// The one reading of a [`ManaProduction`] as colors known from the card alone.
+/// Exhaustive with no wildcard arm, so a new variant must be classified here.
+/// The state-aware counterpart is [`mana_options_from_production`].
+pub fn static_production_colors(produced: &ManaProduction) -> StaticProductionColors {
+    fn distinct<'a>(colors: impl IntoIterator<Item = &'a ManaColor>) -> StaticProductionColors {
+        let mut unique = Vec::new();
+        for &color in colors {
+            if !unique.contains(&color) {
+                unique.push(color);
+            }
+        }
+        StaticProductionColors::Concrete(unique)
+    }
+    match produced {
+        ManaProduction::Fixed { colors, .. } | ManaProduction::Mixed { colors, .. } => {
+            distinct(colors)
+        }
+        ManaProduction::AnyOneColor { color_options, .. }
+        | ManaProduction::AnyCombination { color_options, .. } => distinct(color_options),
+        ManaProduction::ChoiceAmongCombinations { options } => distinct(options.iter().flatten()),
+        ManaProduction::Colorless { .. } => StaticProductionColors::Concrete(Vec::new()),
+        ManaProduction::ChosenColor { .. } => StaticProductionColors::Chosen,
+        ManaProduction::NotedType { .. }
+        | ManaProduction::AnyCombinationOfObjectColors { .. }
+        | ManaProduction::AnyProduceableBy { .. }
+        | ManaProduction::ChoiceAmongExiledColors { .. }
+        | ManaProduction::AnyInCommandersColorIdentity { .. }
+        | ManaProduction::DistinctColorsAmongPermanents { .. }
+        | ManaProduction::AnyOneColorAmongPermanents { .. }
+        | ManaProduction::TriggerEventManaType => StaticProductionColors::StateDependent,
+    }
+}
+
 pub fn mana_color_to_type(color: &ManaColor) -> ManaType {
     match color {
         ManaColor::White => ManaType::White,
@@ -5876,6 +5926,45 @@ mod tests {
     };
     use crate::types::identifiers::CardId;
     use crate::types::mana::CouldProduceMeasure;
+
+    /// The card-alone reading separates colors the descriptor names, a color a
+    /// player chooses (CR 105.4) and colors only game state can give (CR 106.7).
+    #[test]
+    fn static_production_colors_separates_concrete_chosen_and_state_dependent() {
+        let one = || QuantityExpr::Fixed { value: 1 };
+        // Cascade Bluffs' filter ability: each color once, in order.
+        assert_eq!(
+            static_production_colors(&ManaProduction::ChoiceAmongCombinations {
+                options: vec![
+                    vec![ManaColor::Blue, ManaColor::Blue],
+                    vec![ManaColor::Blue, ManaColor::Red],
+                    vec![ManaColor::Red, ManaColor::Red],
+                ],
+            }),
+            StaticProductionColors::Concrete(vec![ManaColor::Blue, ManaColor::Red])
+        );
+        assert_eq!(
+            static_production_colors(&ManaProduction::Colorless { count: one() }),
+            StaticProductionColors::Concrete(Vec::new())
+        );
+        // Thriving Grove: {G} or the chosen color.
+        assert_eq!(
+            static_production_colors(&ManaProduction::ChosenColor {
+                count: one(),
+                contribution: ManaContribution::Base,
+                fixed_alternative: Some(ManaColor::Green),
+            }),
+            StaticProductionColors::Chosen
+        );
+        // Command Tower.
+        assert_eq!(
+            static_production_colors(&ManaProduction::AnyInCommandersColorIdentity {
+                count: one(),
+                contribution: ManaContribution::Base,
+            }),
+            StaticProductionColors::StateDependent
+        );
+    }
 
     /// CR 106.12a + CR 608.2d: fail at the actual expansion site before an
     /// obsolete ordered-choice product can allocate millions of source rows.

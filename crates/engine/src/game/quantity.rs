@@ -7781,6 +7781,23 @@ fn resolve_ref_exact(
             *channel,
             *window,
         ),
+        // CR 500.1 + CR 805.4: a shared team turn is taken by the whole team but counted on the one
+        // seat that held it, so the seats' counts add up to the team's turns. A departed member's
+        // turns still count.
+        QuantityRef::TurnsTaken if super::topology::side_takes_shared_turn(state, controller) => {
+            let seats = super::topology::team_members_admitting(
+                state,
+                controller,
+                super::topology::SeatAdmission::IncludingDeparted,
+            );
+            u32_to_i32_saturating(
+                state
+                    .players
+                    .iter()
+                    .filter(|p| seats.contains(&p.id))
+                    .fold(0u32, |turns, p| turns.saturating_add(p.turns_taken)),
+            )
+        }
         // CR 500: Cumulative turns taken by this player.
         QuantityRef::TurnsTaken => player.map_or(0, |p| u32_to_i32_saturating(p.turns_taken)),
         // Chosen number stored on the source object via ChosenAttribute::Number.
