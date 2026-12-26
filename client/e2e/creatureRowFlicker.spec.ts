@@ -180,10 +180,16 @@ type Trigger =
   | { kind: "still" | "rail" }
   | { kind: "added" | "removed" | "draw"; selector: string };
 
+type CardGeometry = {
+  id: string;
+  layoutWidth: number;
+  box: [number, number, number, number];
+};
+
 type RowGeometry = {
   paddingLeft: string;
   paddingRight: string;
-  sizes: [string, number, number][];
+  cards: CardGeometry[];
 };
 
 type BoardFrame = {
@@ -197,7 +203,16 @@ type BoardFrame = {
   rows: RowGeometry[];
 };
 
-type BoardWatch = { frames: BoardFrame[]; settled: boolean; aimedAtDrawnCard: boolean };
+type BoardWatch = {
+  frames: BoardFrame[];
+  settled: boolean;
+  aimedAtDrawnCard: boolean;
+  changedAt: number | null;
+  releasedAt: number | null;
+};
+type PageWatch = { done: Promise<BoardWatch>; startBudget: () => void };
+// The product's 450 ms debounce leaves a margin for observing the two DOM changes.
+const restoreHoldMs = 400;
 
 /** Sample after the rendering callbacks, when temporary padding changes made by a measurement are over. */
 function startBoardWatch(page: Page, trigger: Trigger, row = creatureRow) {
@@ -231,6 +246,8 @@ function startBoardWatch(page: Page, trigger: Trigger, row = creatureRow) {
     const roundedBox = ({ x, y, width, height }: DOMRect) => [x, y, width, height].map(Math.round);
     const frames: BoardFrame[] = [];
     let movedAt: number | null = null;
+    let changedAt: number | null = null;
+    let releasedAt: number | null = null;
     let flight: HTMLElement | undefined;
     let aimedAtDrawnCard = false;
     const moveRail = () => {
@@ -244,17 +261,28 @@ function startBoardWatch(page: Page, trigger: Trigger, row = creatureRow) {
       return style.visibility === "visible" && style.display !== "none" && Number(style.opacity) > 0
         && element.offsetWidth > 0 && element.offsetHeight > 0;
     };
-    const update = () => {
-      if ((trigger.kind === "added" || trigger.kind === "removed")
-        && (document.querySelector(trigger.selector) !== null) === (trigger.kind === "added")) moveRail();
-    };
-    const observer = new MutationObserver(update);
+    const observer = new MutationObserver(() => {
+      const time = performance.now();
+      if (changedAt === null && (trigger.kind === "added" || trigger.kind === "removed")
+        && (document.querySelector(trigger.selector) !== null) === (trigger.kind === "added")) {
+        changedAt = time;
+        moveRail();
+      }
+      const currentLane = lane();
+      // Read the final DOM state for this batch. A measure can take and give room back within one task.
+      if (changedAt !== null && currentLane && !currentLane.hasAttribute("data-rail-padded")) {
+        releasedAt ??= time;
+      }
+    });
     if (trigger.kind === "added" || trigger.kind === "removed") {
-      observer.observe(area, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-grouped-ids"] });
+      observer.observe(area, {
+        subtree: true, childList: true, attributes: true,
+        attributeFilter: ["data-grouped-ids", "data-permanent-card", "data-rail-padded"],
+      });
     }
 
-    // The footprint reads a card and every descendant in order. Match that batch in the release
-    // frame so a layout animation or another caller reading the card on its own cannot supply the width.
+    // The footprint reads a card and every descendant in order. Match that batch so a layout
+    // animation or another caller reading the card on its own cannot supply the width.
     const rect = Element.prototype.getBoundingClientRect;
     let footprintWidths: number[] = [];
     let footprint: { descendants: NodeListOf<Element>; index: number; width: number } | undefined;
@@ -277,24 +305,32 @@ function startBoardWatch(page: Page, trigger: Trigger, row = creatureRow) {
     }
 
     const channel = new MessageChannel();
-    const startedAt = performance.now();
     // Longer than the rail's deferred measure and the seat's delayed fit. Restart on each geometry change.
     const quietMs = 1100;
-    let quietSince = startedAt;
+    let quietSince = performance.now();
     let quietFrames = 0;
     let previous = "";
     let request = 0;
+    let startBudget: () => void = () => undefined;
     const done = new Promise<BoardWatch>((resolve) => {
+      let timeout: number | undefined;
+      let finished = false;
       const finish = (settled: boolean) => {
+        finished = true;
         observer.disconnect();
+        window.clearTimeout(timeout);
         cancelAnimationFrame(request);
         channel.port1.close();
         channel.port2.close();
         if (trigger.kind === "rail") Element.prototype.getBoundingClientRect = rect;
-        resolve({ frames, settled, aimedAtDrawnCard });
+        resolve({ frames, settled, aimedAtDrawnCard, changedAt, releasedAt });
+      };
+      startBudget = () => {
+        if (!finished) timeout ??= window.setTimeout(() => finish(false), 12_000);
       };
       const sample = () => {
         const time = performance.now();
+        const sinceMove = movedAt === null ? null : time - movedAt;
         const currentLane = lane();
         let flightVisible = false;
         let drawLanded = false;
@@ -325,24 +361,27 @@ function startBoardWatch(page: Page, trigger: Trigger, row = creatureRow) {
         const areaBox = rect.call(area);
         const railClear = railBox.width > 0 && railBox.left >= areaBox.right;
         const geometry = Array.from(area.querySelectorAll<HTMLElement>("[data-rail-yield]"), (row) => {
-          const cards = Array.from(row.querySelectorAll<HTMLElement>("[data-permanent-card]"));
-          const sizes = cards.map((card): [string, number, number] =>
-            [card.dataset.groupedIds ?? card.dataset.permanentCard!, card.offsetWidth, card.offsetHeight]).sort();
+          const cards = Array.from(row.querySelectorAll<HTMLElement>("[data-permanent-card]"), (card): CardGeometry => {
+            const { x, y, width, height } = rect.call(card);
+            return { id: card.dataset.groupedIds ?? card.dataset.permanentCard!, layoutWidth: card.offsetWidth, box: [x, y, width, height] };
+          }).sort((first, second) => first.id.localeCompare(second.id));
           const { paddingLeft, paddingRight } = row.style;
           return {
-            row: { paddingLeft, paddingRight, sizes },
-            boxes: [row, ...cards].map((element) => roundedBox(rect.call(element))),
+            row: { paddingLeft, paddingRight, cards },
+            box: roundedBox(rect.call(row)),
             scroll: [row.scrollTop, row.scrollHeight],
           };
         });
         const lines = currentLane && trigger.kind === "rail" ? linesIn(currentLane) : "";
         frames.push({
-          sinceMove: movedAt === null ? null : time - movedAt, padded, railClear, lines, footprintWidths,
+          sinceMove, padded, railClear, lines, footprintWidths,
           flightVisible, drawLanded, rows: geometry.map(({ row }) => row),
         });
         footprintWidths = [];
         footprint = undefined;
-        const picture = JSON.stringify([geometry, roundedBox(railBox), padded, lines]);
+        const picture = JSON.stringify([geometry.map(({ row, box, scroll }) => [
+          row.paddingLeft, row.paddingRight, row.cards.map((card) => [card.id, card.layoutWidth, card.box.map(Math.round)]), box, scroll,
+        ]), roundedBox(railBox), padded, lines]);
         const released = trigger.kind === "still" || (movedAt !== null && railClear && !padded
           && (trigger.kind !== "draw" || (drawLanded && !flightVisible)));
         if (picture !== previous || !currentLane?.offsetWidth || !released) {
@@ -353,7 +392,6 @@ function startBoardWatch(page: Page, trigger: Trigger, row = creatureRow) {
         }
         previous = picture;
         if (quietFrames >= 8 && time - quietSince >= quietMs) finish(true);
-        else if (time - startedAt >= 12_000) finish(false);
         else queueFrame();
       };
       const queueFrame = () => {
@@ -362,13 +400,20 @@ function startBoardWatch(page: Page, trigger: Trigger, row = creatureRow) {
       channel.port1.onmessage = sample;
       sample();
       if (trigger.kind === "rail") moveRail();
+      if (trigger.kind === "still" || trigger.kind === "rail") startBudget();
     });
-    Object.assign(window, { boardWatch: done });
+    Object.assign(window, { boardWatch: { done, startBudget } satisfies PageWatch });
   }, { viewer, row, railSelector, trigger });
 }
 
+async function watchAction(page: Page, trigger: Trigger, action: () => Promise<void>, row = creatureRow) {
+  await startBoardWatch(page, trigger, row);
+  await action();
+  await page.evaluate(() => (window as unknown as { boardWatch: PageWatch }).boardWatch.startBudget());
+}
+
 async function finishBoardWatch(page: Page) {
-  const seen = await page.evaluate(() => (window as unknown as { boardWatch: Promise<BoardWatch> }).boardWatch);
+  const seen = await page.evaluate(() => (window as unknown as { boardWatch: PageWatch }).boardWatch.done);
   expect(seen.settled, "the board reached its expected end state and stayed still").toBe(true);
   return seen;
 }
@@ -386,20 +431,25 @@ async function waitForRoom(page: Page, row = creatureRow) {
 }
 
 async function expectRoomReleased(page: Page, kind: "restore" | "draw") {
-  const { frames, aimedAtDrawnCard } = await finishBoardWatch(page);
+  const { frames, aimedAtDrawnCard, changedAt, releasedAt } = await finishBoardWatch(page);
   const moved = frames.filter((frame) => frame.sinceMove !== null);
   expect(moved.length, "the card change triggered the rail move").toBeGreaterThan(0);
-  const landing = moved.findIndex((frame) => frame.drawLanded);
   if (kind === "draw") {
     expect(aimedAtDrawnCard, "the visible projection aimed at the drawn card's hand slot").toBe(true);
-    expect(moved.some((frame) => frame.flightVisible), "the drawn card was painted in flight").toBe(true);
-    expect(landing, "the drawn card became visible in hand after its flight").toBeGreaterThan(0);
+    const takeoff = moved.findIndex(({ flightVisible }) => flightVisible);
+    const landing = moved.findIndex(({ flightVisible, drawLanded }) => !flightVisible && drawLanded);
+    expect(takeoff, "the drawn card was painted in flight after the rail moved").toBeGreaterThanOrEqual(0);
+    expect(landing, "the flight ended and the drawn card was visible in hand").toBeGreaterThan(takeoff);
+    const earlyReleases = moved.filter(({ flightVisible, padded }, index) => !padded && (index < landing || flightVisible));
+    expect(earlyReleases.map(({ sinceMove }) => Math.round(sinceMove!)),
+      "the row released room before the draw handoff was complete, at these times in ms").toEqual([]);
+  } else {
+    expect(changedAt, "the observer saw the restored card change").not.toBeNull();
+    expect(releasedAt, "the observer saw the row release its room").not.toBeNull();
+    if (changedAt !== null && releasedAt !== null) {
+      expect(releasedAt - changedAt, "the row kept its room through the restore hold").toBeGreaterThanOrEqual(restoreHoldMs);
+    }
   }
-  // The restored row must keep its room during the debounce for the new contents.
-  const inTransition = kind === "draw" ? moved.slice(0, landing) : moved.filter(({ sinceMove }) => sinceMove! < 400);
-  expect(inTransition.length, "frames were painted before the row could release its room").toBeGreaterThan(0);
-  expect(inTransition.filter(({ padded }) => !padded).map(({ sinceMove }) => Math.round(sinceMove!)),
-    "the row released room during the card change, at these times in ms").toEqual([]);
   const released = moved.findIndex(({ padded }) => !padded);
   expect(released, "the row released its room").toBeGreaterThanOrEqual(0);
   expect(moved[released]?.railClear, "the rail was clear when the row released its room").toBe(true);
@@ -422,9 +472,12 @@ test("the creature row does not flip back between line layouts when the rail mov
   expect(layouts.at(-1), "the wider row chose different line breaks").not.toBe(layouts[0]);
   expect(new Set(layouts).size, `the row revisited a line layout: ${layouts.join(" -> ")}`).toBe(layouts.length);
   const last = frames.at(-1)!;
-  const settledWidth = last.rows.flatMap(({ sizes }) => sizes).find(([id]) => id === "1050")?.[1];
+  const settledWidth = last.rows.flatMap(({ cards }) => cards).find(({ id }) => id === "1050")?.layoutWidth;
   expect(settledWidth, "the settled creature has a measurable width").toBeGreaterThan(0);
-  expect(frames[release]?.footprintWidths[0], "the release measurement used the settled unpadded fit").toBe(settledWidth);
+  expect(frames[release].footprintWidths.length, "the release frame includes a footprint measurement").toBeGreaterThan(0);
+  const measuredWidths = frames.slice(0, release + 1).flatMap(({ footprintWidths }) => footprintWidths);
+  expect([...new Set(measuredWidths)], "every unpadded footprint measurement through release used the settled fit")
+    .toEqual([settledWidth]);
 });
 
 test("restoring one more creature keeps the row beside the rail until the board settles", async ({ page }) => {
@@ -432,8 +485,7 @@ test("restoring one more creature keeps the row beside the rail until the board 
   await prepareRestore(page, boardState(BOARD(25)));
   await waitForRoom(page);
   await expect(page.locator(creature(1074))).toHaveCount(0);
-  await startBoardWatch(page, { kind: "added", selector: creature(1074) });
-  await restore(page);
+  await watchAction(page, { kind: "added", selector: creature(1074) }, () => restore(page));
   await expect(page.locator(creature(1074))).toBeVisible({ timeout: 5000 });
   await expectRoomReleased(page, "restore");
 });
@@ -443,8 +495,7 @@ test("restoring one fewer creature keeps the row beside the rail until the board
   await prepareRestore(page, boardState(BOARD(24)));
   await waitForRoom(page);
   await expect(page.locator(creature(1074))).toBeVisible({ timeout: 5000 });
-  await startBoardWatch(page, { kind: "removed", selector: creature(1074) });
-  await restore(page);
+  await watchAction(page, { kind: "removed", selector: creature(1074) }, () => restore(page));
   await expect(page.locator(creature(1074))).toHaveCount(0, { timeout: 5000 });
   await expectRoomReleased(page, "restore");
 });
@@ -485,8 +536,7 @@ test("restoring a land into an existing pile keeps the row beside the rail until
   await waitForRoom(page, row);
   const face = await page.locator(pile).getAttribute("data-permanent-card");
   await expect(page.locator(played)).toHaveCount(0);
-  await startBoardWatch(page, { kind: "added", selector: played }, row);
-  await restore(page);
+  await watchAction(page, { kind: "added", selector: played }, () => restore(page), row);
   await expect(page.locator(played)).toBeVisible({ timeout: 5000 });
   await expect(page.locator(played)).toHaveAttribute("data-permanent-card", face!, { timeout: 5000 });
   await expectRoomReleased(page, "restore");
@@ -502,9 +552,8 @@ test("a card filling the hand keeps the row beside the rail until the draw lands
   const drawn = '[data-draw-hand="0"] [data-draw-hand-card="5010"]';
   await expect(page.locator("[data-hand-draw-flight]")).toHaveCount(0);
   await expect(page.locator(drawn)).toHaveCount(0);
-  await startBoardWatch(page, { kind: "draw", selector: drawn });
   const draw = page.getByRole("button", { name: "Go to Draw", exact: true });
-  await draw.click();
+  await watchAction(page, { kind: "draw", selector: drawn }, () => draw.click());
   await expect(page.locator(drawn)).toBeVisible({ timeout: 5000 });
   await expectRoomReleased(page, "draw");
 });
@@ -536,14 +585,18 @@ test("restoring a smaller board gives it the same card sizes and rail room as a 
   await expectCreatures(page, BOARD(2));
 
   const room = (rows: RowGeometry[]) => rows.map(({ paddingLeft, paddingRight }) => [paddingLeft, paddingRight]);
-  const sizes = (rows: RowGeometry[]) => rows.map((row) => row.sizes);
-  const survivingBear = (rows: RowGeometry[]) => rows.flatMap((row) => row.sizes).find(([id]) => id === "1050");
+  const survivingBear = (rows: RowGeometry[]) => {
+    const bear = rows.flatMap(({ cards }) => cards).find(({ id }) => id === "1050");
+    if (!bear) throw new Error("The surviving creature must have a card box");
+    const [, , width, height] = bear.box;
+    expect(Math.min(width, height), "the surviving creature has a measurable painted size").toBeGreaterThan(0);
+    return { width, height };
+  };
   const before = survivingBear(crowded);
   const after = survivingBear(settled);
-  expect(before?.[1], "the same creature had a measurable size on the crowded board").toBeGreaterThan(0);
-  expect(after?.[1], "the same creature has a measurable size on the smaller board").toBeGreaterThan(0);
-  expect({ room: room(settled), bear: after }, "rail room or the surviving creature's size changed")
-    .not.toEqual({ room: room(crowded), bear: before });
+  const tolerancePx = 1;
+  expect(Math.max(Math.abs(before.width - after.width), Math.abs(before.height - after.height)),
+    "the surviving creature changed size on screen as the board shrank").toBeGreaterThan(tolerancePx);
 
   const fresh = await page.context().newPage();
   try {
@@ -552,7 +605,14 @@ test("restoring a smaller board gives it the same card sizes and rail room as a 
     const expected = (await stableBoard(fresh)).rows;
     await expectCreatures(fresh, BOARD(2));
     expect.soft(room(settled), "rail room after creatures leave matches a fresh load").toEqual(room(expected));
-    expect(sizes(settled), "card sizes after creatures leave match a fresh load").toEqual(sizes(expected));
+    const idsByRow = (rows: RowGeometry[]) => rows.map(({ cards }) => cards.map(({ id }) => id));
+    expect(idsByRow(settled), "the settled rows show the same card faces as a fresh load").toEqual(idsByRow(expected));
+    const differences = settled.flatMap(({ cards }, row) => cards.flatMap(({ id, box }, index) => {
+      const freshBox = expected[row].cards[index].box;
+      return box.some((value, edge) => Math.abs(value - freshBox[edge]) > tolerancePx)
+        ? [{ row, id, box, freshBox }] : [];
+    }));
+    expect(differences, "the painted card positions and sizes match a fresh load within one pixel").toEqual([]);
   } finally {
     await fresh.close();
   }
