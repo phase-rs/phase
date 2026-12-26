@@ -340,7 +340,8 @@ fn authority_matrix() -> Value {
     // The compressed P0 snapshot predates the canonical multi-face pairs for
     // outside-the-game pools. `rehydrate_game_from_card_db` rebuilds this
     // serde-skipped cache from the card database; payment shadows copy it from
-    // the live state, and the repetition comparison ignores it.
+    // the live state, the repetition comparison includes it, and the manual
+    // `GameState` equality ignores it.
     matrix["fields"]
         .as_array_mut()
         .expect("CR733 authority matrix must contain a fields array")
