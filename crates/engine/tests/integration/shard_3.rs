@@ -129,6 +129,7 @@ mod dream_devourer_foretell_trigger;
 mod dream_harvest_free_cast_this_way;
 mod dream_salvage_target_opponent_discards;
 mod dredgers_insight_mill_from_among;
+mod dropped_if_gates;
 mod drown_in_the_loch;
 mod druid_of_purification_destroy_chosen_4780;
 mod duggan_private_detective_punch;
