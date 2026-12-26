@@ -249,7 +249,7 @@ export function CastArcAnimation({
       paintOrigin(now);
       schedule();
     });
-    function tick(now: number): () => void {
+    const tick = (now: number): (() => void) => {
       if (board.signal?.aborted || !(duration > 0)) return onComplete;
       const aimed = board.aim();
       const waiting = !aimed && board.waitForAim?.() === true;
@@ -346,7 +346,7 @@ export function CastArcAnimation({
         landedShown = landed;
         schedule();
       });
-    }
+    };
     schedule();
     return () => cancelFrame();
   }, [board, isPermanentArrival, mode, onComplete, paintOpponentRow, snapshot, timeScale]);

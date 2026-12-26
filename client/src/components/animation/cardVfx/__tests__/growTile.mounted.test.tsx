@@ -116,7 +116,7 @@ function paintedGrowPicture(): HTMLElement {
 }
 
 function mountTile() {
-  const { container } = render(<PermanentCard objectId={X} />);
+  const { container, unmount } = render(<PermanentCard objectId={X} />);
   const tile = container.querySelector<HTMLElement>(`[data-permanent-card="${X}"]`);
   if (!tile) throw new Error("expected the mounted permanent's tile");
   expect(tile.classList.contains("permanent-card-art-crop")).toBe(true);
@@ -127,7 +127,7 @@ function mountTile() {
   const art = tile.querySelector<HTMLImageElement>("img.object-cover");
   if (!art) throw new Error("expected the tile's art image");
   markLoaded(art);
-  return { tile, art };
+  return { tile, art, unmount };
 }
 
 function mountClassicFlight(complete: () => void, aim: () => CardPose | null = () => TO) {
@@ -229,6 +229,8 @@ afterEach(() => {
   cleanup();
   useGameStore.getState().reset();
   document.body.replaceChildren();
+  // A handoff can still own a frame after the flight is gone. Drain it with no destination.
+  flushAnimationFrame();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   if (originalGetContext) Object.defineProperty(HTMLCanvasElement.prototype, "getContext", originalGetContext);
@@ -254,6 +256,7 @@ describe("grow tile over a mounted PermanentCard", () => {
 
     expect(grow.paint(pose({ t: 1, progress: 1 }))).toBe("drawn");
     grow.finish();
+    flushAnimationFrame();
     await settle();
     expect(document.querySelector("[data-grow-tile]")).toBeNull();
     expect(tile.isConnected).toBe(true);
@@ -262,7 +265,7 @@ describe("grow tile over a mounted PermanentCard", () => {
   it.each((["Classic", "WebGL"] as const).flatMap((renderer) =>
     (["rebuilt", "folded", "reshaped", "covered", "swing-covered"] as const).map((change) => ({ renderer, change })),
   ))("$renderer restores the flying card before completing a $change landing", async ({ renderer, change }) => {
-    const { tile } = mountTile();
+    const { tile, unmount } = mountTile();
     tile.style.visibility = "hidden";
     tile.getBoundingClientRect = () => new DOMRect(450, 360, TO.w, TO.h);
     const complete = vi.fn();
@@ -288,7 +291,7 @@ describe("grow tile over a mounted PermanentCard", () => {
         Object.defineProperty(replacement, "offsetWidth", { value: TO.w });
         tile.before(replacement);
       } else if (change === "folded") {
-        tile.remove();
+        unmount();
       } else if (change === "reshaped") {
         tile.style.width = `${TO.w * 1.5}px`;
       } else if (change === "covered") {
