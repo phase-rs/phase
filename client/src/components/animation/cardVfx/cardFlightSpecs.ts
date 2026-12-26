@@ -1,7 +1,6 @@
 import type { GameState, ManaColor, ObjectId, PlayerId, Zone } from "../../../adapter/types.ts";
 import type { CardPose } from "./cardAnchors.ts";
 import type { BoardFlightMode, BoardFlightTiming } from "../../../animation/boardMotion.ts";
-import type { GrowDepartureMember } from "../../../animation/growDeparture.ts";
 import { isBoardFlightEvent } from "../../../animation/boardMotion.ts";
 import { pendingCastObjectId } from "../../../viewmodel/pendingCast.ts";
 import { libraryBack, objectBack, type BackPresentation } from "../../../services/sleeves.ts";
@@ -151,7 +150,6 @@ export interface CommittedBoardFlight {
   mode: BoardFlightMode;
   from: CardPose;
   timing?: BoardFlightTiming;
-  growMember?: GrowDepartureMember;
   aim: () => CardPose | null;
   signal: AbortSignal;
   complete: () => void;

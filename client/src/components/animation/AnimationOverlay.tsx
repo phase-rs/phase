@@ -259,7 +259,6 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
     const initial = useGameStore.getState();
     const lifetime = new AbortController();
     let launchedTiming = board.timing;
-    let growMember: CastArc["board"]["growMember"];
     let release: (() => void) | undefined;
     let cancelHoldWait: (() => void) | undefined;
     let waitingHold: TargetsIllegalHold | undefined;
@@ -272,7 +271,6 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
       cancelHoldWait = undefined;
       waitingHold = undefined;
       lifetime.abort();
-      growMember?.leave();
       boardCancels.current.delete(complete);
       for (const unsubscribe of subscriptions) unsubscribe();
       board.signal?.removeEventListener("abort", complete);
@@ -303,7 +301,7 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
       fellBack = true;
       setActiveCastArcs((previous) => [
         ...previous.filter((item) => item.id !== arc.id),
-        { ...arc, board: { ...boardAtLaunch(), timing: launchedTiming, growMember, signal: lifetime.signal }, complete, renderer: "classic" },
+        { ...arc, board: { ...boardAtLaunch(), timing: launchedTiming }, complete, renderer: "classic" },
       ]);
     };
     const onCommit = (game: typeof initial) => {
@@ -334,9 +332,7 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
             ? { kind: "cancelled-cast-return", complete }
             : "all");
           const launch = () => {
-            if (settled) return;
-            growMember = launchedTiming?.growDeparture?.join(lifetime.signal);
-            if (growWarmEnabled && arc.mode === "resolve-permanent"
+            if (!settled && growWarmEnabled && arc.mode === "resolve-permanent"
               && game.gameState?.objects[board.objectId]?.display_visible_to_viewer === true) {
               void warmGrowPrintings(board.objectId);
             }
@@ -353,7 +349,7 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
               ...board.flight,
               board: {
                 from: currentBoard.from, aim: currentBoard.aim, mode: arc.mode, timing: launchedTiming,
-                signal: lifetime.signal, complete, growMember,
+                signal: lifetime.signal, complete,
                 onFirstFrame: () => {
                   flushSync(() => {
                     setActiveCastArcs((previous) => previous.map((item) => (

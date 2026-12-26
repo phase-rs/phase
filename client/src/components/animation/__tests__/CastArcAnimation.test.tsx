@@ -9,7 +9,6 @@ import {
   boardFlightMs,
 } from "../../../animation/boardMotion.ts";
 import { GROW_LATE_LOOK_MS, GROW_READY_MAX_MS } from "../../../animation/growMotion.ts";
-import { GrowDeparture } from "../../../animation/growDeparture.ts";
 import type { BoardArcRequest } from "../../../animation/presenters/types.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { buildGameState } from "../../../test/factories/gameStateFactory.ts";
@@ -175,8 +174,9 @@ it.each([2, 4])("reads all %i Classic destinations and grow tiles before paintin
   const shells = Array.from(document.querySelectorAll<HTMLElement>("[data-board-card-flight]"));
   expect(shells).toHaveLength(count);
   flightStyleTrace.record = (element, property) => {
-    const shell = element.closest<HTMLElement>("[data-board-card-flight]")
-      ?? element.querySelector<HTMLElement>("[data-board-card-flight]");
+    const shell = element.hasAttribute("data-board-card-flight")
+      ? element
+      : element.querySelector<HTMLElement>("[data-board-card-flight]");
     if (!shell) return;
     const index = shells.indexOf(shell);
     if (index < 0) return;
@@ -221,82 +221,6 @@ it.each([2, 4])("reads all %i Classic destinations and grow tiles before paintin
       `strip-clip ${index}`,
     ]),
   ]);
-});
-
-it.each(["deadline", "ready", "aborted"] as const)("decides four Classic departures together (%s)", (outcome) => {
-  const { advance } = frames();
-  const due = 100;
-  const departure = new GrowDeparture(due);
-  const flights = Array.from({ length: 4 }, (_, index) => {
-    const controller = new AbortController();
-    const fake = makeGrowTile(index === 3 ? "wait" : "grow");
-    const board = {
-      ...growBoard({ leaveAtMs: due }),
-      objectId: SNAPSHOT.objectId + index,
-      signal: controller.signal,
-      growMember: departure.join(controller.signal),
-    };
-    return { board, fake, controller };
-  });
-  growMock.create.mockImplementation((id) => flights[id - SNAPSHOT.objectId].fake.tile);
-  render(<>{flights.map(({ board }) => (
-    <CastArcAnimation key={board.objectId} snapshot={SNAPSHOT} mode="resolve-permanent" board={board} onComplete={vi.fn()} />
-  ))}</>);
-  const shells = Array.from(document.querySelectorAll<HTMLElement>("[data-board-card-flight]"));
-  shells.forEach((shell) => loadedFace(shell));
-  advance(due);
-  for (const { fake } of flights) expect(fake.paint).not.toHaveBeenCalled();
-
-  if (outcome === "deadline") {
-    advance(due + GROW_READY_MAX_MS - 1);
-    for (const { fake } of flights) expect(fake.dispose).not.toHaveBeenCalled();
-    advance(due + GROW_READY_MAX_MS);
-    for (const { fake } of flights) expect(fake.dispose).toHaveBeenCalledTimes(1);
-    flights[3].fake.setPoll("grow");
-    advance(due + GROW_READY_MAX_MS + 16);
-    for (const { fake } of flights) expect(fake.paint).not.toHaveBeenCalled();
-    for (const shell of shells) expect(shell.style.visibility).toBe("visible");
-    return;
-  }
-  if (outcome === "aborted") flights[3].controller.abort();
-  else flights[3].fake.setPoll("grow");
-  advance(due + 16);
-  for (const { fake } of flights.slice(0, 3)) expect(fake.paint.mock.lastCall?.[0].t).toBe(0);
-  if (outcome === "aborted") {
-    expect(flights[3].fake.paint).not.toHaveBeenCalled();
-    expect(flights[3].fake.dispose).toHaveBeenCalledTimes(1);
-  } else {
-    expect(flights[3].fake.paint.mock.lastCall?.[0].t).toBe(0);
-  }
-});
-
-it("keeps the first picture deadline when a surviving flight hands off to Classic", () => {
-  const { advance } = frames();
-  const due = 100;
-  const firstLook = due + GROW_READY_MAX_MS + 30;
-  const deadline = firstLook + GROW_LATE_LOOK_MS;
-  const departure = new GrowDeparture(due);
-  const signal = new AbortController().signal;
-  const growMember = departure.join(signal);
-  const peer = new AbortController();
-  departure.join(peer.signal).watch(() => "grow");
-  const stopWebGlWatch = growMember.watch(() => "wait");
-  expect(growMember.decide(firstLook)).toBe("wait");
-
-  peer.abort();
-  stopWebGlWatch();
-  const tile = makeGrowTile("wait");
-  growMock.create.mockReturnValue(tile.tile);
-  const board = { ...growBoard({ leaveAtMs: due }), signal, growMember };
-  render(<CastArcAnimation snapshot={SNAPSHOT} mode="resolve-permanent" board={board} onComplete={vi.fn()} />);
-  loadedFace();
-  advance(firstLook + 16);
-  expect(growMock.create).toHaveBeenCalled();
-  advance(deadline - 1);
-  expect(tile.dispose).not.toHaveBeenCalled();
-  advance(deadline);
-  expect(tile.dispose).toHaveBeenCalledTimes(1);
-  expect(tile.paint).not.toHaveBeenCalled();
 });
 
 it("skips a Classic flight's prepared paint if another completion aborts it", () => {
@@ -559,10 +483,8 @@ it("grows a resolve-permanent Classic card into its tile and finishes before com
   fake.finish.mockImplementation(() => order.push("finish"));
   const onComplete = vi.fn(() => order.push("complete"));
   const { advance } = frames();
-  const signal = new AbortController().signal;
-  const board = { ...growBoard(), signal, growMember: new GrowDeparture(0).join(signal) };
   render(<CastArcAnimation
-    snapshot={SNAPSHOT} mode="resolve-permanent" onComplete={onComplete} board={board}
+    snapshot={SNAPSHOT} mode="resolve-permanent" onComplete={onComplete} board={growBoard()}
   />);
   const face = loadedFace();
   advance(0);
@@ -572,7 +494,7 @@ it("grows a resolve-permanent Classic card into its tile and finishes before com
     x: FROM.x, y: FROM.y, angleDeg: 0, flip: 0, t: 0, progress: 0, from: FROM, toWidth: TO.w,
   });
   const shell = document.querySelector<HTMLElement>('[data-board-card-flight="resolve-permanent"]')!;
-  expect(shell.style.opacity).toBe("0");
+  expect(shell.style.visibility).toBe("hidden");
 
   fake.setPaintResult("card");
   advance(16);
@@ -667,78 +589,6 @@ it("holds only GROW_LATE_LOOK_MS more after a late first look", () => {
   expect(fake.paint).not.toHaveBeenCalled();
 });
 
-it("prepares a solo Classic landing while it rests and uses the picture on the due frame", () => {
-  const fake = makeGrowTile("wait");
-  fake.setPaintResult("drawn");
-  growMock.create.mockReturnValue(fake.tile);
-  const { advance } = frames();
-  const due = 1000;
-  const onComplete = vi.fn();
-  render(<CastArcAnimation
-    snapshot={SNAPSHOT} mode="resolve-permanent" onComplete={onComplete} board={growBoard({ leaveAtMs: due })}
-  />);
-  loadedFace();
-  advance(due - 32);
-  expect(fake.poll).toHaveBeenCalledWith("prepare");
-  expect(fake.paint).not.toHaveBeenCalled();
-
-  fake.setPoll("grow");
-  advance(due);
-  expect(fake.paint.mock.calls[0]?.[0].t).toBe(0);
-  advance(due + BOARD_LAND_MS + BOARD_LAND_PRESS_MS);
-  expect(onComplete).toHaveBeenCalledTimes(1);
-});
-
-it("starts the grow wait only when Classic can prepare a surviving flight", () => {
-  const due = 1000;
-  const departure = new GrowDeparture(due);
-  const { signal } = new AbortController();
-  const growMember = departure.join(signal);
-  const peer = new AbortController();
-  departure.join(peer.signal);
-  peer.abort();
-  // No renderer is registered while the WebGL face loader owns the card.
-  expect(growMember.decide(due)).toBe("wait");
-
-  const fake = makeGrowTile("wait");
-  growMock.create.mockReturnValue(fake.tile);
-  const { advance } = frames();
-  render(<CastArcAnimation
-    snapshot={SNAPSHOT} mode="resolve-permanent" onComplete={vi.fn()}
-    board={{ ...growBoard({ leaveAtMs: due }), growMember, signal }}
-  />);
-  loadedFace();
-  const readyAt = due + GROW_READY_MAX_MS + 16;
-  advance(readyAt);
-  advance(readyAt + GROW_LATE_LOOK_MS - 1);
-  expect(fake.dispose).not.toHaveBeenCalled();
-  advance(readyAt + GROW_LATE_LOOK_MS);
-  expect(growMember.choice()).toBeUndefined();
-  expect(fake.dispose).toHaveBeenCalledTimes(1);
-  expect(fake.paint).not.toHaveBeenCalled();
-});
-
-it("keeps the first solo grow deadline when Classic takes over a decoded WebGL flight", () => {
-  const due = 1000;
-  const growWaitUntilMs = due + GROW_READY_MAX_MS;
-  const { signal } = new AbortController();
-  const growMember = new GrowDeparture(due).join(signal);
-  const fake = makeGrowTile("wait");
-  growMock.create.mockReturnValue(fake.tile);
-  const { advance } = frames();
-  render(<CastArcAnimation
-    snapshot={SNAPSHOT} mode="resolve-permanent" onComplete={vi.fn()}
-    board={{ ...growBoard({ leaveAtMs: due, growWaitUntilMs }), signal, growMember }}
-  />);
-  loadedFace();
-
-  advance(growWaitUntilMs - 16);
-  expect(fake.dispose).not.toHaveBeenCalled();
-  advance(growWaitUntilMs);
-  expect(fake.dispose).toHaveBeenCalledTimes(1);
-  expect(fake.paint).not.toHaveBeenCalled();
-});
-
 it("holds at the origin for a waiting grow tile and gives up after GROW_READY_MAX_MS", () => {
   const fake = makeGrowTile("wait");
   growMock.create.mockReturnValue(fake.tile);
@@ -789,7 +639,7 @@ it("holds at the origin until the departure face image loads", () => {
   advance(66);
   expect(growMock.create).toHaveBeenCalledWith(7, face, 45);
   expect(fake.paint).toHaveBeenCalled();
-  expect(shell.style.opacity).toBe("0");
+  expect(shell.style.visibility).toBe("hidden");
 });
 
 it("takes over a Classic flight mounted mid-flight once the grow tile is ready, without holding", () => {
@@ -816,7 +666,7 @@ it("takes over a Classic flight mounted mid-flight once the grow tile is ready, 
   fake.setPoll("grow");
   advance(startedAtMs + 66);
   expect(fake.paint).toHaveBeenCalledTimes(1);
-  expect(shell.style.opacity).toBe("0");
+  expect(shell.style.visibility).toBe("hidden");
 });
 
 it("waits for the middle when Classic takes over a hidden-hand landing in flight", () => {
@@ -859,7 +709,7 @@ it("grows a hidden-hand Classic landing from the arrival face once the back turn
   advance(BOARD_LAND_MS * 0.5);
   expect(fake.paint).toHaveBeenCalledTimes(1);
   expect(fake.paint.mock.calls[0][0].t).toBeCloseTo(0.5, 6);
-  expect(shell.style.opacity).toBe("0");
+  expect(shell.style.visibility).toBe("hidden");
   advance(BOARD_LAND_MS + BOARD_LAND_PRESS_MS);
   expect(fake.finish).toHaveBeenCalledTimes(1);
   expect(onComplete).toHaveBeenCalledTimes(1);
@@ -925,7 +775,7 @@ it("keeps a different departing picture until the middle, then paints the arrivi
   advance(BOARD_LAND_MS * 0.5);
   expect(fake.paint).toHaveBeenCalledTimes(1);
   expect(fake.paint.mock.calls[0][0].t).toBeCloseTo(0.5, 6);
-  expect(shell.style.opacity).toBe("0");
+  expect(shell.style.visibility).toBe("hidden");
 });
 
 it("paints the grow picture from the start when both faces are the same picture", () => {
@@ -960,11 +810,11 @@ it("keeps painting the grow picture when one face's picture changes after the fi
   }
   advance(0);
   expect(fake.paint).toHaveBeenCalledTimes(1);
-  expect(shell.style.opacity).toBe("0");
+  expect(shell.style.visibility).toBe("hidden");
 
   // One face's art resolves to a different printing after the overlay has painted.
   departureFace.src = "https://cards.scryfall.io/normal/front/1/2/grizzlybears.jpg?1";
   advance(BOARD_LAND_MS * 0.25);
   expect(fake.paint).toHaveBeenCalledTimes(2);
-  expect(shell.style.opacity).toBe("0");
+  expect(shell.style.visibility).toBe("hidden");
 });

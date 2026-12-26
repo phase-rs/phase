@@ -1,6 +1,5 @@
 type FrameWrite = () => void;
 type FrameRead = (now: number) => FrameWrite | undefined;
-type TimedWrite = (now: number) => void;
 
 interface FrameJob {
   read: FrameRead;
@@ -9,21 +8,16 @@ interface FrameJob {
 
 const pending = new Set<FrameJob>();
 let raf: number | null = null;
-let afterReads: TimedWrite[] | undefined;
 
 function flush(now: number) {
   raf = null;
   const jobs = [...pending];
   pending.clear();
-  const trailing: TimedWrite[] = [];
-  afterReads = trailing;
   const writes = jobs.map((job) => job.cancelled ? undefined : guarded(() => job.read(now)));
-  afterReads = undefined;
   jobs.forEach((job, index) => {
     const write = writes[index];
     if (!job.cancelled && write) guarded(write);
   });
-  for (const write of trailing) guarded(() => write(now));
 }
 
 /** One flight's failure stays its own, as when each had its own frame. */
@@ -48,23 +42,5 @@ export function scheduleFlightFrame(read: FrameRead): () => void {
       cancelAnimationFrame(raf);
       raf = null;
     }
-  };
-}
-
-/** Work discovered by a read can still join this frame's write pass. */
-export function scheduleFlightWrite(write: TimedWrite): () => void {
-  if (afterReads) {
-    let cancelled = false;
-    afterReads.push((now) => { if (!cancelled) write(now); });
-    return () => { cancelled = true; };
-  }
-  let cancelWrite: (() => void) | undefined;
-  const cancelFrame = scheduleFlightFrame(() => {
-    cancelWrite = scheduleFlightWrite(write);
-    return undefined;
-  });
-  return () => {
-    cancelFrame();
-    cancelWrite?.();
   };
 }

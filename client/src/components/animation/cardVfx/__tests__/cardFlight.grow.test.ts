@@ -2,8 +2,7 @@ import { Scene, Texture } from "three";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import type { ObjectId } from "../../../../adapter/types.ts";
-import { BOARD_LAND_MS, BOARD_LAND_PRESS_MS, type BoardFlightTiming } from "../../../../animation/boardMotion.ts";
-import { GrowDeparture } from "../../../../animation/growDeparture.ts";
+import { BOARD_LAND_MS, BOARD_LAND_PRESS_MS } from "../../../../animation/boardMotion.ts";
 import { GROW_LATE_LOOK_MS, GROW_READY_MAX_MS, TEXT_GONE_AT } from "../../../../animation/growMotion.ts";
 import { CARD_ASPECT } from "../../../../constants/ui.ts";
 import { useGameStore } from "../../../../stores/gameStore.ts";
@@ -74,116 +73,6 @@ function setupGrow(initial: PollResult = "grow") {
   growMock.create.mockReturnValue(fake.tile);
   return fake;
 }
-
-it("prepares a loaded WebGL face while it is still resting and disposes it if cancelled", () => {
-  const fake = setupGrow("wait");
-  const due = 1000;
-  const harness = flyGrow({ board: { ...boardFor("resolve-permanent"), timing: { leaveAtMs: due } } });
-  Object.defineProperty(harness.faceImage, "complete", { value: true });
-  Object.defineProperty(harness.faceImage, "naturalWidth", { value: 100 });
-  expect(harness.frame(due - 80)).toBe(true);
-  expect(growMock.create).toHaveBeenCalledWith(X, harness.faceImage);
-  expect(fake.poll).toHaveBeenCalledWith("prepare");
-  expect(fake.paint).not.toHaveBeenCalled();
-  expect(harness.flight.currentState()).toMatchObject({ x: FROM.x, y: FROM.y });
-  harness.flight.dispose(true);
-  expect(fake.dispose).toHaveBeenCalledTimes(1);
-  expect(fake.finish).not.toHaveBeenCalled();
-});
-
-it.each(["deadline", "ready", "disposed"] as const)("decides four WebGL departures together (%s)", (outcome) => {
-  const due = 100;
-  const departure = new GrowDeparture(due);
-  const flights = Array.from({ length: 4 }, (_, index) => {
-    const fake = setupGrow(index === 3 ? "wait" : "grow");
-    growMock.create.mockReturnValueOnce(fake.tile);
-    const board = boardFor("resolve-permanent");
-    const harness = flyGrow({ board: {
-      ...board, timing: { leaveAtMs: due }, growMember: departure.join(board.signal),
-    } });
-    return { fake, harness };
-  });
-  const advance = (now: number, count = flights.length) => {
-    for (const { harness } of flights.slice(0, count)) harness.frame(now);
-  };
-  advance(due);
-  for (const { fake } of flights) expect(fake.paint).not.toHaveBeenCalled();
-
-  if (outcome === "deadline") {
-    advance(due + GROW_READY_MAX_MS - 1);
-    for (const { fake } of flights) expect(fake.dispose).not.toHaveBeenCalled();
-    advance(due + GROW_READY_MAX_MS);
-    for (const { fake, harness } of flights) {
-      expect(fake.dispose).toHaveBeenCalledTimes(1);
-      expect(harness.host.scene.getObjectByName("card-flight")?.visible).toBe(true);
-    }
-    flights[3].fake.setPoll("grow");
-    advance(due + GROW_READY_MAX_MS + 16);
-    for (const { fake } of flights) expect(fake.paint).not.toHaveBeenCalled();
-    return;
-  }
-  if (outcome === "disposed") flights[3].harness.flight.dispose(true);
-  else flights[3].fake.setPoll("grow");
-  advance(due + 16, outcome === "disposed" ? 3 : 4);
-  for (const { fake } of flights.slice(0, 3)) expect(fake.paints[0]?.t).toBe(0);
-  if (outcome === "disposed") {
-    expect(flights[3].fake.dispose).toHaveBeenCalledTimes(1);
-    expect(flights[3].fake.paint).not.toHaveBeenCalled();
-  } else {
-    expect(flights[3].fake.paints[0]?.t).toBe(0);
-  }
-});
-
-it("includes a late WebGL member in a waiting group's picture decision", () => {
-  const due = 100;
-  const departure = new GrowDeparture(due);
-  const join = (readiness: PollResult) => {
-    const fake = setupGrow(readiness);
-    growMock.create.mockReturnValueOnce(fake.tile);
-    const board = boardFor("resolve-permanent");
-    const harness = flyGrow({ board: {
-      ...board, timing: { leaveAtMs: due }, growMember: departure.join(board.signal),
-    } });
-    return { fake, harness };
-  };
-  const first = join("grow");
-  const second = join("wait");
-  first.harness.frame(due);
-  second.harness.frame(due);
-  const late = join("wait");
-  second.fake.setPoll("grow");
-
-  const cards = [first, second, late];
-  for (const { fake, harness } of cards) {
-    harness.frame(due + 16);
-    expect(fake.paint).not.toHaveBeenCalled();
-    expect(fake.dispose).not.toHaveBeenCalled();
-  }
-  for (const { fake, harness } of cards) {
-    harness.frame(due + GROW_READY_MAX_MS);
-    expect(fake.dispose).toHaveBeenCalledTimes(1);
-    expect(fake.paint).not.toHaveBeenCalled();
-  }
-});
-
-it("gives a face loader that joins a waiting slot time to prepare after attaching", () => {
-  const due = 100;
-  const departure = new GrowDeparture(due);
-  const first = departure.join(new AbortController().signal);
-  first.watch(() => "grow");
-  const second = departure.join(new AbortController().signal);
-  second.watch(() => "wait");
-  expect(first.decide(due)).toBe("wait");
-
-  const pending = departure.join(new AbortController().signal);
-  const loadedAt = due + GROW_READY_MAX_MS + 16;
-  second.watch(() => "grow");
-  expect(first.decide(loadedAt)).toBe("wait");
-  pending.watch(() => "wait");
-  expect(first.decide(loadedAt + 16)).toBe("wait");
-  pending.watch(() => "grow");
-  expect(first.decide(loadedAt + 80)).toBe("grow");
-});
 
 function boardFor(mode: "resolve-permanent" | "cast"): NonNullable<CardFlightParams["board"]> {
   return { mode, complete: vi.fn<() => void>(), signal: new AbortController().signal };
@@ -265,8 +154,7 @@ it.each<[string, () => FlyOptions]>([
 
 it("waits on wait and leaves once the grow tile says grow", () => {
   const fake = setupGrow("wait");
-  const board = boardFor("resolve-permanent");
-  const harness = flyGrow({ board: { ...board, growMember: new GrowDeparture(0).join(board.signal) } });
+  const harness = flyGrow();
   expect(harness.frame(0)).toBe(true);
   expect(growMock.create).toHaveBeenCalledWith(X, harness.faceImage);
   expect(fake.paints).toHaveLength(0);
@@ -453,29 +341,6 @@ it("hands to Classic on context loss before the grow picture fades the text", ()
   expect(onContextLost).toHaveBeenCalledTimes(1);
   expect(fake.finish).not.toHaveBeenCalled();
   expect(harness.releases).toEqual([]);
-});
-
-it("hands the original solo grow deadline to Classic on context loss while resting", () => {
-  const fake = setupGrow("wait");
-  const due = 1000;
-  const timing: BoardFlightTiming = { leaveAtMs: due };
-  const board = boardFor("resolve-permanent");
-  const growMember = new GrowDeparture(due).join(board.signal);
-  const onContextLost = vi.fn(() => timing.growWaitUntilMs);
-  const harness = flyGrow({ board: { ...board, timing, growMember }, onContextLost });
-  Object.defineProperty(harness.faceImage, "complete", { value: true });
-  Object.defineProperty(harness.faceImage, "naturalWidth", { value: 100 });
-  harness.frame(due - 16);
-  expect(fake.poll).toHaveBeenCalledWith("prepare");
-  expect(timing.growWaitUntilMs).toBeUndefined();
-
-  harness.frame(due + GROW_READY_MAX_MS);
-  harness.frame(due + GROW_READY_MAX_MS + 16);
-  harness.flight.contextLost();
-
-  expect(onContextLost).toHaveReturnedWith(due + GROW_READY_MAX_MS + GROW_LATE_LOOK_MS);
-  expect(timing.startedAtMs).toBeUndefined();
-  expect(fake.paint).not.toHaveBeenCalled();
 });
 
 it("finishes the landing on context loss once the grow picture has faded the text", () => {

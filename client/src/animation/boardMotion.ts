@@ -2,7 +2,6 @@ import type { GameState } from "../adapter/types.ts";
 import type { AnimationEvent, AnimationStep, StepEffect } from "./types.ts";
 import type { CardPose } from "../components/animation/cardVfx/cardAnchors.ts";
 import type { LandingSpec } from "./landingSpec.ts";
-import type { GrowDeparture } from "./growDeparture.ts";
 
 export type BoardFlightMode = "cast" | "resolve-permanent" | "resolve-spell" | "stack-transfer";
 
@@ -15,12 +14,9 @@ export interface BoardFlightWash {
 /** Absolute frame-clock times, captured before the snapshot commits. */
 export interface BoardFlightTiming {
   leaveAtMs: number;
-  growDeparture?: GrowDeparture;
   wash?: BoardFlightWash;
   /** The earliest counter-wash start on this flight's clock; a late launch shifts the whole clock. */
   clockStartMs?: number;
-  /** The deadline set by the first renderer that had to wait for a solo grow picture. */
-  growWaitUntilMs?: number;
   /** When a board flight actually started travelling, for a renderer taking over mid-flight. */
   startedAtMs?: number;
 }
