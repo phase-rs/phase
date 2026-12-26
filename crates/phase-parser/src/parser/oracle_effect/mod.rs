@@ -35756,12 +35756,11 @@ fn separate_own_instruction_from_host_possessor(clauses: &mut [ClauseIr]) {
             Effect::TargetOnly { target } if target.contains_source_attachment_host()
         );
         let own_instruction = clauses[index].source.fragment().is_some_and(|fragment| {
-            let lower = strip_leading_sequence_connector(fragment.trim())
-                .trim_start()
-                .to_lowercase();
-            tag::<_, _, OracleError<'_>>("you ")
-                .parse(lower.as_str())
-                .is_ok()
+            let text = strip_leading_sequence_connector(fragment.trim()).trim_start();
+            nom_on_lower(text, &text.to_lowercase(), |i| {
+                value((), tag("you ")).parse(i)
+            })
+            .is_some()
         });
         if host_possessor && own_instruction {
             clauses[index].incoming_link = Some(SubAbilityLink::SequentialSibling);
