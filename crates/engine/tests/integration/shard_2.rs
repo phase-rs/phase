@@ -380,6 +380,7 @@ mod combustion_man_damage_alternative;
 mod combustion_technique_exile_instead;
 mod come_back_wrong_finality_counter;
 mod comet_stellar_pup;
+mod comet_storm_kick_count_targets;
 mod comeuppance;
 mod command_the_dreadhorde_production;
 mod command_the_stage;

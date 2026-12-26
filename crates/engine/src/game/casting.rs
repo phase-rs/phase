@@ -25237,11 +25237,12 @@ pub(super) enum CastTargetRoute {
 impl CastTargetRoute {
     /// CR 601.2b + CR 601.2c: the pending cast defers targets for X or an
     /// announcer without marking the keyword queue as declared. A queued
-    /// declaration also suppresses re-offering that queue after targeting.
+    /// declaration, which the kicker route also makes, suppresses re-offering
+    /// that queue after targeting.
     pub(super) fn keyword_declaration_flags(&self) -> (bool, bool) {
         match self {
-            Self::AnnounceX | Self::Kicker | Self::Opponent(..) => (true, false),
-            Self::TargetDependent | Self::KeywordQueue => (true, true),
+            Self::AnnounceX | Self::Opponent(..) => (true, false),
+            Self::Kicker | Self::TargetDependent | Self::KeywordQueue => (true, true),
             Self::Targets(_) => (false, false),
         }
     }
@@ -26000,6 +26001,28 @@ fn resolve_modal_chooser(
         .unwrap_or(controller)
 }
 
+/// CR 601.2f: `pending.cost` plus the mana of the kicks already declared but
+/// not yet added to it (a kick declared before targets is paid after them).
+pub fn pending_cost_with_declared_kicks(
+    pending: &crate::types::game_state::PendingCast,
+) -> ManaCost {
+    let Some(flow) = pending.additional_cost_flow.as_ref() else {
+        return pending.cost.clone();
+    };
+    pending
+        .declared_kickers_to_pay
+        .iter()
+        .fold(
+            pending.cost.clone(),
+            |total, variant| match casting_costs::kicker_variant_cost(flow, *variant) {
+                Some(AbilityCost::Mana { cost }) => {
+                    super::restrictions::add_mana_cost(&total, &cost)
+                }
+                _ => total,
+            },
+        )
+}
+
 fn modal_requires_additional_cost_declaration(modal: &crate::types::ability::ModalChoice) -> bool {
     modal.constraints.iter().any(|constraint| {
         let crate::types::ability::ModalSelectionConstraint::ConditionalMaxChoices {
@@ -26056,10 +26079,32 @@ pub(crate) fn additional_cost_paid_declaration_target_constraints(
         .target_constraints
 }
 
+/// CR 601.2b + CR 601.2c + CR 702.33d: whether the targets depend on an
+/// additional cost, so that cost is announced first: a paid "instead" override
+/// with its own declaration, or a target count that reads the kick count.
 pub(crate) fn requires_additional_cost_declaration_before_targets(
     ability: &ResolvedAbility,
 ) -> bool {
-    additional_cost_paid_declaration(ability).is_some()
+    additional_cost_paid_declaration(ability).is_some() || target_count_reads_kicker(ability)
+}
+
+/// CR 601.2c: whether a stack-timed target count reads how often the spell was
+/// kicked.
+fn target_count_reads_kicker(ability: &ResolvedAbility) -> bool {
+    let mut node = Some(ability);
+    while let Some(current) = node {
+        if current.target_choice_timing == crate::types::ability::TargetChoiceTiming::Stack
+            && current.multi_target.as_ref().is_some_and(|spec| {
+                std::iter::once(&spec.min)
+                    .chain(spec.max.as_ref())
+                    .any(|bound| bound.any_ref(&mut |qty| matches!(qty, QuantityRef::KickerCount)))
+            })
+        {
+            return true;
+        }
+        node = current.sub_ability.as_deref();
+    }
+    false
 }
 
 /// CR 702.174a / CR 601.2b: Gift is always announced before targets when present.
@@ -26717,6 +26762,13 @@ fn spell_has_legal_targets_in_flushed_state_for(
         let mut resolved = build_resolved_from_def(&ability_def, obj.id, player);
         if paid {
             resolved.context.additional_cost_paid = true;
+            // CR 702.33d: for a count that reads kicks, "paid" is one kick.
+            if matches!(obj.additional_cost, Some(AdditionalCost::Kicker { .. })) {
+                resolved
+                    .context
+                    .kickers_paid
+                    .push(crate::types::ability::KickerVariant::First);
+            }
             resolved.set_context_recursive(resolved.context.clone());
         }
         // CR 601.2b + CR 601.2c: Publish text-defined announce-locked X

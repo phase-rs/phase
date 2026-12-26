@@ -112,14 +112,15 @@ use super::oracle_quantity::{
 };
 use super::oracle_target::{
     exiled_caused_tracked_set, exiled_caused_tracked_set_matching, history_clause_subject,
-    parse_anaphoric_target_ref, parse_block_history_clause, parse_definite_anaphor,
-    parse_definite_parent_reference, parse_event_context_ref, parse_exiled_card_anaphor,
-    parse_fight_target, parse_parent_target_controller_population, parse_return_target_with_syntax,
-    parse_target, parse_target_with_ctx, parse_target_with_disjunctive_restriction,
-    parse_type_phrase_folding, parse_type_phrase_folding_with_ctx,
-    parse_your_hand_or_graveyard_origin, population_drops_block_history_clause,
-    resolve_demonstrative_target, resolve_singular_exiled_card_target, strip_block_history_clauses,
-    unique_slot_for_anaphor, AnaphorNoun, AnaphorZoneClass, DefiniteAnaphor, TargetSyntax,
+    parse_anaphoric_target_ref, parse_block_history_clause, parse_chosen_target_with_ctx,
+    parse_definite_anaphor, parse_definite_parent_reference, parse_event_context_ref,
+    parse_exiled_card_anaphor, parse_fight_target, parse_parent_target_controller_population,
+    parse_return_target_with_syntax, parse_target, parse_target_with_ctx,
+    parse_target_with_disjunctive_restriction, parse_type_phrase_folding,
+    parse_type_phrase_folding_with_ctx, parse_your_hand_or_graveyard_origin,
+    population_drops_block_history_clause, resolve_demonstrative_target,
+    resolve_singular_exiled_card_target, strip_block_history_clauses, unique_slot_for_anaphor,
+    AnaphorNoun, AnaphorZoneClass, DefiniteAnaphor, TargetSyntax,
 };
 use super::oracle_util::{
     contains_possessive, first_sentence, has_unconsumed_conditional, parse_count_expr,
@@ -14461,10 +14462,25 @@ fn parse_effect_clause_inner_with_damage_context(
         });
     }
 
+    let lower = text.to_ascii_lowercase();
+    // CR 601.2c + CR 702.33d + CR 115.3: "choose T, then choose another T for
+    // each time ~ was kicked" declares one plus the kick count distinct targets.
+    if let Ok((_, (head, qty))) = lower::parse_choose_then_another_per_kick(&lower) {
+        let start = "choose ".len();
+        let (target, remainder) =
+            parse_chosen_target_with_ctx(&text[start..start + head.len()], ctx);
+        if remainder.trim().is_empty() {
+            let mut clause = parsed_clause(Effect::TargetOnly { target });
+            clause.multi_target = Some(MultiTargetSpec::exact(QuantityExpr::Offset {
+                inner: Box::new(QuantityExpr::Ref { qty }),
+                offset: 1,
+            }));
+            return clause;
+        }
+    }
     // CR 115.1c + CR 115.6: "Choose two target players." is a pure
     // exact-count target declaration (Scheming Symmetry); carry the count on
     // the clause so the engine opens that many distinct target slots.
-    let lower = text.to_ascii_lowercase();
     if let Ok((after_choose, _)) = tag::<_, _, OracleError<'_>>("choose ").parse(lower.as_str()) {
         let consumed = lower.len() - after_choose.len();
         let after_orig = &text[consumed..];
@@ -34993,6 +35009,48 @@ pub(super) fn parse_damage_recipient_slot_anaphor<'a>(
     resolve_declared_slot_anaphor_in(phrase_lower, ctx, &ctx.chain_damage_declared_slots)
         .map(|(slot, rest)| (rest, slot))
         .ok_or_else(|| oracle_err(phrase_lower))
+}
+
+/// CR 608.2c + CR 115.4: "that permanent or player" names the chain's one
+/// declared target that may be either a permanent or a player.
+pub(super) fn parse_coordinated_damage_recipient_slot<'a>(
+    phrase_lower: &'a str,
+    ctx: &ParseContext,
+) -> OracleResult<'a, usize> {
+    if ctx.body_scope == BodyScope::ModalMode {
+        return Err(oracle_err(phrase_lower));
+    }
+    let (rest, _) = preceded(
+        tag::<_, _, OracleError<'_>>("that permanent or "),
+        opt(tag("a ")),
+    )
+    .parse(phrase_lower)?;
+    let (rest, ()) = super::oracle_target::parse_word_bounded(rest, "player")?;
+    // A possessive names the player's controller or owner, not the target.
+    if tag::<_, _, OracleError<'_>>("'").parse(rest).is_ok() {
+        return Err(oracle_err(phrase_lower));
+    }
+    let DeclaredSlotRegistry::Known(entries) = &ctx.chain_damage_declared_slots else {
+        return Err(oracle_err(phrase_lower));
+    };
+    let mut candidates = entries.iter().filter(|entry| {
+        !crate::types::ability::filter_reads_declared_slot(&entry.filter)
+            && matches!(
+                &entry.filter,
+                TargetFilter::Or { filters }
+                    if filters.iter().any(filter_names_only_players)
+                        && !filters.iter().all(filter_names_only_players)
+            )
+    });
+    match (candidates.next(), candidates.next()) {
+        (
+            Some(DeclaredSlotEntry {
+                index: Some(index), ..
+            }),
+            None,
+        ) => Ok((rest, *index)),
+        _ => Err(oracle_err(phrase_lower)),
+    }
 }
 
 fn resolve_declared_slot_anaphor_in<'a>(

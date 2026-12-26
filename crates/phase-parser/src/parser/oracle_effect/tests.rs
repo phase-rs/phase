@@ -130817,3 +130817,277 @@ fn reveal_your_hand_names_the_controller() {
         "{ninja:#?}"
     );
 }
+
+const COMET_STORM: &str = "Multikicker {1} (You may pay an additional {1} any number of times as you cast this spell.)\nChoose any target, then choose another target for each time this spell was kicked. Comet Storm deals X damage to each of them.";
+const HERETICS_PUNISHMENT: &str = "{3}{R}: Choose any target, then mill three cards. This enchantment deals damage to that permanent or player equal to the greatest mana value among the milled cards.";
+const BLAST_OF_GENIUS: &str = "Choose any target. Draw three cards, then discard a card. Blast of Genius deals damage equal to the discarded card's mana value to that permanent or player.";
+const ERRATIC_EXPLOSION: &str = "Choose any target. Reveal cards from the top of your library until you reveal a nonland card. Erratic Explosion deals damage equal to that card's mana value to that permanent or player. Put the revealed cards on the bottom of your library in any order.";
+const EXPLOSIVE_REVELATION: &str = "Choose any target. Reveal cards from the top of your library until you reveal a nonland card. Explosive Revelation deals damage equal to that card's mana value to that permanent or player. Put the nonland card into your hand and the rest on the bottom of your library in any order.";
+const RIDDLE_OF_LIGHTNING: &str = "Choose any target. Scry 3, then reveal the top card of your library. Riddle of Lightning deals damage equal to that card's mana value to that permanent or player.";
+
+/// Every ability node of the card's printed abilities and triggers.
+fn printed_ability_nodes(name: &str, core_type: &str, text: &str) -> Vec<AbilityDefinition> {
+    let parsed = parse_oracle_text(text, name, &[], &[core_type.to_string()], &[]);
+    let mut found = Vec::new();
+    let mut collect = |node: DefinitionNode<'_>| {
+        if let DefinitionNode::Ability(ability) = node {
+            found.push(ability.clone());
+        }
+        std::ops::ControlFlow::Continue(())
+    };
+    for ability in &parsed.abilities {
+        let _ = nodes::visit_ability_def(ability, &mut collect);
+    }
+    for trigger in &parsed.triggers {
+        let _ = nodes::visit_trigger(trigger, &mut collect);
+    }
+    found
+}
+
+fn player_or_any_target_permanent() -> TargetFilter {
+    TargetFilter::Or {
+        filters: vec![
+            TargetFilter::Player,
+            TargetFilter::Typed(TypedFilter::any_target_permanent()),
+        ],
+    }
+}
+
+/// CR 115.1 + CR 115.4: "choose any target" declares a real target slot.
+#[test]
+fn choose_any_target_declares_a_stack_target_over_the_full_domain() {
+    for (name, core_type, text) in [
+        ("Comet Storm", "Instant", COMET_STORM),
+        ("Heretic's Punishment", "Enchantment", HERETICS_PUNISHMENT),
+        ("Blast of Genius", "Sorcery", BLAST_OF_GENIUS),
+        ("Erratic Explosion", "Sorcery", ERRATIC_EXPLOSION),
+        ("Explosive Revelation", "Sorcery", EXPLOSIVE_REVELATION),
+        ("Riddle of Lightning", "Instant", RIDDLE_OF_LIGHTNING),
+    ] {
+        let found = printed_ability_nodes(name, core_type, text);
+        let root = found
+            .iter()
+            .find(|node| matches!(*node.effect, Effect::TargetOnly { .. }))
+            .unwrap_or_else(|| panic!("{name}: no target declaration"));
+        assert_eq!(
+            *root.effect,
+            Effect::TargetOnly {
+                target: player_or_any_target_permanent()
+            },
+            "{name}"
+        );
+        assert_eq!(
+            root.target_choice_timing,
+            TargetChoiceTiming::Stack,
+            "{name}"
+        );
+        assert!(
+            extract_target_filter_from_effect(&root.effect).is_some(),
+            "{name}"
+        );
+        if name == "Comet Storm" {
+            assert_eq!(
+                root.multi_target,
+                Some(MultiTargetSpec::exact(QuantityExpr::Offset {
+                    inner: Box::new(QuantityExpr::Ref {
+                        qty: QuantityRef::KickerCount
+                    }),
+                    offset: 1,
+                }))
+            );
+            assert!(found.iter().any(|node| matches!(
+                *node.effect,
+                Effect::DealDamage {
+                    target: TargetFilter::ParentTarget,
+                    ..
+                }
+            )));
+        }
+    }
+}
+
+/// CR 608.2c: "that permanent or player" is the declared target's slot, so the
+/// damage opens no slot of its own.
+#[test]
+fn coordinated_damage_recipient_reads_the_declared_slot() {
+    for (name, core_type, text) in [
+        ("Blast of Genius", "Sorcery", BLAST_OF_GENIUS),
+        ("Erratic Explosion", "Sorcery", ERRATIC_EXPLOSION),
+        ("Explosive Revelation", "Sorcery", EXPLOSIVE_REVELATION),
+        ("Riddle of Lightning", "Instant", RIDDLE_OF_LIGHTNING),
+    ] {
+        let found = printed_ability_nodes(name, core_type, text);
+        let damage: Vec<_> = found
+            .iter()
+            .filter(|node| matches!(*node.effect, Effect::DealDamage { .. }))
+            .collect();
+        assert_eq!(damage.len(), 1, "{name}");
+        assert!(
+            matches!(
+                *damage[0].effect,
+                Effect::DealDamage {
+                    target: TargetFilter::ParentTargetSlot { index: 0 },
+                    ..
+                }
+            ),
+            "{name}: {:?}",
+            damage[0].effect
+        );
+        assert_eq!(damage[0].declares_chosen_group, None, "{name}");
+    }
+}
+
+/// Parse leftovers that print no "any target" must not gain a slot.
+#[test]
+fn untargeted_target_only_leftovers_open_no_slot() {
+    for (name, core_type, text) in [
+        (
+            "Aswan Jaguar",
+            "Creature",
+            "When Aswan Jaguar comes into play, choose a random creature type from those in target opponent's deck.\n{G}{G}, {T}: Bury target creature of the chosen type.",
+        ),
+        (
+            "Cultural Exchange",
+            "Sorcery",
+            "Choose any number of creatures target player controls. Choose the same number of creatures another target player controls. Those players exchange control of those creatures. (This effect lasts indefinitely.)",
+        ),
+        (
+            "Desperate Gambit",
+            "Instant",
+            "Choose a source you control and flip a coin. If you win the flip, the next time that source would deal damage this turn, it deals double that damage instead. If you lose the flip, the next time it would deal damage this turn, prevent that damage.",
+        ),
+        (
+            "Global Ruin",
+            "Sorcery",
+            "Each player chooses from the lands they control a land of each basic land type, then sacrifices the rest.",
+        ),
+        (
+            "Spry and Mighty",
+            "Sorcery",
+            "Choose exactly two creatures you control. You draw X cards and the chosen creatures get +X/+X and gain trample until end of turn, where X is the difference between the chosen creatures' powers.",
+        ),
+        (
+            "The Mox Painter",
+            "Creature",
+            "{1}, {T}: Choose a tournament-legal Mox you don't control at random. Create a token that's a copy of it. Then if you control all ten, create a Mox Lotus token. (The ten are Amber, Chrome, Diamond, Emerald, Jet, Opal, Pearl, Ruby, Sapphire, and Tantalite. Perhaps roll a d10?)\n{W}{U}{B}{R}{G}: Untap The Mox Painter.",
+        ),
+        (
+            "The Snapstone Wielder",
+            "Creature",
+            "If The Snapstone Wielder is your commander and your deck contains no land cards, your starting hand size is four and for the rest of the game, at the beginning of your upkeep, you get a mana counter. During each of your turns, you can spend mana of any color equal to the number of mana counters you have. (You want mana on opponent's turns, you're on your own. Who needs instant-speed interaction?)\nWhenever The Snapstone Wielder enters or attacks, cast a random nonland Magic card without paying its mana cost. If it has targets, choose the targets at random.",
+        ),
+        (
+            "Trigger Happy",
+            "Instant",
+            "Choose a triggered ability of target permanent. It triggers. You control that ability.",
+        ),
+    ] {
+        let found = printed_ability_nodes(name, core_type, text);
+        let bare: Vec<_> = found
+            .iter()
+            .filter(|node| {
+                matches!(
+                    *node.effect,
+                    Effect::TargetOnly {
+                        target: TargetFilter::Any
+                    }
+                )
+            })
+            .collect();
+        assert!(!bare.is_empty(), "{name}: expected a bare declaration");
+        for node in bare {
+            assert_eq!(
+                extract_target_filter_from_effect(&node.effect),
+                None,
+                "{name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn coordinated_damage_recipient_slot_binds_only_a_unique_player_or_permanent_slot() {
+    let entry = |index, filter| DeclaredSlotEntry { index, filter };
+    let both = player_or_any_target_permanent();
+    let context = |registry| ParseContext {
+        chain_damage_declared_slots: registry,
+        ..ParseContext::default()
+    };
+    let bound = |phrase: &str, ctx: &ParseContext| {
+        parse_coordinated_damage_recipient_slot(phrase, ctx)
+            .ok()
+            .map(|(rest, slot)| (slot, rest.to_string()))
+    };
+
+    let matching = context(DeclaredSlotRegistry::Known(vec![entry(
+        Some(0),
+        both.clone(),
+    )]));
+    for phrase in ["that permanent or player", "that permanent or a player"] {
+        assert_eq!(
+            bound(phrase, &matching),
+            Some((0, String::new())),
+            "{phrase}"
+        );
+    }
+    assert_eq!(bound("that permanent or player's", &matching), None);
+
+    let objects_only = TargetFilter::Or {
+        filters: vec![
+            TargetFilter::Typed(TypedFilter::new(TypeFilter::Creature)),
+            TargetFilter::Typed(TypedFilter::new(TypeFilter::Planeswalker)),
+        ],
+    };
+    for registry in [
+        DeclaredSlotRegistry::default(),
+        DeclaredSlotRegistry::Indeterminate,
+        DeclaredSlotRegistry::Known(vec![
+            entry(Some(0), both.clone()),
+            entry(Some(1), both.clone()),
+        ]),
+        DeclaredSlotRegistry::Known(vec![entry(None, both.clone())]),
+        DeclaredSlotRegistry::Known(vec![entry(Some(0), objects_only)]),
+        DeclaredSlotRegistry::Known(vec![entry(Some(0), TargetFilter::Any)]),
+    ] {
+        let ctx = context(registry);
+        assert_eq!(
+            bound("that permanent or player", &ctx),
+            None,
+            "{:?}",
+            ctx.chain_damage_declared_slots
+        );
+    }
+
+    let modal = ParseContext {
+        body_scope: BodyScope::ModalMode,
+        ..matching
+    };
+    assert_eq!(bound("that permanent or player", &modal), None);
+}
+
+/// CR 608.2c: a target chosen earlier in the chain comes before the trigger
+/// event.
+#[test]
+fn a_declared_target_outranks_the_trigger_event_recipient() {
+    let mut ctx = ParseContext {
+        in_trigger: true,
+        ..Default::default()
+    };
+    let def = parse_effect_chain_with_context(
+        "Choose any target. ~ deals 2 damage to that permanent or player.",
+        AbilityKind::Spell,
+        &mut ctx,
+    );
+    let damage = def.sub_ability.as_deref().expect("the damage");
+    assert!(
+        matches!(
+            *damage.effect,
+            Effect::DealDamage {
+                target: TargetFilter::ParentTargetSlot { index: 0 },
+                ..
+            }
+        ),
+        "{:?}",
+        damage.effect
+    );
+}

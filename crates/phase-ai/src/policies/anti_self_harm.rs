@@ -838,7 +838,7 @@ fn is_hostile_or_neutral_bounce(effect: &&Effect) -> bool {
 /// 1. The per-target impact (`targeted_player_impact` / `targeted_object_impact`)
 ///    when it is outside the preference band. A `Some(0.0)` is deliberately NOT
 ///    a signal: Strength of the Tajuru's chain matches this candidate only
-///    through its two `TargetOnly` markers (Contextual, 0.0) while the real
+///    through its `TargetOnly` marker (Contextual, 0.0) while the real
 ///    `PutCounter{+1/+1}` payoff is keyed to `ParentTarget` and matches no
 ///    filter here, so reading `Some(0.0)` as "not beneficial" made the AI
 ///    prefer the opponent's creature.
@@ -3495,10 +3495,10 @@ mod tests {
     #[test]
     fn strength_of_tajuru_real_parse_prefers_own_creature() {
         // Three-way trace on the real parse. The chain is
-        // `TargetOnly{Creature}` -> `TargetOnly{Creature, Another}` ->
-        // `PutCounter{+1/+1, X, ParentTarget}`. Against a battlefield creature only
-        // the two `TargetOnly` markers match (the payoff is keyed to
-        // `ParentTarget`), and both are Contextual, so `targeted_object_impact` is
+        // `TargetOnly{Creature}` -> `PutCounter{+1/+1, X, ParentTarget}`. Against
+        // a battlefield creature only the `TargetOnly` marker matches (the payoff
+        // is keyed to `ParentTarget`), and it is Contextual, so
+        // `targeted_object_impact` is
         // `Some(0.0)` — inside the preference band and therefore NOT a signal.
         // Layer 2, the spell-level aggregate, is +1.0 from the `PutCounter` and
         // settles it as Beneficial. Reading `Some(0.0)` as "harmful" is what made

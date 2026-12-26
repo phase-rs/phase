@@ -582,7 +582,6 @@ per-player target announcement.
 - Retaliate
 - Retraced Image
 - Revered Elder
-- Riddle of Lightning
 - Riffsweeper-Riftsweeper
 - Rift Elemental
 - Riftsweeper
@@ -1369,7 +1368,6 @@ per-player target announcement.
 - Berserk
 - Biting-Palm Ninja
 - Black Bolt, Inhuman King
-- Blast of Genius
 - Blastfire Bolt
 - Blinding Beam
 - Blizzard Specter
@@ -1657,7 +1655,6 @@ per-player target announcement.
 - Storm, Force of Nature
 - Stormchaser Chimera
 - Strategic Betrayal
-- Strength of the Tajuru
 - Strider, Ranger of the North
 - Strixhaven Stadium
 - Stump Stomp
@@ -3978,7 +3975,6 @@ are outside the detector's class.
 - Chaotic Transformation
 - Clattering Augur
 - Cleansing Meditation
-- Comet Storm
 - Conjurer's Bauble
 - Fire Juggler
 - Gravegouger

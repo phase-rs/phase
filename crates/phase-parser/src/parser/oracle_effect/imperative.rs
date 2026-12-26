@@ -86,12 +86,13 @@ use super::super::oracle_quantity::parse_for_each_clause_expr_with_context;
 use super::super::oracle_target::{
     fold_article_led_type_union, is_object_host_filter, linked_exile_return_mark,
     match_mass_union_separator, parse_anaphoric_target_ref, parse_cards_zone_phrase_head,
-    parse_declared_damage_source_target, parse_definite_parent_reference, parse_event_context_ref,
-    parse_exiled_card_anaphor, parse_fight_target, parse_mass_type_union,
-    parse_return_target_with_syntax, parse_target, parse_target_with_ctx, parse_target_with_syntax,
-    parse_type_phrase_folding, parse_type_phrase_folding_with_ctx, parse_word_bounded,
-    parse_your_hand_or_graveyard_origin, resolve_pronoun_target,
-    resolve_singular_exiled_card_target, starts_with_type_word, TargetSyntax,
+    parse_chosen_target_with_ctx, parse_declared_damage_source_target,
+    parse_definite_parent_reference, parse_event_context_ref, parse_exiled_card_anaphor,
+    parse_fight_target, parse_mass_type_union, parse_return_target_with_syntax, parse_target,
+    parse_target_with_ctx, parse_target_with_syntax, parse_type_phrase_folding,
+    parse_type_phrase_folding_with_ctx, parse_word_bounded, parse_your_hand_or_graveyard_origin,
+    resolve_pronoun_target, resolve_singular_exiled_card_target, starts_with_type_word,
+    TargetSyntax,
 };
 use super::super::oracle_util::{
     contains_possessive, contains_self_or_object_pronoun, merge_or_filters,
@@ -6701,7 +6702,7 @@ pub(super) fn parse_choose_ast(
             // The fallback itself reports a remainder that
             // `continues_target_noun_phrase` recognizes.
             let diagnostic_count = ctx.diagnostics.len();
-            let (target, remainder) = parse_target_with_ctx(rest, ctx);
+            let (target, remainder) = parse_chosen_target_with_ctx(rest, ctx);
             ctx.diagnostics.truncate(diagnostic_count);
             let tail = remainder.trim();
             if (tail.split_whitespace().count() == 1
@@ -30774,8 +30775,7 @@ mod tests {
     /// antecedent, and the remainder is reported as a `TargetFallback` coverage
     /// gap instead of being dropped silently. One verbatim printed clause per
     /// recognizer arm covered here: an "or" leg, "who" (triggered and
-    /// activated), "with", "controlled by", "for
-    /// each", and a coordinated declared target.
+    /// activated), "with", "controlled by", and a coordinated declared target.
     ///
     /// Reach guards: Daretti's −6 reaches the same fallback with an empty
     /// remainder, keeps its cross-zone `TargetOnly` and reports nothing;
@@ -30821,14 +30821,6 @@ mod tests {
                 strings(&["Sorcery"]),
                 strings(&[]),
                 "controlled by the same opponent",
-            ),
-            (
-                "Comet Storm",
-                "Multikicker {1} (You may pay an additional {1} any number of times as you cast this spell.)\nChoose any target, then choose another target for each time this spell was kicked. Comet Storm deals X damage to each of them.",
-                strings(&["multikicker"]),
-                strings(&["Instant"]),
-                strings(&[]),
-                "for each time this spell was kicked",
             ),
             (
                 "Capricious Efreet",

@@ -11610,6 +11610,64 @@ fn strip_distribute_among_target_quantifier<'a>(
     strip_optional_target_prefix(text)
 }
 
+/// CR 601.2c + CR 702.33d + CR 115.3: one lowercase clause "choose T, then
+/// choose another T for each time ~ was kicked" (no final period) is a single
+/// target declaration. Returns the head noun phrase and the kick count; nouns
+/// that differ fail.
+pub(super) fn parse_choose_then_another_per_kick(
+    input: &str,
+) -> OracleResult<'_, (&str, QuantityRef)> {
+    let (after, (head, tail, qty)) = (
+        preceded(
+            tag::<_, _, OracleError<'_>>("choose "),
+            terminated(
+                take_until(", then choose another "),
+                tag(", then choose another "),
+            ),
+        ),
+        terminated(take_until(" for "), tag(" ")),
+        preceded(
+            nom_quantity::parse_for_each_marker,
+            nom_quantity::parse_kicker_count_time_clause,
+        ),
+    )
+        .parse(input)?;
+    let (bare, _) = opt(tag::<_, _, OracleError<'_>>("any ")).parse(head)?;
+    tag::<_, _, OracleError<'_>>("target").parse(tail)?;
+    if bare != tail {
+        return Err(oracle_err(input));
+    }
+    Ok((after, (head, qty)))
+}
+
+/// CR 608.2c + CR 608.2f + CR 120.2b: "damage to each of them" after a target
+/// choice damages those targets; any other population is scanned.
+fn damage_to_each(
+    amount: QuantityExpr,
+    target: TargetFilter,
+    player_filter: Option<PlayerFilter>,
+    ctx: &ParseContext,
+) -> Effect {
+    if target == TargetFilter::ParentTarget
+        && player_filter.is_none()
+        && ctx.parent_target_is_chosen
+    {
+        Effect::DealDamage {
+            amount,
+            target,
+            damage_source: None,
+            excess: None,
+        }
+    } else {
+        Effect::DamageAll {
+            amount,
+            target,
+            player_filter,
+            damage_source: None,
+        }
+    }
+}
+
 /// Strip optional target-count prefixes before a targeted phrase.
 /// For spells, CR 115.1a + CR 115.6 + CR 601.2c: the caster announces
 /// zero through the stated maximum legal targets as the spell is cast.
@@ -12957,16 +13015,21 @@ fn rebind_dead_event_player_damage_recipient(
 /// ("... loses all abilities until end of turn. Target creature you control
 /// deals damage equal to its power to that permanent."). Returns `None` when
 /// the phrase is not such an anaphor or the chain registry has no unique match;
-/// coordinated recipients ("that permanent or player") are declined by
-/// `parse_damage_recipient_slot_anaphor`.
+/// a coordinated recipient ("that permanent or player") binds only to a unique
+/// declared slot that admits both a player and a permanent.
 fn resolve_chain_declared_slot_damage_recipient<'a>(
     recipient_text: &'a str,
     ctx: &ParseContext,
 ) -> Option<(TargetFilter, &'a str)> {
+    let lower = recipient_text.to_lowercase();
+    if let Some((slot, remainder)) = nom_on_lower(recipient_text, &lower, |input| {
+        super::parse_coordinated_damage_recipient_slot(input, ctx)
+    }) {
+        return Some((TargetFilter::ParentTargetSlot { index: slot }, remainder));
+    }
     if ctx.damage_recipient_binding != DamageRecipientBinding::PreferDeclaredSlot {
         return None;
     }
-    let lower = recipient_text.to_lowercase();
     let (slot, remainder) = nom_on_lower(recipient_text, &lower, |input| {
         super::parse_damage_recipient_slot_anaphor(input, ctx)
     })?;
@@ -13221,15 +13284,7 @@ pub(super) fn try_parse_damage_with_remainder<'a>(
                             line_index: 0,
                         });
                     }
-                    return Some((
-                        Effect::DamageAll {
-                            amount: qty,
-                            target: filter,
-                            player_filter,
-                            damage_source: None,
-                        },
-                        "",
-                    ));
+                    return Some((damage_to_each(qty, filter, player_filter, ctx), ""));
                 } else if parse_source_chosen_player_damage_target(target_phrase) {
                     return Some((
                         Effect::DealDamage {
@@ -13509,15 +13564,7 @@ pub(super) fn try_parse_damage_with_remainder<'a>(
                 parse_damage_each_player_scope(after_and, target_anchor_in_scope)
             });
         let rem_out = if player_filter.is_some() { "" } else { rem };
-        return Some((
-            Effect::DamageAll {
-                amount,
-                target,
-                player_filter,
-                damage_source: None,
-            },
-            rem_out,
-        ));
+        return Some((damage_to_each(amount, target, player_filter, ctx), rem_out));
     }
 
     // CR 120.3: "itself" — the source creature is both damage source and recipient.
@@ -13553,6 +13600,21 @@ pub(super) fn try_parse_damage_with_remainder<'a>(
         ));
     }
 
+    // CR 608.2c: A chain-local demonstrative names its unique earlier declared
+    // target slot, outranking the trigger-event references below.
+    if let Some((target, slot_rem)) = resolve_chain_declared_slot_damage_recipient(after_to, ctx) {
+        let (target, slot_rem) = refine_damage_target_remainder(target, slot_rem);
+        return Some((
+            Effect::DealDamage {
+                amount,
+                target,
+                damage_source: None,
+                excess: None,
+            },
+            slot_rem,
+        ));
+    }
+
     // CR 115.10a + CR 120.1 + CR 120.3: Check Ghyrson-style mixed event
     // recipients before generic event-context references. This is DealDamage
     // local because `EventTarget` may be a player only for the raw damage
@@ -13566,21 +13628,6 @@ pub(super) fn try_parse_damage_with_remainder<'a>(
                 excess: None,
             },
             ecr_rem,
-        ));
-    }
-
-    // CR 608.2c: A chain-local singular demonstrative names its unique earlier
-    // declared target slot, outranking the trigger-event reference below.
-    if let Some((target, slot_rem)) = resolve_chain_declared_slot_damage_recipient(after_to, ctx) {
-        let (target, slot_rem) = refine_damage_target_remainder(target, slot_rem);
-        return Some((
-            Effect::DealDamage {
-                amount,
-                target,
-                damage_source: None,
-                excess: None,
-            },
-            slot_rem,
         ));
     }
 
@@ -17372,8 +17419,8 @@ mod tests {
     use super::{
         extract_put_counter_multi_target, gate_other_revealed_card_on_multiplayer_reveal,
         match_create_of_those_tokens, nest_whenever_this_turn_token_cleanup_delayed_trigger,
-        parse_enter_counters_clause_body, parse_where_x_quantity_expression,
-        parse_where_x_quantity_expression_with_owner,
+        parse_choose_then_another_per_kick, parse_enter_counters_clause_body,
+        parse_where_x_quantity_expression, parse_where_x_quantity_expression_with_owner,
         patch_choose_from_zone_counter_continuation_target, relink_gated_token_referent_consumers,
         relink_gated_tracked_set_consumers, strip_redundant_flip_win_quantifier,
         strip_repeat_count_suffix, strip_return_destination_ext_with_remainder,
@@ -17436,6 +17483,23 @@ mod tests {
             matches!(delayed.effect.as_ref(), Effect::CreateDelayedTrigger { effect, .. }
             if matches!(effect.effect.as_ref(), Effect::ChangeZone { destination: Zone::Exile, target: TargetFilter::LastCreated, .. }))
         );
+    }
+
+    #[test]
+    fn choose_then_another_per_kick_requires_matching_nouns() {
+        let (rest, (head, qty)) = parse_choose_then_another_per_kick(
+            "choose any target, then choose another target for each time this spell was kicked",
+        )
+        .expect("Comet Storm's clause");
+        assert_eq!(
+            (rest, head, qty),
+            ("", "any target", QuantityRef::KickerCount)
+        );
+        // Synthetic: no printed card changes the noun between the two halves.
+        assert!(parse_choose_then_another_per_kick(
+            "choose target creature, then choose another target player for each time this spell was kicked",
+        )
+        .is_err());
     }
 
     #[test]
