@@ -48404,3 +48404,102 @@ fn dark_tutor_face_carries_its_cast_zone_rule() {
         "the spell ability still parses"
     );
 }
+
+const AKROMA_VISION_ORACLE: &str = "Flying, first strike, vigilance, trample\nAt the beginning of each combat, until end of turn, each other creature you control gets +1/+1 if it has flying, +1/+1 if it has first strike, and so on for double strike, deathtouch, haste, hexproof, indestructible, lifelink, menace, protection, reach, trample, vigilance, and partner.\nPartner";
+
+const AKROMA_LISTED_KINDS: [KeywordKind; 14] = [
+    KeywordKind::Flying,
+    KeywordKind::FirstStrike,
+    KeywordKind::DoubleStrike,
+    KeywordKind::Deathtouch,
+    KeywordKind::Haste,
+    KeywordKind::Hexproof,
+    KeywordKind::Indestructible,
+    KeywordKind::Lifelink,
+    KeywordKind::Menace,
+    KeywordKind::Protection,
+    KeywordKind::Reach,
+    KeywordKind::Trample,
+    KeywordKind::Vigilance,
+    KeywordKind::Partner,
+];
+
+/// Akroma, Vision of Ixidor: the "and so on for" tail repeats the shared P/T grant
+/// once per named keyword.
+#[test]
+fn recipient_qualified_grant_list_expands_and_so_on_tail() {
+    let (rest, grants) = parse_recipient_qualified_grants(
+        "+1/+1 if it has flying, +1/+1 if it has first strike, and so on for double strike, deathtouch, haste, hexproof, indestructible, lifelink, menace, protection, reach, trample, vigilance, and partner",
+    )
+    .expect("Akroma's list parses");
+    assert_eq!(rest, "");
+    assert_eq!(grants.len(), AKROMA_LISTED_KINDS.len());
+    for (grant, value) in grants.iter().zip(AKROMA_LISTED_KINDS) {
+        assert_eq!(
+            grant.modifications,
+            vec![
+                ContinuousModification::AddPower { value: 1 },
+                ContinuousModification::AddToughness { value: 1 },
+            ]
+        );
+        assert_eq!(grant.quality, FilterProp::HasKeywordKind { value });
+    }
+}
+
+/// Synthetic grammar checks: lists the reader must decline or leave partly unread.
+#[test]
+fn recipient_qualified_grant_list_declines_or_leaves_input() {
+    for input in [
+        "vigilance if it's white, and so on for blue",
+        "+1/+1 if it has flying, +2/+2 if it has reach, and so on for haste",
+        "+1/+1 if it has protection from red",
+        "+2/+0, trample if it's red",
+    ] {
+        let fully_read = matches!(parse_recipient_qualified_grants(input), Ok(("", _)));
+        assert!(!fully_read, "{input}");
+    }
+}
+
+#[test]
+fn akroma_vision_trigger_lowers_to_one_definition_per_keyword() {
+    let parsed = crate::parser::oracle::parse_oracle_text(
+        AKROMA_VISION_ORACLE,
+        "Akroma, Vision of Ixidor",
+        &["flying", "first strike", "vigilance", "trample", "partner"].map(String::from),
+        &["Creature".to_string()],
+        &["Angel".to_string()],
+    );
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "{:?}",
+        parsed.parse_warnings
+    );
+    assert_eq!(parsed.triggers.len(), 1);
+    let trigger = &parsed.triggers[0];
+    assert_eq!(trigger.mode, TriggerMode::Phase);
+    assert_eq!(trigger.phase, Some(Phase::BeginCombat));
+    let execute = trigger.execute.as_ref().expect("trigger body");
+    let Effect::GenericEffect {
+        static_abilities,
+        duration,
+        ..
+    } = &*execute.effect
+    else {
+        panic!("expected GenericEffect, got {:?}", execute.effect);
+    };
+    assert_eq!(*duration, Some(Duration::UntilEndOfTurn));
+    assert_eq!(static_abilities.len(), AKROMA_LISTED_KINDS.len());
+    for (def, value) in static_abilities.iter().zip(AKROMA_LISTED_KINDS) {
+        let Some(TargetFilter::Typed(typed)) = &def.affected else {
+            panic!("expected a typed filter, got {:?}", def.affected);
+        };
+        assert!(typed.properties.contains(&FilterProp::Another));
+        assert!(typed
+            .properties
+            .contains(&FilterProp::HasKeywordKind { value }));
+        assert!(!def
+            .modifications
+            .iter()
+            .any(|m| matches!(m, ContinuousModification::AddKeyword { .. })));
+    }
+}

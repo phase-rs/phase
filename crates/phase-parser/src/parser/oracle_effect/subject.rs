@@ -53,8 +53,9 @@ use super::super::oracle_static::{
     parse_block_object_filter, parse_cant_attack_defended_scope_nom,
     parse_cant_be_activated_exemption_in_text, parse_chosen_qualifier_subject,
     parse_continuous_modifications, parse_continuous_subject_filter,
-    parse_replacement_type_with_quoted_ability, parse_static_line, parse_static_line_multi,
-    parse_targeting_bypass_tail, peel_compound_all_quantified_conjuncts,
+    parse_recipient_qualified_grants, parse_replacement_type_with_quoted_ability,
+    parse_static_line, parse_static_line_multi, parse_targeting_bypass_tail,
+    peel_compound_all_quantified_conjuncts, recipient_qualified_definitions,
 };
 use super::super::oracle_target::{
     bare_pronoun_names_ability_source, exclude_parent_target_from_others,
@@ -6657,6 +6658,64 @@ fn build_pt_choice_clause(
 /// Continuous-clause builder. Unstated durations default to Permanent at four
 /// keyword-driven arms: Suspend, in-addition-to-types, Licid attachable
 /// subtypes, and pure `GrantTrigger` grants (CR 611.2a).
+/// "<population> get|have|gain <G0> if it has <quality 0>, …" as a resolving effect
+/// (Akroma, Vision of Ixidor): one definition per grant, its quality in the affected
+/// filter.
+///
+/// CR 608.2h + CR 611.2c: each recipient's qualities are read once, as the ability
+/// resolves, and the set of objects each definition affects is fixed then.
+///
+/// Declines a chosen target or a pronoun subject: those name one object, where the
+/// quality is a condition on the ability rather than a population filter.
+fn build_recipient_qualified_grant_clause(
+    application: &SubjectApplication,
+    predicate: &str,
+) -> Option<ParsedEffectClause> {
+    if application.target.is_some()
+        || application.inherits_parent
+        || !matches!(application.affected, TargetFilter::Typed(_))
+    {
+        return None;
+    }
+    let lower = predicate.to_lowercase();
+    let (_, grants) = all_consuming(preceded(
+        alt((
+            tag::<_, _, OracleError<'_>>("get "),
+            tag("have "),
+            tag("gain "),
+        )),
+        terminated(parse_recipient_qualified_grants, opt(tag("."))),
+    ))
+    .parse(lower.trim())
+    .ok()?;
+    Some(ParsedEffectClause {
+        history: Vec::new(),
+        damage_source_subject: None,
+        head_text: None,
+        optional_targeting: false,
+        unlowered_guard: None,
+        linked_exile_return: None,
+        effect: Effect::GenericEffect {
+            static_abilities: recipient_qualified_definitions(
+                &application.affected,
+                grants,
+                predicate,
+            ),
+            duration: None,
+            target: None,
+            end_cost: None,
+        },
+        duration: None,
+        sub_ability: None,
+        distribute: None,
+        multi_target: None,
+        condition: None,
+        optional: false,
+        unless_pay: None,
+        entry_onset: ContinuousEffectOnset::WhenFollowed,
+    })
+}
+
 fn build_continuous_clause(
     application: SubjectApplication,
     predicate: &str,
@@ -6679,6 +6738,10 @@ fn build_continuous_clause(
         .is_ok()
     {
         return None;
+    }
+
+    if let Some(clause) = build_recipient_qualified_grant_clause(&application, &normalized) {
+        return Some(clause);
     }
 
     // Try the full predicate first (simple pump with no compound).

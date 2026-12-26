@@ -38,11 +38,12 @@ use super::oracle_ir::feature::{
 };
 use super::oracle_nom::error::OracleError;
 use super::oracle_nom::primitives::{
-    parse_loyalty_symbol_delta, scan_at_word_boundaries, scan_contains, scan_preceded,
-    split_sentence_units,
+    parse_loyalty_symbol_delta, scan_at_word_boundaries, scan_at_word_boundaries_with_offset,
+    scan_contains, scan_preceded, split_sentence_units,
 };
 use super::oracle_nom::quantity::parse_using_mana_produced_by_head;
 use super::oracle_nom::target::parse_supertype_word;
+use super::oracle_static::{parse_recipient_qualified_grants, RecipientQualifiedGrant};
 use super::oracle_target::{
     parse_block_history_clause, parse_block_pairing_clause, restricting_block_pairings,
     BlockPairingForm, CombatRelationSubjectWord,
@@ -5424,6 +5425,9 @@ fn detect_condition_if(
     // sentences of a scope-free top-tally vote are the `Effect::Vote`'s own
     // per-choice branches and tie breaker, not swallowed conditions.
     let stripped = strip_represented_vote_threshold_sentences(&stripped, parsed);
+    // CR 608.2h: the "if it has <quality>" of a recipient-qualified grant list is
+    // each definition's affected filter, not a swallowed condition.
+    let stripped = strip_represented_recipient_qualified_grants(&stripped, parsed, evidence);
     // CR 608.2c: "if a player is dealt damage this way, they discard" — the ParentTarget
     // discard rider is structurally represented (Effect::Discard{target:ParentTarget}); the
     // leading "if" is the CR 608.2c back-reference, not a swallowed game-state condition.
@@ -6100,6 +6104,68 @@ fn strip_represented_vote_threshold_sentences(stripped: &str, parsed: &ParsedAbi
         }
     }
     out
+}
+
+/// Remove a recipient-qualified grant list from the end of a sentence ONLY when every
+/// one of its grants has a definition with the same modifications whose affected filter
+/// carries that quality. The text before the list is kept, so an unrelated `if` in the
+/// same sentence still reaches the detector.
+fn strip_represented_recipient_qualified_grants(
+    cleaned: &str,
+    parsed: &ParsedAbilities,
+    evidence: &UnitEvidence,
+) -> String {
+    let is_represented = |grant: &RecipientQualifiedGrant| {
+        let carries = |def: &StaticDefinition| {
+            def.modifications == grant.modifications
+                && matches!(
+                    &def.affected,
+                    Some(TargetFilter::Typed(typed)) if typed.properties.contains(&grant.quality)
+                )
+        };
+        parsed.statics.iter().any(carries)
+            || evidence.any_effect(|effect| {
+                matches!(
+                    effect,
+                    Effect::GenericEffect { static_abilities, .. }
+                        if static_abilities.iter().any(carries)
+                )
+            })
+    };
+    let mut removed = false;
+    let mut lines = Vec::new();
+    for line in cleaned.lines() {
+        let mut kept = Vec::new();
+        for sentence in split_sentence_units(line) {
+            let list = scan_at_word_boundaries_with_offset(sentence, |input| {
+                preceded(
+                    alt((
+                        tag::<_, _, OracleError<'_>>("gets "),
+                        tag("get "),
+                        tag("has "),
+                        tag("have "),
+                        tag("gains "),
+                        tag("gain "),
+                    )),
+                    terminated(parse_recipient_qualified_grants, (opt(tag(".")), eof)),
+                )
+                .parse(input)
+            });
+            match list {
+                Some((offset, grants, _)) if grants.iter().all(is_represented) => {
+                    removed = true;
+                    kept.push(format!("{}.", sentence[..offset].trim_end()));
+                }
+                _ => kept.push(sentence.to_string()),
+            }
+        }
+        lines.push(kept.join(" "));
+    }
+    if removed {
+        lines.join("\n")
+    } else {
+        cleaned.to_string()
+    }
 }
 
 // ── Detector H: Condition_Unless ────────────────────────────────────────
@@ -19554,6 +19620,58 @@ mod detect_condition_if_replacement_exemption_tests {
              as a swallowed Condition_If; warnings: {:?}",
             parsed.parse_warnings
         );
+    }
+
+    fn condition_if_reports(text: &str, parsed: &ParsedAbilities) -> bool {
+        let cleaned = text.to_ascii_lowercase();
+        let mut diagnostics = Vec::new();
+        detect_condition_if(
+            &cleaned,
+            text,
+            &UnitEvidence::of(parsed),
+            parsed,
+            &mut diagnostics,
+        );
+        has_condition_if_swallow(&diagnostics)
+    }
+
+    /// A recipient-qualified grant list is exempt only while every grant keeps its
+    /// definition, both inside a trigger's `GenericEffect` (Akroma) and as printed
+    /// statics (Scion of Draco).
+    #[test]
+    fn recipient_qualified_grant_lists_are_exempt_only_when_fully_represented() {
+        const AKROMA: &str = "Flying, first strike, vigilance, trample\nAt the beginning of each combat, until end of turn, each other creature you control gets +1/+1 if it has flying, +1/+1 if it has first strike, and so on for double strike, deathtouch, haste, hexproof, indestructible, lifelink, menace, protection, reach, trample, vigilance, and partner.\nPartner";
+        const SCION: &str = "Domain \u{2014} This spell costs {2} less to cast for each basic land type among lands you control.\nFlying\nEach creature you control has vigilance if it's white, hexproof if it's blue, lifelink if it's black, first strike if it's red, and trample if it's green.";
+        let parse = |text: &str, name: &str, keywords: &[&str]| {
+            let keywords: Vec<String> = keywords.iter().map(|k| (*k).to_string()).collect();
+            parse_oracle_text(text, name, &keywords, &["Creature".to_string()], &[])
+        };
+
+        let mut akroma = parse(
+            AKROMA,
+            "Akroma, Vision of Ixidor",
+            &["flying", "first strike", "vigilance", "trample", "partner"],
+        );
+        assert!(!has_condition_if_swallow(&akroma.parse_warnings));
+        let execute = akroma.triggers[0].execute.as_mut().expect("trigger body");
+        let Effect::GenericEffect {
+            static_abilities, ..
+        } = &mut *execute.effect
+        else {
+            panic!("expected GenericEffect");
+        };
+        static_abilities.pop();
+        assert!(condition_if_reports(AKROMA, &akroma));
+
+        let mut scion = parse(SCION, "Scion of Draco", &["flying", "domain"]);
+        assert!(!has_condition_if_swallow(&scion.parse_warnings));
+        // An unrelated `if` ahead of the list, in the same sentence, is still reported.
+        assert!(condition_if_reports(
+            "draw a card if you control a mountain, then each creature you control has vigilance if it's white.",
+            &scion
+        ));
+        scion.statics.pop();
+        assert!(condition_if_reports(SCION, &scion));
     }
 
     /// Builds a minimal, otherwise-empty `ParsedAbilities` carrying exactly

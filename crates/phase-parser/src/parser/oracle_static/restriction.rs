@@ -1506,7 +1506,7 @@ fn parse_relative_count_prohibition_frame(
 /// spell-type move together and are the SAME `TypeFilter` in each emitted static
 /// (the caller enforces `count_type == spell_type`). Mirrors the
 /// one-static-per-listed-item pattern of `parse_keyword_grant_from_exiled_object_static`
-/// (Rayami) and `parse_color_conditional_keyword_grants` (Scion of Draco).
+/// (Rayami) and `parse_recipient_qualified_grant_static` (Scion of Draco).
 pub(crate) fn parse_relative_count_typed_cast_prohibitions(
     text: &str,
 ) -> Option<Vec<StaticDefinition>> {
