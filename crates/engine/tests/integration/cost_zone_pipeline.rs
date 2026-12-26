@@ -15151,6 +15151,7 @@ fn effect_zone_put_at_library_position_mixed_sources_preserves_legacy_library_or
             enters_modified_if: None,
             duration: None,
             privacy_zones: None,
+            entry_withheld: None,
         };
 
         let completed = runner

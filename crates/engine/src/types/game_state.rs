@@ -13126,6 +13126,24 @@ pub struct CounterPopulation {
     pub(crate) countered: Vec<(ObjectId, Option<ThisWayCause>)>,
 }
 
+/// CR 608.2d + CR 800.4a: candidates a battlefield pick's entry check withheld
+/// when it was offered, with the pick's bounds had they been offered, so a
+/// departure re-judges them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntryWithheldPick {
+    pub cards: Vec<ObjectId>,
+    pub count: usize,
+    pub min_count: usize,
+}
+
+/// CR 608.2d + CR 800.4a: the `DigChoice` counterpart of [`EntryWithheldPick`];
+/// `keep_count` is the keep count had the cards been selectable.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntryWithheldKeep {
+    pub cards: Vec<ObjectId>,
+    pub keep_count: usize,
+}
+
 /// CR 701.20a + CR 701.20e + CR 608.2c: a Dig's pending SECOND keep (from a
 /// revealed or privately looked-at pile), resolved at apply time
 /// and carried from the first `DigChoice` through the kept delivery so it
@@ -13149,7 +13167,7 @@ pub struct DigSecondKeepPrompt {
     #[serde(default)]
     pub up_to: bool,
     /// Second-keepable cards from the full pile — intersected with the
-    /// remainder at prompt time; the frontend greys out others.
+    /// remainder and entry-checked at prompt time; the frontend greys out others.
     #[serde(default)]
     pub selectable_cards: Vec<ObjectId>,
     /// Where second-kept cards go.
@@ -31091,6 +31109,10 @@ pub enum WaitingFor {
         /// the reveal. `None` on every other dig.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         explore_completion: Option<ExploreCompletion>,
+        /// CR 608.2d + CR 800.4a: kept cards the entry check withheld from
+        /// `selectable_cards`; `None` when it withheld none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        entry_withheld: Option<EntryWithheldKeep>,
     },
     /// CR 401.2 + CR 701.20e + CR 608.2c: After a `DigChoice`'s keep-selection
     /// has been routed to its destination, a Telling Time-class dig partitions
@@ -31643,6 +31665,10 @@ pub enum WaitingFor {
         /// prompts omit the field and fall back to the exact paused producer.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         privacy_zones: Option<Vec<Zone>>,
+        /// CR 608.2d + CR 800.4a: candidates the entry check withheld from
+        /// `cards`; `None` when it withheld none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        entry_withheld: Option<EntryWithheldPick>,
     },
     /// Player chooses which drawn-this-turn hand cards to put on top of their
     /// library. Each unchosen required card is kept by paying life.
@@ -60946,6 +60972,7 @@ mod drain_stack_reentrancy_tests {
             is_cost_payment: false,
             enters_modified_if: None,
             duration: None,
+            entry_withheld: None,
         };
         let target = TargetFilter::Typed(
             crate::types::ability::TypedFilter::creature().properties(vec![
@@ -61760,6 +61787,7 @@ mod tests {
             prior_kept: vec![],
             constraint: None,
             explore_completion,
+            entry_withheld: None,
         }
     }
 
@@ -83207,6 +83235,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             prior_kept: vec![],
             constraint: None,
             explore_completion: None,
+            entry_withheld: None,
         }));
         variants.push(Box::new(WaitingFor::new_dig_rest_split(
             PlayerId(0),
@@ -83464,6 +83493,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             enters_modified_if: None,
             duration: None,
             privacy_zones: None,
+            entry_withheld: None,
         }));
         variants.push(Box::new(WaitingFor::DefilerPayment {
             player: PlayerId(0),
@@ -84911,6 +84941,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             enters_modified_if: None,
             duration: None,
             privacy_zones: None,
+            entry_withheld: None,
         };
         let json = serde_json::to_string(&wf).unwrap();
         let deserialized: WaitingFor = serde_json::from_str(&json).unwrap();
@@ -86508,6 +86539,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             enters_modified_if: None,
             duration: None,
             privacy_zones: None,
+            entry_withheld: None,
         };
         let json = serde_json::to_string(&wf).expect("serialize");
         // Modern shape must be emitted, NOT the legacy bool field.
@@ -86590,6 +86622,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             is_cost_payment: false,
             enters_modified_if: None,
             duration: None,
+            entry_withheld: None,
         };
         let carried = wf(Some(PlayerId(1)));
         let json = serde_json::to_value(&carried).expect("serialize");

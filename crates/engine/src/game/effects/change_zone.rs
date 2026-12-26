@@ -1439,6 +1439,8 @@ fn event_referent_unfindable(
 struct UntargetedZonePool {
     scan_zones: Vec<Zone>,
     eligible: Vec<ObjectId>,
+    /// CR 608.2d: candidates the battlefield-entry gate withheld from `eligible`.
+    withheld: Vec<ObjectId>,
 }
 
 /// CR 608.2c: the zones an untargeted resolution-time move chooses from, and its
@@ -1464,7 +1466,7 @@ fn untargeted_zone_pool(
         exile_tracked_set_library_only,
     );
     if let Some(mut gate) = battlefield_pick_gate(state, ability, destination) {
-        pool.eligible.retain(|&id| gate.admits(id));
+        (pool.eligible, pool.withheld) = gate.partition(std::mem::take(&mut pool.eligible));
     }
     pool
 }
@@ -1568,6 +1570,7 @@ fn untargeted_zone_candidates(
     UntargetedZonePool {
         scan_zones,
         eligible,
+        withheld: Vec::new(),
     }
 }
 
@@ -2389,6 +2392,7 @@ pub(super) fn resolve_with_arrivals(
         let UntargetedZonePool {
             scan_zones,
             eligible,
+            withheld,
         } = untargeted_zone_pool(
             state,
             ability,
@@ -2649,6 +2653,20 @@ pub(super) fn resolve_with_arrivals(
             .iter()
             .any(|zone| !zone.is_public())
             .then_some(scan_zones.clone());
+        // CR 608.2d + CR 800.4a: the bounds the pick would have had with the withheld cards offered.
+        let entry_withheld = (!withheld.is_empty()).then(|| {
+            let (count, min_count, _) = resolution_choice_cardinality(
+                state,
+                ability,
+                eligible.len() + withheld.len(),
+                up_to,
+            );
+            crate::types::game_state::EntryWithheldPick {
+                cards: withheld,
+                count,
+                min_count,
+            }
+        });
         state.set_waiting_for(WaitingFor::EffectZoneChoice {
             prior_choices: Default::default(),
             player: filter_controller,
@@ -2702,6 +2720,7 @@ pub(super) fn resolve_with_arrivals(
             // the single-candidate and random shortcuts above do.
             performed_by: Some(performer),
             privacy_zones,
+            entry_withheld,
         });
         // EffectResolved is emitted by the EffectZoneChoice handler after the player chooses
         // (matching the DiscardChoice pattern — single authority for the event).
@@ -3843,6 +3862,7 @@ fn mass_library_order_effect_zone_choice(
         enters_modified_if: None,
         duration,
         privacy_zones: None,
+        entry_withheld: None,
     }
 }
 
@@ -18316,6 +18336,7 @@ mod tests {
             enters_modified_if: None,
             duration: None,
             privacy_zones: None,
+            entry_withheld: None,
         };
 
         // A real `EffectZoneChoice` prompt is raised while the producing

@@ -59,11 +59,11 @@ use crate::types::game_state::{
     TriggerSourceContext, YieldTarget, ZoneChangeCombatStatus, ZoneChangeRecord,
 };
 use crate::types::game_state::{
-    CostResume, DamageOption, DamageRow, DistributionScope, ExploreCompletion, GameRng, GameState,
-    InsertedPhaseResume, ManaAbilityResume, ManaChoiceContext, MayTriggerAutoChoiceKey,
-    ParentTargetOccurrences, PendingCast, PendingCounterPostAction, PendingManaAbility,
-    PendingTriggerSummary, ReplacementCandidateSummary, ResolvingTriggerContext,
-    TargetSelectionProgress, TargetSelectionSlot, WaitingFor,
+    CostResume, DamageOption, DamageRow, DistributionScope, EntryWithheldPick, ExploreCompletion,
+    GameRng, GameState, InsertedPhaseResume, ManaAbilityResume, ManaChoiceContext,
+    MayTriggerAutoChoiceKey, ParentTargetOccurrences, PendingCast, PendingCounterPostAction,
+    PendingManaAbility, PendingTriggerSummary, ReplacementCandidateSummary,
+    ResolvingTriggerContext, TargetSelectionProgress, TargetSelectionSlot, WaitingFor,
 };
 use crate::types::identifiers::{
     DelayedInstallIdentity, DelayedTriggerOrigin, ObjectId, ObjectIdentityBinding,
@@ -5543,6 +5543,8 @@ impl AdvanceOperands for WaitingFor {
                 prior_kept: _,
                 constraint: _,
                 explore_completion,
+                // A subset of `cards`, which is compared whole.
+                entry_withheld: _,
             } => {
                 if let Some(ExploreCompletion {
                     explorer,
@@ -5698,9 +5700,18 @@ impl AdvanceOperands for WaitingFor {
                 performed_by: _,
                 privacy_zones: _,
                 prior_choices: _,
+                entry_withheld,
             } => {
                 cards.operands(f);
                 source_id.operands(f);
+                if let Some(EntryWithheldPick {
+                    cards,
+                    count: _,
+                    min_count: _,
+                }) = entry_withheld
+                {
+                    cards.operands(f);
+                }
             }
             WaitingFor::AbilityModeChoice {
                 player: _,
@@ -15437,6 +15448,52 @@ mod tests {
             advance_object(&mut prompt, from, to);
         }
         assert_eq!((shield, candidate, prompt), records(advanced));
+    }
+
+    /// CR 400.7 + CR 608.2d: an `EffectZoneChoice`'s entry-withheld candidates are object
+    /// operands, like its offered cards.
+    #[test]
+    fn effect_zone_choice_withheld_ids_are_object_operands() {
+        let mut prompt = WaitingFor::EffectZoneChoice {
+            player: PlayerId(0),
+            cards: vec![ObjectId(5)],
+            prior_choices: Default::default(),
+            count: 1,
+            min_count: 0,
+            up_to: false,
+            source_id: ObjectId(6),
+            effect_kind: crate::types::ability::EffectKind::ChangeZone,
+            zone: Zone::Graveyard,
+            destination: Some(Zone::Battlefield),
+            enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+            enter_transformed: false,
+            enters_under_player: None,
+            enters_attacking: false,
+            owner_library: false,
+            track_exiled_by_source: false,
+            face_down_in_exile: crate::types::ability::ExileConcealment::Public,
+            face_down_profile: None,
+            with_entry_effect: None,
+            enter_with_counters: vec![],
+            conditional_enter_with_counters: vec![],
+            count_param: 0,
+            library_position: None,
+            library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
+            mass_library_order: None,
+            is_cost_payment: false,
+            enters_modified_if: None,
+            duration: None,
+            performed_by: None,
+            privacy_zones: None,
+            entry_withheld: Some(EntryWithheldPick {
+                cards: vec![ObjectId(7)],
+                count: 1,
+                min_count: 0,
+            }),
+        };
+        let operands = rendered(&mut prompt);
+        assert!(operands.contains(&"Object(5)".to_string()), "{operands:?}");
+        assert!(operands.contains(&"Object(7)".to_string()), "{operands:?}");
     }
 
     /// Each id-sorted vector an advance rewrites is id-sorted again once restored, as its live

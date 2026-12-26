@@ -6,7 +6,9 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::EffectKind;
 use engine::types::actions::GameAction;
-use engine::types::game_state::{CastOfferKind, CastPaymentMode, WaitingFor};
+use engine::types::game_state::{
+    CastOfferKind, CastPaymentMode, EntryWithheldKeep, EntryWithheldPick, GameState, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{parse_mtgjson_mana_cost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -194,11 +196,12 @@ struct CavalierReveal {
     elves: Vec<ObjectId>,
 }
 
-/// Cavalier of Thorns cast under P1's Grafdigger's Cage, revealing Dryad Arbor, optionally a
-/// Forest, and Llanowar Elves (five cards, the whole library); stops at its `DigChoice`.
-fn cavalier_reveal(with_forest: bool) -> CavalierReveal {
+/// Cavalier of Thorns cast in a `players`-player game under P1's Grafdigger's Cage, revealing
+/// Dryad Arbor, optionally a Forest, and Llanowar Elves (five cards, the whole library); stops at
+/// its `DigChoice`.
+fn cavalier_reveal(players: u8, with_forest: bool) -> CavalierReveal {
     let db = load_db().expect("fixture db");
-    let mut scenario = GameScenario::new();
+    let mut scenario = GameScenario::new_n_player(players, 42);
     scenario.at_phase(Phase::PreCombatMain);
     mana(&mut scenario, ManaType::Green, 5);
     let cavalier = scenario
@@ -250,7 +253,7 @@ fn cavalier_reveal(with_forest: bool) -> CavalierReveal {
 /// in a library) can't enter, so Cavalier keeps nothing and all five go to the graveyard.
 #[test]
 fn cavalier_of_thorns_keeps_nothing_when_the_only_land_is_caged() {
-    let mut reveal = cavalier_reveal(false);
+    let mut reveal = cavalier_reveal(2, false);
     let WaitingFor::DigChoice {
         keep_count,
         selectable_cards,
@@ -274,7 +277,7 @@ fn cavalier_of_thorns_keeps_nothing_when_the_only_land_is_caged() {
 /// CR 608.2d: with a Forest also revealed under the Cage, the Forest is the required keep.
 #[test]
 fn cavalier_of_thorns_must_keep_the_forest_under_cage() {
-    let mut reveal = cavalier_reveal(true);
+    let mut reveal = cavalier_reveal(2, true);
     let forest = reveal.forest.unwrap();
     let WaitingFor::DigChoice {
         keep_count,
@@ -318,16 +321,21 @@ struct FetchQuest {
     milled: Vec<ObjectId>,
 }
 
-/// Casts Bramble Familiar's Fetch Quest from hand in a `players`-player game over a library of
-/// exactly `library` (top first) and resolves it.
-fn cast_fetch_quest(players: u8, caged: bool, p1_creature: bool, library: &[&str]) -> FetchQuest {
+/// Casts Bramble Familiar's Fetch Quest from hand in a `players`-player game, with a Grafdigger's
+/// Cage under each of `cages`, over a library of exactly `library` (top first) and resolves it.
+fn cast_fetch_quest(
+    players: u8,
+    cages: &[PlayerId],
+    p1_creature: bool,
+    library: &[&str],
+) -> FetchQuest {
     let db = load_db().expect("fixture db");
     let mut scenario = GameScenario::new_n_player(players, 42);
     scenario.at_phase(Phase::PreCombatMain);
     mana(&mut scenario, ManaType::Green, 7);
     let familiar = scenario.add_real_card(P0, "Bramble Familiar", Zone::Hand, db);
-    if caged {
-        scenario.add_real_card(P1, "Grafdigger's Cage", Zone::Battlefield, db);
+    for &controller in cages {
+        scenario.add_real_card(controller, "Grafdigger's Cage", Zone::Battlefield, db);
     }
     if p1_creature {
         scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
@@ -381,7 +389,7 @@ const SORCERIES: [&str; 3] = ["Divination", "Mind Rot", "Duress"];
 fn fetch_quest_puts_the_forest_when_the_creatures_are_caged() {
     let quest = cast_fetch_quest(
         2,
-        true,
+        &[P1],
         false,
         &[
             "Grizzly Bears",
@@ -405,7 +413,7 @@ fn fetch_quest_puts_the_forest_when_the_creatures_are_caged() {
 fn fetch_quest_puts_nothing_when_only_caged_creatures_are_milled() {
     let quest = cast_fetch_quest(
         2,
-        true,
+        &[P1],
         false,
         &[
             "Grizzly Bears",
@@ -438,7 +446,7 @@ const AURA_AND_FOREST: [&str; 7] = [
 /// and can't be chosen, so the Forest is the forced pick.
 #[test]
 fn fetch_quest_refuses_an_aura_with_no_host() {
-    let quest = cast_fetch_quest(2, false, false, &AURA_AND_FOREST);
+    let quest = cast_fetch_quest(2, &[], false, &AURA_AND_FOREST);
     assert_at_empty_priority(&quest.runner);
     assert_eq!(zone(&quest.runner, quest.milled[1]), Zone::Battlefield);
     assert_eq!(zone(&quest.runner, quest.milled[0]), Zone::Graveyard);
@@ -447,7 +455,7 @@ fn fetch_quest_refuses_an_aura_with_no_host() {
 /// Control: with a creature to enchant, Pacifism and the Forest are both options.
 #[test]
 fn fetch_quest_offers_an_aura_with_a_host() {
-    let mut quest = cast_fetch_quest(2, false, true, &AURA_AND_FOREST);
+    let mut quest = cast_fetch_quest(2, &[], true, &AURA_AND_FOREST);
     let (pacifism, forest) = (quest.milled[0], quest.milled[1]);
     let WaitingFor::EffectZoneChoice {
         cards,
@@ -478,7 +486,7 @@ fn fetch_quest_offers_an_aura_with_a_host() {
 /// nothing left to enchant, so the Forest becomes the forced pick.
 #[test]
 fn fetch_quest_drops_an_aura_whose_only_host_left() {
-    let mut quest = cast_fetch_quest(3, false, true, &AURA_AND_FOREST);
+    let mut quest = cast_fetch_quest(3, &[], true, &AURA_AND_FOREST);
     let (pacifism, forest) = (quest.milled[0], quest.milled[1]);
     let offer = |runner: &GameRunner| match runner.state().waiting_for.clone() {
         WaitingFor::EffectZoneChoice {
@@ -764,4 +772,241 @@ fn muxus_sends_caged_goblins_to_the_bottom() {
     let mut revealed = goblins.clone();
     revealed.extend(forests);
     assert_eq!(sorted(lib[1..].to_vec()), sorted(revealed));
+}
+
+// ---- Withheld candidates after a departure ----
+
+const CAGED_BEARS_AND_FORESTS: [&str; 7] = [
+    "Grizzly Bears",
+    "Forest",
+    "Forest",
+    SORCERIES[0],
+    SORCERIES[1],
+    SORCERIES[2],
+    SORCERIES[0],
+];
+
+fn zone_offer(runner: &GameRunner) -> (Vec<ObjectId>, usize, bool) {
+    match runner.state().waiting_for.clone() {
+        WaitingFor::EffectZoneChoice {
+            cards,
+            count,
+            up_to,
+            ..
+        } => (cards, count, up_to),
+        other => panic!("expected EffectZoneChoice, got {other:?}"),
+    }
+}
+
+fn zone_withheld(runner: &GameRunner) -> Option<EntryWithheldPick> {
+    match runner.state().waiting_for.clone() {
+        WaitingFor::EffectZoneChoice { entry_withheld, .. } => entry_withheld,
+        other => panic!("expected EffectZoneChoice, got {other:?}"),
+    }
+}
+
+fn dig_withheld(state: &GameState) -> Option<EntryWithheldKeep> {
+    match state.waiting_for.clone() {
+        WaitingFor::DigChoice { entry_withheld, .. } => entry_withheld,
+        other => panic!("expected DigChoice, got {other:?}"),
+    }
+}
+
+fn dig_offer(runner: &GameRunner) -> (Vec<ObjectId>, usize) {
+    match runner.state().waiting_for.clone() {
+        WaitingFor::DigChoice {
+            selectable_cards,
+            keep_count,
+            ..
+        } => (selectable_cards, keep_count),
+        other => panic!("expected DigChoice, got {other:?}"),
+    }
+}
+
+/// CR 800.4a + CR 608.2d + CR 614.17d: once the Cage's controller concedes, the milled Grizzly
+/// Bears can enter, so it is offered beside the Forests and enters when chosen.
+#[test]
+fn fetch_quest_offers_a_caged_creature_once_the_cage_leaves() {
+    let mut quest = cast_fetch_quest(3, &[P1], false, &CAGED_BEARS_AND_FORESTS);
+    let (bears, forests) = (quest.milled[0], vec![quest.milled[1], quest.milled[2]]);
+    assert_eq!(sorted(zone_offer(&quest.runner).0), sorted(forests.clone()));
+    assert_eq!(
+        zone_withheld(&quest.runner).map(|withheld| withheld.cards),
+        Some(vec![bears])
+    );
+    quest
+        .runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("concede");
+    let (cards, count, up_to) = zone_offer(&quest.runner);
+    assert_eq!(sorted(cards), sorted(vec![bears, forests[0], forests[1]]));
+    assert_eq!((count, up_to), (1, false));
+    assert_eq!(zone_withheld(&quest.runner), None);
+    assert!(
+        quest
+            .runner
+            .act(GameAction::SelectCards { cards: vec![] })
+            .is_err(),
+        "the pick is still mandatory"
+    );
+    quest
+        .runner
+        .act(GameAction::SelectCards { cards: vec![bears] })
+        .expect("put the Bears");
+    let bear = &quest.runner.state().objects[&bears];
+    assert_eq!((bear.zone, bear.controller), (Zone::Battlefield, P0));
+    for forest in forests {
+        assert_eq!(zone(&quest.runner, forest), Zone::Graveyard);
+    }
+    assert_at_empty_priority(&quest.runner);
+}
+
+/// CR 800.4a + CR 614.17d: a second Cage still on the battlefield keeps the Bears withheld.
+#[test]
+fn fetch_quest_keeps_withholding_under_a_remaining_cage() {
+    let mut quest = cast_fetch_quest(3, &[P1, P2], false, &CAGED_BEARS_AND_FORESTS);
+    let (bears, forests) = (quest.milled[0], vec![quest.milled[1], quest.milled[2]]);
+    quest
+        .runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("concede");
+    assert_eq!(sorted(zone_offer(&quest.runner).0), sorted(forests));
+    assert_eq!(
+        zone_withheld(&quest.runner).map(|withheld| withheld.cards),
+        Some(vec![bears])
+    );
+    assert!(
+        quest
+            .runner
+            .act(GameAction::SelectCards { cards: vec![bears] })
+            .is_err(),
+        "the Bears can't enter"
+    );
+}
+
+/// CR 800.4a + CR 608.2d + CR 614.17d: once the Cage's controller concedes, Dryad Arbor can
+/// enter, so the land keep grows from zero to one and the Arbor is the required keep.
+#[test]
+fn cavalier_of_thorns_keeps_dryad_arbor_once_the_cage_leaves() {
+    let mut reveal = cavalier_reveal(3, false);
+    assert_eq!(dig_offer(&reveal.runner), (vec![], 0));
+    assert_eq!(
+        dig_withheld(reveal.runner.state()),
+        Some(EntryWithheldKeep {
+            cards: vec![reveal.arbor],
+            keep_count: 1
+        })
+    );
+    reveal
+        .runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("concede");
+    assert_eq!(dig_offer(&reveal.runner), (vec![reveal.arbor], 1));
+    assert!(
+        reveal
+            .runner
+            .act(GameAction::SelectCards { cards: vec![] })
+            .is_err(),
+        "the land keep is mandatory"
+    );
+    reveal
+        .runner
+        .act(GameAction::SelectCards {
+            cards: vec![reveal.arbor],
+        })
+        .expect("keep the Arbor");
+    assert_eq!(zone(&reveal.runner, reveal.arbor), Zone::Battlefield);
+    for id in &reveal.elves {
+        assert_eq!(zone(&reveal.runner, *id), Zone::Graveyard);
+    }
+    assert_at_empty_priority(&reveal.runner);
+}
+
+/// CR 800.4a + CR 608.2d + CR 614.17d: once the Cage's controller concedes, the revealed Llanowar
+/// Elves join the Forest as options and both enter.
+#[test]
+fn aurora_awakener_offers_a_caged_creature_once_the_cage_leaves() {
+    let db = load_db().expect("fixture db");
+    let mut scenario = GameScenario::new_n_player(3, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    mana(&mut scenario, ManaType::Green, 7);
+    let aurora = scenario
+        .add_creature_to_hand_from_oracle(P0, "Aurora Awakener", 7, 7, AURORA_AWAKENER)
+        .with_mana_cost(parse_mtgjson_mana_cost("{6}{G}"))
+        .id();
+    scenario.add_real_card(P0, "Goblin Guide", Zone::Battlefield, db);
+    scenario.add_real_card(P1, "Grafdigger's Cage", Zone::Battlefield, db);
+    let elves = scenario.add_real_card(P0, "Llanowar Elves", Zone::Library, db);
+    scenario.add_real_card(P0, "Divination", Zone::Library, db);
+    let forest = scenario.add_real_card(P0, "Forest", Zone::Library, db);
+    scenario.add_real_card(P0, "Duress", Zone::Library, db);
+    let mut runner = scenario.build();
+    runner.cast(aurora).resolve();
+    assert_eq!(dig_offer(&runner), (vec![forest], 1));
+    assert_eq!(
+        dig_withheld(runner.state()).map(|withheld| withheld.cards),
+        Some(vec![elves])
+    );
+    runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("concede");
+    let (selectable, keep_count) = dig_offer(&runner);
+    assert_eq!(sorted(selectable), sorted(vec![elves, forest]));
+    assert_eq!(keep_count, 2);
+    assert_eq!(dig_withheld(runner.state()), None);
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![elves, forest],
+        })
+        .expect("put both");
+    for id in [elves, forest] {
+        assert_eq!(zone(&runner, id), Zone::Battlefield);
+    }
+}
+
+// ---- Collected Company (private look) ----
+
+/// CR 800.4a + CR 608.2d + CR 614.17d: once the Cage's controller concedes, the looked-at Llanowar
+/// Elves can enter, so it becomes the one card the up-to-two keep can take.
+#[test]
+fn collected_company_offers_a_caged_creature_once_the_cage_leaves() {
+    let db = load_db().expect("fixture db");
+    let mut scenario = GameScenario::new_n_player(3, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    mana(&mut scenario, ManaType::Green, 4);
+    let coco = scenario.add_real_card(P0, "Collected Company", Zone::Hand, db);
+    scenario.add_real_card(P2, "Grafdigger's Cage", Zone::Battlefield, db);
+    let elves = scenario.add_real_card(P0, "Llanowar Elves", Zone::Library, db);
+    for _ in 0..5 {
+        scenario.add_real_card(P0, "Forest", Zone::Library, db);
+    }
+    let mut runner = scenario.build();
+    runner.cast(coco).resolve();
+    assert_eq!(dig_offer(&runner), (vec![], 2));
+    assert_eq!(
+        dig_withheld(runner.state()),
+        Some(EntryWithheldKeep {
+            cards: vec![elves],
+            keep_count: 2
+        })
+    );
+    let view = |viewer| engine::game::visibility::filter_state_for_viewer(runner.state(), viewer);
+    assert_eq!(
+        dig_withheld(&view(P0)).map(|withheld| withheld.cards),
+        Some(vec![elves])
+    );
+    assert_eq!(
+        dig_withheld(&view(P1)),
+        None,
+        "P1 never sees the withheld card"
+    );
+    runner
+        .act(GameAction::Concede { player_id: P2 })
+        .expect("concede");
+    assert_eq!(dig_offer(&runner), (vec![elves], 1));
+    assert_eq!(dig_withheld(runner.state()), None);
+    runner
+        .act(GameAction::SelectCards { cards: vec![elves] })
+        .expect("keep the Elves");
+    assert_eq!(zone(&runner, elves), Zone::Battlefield);
 }

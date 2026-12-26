@@ -12,6 +12,7 @@ use engine::game::filter::{
 use engine::game::game_object::AttachTarget;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
+use engine::game::visibility::filter_state_for_viewer;
 use engine::types::actions::GameAction;
 use engine::types::game_state::{GameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
@@ -416,4 +417,60 @@ fn show_and_tell_projects_each_distinct_aura_once() {
         (aura.zone, aura.attached_to),
         (Zone::Battlefield, Some(AttachTarget::Object(bears)))
     );
+}
+
+/// CR 402.3 + CR 608.2d: the Pacifism withheld for want of a creature to enchant is recorded on
+/// the chooser's prompt and hidden from the opponent, like the offered hand cards.
+#[test]
+fn show_and_tell_hides_the_withheld_hand_card_from_the_opponent() {
+    let db = load_db().expect("fixture db");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(
+        P0,
+        (0..3)
+            .map(|_| ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    let show_and_tell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Show and Tell", false, SHOW_AND_TELL_ORACLE)
+        .with_mana_cost(parse_mtgjson_mana_cost("{2}{U}"))
+        .id();
+    let pacifism = scenario.add_real_card(P0, "Pacifism", Zone::Hand, db);
+    let lands = vec![
+        scenario.add_real_card(P0, "Forest", Zone::Hand, db),
+        scenario.add_real_card(P0, "Island", Zone::Hand, db),
+    ];
+    let mut runner = scenario.build();
+    runner
+        .cast(show_and_tell)
+        .commit()
+        .stop_at_optional()
+        .resolve();
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("accept");
+
+    let offer = |state: &GameState| match state.waiting_for.clone() {
+        WaitingFor::EffectZoneChoice {
+            mut cards,
+            entry_withheld,
+            ..
+        } => {
+            cards.sort();
+            (cards, entry_withheld.map(|withheld| withheld.cards))
+        }
+        other => panic!("expected EffectZoneChoice, got {other:?}"),
+    };
+    let mut sorted_lands = lands.clone();
+    sorted_lands.sort();
+    assert_eq!(
+        offer(runner.state()),
+        (sorted_lands.clone(), Some(vec![pacifism]))
+    );
+    assert_eq!(
+        offer(&filter_state_for_viewer(runner.state(), P0)),
+        (sorted_lands, Some(vec![pacifism]))
+    );
+    assert_eq!(offer(&filter_state_for_viewer(runner.state(), P1)).1, None);
 }

@@ -18977,6 +18977,7 @@ mod tests {
             is_cost_payment: false,
             enters_modified_if: None,
             duration: None,
+            entry_withheld: None,
         };
     }
 
@@ -21531,6 +21532,7 @@ mod tests {
             prior_kept: vec![],
             constraint: None,
             explore_completion: None,
+            entry_withheld: None,
         };
 
         let config = create_config(AiDifficulty::VeryHard, Platform::Native);
@@ -21821,6 +21823,7 @@ mod tests {
                 prior_kept: vec![],
                 constraint: None,
                 explore_completion: None,
+                entry_withheld: None,
             }
         });
         // Sibling of the wide surveil row below: an "up to" dig whose candidate
@@ -21851,6 +21854,7 @@ mod tests {
                 prior_kept: vec![],
                 constraint: None,
                 explore_completion: None,
+                entry_withheld: None,
             }
         });
         push("SurveilChoice", &|state| WaitingFor::SurveilChoice {
@@ -21999,6 +22003,7 @@ mod tests {
                 is_cost_payment: false,
                 enters_modified_if: None,
                 duration: None,
+                entry_withheld: None,
             }
         });
         push("ConniveDiscard", &|state| {

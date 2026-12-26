@@ -8,7 +8,7 @@ use crate::types::ability::{
 use crate::types::counter::CounterType;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
-    BatchCompletion, DigChoiceMode, DigSecondKeepPrompt, GameState, WaitingFor,
+    BatchCompletion, DigChoiceMode, DigSecondKeepPrompt, EntryWithheldKeep, GameState, WaitingFor,
 };
 use crate::types::identifiers::ObjectId;
 use crate::types::player::PlayerId;
@@ -266,7 +266,7 @@ pub(super) fn resolve_with_look(
         );
     }
 
-    let selectable_cards = keep_options(state, ability, &filter, &cards, kept_dest);
+    let (selectable_cards, withheld) = keep_options(state, ability, &filter, &cards, kept_dest);
     // CR 608.2c + CR 701.20a/701.20e: A mass "put ALL <filter> from among them
     // onto [destination] and the rest [elsewhere]" instruction is deterministic —
     // the controller keeps EVERY matching looked-at card with no selection step.
@@ -299,15 +299,19 @@ pub(super) fn resolve_with_look(
         }
     }
 
-    let keep_count = if raw_keep_num == u32::MAX as usize {
-        selectable_cards.len()
-    } else if is_up_to {
-        raw_keep_count
-    } else {
-        // CR 609.3: an exact pick demands only as many cards as the filter
-        // lets the player keep, so one with nothing eligible confirms empty.
-        raw_keep_count.min(selectable_cards.len())
+    let keep_count_over = |selectable: usize| {
+        if raw_keep_num == u32::MAX as usize {
+            selectable
+        } else if is_up_to {
+            raw_keep_count
+        } else {
+            // CR 609.3: an exact pick demands only as many cards as the filter
+            // lets the player keep, so one with nothing eligible confirms empty.
+            raw_keep_count.min(selectable)
+        }
     };
+    let keep_count = keep_count_over(selectable_cards.len());
+    let entry_withheld = entry_withheld_keep(withheld, selectable_cards.len(), keep_count_over);
     // CR 701.20e + CR 608.2h: the count viewers without private access see —
     // the printed count clamped by the public pile size (`raw_keep_count`
     // is already pile-clamped above); the pile size for the unbounded
@@ -367,6 +371,7 @@ pub(super) fn resolve_with_look(
         prior_kept: vec![],
         constraint,
         explore_completion: None,
+        entry_withheld,
     });
 
     events.push(GameEvent::EffectResolved {
@@ -443,27 +448,41 @@ fn dig_counts(state: &GameState, ability: &ResolvedAbility) -> Option<DigCounts>
     Some(DigCounts { looked, kept })
 }
 
-// CR 608.2d: a card that can't be put onto the battlefield is not an option to keep there.
+// CR 608.2d: a card that can't be put onto the battlefield is not an option to keep there; it is
+// returned as withheld, beside the selectable cards.
 fn keep_options(
     state: &GameState,
     ability: &ResolvedAbility,
     filter: &TargetFilter,
     cards: &[ObjectId],
     destination: Option<Zone>,
-) -> Vec<ObjectId> {
+) -> (Vec<ObjectId>, Vec<ObjectId>) {
     // CR 107.3a + CR 601.2b: Use ability context so dynamic thresholds (e.g.
     // `CmcLE { Variable("X") }`) resolve against the caster's announced X.
     let ctx = FilterContext::from_ability(ability);
-    let mut gate = (destination == Some(Zone::Battlefield))
-        .then(|| crate::game::zone_pipeline::BattlefieldPickGate::new(state, None, false, None));
-    cards
-        .iter()
-        .copied()
-        .filter(|&id| {
-            (matches!(filter, TargetFilter::Any) || matches_target_filter(state, id, filter, &ctx))
-                && gate.as_mut().is_none_or(|gate| gate.admits(id))
-        })
-        .collect()
+    let matching = cards.iter().copied().filter(|&id| {
+        matches!(filter, TargetFilter::Any) || matches_target_filter(state, id, filter, &ctx)
+    });
+    match destination {
+        Some(Zone::Battlefield) => {
+            crate::game::zone_pipeline::BattlefieldPickGate::new(state, None, false, None)
+                .partition(matching)
+        }
+        _ => (matching.collect(), Vec::new()),
+    }
+}
+
+/// CR 608.2d + CR 800.4a: the withheld keep record, with the keep count `keep_count_over` gives
+/// had the withheld cards been selectable; `None` when nothing was withheld.
+pub(crate) fn entry_withheld_keep(
+    withheld: Vec<ObjectId>,
+    selectable: usize,
+    keep_count_over: impl Fn(usize) -> usize,
+) -> Option<EntryWithheldKeep> {
+    (!withheld.is_empty()).then(|| EntryWithheldKeep {
+        keep_count: keep_count_over(selectable + withheld.len()),
+        cards: withheld,
+    })
 }
 
 /// CR 122.1 + CR 614.1c: resolve entry-counter `QuantityExpr` counts to
@@ -494,7 +513,8 @@ fn second_keep_prompt(
     cards: &[ObjectId],
     library_owner: PlayerId,
 ) -> DigSecondKeepPrompt {
-    let selectable_cards = keep_options(state, ability, &second.filter, cards, second.destination);
+    // CR 608.2c: the second keep's entry gate runs when that prompt is raised.
+    let (selectable_cards, _) = keep_options(state, ability, &second.filter, cards, None);
     DigSecondKeepPrompt {
         keep_count: second.keep_count.unwrap_or(1) as usize,
         up_to: second.up_to,
@@ -666,7 +686,7 @@ fn resolve_from_prior_look(
 
     // Interactive path: present DigChoice. selectable_cards uses the sacrifice
     // snapshot already stamped onto ability.context.effect_context_object.
-    let selectable_cards = keep_options(state, ability, &filter, &cards, kept_dest);
+    let (selectable_cards, withheld) = keep_options(state, ability, &filter, &cards, kept_dest);
 
     // CR 608.2c: If no cards pass the filter, auto-resolve by routing all to
     // rest_dest instead of surfacing an impossible DigChoice prompt.
@@ -705,11 +725,15 @@ fn resolve_from_prior_look(
 
     // Cap keep_count to selectable count — can't keep more than there are legal
     // choices, regardless of what the effect text specifies.
-    let keep_count = if raw_keep_num == u32::MAX as usize {
-        selectable_cards.len()
-    } else {
-        raw_keep_num.min(selectable_cards.len())
+    let keep_count_over = |selectable: usize| {
+        if raw_keep_num == u32::MAX as usize {
+            selectable
+        } else {
+            raw_keep_num.min(selectable)
+        }
     };
+    let keep_count = keep_count_over(selectable_cards.len());
+    let entry_withheld = entry_withheld_keep(withheld, selectable_cards.len(), keep_count_over);
     // CR 701.20e + CR 608.2h: the count viewers without private access see —
     // the printed count clamped by the public pile size (`raw_keep_count`
     // is already pile-clamped above); the pile size for the unbounded
@@ -758,6 +782,7 @@ fn resolve_from_prior_look(
         prior_kept: vec![],
         constraint,
         explore_completion: None,
+        entry_withheld,
     });
 
     events.push(GameEvent::EffectResolved {
@@ -1551,6 +1576,7 @@ mod tests {
             prior_kept: vec![],
             constraint: None,
             explore_completion: None,
+            entry_withheld: None,
         };
         let action = GameAction::SelectCards {
             cards: kept.clone(),
@@ -1643,6 +1669,7 @@ mod tests {
             prior_kept: vec![],
             constraint: None,
             explore_completion: None,
+            entry_withheld: None,
         };
         let mut events = Vec::new();
 
@@ -1714,6 +1741,7 @@ mod tests {
             prior_kept: vec![],
             constraint: None,
             explore_completion: None,
+            entry_withheld: None,
         };
         state.park_ability_continuation(PendingContinuation::new(
             Box::new(ResolvedAbility::new(
@@ -1796,6 +1824,7 @@ mod tests {
             prior_kept: vec![],
             constraint: None,
             explore_completion: None,
+            entry_withheld: None,
         };
 
         let mut events = Vec::new();
@@ -1870,6 +1899,7 @@ mod tests {
             prior_kept: vec![],
             constraint: None,
             explore_completion: None,
+            entry_withheld: None,
         };
 
         let mut events = Vec::new();
@@ -1941,6 +1971,7 @@ mod tests {
             prior_kept: vec![],
             constraint: None,
             explore_completion: None,
+            entry_withheld: None,
         };
 
         let mut events = Vec::new();
@@ -2021,6 +2052,7 @@ mod tests {
             prior_kept: vec![],
             constraint: None,
             explore_completion: None,
+            entry_withheld: None,
         };
         let mut gain_life = ResolvedAbility::new(
             Effect::GainLife {
@@ -2105,6 +2137,7 @@ mod tests {
             prior_kept: vec![],
             constraint: None,
             explore_completion: None,
+            entry_withheld: None,
         };
         let mut gain_life = ResolvedAbility::new(
             Effect::GainLife {
@@ -2182,6 +2215,7 @@ mod tests {
             prior_kept: vec![],
             constraint: None,
             explore_completion: None,
+            entry_withheld: None,
         };
         let mut gain_life = ResolvedAbility::new(
             Effect::GainLife {
@@ -2811,6 +2845,7 @@ mod tests {
             prior_kept: vec![],
             constraint: None,
             explore_completion: None,
+            entry_withheld: None,
         };
         let action = GameAction::SelectCards {
             cards: kept.clone(),

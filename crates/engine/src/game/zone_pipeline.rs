@@ -10156,6 +10156,14 @@ impl<'a> BattlefieldPickGate<'a> {
             && (self.attach_to.is_some() || !self.judge.lacks_legal_host(entry))
     }
 
+    /// CR 608.2d: split ids into those this pick may offer and those it withholds, in order.
+    pub(crate) fn partition(
+        &mut self,
+        ids: impl IntoIterator<Item = ObjectId>,
+    ) -> (Vec<ObjectId>, Vec<ObjectId>) {
+        ids.into_iter().partition(|&id| self.admits(id))
+    }
+
     /// Whether at least `n` of `ids` are admitted, judging the cards that need no entry projection first and stopping at the `n`th.
     pub(crate) fn admits_at_least(&mut self, ids: &[ObjectId], n: usize) -> bool {
         let (projected, cheap): (Vec<ObjectId>, Vec<ObjectId>) =
