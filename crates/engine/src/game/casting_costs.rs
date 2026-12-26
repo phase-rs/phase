@@ -1434,7 +1434,40 @@ fn contended_declaration_legs_for_costs(
                 count: QuantityExpr::Fixed { value },
                 ..
             } => incoming += (*value).max(0) as u32,
-            _ => {}
+            // A discard of unknown size, or a cost that puts no card there.
+            AbilityCost::Discard { .. }
+            | AbilityCost::Mana { .. }
+            | AbilityCost::ManaDynamic { .. }
+            | AbilityCost::Tap
+            | AbilityCost::Untap
+            | AbilityCost::Loyalty { .. }
+            | AbilityCost::SayPhrase { .. }
+            | AbilityCost::PayLife { .. }
+            | AbilityCost::Exile { .. }
+            | AbilityCost::ExileMaterials { .. }
+            | AbilityCost::CollectEvidence { .. }
+            | AbilityCost::ExileWithAggregate { .. }
+            | AbilityCost::TapCreatures { .. }
+            | AbilityCost::RemoveCounter { .. }
+            | AbilityCost::PayEnergy { .. }
+            | AbilityCost::PaySpeed { .. }
+            | AbilityCost::ReturnToHand { .. }
+            | AbilityCost::Unattach
+            | AbilityCost::UnattachFrom { .. }
+            | AbilityCost::Mill { .. }
+            | AbilityCost::Exert
+            | AbilityCost::Blight { .. }
+            | AbilityCost::Reveal { .. }
+            | AbilityCost::Behold { .. }
+            | AbilityCost::Composite { .. }
+            | AbilityCost::OneOf { .. }
+            | AbilityCost::Waterbend { .. }
+            | AbilityCost::NinjutsuFamily { .. }
+            | AbilityCost::EffectCost { .. }
+            | AbilityCost::PerCounter { .. }
+            | AbilityCost::KeywordCostOfCastSpell { .. }
+            | AbilityCost::GetPlayerCounters { .. }
+            | AbilityCost::Unimplemented { .. } => {}
         }
     }
     credit_graveyard_incoming(flat_legs.iter_mut(), incoming);
@@ -7160,8 +7193,7 @@ pub(crate) fn resume_cast_after_deferred_life_cost(
     finalize_automatic_mana_payment(state, player, events)
 }
 
-/// CR 601.2h: a discard paid at a spell's payment commit finishes the cast from what
-/// that commit decided; any other cost discard continues the unpaid costs.
+/// CR 601.2h: after a cost discard, continue with the costs that are left.
 fn continue_after_cost_discard(
     state: &mut GameState,
     player: PlayerId,
@@ -9330,7 +9362,7 @@ impl SpellPaymentResources {
                         Zone::Hand => totals.hand += *count as usize,
                         Zone::Graveyard => totals.graveyard += *count as usize,
                         Zone::Battlefield => totals.battlefield += *count as usize,
-                        _ => {}
+                        Zone::Library | Zone::Stack | Zone::Exile | Zone::Command => {}
                     }
                 }
                 AbilityCost::CollectEvidence { amount } => {
@@ -9524,8 +9556,9 @@ fn prepare_prepaid_spell(
             |view: &GameState| queue_payable_holding(view, player, &costs, &pending.delved_cards);
         if !covers_costs(state) {
             // CR 601.2h + CR 701.59a: if projection also fails, let the order
-            // search try any queued discard. Count credit cannot predict the
-            // card's mana value or whether it matches a filter.
+            // search try a queued discard that can still bring enough cards.
+            // Count credit cannot predict the card's mana value or whether
+            // it matches a filter.
             if has_graveyard_incoming(&pending)
                 && projected_graveyard(state, player, &pending)
                     .as_ref()
@@ -9546,11 +9579,12 @@ fn prepare_prepaid_spell(
                     return Ok(ControlFlow::Break(waiting));
                 }
                 pending.prepaid_finalization = receipt;
-            } else if !pending
-                .unpaid_spell_costs
-                .iter()
-                .any(|leg| matches!(leg.cost, AbilityCost::Discard { .. }))
-            {
+            } else if !discard_may_fund_graveyard_costs(
+                state,
+                player,
+                &pending,
+                &pending.delved_cards,
+            ) {
                 return Err(unpayable_cost_leg(
                     player,
                     *pending,
@@ -17882,8 +17916,9 @@ pub(crate) fn handle_order_cost_reductions(
     )
 }
 
-/// CR 601.2b: Pay an additional cost, returning a WaitingFor if interactive input is needed
-/// (e.g. choosing which card to discard), or continuing to pay_and_push_with_lock if atomic.
+/// CR 601.2b + CR 601.2h: declare an additional cost. A cost that waits for
+/// the mana abilities is queued; any other one is paid now, with a WaitingFor
+/// if it needs input.
 fn pay_additional_cost(
     state: &mut GameState,
     player: PlayerId,
@@ -18348,7 +18383,10 @@ fn remaining_delve_capacity(
             .filter(|id| state.is_delve_fuel_for(player, spell, *id)),
     );
     let (view, projected_costs) = delve_payment_view(state, player, pending)?;
-    let payable = |held: &[ObjectId]| queue_payable_holding(&view, player, &projected_costs, held);
+    let payable = |held: &[ObjectId]| {
+        queue_payable_holding(&view, player, &projected_costs, held)
+            || discard_may_fund_graveyard_costs(state, player, pending, held)
+    };
     if !payable(&held) {
         return None;
     }
@@ -18378,6 +18416,43 @@ pub(crate) fn can_delve_beside_queue(
     let mut held = pending.delved_cards.clone();
     held.push(id);
     queue_payable_holding(&view, player, &costs, &held)
+        || discard_may_fund_graveyard_costs(state, player, pending, &held)
+}
+
+/// CR 601.2h: a queued discard brings one card each, whatever it is. Whether
+/// the graveyard costs can still be met by count with `held` set aside. Mana
+/// value and filters are judged once the discard is paid.
+fn discard_may_fund_graveyard_costs(
+    state: &GameState,
+    player: PlayerId,
+    pending: &PendingCast,
+    held: &[ObjectId],
+) -> bool {
+    let mut discards = None;
+    for leg in &pending.unpaid_spell_costs {
+        if let AbilityCost::Discard { count, .. } = &leg.cost {
+            // An amount that isn't fixed yet proves nothing either way.
+            let QuantityExpr::Fixed { value } = count else {
+                return true;
+            };
+            discards = Some(discards.unwrap_or(0) + (*value).max(0) as usize);
+        }
+    }
+    let Some(discards) = discards else {
+        return false;
+    };
+    let present = super::casting::find_eligible_exile_for_cost_targets(
+        state,
+        player,
+        pending.object_id,
+        pending.ability.context.granting_object,
+        ExileCostSourceZone::Graveyard,
+        None,
+    )
+    .into_iter()
+    .filter(|id| !held.contains(id))
+    .count();
+    SpellPaymentResources::for_spell(state, pending).graveyard <= present + discards
 }
 
 fn has_graveyard_incoming(pending: &PendingCast) -> bool {

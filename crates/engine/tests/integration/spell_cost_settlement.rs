@@ -1739,6 +1739,71 @@ fn delve_counts_a_card_the_spell_will_discard() {
     }
 }
 
+// CR 601.2h + CR 702.66a: delving the Bears leaves eight of the evidence
+// ten. The discard isn't paid yet, so delve leaves that to settlement.
+#[test]
+fn delve_can_rely_on_a_discard_for_evidence() {
+    let db = crate::support::shared_card_db().unwrap();
+    let mut s = board(&[]);
+    s.add_real_card(P0, "Teval, Arbiter of Virtue", Zone::Battlefield, db);
+    s.add_real_card(P0, "Conspiracy Unraveler", Zone::Battlefield, db);
+    s.add_real_card(P0, "Sphere of Resistance", Zone::Battlefield, db);
+    let crusher = s.add_real_card(P0, "Ulamog's Crusher", Zone::Graveyard, db);
+    let fuel = s.add_real_card(P0, "Grizzly Bears", Zone::Graveyard, db);
+    let discard = s.add_real_card(P0, "Grizzly Bears", Zone::Hand, db);
+    let spell = s.add_real_card(P0, "Thrill of Possibility", Zone::Hand, db);
+    let mut r = s.build();
+    announce(&mut r, spell, CastPaymentMode::Manual);
+    let WaitingFor::OptionalCostChoice {
+        cost: engine::types::ability::AdditionalCost::Choice(costs),
+        ..
+    } = &r.state().waiting_for
+    else {
+        panic!("expected the cost choice, got {}", r.waiting_for_kind());
+    };
+    let index = costs
+        .iter()
+        .position(|cost| matches!(cost, AbilityCost::CollectEvidence { amount: 10 }))
+        .unwrap();
+    r.act(GameAction::DecideOptionalCost { index }).unwrap();
+    assert!(r.state().is_delve_selectable(P0, fuel));
+    r.act(GameAction::TapForConvoke {
+        object_id: fuel,
+        mana_type: ManaType::Colorless,
+    })
+    .unwrap();
+    let mut events = confirm(&mut r);
+    // The other Bears are the only card in hand, so their discard is forced.
+    let WaitingFor::CollectEvidenceChoice {
+        minimum_mana_value: 10,
+        cards,
+        ..
+    } = &r.state().waiting_for
+    else {
+        panic!("expected evidence, got {}", r.waiting_for_kind());
+    };
+    assert_eq!(cards, &[crusher, discard]);
+    events.extend(
+        r.act(GameAction::SelectCards {
+            cards: vec![crusher, discard],
+        })
+        .unwrap()
+        .events,
+    );
+    assert!(r.state().pending_cast.is_none(), "{}", r.waiting_for_kind());
+    assert!(r.state().stack.iter().any(|entry| entry.id == spell));
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, GameEvent::SpellCast { object_id, .. } if *object_id == spell))
+            .count(),
+        1
+    );
+    for id in [fuel, crusher, discard] {
+        assert_eq!(r.state().objects[&id].zone, Zone::Exile);
+    }
+}
+
 // CR 118.3 + CR 701.59a: sixty other cards, three of them worth the evidence.
 // Escape takes three lands, so a land can still be chosen for delve.
 #[test]
@@ -2413,6 +2478,26 @@ fn escape_shortfall_reverses_before_spite_arrangement() {
 #[test]
 fn escape_checks_whole_hand_replacements_before_sacrifice() {
     let (mut r, spell, _) = spite_with_borrowed_tenders("Darksteel Colossus");
+    confirm_escape_shortfall(&mut r, spell);
+}
+
+// CR 601.2h + CR 733.1: one card left and one discard can't make three, so
+// the discard isn't asked for.
+#[test]
+fn escape_shortfall_beyond_a_queued_discard_reverses_at_confirmation() {
+    let db = crate::support::shared_card_db().unwrap();
+    let mut s = board(&[]);
+    let fuel = crate::support::add_breach(&mut s);
+    let tenders = [(); 2].map(|_| s.add_real_card(P0, "Molt Tender", Zone::Battlefield, db));
+    for name in ["Island", "Swamp"] {
+        s.add_real_card(P0, name, Zone::Hand, db);
+    }
+    let spell = s.add_real_card(P0, "Thrill of Possibility", Zone::Graveyard, db);
+    let mut r = s.build();
+    announce(&mut r, spell, CastPaymentMode::Manual);
+    for (tender, &card) in tenders.into_iter().zip(&fuel) {
+        tender_mana(&mut r, tender, card, ManaType::Red);
+    }
     confirm_escape_shortfall(&mut r, spell);
 }
 
