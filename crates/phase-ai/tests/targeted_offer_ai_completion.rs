@@ -462,7 +462,7 @@ fn ai_finishes_a_sacrifice_paused_for_replacement() {
     })
     .unwrap();
     tap_land(&mut r, swamp);
-    ai_completes_payment(&mut r, spell, &["ReplacementChoice", "PayCost"]);
+    ai_completes_payment(&mut r, spell, &["PayCost", "ReplacementChoice"]);
 }
 
 #[test]

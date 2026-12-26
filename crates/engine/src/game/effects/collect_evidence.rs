@@ -38,6 +38,8 @@ pub(crate) fn evidence_candidates(
                 .copied()
                 .filter(|&id| {
                     Some(id) != spell_being_priced
+                        // CR 111.6: a token awaiting state-based actions is not a card.
+                        && state.objects.get(&id).is_some_and(|obj| obj.is_represented_by_a_card())
                         && !super::super::casting::is_spell_being_cast(state, id)
                         && !super::super::casting::is_held_by_payment_probe(state, id)
                 })

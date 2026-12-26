@@ -5,9 +5,9 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{AbilityCost, QuantityExpr, TargetRef};
 use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::counter::CounterType;
-use engine::types::events::GameEvent;
+use engine::types::events::{GameEvent, PlayerActionKind};
 use engine::types::game_state::{
-    CastPaymentMode, CostResume, ManaChoice, ShardChoice, StackEntryKind, WaitingFor,
+    CastPaymentMode, CostResume, ManaChoice, PayCostKind, ShardChoice, StackEntryKind, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
@@ -1645,6 +1645,88 @@ fn mana_window_escape_delve_x() {
     exile(&mut r, spell, fuel[4..].to_vec(), 6);
 }
 
+// CR 601.2h + CR 702.66a: the sacrifice frees one of the three cards for delve.
+#[test]
+fn delve_counts_a_card_the_spell_will_sacrifice() {
+    let db = crate::support::shared_card_db().unwrap();
+    let mut s = board(&[ManaType::Black]);
+    let fuel = crate::support::add_breach(&mut s);
+    s.add_real_card(P0, "Teval, Arbiter of Virtue", Zone::Battlefield, db);
+    let bear = s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let spell = s.add_real_card(P0, "Altar's Reap", Zone::Graveyard, db);
+    let mut r = s.build();
+    announce(&mut r, spell, CastPaymentMode::Manual);
+    r.act(GameAction::SelectCards { cards: vec![bear] })
+        .unwrap();
+    assert!(r.state().is_delve_selectable(P0, fuel[0]));
+    r.act(GameAction::TapForConvoke {
+        object_id: fuel[0],
+        mana_type: ManaType::Colorless,
+    })
+    .unwrap();
+    assert!(!r.state().is_delve_selectable(P0, fuel[1]));
+    confirm(&mut r);
+    exile(&mut r, spell, vec![fuel[1], fuel[2], bear], 1);
+    assert_eq!(r.state().objects[&fuel[0]].zone, Zone::Exile);
+}
+
+fn spite_with_borrowed_tenders(hand_card: &str) -> (GameRunner, ObjectId, [ObjectId; 3]) {
+    let db = crate::support::shared_card_db().unwrap();
+    let mut s = board(&[]);
+    let breach = s.add_real_card(P0, "Underworld Breach", Zone::Battlefield, db);
+    let tenders = [(); 3].map(|_| s.add_real_card(P0, "Molt Tender", Zone::Battlefield, db));
+    let hand = s.add_real_card(P0, hand_card, Zone::Hand, db);
+    let spell = s.add_real_card(P0, "Kaervek's Spite", Zone::Graveyard, db);
+    let fuel = [(); 3].map(|_| s.add_real_card(P0, "Island", Zone::Graveyard, db));
+    let mut r = s.build();
+    // Two borrowed Tenders go to their owner's graveyard.
+    for id in &tenders[1..] {
+        r.state_mut().objects.get_mut(id).unwrap().owner = P1;
+    }
+    announce(&mut r, spell, CastPaymentMode::Manual);
+    r.choose_first_legal_target().unwrap();
+    for (tender, island) in tenders.into_iter().zip(fuel) {
+        tender_mana(&mut r, tender, island, ManaType::Black);
+    }
+    (r, spell, [tenders[0], breach, hand])
+}
+
+// CR 404.3 + CR 601.2h: arrange the determined sacrifice and pay the
+// whole-hand discard. All three cards can then pay for escape.
+#[test]
+fn escape_uses_determined_sacrifices_and_whole_hand() {
+    let (mut r, spell, [tender, breach, hand]) = spite_with_borrowed_tenders("Island");
+    confirm(&mut r);
+    let WaitingFor::PayCost {
+        choices, count: 2, ..
+    } = &r.state().waiting_for
+    else {
+        panic!(
+            "expected sacrifice arrangement, got {}",
+            r.waiting_for_kind()
+        );
+    };
+    assert!(choices.contains(&tender) && choices.contains(&breach));
+    let mut r = GameRunner::from_state(crate::support::restore(&crate::support::save(&r)).unwrap());
+    r.act(GameAction::SelectCards {
+        cards: vec![tender, breach],
+    })
+    .unwrap();
+    let cards = vec![tender, breach, hand];
+    let WaitingFor::PayCost {
+        choices, count: 3, ..
+    } = &r.state().waiting_for
+    else {
+        panic!("expected escape, got {}", r.waiting_for_kind());
+    };
+    assert!(cards.iter().all(|id| choices.contains(id)));
+    let events = r.act(GameAction::SelectCards { cards }).unwrap().events;
+    completed(&r, &events, spell, 3);
+    for id in [tender, breach, hand] {
+        assert_eq!(r.state().objects[&id].zone, Zone::Exile);
+    }
+}
+
 // CR 601.2h: Teval gives Thrill of Possibility delve. The costs can be paid in
 // any order, so the discarded card can be the third card exiled for escape.
 #[test]
@@ -1732,4 +1814,407 @@ fn delve_reserves_evidence_in_a_large_graveyard() {
         assert!(r.state().pending_cast.is_none(), "{}", r.waiting_for_kind());
         assert!(r.state().stack.iter().any(|entry| entry.id == spell));
     }
+}
+
+#[derive(Clone, Copy)]
+enum RitesPayment {
+    Bears,
+    Token,
+    RestInPeace,
+}
+
+// CR 601.2h + CR 701.21a: after Molt Tender, escape may need the sacrifice.
+fn escaped_rites(
+    payment: RitesPayment,
+    islands: usize,
+) -> (GameRunner, ObjectId, ObjectId, Vec<ObjectId>) {
+    let db = crate::support::shared_card_db().unwrap();
+    let mut s = board(&[]);
+    s.add_real_card(P0, "Underworld Breach", Zone::Battlefield, db);
+    let spell = s.add_real_card(P0, "Village Rites", Zone::Graveyard, db);
+    let tender = s.add_real_card(P0, "Molt Tender", Zone::Battlefield, db);
+    let bears = s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    if matches!(payment, RitesPayment::RestInPeace) {
+        s.add_real_card(P0, "Rest in Peace", Zone::Battlefield, db);
+    }
+    s.add_real_card(P0, "Island", Zone::Library, db);
+    let fuel: Vec<_> = (0..islands)
+        .map(|_| s.add_real_card(P0, "Island", Zone::Graveyard, db))
+        .collect();
+    let mut r = s.build();
+    if matches!(payment, RitesPayment::Token) {
+        r.state_mut().objects.get_mut(&bears).unwrap().is_token = true;
+    }
+    announce(&mut r, spell, CastPaymentMode::Manual);
+    assert!(
+        matches!(&r.state().waiting_for, WaitingFor::PayCost {
+        player: P0, kind: PayCostKind::Sacrifice, choices, count: 1, ..
+    } if choices.contains(&bears)),
+        "{}",
+        r.waiting_for_kind()
+    );
+    r.act(GameAction::SelectCards { cards: vec![bears] })
+        .unwrap();
+    tender_mana(&mut r, tender, fuel[0], ManaType::Black);
+    assert_eq!(r.state().objects[&bears].zone, Zone::Battlefield);
+    if islands == 3 && !matches!(payment, RitesPayment::Bears) {
+        confirm_escape_shortfall(&mut r, spell);
+        return (r, spell, bears, fuel);
+    }
+    let events = confirm(&mut r);
+    assert!(!events
+        .iter()
+        .any(|e| matches!(e, GameEvent::SpellCast { .. })));
+    if matches!(payment, RitesPayment::Bears) {
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e,
+                    GameEvent::PermanentSacrificed { object_id, .. } if *object_id == bears
+                ))
+                .count(),
+            1
+        );
+    }
+    (r, spell, bears, fuel)
+}
+
+fn rites_escape_prompt() -> (GameRunner, ObjectId, Vec<ObjectId>) {
+    let (r, spell, bears, fuel) = escaped_rites(RitesPayment::Bears, 3);
+    assert!(
+        matches!(&r.state().waiting_for, WaitingFor::PayCost {
+        player: P0, kind: PayCostKind::ExileFromZone { .. }, choices, count: 3, ..
+    } if choices.contains(&bears)),
+        "{}",
+        r.waiting_for_kind()
+    );
+    assert_eq!(r.state().objects[&bears].zone, Zone::Graveyard);
+    (r, spell, vec![fuel[1], fuel[2], bears])
+}
+
+#[test]
+fn village_rites_sacrifice_pays_for_escape() {
+    let (mut r, spell, cards) = rites_escape_prompt();
+    exile(&mut r, spell, cards, 1);
+}
+
+#[test]
+fn village_rites_resumes_escape_after_save() {
+    let (r, spell, cards) = rites_escape_prompt();
+    let mut restored =
+        GameRunner::from_state(crate::support::restore(&crate::support::save(&r)).unwrap());
+    exile(&mut restored, spell, cards, 1);
+}
+
+// CR 733.1: neither cancellation nor a short payment leaves the sacrifice paid.
+fn rites_reversed(r: &GameRunner, spell: ObjectId, bears: ObjectId) {
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    assert!(r.state().pending_cast.is_none() && r.state().stack.is_empty());
+    assert_eq!(r.state().objects[&spell].zone, Zone::Graveyard);
+    assert_eq!(r.state().objects[&bears].zone, Zone::Battlefield);
+}
+
+#[test]
+fn village_rites_cancel_at_escape_restores_the_sacrifice() {
+    let (mut r, spell, cards) = rites_escape_prompt();
+    r.act(GameAction::CancelCast).unwrap();
+    rites_reversed(&r, spell, cards[2]);
+    for id in &cards[..2] {
+        assert_eq!(r.state().objects[id].zone, Zone::Graveyard);
+    }
+}
+
+// CR 111.6 + CR 601.2h: a token or an exiled card adds no escape fuel.
+// With a spare Island, escape is paid before the sacrifice.
+fn rites_without_new_fuel(payment: RitesPayment) {
+    let (r, spell, bears, _) = escaped_rites(payment, 3);
+    rites_reversed(&r, spell, bears);
+    let (mut r, spell, bears, fuel) = escaped_rites(payment, 4);
+    assert!(r.state().battlefield.contains(&bears));
+    exile(&mut r, spell, fuel[1..].to_vec(), 1);
+    if matches!(payment, RitesPayment::RestInPeace) {
+        assert_eq!(r.state().objects[&bears].zone, Zone::Exile);
+    }
+}
+
+#[test]
+fn village_rites_token_cannot_fund_escape() {
+    rites_without_new_fuel(RitesPayment::Token);
+}
+
+#[test]
+fn village_rites_rest_in_peace_cannot_fund_escape() {
+    rites_without_new_fuel(RitesPayment::RestInPeace);
+}
+
+// CR 616.1 + CR 601.2h: the sacrifice replacement follows the paid escape exile.
+#[test]
+fn village_rites_resumes_a_saved_sacrifice_replacement_after_escape() {
+    let db = crate::support::shared_card_db().unwrap();
+    let mut s = board(&[ManaType::Black]);
+    let fuel = crate::support::add_breach(&mut s);
+    let rest = s.add_real_card(P0, "Rest in Peace", Zone::Battlefield, db);
+    let colossus = s.add_real_card(P0, "Darksteel Colossus", Zone::Battlefield, db);
+    let spell = s.add_real_card(P0, "Village Rites", Zone::Graveyard, db);
+    let mut r = s.build();
+    announce(&mut r, spell, CastPaymentMode::Manual);
+    r.act(GameAction::SelectCards {
+        cards: vec![colossus],
+    })
+    .unwrap();
+    confirm(&mut r);
+    r.act(GameAction::SelectCards {
+        cards: fuel.to_vec(),
+    })
+    .unwrap();
+    assert_eq!(r.waiting_for_kind(), "ReplacementChoice");
+    let mut r = GameRunner::from_state(crate::support::restore(&crate::support::save(&r)).unwrap());
+    let WaitingFor::ReplacementChoice { candidates, .. } = &r.state().waiting_for else {
+        panic!("{}", r.waiting_for_kind());
+    };
+    let index = candidates.iter().position(|c| c.source_id == rest).unwrap();
+    let events = r
+        .act(GameAction::ChooseReplacement { index })
+        .unwrap()
+        .events;
+    assert_eq!(r.state().objects[&colossus].zone, Zone::Exile);
+    completed(&r, &events, spell, 1);
+}
+
+// CR 601.2h + CR 603.10a: Tormod must still see the three cards leave together.
+#[test]
+fn escape_before_sacrifice_keeps_tormods_trigger() {
+    let db = crate::support::shared_card_db().unwrap();
+    let mut s = board(&[ManaType::Black]);
+    let fuel = crate::support::add_breach(&mut s);
+    let tormod = s.add_real_card(P0, "Tormod, the Desecrator", Zone::Battlefield, db);
+    let spell = s.add_real_card(P0, "Village Rites", Zone::Graveyard, db);
+    let mut r = s.build();
+    announce(&mut r, spell, CastPaymentMode::Manual);
+    r.act(GameAction::SelectCards {
+        cards: vec![tormod],
+    })
+    .unwrap();
+    confirm(&mut r);
+    assert_eq!(r.state().objects[&tormod].zone, Zone::Battlefield);
+    r.act(GameAction::SelectCards {
+        cards: fuel.to_vec(),
+    })
+    .unwrap();
+    assert_eq!(r.state().objects[&tormod].zone, Zone::Graveyard);
+    assert_eq!(r.state().objects[&spell].zone, Zone::Stack);
+    assert_eq!(r.state().stack.len(), 2);
+    assert_eq!(r.state().stack[1].source_id, tormod);
+    r.resolve_top();
+    let zombies = r
+        .state()
+        .battlefield
+        .iter()
+        .filter(|id| {
+            let obj = &r.state().objects[*id];
+            obj.is_token && obj.tapped && obj.card_types.subtypes.iter().any(|s| s == "Zombie")
+        })
+        .count();
+    assert_eq!(zombies, 1);
+}
+
+// CR 733.1: reverse the spell at confirmation. Molt Tender's legal mana
+// ability stands and the deferred costs never touch the library.
+fn confirm_escape_shortfall(r: &mut GameRunner, spell: ObjectId) {
+    let before = r.state().clone();
+    let events = confirm(r);
+    assert_eq!(r.waiting_for_kind(), "Priority");
+    assert!(r.state().pending_cast.is_none() && r.state().stack.is_empty());
+    assert_eq!(r.state().objects[&spell].zone, Zone::Graveyard);
+    assert_eq!(r.state().battlefield, before.battlefield);
+    assert_eq!(r.state().players[0].hand, before.players[0].hand);
+    assert_eq!(r.state().players[0].library, before.players[0].library);
+    assert_eq!(r.state().rng.high_water(), before.rng.high_water());
+    assert_eq!(
+        r.state().players[0].mana_pool.total(),
+        before.players[0].mana_pool.total()
+    );
+    for (&id, object) in &before.objects {
+        if id != spell {
+            assert_eq!(r.state().objects[&id].zone, object.zone);
+            assert_eq!(r.state().objects[&id].tapped, object.tapped);
+        }
+    }
+    assert!(!events.iter().any(|e| matches!(
+        e,
+        GameEvent::PlayerPerformedAction {
+            action: PlayerActionKind::ShuffledLibrary,
+            ..
+        } | GameEvent::PermanentSacrificed { .. }
+            | GameEvent::SpellCast { .. }
+    )));
+}
+
+#[test]
+fn escape_shortfall_reverses_before_spite_arrangement() {
+    let db = crate::support::shared_card_db().unwrap();
+    let mut s = board(&[ManaType::Black; 2]);
+    let fuel = crate::support::add_breach(&mut s);
+    s.add_real_card(P1, "Leyline of the Void", Zone::Battlefield, db);
+    s.add_real_card(P0, "Darksteel Colossus", Zone::Battlefield, db);
+    let tender = s.add_real_card(P0, "Molt Tender", Zone::Battlefield, db);
+    for _ in 0..2 {
+        s.add_real_card(P0, "Island", Zone::Hand, db);
+    }
+    s.add_real_card(P0, "Island", Zone::Library, db);
+    let spell = s.add_real_card(P0, "Kaervek's Spite", Zone::Graveyard, db);
+    let mut r = s.build();
+    announce(&mut r, spell, CastPaymentMode::Manual);
+    r.choose_first_legal_target().unwrap();
+    tender_mana(&mut r, tender, fuel[0], ManaType::Black);
+    confirm_escape_shortfall(&mut r, spell);
+}
+
+// CR 601.2h + CR 614.6: the sacrifices are safe, but the hand cannot
+// supply the third card. Check it before asking for sacrifice order.
+#[test]
+fn escape_checks_whole_hand_replacements_before_sacrifice() {
+    let (mut r, spell, _) = spite_with_borrowed_tenders("Darksteel Colossus");
+    confirm_escape_shortfall(&mut r, spell);
+}
+
+fn extract_a_confession(s: &mut GameScenario) -> ObjectId {
+    s.add_spell_to_hand_from_oracle(P0, "Extract a Confession", false,
+        "As an additional cost to cast this spell, you may collect evidence 6.\nEach opponent sacrifices a creature of their choice. If evidence was collected, instead each opponent sacrifices a creature with the greatest power among creatures they control.")
+        .with_mana_cost(cost(1, &[ManaCostShard::Black])).id()
+}
+
+fn elect_evidence_and_casualty(r: &mut GameRunner, sacrifice: ObjectId) {
+    for _ in 0..2 {
+        assert_eq!(r.waiting_for_kind(), "OptionalCostChoice");
+        r.act(GameAction::DecideOptionalCost { index: 0 }).unwrap();
+        if matches!(
+            r.state().waiting_for,
+            WaitingFor::PayCost {
+                kind: PayCostKind::Sacrifice,
+                ..
+            }
+        ) {
+            r.act(GameAction::SelectCards {
+                cards: vec![sacrifice],
+            })
+            .unwrap();
+        }
+    }
+}
+
+// CR 701.59a: two eights cannot pay evidence ten and six separately.
+#[test]
+fn sacrifice_supplies_a_second_evidence_payment() {
+    let db = crate::support::shared_card_db().unwrap();
+    let mut s = board(&[]);
+    s.add_creature_from_oracle(
+        P0,
+        "Conspiracy Unraveler",
+        6,
+        6,
+        "Flying\nYou may collect evidence 10 rather than pay the mana cost for spells you cast.",
+    );
+    s.add_real_card(P0, "Anhelo, the Painter", Zone::Battlefield, db);
+    let sacrifice = s.add_real_card(P0, "Colossal Dreadmaw", Zone::Battlefield, db);
+    let pair = [(); 2].map(|_| s.add_real_card(P0, "Griselbrand", Zone::Graveyard, db));
+    let spell = extract_a_confession(&mut s);
+    let mut r = s.build();
+    announce(&mut r, spell, CastPaymentMode::Manual);
+    assert_eq!(r.waiting_for_kind(), "OptionalCostChoice");
+    r.act(GameAction::DecideOptionalCost { index: 0 }).unwrap();
+    elect_evidence_and_casualty(&mut r, sacrifice);
+    if matches!(r.state().waiting_for, WaitingFor::ManaPayment { .. }) {
+        confirm(&mut r);
+    }
+    assert_eq!(r.waiting_for_kind(), "CollectEvidenceChoice");
+    assert_eq!(r.state().objects[&sacrifice].zone, Zone::Graveyard);
+    for _ in 0..2 {
+        let WaitingFor::CollectEvidenceChoice {
+            minimum_mana_value, ..
+        } = r.state().waiting_for
+        else {
+            panic!("{}", r.waiting_for_kind())
+        };
+        let cards = match minimum_mana_value {
+            10 => pair.to_vec(),
+            6 => vec![sacrifice],
+            other => panic!("unexpected evidence {other}"),
+        };
+        r.act(GameAction::SelectCards { cards }).unwrap();
+    }
+    assert_eq!(r.state().objects[&spell].zone, Zone::Stack);
+    for id in [pair[0], pair[1], sacrifice] {
+        assert_eq!(r.state().objects[&id].zone, Zone::Exile);
+    }
+}
+
+// CR 701.59a + CR 702.66a: only the six-mana sacrifice can replace Dreadmaw.
+#[test]
+fn delve_reserves_evidence_with_anhelo() {
+    let db = crate::support::shared_card_db().unwrap();
+    for name in ["Grizzly Bears", "Colossal Dreadmaw"] {
+        let mut s = board(&[ManaType::Black]);
+        for name in ["Teval, Arbiter of Virtue", "Anhelo, the Painter"] {
+            s.add_real_card(P0, name, Zone::Battlefield, db);
+        }
+        let sacrifice = s.add_real_card(P0, name, Zone::Battlefield, db);
+        let dreadmaw = s.add_real_card(P0, "Colossal Dreadmaw", Zone::Graveyard, db);
+        let island = s.add_real_card(P0, "Island", Zone::Graveyard, db);
+        let spell = extract_a_confession(&mut s);
+        let mut r = s.build();
+        announce(&mut r, spell, CastPaymentMode::Manual);
+        elect_evidence_and_casualty(&mut r, sacrifice);
+        assert_eq!(r.waiting_for_kind(), "ManaPayment");
+        assert!(r.state().is_delve_selectable(P0, island));
+        let (delved, evidence, remaining) = if name == "Grizzly Bears" {
+            assert!(!r.state().is_delve_selectable(P0, dreadmaw));
+            (island, dreadmaw, sacrifice)
+        } else {
+            assert!(r.state().is_delve_selectable(P0, dreadmaw));
+            (dreadmaw, sacrifice, island)
+        };
+        r.act(GameAction::TapForConvoke {
+            object_id: delved,
+            mana_type: ManaType::Colorless,
+        })
+        .unwrap();
+        confirm(&mut r);
+        assert_eq!(r.waiting_for_kind(), "CollectEvidenceChoice");
+        r.act(GameAction::SelectCards {
+            cards: vec![evidence],
+        })
+        .unwrap();
+        assert_eq!(r.state().objects[&delved].zone, Zone::Exile);
+        assert_eq!(r.state().objects[&evidence].zone, Zone::Exile);
+        assert_eq!(r.state().objects[&remaining].zone, Zone::Graveyard);
+        assert_eq!(r.state().objects[&spell].zone, Zone::Stack);
+    }
+}
+
+// CR 702.153a + CR 733.1: neither Colossus may start a replacement choice.
+#[test]
+fn escape_shortfall_reverses_before_casualty_replacements() {
+    let db = crate::support::shared_card_db().unwrap();
+    let mut s = board(&[]);
+    let fuel = crate::support::add_breach(&mut s);
+    s.add_real_card(P0, "Island", Zone::Library, db);
+    s.add_real_card(P1, "Leyline of the Void", Zone::Battlefield, db);
+    s.add_real_card(P0, "Anhelo, the Painter", Zone::Battlefield, db);
+    let colossi = [(); 2].map(|_| s.add_real_card(P0, "Darksteel Colossus", Zone::Battlefield, db));
+    let tender = s.add_real_card(P0, "Molt Tender", Zone::Battlefield, db);
+    let spell = s.add_real_card(P0, "Village Rites", Zone::Graveyard, db);
+    let mut r = s.build();
+    announce(&mut r, spell, CastPaymentMode::Manual);
+    for id in colossi {
+        if matches!(r.state().waiting_for, WaitingFor::OptionalCostChoice { .. }) {
+            r.act(GameAction::DecideOptionalCost { index: 0 }).unwrap();
+        }
+        r.act(GameAction::SelectCards { cards: vec![id] }).unwrap();
+    }
+    tender_mana(&mut r, tender, fuel[0], ManaType::Black);
+    confirm_escape_shortfall(&mut r, spell);
 }

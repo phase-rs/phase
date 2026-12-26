@@ -8879,7 +8879,6 @@ struct SpellPaymentResources {
     hand: usize,
     graveyard: usize,
     battlefield: usize,
-    evidence: u32,
     counters: HashMap<crate::types::counter::CounterMatch, u64>,
     replacements: HashSet<ReplacementEvent>,
 }
@@ -8919,7 +8918,6 @@ impl SpellPaymentResources {
                     }
                 }
                 AbilityCost::CollectEvidence { amount } => {
-                    totals.evidence = totals.evidence.saturating_add(*amount);
                     totals.graveyard += usize::from(*amount > 0);
                 }
                 AbilityCost::RemoveCounter {
@@ -9016,42 +9014,19 @@ impl SpellPaymentResources {
         let returns = costs
             .iter()
             .any(|leg| matches!(leg.cost, AbilityCost::ReturnToHand { .. }));
-        let discards = costs
-            .iter()
-            .any(|leg| matches!(leg.cost, AbilityCost::Discard { .. }));
-        let available = |zone| {
-            super::casting::find_eligible_exile_for_cost_targets(
-                state,
-                player,
-                pending.object_id,
-                pending.ability.context.granting_object,
-                zone,
-                None,
-            )
-            .into_iter()
-            .filter(|id| !pending.delved_cards.contains(id))
-            .count()
-        };
-        // CR 118.3 + CR 702.66a: a card that pays for delve stays in the
-        // graveyard until the total cost is paid, but it can't pay twice.
-        let committed: Vec<_> = pending
-            .delved_cards
-            .iter()
-            .copied()
-            .chain([pending.object_id])
-            .collect();
-        (!returns && self.hand > 0 && self.hand > available(ExileCostSourceZone::Hand))
-            || self.battlefield > state.battlefield.len()
-            || (!discards
-                && (self.graveyard > 0
-                    && self.graveyard > available(ExileCostSourceZone::Graveyard)
-                    || (self.evidence > 0
-                        && !super::effects::collect_evidence::can_collect_evidence_without(
-                            state,
-                            player,
-                            &committed,
-                            self.evidence,
-                        ))))
+        self.battlefield > state.battlefield.len()
+            || (!returns
+                && self.hand > 0
+                && self.hand
+                    > super::casting::find_eligible_exile_for_cost_targets(
+                        state,
+                        player,
+                        pending.object_id,
+                        pending.ability.context.granting_object,
+                        ExileCostSourceZone::Hand,
+                        None,
+                    )
+                    .len())
     }
 
     fn independent(&self, cost: &AbilityCost) -> bool {
@@ -9123,6 +9098,56 @@ fn continue_prepaid_spell(
             pending,
             "Insufficient resources for payment",
         ));
+    }
+    // CR 601.2h + CR 603.10a: leave sacrifice until after exile when
+    // possible. A reserved permanent can still see cards leave the graveyard.
+    let graveyard_covers_costs = |view: &GameState| {
+        graveyard_payment_capacity(view, player, &pending, &HashSet::new(), &[], 0).is_some()
+    };
+    if resources.graveyard > 0 && !graveyard_covers_costs(state) {
+        let sacrifices = !pending.deferred_sacrificed_permanents.is_empty();
+        let whole_hand = matches!(
+            pending.deferred_hand_discard_cost,
+            Some(DeferredHandDiscardCost::WholeHand)
+        );
+        if sacrifices || whole_hand {
+            // CR 614.6 + CR 733.1: graveyard replacements usually redirect the
+            // card, so require certain funding before risking a shuffle.
+            if !projected_graveyard(state, player, &pending)
+                .as_ref()
+                .is_some_and(graveyard_covers_costs)
+            {
+                return Err(unpayable_cost_leg(
+                    player,
+                    pending,
+                    "Deferred costs cannot fund graveyard payments",
+                ));
+            }
+            if sacrifices {
+                return finish_prepaid_spell(state, player, pending, events);
+            }
+            let receipt = pending.prepaid_finalization.take();
+            if let Some(waiting) = pay_deferred_hand_discard_cost(
+                state,
+                player,
+                &mut pending,
+                receipt.as_deref(),
+                events,
+            )? {
+                return Ok(waiting);
+            }
+            pending.prepaid_finalization = receipt;
+        } else if !pending
+            .unpaid_spell_costs
+            .iter()
+            .any(|leg| matches!(leg.cost, AbilityCost::Discard { .. }))
+        {
+            return Err(unpayable_cost_leg(
+                player,
+                pending,
+                "Insufficient graveyard cards",
+            ));
+        }
     }
     let independent = pending
         .unpaid_spell_costs
@@ -9308,6 +9333,8 @@ fn pay_deferred_spell_sacrifices_at_commit(
     arrangement: Option<&[ObjectId]>,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
+    // CR 603.10a: collect earlier graveyard departures while their observers are still present.
+    stage_with_pending_owner(state, &pending, events, 0);
     let reserved: HashSet<_> = pending
         .deferred_sacrificed_permanents
         .iter()
@@ -10168,23 +10195,8 @@ fn finish_sacrifice_for_cost(
                 phyrexian_choices,
                 pre_payment_checks: Some(pre_payment_checks),
             };
-            match pay_deferred_hand_discard_cost(
-                state,
-                player,
-                &mut pending,
-                Some(&finalization),
-                events,
-            )? {
-                Some(waiting_for) => waiting_for,
-                None => resume_prepaid_spell_finalization(
-                    state,
-                    player,
-                    pending,
-                    finalization.phyrexian_choices.as_deref(),
-                    finalization.pre_payment_checks.map(|checks| *checks),
-                    events,
-                )?,
-            }
+            pending.prepaid_finalization = Some(Box::new(finalization));
+            continue_prepaid_spell(state, player, pending, events)?
         }
         (None, PendingSacrificeCostCompletion::ResolutionOptionalPayment { frame, .. }) => {
             let mut frame = *frame;
@@ -17616,9 +17628,226 @@ fn queued_spell_cost(cost: &AbilityCost) -> bool {
     }
 }
 
+/// CR 701.59a: excess mana value cannot carry over to another evidence
+/// payment. Only multiple payments need to track alternative assignments.
+fn covers_evidence(thresholds: &[u32], mut values: impl Iterator<Item = u32>) -> bool {
+    match thresholds {
+        [] => return true,
+        [amount] => {
+            let mut left = *amount;
+            return values.any(|value| {
+                left = left.saturating_sub(value);
+                left == 0
+            });
+        }
+        _ => {}
+    }
+    let mut needed = HashSet::from([thresholds.to_vec()]);
+    for value in values {
+        let mut next = HashSet::new();
+        for amounts in needed {
+            for (i, amount) in amounts.iter().enumerate() {
+                let mut left = amounts.clone();
+                left[i] = amount.saturating_sub(value);
+                left.retain(|&n| n > 0);
+                if left.is_empty() {
+                    return true;
+                }
+                left.sort_unstable();
+                next.insert(left);
+            }
+        }
+        needed = next;
+    }
+    false
+}
+
+/// CR 118.3 + CR 701.59a + CR 702.66a: reserve distinct cards for the
+/// graveyard payments. Only cards already present can be selected for delve.
+fn graveyard_payment_capacity(
+    state: &GameState,
+    player: PlayerId,
+    pending: &PendingCast,
+    excluded: &HashSet<ObjectId>,
+    fuel: &[ObjectId],
+    unknown_discards: usize,
+) -> Option<usize> {
+    let spell = pending.object_id;
+    let mut cards =
+        super::effects::collect_evidence::evidence_candidates(state, player, Some(spell));
+    cards.retain(|id| !pending.delved_cards.contains(id) && !excluded.contains(id));
+    let mut count = 0;
+    let mut thresholds = Vec::new();
+    let mut filtered = Vec::new();
+    for leg in &pending.unpaid_spell_costs {
+        if let AbilityCost::CollectEvidence { amount } = leg.cost {
+            if amount > 0 {
+                thresholds.push(amount);
+            }
+        }
+        if let AbilityCost::Exile {
+            count: demand,
+            zone: Some(Zone::Graveyard),
+            filter,
+        } = &leg.cost
+        {
+            if *demand == EXILE_COST_ANY_NUMBER {
+                continue;
+            }
+            count += *demand as usize;
+            if filter.is_some() {
+                let mut choices = super::casting::find_eligible_exile_for_cost_targets(
+                    state,
+                    player,
+                    spell,
+                    pending.ability.context.granting_object,
+                    ExileCostSourceZone::Graveyard,
+                    filter.as_ref(),
+                );
+                choices.retain(|id| cards.contains(id));
+                filtered.push((*demand as usize, choices));
+            }
+        }
+    }
+    let free = (cards.len() + unknown_discards)
+        .checked_sub(count)?
+        .min(fuel.len());
+    // A queued discard has no known identity yet. Settlement sees its actual
+    // destination and characteristics before offering the graveyard payment.
+    if unknown_discards > 0 {
+        return Some(free);
+    }
+    if !thresholds.is_empty() {
+        cards.sort_by_key(|id| std::cmp::Reverse(state.objects[id].effective_mana_value()));
+    }
+    let mut slots = Vec::new();
+    for (demand, choices) in &filtered {
+        if choices.len() < *demand {
+            return None;
+        }
+        slots.extend(std::iter::repeat_n(choices.as_slice(), *demand));
+    }
+    let payable = |delve: usize| {
+        let mut required = slots.clone();
+        // If every card is fuel, the total count already reserves delve.
+        // Otherwise it competes with filtered exiles for specific cards.
+        if !slots.is_empty() && fuel.len() < cards.len() {
+            required.extend(std::iter::repeat_n(fuel, delve));
+        }
+        let mut evidence = HashSet::new();
+        let fits = |held: &HashSet<ObjectId>| {
+            super::cost_payability::object_slots_have_joint_assignment(&required, held)
+        };
+        if !fits(&evidence) {
+            return false;
+        }
+        // In descending value order, take a card only if the remaining
+        // slots still have a matching. Unfiltered exile uses any leftovers.
+        let mut spare_fuel = fuel.len() - delve;
+        let values = cards.iter().filter_map(|id| {
+            let is_fuel = fuel.contains(id);
+            if is_fuel && spare_fuel == 0 {
+                return None;
+            }
+            evidence.insert(*id);
+            if !fits(&evidence) {
+                evidence.remove(id);
+                return None;
+            }
+            spare_fuel -= usize::from(is_fuel);
+            Some(state.objects[id].effective_mana_value())
+        });
+        covers_evidence(&thresholds, values.take(cards.len() - count - delve))
+    };
+    if !payable(0) {
+        return None;
+    }
+    let (mut low, mut high) = (0, free);
+    while low < high {
+        let mid = low + (high - low).div_ceil(2);
+        if payable(mid) {
+            low = mid;
+        } else {
+            high = mid - 1;
+        }
+    }
+    Some(low)
+}
+
+/// CR 400.7 + CR 701.21a + CR 730.3: read projected cards in their owner's
+/// graveyard, after zone cleanup and separation of merged components. This
+/// is a capacity estimate. Actual payment still goes through replacements.
+fn projected_graveyard(
+    state: &GameState,
+    player: PlayerId,
+    pending: &PendingCast,
+) -> Option<GameState> {
+    let mut incoming = HashSet::new();
+    for sacrifice in &pending.deferred_sacrificed_permanents {
+        match sacrifice {
+            DeferredSpellSacrifice::Selected { object_id, .. } => {
+                incoming.insert(*object_id);
+            }
+            DeferredSpellSacrifice::All { filter, .. } => {
+                incoming.extend(super::casting::find_determined_sacrifice_set(
+                    state,
+                    player,
+                    pending.object_id,
+                    pending.ability.context.granting_object,
+                    filter,
+                )?);
+            }
+        }
+    }
+    if pending.prepaid_finalization.is_some() {
+        use super::replacement::{find_applicable_replacements, replacement_registry};
+        use crate::types::proposed_event::ProposedEvent;
+
+        for &object_id in &incoming {
+            let sacrifice = ProposedEvent::Sacrifice {
+                object_id,
+                player_id: player,
+                applied: HashSet::new(),
+            };
+            let movement =
+                ProposedEvent::zone_change(object_id, Zone::Battlefield, Zone::Graveyard, None);
+            if [sacrifice, movement].iter().any(|event| {
+                !find_applicable_replacements(state, event, replacement_registry()).is_empty()
+            }) {
+                return None;
+            }
+        }
+    }
+    if matches!(
+        pending.deferred_hand_discard_cost,
+        Some(DeferredHandDiscardCost::WholeHand)
+    ) {
+        let hand = super::casting::find_eligible_discard_targets(
+            state,
+            player,
+            pending.object_id,
+            pending.ability.context.granting_object,
+            None,
+        );
+        if pending.prepaid_finalization.is_some()
+            && hand
+                .iter()
+                .any(|&id| super::effects::discard::cost_discard_may_be_replaced(state, player, id))
+        {
+            return None;
+        }
+        incoming.extend(hand);
+    }
+    let mut projected = state.clone();
+    for id in incoming {
+        // allow-raw-zone: detached projection for payment feasibility only.
+        super::zones::move_to_zone(&mut projected, id, Zone::Graveyard, &mut Vec::new());
+    }
+    Some(projected)
+}
+
 /// CR 118.3 + CR 702.66a: how many more cards can pay generic mana after
-/// reserving the spell's other graveyard costs? A mana ability may have
-/// changed the available cards since the previous selection.
+/// reserving the spell's other graveyard costs?
 pub(crate) fn remaining_delve_capacity(
     state: &GameState,
     player: PlayerId,
@@ -17629,114 +17858,46 @@ pub(crate) fn remaining_delve_capacity(
         .pending_cast
         .as_deref()
         .filter(|p| p.object_id == spell);
-    let fuel: HashSet<_> = state
+    let fuel: Vec<_> = state
         .graveyard_of(player)
         .iter()
         .copied()
-        .filter(|&id| state.is_delve_fuel_for(player, spell, id))
-        .collect();
-    let mut held: Vec<_> = fuel
-        .iter()
-        .copied()
-        .filter(|id| excluded.contains(id) || pending.is_some_and(|p| p.delved_cards.contains(id)))
-        .map(|id| (id, super::casting::ReservedUse::Present))
-        .collect();
-    let available = fuel.len() - held.len();
-    let Some(pending) = pending else {
-        return Some(available);
-    };
-    let exiles: Vec<_> = pending
-        .unpaid_spell_costs
-        .iter()
-        .filter(|leg| {
-            matches!(
-                leg.cost,
-                AbilityCost::Exile {
-                    zone: Some(Zone::Graveyard),
-                    ..
-                }
-            )
+        .filter(|&id| {
+            state.is_delve_fuel_for(player, spell, id)
+                && !excluded.contains(&id)
+                && !pending.is_some_and(|p| p.delved_cards.contains(&id))
         })
-        .map(|leg| leg.cost.clone())
         .collect();
-    let mut legs =
-        super::cost_payability::reservable_card_legs(state, player, spell, &exiles, &fuel);
-    // A filter with no remaining match has no overlap with fuel and so
-    // contributes no reservable leg. It still needs a payment.
-    if legs.len() != exiles.len() {
-        return None;
-    }
-    let count = legs.iter().map(|leg| leg.count).sum::<usize>();
-    // CR 601.2h: costs can be paid in any order, so a discarded card can then
-    // be exiled. Which card it will be isn't known yet, and settlement judges it.
+    let Some(pending) = pending else {
+        return Some(fuel.len());
+    };
     let discarded = pending
         .unpaid_spell_costs
         .iter()
-        .map(|leg| match &leg.cost {
-            AbilityCost::Discard {
+        .filter_map(|leg| {
+            if let AbilityCost::Discard {
                 count: QuantityExpr::Fixed { value },
                 ..
-            } => (*value).max(0) as usize,
-            _ => 0,
+            } = leg.cost
+            {
+                Some(value.max(0) as usize)
+            } else {
+                None
+            }
         })
-        .sum::<usize>();
-    let free = (available + discarded).checked_sub(count)?.min(available);
-    if discarded > 0 {
-        return Some(free);
-    }
-    legs.sort_by_key(|leg| leg.candidates.len());
-
-    // CR 701.59a: evidence needs a total mana value, so exile the cheapest
-    // cards for the other costs, then count the fewest cards that reach it.
-    let threshold: u32 = pending
-        .unpaid_spell_costs
-        .iter()
-        .filter_map(|leg| super::mana_abilities::collect_evidence_cost_amount(&leg.cost))
         .sum();
-    let mana_value = |id: &ObjectId| state.objects[id].effective_mana_value();
-    let mut evidence = if threshold == 0 {
-        Vec::new()
+    let projection;
+    let view = if pending.deferred_sacrificed_permanents.is_empty()
+        && !matches!(
+            pending.deferred_hand_discard_cost,
+            Some(DeferredHandDiscardCost::WholeHand)
+        ) {
+        state
     } else {
-        super::effects::collect_evidence::evidence_candidates(state, player, Some(spell))
+        projection = projected_graveyard(state, player, pending)?;
+        &projection
     };
-    evidence.retain(|id| !held.iter().any(|(card, _)| card == id));
-    if evidence.iter().map(mana_value).sum::<u32>() < threshold {
-        return None;
-    }
-    evidence.sort_by_key(|id| std::cmp::Reverse(mana_value(id)));
-    if threshold > 0 {
-        for leg in &mut legs {
-            leg.candidates.sort_by_key(mana_value);
-        }
-    }
-    let best = std::cell::Cell::new(None);
-    let verdict = assign_reserved_legs(
-        &legs,
-        &|_| false,
-        &mut held,
-        &mut 0,
-        RESERVATION_PROBE_BUDGET,
-        &|reserved| {
-            let mut needed = threshold;
-            let mut remaining = free;
-            for id in &evidence {
-                if needed == 0 {
-                    break;
-                }
-                if reserved.iter().any(|(card, _)| card == id) {
-                    continue;
-                }
-                needed = needed.saturating_sub(mana_value(id));
-                remaining = remaining.saturating_sub(usize::from(fuel.contains(id)));
-            }
-            if needed == 0 {
-                best.set(Some(remaining));
-            }
-            needed == 0
-        },
-    );
-    // An exhausted search proves nothing, so leave the choice to settlement.
-    best.get().or(verdict.is_none().then_some(free))
+    graveyard_payment_capacity(view, player, pending, excluded, &fuel, discarded)
 }
 
 /// CR 118.3 + CR 601.2h: a card moved to pay this leg cannot pay a

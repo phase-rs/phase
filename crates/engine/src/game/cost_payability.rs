@@ -966,10 +966,18 @@ fn object_legs_have_joint_assignment(legs: &[ObjectCostLeg<'_>]) -> bool {
             slots.extend(std::iter::repeat_n(leg.candidates.as_slice(), demand));
         }
     }
+    object_slots_have_joint_assignment(&slots, &std::collections::HashSet::new())
+}
+
+/// CR 118.3: each slot needs a distinct object outside the reserved set.
+pub(super) fn object_slots_have_joint_assignment(
+    slots: &[&[ObjectId]],
+    reserved: &std::collections::HashSet<ObjectId>,
+) -> bool {
     let mut owner: std::collections::HashMap<ObjectId, usize> = std::collections::HashMap::new();
     for slot in 0..slots.len() {
-        let mut visited = std::collections::HashSet::new();
-        if !augment_object_slot(slot, &slots, &mut owner, &mut visited) {
+        let mut visited = reserved.clone();
+        if !augment_object_slot(slot, slots, &mut owner, &mut visited) {
             return false;
         }
     }

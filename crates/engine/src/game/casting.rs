@@ -34024,6 +34024,8 @@ pub(crate) fn find_eligible_exile_for_cost_targets(
                         .copied()
                         .filter(|&id| {
                             id != source
+                                // CR 111.6: a token awaiting state-based actions is not a card.
+                                && state.objects.get(&id).is_some_and(|obj| obj.is_represented_by_a_card())
                                 && filter_ref.is_none_or(|f| {
                                     super::filter::matches_target_filter(state, id, f, &ctx)
                                 })
