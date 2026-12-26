@@ -1,6 +1,7 @@
 import { del, get, set } from "idb-keyval";
 import type { DeckPrinting } from "../adapter/types";
 
+import i18n from "i18next";
 import { ACTIVE_QUICK_DRAFT_KEY, DRAFT_RUN_KEY_PREFIX, QUICK_DRAFT_KEY_PREFIX } from "../constants/storage";
 import {
   validateWorkspaceState,
@@ -364,6 +365,69 @@ function runHasStarted(run: DraftRunState | undefined): boolean {
     && (run.activeMatch !== undefined || run.results.length > 0 || run.usedBotSeats.length > 0);
 }
 
+/**
+ * Atomically commit a quick-draft session snapshot plus an optional durable
+ * run in one IndexedDB `readwrite` transaction. Refuses to overwrite a newer
+ * saved revision (`snapshot.expectedDeckRevision`) or to launch over an
+ * already-started run (`snapshot.phase === "launching"` /
+ * `snapshot.rejectIfRunStarted`). Returns `true` only when the transaction
+ * committed: the session, run, and metadata are durable together, so a later
+ * resume never pairs a stale session with a newer run, and the match payload
+ * is only published after the launch is accepted.
+ */
+async function commitDraftMatchSnapshot(
+  draftId: string,
+  sessionJson: string,
+  snapshot: QuickDraftSnapshotInput,
+  run: DraftRunState | null,
+  meta: ActiveQuickDraftMeta,
+): Promise<boolean> {
+  const guardRun = snapshot.phase === "launching" || snapshot.rejectIfRunStarted === true;
+  const expectedDeckRevision = snapshot.expectedDeckRevision;
+  const baseSession = await quickDraftSessionRecord(sessionJson, snapshot);
+  const store = getDraftStore();
+  const committed = await store("readwrite", (objectStore) => new Promise<boolean>(
+    (resolve, reject) => {
+      const tx = objectStore.transaction;
+      const runRequest = objectStore.get(DRAFT_RUN_KEY_PREFIX + draftId);
+      runRequest.onerror = () => reject(runRequest.error ?? new Error("Failed to read draft run"));
+      runRequest.onsuccess = () => {
+        const currentRun = runRequest.result as DraftRunState | undefined;
+        const sessionRequest = objectStore.get(QUICK_DRAFT_KEY_PREFIX + draftId);
+        sessionRequest.onerror = () => reject(sessionRequest.error ?? new Error("Failed to read draft session"));
+        sessionRequest.onsuccess = () => {
+          try {
+            const currentSession = sessionRequest.result as PersistedQuickDraftSession | undefined;
+            const currentDeckRevision = currentSession?.deckRevision ?? 0;
+            if (guardRun && runHasStarted(currentRun)) {
+              resolve(false);
+              return;
+            }
+            if (expectedDeckRevision !== undefined && currentDeckRevision !== expectedDeckRevision) {
+              resolve(false);
+              return;
+            }
+            objectStore.put(baseSession, QUICK_DRAFT_KEY_PREFIX + draftId);
+            if (run !== null) {
+              objectStore.put(run, DRAFT_RUN_KEY_PREFIX + draftId);
+            }
+            tx.oncomplete = () => resolve(true);
+            tx.onabort = () => reject(tx.error ?? new Error("Draft launch transaction aborted"));
+            tx.onerror = () => reject(tx.error ?? new Error("Draft launch transaction failed"));
+          } catch (error) {
+            try { tx.abort(); } catch { /* ignore */ }
+            reject(error);
+          }
+        };
+      };
+    },
+  ));
+  if (committed) {
+    rawWriteMeta(meta);
+  }
+  return committed;
+}
+
 export function persistQuickDraftSnapshot(
   id: string,
   sessionJson: string,
@@ -378,47 +442,11 @@ export function persistQuickDraftSnapshot(
       rawWriteMeta(meta);
       return;
     }
-    const baseSession = await quickDraftSessionRecord(sessionJson, uiState);
-    const store = getDraftStore();
-    const committed = await store("readwrite", (objectStore) => new Promise<boolean>(
-      (resolve, reject) => {
-        const tx = objectStore.transaction;
-        const runRequest = objectStore.get(DRAFT_RUN_KEY_PREFIX + id);
-        runRequest.onerror = () => reject(runRequest.error ?? new Error("Failed to read draft run"));
-        runRequest.onsuccess = () => {
-          const currentRun = runRequest.result as DraftRunState | undefined;
-          const sessionRequest = objectStore.get(QUICK_DRAFT_KEY_PREFIX + id);
-          sessionRequest.onerror = () => reject(sessionRequest.error ?? new Error("Failed to read draft session"));
-          sessionRequest.onsuccess = () => {
-            try {
-              const currentSession = sessionRequest.result as PersistedQuickDraftSession | undefined;
-              const currentDeckRevision = currentSession?.deckRevision ?? 0;
-              if (guardRun && runHasStarted(currentRun)) {
-                resolve(false);
-                return;
-              }
-              if (expectedDeckRevision !== undefined && currentDeckRevision !== expectedDeckRevision) {
-                resolve(false);
-                return;
-              }
-              const nextRevision = uiState.deckRevision ?? currentSession?.deckRevision;
-              objectStore.put(
-                nextRevision === undefined ? baseSession : { ...baseSession, deckRevision: nextRevision },
-                QUICK_DRAFT_KEY_PREFIX + id,
-              );
-              tx.oncomplete = () => resolve(true);
-              tx.onabort = () => reject(tx.error ?? new Error("Draft snapshot transaction aborted"));
-              tx.onerror = () => reject(tx.error ?? new Error("Draft snapshot transaction failed"));
-            } catch (error) {
-              try { tx.abort(); } catch { /* ignore */ }
-              reject(error);
-            }
-          };
-        };
-      },
-    ));
-    if (committed) {
-      rawWriteMeta(meta);
+    const committed = await commitDraftMatchSnapshot(id, sessionJson, uiState, null, meta);
+    if (!committed) {
+      // Another tab already owns a newer revision or a started run; do not
+      // clobber it and do not touch the metadata.
+      return;
     }
   });
 }
@@ -433,11 +461,22 @@ export function publishInitialDraftMatch(input: {
   meta: ActiveQuickDraftMeta;
 }): Promise<void> {
   return enqueuePersistence(async () => {
-    await rawSaveQuickDraftSession(input.draftId, input.sessionJson, input.snapshot);
-    await rawSaveDraftRun(input.draftId, input.run);
+    // Save the session and the run in one guarded transaction, then publish
+    // the payload only once the launch is accepted. A stale tab that reads a
+    // run before another tab commits a newer deck revision never overwrites
+    // that revision: the transaction refuses when expectedDeckRevision does
+    // not match the saved session.
+    const committed = await commitDraftMatchSnapshot(
+      input.draftId,
+      input.sessionJson,
+      input.snapshot,
+      input.run,
+      input.meta,
+    );
+    if (!committed) {
+      throw new Error(i18n.t("draft:run.startUnavailable"));
+    }
     rawPublishPayloadIfMissing(input.gameId, input.payload);
-    const current = rawReadMeta().meta;
-    if (JSON.stringify(current) !== JSON.stringify(input.meta)) rawWriteMeta(input.meta);
   });
 }
 
@@ -597,16 +636,37 @@ export function persistDraftDeckRevision(input: {
 
 export function publishStagedDraftMatch(input: {
   draftId: string;
+  /** The accepted session to persist alongside the run, so a resumed run never
+   *  restore an outdated deck next to a newer accepted revision. Omitted for a
+   *  run-only resume (no local engine session to export); the durable session
+   *  was already saved when the deck was accepted. */
+  sessionJson?: string;
+  snapshot?: QuickDraftSnapshotInput;
   run?: DraftRunState;
   gameId: string;
   payload: DraftMatchPayload;
   meta: ActiveQuickDraftMeta;
 }): Promise<void> {
   return enqueuePersistence(async () => {
-    if (input.run) await rawSaveDraftRun(input.draftId, input.run);
+    if (input.sessionJson !== undefined && input.snapshot !== undefined) {
+      // Save the session and run together in one guarded transaction before the
+      // payload is published. If another tab already committed a newer deck
+      // revision (or started the run), refuse to publish so the stale launch is
+      // rejected instead of overwriting the durable session.
+      const committed = await commitDraftMatchSnapshot(
+        input.draftId,
+        input.sessionJson,
+        input.snapshot,
+        input.run ?? null,
+        input.meta,
+      );
+      if (!committed) {
+        throw new Error(i18n.t("draft:run.startUnavailable"));
+      }
+    } else if (input.run) {
+      await rawSaveDraftRun(input.draftId, input.run);
+    }
     rawPublishPayloadIfMissing(input.gameId, input.payload);
-    const current = rawReadMeta().meta;
-    if (JSON.stringify(current) !== JSON.stringify(input.meta)) rawWriteMeta(input.meta);
   });
 }
 

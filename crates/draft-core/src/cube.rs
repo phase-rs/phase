@@ -291,12 +291,23 @@ fn mana_color_letter(color: &ManaColor) -> String {
 }
 
 pub(crate) fn type_line(card_type: &CardType) -> String {
-    let core = card_type
-        .core_types
+    // CR 205.1: the type line also contains the card's supertype(s), if
+    // applicable — e.g. "Legendary" before the core type. Pool search matches
+    // each database face's type line, so omitting a supertype drops a printed
+    // part of the type line from search (e.g. "legendary" must find Ormendahl
+    // through Westvale Abbey).
+    let mut parts: Vec<String> = card_type
+        .supertypes
         .iter()
-        .map(core_type_name)
-        .collect::<Vec<_>>()
-        .join(" ");
+        .map(ToString::to_string)
+        .collect();
+    parts.extend(
+        card_type
+            .core_types
+            .iter()
+            .map(|c| core_type_name(c).to_owned()),
+    );
+    let core = parts.join(" ");
     if card_type.subtypes.is_empty() {
         core
     } else {
@@ -721,5 +732,52 @@ mod tests {
             &errors[0],
             CubeImportError::UnknownCard { name } if name == "Not A Card"
         ));
+    }
+
+    // CR 205.1: a card's type line also contains its supertype(s), if any.
+    #[test]
+    fn type_line_includes_supertypes() {
+        use engine::types::card_type::Supertype;
+        let legendary_demon = CardType {
+            supertypes: vec![Supertype::Legendary],
+            core_types: vec![CoreType::Creature],
+            subtypes: vec!["Demon".to_string()],
+        };
+        assert_eq!(
+            super::type_line(&legendary_demon),
+            "Legendary Creature — Demon"
+        );
+        let plain_creature = CardType {
+            supertypes: vec![],
+            core_types: vec![CoreType::Creature],
+            subtypes: vec!["Bear".to_string()],
+        };
+        assert_eq!(super::type_line(&plain_creature), "Creature — Bear");
+        let kindred_enchantment = CardType {
+            supertypes: vec![],
+            core_types: vec![CoreType::Enchantment],
+            subtypes: vec!["Kindred".to_string()],
+        };
+        assert_eq!(
+            super::type_line(&kindred_enchantment),
+            "Enchantment — Kindred"
+        );
+    }
+
+    // Pool search matches each database face's type line including supertypes,
+    // so a supertype-only query reaches an alternate face (CR 205.1).
+    #[test]
+    fn type_line_supertype_is_in_searchable_string() {
+        use engine::types::card_type::Supertype;
+        let ormendahl = CardType {
+            supertypes: vec![Supertype::Legendary],
+            core_types: vec![CoreType::Creature],
+            subtypes: vec!["Demon".to_string()],
+        };
+        let line = super::type_line(&ormendahl);
+        assert_eq!(line, "Legendary Creature — Demon");
+        // Before the supertype fix this line was "Creature — Demon" and the
+        // query "legendary" dropped Ormendahl (and Westvale Abbey).
+        assert!(line.to_lowercase().contains("legendary"));
     }
 }

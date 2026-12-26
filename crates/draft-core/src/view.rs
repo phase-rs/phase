@@ -3330,6 +3330,34 @@ mod tests {
         assert!(search_mdfc("sorcery", Some(&cards)).is_empty());
     }
 
+    // CR 205.1: a supertype-only query must find a card through an alternate
+    // face's type line. Aang, Master of Elements is legendary; "legendary"
+    // appears only in its supertype (not its name, core/subtype type line, or
+    // Oracle text), so it is found only once supertypes are included in each
+    // database face's type line.
+    #[test]
+    fn a_pool_query_supertypes_are_searched_through_face_type_lines() {
+        let cards = CardDatabase::from_integration_fixture_typing_faces_on_read()
+            .expect("integration fixture loads");
+        let pool = [draft_card(
+            "Aang, Master of Elements",
+            &["B", "G", "R", "U", "W"],
+            6,
+            "Creature — Avatar Ally",
+        )];
+        let search = |query: &str| {
+            filter_pool_listing(
+                &pool,
+                &PoolFilter {
+                    query: query.to_string(),
+                    ..PoolFilter::default()
+                },
+                Some(&cards),
+            )
+        };
+        assert_eq!(search("legendary"), ["Aang, Master of Elements"]);
+    }
+
     #[test]
     fn filter_pool_listing_is_the_single_filtering_authority() {
         let pool = vec![

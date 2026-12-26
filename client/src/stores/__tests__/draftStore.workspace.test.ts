@@ -2993,7 +2993,9 @@ describe("draft store workspace authority", () => {
 
     expect(randomUuid).toHaveBeenCalledOnce();
     expect(wasm.get_bot_deck).toHaveBeenCalledOnce();
-    expect(wasm.export_draft_session).toHaveBeenCalledOnce();
+    // The session is now exported and saved alongside the run when the
+    // retried match is published, so export_draft_session runs twice here.
+    expect(wasm.export_draft_session).toHaveBeenCalledTimes(2);
     expect(persistence.publishStagedDraftMatch).toHaveBeenCalledOnce();
     expect(navigate).toHaveBeenCalledWith(expect.stringContaining("00000000-0000-4000-8000-000000000123"));
     expect(persistence.publishStagedDraftMatch).toHaveBeenLastCalledWith(expect.objectContaining({
@@ -4947,6 +4949,68 @@ describe("draft store workspace authority", () => {
           workspaceState: { placements: workspaceA.placements },
         });
         expect(persistence.publishInitialDraftMatch).not.toHaveBeenCalled();
+      });
+
+      it("restores the durable run's format during conflict recovery so a stale picker choice does not block relaunch", async () => {
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+        const initialRun = runBetweenMatches();  // format: "run"
+        await resumeSubmitted(initialRun);
+
+        // The player had previously picked Single Match on the format picker (stale).
+        useDraftStore.getState().setRunFormat("single");
+        expect(useDraftStore.getState().runFormat).toBe("single");
+
+        useDraftStore.getState().editSubmittedDeck();
+        wasm.export_local_fifo_session
+          .mockReturnValueOnce("session-to-flush")
+          .mockReturnValueOnce("session-deck-A")
+          .mockReturnValueOnce("session-deck-B")
+          .mockReturnValueOnce("session-deck-B");
+        persistence.persistDraftDeckRevision.mockRejectedValueOnce(new Error("quota"));
+        const deckB = await submitRevision();
+        warn.mockRestore();
+
+        expect(useDraftStore.getState()).toMatchObject({
+          phase: "playing",
+          view: { submitted_main_deck: deckB },
+          pendingDeckRevision: expect.objectContaining({ returnPhase: "playing", expectedRun: initialRun }),
+          runFormat: "single",
+        });
+
+        // Tab B's durable run is Full Run; Tab A still holds Single Match.
+        const tabBRun: DraftRunState = {
+          ...initialRun,
+          format: "run",
+          results: [...initialRun.results, { gameId: "tab-b-game-2", result: "loss" }],
+          usedBotSeats: [1, 2],
+          lastOpponentSeat: 2,
+          playerDeck: SUBMITTED,
+        };
+        persistence.loadQuickDraftSession.mockResolvedValueOnce({
+          sessionJson: "session-deck-A",
+          mainDeck: SUBMITTED,
+          landCounts: {},
+          poolSortMode: "color",
+          poolPanelOpen: true,
+          workspace: useDraftStore.getState().workspaceState!,
+          deckRevision: 1,
+        });
+        persistence.persistDraftDeckRevision.mockResolvedValueOnce({
+          status: "conflict",
+          reason: "pending-match",
+          currentRun: tabBRun,
+        });
+        wasm.import_local_fifo_session.mockReturnValueOnce({
+          owner: 14,
+          view: submittedView({ submitted_main_deck: SUBMITTED }),
+        });
+
+        // Next Match conflict-rejects, but reconciliation restores runFormat from the durable run,
+        // so the next retry can relaunch using the saved format instead of the stale picker choice.
+        await expect(useDraftStore.getState().launchNextMatch(vi.fn())).rejects.toThrow();
+        expect(useDraftStore.getState().runFormat).toBe("run");
+        expect(useDraftStore.getState().runState).toEqual(tabBRun);
+        warn.mockRestore();
       });
 
       it("keeps an accepted revision pending when saving fails, flushes session+run before launch, and retains it after settle and reload", async () => {

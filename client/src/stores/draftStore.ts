@@ -601,6 +601,9 @@ async function reconcileWithSavedRevision(params: {
       // by the durable (or pre-edit) session in the local engine.
       ...(restoredFromSession || restoreCandidates.length === 0 ? { pendingDeckRevision: null } : {}),
       runState: currentRun,
+      // The durable run is authoritative for the format: a Sealed run may be a
+      // 7W/3L ladder even though the picker default is a single match.
+      ...(currentRun ? { runFormat: currentRun.format } : {}),
       durableDeckRevision: savedSnapshot?.deckRevision ?? fallbackDeckRevision,
       ...(savedSnapshot ? { poolSortMode: savedSnapshot.poolSortMode, poolPanelOpen: savedSnapshot.poolPanelOpen } : {}),
     },
@@ -2709,8 +2712,22 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
           meta,
         });
       } else {
+        const stagedSessionJson = await withDraftEngineOperation((lease) => {
+          if (!fresh()) throw new Error("Stale draft match launch");
+          return lease.quickSession(state.runtime!).exportSession();
+        });
+        if (!fresh()) throw new Error("Stale draft match launch");
         await publishStagedDraftMatch({
           draftId: state.draftId,
+          sessionJson: stagedSessionJson,
+          snapshot: {
+            phase: state.phase,
+            ...legacyFacades,
+            poolSortMode: state.poolSortMode,
+            poolPanelOpen: state.poolPanelOpen,
+            workspace: state.workspaceState,
+            deckRevision: get().durableDeckRevision,
+          },
           run: run !== durableRun ? run : undefined,
           gameId,
           payload,
@@ -2917,8 +2934,32 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
         );
       }
       if (!fresh()) return;
+      // Persist the accepted session together with the run before publishing
+      // the match, so a resumed run never pairs a stale session with a newer
+      // accepted revision. A run-only resume has no local engine session to
+      // export; its durable session was saved when the deck was accepted.
+      const stagedSessionJson = !runOnly
+        ? await withDraftEngineOperation((lease) => {
+            if (!fresh()) throw new Error("Stale next match launch");
+            return lease.quickSession(state.runtime!).exportSession();
+          })
+        : null;
+      if (!fresh()) return;
       await publishStagedDraftMatch({
         draftId: state.draftId,
+        ...(stagedSessionJson !== null
+          ? {
+              sessionJson: stagedSessionJson,
+              snapshot: {
+                phase: state.phase,
+                ...workspaceFacades(state.workspaceState!, state.view!),
+                poolSortMode: state.poolSortMode,
+                poolPanelOpen: state.poolPanelOpen,
+                workspace: state.workspaceState!,
+                deckRevision: get().durableDeckRevision,
+              },
+            }
+          : {}),
         run: saveRun ? run : undefined,
         gameId,
         payload,
