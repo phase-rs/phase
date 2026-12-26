@@ -93,9 +93,8 @@ function nodeLinear(style: CSSStyleDeclaration): Pick<DOMMatrixReadOnly, "a" | "
 export function measureSurface(
   el: HTMLElement,
   origin: DOMRectReadOnly,
-  ignoreOpacity?: (node: Element) => boolean,
 ): { pose: CardPose; opacity: number } {
-  return measureCardSurface(el, origin, { kind: "any", ignoreOpacity });
+  return measureCardSurface(el, origin, { kind: "any" });
 }
 
 export function measureUnclippedCardPose(
@@ -137,13 +136,13 @@ export function measureQuietRemovalCardPose(
 
 type MeasuredSurface = { pose: CardPose; opacity: number };
 type CardAnchorRule =
-  | { kind: "any"; ignoreOpacity?: (node: Element) => boolean }
+  | { kind: "any" }
   | { kind: "unclipped"; bounds: PresentingBounds }
   | { kind: "visible"; clip: PresentingBounds }
   /** Any part of the card on screen. */
   | { kind: "onScreen" };
 
-function measureCardSurface(el: HTMLElement, origin: DOMRectReadOnly, anchor: { kind: "any"; ignoreOpacity?: (node: Element) => boolean }): MeasuredSurface;
+function measureCardSurface(el: HTMLElement, origin: DOMRectReadOnly, anchor: { kind: "any" }): MeasuredSurface;
 function measureCardSurface(
   el: HTMLElement, origin: DOMRectReadOnly, anchor: Exclude<CardAnchorRule, { kind: "any" }>,
 ): MeasuredSurface | null;
@@ -175,7 +174,7 @@ function measureCardSurface(
     const style = getComputedStyle(node);
     if (!selfStyle) selfStyle = style;
     // An empty value is the initial value (1), as an empty transform is `none`.
-    if (!(anchor.kind === "any" && anchor.ignoreOpacity?.(node))) opacity *= style.opacity === "" ? 1 : Number(style.opacity);
+    opacity *= style.opacity === "" ? 1 : Number(style.opacity);
     const m = nodeLinear(style);
     if (!m) continue;
     [a, b, c, d] = [m.a * a + m.c * b, m.b * a + m.d * b, m.a * c + m.c * d, m.b * c + m.d * d];

@@ -28,6 +28,7 @@ vi.mock("framer-motion", async (importOriginal) => {
 let glowFades: Array<{ onfinish: (() => void) | null }> = [];
 
 const ROWS = ["creatures", "lands", "support", "planeswalkers", "other"] as const;
+const TURN = 12;
 
 /** jsdom lays nothing out: a card's seat and id stand for a box on screen. */
 const boxOf = (element: Element): [number, number, number, number] | null => {
@@ -44,14 +45,20 @@ const originals = ([
   [HTMLImageElement.prototype, "naturalWidth"],
 ] as const).map(([target, key]) => ({ target, key, descriptor: Object.getOwnPropertyDescriptor(target, key) }));
 
-function token(id: ObjectId, controller: PlayerId = 0, extra: Partial<GameObject> = {}): GameObject {
+function bear(id: ObjectId, owner: PlayerId, extra: Partial<GameObject> = {}): GameObject {
   const creature = { supertypes: [], core_types: ["Creature"], subtypes: ["Bear"] };
   return buildGameObject({
-    id, owner: controller, controller, name: "Grizzly Bears", zone: "Battlefield",
+    id, owner, controller: owner, name: "Grizzly Bears", zone: "Battlefield",
     power: 2, toughness: 2, base_power: 2, base_toughness: 2, card_types: creature,
+    mana_cost: { type: "Cost", generic: 1, shards: ["Green"] },
     color: ["Green"], base_color: ["Green"], keywords: [], base_keywords: [],
-    is_token: true, display_source: "Token", ...extra,
+    ...extra,
   });
+}
+
+// Rite of Replication can make token copies with the printed card's characteristics.
+function bearCopy(id: ObjectId, owner: PlayerId, extra: Partial<GameObject> = {}): GameObject {
+  return bear(id, owner, { is_token: true, display_source: "Card", ...extra });
 }
 
 function aura(id: ObjectId, host: ObjectId, controller: PlayerId = 0, extra: Partial<GameObject> = {}): GameObject {
@@ -66,6 +73,10 @@ function board(objects: GameObject[]): GameState {
   return buildGameState({
     objects: buildObjectMap(...objects),
     battlefield: objects.filter((o) => o.zone === "Battlefield").map((o) => o.id),
+    turn_number: TURN,
+    active_player: 1,
+    priority_player: 1,
+    waiting_for: { type: "Priority", data: { player: 1 } },
     seat_order: [0, 1],
   });
 }
@@ -189,9 +200,10 @@ afterEach(() => {
 
 describe("ControlCrossLayer on the grouped board", () => {
   it("veils the landing pile while its copy flies when every card in it changed controller", () => {
-    const before = [1, 2, 3, 4, 5].map((id) => token(id, 0));
+    // Player 1's Call for Aid takes all of player 0's creatures, untaps them and grants haste.
+    const before = [1, 2, 3, 4, 5].map((id) => bearCopy(id, 0));
     show(board(before));
-    const after = before.map((object) => token(object.id, 1));
+    const after = before.map((object): GameObject => ({ ...object, controller: 1, tapped: false, keywords: ["Haste"] }));
     commit(board(after), before.map((object) => changed(object.id, 0, 1)));
 
     expect(flights()).toHaveLength(1);
@@ -200,9 +212,15 @@ describe("ControlCrossLayer on the grouped board", () => {
   });
 
   it("leaves a landing pile painted when it also stands for a card that did not cross", () => {
-    const stayers = [6, 7, 8, 9].map((id) => token(id, 1));
-    show(board([token(1, 0), ...stayers]));
-    commit(board([token(1, 1), ...stayers]), [changed(1, 0, 1)]);
+    // Blatant Thievery takes one permanent per opponent. Player 1 takes one
+    // token from player 0's pile and it joins player 1's matching tokens from this turn.
+    const stolen = bearCopy(1, 0);
+    const sourceStayers = [2, 3, 4, 5].map((id) => bearCopy(id, 0));
+    const landingStayers = [6, 7, 8, 9].map((id) => bearCopy(id, 1, {
+      entered_battlefield_turn: TURN, has_summoning_sickness: true,
+    }));
+    show(board([stolen, ...sourceStayers, ...landingStayers]));
+    commit(board([{ ...stolen, controller: 1, has_summoning_sickness: true }, ...sourceStayers, ...landingStayers]), [changed(1, 0, 1)]);
 
     expect(flights()).toHaveLength(1);
     expect(tile(1)).toHaveAttribute("data-grouped-ids", "1 6 7 8 9");
@@ -210,38 +228,48 @@ describe("ControlCrossLayer on the grouped board", () => {
   });
 
   it("leaves the tile painted when it becomes a pile around cards that did not cross mid-flight", async () => {
-    show(board([token(1, 0)]));
-    commit(board([token(1, 1)]), [changed(1, 0, 1)]);
+    // Blatant Thievery takes the token. A kicked Rite of Replication then makes five copies of it.
+    const stolen = bearCopy(1, 0);
+    const landed = { ...stolen, controller: 1, has_summoning_sickness: true };
+    show(board([stolen]));
+    commit(board([landed]), [changed(1, 0, 1)]);
     expect(flights()).toHaveLength(1);
     expect(tile(1)).toHaveAttribute("data-control-crossing");
 
     await pass(100);
-    commit(board([1, 2, 3, 4, 5].map((id) => token(id, 1))));
+    const copies = [2, 3, 4, 5, 6].map((id) => bearCopy(id, 1, {
+      entered_battlefield_turn: TURN, has_summoning_sickness: true,
+    }));
+    commit(board([landed, ...copies]));
 
     await pass(20);
     expect(flights()).toHaveLength(1);
-    expect(tile(1)).toHaveAttribute("data-grouped-ids", "1 2 3 4 5");
+    expect(tile(1)).toHaveAttribute("data-grouped-ids", "1 2 3 4 5 6");
     expect(tile(1)).not.toHaveAttribute("data-control-crossing");
   });
 
-  // An Aura that gives control attaches in the same update, and leaving gives the card back in one.
-  it.each<[string, ObjectId[], ObjectId[]]>([
-    ["arrives", [], [2]],
-    ["leaves", [2], []],
-  ])("still flies when an attachment %s in the update that changes control", async (_name, was, is) => {
-    const worn = aura(2, 1, 0);
-    show(board([token(1, 0, { attachments: was }), ...(was.length ? [worn] : [])]));
-    commit(board([token(1, 1, { attachments: is }), ...(is.length ? [worn] : [])]), [changed(1, 0, 1)]);
+  // Control Magic gives its controller the enchanted creature. Disenchant destroys
+  // the Aura and the creature returns to the player who originally controlled it.
+  it.each<[string, PlayerId, ObjectId[], ObjectId[]]>([
+    ["Control Magic resolves", 1, [], [2]],
+    ["Disenchant destroys Control Magic", 0, [2], []],
+  ])("still flies when %s and changes control in the same update", async (_name, auraController, was, is) => {
+    const worn = aura(2, 1, auraController, { name: "Control Magic" });
+    const stolen = bear(1, was.length ? 1 : 0, { controller: 0, attachments: was });
+    show(board([stolen, ...(was.length ? [worn] : [])]));
+    commit(board([{ ...stolen, controller: 1, attachments: is }, ...(is.length ? [worn] : [])]), [changed(1, 0, 1)]);
 
     await pass(20);
     expect(flights()).toHaveLength(1);
   });
 
-  // A stack of attachments mounts only its first card until the host is picked.
+  // Blatant Thievery takes the creature. Both Pacifisms stay attached, and only
+  // the first is mounted until the host is picked.
   it("keeps flying when picking the card unfolds its attachments", async () => {
     const worn = [aura(2, 1, 0), aura(3, 1, 0)];
-    show(board([token(1, 0, { attachments: [2, 3] }), ...worn]));
-    commit(board([token(1, 1, { attachments: [2, 3] }), ...worn]), [changed(1, 0, 1)]);
+    const stolen = bear(1, 0, { attachments: [2, 3] });
+    show(board([stolen, ...worn]));
+    commit(board([{ ...stolen, controller: 1 }, ...worn]), [changed(1, 0, 1)]);
     expect(flights()).toHaveLength(1);
     expect(tile(1).querySelectorAll("[data-permanent-card]")).toHaveLength(1);
 
@@ -252,21 +280,26 @@ describe("ControlCrossLayer on the grouped board", () => {
     expect(flights()).toHaveLength(1);
   });
 
+  // Blatant Thievery takes the host with Pacifism attached. Disenchant can destroy
+  // Pacifism, or its controller can use Aura Graft to move it to the other creature.
+  const otherHost = bear(3, 1);
   it.each<[string, (host: GameObject, worn: GameObject) => GameObject[]]>([
-    ["leaves the battlefield", (host: GameObject, worn: GameObject) => [
+    ["Disenchant destroys Pacifism", (host, worn) => [
       { ...host, attachments: [] },
-      { ...worn, attached_to: null, zone: "Graveyard" as const },
+      otherHost,
+      { ...worn, attached_to: null, zone: "Graveyard" },
     ]],
-    ["moves to another host", (host: GameObject, worn: GameObject) => [
+    ["Aura Graft moves Pacifism to another creature", (host, worn) => [
       { ...host, attachments: [] },
-      token(3, 1, { name: "Savannah Lions", attachments: [2] }),
-      { ...worn, attached_to: { type: "Object" as const, data: 3 } },
+      { ...otherHost, attachments: [worn.id] },
+      { ...worn, attached_to: { type: "Object", data: otherHost.id } },
     ]],
-  ])("ends the flight when an attachment %s mid-flight", async (_name, change) => {
+  ])("ends the flight when %s mid-flight", async (_name, change) => {
     const worn = aura(2, 1, 0);
-    show(board([token(1, 0, { attachments: [2] }), worn]));
-    const landed = token(1, 1, { attachments: [2] });
-    commit(board([landed, worn]), [changed(1, 0, 1)]);
+    const stolen = bear(1, 0, { attachments: [2] });
+    show(board([stolen, worn, otherHost]));
+    const landed = { ...stolen, controller: 1, has_summoning_sickness: true };
+    commit(board([landed, worn, otherHost]), [changed(1, 0, 1)]);
     expect(flights()).toHaveLength(1);
     expect(tile(1).querySelector('[data-permanent-card="2"]')).not.toBeNull();
 

@@ -1,46 +1,72 @@
 // The page callbacks below run in the browser; the Node project this spec is
 // type-checked in has no DOM types of its own.
 /// <reference lib="dom" />
-// A permanent that changes controller flies a copy to its new tile; while that
-// copy is in the air the landing tile must still take a click at its screen
-// position. The joined game's own WebSocket adapter, remote-update queue, board
-// and ControlCrossLayer play the change; Playwright sends the server's frames.
+// Player 0 casts Act of Treason on player 1's Grizzly Bears in their main phase.
+// The landing tile must still take a click while the copy is in flight. The
+// joined game's WebSocket adapter, remote-update queue, board and
+// ControlCrossLayer play the change from the server frames Playwright sends.
 import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
 import { openOnlineFixture } from "./onlineGameFixture";
 
 const CARD = 101;
+const TREASON = 102;
 const { data: { state: nativeState } } = JSON.parse(
   readFileSync(new URL("../../fixtures/adapter-contract/state_update.json", import.meta.url), "utf8"),
-) as { data: { state: Record<string, unknown> } };
+) as { data: { state: Record<string, unknown> & { players: { id: number }[] } } };
 const nativeObject = JSON.parse(
   readFileSync(new URL("../../fixtures/adapter-contract/game_object.json", import.meta.url), "utf8"),
 ) as Record<string, unknown>;
 
 const creature = { supertypes: [], core_types: ["Creature"], subtypes: ["Bear"] };
 const manaCost = { type: "Cost", generic: 1, shards: ["Green"] };
+const sorcery = { supertypes: [], core_types: ["Sorcery"], subtypes: [] };
+const treasonCost = { type: "Cost", generic: 2, shards: ["Red"] };
 const database = {
   "grizzly bears": {
     name: "Grizzly Bears", mana_cost: manaCost, card_type: creature, oracle_text: null,
     power: "2", toughness: "2", loyalty: null, defense: null,
     abilities: [], triggers: [], replacements: [], static_abilities: [], keywords: [],
   },
+  "act of treason": {
+    name: "Act of Treason", mana_cost: treasonCost, card_type: sorcery,
+    // crates/engine/tests/integration/zilortha_lethal_damage_by_power.rs
+    oracle_text: "Gain control of target creature until end of turn. Untap that creature. It gains haste until end of turn. (It can attack and {T} this turn.)",
+    power: null, toughness: null, loyalty: null, defense: null,
+    abilities: [], triggers: [], replacements: [], static_abilities: [], keywords: [],
+  },
 };
 
-/** One Grizzly Bears on the battlefield, controlled by `controller`. */
-function boardState(controller: number) {
+function boardState(treasonResolved: boolean) {
   return {
     ...nativeState,
     rng_seed: 1, turn_number: 2, active_player: 0, phase: "PreCombatMain",
     seat_order: [0, 1],
+    players: nativeState.players.map((player) => player.id === 0 ? {
+      ...player,
+      hand: treasonResolved ? [] : [TREASON],
+      graveyard: treasonResolved ? [TREASON] : [],
+      mana_pool: { mana: treasonResolved ? [] : [1, 2, 3].map((pip_id) => ({
+        color: "Red", pip_id, source_id: 0, snow: false, restrictions: [],
+      })) },
+    } : player),
     objects: {
       [CARD]: {
-        ...nativeObject, id: CARD, card_id: CARD, owner: 0, controller, zone: "Battlefield",
+        ...nativeObject, id: CARD, card_id: CARD, owner: 1, base_controller: 1,
+        controller: treasonResolved ? 0 : 1, zone: "Battlefield", tapped: false,
         name: "Grizzly Bears", base_name: "Grizzly Bears",
-        keywords: [], base_keywords: [],
+        keywords: treasonResolved ? ["Haste"] : [], base_keywords: [],
         color: ["Green"], base_color: ["Green"],
         power: 2, toughness: 2, base_power: 2, base_toughness: 2,
         card_types: creature, base_card_types: creature, mana_cost: manaCost, base_mana_cost: manaCost,
+      },
+      [TREASON]: {
+        ...nativeObject, id: TREASON, card_id: TREASON, owner: 0, controller: 0,
+        zone: treasonResolved ? "Graveyard" : "Hand", incarnation: treasonResolved ? 2 : 0,
+        name: "Act of Treason", base_name: "Act of Treason", entered_battlefield_turn: null,
+        keywords: [], base_keywords: [], color: ["Red"], base_color: ["Red"],
+        power: null, toughness: null, base_power: null, base_toughness: null,
+        card_types: sorcery, base_card_types: sorcery, mana_cost: treasonCost, base_mana_cost: treasonCost,
       },
     },
     battlefield: [CARD],
@@ -57,7 +83,7 @@ test("a press just after take-off keeps the landing tile under the pointer until
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await page.clock.install();
-  const { deliver } = await openOnlineFixture(page, boardState(1), {
+  const { deliver } = await openOnlineFixture(page, boardState(false), {
     database,
     playerCount: 2,
     yourPlayer: 0,
@@ -71,7 +97,7 @@ test("a press just after take-off keeps the landing tile under the pointer until
   await expect(tile).toBeVisible({ timeout: 30_000 });
   await pauseClock(page);
 
-  await deliver(boardState(0), [
+  await deliver(boardState(true), [
     { type: "ControllerChanged", data: { object_id: CARD, old_controller: 1, new_controller: 0 } },
   ]);
 
