@@ -648,6 +648,9 @@ for (const [name, width, height, hasTouch] of [
     }
 
     test("a dropped card goes straight to its new slot, and the others make way without turning round", async ({ page }) => {
+      // The drop is stepped in frames of one length: how far a card leaves its path depends on how its turning
+      // and its way across fall on the frames, and a busy machine's frames took it past the bound once.
+      await page.clock.install();
       await loadHand(page, 2);
       const order = await shownHand(page);
       const [first, second, third, fourth, last] = order;
@@ -665,12 +668,35 @@ for (const [name, width, height, hasTouch] of [
       // Let the hand open its gap, and the pointer come to rest.
       await page.waitForTimeout(500);
       await recordHandPaths(page);
+      await page.clock.pauseAt(await page.evaluate(() => Date.now() + 10_000));
+      // A real clock moves on within a frame; on a frozen one Motion can leave a card's transform cleared.
+      await page.evaluate(() => {
+        const now = performance.now.bind(performance);
+        let seen = -1;
+        let calls = 0;
+        performance.now = () => {
+          const time = now();
+          if (time !== seen) { seen = time; calls = 0; }
+          return time + Math.min(++calls * 0.001, 8);
+        };
+      });
+      const frames = async (count: number) => { for (let i = 0; i < count; i++) await page.clock.runFor(16); };
       // A few frames of the hand as it stands before the drop.
-      await page.waitForTimeout(50);
+      await frames(3);
       await pointer.up();
-      await expect.poll(() => shownHand(page)).toEqual([second, third, fourth, first, last]);
+      const expected = [second, third, fourth, first, last];
+      const orderDeadline = Date.now() + 15_000;
+      let current = await shownHand(page);
+      while (current.join() !== expected.join() && Date.now() < orderDeadline) {
+        await frames(1);
+        current = await shownHand(page);
+      }
+      expect(current, "the reordered hand appeared").toEqual(expected);
       // Outlasts every movement: a card that turns round late has to be on the record too.
-      await page.waitForTimeout(1000);
+      await frames(90);
+      await page.clock.resume();
+      await restingHand(page);
+      expect(await shownHand(page)).toEqual(expected);
 
       const extra = await detours(page);
       // Sent home to its old slot first, the card walks the length of the hand twice.

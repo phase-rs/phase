@@ -127,8 +127,39 @@ for (const layout of LAYOUTS) test.describe(layout.name, () => {
       }
 
       // Measure the drawn faces, not the coarse pointer's larger tap boxes.
-      const modeBox = (await chip.locator(":scope > span").first().boundingBox())!, manualBox = (await manual.locator(":scope > span").first().boundingBox())!;
-      expect(Math.abs(manualBox.x - modeBox.x - modeBox.width - (layout.touch ? 4 : 2) * modeBox.width / 28)).toBeLessThan(1);
+      // The bar places itself from its own measured size, so for a moment after the load the two faces can be read
+      // from different layouts: read both faces in one frame, and accept the pair only when two consecutive frames
+      // show the same geometry.
+      const faces = () => page.evaluate(async () => {
+        const face = (testId: string) => {
+          const button = Array.from(document.querySelectorAll(`[data-testid="${testId}"]`)).find((node) => {
+            const box = node.getBoundingClientRect();
+            return box.width > 0 && box.height > 0 && getComputedStyle(node).visibility !== "hidden";
+          });
+          const span = button?.querySelector(":scope > span");
+          if (!span) return null;
+          const { left, top, width, height } = span.getBoundingClientRect();
+          return { x: left, y: top, width, height };
+        };
+        const sample = () => {
+          const mode = face("bar-mode-chip"), manual = face("bar-manual");
+          return mode && manual ? { mode, manual } : null;
+        };
+        const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+        await nextFrame();
+        const previous = sample();
+        await nextFrame();
+        const next = sample();
+        return JSON.stringify(next) === JSON.stringify(previous) ? next : null;
+      });
+      let modeWidth!: number;
+      await expect.poll(async () => {
+        const pair = await faces();
+        if (!pair) return Infinity;
+        const { mode, manual } = pair;
+        modeWidth = mode.width;
+        return Math.abs(manual.x - mode.x - modeWidth - (layout.touch ? 4 : 2) * modeWidth / 28);
+      }, { message: "px by which the gap between the mode face and the Manual face is off" }).toBeLessThan(1);
       await chip.click();
       const menu = page.getByRole("menu", { name: "Priority control" });
       await expect(menu).toBeInViewport({ ratio: 1 });
@@ -147,7 +178,7 @@ for (const layout of LAYOUTS) test.describe(layout.name, () => {
           .every((text) => text.scrollWidth <= text.clientWidth + 1))).toBe(true);
       }
       const menuBox = (await menu.boundingBox())!;
-      expect(Math.abs(menuBox.width - Math.min(304 * modeBox.width / 28, layout.viewport.width - 16))).toBeLessThan(1);
+      expect(Math.abs(menuBox.width - Math.min(304 * modeWidth / 28, layout.viewport.width - 16))).toBeLessThan(1);
       const triggerIcon = (await chip.locator("svg").boundingBox())!, menuIcon = (await rows.first().locator("svg").boundingBox())!;
       expect(Math.abs(triggerIcon.width - menuIcon.width)).toBeLessThan(1);
       await menu.getByRole("menuitemradio", { name: "Normal", exact: true }).click();

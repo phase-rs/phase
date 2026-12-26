@@ -468,10 +468,35 @@ function ledgerSnapshot() {
 let originalServiceWorkerDescriptor: PropertyDescriptor | undefined;
 let pwaServiceWorkerProfileActive = false;
 
-// The app loads the deck builder lazily. The first load is slow, more than the
-// 1 s a findByRole waits on a busy machine, so pay it here, outside any test.
+// The app loads its pages lazily. The first load is slow (several seconds for
+// the three together, more on a busy machine: more than the 1 s a findByRole
+// waits or a test's own limit allows for), so pay it here, outside any test.
+// Loading them must not reach for anything remote either: the tests reset the
+// ledger before they read it, so that is checked here.
 beforeAll(async () => {
-  await import("../pages/DeckBuilderPage");
+  const before = ledgerSnapshot();
+  const { forcedOffline, browserOnline } = useConnectivityStore.getState();
+  const storageKey = useConnectivityStore.persist.getOptions().name;
+  const savedPreference = storageKey ? localStorage.getItem(storageKey) : null;
+  vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
+    test.ledger.unexpectedFetches.push(String(input));
+    return Promise.reject(new Error(`unexpected remote fetch: ${String(input)}`));
+  }));
+  try {
+    useConnectivityStore.setState({ forcedOffline: true, browserOnline: true });
+    await import("../pages/GameSetupPage");
+    await import("../pages/DeckBuilderPage");
+    await import("../pages/GamePage");
+    await import("../components/menu/PreconDeckModal");
+    expect(ledgerSnapshot()).toEqual(before);
+  } finally {
+    vi.unstubAllGlobals();
+    useConnectivityStore.setState({ forcedOffline, browserOnline });
+    if (storageKey) {
+      if (savedPreference === null) localStorage.removeItem(storageKey);
+      else localStorage.setItem(storageKey, savedPreference);
+    }
+  }
 }, 120_000);
 
 beforeEach(async () => {
@@ -678,10 +703,6 @@ describe("offline local play integration", () => {
     const { ACTIVE_DECK_KEY } = await import("../constants/storage");
     const { buildDeckCatalog } = await import("../services/deckCatalog");
     const { PreconDeckModal } = await import("../components/menu/PreconDeckModal");
-    await import("../pages/GameSetupPage");
-    await import("../pages/DeckBuilderPage");
-    await import("../pages/GamePage");
-
     localStorage.setItem(`${STORAGE_KEY_PREFIX}Offline Saved`, JSON.stringify({
       main: [{ name: "Lightning Bolt", count: 60, sourcePrinting: { setCode: "LEA", collectorNumber: "161" } }],
       sideboard: [],
