@@ -74,6 +74,7 @@ import {
 /** Cards the copy passes behind, whatever they do to each other. */
 const OTHER_CARDS = "[data-permanent-card], [data-hand-card], [data-library-pile], [data-stack-entry]";
 const OPPONENT_HAND_CARDS = "[data-opponent-hand-card]";
+const OPPONENT_HAND_CLIP = "[data-opponent-hand-clip]";
 const HAND_CARDS = `[data-hand-card], ${OPPONENT_HAND_CARDS}`;
 const STACK_SINK_CARDS = `${OTHER_CARDS}, ${OPPONENT_HAND_CARDS}`;
 /** How far a card's badges may reach past it. */
@@ -124,6 +125,7 @@ interface Move extends TileOwner {
   /** Where the card visibly came from. Without it, it only rises at its host. */
   from: CardPose | null;
   fromStack: boolean;
+  opponentHandClips?: WeakMap<Element, DOMRectReadOnly>;
   /** The face the attached tile will paint. */
   face: string;
   pace: number;
@@ -374,13 +376,26 @@ export function AttachLayer() {
         // What hangs on another card is among that card's own parts.
         if (host.contains(card) || card.parentElement?.closest("[data-permanent-card]")
           || card.dataset.stackEntry === id) continue;
-        const { left, top, width, height } = card.getBoundingClientRect();
+        const { left, top, right, bottom, width, height } = card.getBoundingClientRect();
         const distance = Math.hypot(left + width / 2 - at.x, top + height / 2 - at.y);
         if (!(width > 0) || !(distance < at.w + Math.hypot(width, height) / 2 + BADGE_REACH_PX)
           || window.getComputedStyle(card).visibility === "hidden") continue;
         if (card.hasAttribute("data-permanent-card")) {
           addCardShapes(shapes, move, card, tileBox(card));
         } else {
+          const strip = move.opponentHandClips && card.matches(OPPONENT_HAND_CARDS)
+            ? card.closest(OPPONENT_HAND_CLIP) : null;
+          const clip = strip && move.opponentHandClips?.get(strip);
+          if (clip && (left < clip.left || top < clip.top || right > clip.right || bottom > clip.bottom)) {
+            const x0 = Math.max(left, clip.left);
+            const y0 = Math.max(top, clip.top);
+            const x1 = Math.min(right, clip.right);
+            const y1 = Math.min(bottom, clip.bottom);
+            if (x1 > x0 && y1 > y0) {
+              shapes.push({ x: (x0 + x1) / 2, y: (y0 + y1) / 2, w: x1 - x0, h: y1 - y0, angleDeg: 0, radius: 0 });
+            }
+            continue;
+          }
           const pose = viewportCardPose(card);
           if (pose) shapes.push({ ...pose, radius: pose.w * CARD_RADIUS_SHARE });
         }
@@ -467,6 +482,13 @@ export function AttachLayer() {
         const loaded = move.whole !== undefined && wholeReady(move.whole);
         const pictureReady = move.full ? loaded || move.art !== undefined : move.whole ? loaded : move.art !== undefined;
         if (!pictureReady && !expired) return;
+        if (move.fromStack) {
+          // Capture the strips once so hand masking only reads live card geometry.
+          move.opponentHandClips = new WeakMap();
+          for (const strip of document.querySelectorAll(OPPONENT_HAND_CLIP)) {
+            move.opponentHandClips.set(strip, strip.getBoundingClientRect());
+          }
+        }
         if (move.whole && (pictureReady || move.full)) move.releaseStack = holdFlightVeil(move.id, "Stack");
         else if (move.whole) {
           dropWhole(move);

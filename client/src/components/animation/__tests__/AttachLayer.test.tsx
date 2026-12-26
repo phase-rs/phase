@@ -281,7 +281,7 @@ async function board(before: GameState, shown = 1, layout: Layout = {}, attachFi
   act(() => { useGameStore.setState({ gameState: before, events: [], eventsPresented: false }); });
   const view = render(
     <>
-      <Board shown={shown} {...layout} />
+      <div data-flex-zone="battlefield"><Board shown={shown} {...layout} /></div>
       {attachFirst ? <><AttachLayer /><CardTurnLayer /></> : <><CardTurnLayer /><AttachLayer /></>}
     </>,
   );
@@ -518,15 +518,43 @@ describe("AttachLayer", () => {
     expect(clips(layer)).toBe("");
     expect(seen()).toBe(false);
 
+    opponentHand.title = "box:90,210,100,80";
+    view.container.append(opponentHand, ownHand);
     await pass(512);
     expect(drawn()).toContain(layer);
     expect(getComputedStyle(layer).zIndex).toBe("46");
     expect(clips(layer)).toContain("M 106 300");
+    expect(drawn()).toHaveLength(2);
+    for (const sink of drawn()) {
+      expect(clips(sink)).toContain("M 94.7 210");
+      expect(clips(sink)).toContain("M 258.29 355");
+    }
     expect(seen()).toBe(false);
 
     await pass(128);
     expect(layers()).toHaveLength(0);
     expect(seen()).toBe(true);
+  });
+
+  it("cuts only the visible part of a split-seat opponent hand card", async () => {
+    const view = await board(casting());
+    const strip = document.createElement("div");
+    strip.setAttribute("data-opponent-hand-clip", "1");
+    strip.title = "box:340,250,70,40";
+    const opponentHand = document.createElement("div");
+    opponentHand.setAttribute("data-opponent-hand-card", "99");
+    opponentHand.title = "box:330,230,100,80";
+    strip.append(opponentHand);
+    view.container.append(strip);
+    stackEntry("box:310,275,100,140");
+    commit(enchanted(), RESOLVES);
+    await loadImages();
+    await pass(16);
+
+    const clip = clips(drawn()[0]);
+    expect(clip).toContain("M 340 250 L 410 250");
+    expect(clip).toContain("L 340 290");
+    expect(clip).not.toContain("M 334.7 230");
   });
 
   it("starts an Equipment at its own tile, in its tile's look", async () => {
