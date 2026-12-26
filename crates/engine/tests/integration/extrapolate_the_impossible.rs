@@ -3117,8 +3117,8 @@ fn f1_extrapolate_right_half_breaking_entering_fuses_left_before_right() {
         assert_eq!(back_face.name, "Entering");
         assert_eq!(back_face.layout_kind, Some(LayoutKind::Split));
 
-        // Seed a pre-existing creature in P1's graveyard (cast-time target for Entering,
-        // matching `fuse_runtime.rs`) and record the top 8 cards of P1's library.
+        // Seed a creature in P1's graveyard as an option for Entering, which chooses its
+        // creature card on resolution, and record the top 8 cards of P1's library.
         let bears_face = db
             .get_face_by_name("Grizzly Bears")
             .expect("Grizzly Bears in fixture DB");
