@@ -12,7 +12,7 @@ use nom::combinator::{
     all_consuming, consumed, eof, map, map_opt, map_res, not, opt, peek, value, verify,
 };
 use nom::multi::{many0, many1, separated_list1};
-use nom::sequence::{pair, preceded, terminated};
+use nom::sequence::{delimited, pair, preceded, terminated};
 use nom::Parser;
 
 use super::condition::{parse_apostrophe, parse_apostrophe_s};
@@ -8135,14 +8135,14 @@ fn parse_number_of_object_name_words_tail(input: &str) -> OracleResult<'_, Quant
     Ok((rest, QuantityRef::ObjectNameWordCount { scope }))
 }
 
+/// CR 105.2 + CR 608.2c: "the number of colors of <object>" / "the number of
+/// colors <object> is" (Mana Cannons "that spell is", Jared Carthalion "it is").
+/// Present tense only: Bound's "that creature was" names a sacrificed object,
+/// which the color resolver does not read yet.
 fn parse_number_of_object_colors_tail(input: &str) -> OracleResult<'_, QuantityRef> {
     let (rest, scope) = alt((
-        value(ObjectScope::EventSource, tag("colors that spell is")),
-        |i| {
-            let (rest, _) = tag("colors of ").parse(i)?;
-            let (rest, scope) = parse_object_prepositional_scope(rest)?;
-            Ok((rest, scope))
-        },
+        preceded(tag("colors of "), parse_object_prepositional_scope),
+        delimited(tag("colors "), parse_object_prepositional_scope, tag(" is")),
     ))
     .parse(input)?;
     Ok((rest, QuantityRef::ObjectColorCount { scope }))
@@ -13030,6 +13030,18 @@ mod tests {
             }
         );
         assert_eq!(rest, "");
+
+        let (rest, q) = parse_quantity_ref("the number of colors it is").unwrap();
+        assert_eq!(
+            q,
+            QuantityRef::ObjectColorCount {
+                scope: crate::types::ability::ObjectScope::Recipient
+            }
+        );
+        assert_eq!(rest, "");
+
+        // Past tense (Bound) is not read.
+        assert!(parse_number_of_object_colors_tail("colors that creature was").is_err());
     }
 
     #[test]

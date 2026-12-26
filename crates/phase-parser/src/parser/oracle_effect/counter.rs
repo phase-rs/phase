@@ -836,11 +836,8 @@ pub(super) fn try_parse_put_counter<'a>(
                 // parse, fall through (return None) to preserve prior dispatch.
                 // Emitting a placeholder here would bind a wrong 0-count AND orphan
                 // the unparsed quantity / trailing conditional as a swallowed
-                // clause — the regression this guard prevents: Drizzt Do'Urden
-                // ("...equal to the difference") and Jared Carthalion ("...equal to
-                // the number of colors it is") left their following intervening-if
-                // / conditional clauses swallowed (Condition_If) when the count
-                // silently became a placeholder.
+                // clause. Amzu, Swarm's Hunger ("...equal to the greatest mana
+                // value among those cards") is such a clause today.
                 if nom_on_lower(trimmed, trimmed, |i| value((), tag("equal to ")).parse(i))
                     .is_some()
                 {

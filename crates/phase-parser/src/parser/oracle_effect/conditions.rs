@@ -2816,6 +2816,8 @@ fn parse_its_a_type_condition(
 ///   - tense: present (`is`/`'s`) vs. past (`was`, sets `use_lki`)
 ///   - polarity: positive (`is`/`was`) vs. negative (`isn't`/`wasn't`/`is not`/`was not`)
 ///
+/// The predicate is a named color or a color count ("all colors", CR 105.1).
+///
 /// The past-tense flag is a hint for event-record and legacy lookup paths;
 /// a pinned referent reads live or exit data by incarnation (CR 608.2h).
 fn parse_target_color_condition(
@@ -2824,22 +2826,21 @@ fn parse_target_color_condition(
     let (rest, _) = parse_target_anaphoric_subject(input)?;
     let (rest, (polarity, tense)) = parse_target_anaphoric_tense_polarity(rest)?;
     let (rest, _) = opt(tag("a ")).parse(rest)?;
-    let (rest, first_color) = nom_primitives::parse_color(rest)?;
+    let (rest, first) = parse_color_predicate_atom(rest)?;
     // CR 105.2: Disjunctive color condition — "white or blue" etc.
-    let (rest, second_color) =
-        opt(preceded(tag(" or "), nom_primitives::parse_color)).parse(rest)?;
+    let (rest, second) = opt(preceded(tag(" or "), parse_color_predicate_atom)).parse(rest)?;
     // CR 105.2 + CR 205.2a: "a green creature" combines a color predicate
     // with the creature card type on the same anaphoric object.
     let (rest, creature_only) =
         map(opt(tag(" creature")), |suffix| suffix.is_some()).parse(rest)?;
-    let mut filters: Vec<_> = std::iter::once(first_color)
-        .chain(second_color)
-        .map(|color| {
+    let mut filters: Vec<_> = std::iter::once(first)
+        .chain(second)
+        .map(|predicate| {
             let mut typed = TypedFilter::default();
             if creature_only {
                 typed.type_filters.push(TypeFilter::Creature);
             }
-            typed.properties.push(FilterProp::HasColor { color });
+            typed.properties.push(predicate);
             TargetFilter::Typed(typed)
         })
         .collect();
@@ -16309,6 +16310,36 @@ mod tests {
             }),
             "expected Blue color filter, got {:?}",
             filter.properties
+        );
+    }
+
+    #[test]
+    fn leading_that_card_was_all_colors_counts_five_colors() {
+        let (condition, body) = strip_leading_general_conditional(
+            "If that card was all colors, draw a card and create two Treasure tokens.",
+            &mut ParseContext::default(),
+        );
+        assert_eq!(body, "draw a card and create two Treasure tokens.");
+        let Some(AbilityCondition::TargetMatchesFilter {
+            filter,
+            use_lki,
+            subject,
+            ..
+        }) = condition
+        else {
+            panic!("expected TargetMatchesFilter, got {condition:?}");
+        };
+        assert!(use_lki);
+        assert_eq!(subject, ObjectScope::Target);
+        let TargetFilter::Typed(filter) = filter else {
+            panic!("expected typed color filter");
+        };
+        assert_eq!(
+            filter.properties,
+            vec![FilterProp::ColorCount {
+                comparator: Comparator::EQ,
+                count: 5,
+            }]
         );
     }
 
