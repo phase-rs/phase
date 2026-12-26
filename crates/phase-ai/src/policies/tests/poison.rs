@@ -2158,8 +2158,9 @@ fn a_becomes_target_trigger_on_the_seat_withholds_the_lethal_read() {
     }
 }
 
-/// Vraska's 0: "You draw a card and lose 1 life. Proliferate." At 1 life the AI is not read as
-/// winning; at 2 life it wins.
+/// Vraska's 0: "You draw a card and lose 1 life. Proliferate." At 1 life the AI still
+/// proliferates before anyone loses (CR 704.4), so both players lose at once and the game is a
+/// draw (CR 104.4a), which is not read as a win; at 2 life it wins.
 #[test]
 fn vraska_zero_is_lethal_only_when_the_ai_survives_it() {
     for life in [1, 2] {
@@ -2170,8 +2171,8 @@ fn vraska_zero_is_lethal_only_when_the_ai_survives_it() {
         let state = runner.state();
         let (delta, reason) = verdict_on(state, &activation_of(state, ids[0], loyalty(0)));
         if life == 1 {
-            assert_eq!(reason.kind, "poison_clock_no_counters_to_proliferate");
-            assert_eq!(delta, 0.0);
+            assert_eq!(reason.kind, "poison_clock_pressure");
+            assert!(delta <= crate::policies::registry::STRONG_MAX);
         } else {
             assert_eq!(reason.kind, "poison_clock_lethal");
             assert_eq!(fact(&reason, "poison_added"), Some(1));

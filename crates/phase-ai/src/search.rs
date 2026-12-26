@@ -567,6 +567,18 @@ fn choose_action_with_session_inner(
         }
     }
 
+    // CR 107.1c + CR 704.3: a seat whose loss is due (0 or less life, or a draw from an
+    // empty library) loses once this resolution is done, whether or not it repeats the
+    // process (Ad Nauseam). Both answers then score the same, so stop: a tie could
+    // otherwise repeat without end.
+    if matches!(&state.waiting_for, WaitingFor::RepeatDecision { player, .. } if *player == ai_player)
+        && engine::game::sba::has_pending_player_loss_sba(state, Some(&[ai_player]))
+    {
+        if let Some(action) = bind_specialist(GameAction::DecideOptionalEffect { accept: false }) {
+            return direct(Some(action));
+        }
+    }
+
     if let WaitingFor::RespondToShortcut { player, .. }
     | WaitingFor::RespondToPrecastCopyShortcut { player, .. } = &state.waiting_for
     {

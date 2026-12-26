@@ -10,6 +10,7 @@ use std::collections::{HashMap, HashSet};
 use engine::game::combat::{AttackTarget, AttackerInfo, CombatState};
 use engine::game::deck_loading::DeckEntry;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
 use engine::types::ability::{
     AbilityDefinition, AbilityKind, ControllerRef, Effect, QuantityExpr, QuantityRef, TargetFilter,
@@ -27,6 +28,7 @@ use engine::types::mana::ManaCost;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
+use engine::types::zones::Zone;
 use phase_ai::auto_play::{driver_step, run_ai_actions, run_ai_actions_bounded, AiActionsStop};
 use phase_ai::choose_action;
 use phase_ai::config::{create_config, AiDifficulty, Platform};
@@ -3634,4 +3636,54 @@ fn production_scorer_rejects_a_repeat_on_an_animated_man_land_on_the_opponents_t
         "reach guard: the engine issues the repeat"
     );
     assert_vetoed(&runner, &animation);
+}
+
+/// CR 704.3 + CR 704.4: a caster at 0 or less life is still asked whether to repeat Ad Nauseam
+/// ("Reveal the top card of your library and put that card into your hand. You lose life equal
+/// to its mana value. You may repeat this process any number of times."), because they lose only
+/// once the spell has resolved. Nothing it reveals changes that, so the AI stops at the first
+/// such prompt instead of repeating without end.
+#[test]
+fn ai_whose_loss_is_due_stops_repeating_ad_nauseam() {
+    let db = &engine::database::CardDatabase::from_integration_fixture_cached()
+        .expect("integration fixture should load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for _ in 0..3 {
+        scenario.add_real_card(P0, "Grizzly Bears", Zone::Library, db);
+    }
+    let nauseam = scenario.add_real_card(P0, "Ad Nauseam", Zone::Hand, db);
+    scenario.with_mana_pool(
+        P0,
+        (0..5)
+            .map(|_| ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    scenario.with_life(P0, 1);
+    let mut runner = scenario.build();
+    drop(runner.cast(nauseam).resolve());
+    assert_eq!(runner.life(P0), -1);
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::RepeatDecision { player: P0, .. }
+        ),
+        "{:?}",
+        runner.state().waiting_for
+    );
+
+    for (difficulty, action) in ai_choose_at_all_difficulties(runner.state()) {
+        assert_eq!(
+            action,
+            GameAction::DecideOptionalEffect { accept: false },
+            "{difficulty:?}"
+        );
+    }
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: false })
+        .expect("the AI stops");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::GameOver { winner: Some(P1) }
+    ));
 }
