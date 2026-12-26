@@ -288,6 +288,15 @@ fn authority_matrix() -> Value {
         .as_array_mut()
         .expect("CR733 authority matrix must contain a fields array")
         .push(serde_json::json!({
+            "field": "last_damage_batch_id",
+            "classification": "derived",
+            "rebuild_entry": "crate::types::game_state::GameState::allocate_damage_batch_id",
+            "derivability": "Opening a damage batch allocates a DisplayOnly identity for event presentation. The viewer projection clears the counter. CR 733 command replay does not require the presentation sequence."
+        }));
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
             "field": "viewer_serialization",
             "classification": "out_of_closure_clone",
             "clone_site_ids": ["crates/engine/src/game/visibility.rs:1892:filter_state_for_scope:assign"],
