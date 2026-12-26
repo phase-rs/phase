@@ -22,16 +22,16 @@ export const sameTarget = (a: TargetRef, b: TargetRef): boolean =>
 
 /** The order combat hits play in: the attackers as declared, and each blocker's attackers. */
 interface CombatFacts {
-  attackers: readonly number[];
+  attackerPositions: ReadonlyMap<number, number>;
   blockerToAttacker: ReadonlyMap<number, readonly number[]>;
 }
 
 /** The state's combat facts, plus what the batch's own declarations add. */
 function combatFacts(combat: CombatState | null | undefined, events: readonly GameEvent[]): CombatFacts | undefined {
-  const attackers: number[] = [];
+  const attackerPositions = new Map<number, number>();
   const blockerToAttacker = new Map<number, number[]>();
   const addAttacker = (id: number) => {
-    if (!attackers.includes(id)) attackers.push(id);
+    if (!attackerPositions.has(id)) attackerPositions.set(id, attackerPositions.size);
   };
   const addBlock = (blocker: number, attacker: number) => {
     const blocked = blockerToAttacker.get(blocker);
@@ -52,15 +52,16 @@ function combatFacts(combat: CombatState | null | undefined, events: readonly Ga
       for (const [blocker, attacker] of event.data.assignments) addBlock(blocker, attacker);
     }
   }
-  return attackers.length > 0 ? { attackers, blockerToAttacker } : undefined;
+  return attackerPositions.size > 0 ? { attackerPositions, blockerToAttacker } : undefined;
 }
 
 /** An attacker plays in its declared place, a blocker right after the attacker it blocks, anything else last. */
 function attackPosition(facts: CombatFacts, sourceId: number): number {
-  const own = facts.attackers.indexOf(sourceId);
-  if (own >= 0) return own * 2;
-  const blocked = facts.attackers.indexOf(facts.blockerToAttacker.get(sourceId)?.[0] ?? -1);
-  return blocked >= 0 ? blocked * 2 + 1 : facts.attackers.length * 2;
+  const own = facts.attackerPositions.get(sourceId);
+  if (own !== undefined) return own * 2;
+  const blocked = facts.blockerToAttacker.get(sourceId)?.[0];
+  const position = blocked === undefined ? undefined : facts.attackerPositions.get(blocked);
+  return position === undefined ? facts.attackerPositions.size * 2 : position * 2 + 1;
 }
 
 /** Whether `event` lies between two damage steps, or between two effects. CR 510.3: players get priority after each combat damage step. */

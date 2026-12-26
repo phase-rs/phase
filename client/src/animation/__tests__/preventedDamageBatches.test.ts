@@ -315,6 +315,26 @@ describe("prevented damage batches written by the engine", () => {
     expect(play(name)).toEqual(expected);
   });
 
+  it("awe_strike_first_striker: auto-passes keep the prevented first strike apart from the regular hit", () => {
+    const name = "awe_strike_first_striker";
+    const { cards, responses } = batch(name);
+    const [first, second] = responses as [Response, Response];
+    const [steps] = stepsOf(name, [{
+      combat: first.combat,
+      // The active player's pass hands priority to player 1. The next pass deals regular damage.
+      events: [
+        ...first.events,
+        { type: "PriorityPassed", data: { player_id: 1 } },
+        ...second.events,
+      ],
+    }]);
+    const hitSteps = steps!.map((step) => presented([step], cards).hits).filter((hits) => hits.length > 0);
+    expect(hitSteps).toEqual([
+      [["White Knight", "Hill Giant", 0, [2]]],
+      [["Hill Giant", "White Knight", 3, []]],
+    ]);
+  });
+
   it("jace_contested: the counter removal sits between the prevented Giant and the Bears' hit", () => {
     const fixture = batch("jace_contested");
     const giant = idOf(fixture.cards, "Hill Giant");

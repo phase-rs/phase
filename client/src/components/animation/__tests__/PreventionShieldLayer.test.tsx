@@ -89,28 +89,54 @@ describe("PreventionShieldLayer", () => {
     expect(container.querySelectorAll("[data-prevention-shield]")).toHaveLength(2);
   });
 
-  it("glides aside when the next hit's shield comes", async () => {
+  it.each([
+    { from: "middle", olderStart: 0, newerStart: 76 },
+    { from: "right", olderStart: 38, newerStart: 114 },
+  ])("glides aside from the $from when the next hit's shield comes without overlap", async ({
+    from, olderStart, newerStart,
+  }) => {
     vi.useRealTimers();
     const { container } = render(<PreventionShieldLayer />);
-    const show = (amount: number, hit: number) => act(() => usePreventionCues.getState().show({
-      target: { Player: 1 }, hit, holdMs: PREVENTION_SHIELD_MS * PREVENTION_SHIELD_FADE,
-      at: { x: 200, y: 200 }, underBar: true, amount, froms: [], size: 76, sideBySide: true, speed: 1,
+    const show = (hit: number, froms: { x: number; y: number }[] = []) => act(() => usePreventionCues.getState().show({
+      target: { Player: 1 }, hit, holdMs: PREVENTION_SHIELD_MS * PREVENTION_SHIELD_FADE, froms,
+      at: { x: 200, y: 200 }, underBar: true, amount: hit, size: 76, sideBySide: true, speed: 1,
     }));
-    const xOf = (index: number) => {
-      const { transform } = container.querySelectorAll<HTMLElement>("[data-prevention-shield]")[index]!.style;
-      return parseFloat(/translateX\((-?[\d.]+)px\)/.exec(transform)?.[1] ?? "0");
+    const shields = () => container.querySelectorAll<HTMLElement>("[data-prevention-shield]");
+    const xOf = ({ transform }: CSSStyleDeclaration) => parseFloat(/translateX\((-?[\d.]+)px\)/.exec(transform)?.[1] ?? "0");
+    const bounds = (element: HTMLElement) => {
+      const { style } = element;
+      const width = parseFloat(style.width);
+      const scale = parseFloat(/scale\(([\d.]+)\)/.exec(style.transform)?.[1] ?? "1");
+      const origin = width * parseFloat(style.transformOrigin) / 100;
+      const left = parseFloat(style.left) + xOf(style) + origin * (1 - scale);
+      return { left, right: left + width * scale };
     };
-    show(1, 1);
-    await new Promise((done) => setTimeout(done, 40));
-    show(4, 2);
-    // The new shield stands on its own side from the start; the one before it sets off from the middle.
-    expect([xOf(0), xOf(1)]).toEqual([0, 38]);
+    const overlap = () => bounds(shields()[0]!).right - bounds(shields()[1]!).left;
+    show(1);
+    if (from === "right") {
+      show(2, [{ x: 0, y: 0 }]);
+      await vi.waitFor(() => expect(shields()[1]!.style.visibility).toBe("visible"), { timeout: 1000, interval: 8 });
+      // Free the left slot while the right shield still has a turn to take.
+      const left = usePreventionCues.getState().cues[0]!;
+      act(() => usePreventionCues.getState().remove(left.id));
+    } else {
+      await new Promise((done) => setTimeout(done, 40));
+    }
+    show(3);
+    expect([xOf(shields()[0]!.style), xOf(shields()[1]!.style)]).toEqual([olderStart, newerStart]);
+    // Motion writes changed styles in a microtask, before the browser paints.
+    await Promise.resolve();
+    expect(overlap()).toBeLessThanOrEqual(2);
     const seen: number[] = [];
+    const overlaps: number[] = [];
     await vi.waitFor(() => {
-      seen.push(xOf(0));
+      overlaps.push(overlap());
+      seen.push(xOf(shields()[0]!.style));
       expect(seen.at(-1)).toBe(-38);
+      expect(xOf(shields()[1]!.style)).toBe(38);
     }, { timeout: 1000, interval: 8 });
-    expect(seen.some((x) => x < 0 && x > -38)).toBe(true);
+    expect(Math.max(...overlaps)).toBeLessThanOrEqual(2);
+    expect(seen.some((x) => x < olderStart && x > -38)).toBe(true);
     expect(seen).toEqual([...seen].sort((a, b) => b - a));
   });
 
@@ -174,7 +200,8 @@ describe("PreventionShieldLayer", () => {
     expect(boxAt(bar)[1]).toBeLessThan(bar);
   });
 
-  it.each([[20, 0], [500, 424], [1010, 848]])("keeps a player's two shields on the screen: plate at %i px", (x, left) => {
+  it.each([[20, 0], [500, 424], [1010, 848]])("settles a player's two shields on the screen: plate at %i px", async (x, left) => {
+    vi.useRealTimers();
     vi.stubGlobal("innerWidth", 1000);
     try {
       const { container } = render(<PreventionShieldLayer />);
@@ -184,9 +211,11 @@ describe("PreventionShieldLayer", () => {
           at: { x, y: 200 }, underBar: true, amount: hit, froms: [], size: 76, sideBySide: true, speed: 1,
         });
       });
-      const second = container.querySelectorAll<HTMLElement>("[data-prevention-shield]")[1]!.style;
-      const shift = parseFloat(/translateX\((-?[\d.]+)px\)/.exec(second.transform)?.[1] ?? "0");
-      expect(parseFloat(second.left) + shift).toBe(left + 76);
+      await vi.waitFor(() => {
+        const second = container.querySelectorAll<HTMLElement>("[data-prevention-shield]")[1]!.style;
+        const shift = parseFloat(/translateX\((-?[\d.]+)px\)/.exec(second.transform)?.[1] ?? "0");
+        expect(parseFloat(second.left) + shift).toBe(left + 76);
+      });
     } finally {
       vi.unstubAllGlobals();
     }

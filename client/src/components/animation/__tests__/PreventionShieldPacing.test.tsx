@@ -243,6 +243,28 @@ function sampleStore(container: HTMLElement, at: number): Sample {
   };
 }
 
+function expectTurns(samples: readonly Sample[], amounts: number[], side: PreventionCue["side"], speed = 1): void {
+  const turns: { cue: PreventionCue; samples: number }[] = [];
+  let previous: PreventionCue | undefined;
+  for (const { readable } of samples) {
+    const current = readable.filter((cue) => cue.side === side);
+    expect(current.length).toBeLessThanOrEqual(1);
+    const cue = current[0];
+    if (cue) {
+      if (cue.id !== previous?.id) turns.push({ cue, samples: 0 });
+      turns.at(-1)!.samples++;
+      if (previous?.turnEndsAt !== undefined && previous.id === cue.id) {
+        expect(cue.turnEndsAt).toBe(previous.turnEndsAt);
+      }
+    }
+    previous = cue;
+  }
+  expect(turns.map(({ cue }) => cue.amount)).toEqual(amounts);
+  for (const turn of turns) {
+    expect(turn.samples * 10).toBeGreaterThanOrEqual(PREVENTION_MIN_TURN_MS * speed);
+  }
+}
+
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
   slams.impact = null;
@@ -459,15 +481,82 @@ describe("prevention shield pacing", () => {
       samples.push(sampleStore(container, at));
       act(() => { vi.advanceTimersByTime(10); });
     }
-    const shown = new Map<number, number>();
     for (const { readable } of samples) {
       expect(readable.length).toBeLessThanOrEqual(sideBySide ? 2 : 1);
-      for (const { amount } of readable) shown.set(amount, (shown.get(amount) ?? 0) + 10);
     }
-    expect([...shown.keys()].sort()).toEqual([1, 2, 3, 4, 5]);
-    // Four amounts wait as the third hit lands, so each may take a shorter turn.
-    for (const time of shown.values()) expect(time).toBeGreaterThanOrEqual(PREVENTION_MIN_TURN_MS);
+    expectTurns(samples, sideBySide ? [1, 2, 3, 4] : [1, 2, 3, 4, 5], sideBySide ? "left" : undefined);
+    expect(samples.findLast(({ readable }) => readable.length > 0)?.readable.map(({ amount }) => amount)).toEqual([5]);
     expect(samples.at(-1)!.cues).toEqual([]);
+  });
+
+  it.each([
+    { times: [0, 40, 80, 120, 160, 200], streak: false, speed: 1, sideBySide: true },
+    { times: [0, 40, 80, 120, 160, 200], streak: true, speed: 1, sideBySide: true },
+    { times: [0, 40, 80, 120, 160, 380], streak: false, speed: 1, sideBySide: true },
+    { times: [0, 100, 200, 300], streak: false, speed: 1, sideBySide: true },
+    { times: [0, 100, 200, 300], streak: true, speed: 1, sideBySide: true },
+    { times: [0, 40, 80, 120, 160, 200], streak: true, speed: 2, sideBySide: true },
+    { times: [0, 20, 40, 60, 80, 100, 120, 140, 160, 180], streak: false, speed: 1, sideBySide: false },
+  ])("keeps hits at $times in order (streak $streak, speed $speed, side by side $sideBySide)", ({
+    times, streak, speed, sideBySide,
+  }) => {
+    const { container } = render(<PreventionShieldLayer />);
+    const count = times.length;
+    const samples: Sample[] = [];
+    for (let at = 0; at <= 3000 * speed; at += 10) {
+      const amount = times.indexOf(at / speed) + 1;
+      if (amount > 0) {
+        act(() => usePreventionCues.getState().show({
+          target: { Object: 60 }, hit: amount, holdMs: HOLD_MS * speed, at: { x: 200, y: 200 }, underBar: false,
+          amount, froms: streak ? [{ x: 0, y: 0 }] : [], size: 40, sideBySide, speed,
+        }));
+      }
+      act(() => { vi.advanceTimersByTime(0); });
+      samples.push(sampleStore(container, at));
+      act(() => { vi.advanceTimersByTime(10); });
+    }
+    const amounts = Array.from({ length: count }, (_, index) => index + 1);
+    expectTurns(samples, sideBySide ? amounts.slice(0, -1) : amounts, sideBySide ? "left" : undefined, speed);
+    const first = samples.findIndex(({ readable }) => readable.length > 0);
+    const last = samples.indexOf(samples.findLast(({ readable }) => readable.length > 0)!);
+    for (const { readable } of samples.slice(first, last + 1)) {
+      expect(readable.length).toBeGreaterThan(0);
+      expect(readable.length).toBeLessThanOrEqual(sideBySide ? 2 : 1);
+    }
+    if (sideBySide) {
+      const finalPreview = samples.findIndex(({ readable }) => readable.some(({ amount }) => amount === count));
+      expect(finalPreview).toBeGreaterThanOrEqual(first);
+      for (const { readable } of samples.slice(finalPreview, last + 1)) {
+        expect(readable.find(({ amount }) => amount === count)?.side).toBe("right");
+      }
+      expect(samples[last]!.readable.map(({ amount }) => amount)).toEqual([count]);
+    } else {
+      const floor = readableRuns(samples).find(({ cue }) => cue.amount === 2)!.cue;
+      expect(floor.turnEndsAt! - floor.stampsAt).toBe(PREVENTION_MIN_TURN_MS);
+    }
+    expect(samples.at(-1)!.cues).toEqual([]);
+  });
+
+  it("lets a fading left shield reach the next stamp when a late streak pushes the queue back", () => {
+    const { container } = render(<PreventionShieldLayer />);
+    const show = (amount: number, froms: PreventionCue["froms"] = []) => act(() => usePreventionCues.getState().show({
+      target: { Player: 1 }, hit: amount, holdMs: HOLD_MS, at: { x: 200, y: 200 }, underBar: true,
+      amount, froms, size: 76, sideBySide: true, speed: 1,
+    }));
+    for (const amount of [1, 2, 3, 4, 5]) {
+      show(amount);
+      act(() => { vi.advanceTimersByTime(40); });
+    }
+    act(() => { vi.advanceTimersByTime(260); });
+    const before = sampleStore(container, 460).readable.find(({ side }) => side === "left")!;
+    expect(before.amount).toBe(2);
+    show(6, [{ x: 0, y: 0 }]);
+    const after = sampleStore(container, 460).readable.find(({ side }) => side === "left")!;
+    expect([after.id, after.turnEndsAt]).toEqual([before.id, before.turnEndsAt]);
+    act(() => { vi.advanceTimersByTime(179); });
+    expect(readableShields(container).find(({ cue }) => cue.side === "left")?.cue.id).toBe(before.id);
+    act(() => { vi.advanceTimersByTime(1); });
+    expect(readableShields(container).find(({ cue }) => cue.side === "left")?.cue.amount).toBe(3);
   });
 
   it.each([100, 130, 180, 240])("gives each of three hits with streaks its time, %i ms apart", (apart) => {

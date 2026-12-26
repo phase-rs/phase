@@ -18,6 +18,8 @@ export const PREVENTION_FULL_TURNS = 3;
 export const PREVENTION_MIN_TURN_MS = 150;
 /** How much longer the newest shield stands than the last one beside it, at normal speed. */
 const OUTLASTS_MS = 100;
+/** How long two shields glide into their places, at normal speed. */
+export const PREVENTION_GLIDE_MS = 120;
 
 /** One shield over one protected creature or player. */
 export interface PreventionCue {
@@ -44,8 +46,14 @@ export interface PreventionCue {
   sideBySide?: boolean;
   /** Which half it stands on while it shares the spot with another hit's shield: the earlier hit's is on the left. */
   side?: "left" | "right";
+  /** The common glide into the two places, from the older shield's previous spot. */
+  glide?: { at: number; from: "middle" | "right"; ms: number; size: number; barX?: number };
+  /** When this shield's assigned turn ends. */
+  turnEndsAt?: number;
   /** How long it is on screen, when that is not its normal time. */
   lastsMs?: number;
+  /** When its fade starts, measured from its stamp, if the fade needs to linger. */
+  fadeAfterMs?: number;
   speed: number;
   /** How long the shield waits for those before it. */
   waitMs: number;
@@ -55,7 +63,7 @@ export interface PreventionCue {
 
 interface PreventionCueStore {
   cues: PreventionCue[];
-  show: (cue: Omit<PreventionCue, "id" | "waitMs" | "stampsAt" | "side" | "lastsMs">) => void;
+  show: (cue: Omit<PreventionCue, "id" | "waitMs" | "stampsAt" | "side" | "glide" | "turnEndsAt" | "lastsMs" | "fadeAfterMs">) => void;
   /** The shield stamps: it takes the place of every one before it on its target, but not of the other hit's beside it. */
   stamp: (id: number) => void;
   remove: (id: number) => void;
@@ -79,37 +87,56 @@ export const usePreventionCues = create<PreventionCueStore>((set) => ({
     const lands = now + streakMs;
     const placed = (stampsAt: number, beside: readonly PreventionCue[], side?: PreventionCue["side"]): PreventionCue => {
       const lifeMs = PREVENTION_SHIELD_MS * cue.speed;
-      const ends = beside.map((other) => other.stampsAt + (other.lastsMs ?? lifeMs) + OUTLASTS_MS * cue.speed);
+      const ends = beside.map((other) => other.stampsAt + (other.lastsMs ?? PREVENTION_SHIELD_MS * other.speed) + OUTLASTS_MS * cue.speed);
       return { ...cue, id: (nextId += 1), waitMs: stampsAt - streakMs - now, stampsAt, side, lastsMs: Math.max(lifeMs, ...ends.map((end) => end - stampsAt)) };
     };
     if (own.length) {
       const stampsAt = Math.max(lands, ...own.map((other) => other.stampsAt + other.holdMs));
-      return { cues: [...cues, placed(stampsAt, here.filter(({ side }) => side === "left"), own[0]!.side)] };
+      return { cues: [...cues, { ...placed(stampsAt, here.filter(({ side }) => side === "left"), own[0]!.side), glide: own[0]!.glide }] };
     }
-    // Earlier hits' amounts nobody had time to read: they keep their turns, beside this shield or, where two don't fit, before it.
-    // One on the left has to make room now, so it is read only if it already was, not by the time a streak arrives.
-    const unread = here.filter((other) => other.stampsAt + readMs > (other.side === "left" ? now : lands)).sort((a, b) => a.stampsAt - b.stampsAt);
-    if (!unread.length) return { cues: [...cues, placed(lands, [])] };
+    const turnEnd = (other: PreventionCue) => other.turnEndsAt ?? other.stampsAt + PREVENTION_READ_MS * other.speed;
+    // Unread cues stay in hit order, even when a later shield has stamped on the right.
+    const unread = here.filter((other) => turnEnd(other) > now);
+    if (!unread.length) {
+      const kept = lands === now ? cues.filter((other) => !here.includes(other)) : cues;
+      return { cues: [...kept, placed(lands, [])] };
+    }
     const turnMs = unread.length <= PREVENTION_FULL_TURNS
       ? readMs
       : Math.max(PREVENTION_MIN_TURN_MS, PREVENTION_FULL_TURNS * PREVENTION_READ_MS / unread.length) * cue.speed;
     const side = cue.sideBySide ? "left" : undefined;
+    let glide: PreventionCue["glide"];
     let turn = lands;
     const earlier = unread.map((other, index): PreventionCue => {
-      if (index === 0 && other.stampsAt <= lands) {
-        // It is up already: it stays, and moves aside.
-        turn = Math.max(lands, (cue.sideBySide ? lands : other.stampsAt) + turnMs);
-        return { ...other, side };
+      if (index === 0 && other.stampsAt <= lands && (other.side !== "right" || other.stampsAt <= now)) {
+        if (side === "left" && other.side !== "left") {
+          if (other.stampsAt <= now) {
+            glide = { at: now, from: other.side ?? "middle", ms: PREVENTION_GLIDE_MS * cue.speed, size: other.size,
+              barX: other.underBar ? other.at.x : undefined };
+          }
+          const turnEndsAt = (glide ? lands : other.stampsAt) + turnMs;
+          turn = Math.max(lands, turnEndsAt);
+          return { ...other, side, glide, turnEndsAt, fadeAfterMs: undefined, lastsMs: (turnEndsAt - other.stampsAt) / PREVENTION_SHIELD_FADE };
+        }
+        glide = other.glide;
+        const turnEndsAt = turnEnd(other);
+        turn = Math.max(lands, turnEndsAt);
+        const lifeMs = other.lastsMs ?? PREVENTION_SHIELD_MS * other.speed;
+        if (turn < other.stampsAt + lifeMs) return { ...other, turnEndsAt };
+        // A late streak can outlast the fade without changing the turn itself.
+        return { ...other, turnEndsAt, fadeAfterMs: other.fadeAfterMs ?? lifeMs * PREVENTION_SHIELD_FADE, lastsMs: turn - other.stampsAt + 1 };
       }
       const stampsAt = turn;
       turn += turnMs;
-      return { ...other, id: (nextId += 1), froms: [], waitMs: stampsAt - now, stampsAt, side, lastsMs: turnMs / PREVENTION_SHIELD_FADE };
+      return { ...other, id: (nextId += 1), froms: [], waitMs: stampsAt - now, stampsAt, side, glide: undefined, turnEndsAt: turn, fadeAfterMs: undefined, lastsMs: turnMs / PREVENTION_SHIELD_FADE };
     });
+    const leftStampsNow = earlier[0]?.side === "left" && earlier[0].stampsAt <= now;
     return { cues: [
-      // One already read makes room on the left at once.
-      ...cues.filter((other) => !unread.includes(other) && !(other.side === "left" && here.includes(other))),
+      // A finished left turn stays until its replacement can take the spot.
+      ...cues.filter((other) => !unread.includes(other) && !(here.includes(other)
+        && ((other.side === "left" && leftStampsNow) || (other.side === "right" && lands === now)))),
       ...earlier,
-      cue.sideBySide ? placed(lands, earlier, "right") : placed(turn, []),
+      cue.sideBySide ? { ...placed(lands, earlier, "right"), glide } : placed(turn, []),
     ] };
   }),
   stamp: (id) => set(({ cues }) => {
