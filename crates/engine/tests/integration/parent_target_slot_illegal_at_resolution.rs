@@ -189,11 +189,7 @@ fn goblin_welder_does_not_return_an_artifact_card_exiled_in_response() {
         .add_creature_to_graveyard(P1, "Scrap", 0, 1)
         .as_artifact()
         .id();
-    // The response must NOT be named "Exile": `normalize_card_name_refs` rewrites
-    // every occurrence of a card's own name to `~`, and "exile" is not one of the
-    // masked keyword actions, so a card named "Exile" parses its own verb away
-    // ("~ target card from a graveyard") and resolves as an inert
-    // `Effect::Unimplemented` — leaving the target legal and this row vacuous.
+    // Use a graveyard-exile response to invalidate the Welder target.
     let purge = scenario
         .add_spell_to_hand_from_oracle(P1, "Purge", true, EXILE_FROM_GRAVEYARD)
         .id();

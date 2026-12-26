@@ -416,21 +416,20 @@ test("a hand card ignores a pointer passing across it", async ({ page }) => {
   });
   // Dispatched in one task, so no host is slow enough to turn the crossing into
   // a rest. The mouse events are what an ungated card would answer.
-  const point = (target: typeof card, leave: boolean) => target.evaluate((node, leave) => {
+  const cross = (target: typeof card) => target.evaluate((node) => {
     const rect = node.getBoundingClientRect();
     const init = { bubbles: true, pointerType: "mouse", clientX: rect.x + rect.width / 2 };
     node.dispatchEvent(new PointerEvent("pointerover", { ...init, clientY: rect.top + 4 }));
     node.dispatchEvent(new MouseEvent("mouseover", { ...init, clientY: rect.top + 4 }));
-    if (!leave) return;
     for (const step of [1, 2, 3]) {
       node.dispatchEvent(new PointerEvent("pointermove", { ...init, clientY: rect.top + 4 + 30 * step }));
     }
     node.dispatchEvent(new PointerEvent("pointerout", init));
     node.dispatchEvent(new MouseEvent("mouseout", init));
-  }, leave);
+  });
 
   // Across the card and off it, as a reach for the bar goes.
-  await point(card, true);
+  await cross(card);
   await page.waitForTimeout(600);
   expect((await card.boundingBox())!.y).toBeCloseTo(box.y, 0);
   await expect(page.locator("[data-card-preview]")).toHaveCount(0);
@@ -441,13 +440,26 @@ test("a hand card ignores a pointer passing across it", async ({ page }) => {
   await expect.poll(preview).toContain("Island");
 
   // With that preview open, crossing a second card changes nothing, then or later.
-  await point(other, true);
+  await cross(other);
   await page.waitForTimeout(600);
   expect(await preview()).toContain("Island");
   expect(await preview()).not.toContain("Forest");
 
-  // A pointer that stays on the second card does switch it.
-  await point(other, false);
+  // The tilted face need not cover the top centre of its bounding box.
+  // Move once to an exposed point and let the pointer rest there.
+  const landing = await other.evaluate((node) => {
+    const box = (node.querySelector("[data-hand-card-face]") ?? node).getBoundingClientRect();
+    for (const row of [0.25, 0.15, 0.35, 0.45]) {
+      for (const column of [0.5, 0.75, 0.25]) {
+        const x = Math.round(box.left + box.width * column);
+        const y = Math.round(box.top + box.height * row);
+        const hit = document.elementFromPoint(x, y);
+        if (hit && node.contains(hit)) return { x, y };
+      }
+    }
+    throw new Error("Could not find an exposed point on Forest");
+  });
+  await page.mouse.move(landing.x, landing.y);
   await expect.poll(preview).toContain("Forest");
 });
 
