@@ -38,9 +38,9 @@ use crate::types::ability::{
     AttackedYouScope, CardTypeSetSource, CastManaObjectScope, CastManaSpentMetric,
     CommanderOwnership, Comparator, ControllerRef, CountScope, DamageChannel, DamageGroupKey,
     DamageKindFilter, EffectOutcomeSignal, FilterProp, NumberQuality, ObjectProperty, ObjectScope,
-    Parity, PlayerFilter, PlayerRelation, PlayerScope, PropertyAggregate, PtStat, PtValueScope,
-    QuantityExpr, QuantityRef, SharedQuality, SharedQualityRelation, StaticCondition, TargetFilter,
-    TrackedAnaphorSource, TypeFilter, TypedFilter, ZoneRef,
+    Parity, PlayerFilter, PlayerRelation, PlayerScope, PossessionAxis, PropertyAggregate, PtStat,
+    PtValueScope, QuantityExpr, QuantityRef, SharedQuality, SharedQualityRelation, StaticCondition,
+    TargetFilter, TrackedAnaphorSource, TypeFilter, TypedFilter, ZoneRef,
 };
 use crate::types::card_type::CoreType;
 use crate::types::counter::CounterMatch;
@@ -4955,15 +4955,15 @@ pub(crate) fn parse_anaphoric_player_counter_absence(
 }
 
 /// Parse "they have exactly N [or exactly M ...] cards in hand" and
-/// "they control N or more [type]" for scoped-player unless/if gates
-/// (Skullcage, Furnace Punisher class). "They" binds to
+/// "they control/own N or more [type]" for scoped-player unless/if gates
+/// (Skullcage, Furnace Punisher, Etrata, the Silencer class). "They" binds to
 /// `PlayerScope::ScopedPlayer` — the relative-player slot established by
 /// trigger `relative_player_scope` / event-player context for per-player
 /// damage and punishment riders.
 fn parse_they_scoped_player_conditions(input: &str) -> OracleResult<'_, StaticCondition> {
     alt((
         parse_they_hand_size_exact_disjunction,
-        parse_they_control_count_ge,
+        parse_they_possess_count_ge,
     ))
     .parse(input)
 }
@@ -4999,9 +4999,15 @@ fn parse_they_hand_size_exact_disjunction(input: &str) -> OracleResult<'_, Stati
     Ok((rest, condition))
 }
 
-fn parse_they_control_count_ge(input: &str) -> OracleResult<'_, StaticCondition> {
-    let (rest, _) = terminated(
-        controller_phrase_among(&[ControllerPhrase::THEY_CONTROL]),
+fn parse_they_possess_count_ge(input: &str) -> OracleResult<'_, StaticCondition> {
+    let (rest, possession) = terminated(
+        alt((
+            value(
+                PossessionAxis::Controller,
+                controller_phrase_among(&[ControllerPhrase::THEY_CONTROL]),
+            ),
+            value(PossessionAxis::Owner, tag("they own")),
+        )),
         tag(" "),
     )
     .parse(input)?;
@@ -5014,7 +5020,22 @@ fn parse_they_control_count_ge(input: &str) -> OracleResult<'_, StaticCondition>
             nom::error::ErrorKind::Fail,
         )));
     }
-    let filter = inject_controller(filter, ControllerRef::ScopedPlayer);
+    let filter = match possession {
+        PossessionAxis::Controller => inject_controller(filter, ControllerRef::ScopedPlayer),
+        // CR 108.3 + CR 109.4: a card neither on the battlefield nor on the
+        // stack has an owner but no controller. CR 108.2b: a token isn't a
+        // card. Battlefield and compound populations are declined.
+        PossessionAxis::Owner => match filter {
+            TargetFilter::Typed(_)
+                if filter
+                    .extract_in_zone()
+                    .is_some_and(|zone| zone != Zone::Battlefield) =>
+            {
+                add_owned_with_props(filter, ControllerRef::ScopedPlayer, &[FilterProp::NonToken])
+            }
+            _ => return Err(oracle_err(input)),
+        },
+    };
     let consumed = remainder.as_ptr() as usize - input.as_ptr() as usize;
     Ok((
         &input[consumed..],
@@ -14116,7 +14137,7 @@ mod tests {
     #[test]
     fn they_control_count_ge_marker() {
         let (rest, condition) =
-            parse_they_control_count_ge("they control three or more creatures").unwrap();
+            parse_they_possess_count_ge("they control three or more creatures").unwrap();
         assert_eq!(rest, "");
         assert_eq!(
             condition,
@@ -14138,8 +14159,54 @@ mod tests {
         );
         for declined in NOT_THEY_CONTROL {
             assert!(
-                parse_they_control_count_ge(&format!("{declined} three or more creatures"))
+                parse_they_possess_count_ge(&format!("{declined} three or more creatures"))
                     .is_err(),
+                "{declined:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn they_own_count_ge() {
+        const TAIL: &str = "exiled cards with hit counters on them";
+        for (threshold, n) in [("three or more", 3), ("at least two", 2)] {
+            let text = format!("they own {threshold} {TAIL}");
+            let (rest, condition) = parse_inner_condition(&text).unwrap();
+            assert_eq!(rest, "");
+            assert_eq!(
+                condition,
+                StaticCondition::QuantityComparison {
+                    lhs: QuantityExpr::Ref {
+                        qty: QuantityRef::ObjectCount {
+                            filter: TargetFilter::Typed(TypedFilter::card().properties(vec![
+                                FilterProp::InZone { zone: Zone::Exile },
+                                FilterProp::Counters {
+                                    counters: CounterMatch::OfType(
+                                        crate::types::counter::parse_counter_type("hit")
+                                    ),
+                                    comparator: Comparator::GE,
+                                    count: QuantityExpr::Fixed { value: 1 },
+                                },
+                                FilterProp::Owned {
+                                    controller: ControllerRef::ScopedPlayer,
+                                },
+                                FilterProp::NonToken,
+                            ])),
+                        },
+                    },
+                    comparator: Comparator::GE,
+                    rhs: QuantityExpr::Fixed { value: n },
+                }
+            );
+        }
+        for declined in [
+            "they own three or more creatures".to_string(),
+            "they own three or more exiled artifacts and creatures".to_string(),
+            format!("you own three or more {TAIL}"),
+            format!("that player owns three or more {TAIL}"),
+        ] {
+            assert!(
+                parse_they_possess_count_ge(&declined).is_err(),
                 "{declined:?}"
             );
         }

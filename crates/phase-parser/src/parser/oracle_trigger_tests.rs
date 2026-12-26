@@ -54645,3 +54645,79 @@ fn card_subjects_and_from_anywhere_keep_unrestricted_origin() {
         "graveyard leg must keep InZone Graveyard, got {tf:?}"
     );
 }
+
+fn linked_shares_quality_condition(
+    quality: SharedQuality,
+    reference: TargetFilter,
+) -> TriggerCondition {
+    TriggerCondition::EventObjectMatchesFilter {
+        filter: TargetFilter::Typed(TypedFilter::card().properties(vec![
+            FilterProp::SharesQuality {
+                quality,
+                reference: Some(Box::new(reference)),
+                relation: crate::types::ability::SharedQualityRelation::Shares,
+            },
+        ])),
+    }
+}
+
+/// CR 603.4 + CR 607.2a (#12435): the leading guard is hoisted onto both halves
+/// of "play a land or cast a spell" and reads the linked exile.
+#[test]
+fn leading_shares_card_type_guard_is_hoisted_on_both_halves() {
+    let defs = parse_trigger_lines(
+        "Whenever you play a land or cast a spell, if it shares a card type with the exiled card, create a 1/1 white Human creature token.",
+        "Cemetery Protector",
+    );
+    assert_eq!(defs.len(), 2);
+    let expected =
+        linked_shares_quality_condition(SharedQuality::CardType, TargetFilter::ExiledBySource);
+    for def in &defs {
+        assert_eq!(def.condition.as_ref(), Some(&expected));
+        let execute = def.execute.as_ref().expect("effect survives");
+        assert!(matches!(*execute.effect, Effect::Token { .. }));
+        assert!(execute.condition.is_none());
+    }
+}
+
+/// CR 603.4: the same guard with another quality and a self reference.
+#[test]
+fn leading_shares_creature_type_guard_is_hoisted() {
+    let defs = parse_trigger_lines(
+        "Whenever a creature enters the battlefield under your control, if it shares a creature type with Plane-Merge Elf, creatures you control get +1/+1 until end of turn.",
+        "Plane-Merge Elf",
+    );
+    assert_eq!(defs.len(), 1);
+    let expected =
+        linked_shares_quality_condition(SharedQuality::CreatureType, TargetFilter::SelfRef);
+    assert_eq!(defs[0].condition.as_ref(), Some(&expected));
+    let execute = defs[0].execute.as_ref().expect("effect survives");
+    assert!(matches!(*execute.effect, Effect::PumpAll { .. }));
+    assert!(execute.condition.is_none());
+}
+
+/// A reference the shared-quality grammar cannot read leaves the text unhoisted.
+#[test]
+fn leading_shares_quality_guard_with_unread_reference_declines() {
+    let defs = parse_trigger_lines(
+        "Whenever you play a land or cast a spell, if it shares a mana value with one or more uncrossed digits in the chosen number, cross out one of those digits and draw a card. Then if all ten digits are crossed out, you win the game.",
+        "Duelists' Convocation International",
+    );
+    assert_eq!(defs.len(), 2);
+    for def in &defs {
+        assert!(def.condition.is_none(), "got {:?}", def.condition);
+        assert!(format!("{:?}", def.execute).contains("Unimplemented"));
+    }
+}
+
+/// CR 608.2c: an "if it shares" that follows an instruction stays on the effect.
+#[test]
+fn trailing_shares_quality_condition_is_not_hoisted() {
+    let defs = parse_trigger_lines(
+        "Whenever another permanent you control enters, look at the top card of your library. If it shares a card type with that permanent, you may reveal that card and put it into your hand.",
+        "Amareth, the Lustrous",
+    );
+    assert_eq!(defs.len(), 1);
+    assert!(defs[0].condition.is_none());
+    assert!(format!("{:?}", defs[0].execute).contains("LastRevealed"));
+}

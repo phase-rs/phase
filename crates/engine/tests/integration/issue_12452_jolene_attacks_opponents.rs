@@ -61,6 +61,13 @@ fn declare(runner: &mut GameRunner, attacker: PlayerId, attacks: &[(ObjectId, At
     runner
         .declare_attackers(attacks)
         .expect("declare attackers");
+    // CR 805.10b: a teammate who can still act on the team's declaration is
+    // prompted next; an empty share leaves `attacks` as the whole declaration.
+    while let WaitingFor::DeclareAttackers { .. } = &runner.state().waiting_for {
+        runner
+            .declare_attackers(&[])
+            .expect("teammate stages an empty share");
+    }
     order_triggers(runner);
     assert_eq!(
         runner

@@ -27541,10 +27541,12 @@ fn finalize_mana_payment_with_resume(
             return Ok(state.waiting_for.clone());
         }
         validate_deferred_spell_costs_at_commit(state, player, &pending)?;
-        let pending_distribution = pending
-            .distribute
-            .clone()
-            .filter(|_| pending.ability.distribution.is_none());
+        // CR 601.2d: a division is announced among one or more targets, so a spell
+        // announced with none (CR 601.2c) has no division to ask for.
+        let pending_distribution = pending.distribute.clone().filter(|_| {
+            pending.ability.distribution.is_none()
+                && !super::ability_utils::distribution_targets(&pending.ability).is_empty()
+        });
         // CR 601.2h: The deferred-sacrifice branch settles the other costs
         // before the sacrifice can pause. Distribution has its own continuation.
         if pending.deferred_sacrificed_permanents.is_empty() || pending_distribution.is_some() {
@@ -27575,9 +27577,11 @@ fn finalize_mana_payment_with_resume(
             pending.cost.clone()
         };
 
-        // NOTE: This branch is provably unreachable for every currently-implemented
-        // distribute-unit + {X}-cost card (Fireball and siblings) — the CR 601.2c/d
-        // gate in `ability_utils::ability_distribution_pool_needs_chosen_x` (added by
+        // NOTE: A spell with no targets has nothing to divide and takes the normal path
+        // below. With targets, this branch is provably unreachable for every
+        // currently-implemented distribute-unit + {X}-cost card (Fireball and siblings)
+        // — the CR 601.2c/d gate in
+        // `ability_utils::ability_distribution_pool_needs_chosen_x` (added by
         // issue #2856) forces `WaitingFor::ChooseXValue` before target selection
         // whenever the divided amount is `Effect::DealDamage`/`Effect::PutCounter`
         // with an unresolved X reference, which makes `chosen_x` always already set
@@ -27675,7 +27679,7 @@ fn finalize_mana_payment_with_resume(
 
             // CR 601.2d: "divided evenly, rounded down" — EvenSplitDamage bypasses
             // interactive distribution. Remainder is intentionally lost per Oracle text.
-            if unit == DistributionUnit::EvenSplitDamage && !targets.is_empty() {
+            if unit == DistributionUnit::EvenSplitDamage {
                 let num = targets.len() as u32;
                 let per_target = x_value / num;
                 let distribution: Vec<_> =
@@ -28029,10 +28033,12 @@ pub fn finalize_mana_payment_with_phyrexian_choices(
             return Ok(state.waiting_for.clone());
         }
         validate_deferred_spell_costs_at_commit(state, player, &pending)?;
-        let pending_distribution = pending
-            .distribute
-            .clone()
-            .filter(|_| pending.ability.distribution.is_none());
+        // CR 601.2d: a division is announced among one or more targets, so a spell
+        // announced with none (CR 601.2c) has no division to ask for.
+        let pending_distribution = pending.distribute.clone().filter(|_| {
+            pending.ability.distribution.is_none()
+                && !super::ability_utils::distribution_targets(&pending.ability).is_empty()
+        });
         // CR 601.2h: The deferred-sacrifice branch settles the other costs
         // before the sacrifice can pause. Distribution has its own continuation.
         if pending.deferred_sacrificed_permanents.is_empty() || pending_distribution.is_some() {
@@ -28063,9 +28069,11 @@ pub fn finalize_mana_payment_with_phyrexian_choices(
             pending.cost.clone()
         };
 
-        // NOTE: This branch is provably unreachable for every currently-implemented
-        // distribute-unit + {X}-cost card (Fireball and siblings) — the CR 601.2c/d
-        // gate in `ability_utils::ability_distribution_pool_needs_chosen_x` (added by
+        // NOTE: A spell with no targets has nothing to divide and takes the normal path
+        // below. With targets, this branch is provably unreachable for every
+        // currently-implemented distribute-unit + {X}-cost card (Fireball and siblings)
+        // — the CR 601.2c/d gate in
+        // `ability_utils::ability_distribution_pool_needs_chosen_x` (added by
         // issue #2856) forces `WaitingFor::ChooseXValue` before target selection
         // whenever the divided amount is `Effect::DealDamage`/`Effect::PutCounter`
         // with an unresolved X reference, which makes `chosen_x` always already set
@@ -28156,7 +28164,7 @@ pub fn finalize_mana_payment_with_phyrexian_choices(
                 .clone_from(&pending.deferred_exiled_objects);
             pending_resumed.deferred_life_gain_cost = pending.deferred_life_gain_cost.clone();
 
-            if unit == DistributionUnit::EvenSplitDamage && !targets.is_empty() {
+            if unit == DistributionUnit::EvenSplitDamage {
                 let num = targets.len() as u32;
                 let per_target = x_value / num;
                 let distribution: Vec<_> =

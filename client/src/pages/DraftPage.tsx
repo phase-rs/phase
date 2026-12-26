@@ -996,7 +996,7 @@ export function DraftPage() {
               onPreferencesChange: handleWorkspacePreferencesChange,
               onAddBasicLand: (name, stack) => useDraftStore.getState().addBasicLand(name, stack),
               onRemoveBasicLand: (name) => useDraftStore.getState().removeBasicLand(name),
-              onAutoSuggestDeck: () => useDraftStore.getState().autoSuggestDeck(),
+              onAutoSuggestDeck: (arrange) => useDraftStore.getState().autoSuggestDeck(arrange),
               onAutoSuggestLands: () => useDraftStore.getState().autoSuggestLands(),
               onSubmitDeck: (commanders, companion) => useDraftStore.getState().submitDeck(commanders, companion),
               onCardHover: setHoveredCard,

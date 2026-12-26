@@ -1368,6 +1368,9 @@ mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: rep,
             valid_attacker_ids: vec![bear],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![AttackTarget::Player(PlayerId(2))],
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),
@@ -1513,6 +1516,9 @@ mod tests {
                 WaitingFor::DeclareAttackers {
                     player: ally,
                     valid_attacker_ids: Vec::new(),
+                    declarer_valid_attacker_ids: vec![],
+                    valid_attacker_ids_by_owner: Default::default(),
+                    reopened_reason: None,
                     valid_attack_targets: Vec::new(),
                     valid_attack_targets_by_attacker: None,
                     attacker_constraints: Default::default(),
@@ -1627,6 +1633,9 @@ mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: p0,
             valid_attacker_ids: Vec::new(),
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: Vec::new(),
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),
