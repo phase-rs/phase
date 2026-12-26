@@ -51,17 +51,33 @@ it("clears the Stop notice when another game session replaces the run", async ()
   expect(notice()).toBeNull();
 });
 
-it("keeps the Stop retry notice after a later failed pass until the recovered run ends", async () => {
+it("shows a later failed pass and restores the Stop notice during reconnect", async () => {
   await failStop();
   const original = notice();
   const failure = new AdapterError(AdapterErrorCode.ACTION_OUTCOME_UNKNOWN, "Pass reply lost", true);
   // Report the later pass failure through the same dispatch error entry point
   // used by the game loop, even when this board has no remaining pass offer.
   reportActionError(failure, { type: "PassPriority" });
-  expect(notice()).toBe(original);
+  const laterError = notice();
+  expect(laterError).toMatchObject({ description: failure.message });
   useGameStore.setState({ gameState: null, viewerInteraction: null });
+  expect(notice()).toBe(laterError);
+  useAppNotificationStore.getState().clearNotification(laterError ?? undefined);
   expect(notice()).toBe(original);
   useGameStore.setState({ gameState: { ...running, auto_pass: {} }, viewerInteraction: null });
+  expect(notice()).toBeNull();
+});
+
+it("keeps the later error visible when the run ends while the Stop notice is hidden", async () => {
+  await failStop();
+  const failure = new AdapterError(AdapterErrorCode.ACTION_OUTCOME_UNKNOWN, "Pass reply lost", true);
+  reportActionError(failure, { type: "PassPriority" });
+  const laterError = notice();
+  expect(laterError).toMatchObject({ description: failure.message });
+
+  useGameStore.setState({ gameState: { ...running, auto_pass: {} }, viewerInteraction: null });
+  expect(notice()).toBe(laterError);
+  useAppNotificationStore.getState().clearNotification(laterError ?? undefined);
   expect(notice()).toBeNull();
 });
 

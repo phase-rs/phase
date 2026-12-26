@@ -845,11 +845,10 @@ export function reportActionError(err: unknown, action?: GameAction, stopRun?: S
     };
     useAppNotificationStore.getState().showNotification(notification);
     const stopWatchingGame = useGameStore.subscribe((state) => {
-      const toast = useAppNotificationStore.getState();
-      if (toast.notification === notification && !stillRunning(state)) toast.clearNotification();
+      if (!stillRunning(state)) useAppNotificationStore.getState().clearNotification(notification);
     });
-    const stopWatchingToast = useAppNotificationStore.subscribe(({ notification: visible }) => {
-      if (visible === notification) return;
+    const stopWatchingToast = useAppNotificationStore.subscribe(({ notification: visible, suspendedNotification }) => {
+      if (visible === notification || suspendedNotification === notification) return;
       stopWatchingGame();
       stopWatchingToast();
     });
