@@ -3247,6 +3247,15 @@ fn ai_seat_blocks(
 /// priority, and the AI answers any other prompt, such as how to divide combat damage. Returns
 /// the source of every spell and ability that was on the stack meanwhile.
 fn play_until(runner: &mut GameRunner, phase: Phase) -> Vec<ObjectId> {
+    play_with_answers(runner, phase, |_| None)
+}
+
+/// [`play_until`], but the AI answers only the prompts for which `answer` has nothing.
+fn play_with_answers(
+    runner: &mut GameRunner,
+    phase: Phase,
+    answer: impl Fn(&GameState) -> Option<GameAction>,
+) -> Vec<ObjectId> {
     let config = create_config(AiDifficulty::Medium, Platform::Native);
     let mut rng = SmallRng::seed_from_u64(314);
     let mut sources = HashMap::new();
@@ -3267,7 +3276,8 @@ fn play_until(runner: &mut GameRunner, phase: Phase) -> Vec<ObjectId> {
         let player = waiting_for
             .acting_player()
             .unwrap_or_else(|| panic!("one player must answer {waiting_for:?}"));
-        let answer = choose_action(state, player, &config, &mut rng)
+        let answer = answer(state)
+            .or_else(|| choose_action(state, player, &config, &mut rng))
             .unwrap_or_else(|| panic!("{player:?} must answer {waiting_for:?}"));
         runner.act(answer).expect("the answer must be legal");
     }
@@ -3282,6 +3292,51 @@ fn combat_with_blocks(state: &GameState, blocks: &[(ObjectId, ObjectId)]) -> Gam
         .expect("the block must be legal");
     play_until(&mut runner, Phase::EndCombat);
     runner
+}
+
+/// Declares `blocks` on a copy of `state` and plays combat out, with `answer` as in
+/// [`play_with_answers`]. Returns whether each of `players` loses the game in that combat.
+fn who_loses<const N: usize>(
+    state: &GameState,
+    blocks: &[(ObjectId, ObjectId)],
+    answer: impl Fn(&GameState) -> Option<GameAction>,
+    players: [PlayerId; N],
+) -> [bool; N] {
+    let mut runner = GameRunner::from_state(state.clone());
+    runner
+        .declare_blockers(blocks)
+        .expect("the block must be legal");
+    play_with_answers(&mut runner, Phase::EndCombat, answer);
+    players.map(|player| runner.state().players[player.0 as usize].is_eliminated)
+}
+
+/// Every trigger targets `victim` if it can. The player who orders triggers takes the order that
+/// the engine offers, or the opposite one if `reversed`, and does what they offer if `accept`.
+fn use_triggers(
+    victim: PlayerId,
+    reversed: bool,
+    accept: bool,
+) -> impl Fn(&GameState) -> Option<GameAction> {
+    let choices = [
+        GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(victim)),
+        },
+        GameAction::DecideOptionalEffect { accept },
+    ];
+    move |state| {
+        if let WaitingFor::OrderTriggers { triggers, .. } = &state.waiting_for {
+            let mut order: Vec<usize> = (0..triggers.len()).collect();
+            if reversed {
+                order.reverse();
+            }
+            return Some(GameAction::OrderTriggers { order });
+        }
+        let legal = engine::ai_support::legal_actions(state);
+        choices
+            .iter()
+            .find(|&choice| legal.contains(choice))
+            .cloned()
+    }
 }
 
 /// What a declaration does in the rest of the turn. A greater one means that the watched
@@ -3348,6 +3403,14 @@ const HELIOD_BOARD: [&str; 3] = [
     "Leyline of Sanctity",
     "Leyline of Sanctity",
 ];
+
+/// Puts an instant into P1's hand, and {W}{W} into P1's pool to cast it.
+fn add_white_instant(scenario: &mut GameScenario, name: &str) -> ObjectId {
+    let db = CardDatabase::from_integration_fixture_cached().expect("integration card fixture");
+    let mana = ManaUnit::new(ManaType::White, ObjectId(0), false, vec![]);
+    scenario.with_mana_pool(P1, vec![mana.clone(), mana]);
+    scenario.add_real_card(P1, name, Zone::Hand, &db)
+}
 
 /// Ketramose, the New Dawn is a 4/4 with menace, lifelink and indestructible that can
 /// attack only with seven or more cards in exile. P0 also gets a library to draw from,
@@ -3910,7 +3973,7 @@ fn ai_does_not_keep_a_body_that_an_opponent_can_turn_against_it() {
         .with_life(p2, 3);
     let ketramose = add_ketramose(&mut scenario);
     add_cards(&mut scenario, P0, ["Blood Artist"]);
-    add_cards(
+    let bodies = add_cards(
         &mut scenario,
         p2,
         ["Eager Cadet", "Eager Cadet", "Goblin Piker"],
@@ -3924,11 +3987,19 @@ fn ai_does_not_keep_a_body_that_an_opponent_can_turn_against_it() {
     let blocks = seat_plans_blocks(&mut runner, p2, &[ketramose]);
 
     assert_eq!(blocks.len(), 2, "got {blocks:?}");
+    let all = bodies.map(|id| (id, ketramose));
+    let lose = |blocks, victim| {
+        let answer = use_triggers(victim, false, true);
+        who_loses(runner.state(), blocks, answer, [P1, p2])
+    };
+    assert_eq!(lose(&all, P1), [true, false]);
+    assert_eq!(lose(&all, p2), [false, true]);
+    assert_eq!(lose(&blocks, p2), [false, false]);
 }
 
 /// Both Eager Cadets make P0 lose. Silver Knight kills Goblin Piker in the same combat, and then
-/// P1 may draw a card because of Species Specialist. P1's library is empty, but it doesn't have
-/// to draw.
+/// P1 may draw a card because of Species Specialist. P1's library is empty, so it would lose
+/// (CR 704.5b), but it doesn't have to draw.
 #[test]
 fn ai_keeps_a_winning_gang_when_it_can_decline_to_draw() {
     use engine::types::ability::ChosenAttribute;
@@ -3951,34 +4022,55 @@ fn ai_keeps_a_winning_gang_when_it_can_decline_to_draw() {
     specialist.tapped = true;
     runner.advance_to_combat();
 
-    let attacks = attack_p1(&[doll.0, piker]);
-    let blocks = ai_seat_declares_blocks(&mut runner, &attacks, &[doll.0]);
+    runner
+        .declare_attackers(&attack_p1(&[doll.0, piker]))
+        .expect("both creatures can attack P1");
+
+    let blocks = ai_seat_plans_blocks(&mut runner, &[doll.0]);
 
     assert!(blocks.contains(&(knight, piker)), "got {blocks:?}");
     assert_eq!(blocks_on(&blocks, doll.0), 2, "got {blocks:?}");
+    let lose = |draw| {
+        let answer = use_triggers(P0, false, draw);
+        who_loses(runner.state(), &blocks, answer, [P0, P1])
+    };
+    assert_eq!(lose(false), [true, false]);
+    assert_eq!(lose(true), [false, true]);
 }
 
-/// The damage of both Eager Cadets would make P2 lose, but P1 has 6 life and could lose 3 for
-/// each of them that dies, because of three Blood Artists.
+/// The damage of both Eager Cadets makes P2 lose, but P1 can lose 3 life for each of them that
+/// dies, because of three Blood Artists. At 6 life P1 would lose too (CR 704.5a), so one of them
+/// goes home. At 7 both stay.
 #[test]
 fn ai_does_not_keep_a_body_that_would_make_it_lose_too() {
     let p2 = PlayerId(2);
-    let mut scenario = GameScenario::new_n_player(3, 42);
-    scenario
-        .at_phase(Phase::PreCombatMain)
-        .with_life(P1, 6)
-        .with_life(p2, 2);
-    let doll = add_stuffy_doll(&mut scenario, 1);
-    add_cards(&mut scenario, P0, ["Blood Artist"; 3]);
-    add_cards(&mut scenario, P1, ["Eager Cadet"; 2]);
-    let mut runner = scenario.build();
-    enchant_stuffy_doll(&mut runner, &doll, p2);
-    runner.advance_to_combat();
+    for (life, expected) in [(6, 1), (7, 2)] {
+        let mut scenario = GameScenario::new_n_player(3, 42);
+        scenario
+            .at_phase(Phase::PreCombatMain)
+            .with_life(P1, life)
+            .with_life(p2, 2);
+        let doll = add_stuffy_doll(&mut scenario, 1);
+        add_cards(&mut scenario, P0, ["Blood Artist"; 3]);
+        let cadets = add_cards(&mut scenario, P1, ["Eager Cadet"; 2]);
+        let mut runner = scenario.build();
+        enchant_stuffy_doll(&mut runner, &doll, p2);
+        runner.advance_to_combat();
+        runner
+            .declare_attackers(&attack_p1(&[doll.0]))
+            .expect("Stuffy Doll can attack P1");
 
-    let blocks = ai_seat_blocks(&mut runner, &attack_p1(&[doll.0]), &[doll.0]);
+        let blocks = ai_seat_plans_blocks(&mut runner, &[doll.0]);
 
-    assert_eq!(blocks.len(), 1, "got {blocks:?}");
-    assert!(!runner.state().players[1].is_eliminated);
+        assert_eq!(blocks.len(), expected, "at {life} life: {blocks:?}");
+        let both = cadets.map(|id| (id, doll.0));
+        let lose = |blocks| {
+            let answer = use_triggers(P1, false, true);
+            who_loses(runner.state(), blocks, answer, [P1, p2])
+        };
+        assert_eq!(lose(&both), [life == 6, true], "at {life} life");
+        assert_eq!(lose(&both[..1]), [false, false], "at {life} life");
+    }
 }
 
 /// With one Eager Cadet more P0 could lose, but it can avoid it with another card. Deathgreeter
@@ -3990,10 +4082,11 @@ fn ai_does_not_keep_a_body_that_would_make_it_lose_too() {
 fn ai_does_not_keep_a_body_for_a_loss_that_an_opponent_can_avoid() {
     use engine::types::ability::ChosenAttribute;
 
-    for (card, strengths, drums, p0_life, p1_life, cadets) in [
-        ("Deathgreeter", 1, false, 2, 40, 2),
-        ("Blood Artist", 2, true, 3, 3, 3),
-        ("Species Specialist", 1, false, 40, 40, 2),
+    // P0 avoids the loss if it reverses the order of its triggers, or if it doesn't draw.
+    for (card, strengths, drums, p0_life, p1_life, cadets, avoid) in [
+        ("Deathgreeter", 1, false, 2, 40, 2, (true, true)),
+        ("Blood Artist", 2, true, 3, 3, 3, (true, true)),
+        ("Species Specialist", 1, false, 40, 40, 2, (false, false)),
     ] {
         let mut scenario = combat_scenario(p1_life);
         scenario
@@ -4004,9 +4097,9 @@ fn ai_does_not_keep_a_body_for_a_loss_that_an_opponent_can_avoid() {
         if drums {
             add_cards(&mut scenario, P0, ["Goblin War Drums"]);
         }
-        for _ in 0..cadets {
-            add_cards(&mut scenario, P1, ["Eager Cadet"]);
-        }
+        let gang: Vec<_> = (0..cadets)
+            .flat_map(|_| add_cards(&mut scenario, P1, ["Eager Cadet"]))
+            .collect();
         let mut runner = scenario.build();
         enchant_stuffy_doll(&mut runner, &doll, P0);
         let other = runner.state_mut().objects.get_mut(&other);
@@ -4016,9 +4109,21 @@ fn ai_does_not_keep_a_body_for_a_loss_that_an_opponent_can_avoid() {
         other.entered_battlefield_turn = Some(0);
         runner.advance_to_combat();
 
-        let blocks = ai_seat_declares_blocks(&mut runner, &attack_p1(&[doll.0]), &[doll.0]);
+        runner
+            .declare_attackers(&attack_p1(&[doll.0]))
+            .expect("Stuffy Doll can attack P1");
+
+        let blocks = ai_seat_plans_blocks(&mut runner, &[doll.0]);
 
         assert_eq!(blocks.len(), cadets - 1, "{card}: {blocks:?}");
+        let all: Vec<_> = gang.iter().map(|&id| (id, doll.0)).collect();
+        let lose = |blocks: &[_], (reversed, accept)| {
+            let answer = use_triggers(P1, reversed, accept);
+            who_loses(runner.state(), blocks, answer, [P0, P1])
+        };
+        assert_eq!(lose(&all, (false, true)), [true, false], "{card}");
+        assert_eq!(lose(&all, avoid), [false, p1_life == 3], "{card}");
+        assert_eq!(lose(&blocks, (false, true)), [false, false], "{card}");
     }
 }
 
@@ -4423,6 +4528,26 @@ fn ai_keeps_a_gang_when_becoming_blocked_gives_the_attacker_trample() {
     }
 }
 
+/// Combat goes on until P1 divides the damage of one hit as `shares` says (CR 702.22j).
+fn p1_divides_one_hit(runner: &mut GameRunner, shares: impl IntoIterator<Item = (ObjectId, u32)>) {
+    use engine::types::game_state::CombatDamageAssignmentMode;
+
+    runner.combat_damage();
+    let waiting = &runner.state().waiting_for;
+    assert!(
+        matches!(waiting, WaitingFor::AssignCombatDamage { player: P1, .. }),
+        "P1 must divide the damage, got {waiting:?}"
+    );
+    runner
+        .act(GameAction::AssignCombatDamage {
+            mode: CombatDamageAssignmentMode::Normal,
+            assignments: shares.into_iter().filter(|to| to.1 > 0).collect(),
+            trample_damage: 0,
+            controller_damage: 0,
+        })
+        .expect("P1 can divide the damage as it chooses");
+}
+
 /// The AI blocks `attacker` with some of the creatures in `gang`, and then P1 divides its damage
 /// among them (CR 702.22j). The number next to each creature is the damage that P1 gives it, or
 /// `None` if the AI has to send it home. Returns how many of them die.
@@ -4431,8 +4556,6 @@ fn deaths_when_p1_divides_the_damage(
     attacker: ObjectId,
     gang: &[(ObjectId, &str, Option<u32>)],
 ) -> usize {
-    use engine::types::game_state::CombatDamageAssignmentMode;
-
     let blocks = ai_seat_declares_blocks(runner, &attack_p1(&[attacker]), &[attacker]);
     let mut names = [vec![], vec![]];
     for &(id, name, damage) in gang {
@@ -4445,26 +4568,9 @@ fn deaths_when_p1_divides_the_damage(
     }
     assert_eq!(names[0], names[1]);
 
-    runner.combat_damage();
     if blocks.len() > 1 {
-        let waiting = &runner.state().waiting_for;
-        assert!(
-            matches!(waiting, WaitingFor::AssignCombatDamage { player: P1, .. }),
-            "P1 must divide the damage, got {waiting:?}"
-        );
         let given = |&(id, _, damage): &(ObjectId, &str, Option<u32>)| Some((id, damage?));
-        runner
-            .act(GameAction::AssignCombatDamage {
-                mode: CombatDamageAssignmentMode::Normal,
-                assignments: gang
-                    .iter()
-                    .filter_map(given)
-                    .filter(|to| to.1 > 0)
-                    .collect(),
-                trample_damage: 0,
-                controller_damage: 0,
-            })
-            .expect("P1 can divide the damage as it chooses");
+        p1_divides_one_hit(runner, gang.iter().filter_map(given));
     }
     play_until(runner, Phase::EndCombat);
     let dead = gang.iter().filter(|body| !on_battlefield(runner, body.0));
@@ -4684,34 +4790,219 @@ fn ai_keeps_a_banding_gang_only_if_that_saves_a_creature() {
     }
 }
 
+/// CR 615.7: Healing Salve prevents 3 of the damage that Heliod's two hits would deal to a
+/// creature, not 3 of each. If only Kjeldoran Escort has one, the two blockers can take 8 of his
+/// 10 damage. If Axebane Beast has one too, they can take 11. Test of Faith also gives the Escort
+/// a +1/+1 counter for each 1 damage that it prevents, so the Escort can take more of the second
+/// hit (CR 615.5).
+#[test]
+fn ai_counts_a_shield_once_for_the_two_hits_of_a_double_striker() {
+    let [beast, escort] = [0, 1];
+    let salve = "Healing Salve";
+    for (spells, hits) in [
+        (vec![(salve, escort)], None),
+        (
+            vec![(salve, escort), (salve, beast)],
+            Some([[5, 0], [0, 5]]),
+        ),
+        (vec![("Test of Faith", escort)], Some([[0, 5], [2, 3]])),
+    ] {
+        let mut scenario = combat_scenario(40);
+        let [heliod, ..] = add_cards(&mut scenario, P0, HELIOD_BOARD);
+        let [shrieker] = add_cards(&mut scenario, P0, ["Fireshrieker"]);
+        let gang = add_cards(&mut scenario, P1, ["Axebane Beast", "Kjeldoran Escort"]);
+        add_cards(&mut scenario, P1, ["Knighthood"]);
+        let casts: Vec<_> = spells
+            .iter()
+            .map(|&(name, on)| (add_white_instant(&mut scenario, name), name, gang[on]))
+            .collect();
+        let mut runner = scenario.build();
+        engine::game::effects::attach::attach_to(runner.state_mut(), shrieker, heliod);
+        for (spell, name, target) in casts {
+            runner
+                .act(GameAction::PassPriority)
+                .expect("P0 passes priority to P1");
+            let cast = runner.cast(spell).target_object(target);
+            let cast = if name == salve {
+                cast.modes(&[1])
+            } else {
+                cast
+            };
+            cast.resolve();
+        }
+        runner.advance_to_combat();
+
+        let blocks = ai_seat_declares_blocks(&mut runner, &attack_p1(&[heliod]), &[heliod]);
+
+        let stay = gang.map(|id| blocks.contains(&(id, heliod)));
+        assert_eq!(stay, [hits.is_some(), true], "{spells:?}");
+        for shares in hits.into_iter().flatten() {
+            p1_divides_one_hit(&mut runner, gang.into_iter().zip(shares));
+        }
+        play_until(&mut runner, Phase::EndCombat);
+        let alive = gang.map(|id| on_battlefield(&runner, id));
+        assert_eq!(alive, [true, hits.is_some()], "{spells:?}");
+    }
+}
+
+/// Harm's Way redirects (CR 614.9) the next 2 damage that Heliod would deal to P1 and its
+/// permanents, all together, not 2 for each creature. So three Kjeldoran Escorts can take 8. With
+/// one Bonesplitter he deals 7, and with two he deals 9.
+#[test]
+fn ai_counts_a_shield_once_for_all_the_blockers_that_it_covers() {
+    for (splitters, expected) in [(1, 3), (2, 1)] {
+        let mut scenario = combat_scenario(40);
+        let [heliod, ..] = add_cards(&mut scenario, P0, HELIOD_BOARD);
+        let splitters: Vec<_> = (0..splitters)
+            .map(|_| add_cards(&mut scenario, P0, ["Bonesplitter"])[0])
+            .collect();
+        let gang = add_cards(&mut scenario, P1, ["Kjeldoran Escort"; 3]);
+        let spell = add_white_instant(&mut scenario, "Harm's Way");
+        let mut runner = scenario.build();
+        for &id in &splitters {
+            engine::game::effects::attach::attach_to(runner.state_mut(), id, heliod);
+        }
+        runner
+            .act(GameAction::PassPriority)
+            .expect("P0 passes priority to P1");
+        runner.cast(spell).target_object(heliod).resolve();
+        runner
+            .act(GameAction::ChooseDamageSource { source: heliod })
+            .expect("P1 can choose Heliod");
+        runner.advance_until_stack_empty();
+        runner.advance_to_combat();
+
+        let blocks = ai_seat_declares_blocks(&mut runner, &attack_p1(&[heliod]), &[heliod]);
+
+        let case = format!("{} equipped: {blocks:?}", splitters.len());
+        assert_eq!(blocks.len(), expected, "{case}");
+        if blocks.len() == gang.len() {
+            p1_divides_one_hit(&mut runner, gang.into_iter().zip([4, 2, 1]));
+            play_until(&mut runner, Phase::EndCombat);
+            assert!(gang.iter().all(|&id| on_battlefield(&runner, id)), "{case}");
+        }
+    }
+}
+
+/// The AI looks for the greatest share of a hit that a creature survives by halving, so 2^14
+/// counters take some 15 tries for each hit, not thousands. The +1/+1 counter that Travel
+/// Preparations put on Heliod and on Kjeldoran Escort is doubled 14 or 16 times by Vorel of the
+/// Hull Clade. While Goblin War Drums is on the battlefield, two creatures are the fewest that can
+/// block Heliod (CR 702.111b), so neither can go home and the AI doesn't try any share. Without it
+/// one of them goes home. With Lashknife Barrier the AI has to ask the engine what each share deals.
+/// It asks at most 32 times, which isn't enough to know what both creatures can take, so both stay.
+#[test]
+fn ai_bounds_the_work_of_dividing_a_large_double_strike() {
+    use engine::game::replacement::measure_replacement_work;
+    use engine::types::counter::CounterType;
+
+    let drums = Some((P0, "Goblin War Drums"));
+    let barrier = Some((P1, "Lashknife Barrier"));
+    // At 40 life P1 has to block. At 100,000 it doesn't. The last two numbers are at most how many
+    // events go through the replacement effects, and how often the AI looks for effects that apply
+    // to one.
+    for (life, doublings, other, enchantment, stay, max_events, max_scans) in [
+        (40, 16, "Eager Cadet", drums, [true, true], 8, 8),
+        (100_000, 14, "Axebane Beast", drums, [true, true], 8, 8),
+        (100_000, 14, "Axebane Beast", None, [true, false], 8, 96),
+        (100_000, 14, "Axebane Beast", barrier, [true, true], 40, 96),
+    ] {
+        let mut scenario = combat_scenario(life);
+        let [heliod, ..] = add_cards(&mut scenario, P0, HELIOD_BOARD);
+        let [shrieker] = add_cards(&mut scenario, P0, ["Fireshrieker"]);
+        let gang = add_cards(&mut scenario, P1, [other, "Kjeldoran Escort"]);
+        if other == "Axebane Beast" {
+            add_cards(&mut scenario, P1, ["Knighthood"]);
+        }
+        if let Some((player, name)) = enchantment {
+            add_cards(&mut scenario, player, [name]);
+        }
+        scenario.with_counter(heliod, CounterType::Plus1Plus1, 1 << doublings);
+        scenario.with_counter(gang[1], CounterType::Plus1Plus1, 1 << 14);
+        let mut runner = scenario.build();
+        engine::game::effects::attach::attach_to(runner.state_mut(), shrieker, heliod);
+        runner.advance_to_combat();
+
+        let (blocks, work) = measure_replacement_work(|| {
+            ai_seat_declares_blocks(&mut runner, &attack_p1(&[heliod]), &[heliod])
+        });
+
+        let case = format!("{other}, {enchantment:?}: {work:?}");
+        assert_eq!(
+            gang.map(|id| blocks.contains(&(id, heliod))),
+            stay,
+            "{case}"
+        );
+        assert!(work.pipeline_entries <= max_events, "{case}");
+        assert!(work.legacy_object_scans <= max_scans, "{case}");
+    }
+}
+
+/// Stuffy Doll deals P0 the damage of the four blockers, 1 from each. The AI finds out that this
+/// makes P0 lose at 4 life, although it has first asked the engine many times what Lashknife Barrier
+/// leaves of the Doll's two hits on each of them, because of the banding of Benalish Hero. At 5 life
+/// P0 wouldn't lose, so three of them go home.
+#[test]
+fn ai_keeps_a_winning_gang_after_dividing_its_damage() {
+    for (life, expected) in [(4, 4), (5, 1)] {
+        let mut scenario = combat_scenario(40);
+        scenario.with_life(P0, life);
+        let doll = add_stuffy_doll(&mut scenario, 3);
+        let [shrieker] = add_cards(&mut scenario, P0, ["Fireshrieker"]);
+        add_cards(&mut scenario, P1, ["Knighthood", "Lashknife Barrier"]);
+        add_cards(&mut scenario, P1, ["Benalish Hero"]);
+        add_cards(&mut scenario, P1, ["Eager Cadet"; 3]);
+        let mut runner = scenario.build();
+        enchant_stuffy_doll(&mut runner, &doll, P0);
+        engine::game::effects::attach::attach_to(runner.state_mut(), shrieker, doll.0);
+        runner.advance_to_combat();
+
+        let blocks = ai_seat_blocks(&mut runner, &attack_p1(&[doll.0]), &[doll.0]);
+
+        assert_eq!(blocks.len(), expected, "at {life} life: {blocks:?}");
+        let lost = runner.state().players[0].is_eliminated;
+        assert_eq!(lost, life == 4, "at {life} life");
+    }
+}
+
 /// CR 616.1: P1 would choose whether Shield of the Realm or Divine Presence applies first to a
-/// hit of 4 or more on Kjeldoran Escort, so the AI doesn't know how much of Heliod's damage the
-/// Escort can take. That is no reason to send Fearless Halberdier home, because both can survive.
+/// hit of 4 or more, so the AI doesn't know how much of Heliod's damage Kjeldoran Escort can take
+/// with the Shield. That is no reason to send Fearless Halberdier home, because both can survive.
+/// Benalish Hero would die from 3 already, so the AI does know what it can take: 2. Then somebody
+/// has to die, and the Halberdier goes home.
 #[test]
 fn ai_keeps_a_banding_gang_when_it_cannot_tell_what_it_survives() {
-    let mut scenario = combat_scenario(40);
-    let [heliod, ..] = add_cards(&mut scenario, P0, HELIOD_BOARD);
-    add_cards(&mut scenario, P0, ["Divine Presence"]);
-    let [escort, halberdier, shield] = add_cards(
-        &mut scenario,
-        P1,
-        [
-            "Kjeldoran Escort",
-            "Fearless Halberdier",
-            "Shield of the Realm",
-        ],
-    );
-    let mut runner = scenario.build();
-    engine::game::effects::attach::attach_to(runner.state_mut(), shield, escort);
-    runner.advance_to_combat();
+    let halberdier = "Fearless Halberdier";
+    for (gang, expected) in [
+        (
+            vec![("Kjeldoran Escort", Some(4)), (halberdier, Some(1))],
+            0,
+        ),
+        (
+            vec![
+                ("Benalish Hero", Some(2)),
+                (halberdier, None),
+                ("Eager Cadet", Some(3)),
+            ],
+            1,
+        ),
+    ] {
+        let mut scenario = combat_scenario(40);
+        let [heliod, ..] = add_cards(&mut scenario, P0, HELIOD_BOARD);
+        add_cards(&mut scenario, P0, ["Divine Presence"]);
+        let [shield] = add_cards(&mut scenario, P1, ["Shield of the Realm"]);
+        let gang: Vec<_> = gang
+            .into_iter()
+            .map(|(name, damage)| (add_cards(&mut scenario, P1, [name])[0], name, damage))
+            .collect();
+        let mut runner = scenario.build();
+        engine::game::effects::attach::attach_to(runner.state_mut(), shield, gang[0].0);
+        runner.advance_to_combat();
 
-    let gang = [
-        (escort, "Kjeldoran Escort", Some(4)),
-        (halberdier, "Fearless Halberdier", Some(1)),
-    ];
-    let deaths = deaths_when_p1_divides_the_damage(&mut runner, heliod, &gang);
+        let deaths = deaths_when_p1_divides_the_damage(&mut runner, heliod, &gang);
 
-    assert_eq!(deaths, 0);
+        assert_eq!(deaths, expected, "{gang:?}");
+    }
 }
 
 /// CR 702.22h: Ketramose attacks in a band with a Mesa Pegasus that has Rancor, so whoever

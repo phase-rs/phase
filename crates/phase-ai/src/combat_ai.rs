@@ -21,7 +21,9 @@ use engine::game::game_object::GameObject;
 use engine::game::haunt::haunted_creature;
 use engine::game::lethal_damage::{combat_lethal_damage_remaining, AssignedThisStep};
 use engine::game::players;
-use engine::game::replacement::{replace_event, ReplacementResult};
+use engine::game::replacement::{
+    find_applicable_replacements, replace_event, replacement_registry, ReplacementResult,
+};
 use engine::game::triggers::{
     phase_trigger_scoped_to_turn_of, trigger_definition_functions_in_zone,
 };
@@ -2198,10 +2200,10 @@ pub(crate) fn choose_blocker_declaration(
     drop_idle_gang_blockers(state, player, action)
 }
 
-/// Drop the bodies that a gang on an indestructible attacker does not need. Damage never
-/// destroys the attacker (CR 702.12b), so the gang is only a chump block, and without
-/// trample the fewest legal blockers already stop all its damage (CR 510.1c). The cheapest
-/// ones fill that number, and of the rest the idle ones leave. When the engine refuses a
+/// Drop the bodies that a gang on an indestructible attacker without trample does not need.
+/// Lethal damage does not destroy it (CR 702.12b). Under normal combat damage assignment, the
+/// fewest legal blockers already stop its damage from reaching what it attacked (CR 510.1c). The
+/// cheapest ones fill that number, and of the rest the idle ones leave. When the engine refuses a
 /// smaller declaration, because a blocker must block or its partner can't block alone
 /// (CR 509.1b-c), the rest of that gang stays as planned.
 ///
@@ -2279,6 +2281,9 @@ fn drop_idle_gang_blockers(state: &GameState, player: PlayerId, action: GameActi
     });
     let restrictions = BlockRestrictions::from_statics(state);
     let mut damage = CombatDamageForecast::new(state);
+    // The shares of a gang with banding have their own allowance, so that they don't use up the
+    // combats that `gain_from_block` may need.
+    let mut shares = CombatDamageForecast::new(state);
     for attacker in attackers {
         let mut gang: Vec<(ObjectId, f64)> = assignments
             .iter()
@@ -2286,7 +2291,9 @@ fn drop_idle_gang_blockers(state: &GameState, player: PlayerId, action: GameActi
             .map(|&(blocker, _)| (blocker, evaluate_creature(state, blocker)))
             .collect();
         let bodies: Vec<ObjectId> = gang.iter().map(|&(blocker, _)| blocker).collect();
-        if has_bands_with_other_damage_assignment_group(state, &bodies) {
+        let floor = min_blockers_required_from_precomputed(state, attacker, &restrictions);
+        let excess = gang.len().saturating_sub(floor as usize);
+        if excess == 0 || has_bands_with_other_damage_assignment_group(state, &bodies) {
             continue;
         }
         gang.sort_by(|a, b| b.1.total_cmp(&a.1));
@@ -2295,19 +2302,22 @@ fn drop_idle_gang_blockers(state: &GameState, player: PlayerId, action: GameActi
             .rev()
             .map(|&(blocker, _)| blocker)
             .find(|&id| has_banding(state, id));
-        let shares_damage =
-            banding.is_some() && gang_can_survive(state, &bodies, attacker) != Some(false);
-        let floor = min_blockers_required_from_precomputed(state, attacker, &restrictions);
-        let excess = gang.len().saturating_sub(floor as usize);
+        let sharing = match banding {
+            Some(_) => bodies_that_share_damage(state, &mut shares, &bodies, attacker),
+            None => Vec::new(),
+        };
         let mut idle: Vec<ObjectId> = gang
             .into_iter()
             .take(excess)
             .map(|(blocker, _)| blocker)
             .filter(|&id| {
-                !(shares_damage && damage_survived(state, id, attacker) != Some(0))
+                !sharing.contains(&id)
                     && blocker_is_idle(&planned, &mut damage, &assignments, id, attacker)
             })
             .collect();
+        if idle.is_empty() {
+            continue;
+        }
         // The cheapest body with banding is the last one to go.
         idle.sort_by_key(|&id| Some(id) == banding);
         // Whether some damage of the gang may not be dealt to the attacker.
@@ -2360,10 +2370,11 @@ fn drop_idle_gang_blockers(state: &GameState, player: PlayerId, action: GameActi
 /// adds something if its damage is dealt as -1/-1 counters (CR 120.3d) or if it has lifelink
 /// (CR 702.15b). It may also add something if the attacker puts -1/-1 counters on it, because a
 /// trigger could look for them, if any effect prevents or turns into something else the damage it
-/// is dealt, or if a player would have to choose which effect applies first to that damage
-/// (CR 616.1). An effect that only changes the amount of that damage or redirects it doesn't
-/// count. Effects that prevent, redirect or replace the damage that the blocker deals aren't read
-/// here: [`gain_from_block`] says what comes of them.
+/// is dealt, if one with a limit redirects all of it, or if a player would have to choose which
+/// effect applies first to that damage (CR 616.1). An effect that only changes the amount of that
+/// damage, or redirects it without a limit, doesn't count. Effects that prevent, redirect or
+/// replace the damage that the blocker deals aren't read here: [`gain_from_block`] says what comes
+/// of them.
 ///
 /// It also counts as adding something if a trigger that its controller controls could notice it.
 /// Such a trigger may still give nothing: its effect, the amount of damage it asks for, how
@@ -2578,19 +2589,33 @@ fn play_out_block(
     manland::settle(state.clone(), damage_is_done, answer)
 }
 
-/// Whether the creatures in `gang` can take all of `attacker`'s combat damage and survive, if
-/// their controller divides it. `None` if it depends on a [`damage_survived`] that is unknown.
-fn gang_can_survive(state: &GameState, gang: &[ObjectId], attacker: ObjectId) -> Option<bool> {
-    let (amount, hits) = combat_hits(state, attacker)?;
-    let shares: Vec<_> = gang
+/// The creatures in `gang` that may be able to take a share of `attacker`'s combat damage, if their
+/// controller can divide it so that all of them survive, or if a [`damage_survived`] is unknown.
+/// None of them if some have to die.
+///
+/// They take it one after another on the same board, so what one of them uses up of a shield is
+/// gone for the others (CR 615.7). The shares of both hits of an attacker with double strike are
+/// added up, without looking at how much of each hit they are.
+fn bodies_that_share_damage(
+    state: &GameState,
+    forecast: &mut CombatDamageForecast<'_>,
+    gang: &[ObjectId],
+    attacker: ObjectId,
+) -> Vec<ObjectId> {
+    let needed = combat_hits(state, attacker).map_or(0, |(amount, hits)| amount * hits);
+    let mut board = state.clone();
+    let shares: Vec<(ObjectId, Option<u32>)> = gang
         .iter()
-        .map(|&id| damage_survived(state, id, attacker))
+        .map(|&id| (id, damage_survived(&mut board, forecast, id, attacker)))
         .collect();
-    let survived = shares.iter().flatten().copied();
-    if survived.fold(0, u32::saturating_add) >= amount * hits {
-        return Some(true);
+    let survived = shares.iter().filter_map(|&(_, share)| share);
+    if survived.fold(0, u32::saturating_add) < needed
+        && shares.iter().all(|(_, share)| share.is_some())
+    {
+        return Vec::new();
     }
-    shares.iter().all(Option::is_some).then_some(false)
+    let sharing = shares.into_iter().filter(|&(_, share)| share != Some(0));
+    sharing.map(|(id, _)| id).collect()
 }
 
 /// The combat damage that `creature` assigns in one hit, which is its power (CR 510.1a) unless an
@@ -2602,77 +2627,105 @@ fn combat_hits(state: &GameState, creature: ObjectId) -> Option<(u32, u32)> {
     Some((combat_damage_amount(object), hits))
 }
 
-/// How much of `attacker`'s combat damage `body` can be assigned and survive, after the effects
-/// that change each hit. There is no limit if it is indestructible or if it survives all of the
-/// damage. `None` if [`damage_after_effects`] doesn't know what a share does. An effect that would
-/// replace its destruction isn't read, nor is what an effect does to it instead of the damage. A
-/// shield that the first hit uses up counts for the second one too.
-fn damage_survived(state: &GameState, body: ObjectId, attacker: ObjectId) -> Option<u32> {
-    let target = state.objects.get(&body)?;
-    let source = state.objects.get(&attacker)?;
+/// How much of `attacker`'s combat damage `body` can be assigned on `board` and survive. Each hit
+/// gives it the greatest share that it survives after the hits before (CR 702.4b). `board` keeps
+/// what those shares use up of the effects on them, such as part of a shield (CR 615.7), but not
+/// the damage. There is no limit if the body is indestructible. `None` if it depends on a share
+/// that [`damage_after_effects`] doesn't know. An effect that would replace its destruction isn't
+/// read.
+///
+/// It assumes that a greater share isn't dealt less, so each try halves what is left.
+fn damage_survived(
+    board: &mut GameState,
+    forecast: &mut CombatDamageForecast<'_>,
+    body: ObjectId,
+    attacker: ObjectId,
+) -> Option<u32> {
+    let target = board.objects.get(&body)?;
+    let source = board.objects.get(&attacker)?;
     if target.has_keyword(&Keyword::Indestructible) {
         return Some(u32::MAX);
     }
-    let (amount, hits) = combat_hits(state, attacker)?;
+    let (amount, hits) = combat_hits(board, attacker)?;
     let deathtouch = source.has_keyword(&Keyword::Deathtouch);
     let none = AssignedThisStep::default();
-    let lethal = combat_lethal_damage_remaining(state, body, deathtouch, none);
-    let dealt = |share| damage_after_effects(state, attacker, body, share);
-    let all = dealt(amount);
-    if all.is_some_and(|all| all.saturating_mul(hits) < lethal) {
-        return Some(u32::MAX);
-    }
-    // Each share of one hit that it survives, with the damage that it is dealt.
-    let mut shares = vec![(0, 0)];
-    for share in 1..=amount {
-        let damage = dealt(share)?;
-        if damage >= lethal {
-            break;
+    let mut lethal = combat_lethal_damage_remaining(board, body, deathtouch, none);
+    let mut survived = 0;
+    for _ in 0..hits {
+        // The greatest share that it is known to survive, and the least one that it isn't.
+        let (mut share, mut limit) = (0, amount + 1);
+        // Whether it is known to die from `limit`, or `limit` is more than the attacker assigns.
+        let mut limited = true;
+        let (mut dealt, mut after) = (0, None);
+        let mut next = amount;
+        while next > share {
+            match damage_after_effects(board, forecast, attacker, body, next) {
+                Some(hit) if hit.0 < lethal => {
+                    share = next;
+                    (dealt, after) = hit;
+                }
+                hit => {
+                    limit = next;
+                    limited = hit.is_some();
+                }
+            }
+            next = share + (limit - share) / 2;
         }
-        if Some(damage) == all {
-            // A larger share isn't dealt more than this.
-            shares.push((amount, damage));
-            break;
+        if !limited {
+            return None;
         }
-        shares.push((share, damage));
+        survived += share;
+        lethal -= dealt;
+        if let Some(after) = after {
+            *board = after;
+        }
     }
-    let second = if hits > 1 { &shares[..] } else { &shares[..1] };
-    let survived = shares
-        .iter()
-        .flat_map(|a| second.iter().map(move |b| (a.0 + b.0, a.1 + b.1)))
-        .filter(|&(_, damage)| damage < lethal)
-        .map(|(share, _)| share)
-        .max();
-    survived.or(Some(0))
+    Some(survived)
 }
 
 /// How much of `amount` combat damage from `source` to the creature `target` is left after the
-/// effects that change or prevent it. Damage redirected from `target` still counts, and damage
-/// that an effect turns into something else counts as prevented. `None` if a player would have to
-/// choose which effect applies first (CR 616.1).
+/// effects that change or prevent it, and the board after them if there are any. Damage that is
+/// redirected whole, as by Palisade Giant, still counts (CR 614.9), but not what an effect with a
+/// limit redirects, such as Harm's Way. `None` if a player would have to choose which effect
+/// applies first (CR 616.1), if one of them also does something else (CR 615.5), as with Test of
+/// Faith, or if `forecast` allows no more probes.
 fn damage_after_effects(
-    state: &GameState,
+    board: &GameState,
+    forecast: &mut CombatDamageForecast<'_>,
     source: ObjectId,
     target: ObjectId,
     amount: u32,
-) -> Option<u32> {
-    match combat_hit(state, source, target, amount).0 {
-        ReplacementResult::Execute(ProposedEvent::Damage { amount, .. }) => Some(amount),
-        ReplacementResult::Prevented => Some(0),
-        ReplacementResult::Execute(_) | ReplacementResult::NeedsChoice(_) => None,
+) -> Option<(u32, Option<GameState>)> {
+    let hit = combat_hit(board, source, target, amount);
+    if find_applicable_replacements(board, &hit, replacement_registry()).is_empty() {
+        return Some((amount, None));
     }
+    forecast.reserve_projection()?;
+    let mut after = board.clone();
+    let left = match replace_event(&mut after, hit, &mut Vec::new()) {
+        ReplacementResult::Execute(ProposedEvent::Damage { amount, .. }) => amount,
+        ReplacementResult::Prevented => 0,
+        ReplacementResult::Execute(_) | ReplacementResult::NeedsChoice(_) => return None,
+    };
+    (!after.has_post_replacement_drain()).then_some((left, Some(after)))
 }
 
 /// Who is dealt `source`'s combat damage if it assigns it all to the creature `target`, in
-/// whatever amount. `None` if an effect prevents some of it or turns it into something else, or
-/// if a player would have to choose which effect applies first (CR 616.1).
+/// whatever amount. `None` if an effect prevents some of it or turns it into something else, if one
+/// with a limit redirects all of it, or if a player would have to choose which effect applies
+/// first (CR 616.1).
 fn combat_damage_recipient(
     state: &GameState,
     source: ObjectId,
     target: ObjectId,
 ) -> Option<TargetRef> {
     let amount = combat_hits(state, source).map_or(1, |(amount, _)| amount.max(1));
-    let (result, events) = combat_hit(state, source, target, amount);
+    let hit = combat_hit(state, source, target, amount);
+    if find_applicable_replacements(state, &hit, replacement_registry()).is_empty() {
+        return Some(TargetRef::Object(target));
+    }
+    let mut events = Vec::new();
+    let result = replace_event(&mut state.clone(), hit, &mut events);
     let prevented = |event: &GameEvent| matches!(event, GameEvent::DamagePrevented { .. });
     match result {
         ReplacementResult::Execute(ProposedEvent::Damage { target, .. })
@@ -2686,26 +2739,19 @@ fn combat_damage_recipient(
     }
 }
 
-/// What the effects that replace or prevent damage make of `amount` combat damage from `source`
-/// to the creature `target`.
-fn combat_hit(
-    state: &GameState,
-    source: ObjectId,
-    target: ObjectId,
-    amount: u32,
-) -> (ReplacementResult, Vec<GameEvent>) {
-    let hit = ProposedEvent::Damage {
+/// `source` would deal `amount` combat damage to the creature `target`. Some shields work only
+/// against the source that was chosen for them (CR 609.7a), so it says which object it is.
+fn combat_hit(state: &GameState, source: ObjectId, target: ObjectId, amount: u32) -> ProposedEvent {
+    let incarnation = state.objects.get(&source).map(|object| object.incarnation);
+    ProposedEvent::Damage {
         source_id: source,
         target: TargetRef::Object(target),
         amount,
         is_combat: true,
         source_name: None,
-        source_incarnation: None,
+        source_incarnation: incarnation,
         applied: HashSet::new(),
-    };
-    let mut events = Vec::new();
-    let result = replace_event(&mut state.clone(), hit, &mut events);
-    (result, events)
+    }
 }
 
 /// Whether `condition` holds only in the turn of the trigger's controller.
