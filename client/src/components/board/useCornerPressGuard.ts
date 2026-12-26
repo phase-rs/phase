@@ -1,8 +1,6 @@
 import { type MouseEvent, type PointerEvent, useRef } from "react";
 
 const buttonOf = (target: EventTarget) => (target as Element).closest<HTMLElement>("button[data-corner-press]");
-export const cornerPressOffer = (button: HTMLElement | null) =>
-  JSON.stringify([button?.dataset.cornerPress, button?.dataset.cornerOffer]);
 
 /** An opacity animation still in its first half: the words it brings in are not showing yet. */
 const hidesWords = (animation: Animation) => {
@@ -50,11 +48,10 @@ const coveredByFading = (event: PointerEvent, button: HTMLElement | null) => {
  *   next one confirms, however fast, once the words show. Elsewhere the whole run of fast clicks is dropped, so clicking
  *   End turn three times does not stop the passing.
  * Any other press acts at once: during the rest of the movement, and whenever no crossfade runs (the panel's first
- * buttons, a change of screen size, no animations). A release matches both the action and its offer.
- * Double clicks track the action alone so the existing confirmation behavior survives a new offer.
+ * buttons, a change of screen size, no animations). Actions are told apart by `data-corner-press`.
  */
 export function useCornerPressGuard() {
-  const down = useRef<{ offer: string; early: boolean } | null>(null);
+  const down = useRef<{ press: string | null; early: boolean } | null>(null);
   const clicked = useRef<string | null>(null);
   /** Whether a confirmation has dropped a click since the last pointer click that acted. */
   const spent = useRef(false);
@@ -62,7 +59,7 @@ export function useCornerPressGuard() {
   return {
     onPointerDownCapture: (event: PointerEvent) => {
       const button = buttonOf(event.target);
-      down.current = { offer: cornerPressOffer(button), early: !!button && (wordsHidden(button) || coveredByFading(event, button)) };
+      down.current = { press: button?.dataset.cornerPress ?? null, early: !!button && (wordsHidden(button) || coveredByFading(event, button)) };
     },
     onClickCapture: (event: MouseEvent) => {
       const button = buttonOf(event.target);
@@ -78,7 +75,7 @@ export function useCornerPressGuard() {
       const began = down.current, previous = clicked.current;
       down.current = null;
       const confirmation = button?.hasAttribute("data-corner-confirmation") ?? false;
-      const dropped = (began !== null && (began.early || began.offer !== cornerPressOffer(button)))
+      const dropped = (began !== null && (began.early || began.press !== press))
         || (event.detail > 1 && previous !== null && previous !== press && !(confirmation && spent.current));
       if (!dropped) {
         clicked.current = press;

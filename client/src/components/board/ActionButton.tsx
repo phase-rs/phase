@@ -7,15 +7,14 @@ import { dispatchAction, dispatchResolveAll } from "../../game/dispatch.ts";
 import {
   applyBlockClick,
   canSubmitBlockDraft,
-  declarationKey,
   useBindBlockOffer,
   useBlockDraft,
 } from "../../game/choiceDraft.ts";
-import { passBoardLine, passOnce, passWindowKey, pressTime, showPassWindow } from "../../game/passPress.ts";
-import { usePassPress } from "../../game/passPressState.ts";
+import { drawPassWindow, passBoardLine, passOnce, passTurnWindowKey, passWindowKey, pressAnswersWindow, pressTime, showPassWindow } from "../../game/passPress.ts";
+import { type DrawnPassWindow, usePassPress } from "../../game/passPressState.ts";
 import { dispatchPassTurn } from "../../game/passTurnRequest.ts";
-import { useEffectivePriorityPassingMode } from "../../stores/effectivePriorityPassingMode.ts";
-import { currentPassTurn, isPassWithheld } from "../../viewmodel/passAdmission.ts";
+import { effectivePriorityPassingMode, useEffectivePriorityPassingMode } from "../../stores/effectivePriorityPassingMode.ts";
+import { isPassWithheld } from "../../viewmodel/passAdmission.ts";
 import { usePriorityAttentionClass } from "../../hooks/usePriorityAttention.ts";
 import { useStateDisplay } from "../../hooks/useStateDisplay.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
@@ -26,7 +25,7 @@ import { blockerAssignmentPairs, useUiStore } from "../../stores/uiStore.ts";
 import { buildAttacks, hasMultipleAttackTargets, getValidAttackTargets, getValidAttackTargetsByAttacker } from "../../utils/combat.ts";
 import { useCornerLabelFit } from "./useCornerLabelFit.ts";
 import { useCornerMotion } from "./useCornerMotion.ts";
-import { cornerPressOffer, useCornerPressGuard, wordsHidden } from "./useCornerPressGuard.ts";
+import { useCornerPressGuard, wordsHidden } from "./useCornerPressGuard.ts";
 import { GameplayTooltip } from "../ui/GameplayTooltip.tsx";
 import { AttackTargetPicker } from "../controls/AttackTargetPicker.tsx";
 import { ManaCostSymbols } from "../mana/ManaCostSymbols.tsx";
@@ -91,8 +90,8 @@ function cornerButtonClass(
  * A button's place in the panel, the action a press on it takes and what it shows: `useCornerMotion` moves and crossfades
  * by place and face, `useCornerPressGuard` tells actions apart.
  */
-function corner(slot: "main" | "turn" | "all" | "note" | `offer-${string}`, press: string, label: string, tone: string, offer: string) {
-  return { "data-corner-slot": slot, "data-corner-press": press, "data-corner-face": `${tone} ${label}`, "data-corner-offer": offer };
+function corner(slot: "main" | "turn" | "all" | "note" | `offer-${string}`, press: string, label: string, tone: string) {
+  return { "data-corner-slot": slot, "data-corner-press": press, "data-corner-face": `${tone} ${label}` };
 }
 
 function CornerLabel({ children }: { children: ReactNode }) {
@@ -265,7 +264,7 @@ export function ActionButton() {
   const pressBegan = useRef(0);
   const pointerBegan = useRef(0);
   type PanelKey = "Enter" | " ";
-  type KeyPress = { button: HTMLButtonElement; began: number; refused: boolean; offer: string };
+  type KeyPress = { button: HTMLButtonElement; began: number; refused: boolean; offer: string | undefined };
   const keyPresses = useRef(new Map<PanelKey, KeyPress>());
   const keyClick = useRef<{ key: PanelKey; press: KeyPress } | null>(null);
   const clearKeys = useCallback(() => {
@@ -291,9 +290,9 @@ export function ActionButton() {
   // published). The viewer's own `auto_pass` entry cannot say: a controlled seat
   // keeps an entry it cannot cancel, and a controller holds none for the seat
   // it controls.
-  const viewerInteraction = useGameStore((s) => s.viewerInteraction);
-  const cancelSeats = viewerInteraction?.passTurnCancelSeats;
-  const cancelSeatCount = viewerInteraction ? (cancelSeats?.length ?? 0) : null;
+  const cancelSeatCount = useGameStore((s) => s.viewerInteraction
+    ? (s.viewerInteraction.passTurnCancelSeats?.length ?? 0)
+    : null);
   // A Pass turn the engine holds for a response is a live priority window: the
   // real row stays, with Stop passing in it (PassPriority keeps the armed
   // request).
@@ -353,11 +352,9 @@ export function ActionButton() {
   // A window the game passes by itself in a moment asks the player for nothing, so it does not light the main button, which
   // keeps the words it had; everything else in the panel is as in any window of this player's.
   const windowKey = useGameStore(passWindowKey);
-  const passTurnSubmission = useGameStore(currentPassTurn);
-  const usesBoundPassTurn = useEffectivePriorityPassingMode() === "SkipLowUseWindows";
-  const attackOfferKey = useGameStore((s) => s.waitingFor?.type === "DeclareAttackers"
-    ? declarationKey(s.waitingFor, s.gameSessionGeneration, s.viewerInteraction, s.rewindCount)
-    : null);
+  const turnWindowKey = useGameStore(passTurnWindowKey);
+  const boundPassTurn = useEffectivePriorityPassingMode() === "SkipLowUseWindows";
+  const drawnTurnWindow = useRef<DrawnPassWindow | null>(null);
   const automatic = usePassPress((s) => s.automaticWindow === null || s.automaticWindow === windowKey ? s.automatic : null);
   const awaitingPassDecision = automatic === null && canActForWaitingState && waitingFor?.type === "Priority";
   const passesItself = automatic === true && canActForWaitingState;
@@ -381,13 +378,6 @@ export function ActionButton() {
   // a teammate takes over the same declaration (CR 805.10b).
   const gameSessionGeneration = useGameStore((s) => s.gameSessionGeneration);
   const boardLine = useGameStore(passBoardLine);
-  // The button's offer may change while its element, label and position all stay the same.
-  const priorityOffer = JSON.stringify([boardLine, playerId, gameState?.derived?.priority_window_identity ?? windowKey]);
-  const mainOffer = JSON.stringify([priorityOffer, windowKey]);
-  const turnSubmission = usesBoundPassTurn ? passTurnSubmission : undefined;
-  const passTurnOffer = JSON.stringify([priorityOffer, usesBoundPassTurn, turnSubmission?.interactionId,
-    turnSubmission?.response.type === "choose" ? turnSubmission.response.data.choiceId : null]);
-  const stopOffer = JSON.stringify([boardLine, playerId, gameState?.turn_number, cancelSeats, gameState?.auto_pass?.[playerId]]);
   const sending = usePassPress((s) => s.sending) === boardLine;
   const asked = usePassPress((s) => s.unanswered) === boardLine;
   const presenting = useAnimationStore((s) => s.animationNewState !== null);
@@ -413,7 +403,6 @@ export function ActionButton() {
   // on is replaced (a restored or re-minted blocker prompt keeps the mode but is a new
   // decision, so the first tap must not carry over to it).
   const blockOfferKey = offer?.key ?? null;
-  const combatOffer = JSON.stringify([boardLine, playerId, gameState?.turn_number, attackOfferKey, blockOfferKey]);
   useEffect(() => {
     setSkipArmed(null);
     if (skipTimerRef.current) {
@@ -622,10 +611,15 @@ export function ActionButton() {
   const passLast = passWordList.pop() ?? "";
   const passHead = passWordList.length > 0 ? `${passWordList.join(" ")} ` : "";
   const passTurnButton = (
-    <button {...corner("turn", otherTurn ? "passAll" : "endTurn", passTurnLabel, blocked || autoPassRefused ? "dim" : "secondary", passTurnOffer)}
+    <button {...corner("turn", otherTurn ? "passAll" : "endTurn", passTurnLabel, blocked || autoPassRefused ? "dim" : "secondary")}
       data-corner-guard-keys=""
       disabled={blocked || autoPassRefused}
-      onClick={showIdle ? undefined : () => void dispatchPassTurn({ bound: usesBoundPassTurn, submission: turnSubmission })}
+      onClick={showIdle ? undefined : () => {
+        const liveBound = effectivePriorityPassingMode() === "SkipLowUseWindows";
+        if (boundPassTurn !== liveBound) return;
+        if (liveBound && !pressAnswersWindow(drawnTurnWindow.current, passTurnWindowKey(useGameStore.getState()), pressBegan.current)) return;
+        void dispatchPassTurn();
+      }}
       aria-describedby={showIdle ? undefined : passToEndTooltipId}
       className={cornerButtonClass("secondary", "secondary", blocked || autoPassRefused, "corner-action-turn")}
     >
@@ -649,7 +643,7 @@ export function ActionButton() {
   // While a Pass turn is held for a response the row stays an ordinary priority
   // window; this cancels the armed request (Enter does the same).
   const stopPassingButton = (
-    <button {...corner("turn", "stopPassing", t("actionButton.stopPassing"), "stop", stopOffer)}
+    <button {...corner("turn", "stopPassing", t("actionButton.stopPassing"), "stop")}
       onClick={() => dispatchAction({ type: "CancelAutoPass" })}
       className={cornerButtonClass("stop", "secondary", false)}
     >
@@ -663,7 +657,7 @@ export function ActionButton() {
   // Cancelling a Pass turn keeps the place of the button that armed it; the
   // Resolve All run's cancel is its own main button when nothing else is.
   const cancelAutoPassButton = isResolvingStack ? (
-    <button {...corner(showPriorityPanel ? "all" : "main", "cancelRun", t("actionButton.resolvingStack"), "stop", stopOffer)}
+    <button {...corner(showPriorityPanel ? "all" : "main", "cancelRun", t("actionButton.resolvingStack"), "stop")}
       onClick={() => dispatchAction({ type: "CancelAutoPass" })}
       className={cornerButtonClass("stop", showPriorityPanel ? "secondary" : "primary", false)}
     >
@@ -689,7 +683,7 @@ export function ActionButton() {
   );
 
   const resolveAllButton = showStackPanel && !isResolvingStack ? (
-    <button {...corner("all", "resolveAll", t("actionButton.resolveAll"), showIdle || actionBlocked ? "dim" : "secondary", priorityOffer)}
+    <button {...corner("all", "resolveAll", t("actionButton.resolveAll"), showIdle || actionBlocked ? "dim" : "secondary")}
       disabled={showIdle || actionBlocked}
       onClick={showIdle ? undefined : () => void dispatchResolveAll(playerId)}
       aria-describedby={showIdle ? undefined : resolveAllTooltipId}
@@ -709,7 +703,7 @@ export function ActionButton() {
     ...(canCompanionToHand ? [
       <button
         key="companion"
-        {...corner("offer-companion", "companion", companionLabel, actionBlocked ? "dim" : "amber", priorityOffer)}
+        {...corner("offer-companion", "companion", companionLabel, actionBlocked ? "dim" : "amber")}
         disabled={actionBlocked}
         onClick={() => dispatchAction({ type: "CompanionToHand" })}
         className={cornerButtonClass("amber", "secondary", actionBlocked, "corner-action-offer")}
@@ -727,7 +721,7 @@ export function ActionButton() {
       return (
         <button
           key={offer.data.group}
-          {...corner(`offer-${offer.data.group}`, `offer-${offer.data.group}`, label, actionBlocked ? "dim" : "amber", priorityOffer)}
+          {...corner(`offer-${offer.data.group}`, `offer-${offer.data.group}`, label, actionBlocked ? "dim" : "amber")}
           disabled={actionBlocked}
           onClick={() => dispatchAction(offer)}
           className={cornerButtonClass("amber", "secondary", actionBlocked, "corner-action-offer")}
@@ -749,7 +743,7 @@ export function ActionButton() {
         {mode === "combat-attackers" && (
           <>
             {selectedAttackers.length > 0 ? (
-              <button {...corner("main", "confirmAttackers", String(selectedAttackers.length), "resolve", combatOffer)}
+              <button {...corner("main", "confirmAttackers", String(selectedAttackers.length), "resolve")}
                 ref={confirmAttackersRef}
                 disabled={actionBlocked}
                 onClick={handleConfirmAttackers}
@@ -758,7 +752,7 @@ export function ActionButton() {
                 <CornerLabel>{t("actionButton.confirmAttackers", { count: selectedAttackers.length })}</CornerLabel>
               </button>
             ) : (
-              <button {...corner("main", skipArmed === "attackers" ? "attackNoneConfirm" : "attackNone", String(skipArmed), "secondary", combatOffer)}
+              <button {...corner("main", skipArmed === "attackers" ? "attackNoneConfirm" : "attackNone", String(skipArmed), "secondary")}
                 data-corner-confirmation={skipArmed === "attackers" ? "" : undefined}
                 data-corner-guard-keys=""
                 disabled={actionBlocked}
@@ -774,7 +768,7 @@ export function ActionButton() {
             )}
             <div className="corner-action-secondary">
               {selectedAttackers.length > 0 ? (
-                <button {...corner("turn", "clearAttackers", "clearAttackers", "amber", combatOffer)}
+                <button {...corner("turn", "clearAttackers", "clearAttackers", "amber")}
                   disabled={actionBlocked}
                   onClick={handleClearAttackers}
                   className={cornerButtonClass("amber", "secondary", actionBlocked)}
@@ -782,7 +776,7 @@ export function ActionButton() {
                   <CornerLabel>{t("actionButton.clearAttackers")}</CornerLabel>
                 </button>
               ) : (
-                <button {...corner("turn", "attackAll", "attackAll", "amber", combatOffer)}
+                <button {...corner("turn", "attackAll", "attackAll", "amber")}
                   disabled={actionBlocked}
                   onClick={() => selectAllAttackers(validAttackerIds)}
                   className={cornerButtonClass("amber", "secondary", actionBlocked)}
@@ -798,7 +792,7 @@ export function ActionButton() {
           <>
             {blockerPairs.length > 0 ? (
               <>
-                <button {...corner("main", "confirmBlockers", String(blockerPairs.length), "resolve", combatOffer)}
+                <button {...corner("main", "confirmBlockers", String(blockerPairs.length), "resolve")}
                   disabled={actionBlocked}
                   onClick={handleConfirmBlockers}
                   className={cornerButtonClass("resolve", "primary", actionBlocked)}
@@ -806,7 +800,7 @@ export function ActionButton() {
                   <CornerLabel>{t("actionButton.confirmBlockers", { count: blockerPairs.length })}</CornerLabel>
                 </button>
                 <div className="corner-action-secondary">
-                  <button {...corner("turn", "resetBlocks", "resetBlocks", "secondary", combatOffer)}
+                  <button {...corner("turn", "resetBlocks", "resetBlocks", "secondary")}
                     disabled={actionBlocked}
                     onClick={handleClearBlockers}
                     className={cornerButtonClass("secondary", "secondary", actionBlocked)}
@@ -817,7 +811,7 @@ export function ActionButton() {
               </>
             ) : (
               <>
-                <button {...corner("main", skipArmed === "blockers" ? "blockNoneConfirm" : "blockNone", String(skipArmed), "secondary", combatOffer)}
+                <button {...corner("main", skipArmed === "blockers" ? "blockNoneConfirm" : "blockNone", String(skipArmed), "secondary")}
                   data-corner-confirmation={skipArmed === "blockers" ? "" : undefined}
                   data-corner-guard-keys=""
                   disabled={actionBlocked}
@@ -839,7 +833,7 @@ export function ActionButton() {
           <>
             {engineOffers.length > 0 && <div className="corner-action-offers">{engineOffers}</div>}
             {/* Waiting offers no action: when priority arrives the button counts as a new offer, so a press made while Waiting still shows is dropped. */}
-            <button {...corner("main", mainFace === "idle" ? "idle" : mainFace.label, mainFace === "idle" ? "idle" : mainFace.label, mainLooksOff ? "dim" : mainFace === "idle" ? "secondary" : mainFace.tone, mainOffer)}
+            <button {...corner("main", mainFace === "idle" ? "idle" : mainFace.label, mainFace === "idle" ? "idle" : mainFace.label, mainLooksOff ? "dim" : mainFace === "idle" ? "secondary" : mainFace.tone)}
               data-corner-pass-button=""
               // `disabled` would take the focus off it (see disabledRows).
               disabled={primaryBlocked && !mainOff}
@@ -911,6 +905,12 @@ export function ActionButton() {
     });
   }, [offered]);
   useEffect(() => () => showPassWindow(undefined), []);
+  // The bound Pass turn offer can change while the same button stays on screen.
+  const turnOffered = boundPassTurn && showPriorityPanel && turnControl === passTurnButton && !blocked && !autoPassRefused
+    ? turnWindowKey : null;
+  useLayoutEffect(() => {
+    drawnTurnWindow.current = drawPassWindow(drawnTurnWindow.current, turnOffered);
+  }, [turnOffered]);
   // While held, a click on a settled button (a pointer, or a focused one's native Enter or Space activation) does nothing: the buttons'
   // actions are on their way or not theirs to take. A pointer press that began on a held row does nothing either,
   // even when it ends after the hold (main's buttons were disabled when it began). Otherwise the press guard decides.
@@ -922,11 +922,8 @@ export function ActionButton() {
   };
   const onPanelClickCapture = (event: MouseEvent) => {
     const activation = keyClick.current;
-    let staleKey = false;
-    if (event.detail === 0 && activation) {
+    if (event.detail === 0 && activation && activation.press.button === (event.target as Element).closest("button")) {
       pressBegan.current = activation.press.began;
-      staleKey = activation.press.button !== (event.target as Element).closest("button")
-        || activation.press.offer !== cornerPressOffer(activation.press.button);
       keyPresses.current.delete(activation.key);
       keyClick.current = null;
     } else {
@@ -935,7 +932,7 @@ export function ActionButton() {
     // Only the pointer's own click ends its press: a keyboard click in between leaves the record alone.
     const beganHeld = event.detail > 0 && pressBeganHeld.current;
     if (event.detail > 0) pressBeganHeld.current = false;
-    if (!staleKey && !(held.holding && !acts(event.target)) && !beganHeld) return pressGuard.onClickCapture(event);
+    if (!(held.holding && !acts(event.target)) && !beganHeld) return pressGuard.onClickCapture(event);
     event.preventDefault();
     event.stopPropagation();
   };
@@ -958,7 +955,7 @@ export function ActionButton() {
         button,
         began: pressTime(event.nativeEvent),
         refused: (held.holding && !acts(button)) || (button.matches(PASS_BUTTON_SELECTOR) && !canPressMain(button)),
-        offer: cornerPressOffer(button),
+        offer: button.dataset.cornerPress,
       });
     }
     const press = keyPresses.current.get(event.key);
@@ -974,7 +971,7 @@ export function ActionButton() {
     const button = (event.target as Element).closest<HTMLButtonElement>("button[data-corner-press]");
     if (!button) return;
     const press = keyPresses.current.get(event.key);
-    if (!press || press.refused || press.button !== button) {
+    if (!press || press.refused || press.button !== button || press.offer !== button.dataset.cornerPress) {
       keyPresses.current.delete(event.key);
       event.preventDefault();
       return;

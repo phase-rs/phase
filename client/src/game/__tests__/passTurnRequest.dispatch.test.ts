@@ -117,16 +117,6 @@ describe("dispatchPassTurn on Fewer stops", () => {
     expect(isAutomaticPassHeld()).toBe(false);
   });
 
-  it("does not substitute a newer Pass turn for the button's rendered offer", async () => {
-    const { interactions, actions } = seed(newerBoard({}));
-    await dispatchPassTurn({ bound: true, submission: OFFER });
-    expect(interactions).toEqual([]);
-    expect(actions).toEqual([]);
-
-    await dispatchPassTurn({ bound: true, submission: LATER });
-    expect(interactions).toEqual([LATER]);
-  });
-
   it("echoes the submission captured at the press, not one published later", async () => {
     const { interactions, release } = seed(clicked, { held: true });
     const sent = dispatchPassTurn();

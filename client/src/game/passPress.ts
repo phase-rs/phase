@@ -1,8 +1,9 @@
+import type { InteractionSubmission } from "../adapter/types.ts";
 import { getPlayerId } from "../hooks/usePlayerId.ts";
-import { currentPass } from "../viewmodel/passAdmission.ts";
+import { currentPass, currentPassTurn } from "../viewmodel/passAdmission.ts";
 import { useGameStore, type GameStore } from "../stores/gameStore.ts";
 import { dispatchAction } from "./dispatch.ts";
-import { passPresses, usePassPress } from "./passPressState.ts";
+import { type DrawnPassWindow, passPresses, usePassPress } from "./passPressState.ts";
 
 /**
  * Two presses that begin closer together than this are one double click (or one bouncing key). Its second half never
@@ -21,15 +22,34 @@ export function passWindowKey(
 ): string {
   const actor = getPlayerId();
   const pass = currentPass(store, actor);
+  return passOfferKey(store.gameSessionGeneration, actor, pass, store.lastCommittedSeq);
+}
+
+/** Pass turn on Fewer stops only answers an engine-issued offer. */
+export function passTurnWindowKey(store: Pick<GameStore, "gameSessionGeneration" | "adapter" | "gameState">): string | null {
+  const pass = currentPassTurn(store);
+  return pass ? passOfferKey(store.gameSessionGeneration, getPlayerId(), pass) : null;
+}
+
+function passOfferKey(game: number, actor: number, pass: InteractionSubmission | undefined, fallback?: number): string {
   const choice = pass?.response.type === "choose" ? pass.response.data.choiceId : null;
   // A takeback confirmation can update the send lock without changing the displayed offer.
-  return JSON.stringify([store.gameSessionGeneration, actor, pass?.interactionId ?? null, pass ? choice : store.lastCommittedSeq]);
+  return JSON.stringify([game, actor, pass?.interactionId ?? null, pass ? choice : fallback]);
+}
+
+/** Record when the button first drew its current offer. */
+export function drawPassWindow(shown: DrawnPassWindow | null | undefined, key: string | null, canPress?: () => boolean): DrawnPassWindow | null {
+  if (key === null) return null;
+  return shown?.key === key ? shown : { key, at: performance.now(), canPress };
+}
+
+export function pressAnswersWindow(shown: DrawnPassWindow | null, key: string | null, began: number): boolean {
+  return shown !== null && shown.key === key && began >= shown.at && (shown.canPress?.() ?? true);
 }
 
 /** The main button reports what it draws: a window's key, `null` for none, `undefined` once it is gone. */
-export function showPassWindow(key: string | null | undefined, canPress = () => true): void {
-  if (key === null || key === undefined) passPresses.shown = key;
-  else if (passPresses.shown?.key !== key) passPresses.shown = { key, at: performance.now(), canPress };
+export function showPassWindow(key: string | null | undefined, canPress?: () => boolean): void {
+  passPresses.shown = key === undefined ? undefined : drawPassWindow(passPresses.shown, key, canPress);
 }
 
 /** When the press behind an event began, on `performance.now()`'s clock. */
@@ -47,8 +67,7 @@ export function pressTime(event: { timeStamp: number }): number {
 export function passOnce(began: number): void {
   const store = useGameStore.getState(), { shown, last } = passPresses, game = store.gameSessionGeneration, line = passBoardLine(store);
   if (usePassPress.getState().sending === line) return;
-  if (shown === null || (shown !== undefined && (shown.key !== passWindowKey(store) || began < shown.at))) return;
-  if (shown && !shown.canPress()) return;
+  if (shown !== undefined && !pressAnswersWindow(shown, passWindowKey(store), began)) return;
   if (last.game === game && began - last.at < DOUBLE_PRESS_MS) return;
   passPresses.last = { at: began, game };
   const send = ++passPresses.sends;

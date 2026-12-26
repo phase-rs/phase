@@ -1546,7 +1546,12 @@ test.describe("one press, one pass", () => {
 
   for (const input of ["Space", "pointer"] as const) {
     test(`Pass All drops a held ${input} when its Fewer stops offer is replaced`, async ({ page }) => {
-      const base = state(3, "PreCombatMain", { populated: true, active: 1 });
+      const snapshot = state(3, "PreCombatMain", { populated: true, active: 1 });
+      const base = {
+        ...snapshot,
+        turn_decision_controller: 1,
+        derived: { ...snapshot.derived, turn: { owner: { type: "Individual", data: 1 } } },
+      };
       const first = bolt(400, { Player: 0 }, 1);
       const second = bolt(401, { Player: 0 }, 2);
       const mine = { ...base, objects: { ...base.objects, [first.spell.id]: first.spell }, stack: [first.entry] };

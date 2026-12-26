@@ -3,8 +3,9 @@ import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameState } from "../../../adapter/types";
+import type { InteractionChoiceId, InteractionId } from "../../../adapter/generated/interaction";
 import { createGameLoopController } from "../../../game/controllers/gameLoopController";
-import { dispatchAction, dispatchResolveAll, isAutomaticPassInFlight } from "../../../game/dispatch.ts";
+import { dispatchAction, dispatchPassTurnInteraction, dispatchResolveAll, isAutomaticPassInFlight } from "../../../game/dispatch.ts";
 import { DOUBLE_PRESS_MS, passWindowKey } from "../../../game/passPress.ts";
 import { forgetPassPresses, publishPassDecision, usePassPress } from "../../../game/passPressState.ts";
 import { useKeyboardShortcuts } from "../../../hooks/useKeyboardShortcuts";
@@ -23,6 +24,7 @@ vi.mock("../../../game/dispatch.ts", async (importOriginal) => {
   return {
     ...actual,
     dispatchAction: vi.fn<typeof actual.dispatchAction>(),
+    dispatchPassTurnInteraction: vi.fn<typeof actual.dispatchPassTurnInteraction>(),
     dispatchResolveAll: vi.fn<typeof actual.dispatchResolveAll>(),
     isAutomaticPassInFlight: vi.fn<typeof actual.isAutomaticPassInFlight>(),
   };
@@ -430,6 +432,34 @@ describe("one press passes one window", () => {
     act(() => useGameStore.setState((s) => ({ rewindCount: s.rewindCount + 1 })));
     up();
     expect(passes()).toBe(1);
+  });
+
+  it("keeps a held Pass All press when a late takeback notice keeps the same window", async () => {
+    const submission = {
+      interactionId: "pass-turn.0.1" as InteractionId,
+      response: { type: "choose", data: { choiceId: "pass-turn.0.1.pass_turn" as InteractionChoiceId } },
+    } as const;
+    const state = board(0, 1);
+    vi.mocked(dispatchPassTurnInteraction).mockResolvedValueOnce(undefined);
+    act(() => usePreferencesStore.setState({ priorityPassingMode: "SkipLowUseWindows" }));
+    commit({
+      ...state,
+      active_player: 1,
+      turn_decision_controller: 1,
+      derived: {
+        ...state.derived, ...buildPassOffer({ type: "Resolve" }),
+        turn: { owner: { type: "Individual", data: 1 } },
+        pass_turn_submission: submission,
+      },
+    });
+    later(400);
+    const button = screen.getByRole("button", { name: "Pass All" });
+    expect(off(button)).toBe(false);
+    fireEvent.pointerDown(button);
+    later(20);
+    act(() => useGameStore.setState((s) => ({ rewindCount: s.rewindCount + 1 })));
+    await act(async () => { fireEvent.click(button, { detail: 1 }); });
+    expect(dispatchPassTurnInteraction).toHaveBeenCalledExactlyOnceWith(submission, 0);
   });
 
   it("keeps a press across board updates with the same legacy pass interaction", async () => {

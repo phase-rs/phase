@@ -1,4 +1,4 @@
-import type { AutoPassRequest, InteractionSubmission } from "../adapter/types";
+import type { AutoPassRequest } from "../adapter/types";
 import { getPlayerId } from "../hooks/usePlayerId";
 import { effectivePriorityPassingMode } from "../stores/effectivePriorityPassingMode";
 import { useGameStore } from "../stores/gameStore";
@@ -28,20 +28,14 @@ const END_OF_TURN_REQUEST: AutoPassRequest = { type: "UntilTurnBoundary", until:
  * the Pass turn button and shortcut dispatch it without awaiting. Every other
  * mode sends the raw request.
  */
-export async function dispatchPassTurn(rendered?: {
-  bound: boolean;
-  submission: InteractionSubmission | undefined;
-}): Promise<void> {
-  const bound = effectivePriorityPassingMode() === "SkipLowUseWindows";
-  if (rendered && rendered.bound !== bound) return;
-  if (!bound) {
+export async function dispatchPassTurn(): Promise<void> {
+  const mode = effectivePriorityPassingMode();
+  if (mode !== "SkipLowUseWindows") {
     await dispatchAction({ type: "SetAutoPass", data: { mode: END_OF_TURN_REQUEST } });
     return;
   }
   const actor = getPlayerId();
-  // The panel supplies the offer it rendered. Dispatch revalidates that exact
-  // submission against the live decision before any frame can be sent.
-  const submission = rendered ? rendered.submission : currentPassTurn(useGameStore.getState());
+  const submission = currentPassTurn(useGameStore.getState());
   if (!submission) return;
   const release = holdAutomaticPass();
   try {
