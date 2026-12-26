@@ -34,6 +34,7 @@ const TYPHOID_RATS: &str =
 const EVERLASTING_TORMENT: &str = "Players can't gain life.\nDamage can't be prevented.\nAll damage is dealt as though its source had wither. (A source with wither deals damage to creatures in the form of -1/-1 counters.)";
 const REANIMATE: &str = "Put target creature card from a graveyard onto the battlefield under your control. You lose life equal to that card's mana value.";
 const ARCANE_HEIST: &str = "You may cast target instant or sorcery card from an opponent's graveyard without paying its mana cost. If that spell would be put into their graveyard, exile it instead.\nCipher (Then you may exile this spell card encoded on a creature you control. Whenever that creature deals combat damage to a player, its controller may cast a copy of the encoded card without paying its mana cost.)";
+const MIRROR_ENTITY: &str = "Changeling (This card is every creature type.)\n{X}: Until end of turn, creatures you control have base power and toughness X/X and gain all creature types.";
 const CHIMERIC_STAFF: &str =
     "{X}: This artifact becomes an X/X Construct artifact creature until end of turn.";
 const COFFIN_PURGE: &str = "Exile target card from a graveyard.\nFlashback {B} (You may cast this card from your graveyard for its flashback cost. Then exile it.)";
@@ -957,14 +958,21 @@ fn a_grant_that_works_at_zero_may_be_cast_for_zero() {
     }
 }
 
-/// CR 704.5f: Chimeric Staff for 0 becomes a 0/0 and dies.
+/// CR 704.5f: a creature that becomes 0/0 dies. Chimeric Staff for 0 does that to itself,
+/// and Mirror Entity to the AI's whole board.
 #[test]
-fn an_artifact_is_not_animated_as_a_0_0() {
+fn an_ability_that_makes_the_ais_creatures_0_0_is_not_activated() {
     let mut scenario = board(&[]);
     let staff = scenario
         .add_artifact_from_oracle(P0, "Chimeric Staff", CHIMERIC_STAFF)
         .id();
-    assert_eq!(verdict(scenario.build().state(), staff), None);
+    let entity = scenario
+        .add_creature_from_oracle(P0, "Mirror Entity", 1, 1, MIRROR_ENTITY)
+        .id();
+    let runner = scenario.build();
+    for source in [staff, entity] {
+        assert_eq!(verdict(runner.state(), source), None);
+    }
 }
 
 /// With one Forest, Tyvar's Stand for 0 still saves the creature that Murder targets.

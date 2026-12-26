@@ -455,8 +455,9 @@ fn prove_spell_root_at_x_zero(
 }
 
 /// What a continuous grant sized by X is worth at X=0. Setting the AI's own creatures to
-/// X/X is worth nothing (Biomass Mutation, Chimeric Staff), and neither is +X/+X with a combat keyword. Base
-/// power and toughness of X plus 1 (Fractalize) or hexproof (Tyvar's Stand) still count.
+/// X/X is worth nothing (Biomass Mutation, Chimeric Staff), and neither is +X/+X with a
+/// combat keyword. Base power and toughness of X plus 1 (Fractalize) or hexproof (Tyvar's
+/// Stand) still count.
 fn grant_at_x_zero(effect: &Effect) -> ZeroProof {
     let Effect::GenericEffect {
         static_abilities,
@@ -1154,7 +1155,9 @@ mod tests {
             qty: QuantityRef::CostXPaid,
         };
         let static_def = StaticDefinition::continuous()
-            .affected(TargetFilter::Typed(TypedFilter::creature()))
+            .affected(TargetFilter::Typed(
+                TypedFilter::creature().controller(ControllerRef::You),
+            ))
             .modifications(vec![
                 ContinuousModification::SetPowerDynamic {
                     value: cost_x_paid(),
