@@ -45,7 +45,7 @@ created card definitions.
   so the wire decoder refuses such a save unless no ability has left it
   (`GameState::refuse_unproven_legacy_targeting_events`). The same steps handle
   the older events that carry no targeter at all.
-- **Added in:** 0.150.0.
+- **Added in:** 0.152.0.
 - **Removal trigger:** the compile-time check fails after 0.164.x.
 - **Source:** `crates/phase-ast/src/types/ability.rs`
   (`_LEGACY_ABILITY_TARGETER_KIND_2026Q4`).
