@@ -20428,6 +20428,17 @@ fn pump_run_feeds_tracked_set_grant(ability: &ResolvedAbility) -> bool {
     false
 }
 
+/// CR 608.2c: does the effect of the instruction right after `ability` read the
+/// chain's tracked set ("a copy of that card", "return those creatures")? A
+/// delayed trigger that only carries the set forward (`uses_tracked_set`) or a
+/// loop count over it binds the chosen objects by its own route, so neither
+/// counts.
+fn next_effect_reads_chain_set(ability: &ResolvedAbility) -> bool {
+    ability.sub_ability.as_deref().is_some_and(|next| {
+        !crosses_modal_boundary(next) && effect_references_tracked_set(&next.effect)
+    })
+}
+
 /// CR 608.2c: True for a filter that names the phase action's resolved
 /// population itself, not an object population that merely reads the parent
 /// referent through a controller/owner qualifier.
@@ -20964,6 +20975,29 @@ fn affected_objects_from_events(
                 _ => None,
             })
             .collect(),
+        // CR 115.1 + CR 608.2c: "choose [up to N] target <objects>" does nothing
+        // to them, so it emits no per-object event, but the announced targets
+        // still legal now are what the next instruction's "that card" / "those
+        // creatures" names (Espers to Magicite's "a copy of that card"). A
+        // declined "up to one" publishes the empty set, so the reader never falls
+        // back to an earlier population (CR 115.6). A `player_scope` seat's choice
+        // is published by the `TargetOnly` resolver itself, and a resolution-time
+        // choice by its answer handler.
+        Effect::TargetOnly { .. }
+            if ability.target_choice_timing == TargetChoiceTiming::Stack
+                && ability.scoped_player.is_none()
+                && next_effect_reads_chain_set(ability)
+                && is_sole_chain_producer(state, ability) =>
+        {
+            ability
+                .live_object_targets(state)
+                .into_iter()
+                .filter_map(|target| match target {
+                    TargetRef::Object(id) => Some(id),
+                    TargetRef::Player(_) => None,
+                })
+                .collect()
+        }
         _ => {
             let dest_zone = match effect {
                 Effect::ChangeZone { destination, .. }
@@ -48726,6 +48760,120 @@ mod tests {
                 "a single tap/untap with an event publishes the changed permanent"
             );
         }
+    }
+
+    /// CR 115.1 + CR 608.2c: an announced "choose target <objects>" publishes its
+    /// targets as the population the next instruction names, and an empty
+    /// announcement publishes none. A resolution-time choice, a `player_scope`
+    /// seat's choice, a head whose chain has a later producer, and a head whose
+    /// next instruction only carries the set into a delayed trigger publish
+    /// nothing here.
+    #[test]
+    fn announced_target_only_publishes_its_chosen_objects() {
+        let state = GameState::new_two_player(7);
+        let chosen = ObjectId(10);
+        let reader = || {
+            ResolvedAbility::new(
+                Effect::Destroy {
+                    target: TargetFilter::TrackedSet {
+                        id: crate::types::identifiers::TrackedSetId(0),
+                    },
+                    cant_regenerate: false,
+                },
+                vec![],
+                ObjectId(900),
+                PlayerId(0),
+            )
+        };
+        let choice = |targets| {
+            ResolvedAbility::new(
+                Effect::TargetOnly {
+                    target: TargetFilter::Typed(TypedFilter::creature()),
+                },
+                targets,
+                ObjectId(900),
+                PlayerId(0),
+            )
+            .sub_ability(reader())
+        };
+        let published = |ability: &ResolvedAbility| {
+            affected_objects_from_events(&state, ability, &ability.effect, &[])
+        };
+        let targets = vec![TargetRef::Object(chosen), TargetRef::Player(PlayerId(1))];
+
+        let announced = choice(targets.clone());
+        assert_eq!(published(&announced), vec![chosen]);
+        assert!(published(&choice(vec![])).is_empty());
+
+        // `CopyTokenOf`'s primary target filter is the token's owner; its copy
+        // source still reads the set.
+        let copy = Effect::CopyTokenOf {
+            target: TargetFilter::TrackedSet {
+                id: crate::types::identifiers::TrackedSetId(0),
+            },
+            owner: TargetFilter::Controller,
+            source_filter: None,
+            attack_destination: Default::default(),
+            enters_attacking: false,
+            tapped: false,
+            count: QuantityExpr::Fixed { value: 1 },
+            extra_keywords: vec![],
+            additional_modifications: vec![],
+        };
+        let mut copied = announced.clone();
+        copied.sub_ability = Some(Box::new(ResolvedAbility::new(
+            copy,
+            vec![],
+            ObjectId(900),
+            PlayerId(0),
+        )));
+        assert_eq!(published(&copied), vec![chosen]);
+
+        let mut at_resolution = announced.clone();
+        at_resolution.target_choice_timing = TargetChoiceTiming::Resolution;
+        assert!(published(&at_resolution).is_empty());
+
+        let mut seat = announced.clone();
+        seat.scoped_player = Some(PlayerId(1));
+        assert!(published(&seat).is_empty());
+
+        let mut deferring = announced.clone();
+        deferring.sub_ability = Some(Box::new(ResolvedAbility::new(
+            Effect::CreateDelayedTrigger {
+                condition: DelayedTriggerCondition::AtNextPhase { phase: Phase::End },
+                effect: Box::new(AbilityDefinition::new(
+                    AbilityKind::Spell,
+                    Effect::Destroy {
+                        target: TargetFilter::ParentTarget,
+                        cant_regenerate: false,
+                    },
+                )),
+                uses_tracked_set: true,
+            },
+            vec![],
+            ObjectId(900),
+            PlayerId(0),
+        )));
+        assert!(next_sub_needs_tracked_set(&deferring));
+        assert!(published(&deferring).is_empty());
+
+        let mut followed_by_producer = announced;
+        followed_by_producer.sub_ability = Some(Box::new(
+            ResolvedAbility::new(
+                Effect::ExileTop {
+                    player: TargetFilter::Controller,
+                    count: QuantityExpr::Fixed { value: 1 },
+                    position: crate::types::ability::LibraryPosition::Top,
+                    face_down: false,
+                    actor: Default::default(),
+                },
+                vec![],
+                ObjectId(900),
+                PlayerId(0),
+            )
+            .sub_ability(reader()),
+        ));
+        assert!(published(&followed_by_producer).is_empty());
     }
 
     /// A `RevealUntil` keeping its creature hits onto the battlefield.

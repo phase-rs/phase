@@ -1792,17 +1792,22 @@ pub fn apply_resolved_zone_change(
     if command.to == Zone::Graveyard {
         record_descend_on_graveyard_arrival(state, command.object.object_id, expected_owner);
     }
-    // CR 400.7: A permanent that re-enters the battlefield is a new object with no
-    // relation to its previous existence, so it sheds the "exiled with it"
-    // associations of its prior incarnation. The battlefield-exit prune in
-    // `zone_exit_bookkeeping` preserves a source's `TrackedBySource` links when it
-    // leaves TO EXILE (so a self-exiled source's pending linked return still finds
-    // its pile — Mechtitan Core); this paired entry prune is the blink-back reset
-    // that drops those stale links if that same source is later returned to the
-    // battlefield, preventing `ExiledBySource` from reading a prior incarnation's
-    // pile. Scoped to `TrackedBySource`: `CraftMaterial` links must survive re-entry
-    // (the craft source returns transformed and must still read its materials).
-    if command.to == Zone::Battlefield {
+    // CR 400.7: A permanent that re-enters the battlefield, or a card put onto the
+    // stack as a new spell, is a new object with no relation to its previous
+    // existence, so it sheds the "exiled with it" associations of its prior
+    // incarnation.
+    // * A recast spell must not count the cards its earlier cast exiled among those
+    //   "exiled this way" (Espers to Magicite).
+    // * The battlefield-exit prune in `zone_exit_bookkeeping` preserves a source's
+    //   `TrackedBySource` links when it leaves TO EXILE (so a self-exiled source's
+    //   pending linked return still finds its pile — Mechtitan Core); this paired
+    //   entry prune is the blink-back reset that drops those stale links if that
+    //   same source is later returned to the battlefield, preventing
+    //   `ExiledBySource` from reading a prior incarnation's pile.
+    // Scoped to `TrackedBySource`: `CraftMaterial` links must survive re-entry (the
+    // craft source returns transformed and must still read its materials), and
+    // `CastCost` links are the cards exiled to pay for this very spell.
+    if matches!(command.to, Zone::Battlefield | Zone::Stack) {
         let object_id = command.object.object_id;
         state.exile_links.retain(|link| {
             link.source_id != object_id
