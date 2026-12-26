@@ -622,6 +622,8 @@ async function expectCreatures(page: Page, seats: Seat[]) {
 }
 
 test("restoring a smaller board gives it the same card sizes and rail room as a fresh load", async ({ page }) => {
+  // This case loads two boards: the one it restores and the fresh one it compares with.
+  test.setTimeout(60_000);
   const remaining = boardState(BOARD(2));
   const preferences = {
     ...overCreatures,
