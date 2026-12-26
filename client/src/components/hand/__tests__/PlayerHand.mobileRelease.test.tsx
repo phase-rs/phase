@@ -27,7 +27,7 @@ vi.mock("../useHandScrubPreview.ts", () => ({
     options: typeof scrub.options,
   ) => {
     scrub.options = options;
-    return { handlers: {}, consumeClick: () => false };
+    return { handlers: {}, consumeClick: () => false, invalidateScrub: vi.fn() };
   },
 }));
 
