@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, isInaccessible, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, isInaccessible, render, renderHook, screen, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -15,6 +15,7 @@ import type {
   ViewerInteraction,
 } from "../../../adapter/generated/interaction";
 import { dispatchAction, dispatchActionWithOutcome, dispatchInteraction } from "../../../game/dispatch.ts";
+import { usePreviewDismiss } from "../../../hooks/usePreviewDismiss.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
@@ -2595,6 +2596,7 @@ describe("PermanentCard", () => {
     afterEach(() => {
       act(() => useUiStore.getState().dismissPreview());
       usePreferencesStore.setState({ cardPreviewHoverDelayMs: 0 });
+      vi.restoreAllMocks();
       vi.useRealTimers();
     });
 
@@ -2620,6 +2622,42 @@ describe("PermanentCard", () => {
       expect(useUiStore.getState().hoveredObjectId).toBe(1);
       act(() => vi.advanceTimersByTime(300));
       expectNoPreview();
+    });
+
+    it("keeps the highlight when the dismissal poll reaches a keyword before the leave timer", () => {
+      renderHook(usePreviewDismiss);
+      const { face, symbol, trigger } = renderMarkers();
+      fireEvent.pointerOver(face, { pointerType: "mouse" });
+      act(() => vi.advanceTimersByTime(580));
+      fireEvent.pointerOut(face, { pointerType: "mouse", relatedTarget: symbol });
+      fireEvent.pointerOver(symbol, { pointerType: "mouse", relatedTarget: face });
+      expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: 1, hoveredObjectId: 1 });
+
+      // jsdom has no :hover. Both the card and its exempt descendant match.
+      vi.spyOn(document, "querySelector").mockImplementation((selector) =>
+        selector === "[data-card-hover]:hover" ? face : null);
+      vi.spyOn(face, "querySelector").mockImplementation((selector) =>
+        selector === "[data-card-hover-exempt]:hover" ? trigger : null);
+      act(() => vi.advanceTimersByTime(20));
+      expectNoPreview();
+      expect(useUiStore.getState().hoveredObjectId).toBe(1);
+    });
+
+    it("pins the keyword list without dismissing the Alt-pinned face preview", () => {
+      renderHook(usePreviewDismiss);
+      const { face, symbol } = renderMarkers();
+      fireEvent.pointerOver(face, { pointerType: "mouse" });
+      act(() => useUiStore.getState().setAltHeld(true));
+      fireEvent.pointerOut(face, { pointerType: "mouse", relatedTarget: symbol });
+      fireEvent.pointerOver(symbol, { pointerType: "mouse", relatedTarget: face });
+      act(() => vi.advanceTimersByTime(60));
+      vi.spyOn(document, "elementFromPoint").mockReturnValue(symbol);
+      const mouse = { pointerType: "mouse", pointerId: 1, button: 0, isPrimary: true };
+      fireEvent.pointerDown(symbol, mouse);
+      fireEvent.pointerUp(symbol, mouse);
+      fireEvent.click(symbol);
+      expect(screen.getByRole("dialog")).toHaveTextContent("Flying");
+      expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: 1, altHeld: true, hoveredObjectId: 1 });
     });
 
     it("starts a fresh preview when the pen moves from a keyword onto the face", () => {

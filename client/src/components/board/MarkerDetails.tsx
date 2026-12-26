@@ -241,7 +241,7 @@ export function MarkerDetails({ kind, cardName, triggerLabel, children, details,
         data-owns-tap=""
         data-state-marker-id={id}
         {...{
-          [CARD_HOVER_EXEMPT_ATTRIBUTE]: "",
+          [CARD_HOVER_EXEMPT_ATTRIBUTE]: "hover-only",
           [kind === "keywords" ? KEYWORD_BADGE_ATTRIBUTE : STATUS_BADGE_ATTRIBUTE]: "",
         }}
         aria-label={triggerLabel ?? label}
