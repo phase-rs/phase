@@ -2225,6 +2225,7 @@ pub fn candidate_actions_broad_with_probe(
             actor,
             player,
             candidate_objects,
+            withdrawn_candidates,
             ..
         } => {
             let actor = actor.resolve(*player);
@@ -2245,13 +2246,13 @@ pub fn candidate_actions_broad_with_probe(
             } else {
                 // CR 701.38b: object-pool vote — each candidate object is a
                 // legal ballot, submitted by index (disambiguates same-named
-                // candidates that the string path cannot).
-                (0..candidate_objects.len())
-                    .map(|i| {
+                // candidates that the string path cannot). CR 608.2d: a withdrawn
+                // candidate is no longer a legal ballot.
+                (0..candidate_objects.len() as u32)
+                    .filter(|index| !withdrawn_candidates.contains(index))
+                    .map(|candidate_index| {
                         candidate(
-                            GameAction::SubmitVoteCandidate {
-                                candidate_index: i as u32,
-                            },
+                            GameAction::SubmitVoteCandidate { candidate_index },
                             TacticalClass::Selection,
                             Some(actor),
                         )
