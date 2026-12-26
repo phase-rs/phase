@@ -360,11 +360,11 @@ pub(crate) fn optional_sacrifice_is_infeasible(
     // CR 608.2c: bind the parser's "most recent set" sentinel exactly as
     // `resolve` does before deriving the eligible pool.
     let filter = crate::game::targeting::resolve_tracked_set_sentinel(state, target.clone());
+    // Which object the filter names, apart from who sacrifices it.
+    let object_ref = filter.parent_object_reference().unwrap_or(&filter);
     // CR 608.2b + CR 400.7: the two early completions in `resolve` that make the
     // effect a hard no-op — an authoritatively empty parent binding, and a
     // self-reference whose source has left and re-entered (a new object).
-    // Which object the filter names, apart from who sacrifices it.
-    let object_ref = filter.parent_object_reference().unwrap_or(&filter);
     if matches!(object_ref, TargetFilter::ParentTarget) && ability.has_authoritative_empty_binding()
     {
         return true;

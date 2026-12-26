@@ -11161,23 +11161,12 @@ mod tests {
     /// a referent that carries a currency guard. It enforces that by requiring
     /// `PlayerAnaphor::ItsController`, which is a PROXY: the real property is
     /// "this possessor's runtime referent is pinned, not the unguarded
-    /// source-fallback rung of `targeting::resolved_targets`". The proxy holds
-    /// today because the one printed possessor whose referent is unpinned —
-    /// Reality Acid's attached-host "enchanted permanent's controller", whose
-    /// leaves-the-battlefield trigger pins nothing — reaches
-    /// `ParentTargetController` through `oracle_target`'s verbatim
-    /// `"enchanted permanent's controller"` match and the generic
-    /// `subject_filter_application`, neither of which stamps the discriminant.
+    /// source-fallback rung of `targeting::resolved_targets`".
     ///
-    /// That coupling is the hazard this test exists to catch. CLAUDE.md
-    /// prohibits that verbatim match, so a later round is LIKELY to replace it
-    /// with a composable parse; if the replacement routes through the
-    /// `[the|that] <noun>'s controller` subject arm, which DOES stamp
-    /// `ItsController`, Reality Acid becomes pinnable and its sacrifice silently
-    /// reacquires the CR 400.7 violation this predicate was written to remove —
-    /// an Aura destroyed, blinked back in response, and then sacrificed as a new
-    /// object. If this row goes red, the predicate needs the real property
-    /// (a pinned referent), not a wider proxy.
+    /// An attachment host is admitted separately, because it is carried as the
+    /// subject's `target` and pinned at resolution (Reality Acid). The bare
+    /// attached-host route (Strangling Grasp) carries no host and stamps no
+    /// discriminant, so it must stay unpinnable.
     ///
     /// Asserted over PARSED phrases, not hand-built fixtures, because the
     /// coupling lives in which arm claims each phrase.
@@ -11248,7 +11237,7 @@ mod tests {
     /// none; a multi-target subject names no single object; and a subject that
     /// resolves to the same actor filter WITHOUT printing the possessive
     /// anaphor is refused, which is what keeps the pin off referents that carry
-    /// no CR 400.7 currency guard (Reality Acid's attached-host route).
+    /// no CR 400.7 currency guard (the bare attached-host route, Strangling Grasp).
     #[test]
     fn a_parent_target_possessive_subject_names_its_possessor() {
         for actor in [
@@ -11309,11 +11298,8 @@ mod tests {
         // CR 400.7: a subject that reaches the actor filter without printing
         // the possessive anaphor is refused. `parse_target`'s attached-host
         // recognizer and the "`<noun>'s controller or that player`" disjunct
-        // both land here, and Reality Acid is the measured reason: its
-        // leaves-the-battlefield trigger pins no target, so a `ParentTarget`
-        // pin would degrade to the unguarded source-fallback rung of
-        // `targeting::resolved_targets` and sacrifice an Aura blinked back in
-        // response, where its printed `SelfRef` subject correctly finds nothing.
+        // both land here without a host, so a `ParentTarget` pin could degrade
+        // to the unguarded source-fallback rung of `targeting::resolved_targets`.
         assert_eq!(
             subject_possessive_object_antecedent(&SubjectPhraseAst {
                 player_anaphor: None,

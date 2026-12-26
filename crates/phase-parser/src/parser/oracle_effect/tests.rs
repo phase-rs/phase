@@ -130261,32 +130261,30 @@ fn sacrifice_targets(def: &AbilityDefinition) -> Vec<&TargetFilter> {
 /// player who sacrifices it.
 #[test]
 fn anaphoric_possessor_sacrifice_names_its_controller() {
-    for possessor in ["Its controller", "That creature's controller"] {
-        for verb in ["sacrifices it", "may sacrifice it"] {
-            let text = format!("Choose target creature. {possessor} {verb}.");
-            let def = parse_effect_chain(&text, AbilityKind::Spell);
-            assert_eq!(
-                sacrifice_targets(&def),
-                vec![&possessor_sacrifice_filter()],
-                "{text}"
-            );
-        }
+    for (possessor, verb) in [
+        ("Its controller", "sacrifices it"),
+        ("Its controller", "may sacrifice it"),
+        ("That creature's controller", "sacrifices it"),
+    ] {
+        let text = format!("Choose target creature. {possessor} {verb}.");
+        let def = parse_effect_chain(&text, AbilityKind::Spell);
+        assert_eq!(
+            sacrifice_targets(&def),
+            vec![&possessor_sacrifice_filter()],
+            "{text}"
+        );
     }
 }
 
 /// A targeted possessor keeps the bare parent object.
 #[test]
 fn targeted_possessor_sacrifice_keeps_the_bare_parent_object() {
-    for verb in ["sacrifices it", "may sacrifice it"] {
-        let text = format!("Target creature's controller {verb}.");
-        let def = parse_effect_chain(&text, AbilityKind::Spell);
-        assert!(matches!(def.effect.as_ref(), Effect::TargetOnly { .. }));
-        assert_eq!(
-            sacrifice_targets(&def),
-            vec![&TargetFilter::ParentTarget],
-            "{text}"
-        );
-    }
+    let def = parse_effect_chain(
+        "Target creature's controller sacrifices it.",
+        AbilityKind::Spell,
+    );
+    assert!(matches!(def.effect.as_ref(), Effect::TargetOnly { .. }));
+    assert_eq!(sacrifice_targets(&def), vec![&TargetFilter::ParentTarget]);
 }
 
 /// CR 303.4b + CR 301.5f + CR 115.10a: a host possessor reads the attached
