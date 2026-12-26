@@ -933,6 +933,25 @@ pub fn parse_target_with_ctx<'a>(text: &'a str, ctx: &mut ParseContext) -> (Targ
     (filter, rest)
 }
 
+/// CR 115.1 + CR 115.4: a declaration that is not itself a damage instruction
+/// must spell the "any target" domain out, because bare `Any` there means "no
+/// target".
+pub(crate) fn parse_chosen_target_with_ctx<'a>(
+    text: &'a str,
+    ctx: &mut ParseContext,
+) -> (TargetFilter, &'a str) {
+    let (filter, rest) = parse_target_with_ctx(text, ctx);
+    let lower = text.to_lowercase();
+    let printed_any_target = nom_on_lower(text, &lower, |input| {
+        value((), tag::<_, _, OracleError<'_>>("any target")).parse(input)
+    })
+    .is_some();
+    if filter == TargetFilter::Any && printed_any_target {
+        return (any_target_population(vec![]), rest);
+    }
+    (filter, rest)
+}
+
 /// CR 201.2 + CR 115.1: "target <type> not named <card name>" restricts the
 /// target slot by name ("target nonland permanent not named Detention Sphere",
 /// "target permanent not named Clever Conjurer"). It names a card, not the
@@ -13056,20 +13075,21 @@ fn parse_any_target<'a>(text: &'a str, lower: &str) -> Option<(TargetFilter, &'a
         Ok((rest, parse_that_isnt_subtype_suffix(rest)))
     })?;
     if let Some((negated_types, consumed)) = negated_suffix {
-        // CR 115.4 + CR 205.3: spell "any target" out as a player or a
-        // creature, planeswalker or battle, and exclude the subtype from the
-        // permanents only; a player has no subtypes, so every player stays
-        // legal.
-        let mut permanent = TypedFilter::any_target_permanent();
-        permanent.type_filters.extend(negated_types);
-        return Some((
-            TargetFilter::Or {
-                filters: vec![TargetFilter::Player, TargetFilter::Typed(permanent)],
-            },
-            &rest[consumed..],
-        ));
+        return Some((any_target_population(negated_types), &rest[consumed..]));
     }
     Some((TargetFilter::Any, rest))
+}
+
+/// CR 115.4: "any target" spelled out as a player or a creature, planeswalker
+/// or battle.
+fn any_target_population(excluded: Vec<TypeFilter>) -> TargetFilter {
+    // CR 205.3: a subtype exclusion applies to the permanents only; a player
+    // has no subtypes, so every player stays legal.
+    let mut permanent = TypedFilter::any_target_permanent();
+    permanent.type_filters.extend(excluded);
+    TargetFilter::Or {
+        filters: vec![TargetFilter::Player, TargetFilter::Typed(permanent)],
+    }
 }
 
 /// One "[a/an] <Subtype>" leg of a relative-clause subtype list. Returns the

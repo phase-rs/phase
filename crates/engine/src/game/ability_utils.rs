@@ -11102,27 +11102,12 @@ fn effect_slot_denotes_damage_any_target(effect: &Effect, slot: AbilityTargetSlo
     }
 }
 
-/// Whether an instruction chained under `node` deals damage to its parent's
-/// target.
-fn descendant_damages_parent_target(node: &ResolvedAbility) -> bool {
-    node.child_links().any(|(_, child)| {
-        (matches!(child.effect, Effect::DealDamage { .. })
-            && crate::types::ability::effect_refs_parent_target(&child.effect))
-            || descendant_damages_parent_target(child)
-    })
-}
-
 fn damage_any_target_legal_targets(
     state: &GameState,
     ability: &ResolvedAbility,
     slot: AbilityTargetSlot<'_>,
 ) -> Option<Vec<TargetRef>> {
-    // CR 115.4: a bare "choose any target" takes the same domain when a later
-    // instruction deals damage to the chosen target.
-    let chosen_to_be_damaged = matches!(ability.effect, Effect::TargetOnly { .. })
-        && is_any_target_filter(slot.filter())
-        && descendant_damages_parent_target(ability);
-    if !chosen_to_be_damaged && !effect_slot_denotes_damage_any_target(&ability.effect, slot) {
+    if !effect_slot_denotes_damage_any_target(&ability.effect, slot) {
         return None;
     }
 
@@ -34432,50 +34417,6 @@ mod tests {
             "without the stamp the gate falls back to the ability's controller — the \
              wrong seat this change exists to correct"
         );
-    }
-
-    #[test]
-    fn a_bare_target_declaration_without_linked_damage_is_not_narrowed() {
-        let state = GameState::new_two_player(42);
-        let declaration = |sub: Option<Effect>| {
-            let mut ability = ResolvedAbility::new(
-                Effect::TargetOnly {
-                    target: TargetFilter::Any,
-                },
-                vec![],
-                ObjectId(1),
-                PlayerId(0),
-            );
-            ability.sub_ability = sub.map(|effect| {
-                Box::new(ResolvedAbility::new(
-                    effect,
-                    vec![],
-                    ObjectId(1),
-                    PlayerId(0),
-                ))
-            });
-            ability
-        };
-        let damage = |target| Effect::DealDamage {
-            amount: crate::types::ability::QuantityExpr::Fixed { value: 1 },
-            target,
-            damage_source: None,
-            excess: None,
-        };
-        let narrowed = |ability: &ResolvedAbility| {
-            damage_any_target_legal_targets(
-                &state,
-                ability,
-                AbilityTargetSlot::Unpositioned(&TargetFilter::Any),
-            )
-            .is_some()
-        };
-
-        assert!(narrowed(&declaration(Some(damage(
-            TargetFilter::ParentTarget
-        )))));
-        assert!(!narrowed(&declaration(None)));
-        assert!(!narrowed(&declaration(Some(damage(TargetFilter::Any)))));
     }
 
     #[test]

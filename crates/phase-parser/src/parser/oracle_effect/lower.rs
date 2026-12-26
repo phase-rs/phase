@@ -13002,16 +13002,21 @@ fn rebind_dead_event_player_damage_recipient(
 /// ("... loses all abilities until end of turn. Target creature you control
 /// deals damage equal to its power to that permanent."). Returns `None` when
 /// the phrase is not such an anaphor or the chain registry has no unique match;
-/// coordinated recipients ("that permanent or player") are declined by
-/// `parse_damage_recipient_slot_anaphor`.
+/// a coordinated recipient ("that permanent or player") binds only to a unique
+/// declared slot that admits both a player and a permanent.
 fn resolve_chain_declared_slot_damage_recipient<'a>(
     recipient_text: &'a str,
     ctx: &ParseContext,
 ) -> Option<(TargetFilter, &'a str)> {
+    let lower = recipient_text.to_lowercase();
+    if let Some((slot, remainder)) = nom_on_lower(recipient_text, &lower, |input| {
+        super::parse_coordinated_damage_recipient_slot(input, ctx)
+    }) {
+        return Some((TargetFilter::ParentTargetSlot { index: slot }, remainder));
+    }
     if ctx.damage_recipient_binding != DamageRecipientBinding::PreferDeclaredSlot {
         return None;
     }
-    let lower = recipient_text.to_lowercase();
     let (slot, remainder) = nom_on_lower(recipient_text, &lower, |input| {
         super::parse_damage_recipient_slot_anaphor(input, ctx)
     })?;
@@ -13574,6 +13579,21 @@ pub(super) fn try_parse_damage_with_remainder<'a>(
         ));
     }
 
+    // CR 608.2c: A chain-local demonstrative names its unique earlier declared
+    // target slot, outranking the trigger-event references below.
+    if let Some((target, slot_rem)) = resolve_chain_declared_slot_damage_recipient(after_to, ctx) {
+        let (target, slot_rem) = refine_damage_target_remainder(target, slot_rem);
+        return Some((
+            Effect::DealDamage {
+                amount,
+                target,
+                damage_source: None,
+                excess: None,
+            },
+            slot_rem,
+        ));
+    }
+
     // CR 115.10a + CR 120.1 + CR 120.3: Check Ghyrson-style mixed event
     // recipients before generic event-context references. This is DealDamage
     // local because `EventTarget` may be a player only for the raw damage
@@ -13587,21 +13607,6 @@ pub(super) fn try_parse_damage_with_remainder<'a>(
                 excess: None,
             },
             ecr_rem,
-        ));
-    }
-
-    // CR 608.2c: A chain-local singular demonstrative names its unique earlier
-    // declared target slot, outranking the trigger-event reference below.
-    if let Some((target, slot_rem)) = resolve_chain_declared_slot_damage_recipient(after_to, ctx) {
-        let (target, slot_rem) = refine_damage_target_remainder(target, slot_rem);
-        return Some((
-            Effect::DealDamage {
-                amount,
-                target,
-                damage_source: None,
-                excess: None,
-            },
-            slot_rem,
         ));
     }
 

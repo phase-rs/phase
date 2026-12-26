@@ -179,7 +179,6 @@ face = [
   { key = "black lotus lounge", class = "wrong_object", clauses = ["When you planeswalk here and at the beginning of your upkeep, create a Black Lotus artifact token."] },
   { key = "black widow, intel expert", class = "trigger_wrong", clauses = ["Whenever Black Widow deals combat damage to an opponent, you and that player each draw two cards."] },
   { key = "bladegriff prototype", class = "target_wrong", clauses = ["Whenever this creature deals combat damage to a player, destroy target nonland permanent of that player's choice that one of your opponents controls."] },
-  { key = "blast of genius", class = "wrong_object", clauses = ["Blast of Genius deals damage equal to the discarded card's mana value to that permanent or player."] },
   { key = "blaster hulk", class = "wrong_count", clauses = ["This spell costs {1} less to cast for each {E} (energy counter) you've paid or lost this turn.", "When you do, this creature deals 8 damage divided as you choose among up to eight targets."] },
   { key = "blaster, morale booster", class = "wrong_object", clauses = ["If Blaster has no +1/+1 counters on it, convert it."] },
   { key = "blaze of glory", class = "missing_effect", clauses = ["Target creature defending player controls can block any number of creatures this turn."] },

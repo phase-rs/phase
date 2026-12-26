@@ -12,6 +12,7 @@ use engine::parser::parse_oracle_text;
 use engine::types::ability::{
     AbilityCost, AdditionalCost, AdditionalCostRepeatability, ChosenAttribute, Effect,
     KickerVariant, MultiTargetSpec, QuantityExpr, QuantityRef, TargetFilter, TargetRef,
+    TypedFilter,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
@@ -965,7 +966,8 @@ fn a_first_kicked_spell_reduction_applies_once() {
     assert_eq!(pool_size(&r), 0, "no reduction for the second kicked spell");
 }
 
-/// CR 115.4: "that permanent or player" narrows the bare "choose any target".
+/// CR 115.4: "choose any target" is a creature, player, planeswalker or battle,
+/// and "that permanent or player" is that same target.
 #[test]
 fn blast_of_genius_cannot_target_a_land_or_artifact() {
     let mut s = scenario();
@@ -995,6 +997,7 @@ fn blast_of_genius_cannot_target_a_land_or_artifact() {
             ..Script::default()
         },
     );
+    assert_eq!(prompts.slots.len(), 1);
     let legal = &prompts.slots[0];
     for target in [object(victim), object(walker), object(siege), player(P1)] {
         assert!(legal.contains(&target), "{target:?}");
@@ -1003,6 +1006,99 @@ fn blast_of_genius_cannot_target_a_land_or_artifact() {
     assert!(!legal.contains(&object(artifact)));
     resolve_to(&mut r, 0, Some(discard));
     assert_eq!(r.life(P1), 17);
+}
+
+/// Blast of Genius in hand with a Murder to discard (mana value 3) and three
+/// cards to draw.
+fn blast_with_discard(s: &mut GameScenario) -> (ObjectId, ObjectId) {
+    let cost = mana(4, vec![ManaCostShard::Blue, ManaCostShard::Red]);
+    let blast = spell(s, "Blast of Genius", BLAST, cost, None);
+    let murder_cost = mana(1, vec![ManaCostShard::Black, ManaCostShard::Black]);
+    let discard = spell(s, "Murder", MURDER, murder_cost, None);
+    for n in 0..3 {
+        s.add_card_to_library_top(P0, &format!("Library {n}"));
+    }
+    (blast, discard)
+}
+
+#[test]
+fn blast_of_genius_damages_the_chosen_creature_only() {
+    let mut s = scenario();
+    let (blast, discard) = blast_with_discard(&mut s);
+    let victim = creature(&mut s, P1);
+    let mut r = s.build();
+    fund(&mut r, "URCCCC");
+    cast(
+        &mut r,
+        blast,
+        Script {
+            targets: vec![object(victim)],
+            ..Script::default()
+        },
+    );
+    resolve_to(&mut r, 0, Some(discard));
+    assert_eq!(damage(&r, victim), 3);
+    assert_eq!(r.life(P1), 20);
+}
+
+/// CR 608.2b: with its only target gone, the spell does not resolve.
+#[test]
+fn blast_of_genius_with_a_departed_target_does_nothing() {
+    let mut s = scenario();
+    let (blast, discard) = blast_with_discard(&mut s);
+    let murder = spell(&mut s, "Murder", MURDER, ManaCost::generic(0), None);
+    let victim = creature(&mut s, P1);
+    let mut r = s.build();
+    fund(&mut r, "URCCCC");
+    cast(
+        &mut r,
+        blast,
+        Script {
+            targets: vec![object(victim)],
+            ..Script::default()
+        },
+    );
+    cast(
+        &mut r,
+        murder,
+        Script {
+            targets: vec![object(victim)],
+            ..Script::default()
+        },
+    );
+    resolve_to(&mut r, 1, None);
+    assert_eq!(zone(&r, victim), Zone::Graveyard);
+
+    let batches = resolve(&mut r);
+    assert_eq!(zone(&r, blast), Zone::Graveyard);
+    assert_eq!(zone(&r, discard), Zone::Hand);
+    assert_eq!(r.state().players[0].library.len(), 3);
+    assert!(!batches
+        .iter()
+        .flatten()
+        .any(|event| matches!(event, GameEvent::DamageDealt { .. })));
+    assert_eq!(r.life(P1), 20);
+}
+
+/// CR 702.11b: an opponent's hexproof creature is not a legal target.
+#[test]
+fn blast_of_genius_cannot_target_a_hexproof_opposing_creature() {
+    let mut s = scenario();
+    let (blast, _) = blast_with_discard(&mut s);
+    let open = creature(&mut s, P1);
+    let hexproof = s.add_creature(P1, "Hexproof Bear", 2, 2).hexproof().id();
+    let mut r = s.build();
+    fund(&mut r, "URCCCC");
+    let prompts = cast(
+        &mut r,
+        blast,
+        Script {
+            targets: vec![player(P1)],
+            ..Script::default()
+        },
+    );
+    assert!(prompts.slots[0].contains(&object(open)));
+    assert!(!prompts.slots[0].contains(&object(hexproof)));
 }
 
 #[test]
@@ -1029,6 +1125,19 @@ fn counted_choices_parse_as_one_declaration() {
                 offset: 1,
             }))
         );
+        if name == "Comet Storm" {
+            assert_eq!(
+                *root.effect,
+                Effect::TargetOnly {
+                    target: TargetFilter::Or {
+                        filters: vec![
+                            TargetFilter::Player,
+                            TargetFilter::Typed(TypedFilter::any_target_permanent()),
+                        ],
+                    },
+                }
+            );
+        }
         let payoff = root.sub_ability.as_deref().expect("the payoff");
         assert!(
             matches!(
