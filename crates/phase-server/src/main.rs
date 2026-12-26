@@ -19559,6 +19559,7 @@ mod fifo_scheduler_tests {
             colors: Vec::new(),
             cmc: 4,
             type_line: "Artifact Creature — Construct".into(),
+            land_kind: None,
             draft_effect: Some(engine::types::card::DraftEffect::AdditionalPick),
         }
     }
@@ -31852,6 +31853,7 @@ mod draft_socket_authority_tests {
                 colors: vec!["B".into()],
                 cmc: 2,
                 type_line: "Creature — Zombie".into(),
+                land_kind: None,
                 draft_effect: None,
             };
             {
@@ -31871,6 +31873,7 @@ mod draft_socket_authority_tests {
                     colors: vec!["B".into()],
                     cmc: 1,
                     type_line: "Creature — Rat".into(),
+                    land_kind: None,
                     draft_effect: None,
                 };
                 core.pools[1] = vec![
