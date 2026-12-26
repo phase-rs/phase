@@ -6,6 +6,7 @@ import {
   stackNameTagPillHeightPx, stackNameTagPillOffsetPx, STACK_CORNER_BADGE_RIGHT_REACH_PX,
   STACK_NAME_TAG_CARD_WIDTH_SHARE,
 } from "../components/stack/stackLayout.ts";
+import { cardImageDecoded } from "../components/card/DecodedCardImage.tsx";
 
 export const PENDING_CAST_HOLD_STYLE = { left: "clamp(16px, 5vw, 96px)", top: "38vh", width: 80, height: 112 } as const;
 /** Smallest readable fitted card width before the copy falls back to the side pose. */
@@ -281,9 +282,12 @@ function paintedSurface<T extends HTMLElement>(el: T | null): T | null {
   return el.style.visibility === "hidden" || getComputedStyle(el).visibility === "hidden" ? null : el;
 }
 
-/** The first stack entry element carrying `id` or grouping it. */
-function stackEntryElement(id: ObjectId): HTMLElement | null {
+/** The first stack entry element carrying `id` or grouping it. With `live`, a row
+ *  that is on its way out is passed over: it can still group an id that the row
+ *  taking its place now stands for. */
+function stackEntryElement(id: ObjectId, live = false): HTMLElement | null {
   for (const entry of document.querySelectorAll<HTMLElement>("[data-stack-entry]")) {
+    if (live && entry.hasAttribute("data-stack-departing")) continue;
     if (entry.dataset.stackEntry === String(id) || entry.dataset.groupedIds?.split(" ").includes(String(id))) return entry;
   }
   return null;
@@ -325,19 +329,50 @@ function pose(rect: DOMRect, w = rect.width, h = rect.height): CardPose {
   return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2, w, h, angleDeg: 0 };
 }
 
-/** A clipped or collapsed stack's control is a better anchor than its offscreen entries:
- *  an entry is an anchor only while the stack shows all of it. */
-export function stackCardPose(id: ObjectId): CardPose | null {
-  const tab = document.querySelector('[data-testid="stack-collapsed-tab"]')?.getBoundingClientRect();
-  if (tab && tab.width > 0) return pose(tab, 80, 112);
+/** Whether the stack shows all of an entry. */
+function wholeStackEntry(rect: DOMRect): boolean {
   const clip = document.querySelector("[data-stack-pile-scroller]")?.getBoundingClientRect();
-  const panel = document.querySelector('[data-testid="stack-panel"]')?.getBoundingClientRect();
-  const panelPose = panel && panel.width > 0 ? pose(panel, 80, 112) : null;
-  const entry = stackEntryElement(id);
-  if (entry === null) return null;
-  const rect = entry.getBoundingClientRect();
-  const whole = rect.width > 0 && rect.height > 0
+  return rect.width > 0 && rect.height > 0
     && rect.left >= Math.max(0, clip?.left ?? 0) && rect.right <= Math.min(window.innerWidth, clip?.right ?? Infinity)
     && rect.top >= Math.max(0, clip?.top ?? 0) && rect.bottom <= Math.min(window.innerHeight, clip?.bottom ?? Infinity);
-  return whole ? pose(rect) : panelPose;
+}
+
+/** The entry the open stack shows whole, if it does. */
+function shownStackEntry(id: ObjectId): HTMLElement | null {
+  const tab = document.querySelector('[data-testid="stack-collapsed-tab"]')?.getBoundingClientRect();
+  const entry = tab && tab.width > 0 ? null : stackEntryElement(id, true);
+  return entry && wholeStackEntry(entry.getBoundingClientRect()) ? entry : null;
+}
+
+/** What a shown entry paints its card with: its image, whose `currentSrc` is the rung the browser chose,
+ *  or the name it writes once it has settled without one. Null while it is still loading or is not shown. */
+export function stackEntryShownPicture(id: ObjectId): HTMLImageElement | { label: string } | null {
+  const entry = shownStackEntry(id);
+  if (!entry) return null;
+  const image = entry.querySelector("img");
+  if (image) return image;
+  if (entry.querySelector("[data-stack-art-loading]")) return null;
+  return { label: entry.querySelector<HTMLElement>("[data-stack-art-label]")?.dataset.stackArtLabel ?? "" };
+}
+
+/** Whether an entry the open stack shows still has its picture on the way. One
+ *  that has settled without a picture has nothing more to wait for. */
+export function stackEntryPicturePending(id: ObjectId): boolean {
+  const entry = shownStackEntry(id);
+  if (!entry) return false;
+  const picture = entry.querySelector("img");
+  return picture ? !cardImageDecoded(picture) : entry.querySelector("[data-stack-art-loading]") !== null;
+}
+
+/** A clipped or collapsed stack's control is a better anchor than its offscreen entries:
+ *  an entry is an anchor only while the stack shows all of it. */
+export function stackCardPose(id: ObjectId, { live = false } = {}): CardPose | null {
+  const tab = document.querySelector('[data-testid="stack-collapsed-tab"]')?.getBoundingClientRect();
+  if (tab && tab.width > 0) return pose(tab, 80, 112);
+  const panel = document.querySelector('[data-testid="stack-panel"]')?.getBoundingClientRect();
+  const panelPose = panel && panel.width > 0 ? pose(panel, 80, 112) : null;
+  const entry = stackEntryElement(id, live);
+  if (entry === null) return null;
+  const rect = entry.getBoundingClientRect();
+  return wholeStackEntry(rect) ? pose(rect) : panelPose;
 }

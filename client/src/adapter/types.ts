@@ -2669,6 +2669,8 @@ export interface ResolvedAbility {
    * `skip_serializing_if`).
    */
   source_card_id?: CardId;
+  /** CR 602.2a: the source's incarnation when its ability was announced, before any cost moved it. */
+  announced_source_incarnation?: number;
 }
 
 // ── Stack ────────────────────────────────────────────────────────────────
@@ -3691,8 +3693,9 @@ export type WaitingFor =
       //   * `{ type: "SubjectActs" }` — classic Council's-dilemma; the
       //     subject votes for themselves.
       //   * `{ type: "Delegated", data: PlayerId }` — Battlebond friend-
-      //     or-foe; a fixed player (the spell controller) casts every
-      //     vote while `player` cycles through subjects.
+      //     or-foe; a fixed player (the spell controller, or their
+      //     substitute once they left the game) makes every label
+      //     while `player` cycles through subjects.
       // Resolve via `data.actor.type === "Delegated" ? data.actor.data
       // : data.player` to get the authorized submitter.
       actor:
@@ -3704,6 +3707,9 @@ export type WaitingFor =
       // non-empty, the modal dispatches `SubmitVoteCandidate { candidate_index }`
       // (index into this array) instead of `ChooseOption`.
       candidate_objects: ObjectId[];
+      // CR 608.2d: indices into `candidate_objects` that can no longer be
+      // voted for (a player left the game during the vote). Absent when none.
+      withdrawn_candidates?: number[];
     } }
   | { type: "ChooseDungeon"; data: { player: PlayerId; options: DungeonPreview[] } }
   | { type: "ChooseDungeonRoom"; data: { player: PlayerId; dungeon: DungeonId; dungeon_name: string; options: RoomPreview[] } }
@@ -4386,10 +4392,11 @@ export type GameEvent =
   | { type: "SpellCast"; data: { card_id: CardId; controller: PlayerId; object_id: ObjectId; cast_mana_value?: number; cast_mana_spent?: number; cast_incarnation?: number } }
   | { type: "XValueChosen"; data: { player: PlayerId; object_id: ObjectId; value: number } }
   // `kind` is the engine's activated-ability kind (CR 605.1a / 606.1); it is
-  // omitted by legacy payloads, which mean "Normal". `departed_source_lki`,
-  // `trigger_state`, `stack_entry` and `activation_cost` are engine-internal
-  // trigger authority the UI never renders.
-  | { type: "AbilityActivated"; data: { player_id: PlayerId; source_id: ObjectId; kind?: ActivatedAbilityKind; loyalty_counters_removed?: number } }
+  // omitted by legacy payloads, which mean "Normal". `stack_entry` identifies
+  // the stack object the activation created, when there is one.
+  // `departed_source_lki`, `trigger_state` and `activation_cost` are engine
+  // trigger data.
+  | { type: "AbilityActivated"; data: { player_id: PlayerId; source_id: ObjectId; kind?: ActivatedAbilityKind; loyalty_counters_removed?: number; stack_entry?: ObjectId } }
   | { type: "ExhaustAbilityActivated"; data: { player_id: PlayerId; source_id: ObjectId; is_mana_ability: boolean } }
   // `from` is null for an object that enters from no zone (a created token).
   | {

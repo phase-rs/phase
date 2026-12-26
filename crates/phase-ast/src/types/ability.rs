@@ -8108,6 +8108,9 @@ pub enum ChosenColorBy {
     #[default]
     Source,
     ObjectController,
+    /// CR 607.2d: the source's LINKED choice, the colour its own "choose a
+    /// color" ability recorded, not a later answer another ability stored.
+    SourceLinked,
 }
 
 impl ChosenColorBy {
@@ -10013,7 +10016,10 @@ pub enum TargetFilter {
     ///
     /// At resolution time, returns `ability.original_controller.unwrap_or(ability.controller)`.
     /// This mirrors the quantity-layer behavior in `resolve_quantity_with_targets`,
-    /// where "you" / "your" quantities always read the original controller.
+    /// where "you" / "your" quantities always read the original controller. That is
+    /// its one meaning for every reader, an "unless you pay" payer included. A copy
+    /// is controlled by the player who put it on the stack (CR 707.10), so its
+    /// `original_controller` is that player.
     ///
     /// Used by parser-level distribution of compound subjects like
     /// "you and that player each Y" — the first half ("you") MUST resolve to the
@@ -15062,11 +15068,9 @@ pub enum CastManaSpentMetric {
     Total,
     /// Number of distinct colors of mana spent.
     DistinctColors,
-    /// CR 106.3 + CR 601.2h: Amount of mana of one specific color spent to pay
-    /// the cost — the Adamant axis ("if at least three white mana was spent to
-    /// cast this spell"). A leaf parameterization of the same payment record
-    /// `Total` and `DistinctColors` aggregate differently.
-    OfColor { color: ManaColor },
+    /// CR 106.1b + CR 601.2h: Amount of one named type of mana actually
+    /// spent, including colorless. Retain the existing wire tag and field.
+    OfColor { color: ManaType },
     /// Amount of mana whose source matched the filter at payment time.
     FromSource { source_filter: TargetFilter },
 }
@@ -23593,7 +23597,8 @@ pub struct UnlessPayModifier {
     #[serde(deserialize_with = "deserialize_ability_cost_compat")]
     pub cost: AbilityCost,
     /// Who must pay — resolved via TargetFilter at trigger resolution time.
-    /// Typically TargetFilter::TriggeringPlayer for "that player".
+    /// `TargetFilter::OriginalController` is CR 109.5's "you" (the ability's
+    /// controller) and `TargetFilter::TriggeringPlayer` is "that player".
     pub payer: TargetFilter,
     /// CR 702.21a + CR 118.12a: Typed origin of this payment. Written only for
     /// Ward, so a printed "unless" cost keeps its serialized card-data shape.
@@ -33598,6 +33603,24 @@ pub enum VoterScope {
     /// Pir's Whim, Khorvath's Fury, Regna's Sanction, Virtus's Maneuver,
     /// and Zndrsplt's Judgment.
     ControllerLabels,
+}
+
+impl VoterScope {
+    /// CR 701.38c: text that refers to "voting" ("whenever players finish
+    /// voting", "while voting, you may vote an additional time") means an actual
+    /// vote, never another choice the players make without the word "vote". Of
+    /// the scopes that collect ballots, `AllPlayers` is the printed vote ("each
+    /// player votes for …"), while "each opponent chooses …" (Master of
+    /// Ceremonies, Seize the Spotlight) and "for each player, choose friend or
+    /// foe" are choices.
+    pub fn is_vote(self) -> bool {
+        match self {
+            VoterScope::AllPlayers => true,
+            VoterScope::EachOpponent | VoterScope::AnOpponent | VoterScope::ControllerLabels => {
+                false
+            }
+        }
+    }
 }
 
 /// Card-defined: how a completed top-tally vote selects winners among the
@@ -45161,14 +45184,14 @@ pub enum TriggerCondition {
     /// CR 122.1 + CR 603.4: True iff the triggering object (the permanent that
     /// received one or more counters) has had counters put on it exactly once so
     /// far this turn — i.e. this is the first time. Read from
-    /// `GameState.counter_added_this_turn` by counting records whose `object_id`
-    /// matches the object carried by the `CounterAdded` event (per-OBJECT, NOT the
-    /// per-controller predicate of the sibling `CounterAddedThisTurn`). Per CR
-    /// 603.4 it is checked at both trigger time and resolution; the count model
-    /// keeps the resolution-time re-check correct and blocks self-retrigger (a
-    /// payload +1/+1 raises the count past 1). Shape-sibling of
-    /// `FirstTimeObjectTappedThisTurn`, but it reads the counter board ledger, so
-    /// its fail-open walker classifications mirror `CounterAddedThisTurn`.
+    /// `GameState.object_counter_placement_count_this_turn`, the per-object
+    /// placement tally, at the object carried by the `CounterAdded` event
+    /// (per-OBJECT, NOT the per-controller predicate of the sibling
+    /// `CounterAddedThisTurn`). Per CR 603.4 it is checked at both trigger time and
+    /// resolution; the count model keeps the resolution-time re-check correct and
+    /// blocks self-retrigger (a payload +1/+1 raises the count past 1).
+    /// Shape-sibling of `FirstTimeObjectTappedThisTurn`, but its fail-open walker
+    /// classifications mirror `CounterAddedThisTurn`.
     FirstTimeObjectCountersAddedThisTurn,
 
     /// CR 400.7 + CR 603.10: "if it was a [type]" — true when the trigger source's

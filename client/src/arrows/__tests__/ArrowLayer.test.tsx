@@ -8,9 +8,11 @@ import { useGameStore } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import { buildGameObject, buildObjectMap } from "../../test/factories/gameObjectFactory.ts";
-import { buildGameState, buildPlayers } from "../../test/factories/gameStateFactory.ts";
+import { buildGameState, buildPlayers, buildStackEntry } from "../../test/factories/gameStateFactory.ts";
 import { markPictured } from "../../components/board/seatActivation.ts";
 import { ArrowLayer } from "../ArrowLayer.tsx";
+import { ArrowPlane } from "../ArrowPlane.tsx";
+import { targetRelations } from "../arrowRelations.ts";
 
 const HILL_GIANT = 100;
 const SERRA_ANGEL = 101;
@@ -791,6 +793,77 @@ describe("ArrowLayer", () => {
     await act(async () => {});
     expect(inside(start("100->o50"), boxes.get(giant)!)).toBe(true);
     settle();
+  });
+
+  describe("a spell's arrow, while its target's seat is under a still picture", () => {
+    const BOLT = 7;
+
+    function boltAtAngel(panel?: DOMRect) {
+      const row = document.createElement("div");
+      row.dataset.stackEntry = String(BOLT);
+      boxes.set(row, new DOMRect(1000, 100, 160, 40));
+      document.body.append(row);
+      if (panel) {
+        const element = document.createElement("div");
+        element.dataset.stackPanel = "";
+        boxes.set(element, panel);
+        document.body.append(element);
+      }
+      const angel = place("objectId", SERRA_ANGEL, 500, 500);
+      place("playerHud", 0, 200, 700);
+      const relations = targetRelations([buildStackEntry({ id: BOLT, source_id: BOLT })], {
+        details: { [BOLT]: { source_name: "Lightning Bolt", kind_label: "Spell", targets: [{ target: { Object: SERRA_ANGEL }, label: "Serra Angel" }] } },
+        objects: buildObjectMap(buildGameObject({ name: "Serra Angel", id: SERRA_ANGEL, controller: 0, zone: "Battlefield" })),
+        activeEntryId: BOLT, held: new Set(), representatives: new Map(),
+      });
+      return {
+        angel,
+        cast: () => render(
+          <ArrowPlane level="z-10" cover="[data-stack-panel]" relations={relations} focus={null} striking={false} run={null} damageDone={false} />,
+        ),
+      };
+    }
+
+    it("ends on the card that shows, and on the real one before the next frame when the picture comes away", async () => {
+      const { angel, cast } = boltAtAngel();
+      const shown = boxes.get(angel)!;
+      const { uncover } = cover(angel);
+      const laidOut = new DOMRect(700, 300, 320, 240);
+      boxes.set(angel, laidOut);
+      cast();
+      settle();
+      expect(strength("7-0")).toBe(1);
+      expect(inside(tip("7-0"), shown)).toBe(true);
+      uncover();
+      await act(async () => {});
+      expect(inside(tip("7-0"), laidOut)).toBe(true);
+      settle();
+    });
+
+    it("waits for a target that came under the picture rather than end at its player's plate", () => {
+      const { angel, cast } = boltAtAngel();
+      angel.remove();
+      const { content, uncover } = cover(place("objectId", HILL_GIANT, 200, 500));
+      content.append(angel);
+      cast();
+      settle();
+      expect(strength("7-0")).toBe(0);
+      uncover();
+      moved();
+      settle();
+      expect(strength("7-0")).toBe(1);
+      expect(inside(tip("7-0"), boxes.get(angel)!)).toBe(true);
+    });
+
+    it("ends on the part of that card which the stack panel leaves in view", () => {
+      const { angel, cast } = boltAtAngel(new DOMRect(560, 0, 700, 900));
+      const { uncover } = cover(angel);
+      boxes.set(angel, new DOMRect(20, 40, 160, 120));
+      cast();
+      settle();
+      expect(inside(tip("7-0"), new DOMRect(500, 500, 60, 120))).toBe(true);
+      uncover();
+    });
   });
 
   describe("keeps clear", () => {

@@ -248,6 +248,13 @@ pub struct PlayerSlotInfo {
     pub reservation_expires_at_ms: Option<u64>,
 }
 
+/// A seat the table waits for, and the seconds left until it lapses.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AwaitedSeat {
+    pub player: PlayerId,
+    pub grace_seconds: u32,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RankedPlayerResult {
@@ -1354,6 +1361,13 @@ pub enum ServerMessage {
         full_key: Option<FullSessionKey>,
         #[serde(default)]
         player: Option<PlayerId>,
+    },
+    /// Every seat the table waits for, in seat order; replaces any earlier
+    /// list.
+    AwaitedSeats {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        full_key: Option<FullSessionKey>,
+        seats: Vec<AwaitedSeat>,
     },
     GameOver {
         winner: Option<PlayerId>,
@@ -4412,6 +4426,7 @@ mod tests {
             // wire shape.
             shared_stack: None,
             play_first_chooser: None,
+            draft_log: None,
         }
     }
 
@@ -5512,6 +5527,29 @@ mod tests {
         assert!(
             !json.contains("resolved_by"),
             "None must be omitted: {json}"
+        );
+    }
+
+    #[test]
+    fn awaited_seats_wire_shape_writes_out_an_empty_list() {
+        let list = |seats| ServerMessage::AwaitedSeats {
+            full_key: Some(FullSessionKey {
+                game_code: "GAME01".to_string(),
+                generation: 1,
+            }),
+            seats,
+        };
+        let one = AwaitedSeat {
+            player: PlayerId(2),
+            grace_seconds: 119,
+        };
+        assert_eq!(
+            serde_json::to_string(&list(vec![one])).unwrap(),
+            r#"{"type":"AwaitedSeats","data":{"full_key":{"game_code":"GAME01","generation":1},"seats":[{"player":2,"grace_seconds":119}]}}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&list(Vec::new())).unwrap(),
+            r#"{"type":"AwaitedSeats","data":{"full_key":{"game_code":"GAME01","generation":1},"seats":[]}}"#
         );
     }
 
