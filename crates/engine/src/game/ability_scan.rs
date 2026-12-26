@@ -94,6 +94,7 @@
 
 use crate::analysis::resource::{HistoryMember, HistoryReads};
 use crate::game::filter::{shared_quality_characteristic_reads, CharacteristicKinds};
+use crate::types::ability::EventOccurrence;
 use crate::types::ability::LifeGainBasis;
 use crate::types::ability::TurnOrderAnchor;
 use crate::types::ability::{
@@ -114,8 +115,7 @@ use crate::types::ability::{
     SpellStackToGraveyardReplacement, StaticCondition, TargetFilter, TokenAttackDestination,
     TrackedAnaphorSource, TriggerCondition, TriggerConstraint, TriggerDefinition,
     TriggerLimitSpend, TurnWindow, TypedFilter, UnlessPayModifier, UnlessPayScaling,
-    UntilCondition, VoteSubject, ZoneChangeClause, ZoneChangeOccurrence, ZoneChoiceCandidateSource,
-    ZoneOwner,
+    UntilCondition, VoteSubject, ZoneChangeClause, ZoneChoiceCandidateSource, ZoneOwner,
 };
 #[cfg(test)]
 use crate::types::ability::{AttackRelationReading, CoAttackerScope};
@@ -5713,7 +5713,7 @@ fn scan_trigger_definition(
         // CR 508.3a: later declarations derive their ordinals from this turn's
         // exact attack history, so the matcher can observe its growth.
         attack_declaration_ordinal,
-        zone_change_occurrence,
+        event_occurrence,
 
         // ---- read-free: the Room-half (door) STAMP — a matcher key like the
         //      filters above, at its most inert end. `RoomDoor` is a fieldless two-variant
@@ -5825,11 +5825,17 @@ fn scan_trigger_definition(
     } else {
         Axes::NONE
     };
-    // CR 603.2c: matching the first group reads the turn's zone changes,
-    // a journal omitted from the projected state.
-    matcher = matcher.or(match zone_change_occurrence.unwrap_or_default() {
-        ZoneChangeOccurrence::Any => Axes::NONE,
-        ZoneChangeOccurrence::FirstEachTurn => Axes::CONSERVATIVE,
+    matcher = matcher.or(match (event_occurrence.unwrap_or_default(), trigger_mode) {
+        (EventOccurrence::Any, _) => Axes::NONE,
+        // CR 603.2 + CR 119.3: settlement stamps the first gain or loss from the
+        // player's projected turn counter. Only zero vs positive matters, and
+        // further changes in the same direction cannot make it zero again this turn.
+        (EventOccurrence::FirstEachTurn, TriggerMode::LifeGained | TriggerMode::LifeLost) => Axes {
+            projected: true,
+            ..Axes::NONE
+        },
+        // CR 603.2c: the first graveyard group still depends on the zone-change journal.
+        (EventOccurrence::FirstEachTurn, _) => Axes::CONSERVATIVE,
     });
     for f in [valid_card, valid_target, valid_subject_player, valid_source]
         .into_iter()
@@ -8101,6 +8107,7 @@ pub(crate) fn bare_trigger_effect(def: &TriggerDefinition) -> Option<&Effect> {
         && def.unless_pay.is_none()
         && def.condition.is_none()
         && def.constraint.is_none()
+        && def.event_occurrence.unwrap_or_default() == EventOccurrence::Any
         && bare == *execute)
         .then_some(&*execute.effect)
 }
@@ -12555,6 +12562,8 @@ fn parsed_condition_comparators(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::scenario::{GameScenario, P0};
+    use crate::game::scenario_db::GameScenarioDbExt;
     use crate::types::ability::TurnWindow;
     use crate::types::ability::{
         AbilityKind, AggregateFunction, CastManaObjectScope, CastManaSpentMetric,
@@ -12620,6 +12629,43 @@ mod tests {
         let triggers = printed_creature(name, oracle).triggers;
         let writes = triggers.iter().filter_map(own_counter_write).collect();
         (triggers.len(), writes)
+    }
+
+    /// Only Pridemate can write a counter on every projected gain.
+    #[test]
+    fn first_life_gain_is_not_a_bare_counter_write() {
+        let db = crate::test_support::shared_card_db();
+        let mut s = GameScenario::new();
+        s.at_phase(crate::types::phase::Phase::PreCombatMain)
+            .with_library_top(P0, &["Plains"; 3]);
+        for _ in 0..4 {
+            s.add_basic_land(P0, ManaColor::White);
+        }
+        let mate = s.add_real_card(P0, "Ajani's Pridemate", Zone::Battlefield, db);
+        let cleric = s.add_creature_from_oracle(P0, "Cleric of Life's Bond", 2, 2,
+            "Whenever another Cleric you control enters, you gain 1 life.\nWhenever you gain life for the first time each turn, put a +1/+1 counter on this creature.").id();
+        let spells = [(); 2].map(|_| s.add_real_card(P0, "Revitalize", Zone::Hand, db));
+        let mut r = s.build();
+        for (id, expected) in [(mate, Some(1)), (cleric, None)] {
+            let trigger = r.state().objects[&id]
+                .base_trigger_definitions
+                .iter()
+                .find(|d| d.mode == TriggerMode::LifeGained)
+                .unwrap();
+            assert_eq!(own_counter_write(trigger), expected);
+        }
+        for spell in spells {
+            r.cast(spell).commit();
+            r.advance_until_stack_empty();
+        }
+        assert_eq!(r.life(P0), 26);
+        for (id, count) in [(mate, 2), (cleric, 1)] {
+            assert_eq!(
+                r.state().objects[&id].counters(crate::game::object_reads::Reader::Outside)
+                    [&CounterType::Plus1Plus1],
+                count
+            );
+        }
     }
 
     /// Ajani's Pridemate's trigger with one field changed by `edit`.
@@ -17080,15 +17126,29 @@ mod tests {
         group.valid_card = Some(TargetFilter::Typed(TypedFilter::card()));
         for (occurrence, reads) in [
             (None, HistoryReads::NONE),
-            (Some(ZoneChangeOccurrence::Any), HistoryReads::NONE),
-            (Some(ZoneChangeOccurrence::FirstEachTurn), HistoryReads::ALL),
+            (Some(EventOccurrence::Any), HistoryReads::NONE),
+            (Some(EventOccurrence::FirstEachTurn), HistoryReads::ALL),
         ] {
-            group.zone_change_occurrence = occurrence;
+            group.event_occurrence = occurrence;
             let axes =
                 scan_trigger_definition(&group, ScanMode::LoopFirewall, DefinitionPart::Whole);
             assert_eq!(trigger_definition_gate_history(&group), reads);
             assert_eq!(axes.history, reads);
             assert!(!axes.event);
+        }
+    }
+
+    /// CR 603.2: an unrelated turn history, such as declared attackers, is not a read.
+    #[test]
+    fn first_life_occurrence_reads_only_the_projected_turn_counter() {
+        for mode in [TriggerMode::LifeGained, TriggerMode::LifeLost] {
+            let mut def = TriggerDefinition::new(mode);
+            def.event_occurrence = Some(EventOccurrence::FirstEachTurn);
+            let axes = scan_trigger_definition(&def, ScanMode::LoopFirewall, DefinitionPart::Gate);
+            assert!(axes.projected);
+            assert_eq!(axes.history, HistoryReads::NONE);
+            assert!(!axes.sibling.is_read());
+            assert!(!axes.event && !axes.source_counters && !axes.that_player);
         }
     }
 
