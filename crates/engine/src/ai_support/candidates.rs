@@ -4516,7 +4516,7 @@ fn authorize_candidate_actors(state: &GameState, actions: &mut [CandidateAction]
 /// CR 115.7: Submissions `apply_retarget` will accept for a parked
 /// `RetargetChoice`, derived from the prompt's own payload and filtered through
 /// the same per-slot authority the reducer consults. Sound by construction, and
-/// complete for `Single`; the `All` arm bounds its enumeration deliberately —
+/// complete for `Single` and `ForcedTo`; the `All` arm bounds its enumeration deliberately —
 /// see ENUMERATION BOUND below. Not a legality oracle: a submission absent from
 /// this set is not thereby illegal.
 ///
@@ -4625,54 +4625,24 @@ fn retarget_proposals(
         // outer-empty legacy pools. No alternative means no response.
         //
         // KNOWN GAP, carried deliberately. Each proposal is a ONE-element list,
-        // because `apply_retarget`'s `Single` arm hard-requires exactly one
-        // target. When the parked entry's `current_targets` has MORE than one
-        // element, applying such a proposal assigns `ability.targets` that
-        // one-element list and TRUNCATES the remaining slots — contrary to BOTH
-        // subrules that reach this arm (CR 115.7a / CR 115.7b), neither of which
-        // permits an undisturbed slot to be dropped.
-        // `change_targets::forced_retarget_target_position` already implements that slot
-        // preservation on the FORCED path; the interactive path has no
-        // equivalent, and cannot have one while the reducer's arm rejects any
-        // length but 1.
+        // because the reducer's `Single` arm requires exactly one target, and it
+        // changes the first position only. `Single` is the wording "change the
+        // target of", and CR 115.7a ends: "If all the targets aren't changed to
+        // other legal targets, none of them are changed." So a spell with several
+        // targets needs one new target for each of them. Bolt Bend's "with a
+        // single target" never finds such a spell. Torchling's "that targets only
+        // this creature" does when Seeds of Strength targets Torchling three times
+        // (CR 115.9c). An effect that names the new target has no such gap:
+        // `change_targets::resolve` changes every target or none (Muck Drubb), and
+        // "change a target of" (`OneOf`, CR 115.7b, Spellskite) asks with `ForcedTo`,
+        // whose answer has one entry per position.
         //
-        // TWO TEMPLATES, TWO REMEDIES. `try_parse_change_targets`
-        // (parser/oracle_effect/mod.rs) maps two oracle wordings governed by
-        // DIFFERENT subrules onto this one `RetargetScope::Single` variant, so
-        // the deferred fix must DISPATCH ON THE TEMPLATE rather than apply CR
-        // 115.7b's remedy uniformly:
-        //   - "change a target of " → CR 115.7b: "the process described in rule
-        //     115.7a is followed, except that only one of those targets may be
-        //     changed (rather than all of them or none of them)". Remedy: one
-        //     slot changes, every other declared target stays in place.
-        //   - "change the target of " → CR 115.7a, which ends: "If all the
-        //     targets aren't changed to other legal targets, none of them are
-        //     changed." Remedy for a multi-target entry: ALL-OR-NONE, not
-        //     one-changes-rest-stay. This is Bolt Bend's wording. Bolt Bend
-        //     supplies the WORDING only: it reads "with a single target". Of the
-        //     22 printed cards matching `o:"change the target of"`, the six that
-        //     omit that literal phrase (I'm Rubber You're Glue, Muck Drubb,
-        //     Rebound, Ricochet, Silver Wyvern, Torchling) each restrict to one
-        //     target by the equivalent "targets ONLY <x>" / "a single <x>"
-        //     construction instead. So no printed card on this template can
-        //     present a multi-target entry — the gap below is reachable today
-        //     only by synthetic stack entries, which is why its fixture is
-        //     labelled synthetic rather than card-driven.
-        //
-        //   DEFERRED(out-of-run): interactive Single-scope retarget collapses
-        //   multi-target lists (CR 115.7a / CR 115.7b) — upstream cause filter.rs
-        //   FilterProp::HasSingleTarget is permissive with no resolution-time
-        //   validation; fix needs filter.rs + interaction.rs, both outside phase
-        //   1's frozen scope.
-        //
-        // Behavioural delta this phase knowingly takes: at base the AI FROZE on
-        // this class (its sole proposal was rejected, so nothing could discharge
-        // the prompt); now it PROGRESSES and TRUNCATES. Pinned by
+        // The one-element answer on a multi-target entry is pinned by
         // `retarget_prompt_softlock.rs` row 2e and `phase-ai`'s
         // `retarget_fallback_action.rs` row 2f, whose SCOPE notes record the
-        // acceptance as observed behaviour and explicitly not as CR-115.7a /
-        // CR-115.7b legality.
-        RetargetScope::Single => pool_for(0)
+        // acceptance as observed behaviour and explicitly not as CR-115.7a
+        // legality.
+        RetargetScope::Single | RetargetScope::OneOf => pool_for(0)
             .iter()
             .map(|target| vec![Some(target.clone())])
             .collect(),
@@ -4739,13 +4709,17 @@ fn retarget_proposals(
             }
             proposals
         }
-        // A forced retarget is applied by `change_targets::resolve` without a
-        // prompt, so this scope never reaches an interactive `RetargetChoice`;
-        // `apply_retarget` rejects it unconditionally (`engine.rs`, the
-        // `RetargetScope::ForcedTo(_)` arm) and the parser emits only
-        // `Single`/`All` (`parser/oracle_effect/mod.rs`, the retarget-scope
-        // combinator). There is no legal submission to propose.
-        RetargetScope::ForcedTo(_) => Vec::new(),
+        // CR 115.7b: one proposal per target that could change to the named one.
+        // `retarget_actions` keeps those the reducer accepts.
+        RetargetScope::ForcedTo(new_target) => (0..current_targets.len())
+            .map(|position| {
+                crate::game::effects::change_targets::one_new_target(
+                    current_targets.len(),
+                    position,
+                    new_target,
+                )
+            })
+            .collect(),
     }
 }
 
@@ -4798,8 +4772,8 @@ pub fn retarget_actions(
 
 /// CR 115.7d: whether the reducer accepts at least one response to this
 /// prompt, stopping at the first. Exact: `All` always proposes the anchor,
-/// which is always accepted; `Single` proposes every member of its one pool,
-/// which is every possible response.
+/// which is always accepted; `Single` proposes every member of its one pool and
+/// `ForcedTo` every position, which is every possible response.
 pub(crate) fn retarget_response_exists(
     state: &GameState,
     stack_entry_index: usize,

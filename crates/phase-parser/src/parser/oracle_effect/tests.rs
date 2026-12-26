@@ -42173,8 +42173,44 @@ fn change_targets_change_a_target_of_forced_to_self() {
     else {
         panic!("Expected ChangeTargets, got {e:?}");
     };
-    assert!(matches!(scope, RetargetScope::Single));
+    assert!(matches!(scope, RetargetScope::OneOf));
     assert_eq!(forced_to, Some(TargetFilter::SelfRef));
+}
+
+/// CR 115.7a + CR 115.7b: the instruction's wording determines how many targets change.
+/// Spellskite and Mizzium Meddler print "a target" with the spell-or-ability selection.
+/// Hydroelectric Specimen and Muck Drubb print "the target" with their respective restrictions.
+/// The other combinations are synthetic. Ricochet is the nearest printed card for the
+/// "that spell" rows and says "Change the target of that spell to the player with the lowest result."
+#[test]
+fn change_targets_operation_follows_the_wording_not_the_selection() {
+    for (wording, scope) in [
+        ("the target", RetargetScope::Single),
+        ("a target", RetargetScope::OneOf),
+    ] {
+        for selection in [
+            // Spellskite, Mizzium Meddler.
+            "target spell or ability",
+            // Hydroelectric Specimen.
+            "target instant or sorcery spell with a single target",
+            // Muck Drubb.
+            "target spell that targets only a single creature",
+            // Ricochet.
+            "that spell",
+        ] {
+            let text = format!("change {wording} of {selection} to ~");
+            let Effect::ChangeTargets {
+                scope: parsed,
+                forced_to,
+                ..
+            } = parse_effect(&text)
+            else {
+                panic!("{text}");
+            };
+            assert_eq!(parsed, scope, "{text}");
+            assert_eq!(forced_to, Some(TargetFilter::SelfRef), "{text}");
+        }
+    }
 }
 
 #[test]

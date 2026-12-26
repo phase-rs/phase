@@ -3009,7 +3009,7 @@ pub fn fallback_action(
         // to `current_targets` was tried and is WRONG — worked through, the empty
         // case is reachable only under `Single` (the `All` arm always pushes the
         // unchanged anchor, which `retarget_slot_violation` exempts; `ForcedTo`
-        // never parks a prompt at all), and empty under `Single` entails
+        // is parked only with an accepted answer), and empty under `Single` entails
         // that the current target is NOT in `legal_new_targets`. `apply_retarget`'s
         // `Single` arm rejects on precisely that condition — `!legal_new_targets
         // .contains(&new_targets[0])` — and it runs BEFORE the per-slot authority,
@@ -3022,9 +3022,7 @@ pub fn fallback_action(
         //   submission. (The pool merely excluding the current target is NOT
         //   sufficient — row 2b of `retarget_fallback_action.rs` is exactly that
         //   case and its submission IS accepted.) That is a reducer-level gap,
-        //   not an AI one, and it shares the upstream cause already carried
-        //   below — `FilterProp::HasSingleTarget` is permissive with no
-        //   resolution-time validation. `None` is the correct signal for it: the
+        //   not an AI one. `None` is the correct signal for it: the
         //   AI reporting "I have no legal action" is honest, whereas submitting a
         //   knowingly-rejected action would launder an engine gap into an AI
         //   retry loop.
