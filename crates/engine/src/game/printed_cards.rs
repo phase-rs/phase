@@ -3531,9 +3531,9 @@ mod tests {
         assert_eq!(after_second, 1, "exactly one carried shield must survive");
     }
 
-    /// CR 712.8e + CR 208.4b: the other face has its own base, whatever a perpetual
-    /// effect set on this one. Bonecrusher Giant boosted by Dina and cast as Stomp
-    /// reaches the swap.
+    /// CR 712.8e + CR 208.4b: the other face has its own base. This unit test injects
+    /// a perpetual setter and bonus on Village Messenger. Three Tree Battalion can
+    /// set the base of a Village Messenger duplicate.
     #[test]
     fn a_perpetual_base_setter_does_not_define_the_other_face() {
         use crate::types::ability::PerpetualModification;
