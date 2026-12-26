@@ -289,6 +289,6 @@ Return after final acceptance:
 11. Self-flagged risks and judgment calls (yours + executor's).
 12. Remaining items, if any, with reasons.
 13. The budget, the phase-fit verdict and record path, every expansion case with its prediction and outcome, and abandoned candidates from approved restarts.
-14. The planning / review / implementation / verification time totals, candidates accepted, any process-effort note, and which steps had a scout pack.
+14. The planning / review / implementation / verification time totals, dispatches per kind, design rounds per loop, candidates accepted, any process-effort note, and which steps had a scout pack. When the harness reports token usage (agent transcripts or a usage summary), add input and output tokens per kind; do not estimate them. This item goes into the PR body's `## Process effort` section.
 15. When shipped, the `/ship-commits` final report.
 16. Chartered runs additionally: the items [chartered.md](chartered.md) lists.
