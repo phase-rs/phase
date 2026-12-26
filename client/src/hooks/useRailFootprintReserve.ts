@@ -303,7 +303,7 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
         else settled.delete(row);
         restoreScroll();
       }
-      if (!moving) shiftPlate();
+      shiftPlate();
     };
     /** What the answer for a row depends on. */
     const asked = (row: HTMLElement, footprints: Footprint[]) => {
@@ -359,19 +359,20 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       const ready = due && hasRested(row, JSON.stringify([
         key.place, key.holds, Math.round(box.height), Math.round(row.getBoundingClientRect().height), row.offsetWidth,
       ]));
-      if (moving) return;
-      // While a card is being chosen on the board nothing is measured, unless a card needs more room than the row has.
-      if (due && (!ready || area.dataset.railWait !== undefined)) {
-        // If a card would reach under more of the rail, fit the row now so it only needs one measurement.
+      // While a swing or a flight runs, or a card is being chosen on the board, a measure that can wait does.
+      const blocked = moving || area.dataset.railWait !== undefined;
+      if (due && (!ready || blocked)) {
+        // It cannot wait when a card would reach under more of the rail.
         const reached = [...(standing?.cards ?? []), ...paintedAtRest(row, cards())];
         const room = roomNeeded(row, box, reached, footprints);
         if (!room.padding || Number.parseFloat(room.padding) <= (Number.parseFloat(row.style[room.side]) || 0)) return;
       }
-      const known = due ? undefined : standing;
+      // Blocked, the row is only padded from what is known and painted, and stays due.
+      const known = !due || blocked ? standing : undefined;
       if (known) {
         let room = roomNeeded(row, box, known.cards, footprints);
         let grew = false;
-        if (redraws) {
+        if (redraws || due) {
           // What its cards reach now can only ask for more room, and is remembered.
           const reached = [...known.cards, ...paintedAtRest(row, cards())];
           const more = roomNeeded(row, box, reached, footprints);

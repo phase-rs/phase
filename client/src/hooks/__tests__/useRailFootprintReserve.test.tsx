@@ -277,6 +277,30 @@ describe("useRailFootprintReserve", () => {
     },
   );
 
+  it("pads at once for a card that reaches further mid-flight, and measures once the flight is over", async () => {
+    board = { ...board, rail: [rect(800, 500, 200, 40), rect(600, 560, 400, 30)] };
+    const view = render(<Seat permanents="1" />);
+    look();
+    const { veilFlight, unveilFlight } = useAnimationStore.getState();
+    veilFlight(3, "Battlefield");
+    try {
+      board = { ...board, card: rect(850, 450, 120, 150) };
+      view.rerender(<Seat permanents="1" cards="1,3" />);
+      look();
+      expect(padding()).toBe("408px");
+      rest();
+      expect(sized).toEqual([false, true, true]);
+
+      unveilFlight(3, "Battlefield");
+      await askedFor();
+      rest();
+      expect(padding()).toBe("408px");
+      expect(sized).toEqual([false, true, true, false, true]);
+    } finally {
+      unveilFlight(3, "Battlefield");
+    }
+  });
+
   it("looks again when the last card flight ends, without a resize", async () => {
     const view = render(<Seat permanents="1" />);
     look();
