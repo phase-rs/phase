@@ -18,6 +18,7 @@
 //! checks first that the game got to the point it is about, then what must stay visible, and
 //! last what must be hidden.
 
+use engine::ai_support::legal_actions_full;
 use engine::database::card_db::CardDatabase;
 use engine::game::deck_loading::{
     load_and_hydrate_decks, DeckEntry, DeckPayload, PlayerDeckPayload,
@@ -282,6 +283,32 @@ impl Departure {
             .then(|| format!("a connection without a seat reads {name}"))
             .into_iter()
             .collect()
+    }
+
+    /// CR 708.9: everybody is told the names of exactly these face-down cards of `leaver`.
+    fn assert_reveals(&self, leaver: PlayerId, cards: &[(ObjectId, &str)]) {
+        for viewer in [P0, P1, P2, WATCHER] {
+            let events = filter_events_for_viewer(&self.events, &self.state, viewer);
+            let mut revealed = Vec::new();
+            for event in &events {
+                if let GameEvent::CardsRevealed {
+                    player,
+                    card_ids,
+                    card_names,
+                    ..
+                } = event
+                {
+                    assert_eq!(*player, leaver);
+                    revealed.extend(
+                        card_ids
+                            .iter()
+                            .copied()
+                            .zip(card_names.iter().map(|n| &**n)),
+                    );
+                }
+            }
+            assert_eq!(revealed, cards, "{viewer:?}");
+        }
     }
 
     /// CR 800.4a: nobody is shown a pile of the cards `leaver` took out of the game.
@@ -1376,10 +1403,20 @@ fn a_foretold_card_one_opponent_could_see_is_revealed_to_all() {
 /// library, exile one of them face down". `caster` casts it in their own turn, exiles `owner`'s
 /// `name`, which is returned, and has one land left.
 fn gonti_exiles(name: &str, caster: PlayerId, owner: PlayerId) -> (GameRunner, ObjectId) {
+    gonti_exiles_with_lands(name, caster, owner, 1)
+}
+
+/// The same with `lands` untapped lands left.
+fn gonti_exiles_with_lands(
+    name: &str,
+    caster: PlayerId,
+    owner: PlayerId,
+    lands: usize,
+) -> (GameRunner, ObjectId) {
     let mut scenario = GameScenario::new_n_player(3, 42);
     scenario.at_phase(Phase::PreCombatMain);
     let gonti = scenario.add_real_card(caster, "Gonti, Lord of Luxury", Zone::Hand, db());
-    add_cards(&mut scenario, caster, "Swamp", Zone::Battlefield, 5);
+    add_cards(&mut scenario, caster, "Swamp", Zone::Battlefield, 4 + lands);
     let card = scenario.add_real_card(owner, name, Zone::Library, db());
     stock_libraries(&mut scenario, &[P0, P1, P2]);
     let mut runner = scenario.build();
@@ -1441,6 +1478,7 @@ fn whoever_could_look_at_a_leavers_exiled_card_keeps_it() {
         departure.leaks(dragon, &[P2, WATCHER]),
         departure.unseated_leaks(dragon),
     ]);
+    departure.assert_reveals(P1, &[]);
 }
 
 /// `caster` announces Lightning Bolt and stops at its target. P1, who owns the card, leaves.
@@ -1497,6 +1535,124 @@ fn a_spell_its_caster_announced_from_hand_before_leaving_is_public() {
     let mut runner = scenario.build();
     give_turn_to(&mut runner, P1);
     assert_leaver_keeps_no_secret_of_announced_bolt(&mut runner, P1, bolt, Zone::Hand);
+}
+
+/// Begins to cast `card`, face down or face up, paying by hand.
+fn begin_to_cast(runner: &mut GameRunner, card: ObjectId, face_down: bool) {
+    let card_id = runner.state().objects[&card].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: card,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Manual,
+        })
+        .expect("the card can be cast");
+    loop {
+        let action = match runner.state().waiting_for {
+            WaitingFor::AlternativeCastChoice { .. } => GameAction::ChooseAlternativeCast {
+                choice: if face_down {
+                    AlternativeCastDecision::Alternative
+                } else {
+                    AlternativeCastDecision::Normal
+                },
+            },
+            WaitingFor::ModalFaceChoice { .. } => GameAction::ChooseModalFace { back_face: false },
+            _ => break,
+        };
+        runner.act(action).expect("the choice is legal");
+    }
+    let state = runner.state();
+    assert!(
+        matches!(state.waiting_for, WaitingFor::ManaPayment { .. }),
+        "reach: the spell is being paid for, got {:?}",
+        state.waiting_for
+    );
+    assert!(state.stack.iter().any(|entry| entry.id == card));
+}
+
+/// Pays for the spell with everything its caster has.
+fn pay_for(runner: &mut GameRunner, card: ObjectId) {
+    for _ in 0..12 {
+        if runner.state().objects[&card].zone == Zone::Stack {
+            return;
+        }
+        let tap = legal_actions_full(runner.state())
+            .2
+            .into_values()
+            .flatten()
+            .find(|action| matches!(action, GameAction::TapLandForMana { .. }))
+            .unwrap_or(GameAction::PassPriority);
+        runner.act(tap).expect("the caster is paying");
+    }
+    panic!("the spell was never paid for");
+}
+
+/// CR 708.9: the owner of a face-down spell leaves, and everybody is told what it was. Culvert
+/// Ambusher has "Disguise {4}{G}", so P0 may cast it face down out of Gonti's exile (CR 702.168b).
+/// It is a spell from its announcement on (CR 601.2a), paid for or not.
+#[test]
+fn a_face_down_spell_is_revealed_when_its_owner_leaves() {
+    for paid in [false, true] {
+        let (mut runner, ambusher) = gonti_exiles_with_lands("Culvert Ambusher", P0, P1, 6);
+        begin_to_cast(&mut runner, ambusher, true);
+        if paid {
+            pay_for(&mut runner, ambusher);
+        }
+        for viewer in [P2, WATCHER] {
+            assert!(
+                !state_json(runner.state(), viewer).contains("Culvert Ambusher"),
+                "reach: {viewer:?} does not know the spell"
+            );
+        }
+        let departure = concede(&mut runner, P1);
+        assert!(left_the_game(&departure.state, ambusher));
+        departure.assert_reveals(P1, &[(ambusher, "Culvert Ambusher")]);
+    }
+}
+
+/// The same when the owner was casting it, from their hand.
+#[test]
+fn a_leavers_own_face_down_spell_is_revealed() {
+    for paid in [false, true] {
+        let mut scenario = GameScenario::new_n_player(3, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        let ambusher = scenario.add_real_card(P1, "Culvert Ambusher", Zone::Hand, db());
+        add_cards(&mut scenario, P1, "Forest", Zone::Battlefield, 5);
+        stock_libraries(&mut scenario, &[P0, P1, P2]);
+        let mut runner = scenario.build();
+        give_turn_to(&mut runner, P1);
+        begin_to_cast(&mut runner, ambusher, true);
+        if paid {
+            pay_for(&mut runner, ambusher);
+        }
+        let departure = concede(&mut runner, P1);
+        assert!(left_the_game(&departure.state, ambusher));
+        departure.assert_reveals(P1, &[(ambusher, "Culvert Ambusher")]);
+    }
+}
+
+/// CR 406.3a: a card exiled face down is turned face up just before it is cast face up, so it is no
+/// face-down spell and nothing is revealed when its owner leaves. In particular nobody is told the
+/// name of its other face (Etali, Primal Sickness; Stomp).
+#[test]
+fn a_face_up_spell_from_face_down_exile_is_not_revealed() {
+    for name in [
+        "Etali, Primal Conqueror",
+        "Bonecrusher Giant",
+        "Culvert Ambusher",
+    ] {
+        for paid in [false, true] {
+            let (mut runner, spell) = gonti_exiles_with_lands(name, P0, P1, 7);
+            begin_to_cast(&mut runner, spell, false);
+            if paid {
+                pay_for(&mut runner, spell);
+            }
+            let departure = concede(&mut runner, P1);
+            assert!(left_the_game(&departure.state, spell));
+            departure.assert_reveals(P1, &[]);
+        }
+    }
 }
 
 /// The other way round: Gonti's controller leaves, and P2's card stays in exile face down
@@ -1621,33 +1777,8 @@ fn a_manifested_card_is_revealed_when_its_owner_leaves() {
     let everybody = [P0, P1, P2, WATCHER];
     departure.assert_left(P0, angel, "Serra Angel", Zone::Graveyard);
     departure.assert_still_named(angel, &everybody);
-    assert_only_the_dragon_is_revealed(&departure, dragon);
-}
-
-/// CR 708.9: the departure reveals P0's face-down Shivan Dragon, by its own name and alone, to
-/// everybody.
-fn assert_only_the_dragon_is_revealed(departure: &Departure, dragon: ObjectId) {
     assert!(left_the_game(&departure.state, dragon));
-    for viewer in [P0, P1, P2, WATCHER] {
-        let revealed: Vec<_> =
-            filter_events_for_viewer(&departure.events, &departure.state, viewer)
-                .into_iter()
-                .filter_map(|event| match event {
-                    GameEvent::CardsRevealed {
-                        player: P0,
-                        card_ids,
-                        card_names,
-                        ..
-                    } => Some((card_ids, card_names)),
-                    _ => None,
-                })
-                .collect();
-        assert_eq!(
-            revealed,
-            [(vec![dragon], vec!["Shivan Dragon".to_string()])],
-            "{viewer:?}"
-        );
-    }
+    departure.assert_reveals(P0, &[(dragon, "Shivan Dragon")]);
 }
 
 /// CR 730.2e + CR 708.9: Glowstone Recluse ("Mutate {3}{G}") merges over the manifested Shivan
@@ -1691,7 +1822,8 @@ fn a_manifested_card_beneath_a_mutating_creature_is_revealed_by_its_own_name() {
 
     let departure = concede(&mut runner, P0);
     assert!(left_the_game(&departure.state, recluse));
-    assert_only_the_dragon_is_revealed(&departure, dragon);
+    assert!(left_the_game(&departure.state, dragon));
+    departure.assert_reveals(P0, &[(dragon, "Shivan Dragon")]);
 }
 
 /// CR 723.4 speaks of objects in the game, and a card that left with its owner is no longer one

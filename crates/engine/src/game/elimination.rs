@@ -6,7 +6,7 @@ use crate::types::ability::{Effect, EventOutcomes, ResolvedAbility, TargetFilter
 use crate::types::counter::CounterType;
 use crate::types::events::{GameEvent, LossReason};
 use crate::types::game_state::{
-    ActiveSearchDecisionAuthority, CostResume, EventLosses, GameEnd, GameState,
+    ActiveSearchDecisionAuthority, CastingVariant, CostResume, EventLosses, GameEnd, GameState,
     LeavingGameDeparture, PayCostKind, PayableResource, PendingCast, PendingCastOwner,
     PendingCostMoveResume, PendingDiscardForCostResume, PendingSacrificeCostCompletion,
     SpellAlternativeCostElection, StackEntryKind, WaitingFor, ZoneDeparture,
@@ -3738,6 +3738,26 @@ fn remove_departed_objects_from_game(state: &mut GameState, player: PlayerId) {
     }
 }
 
+/// CR 708.4: whether the object is a spell that was cast face down. Its stack entry says so from
+/// the announcement on (CR 601.2a), when the object still has its old zone. The object's own flag
+/// does not: a card exiled face down keeps it while it is cast face up (CR 406.3a).
+fn is_spell_cast_face_down(state: &GameState, id: ObjectId) -> bool {
+    state
+        .stack
+        .iter()
+        .chain(&state.resolving_stack_entry)
+        .any(|entry| {
+            entry.id == id
+                && matches!(
+                    entry.kind,
+                    StackEntryKind::Spell {
+                        casting_variant: CastingVariant::FaceDown,
+                        ..
+                    }
+                )
+        })
+}
+
 /// CR 708.9: if a player leaves the game, every face-down permanent, face-down component of a
 /// merged permanent and face-down spell they own is revealed to all players. Once those left,
 /// nothing in the game shows what they were, so this event tells the table. A foretold card
@@ -3753,10 +3773,11 @@ fn reveal_face_down_objects_leaving_game(
         .values()
         .filter(|object| {
             object.owner == player
-                && (matches!(object.zone, Zone::Battlefield | Zone::Stack)
-                    || super::zones::object_has_stack_residency(state, object))
+                && match object.zone {
+                    Zone::Battlefield => object.face_down || object.is_face_down_component(),
+                    _ => is_spell_cast_face_down(state, object.id),
+                }
         })
-        .filter(|object| object.face_down || object.is_face_down_component())
         .map(|object| {
             // A card that lies face down keeps its printed face aside, and zone exit restores
             // it. Beneath a face-up card, `name` is that of the whole merged permanent
