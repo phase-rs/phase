@@ -28048,14 +28048,30 @@ fn can_cast_prepared_now_with_probe(
         // discard beside Thrill of Possibility), the two are judged together
         // by the declaration-time authority. The contention gate keeps every
         // other spell, and every battlefield leg, on the checks above.
+        let variant_residual = casting_costs::cast_variant_cost_residual(
+            state,
+            player,
+            prepared.object_id,
+            prepared.casting_variant,
+            prepared.alternative_cost_keyword.as_ref(),
+        )
+        .ok()
+        .flatten();
         if casting_costs::cost_contends_with_mana_abilities(state, player, prepared.object_id, cost)
+            || variant_residual.is_some()
         {
             let pending = prepared_declaration_pending(prepared, player);
             // CR 118.9d: additional costs apply to an alternative cost, which
             // replaces the mana cost judged first. A payable granted one keeps
             // the cast on offer when the cost can be paid beside it.
-            if !casting_costs::required_declaration_offerable(state, player, &pending, cost, None)
-                .unwrap_or(false)
+            if !casting_costs::required_declaration_offerable(
+                state,
+                player,
+                &pending,
+                cost,
+                variant_residual.as_ref(),
+            )
+            .unwrap_or(false)
                 && !granted_alternative_cost(state, player, prepared).is_some_and(|alternative| {
                     casting_costs::required_declaration_offerable_under_alternative(
                         state,
@@ -28063,6 +28079,7 @@ fn can_cast_prepared_now_with_probe(
                         &pending,
                         &alternative.cost,
                         cost,
+                        variant_residual.as_ref(),
                     )
                     .unwrap_or(false)
                 })
@@ -28085,9 +28102,24 @@ fn can_cast_prepared_now_with_probe(
         .and_then(|o| o.additional_cost.as_ref())
     {
         let pending = prepared_declaration_pending(prepared, player);
+        let variant_residual = casting_costs::cast_variant_cost_residual(
+            state,
+            player,
+            prepared.object_id,
+            prepared.casting_variant,
+            prepared.alternative_cost_keyword.as_ref(),
+        )
+        .ok()
+        .flatten();
         let branch_is_offerable = |cost: &AbilityCost| {
-            casting_costs::required_declaration_offerable(state, player, &pending, cost, None)
-                .unwrap_or(false)
+            casting_costs::required_declaration_offerable(
+                state,
+                player,
+                &pending,
+                cost,
+                variant_residual.as_ref(),
+            )
+            .unwrap_or(false)
         };
         // CR 118.9d: additional costs apply to an alternative cost, which
         // replaces the mana cost the branches are judged with above. A payable
@@ -28101,6 +28133,7 @@ fn can_cast_prepared_now_with_probe(
                     &pending,
                     &alternative.cost,
                     costs,
+                    variant_residual.as_ref(),
                 )
                 .unwrap_or(false)
             })
@@ -31026,6 +31059,33 @@ pub(super) fn effect_payment_ceiling(
         .max(legacy)
 }
 
+/// CR 608.2g + CR 605.3a: whether `player` may make mana by hand, before paying
+/// for a resolving effect, that auto-tap doesn't: with an ability auto-tap can't
+/// activate or may not use in full, from any zone it functions in (CR 113.6m:
+/// Elvish Spirit Guide's from hand). Whether that mana is enough is not checked.
+/// Asked only once [`can_pay_effect_mana_cost_after_auto_tap`] has refused the cost.
+pub(super) fn has_manual_mana_ability_for_effect_payment(
+    state: &GameState,
+    player: PlayerId,
+) -> bool {
+    let context = Some(&PaymentContext::Effect);
+    witness_mana_ability_candidates(state, player)
+        .iter()
+        .any(|(object_id, index, ability)| {
+            super::mana_sources::player_choice_mana_ability_usable_for_payment(
+                state,
+                player,
+                *object_id,
+                *index,
+                ability,
+                context,
+                ManualManaAbilityScope::AnyManual,
+            ) || super::mana_sources::auto_tap_may_underuse_mana_ability(
+                state, player, *object_id, *index, ability, context,
+            )
+        })
+}
+
 /// Returns true if the player can pay a resolution-time mana cost after
 /// auto-tapping mana sources. This is distinct from spell-casting and
 /// activated-ability payments: CR 106.6 restrictions that name those categories
@@ -33828,11 +33888,14 @@ pub(crate) fn is_spell_being_cast(state: &GameState, object_id: ObjectId) -> boo
 /// chosen to pay any other cost; it hasn't been paid yet (mana abilities are
 /// activated before costs are paid), so it is still in its zone for everything
 /// that only reads it. Consulted beside [`is_spell_being_cast`] by the hand and
-/// graveyard cost-fodder enumerations, including the live Suspend reservation.
+/// graveyard cost-fodder enumerations, including the live Suspend reservation
+/// and the live cast's deferred exile selections (`PendingCast::deferred_exiled_objects`,
+/// chosen for one exile cost and exiled at the payment commit).
 pub(crate) fn is_held_by_payment_probe(state: &GameState, object_id: ObjectId) -> bool {
     state.pending_cast.as_deref().is_some_and(|pending| {
-        pending.object_id == object_id
-            && reserved_suspend_card(state, pending.ability.controller) == Some(object_id)
+        (pending.object_id == object_id
+            && reserved_suspend_card(state, pending.ability.controller) == Some(object_id))
+            || pending.holds_deferred_exile(object_id)
     }) || state
         .players
         .iter()
@@ -33984,6 +34047,9 @@ pub(crate) fn find_eligible_exile_for_cost_targets(
                         .copied()
                         .filter(|&id| {
                             id != source
+                                // CR 118.3: a card committed to another leg of a
+                                // cost being paid can't pay this one.
+                                && !is_held_by_payment_probe(state, id)
                                 && filter_ref.is_none_or(|f| {
                                     super::filter::matches_target_filter(state, id, f, &ctx)
                                 })
@@ -35002,6 +35068,17 @@ fn bestowed_aura_targets(
             })
         })
         .map(|filter| targeting::find_legal_targets(bestowed, &filter, player, object_id))
+        .unwrap_or_default()
+}
+
+/// CR 702.103b + CR 303.4a: what `object_id` could enchant if cast bestowed.
+pub(crate) fn bestow_targets(
+    state: &GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+) -> Vec<TargetRef> {
+    bestowed_form(state, object_id)
+        .map(|bestowed| bestowed_aura_targets(&bestowed, player, object_id))
         .unwrap_or_default()
 }
 
@@ -36248,6 +36325,8 @@ fn player_may_begin_activating(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ActivationStructuralEligibility {
     Eligible,
+    /// CR 702.26b: a phased-out permanent is treated as though it does not exist.
+    PhasedOut,
     WrongActivator,
     NinjutsuFamily,
     WrongZone(Zone),
@@ -36274,8 +36353,8 @@ fn restriction_condition_states_activation_zone(
     }
 }
 
-/// CR 113.6 + CR 113.6b + CR 602.2: Classifies the immutable source-zone and activator
-/// prerequisites shared by activation legality and pre-cast payoff discovery.
+/// CR 113.6 + CR 113.6b + CR 602.2 + CR 702.26b: Classifies the source's existence, zone
+/// and activator prerequisites shared by activation legality and pre-cast payoff discovery.
 /// This deliberately runs before mutable restrictions, targets, and costs: a
 /// currently false restriction may be the payoff of the spell being assessed.
 fn activation_structural_eligibility(
@@ -36287,6 +36366,12 @@ fn activation_structural_eligibility(
     let Some(obj) = state.objects.get(&source_id) else {
         return ActivationStructuralEligibility::WrongActivator;
     };
+
+    // CR 702.26b + CR 702.26d: a phased-out permanent stays on the battlefield but is
+    // treated as though it does not exist, so none of its abilities can be activated.
+    if obj.is_phased_out_permanent() {
+        return ActivationStructuralEligibility::PhasedOut;
+    }
 
     // CR 602.2 + CR 108.4a: use controller_or_owner so off-zone cards and
     // command-zone emblems retain their respective activation authorities.
@@ -39989,6 +40074,11 @@ fn activate_with_cost_carrier_inner(
     };
     match activation_structural_eligibility(state, player, source_id, &ability_def) {
         ActivationStructuralEligibility::Eligible => {}
+        ActivationStructuralEligibility::PhasedOut => {
+            return Err(EngineError::ActionNotAllowed(
+                "Phased-out permanents cannot activate abilities (CR 702.26b)".to_string(),
+            ));
+        }
         ActivationStructuralEligibility::WrongActivator => {
             return Err(EngineError::NotYourPriority);
         }
@@ -43016,6 +43106,7 @@ fn quantity_ref_reads_target_object(qty: &QuantityRef, read: TargetRead) -> bool
         | QuantityRef::ColorsInCommandersColorIdentity
         | QuantityRef::CommanderCastFromCommandZoneCount
         | QuantityRef::DieResultCount { .. }
+        | QuantityRef::CoinFlipCount { .. }
         | QuantityRef::VoteCount { .. } => false,
     }
 }
@@ -45989,8 +46080,7 @@ pub(super) fn hand_cast_may_begin(
 /// CR 602.5 + CR 605.1a: shared predicate — does one `CantBeActivated` static
 /// (`bf_obj`/`def`) prohibit `activating_ability` on `activating_source_id` for
 /// `caster`? Sole authority the bool enforcement shim and the source collector
-/// both consult, so they can never drift. The who/kind/filter/exemption axes are
-/// preserved verbatim from the former core body.
+/// both consult, so they can never drift.
 fn cant_be_activated_static_hits(
     state: &GameState,
     caster: PlayerId,
@@ -46026,6 +46116,17 @@ fn cant_be_activated_static_hits(
         {
             return false;
         }
+    }
+    // CR 109.2: "artifacts" (Karn, the Great Creator) means permanents, so a card
+    // in a hand or graveyard is exempt. "Sources" (Pithing Needle) are in any
+    // zone (CR 109.2c).
+    if super::filter::filter_denotes_battlefield_permanent(source_filter)
+        && state
+            .objects
+            .get(&activating_source_id)
+            .is_none_or(|obj| obj.zone != Zone::Battlefield)
+    {
+        return false;
     }
     // CR 602.5: The permanent-axis — does the object whose ability is being
     // activated match the static's filter? `ControllerRef` is resolved against
@@ -46098,11 +46199,12 @@ fn cant_be_activated_sources(
 /// - Chalice of Life (`who=AllPlayers, source_filter=SelfRef`): prohibits Chalice's own
 ///   activations regardless of controller.
 /// - Clarion Conqueror (`who=AllPlayers, source_filter=Artifact/Creature/Planeswalker`):
-///   prohibits activation of any artifact/creature/planeswalker's activated abilities.
+///   prohibits activation of any artifact/creature/planeswalker permanent's activated
+///   abilities (CR 109.2).
 /// - Karn, the Great Creator (`who=AllPlayers, source_filter=Artifact with ControllerRef::Opponent`):
-///   prohibits activation of opponent-controlled artifacts' activated abilities.
+///   prohibits activation of opponent-controlled artifact permanents' activated abilities.
 /// - Pithing Needle (`source_filter=HasChosenName, exemption=ManaAbilities`): prohibits
-///   activation of named-card sources except their mana abilities.
+///   activation of named-card sources in any zone (CR 109.2c) except their mana abilities.
 ///
 /// CR 602.5 + CR 605.1a: reason core for the `CantBeActivated` static gate
 /// (Pithing Needle's named source, The Immortal Sun's loyalty abilities).
