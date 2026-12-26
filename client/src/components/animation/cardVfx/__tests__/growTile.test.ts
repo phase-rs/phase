@@ -569,6 +569,41 @@ describe("createGrowTile", () => {
     expect(Number(overlay()?.style.opacity)).toBe(0);
   });
 
+  it("keeps growing at full opacity when the seat is held at takeoff", async () => {
+    placeCard();
+    const { tile } = makeTile({ parentOpacity: 0 });
+    tile.parentElement!.dataset.seatHeld = "";
+    const grow = createGrowTile(X, makeFace())!;
+    expect(grow.poll()).toBe("wait");
+    await settle();
+    expect(grow.poll()).toBe("grow");
+    expect(grow.startTravel()).toBe(true);
+
+    expect(grow.paint(growPose({ t: 0.94, progress: 0.94 ** 1.6 }))).toBe("drawn");
+    expect(overlay()?.style.opacity).toBe("1");
+    expect(grow.paint(growPose({ t: 1, progress: 1 }))).toBe("drawn");
+    expect(overlay()?.style.opacity).toBe("1");
+    grow.dispose();
+  });
+
+  it("keeps area dimming and tap fade when the seat becomes held through touchdown", async () => {
+    const { grow, tile } = await readyGrowTile({ parentOpacity: 0.82, tileOpacity: 0.85 });
+    const seat = document.createElement("div");
+    tile.parentElement!.append(seat);
+    seat.append(tile);
+    expect(grow.startTravel()).toBe(true);
+    expect(grow.paint(growPose())).toBe("drawn");
+
+    seat.dataset.seatHeld = "";
+    seat.style.opacity = "0";
+    const restingOpacity = 0.82 * 0.85;
+    expect(grow.paint(growPose({ t: 0.94, progress: 0.94 ** 1.6 }))).toBe("drawn");
+    expect(Number(overlay()?.style.opacity)).toBeCloseTo(1 + (restingOpacity - 1) * 0.5, 6);
+    expect(grow.paint(growPose({ t: 1, progress: 1 }))).toBe("drawn");
+    expect(Number(overlay()?.style.opacity)).toBeCloseTo(restingOpacity, 6);
+    grow.dispose();
+  });
+
   it("reads every tile layout and style value before writing the overlay", async () => {
     const { grow, tile } = await readyGrowTile();
     const root = overlay();

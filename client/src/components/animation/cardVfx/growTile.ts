@@ -304,6 +304,8 @@ function buildPicture(
   const areaOpacity = () => {
     let dim = 1;
     for (let node: HTMLElement | null = el; node; node = node.parentElement) {
+      // The seat's still copy hides the live content during fitting.
+      if (node.hasAttribute("data-seat-held")) continue;
       const opacity = parseFloat(getComputedStyle(node).opacity);
       dim *= Number.isNaN(opacity) ? 1 : opacity;
     }
