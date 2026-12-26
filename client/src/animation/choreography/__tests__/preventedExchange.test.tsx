@@ -321,7 +321,10 @@ describe("an exchange whose lead was prevented in full", () => {
     const [step] = exchangeSteps("fight_awe_strike");
     const { before, after } = runStep("fight_awe_strike", step!, mode);
 
-    expect(before).toMatchObject({ shields: [], bursts: [], numbers: [] });
+    // Nothing here strikes with a card's own effect, so an accepting layer is handed the Bears' blow as
+    // their hit sets off, timed to draw at contact. Card effects off, the burst waits for the landing.
+    const launched = mode === "accept" ? [["Grizzly Bears", "Hill Giant", 2]] : [];
+    expect(before).toMatchObject({ shields: [], bursts: launched, numbers: [] });
     expect(after.shields).toEqual([["Grizzly Bears", 3]]);
     expect(after.bursts).toEqual([["Grizzly Bears", "Hill Giant", 2]]);
     expect(after.numbers).toEqual(["landDamageHit:2:false"]);
