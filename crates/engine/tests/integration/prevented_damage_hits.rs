@@ -10,7 +10,7 @@ use engine::game::engine::select_priority_passing_mode;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::{filter_events_for_viewer, filter_state_for_viewer};
-use engine::types::ability::{AbilityCost, TargetRef};
+use engine::types::ability::{AbilityCost, EffectKind, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::display_only::rules_projection;
@@ -2598,15 +2598,18 @@ fn separate_ballista_activations_report_reciprocal_hits_in_one_response() {
         .iter()
         .filter_map(|event| match event {
             GameEvent::DamagePrevented { .. } => Some("prevented"),
-            GameEvent::EffectResolved { .. } => Some("resolved"),
+            GameEvent::EffectResolved {
+                kind: EffectKind::DealDamage,
+                source_id,
+                ..
+            } if *source_id == p1_ballista => Some("ballista 2 resolved"),
             GameEvent::DamageDealt {
                 is_combat: false, ..
             } => Some("dealt"),
             _ => None,
         })
         .collect();
-    assert_eq!(types.first(), Some(&"prevented"));
-    assert!(types.windows(2).any(|pair| pair == ["resolved", "dealt"]));
+    assert_eq!(types, ["prevented", "ballista 2 resolved", "dealt"]);
 }
 
 /// Prey Upon under Awe Strike: Hill Giant's damage in the fight is prevented, Grizzly

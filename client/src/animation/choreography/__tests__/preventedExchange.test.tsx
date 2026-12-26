@@ -43,11 +43,17 @@ interface Burst {
   at: Point;
 }
 
+interface DamageLanding {
+  at: Point;
+  strength: number | undefined;
+}
+
 interface Outcome {
   shields: [string, number][];
   bursts: [string, string, number][];
   numbers: string[];
   burstAt: Point[];
+  damageLandings: DamageLanding[];
 }
 
 interface Layer {
@@ -101,7 +107,7 @@ function classicFor(
   effect: StepEffect,
   cards: Record<string, string>,
   mount: MountedCards,
-  shared: { bursts: Burst[]; numbers: string[]; scheduled: (() => void)[] },
+  shared: { bursts: Burst[]; numbers: string[]; damageLandings: DamageLanding[]; scheduled: (() => void)[] },
 ): ClassicPresenter {
   const nameOf = (id: number): string => cards[String(id)] ?? `object ${id}`;
   const targetNameOf = (target: TargetRef): string => "Object" in target ? nameOf(target.Object) : "player";
@@ -121,9 +127,10 @@ function classicFor(
     center: (rect: DOMRect) => ({ x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }),
     cardElement: (id: number) => mount.elements.get(id) ?? null,
     playerHudPosition: () => ({ x: 900, y: 300 }),
-    landDamageHit: (_position: Point, amount: number, isPlayerTarget: boolean) => {
+    landDamageHit: ((at, amount, isPlayerTarget, _showNumber, strength) => {
       shared.numbers.push(`landDamageHit:${amount}:${isPlayerTarget}`);
-    },
+      shared.damageLandings.push({ at, strength });
+    }) satisfies ClassicPresenter["landDamageHit"],
     spawnFloat: (_position: Point, value: number, color: string) => {
       if (color === "#ef4444") shared.numbers.push(`float:${value}:${color}`);
     },
@@ -169,7 +176,12 @@ function runStep(
 ): StepResult {
   const { cards } = batch(name);
   const mount = mountCards(cards);
-  const shared = { bursts: [] as Burst[], numbers: [] as string[], scheduled: [] as (() => void)[] };
+  const shared = {
+    bursts: [] as Burst[],
+    numbers: [] as string[],
+    damageLandings: [] as DamageLanding[],
+    scheduled: [] as (() => void)[],
+  };
   const layer = mode === "accept" ? acceptingLayer() : undefined;
   slams.impacts = [];
   usePreventionCues.setState({ cues: [] });
@@ -189,6 +201,7 @@ function runStep(
         ]),
         numbers: [...shared.numbers],
         burstAt: specs.map((spec) => spec.impactPosition ?? { x: Number.NaN, y: Number.NaN }),
+        damageLandings: [...shared.damageLandings],
       };
     }
     return {
@@ -196,6 +209,7 @@ function runStep(
       bursts: shared.bursts.map(({ source, target, amount }): [string, string, number] => [source, target, amount]),
       numbers: [...shared.numbers],
       burstAt: shared.bursts.map(({ at }) => at),
+      damageLandings: [...shared.damageLandings],
     };
   };
   try {
@@ -258,6 +272,8 @@ describe("an exchange whose lead was prevented in full", () => {
     expect(after.shields).toEqual([["Grizzly Bears", 3]]);
     expect(after.bursts).toEqual([["Grizzly Bears", "Hill Giant", 2]]);
     expect(after.numbers).toEqual(["landDamageHit:2:false"]);
+    // The first mounted card in this fixture is Hill Giant.
+    expect(after.damageLandings).toEqual([{ at: { x: 90, y: 140 }, strength: 2 }]);
   });
 
   it.each(MODES)("shows one exchange's burst per blocker: awe_strike_two_blockers (%s)", (mode) => {
