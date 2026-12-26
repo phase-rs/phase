@@ -8,6 +8,7 @@
 //! period a shortcut may repeat.
 
 use crate::game::object_reads::Reader;
+use std::cell::LazyCell;
 use std::collections::{BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
@@ -22,7 +23,8 @@ use crate::analysis::resource::{
     admitted_only_as_self_multiplying, certify_instructed_library_departure,
     driving_resources_non_decreasing_carried, frame_without, survived_repetitions, AnswerCards,
     CertifiedInstructedDeparture, CleanupBound, CleanupPair, CounterClass, ExecutedSources,
-    ObjectClass, ObjectGrowthVerdict, PredictedDeparture, RecurrenceCover, ResourceVector,
+    FunctioningComparator, ObjectClass, ObjectGrowthVerdict, PredictedDeparture, RecurrenceCover,
+    ResourceVector,
 };
 use crate::game::engine::{
     announced_target_pins, apply_for_seat_with_mode, certify_object_growth_frames,
@@ -39,7 +41,7 @@ use crate::game::play_trace::{
     PromptClass, TraceEntry,
 };
 use crate::types::ability::LifeGainBasis;
-use crate::types::ability::{CoinFlipCall, ObjectSelectionCardinality, TargetRef};
+use crate::types::ability::{CoinFlipCall, Comparator, ObjectSelectionCardinality, TargetRef};
 use crate::types::actions::GameAction;
 use crate::types::events::{CoinFlipReading, GameEvent, LossReason};
 use crate::types::game_state::{
@@ -6168,8 +6170,9 @@ fn first_pair_certifies(verdict: &ObjectGrowthVerdict) -> bool {
 /// action: no loss axis (CR 704.5c), no driving resource falling on a carried permanent and no
 /// marked damage growing (CR 704.5g, CR 704.5i, CR 704.5q), and no -1/-1 counter growth
 /// (CR 704.5f). A player counter nothing in the loop reads is no way to stop it (CR 122.1), so
-/// no unmeasured axis bars the period. A period that holds is returned as its take performs it
-/// (CR 732.2a), keeping the outcomes its replay kept.
+/// no unmeasured axis bars the period. A condition still to switch does not fail it either: that
+/// is [`MandatoryReading::awaited_crossings`]' to say. A period that holds is returned as its take
+/// performs it (CR 732.2a), keeping the outcomes its replay kept.
 pub(crate) fn mandatory_period_holds(
     frame: &GameState,
     span: NamedSpan,
@@ -6247,6 +6250,93 @@ pub(crate) fn mandatory_period_holds(
     })
 }
 
+/// CR 104.4b + CR 603.4 + CR 603.8 + CR 611.3a + CR 614.1a: a condition whose margin, between two
+/// replayed cycles, passes the point where its answer changes or moves toward it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct AwaitedCrossing {
+    condition: FunctioningComparator,
+    /// What the condition answers past the crossing.
+    answer: bool,
+    /// The smallest and the largest distance to the crossing over the first cycle's frames.
+    pub(crate) nearest: i64,
+    pub(crate) farthest: i64,
+}
+
+impl AwaitedCrossing {
+    /// The crossing `condition` awaits when its left side exceeds its right by `first` at a frame
+    /// of one cycle and by `second` at the same frame of the next.
+    pub(crate) fn between(
+        condition: &FunctioningComparator,
+        first: i64,
+        second: i64,
+    ) -> Option<Self> {
+        let crate::game::ability_scan::ComparatorRead::Stated(read) = &condition.read else {
+            return None;
+        };
+        let answer = awaited_answer(read.comparator, first, second)?;
+        let distance = distance(read.comparator, answer, first);
+        Some(Self {
+            condition: condition.clone(),
+            answer,
+            nearest: distance,
+            farthest: distance,
+        })
+    }
+
+    /// Whether both await the same answer of the same condition. The source is left out, so a
+    /// token a loop makes afresh each cycle is no new condition.
+    pub(crate) fn same_crossing(&self, other: &Self) -> bool {
+        self.answer == other.answer && self.condition.same_condition(&other.condition)
+    }
+}
+
+/// What `comparator` answers at `margin`, its left side less its right.
+fn answers(comparator: Comparator, margin: i64) -> bool {
+    comparator.evaluate(margin.signum() as i32, 0)
+}
+
+/// The answer a comparison is on its way to when its margin moves from `first` to `second`: the
+/// one it changed to, or the other one where it lies ahead. Every comparator's answer changes only
+/// next to zero, so the margins -1, 0 and 1 show each answer there is.
+fn awaited_answer(comparator: Comparator, first: i64, second: i64) -> Option<bool> {
+    if first == second {
+        return None;
+    }
+    let answer = answers(comparator, second);
+    if answers(comparator, first) != answer {
+        return Some(answer);
+    }
+    let ahead = |margin: i64| {
+        if second > first {
+            margin > second
+        } else {
+            margin < second
+        }
+    };
+    (-1..=1)
+        .any(|margin| ahead(margin) && answers(comparator, margin) != answer)
+        .then_some(!answer)
+}
+
+/// How far `margin` is from the nearest margin at which `comparator` answers `answer`.
+#[expect(clippy::disallowed_methods, reason = "loop distance")]
+fn distance(comparator: Comparator, answer: bool, margin: i64) -> i64 {
+    (-1..=1)
+        .filter(|&at| answers(comparator, at) == answer)
+        .map(|at| (margin - at).abs())
+        .min()
+        .expect("each comparator gives both answers next to zero")
+}
+
+/// Whether a condition the loop consults is still on its way to a crossing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Approach {
+    /// It got nearer within the last cycle.
+    Nearing,
+    /// None is awaited, or none got nearer for a whole cycle.
+    Stalled,
+}
+
 /// What a mandatory span's authoritative replay shows: its decision profile, the resources and
 /// board one cycle moves, and the single player it drives every other living player's loss for.
 pub(crate) struct MandatoryReading {
@@ -6263,9 +6353,56 @@ pub(crate) struct MandatoryReading {
     pub(crate) offered: OfferedCount,
     /// How the second cycle ended.
     second: CycleEnd,
+    /// The priority frames of the two cycles.
+    frames: [Vec<GameState>; 2],
+    /// How many triggered abilities the first cycle resolved.
+    pub(crate) resolved: usize,
 }
 
 impl MandatoryReading {
+    /// CR 104.4b + CR 603.4 + CR 603.8 + CR 611.3a + CR 614.1a: the crossings the conditions this
+    /// loop consults are on their way to: each comparison read at the same frame of both cycles,
+    /// on the same source or, where that is gone, on another with the same condition. Where the
+    /// cycles differ in length only their first frames are known to match. A condition of a hidden
+    /// card is left out, since a ruling it changed would show the card (CR 401.2, CR 402.3,
+    /// CR 708.2).
+    pub(crate) fn awaited_crossings(&self) -> Vec<AwaitedCrossing> {
+        let _probe = SimulationProbeGuard::enter();
+        let [first, second] = &self.frames;
+        let aligned = if first.len() == second.len() {
+            first.len()
+        } else {
+            1
+        };
+        let mut awaited: Vec<AwaitedCrossing> = Vec::new();
+        for (before, after) in first.iter().zip(second).take(aligned) {
+            let earlier = consulted_comparators(before);
+            let later = consulted_comparators(after);
+            for (read, other) in same_conditions(&earlier, &later) {
+                let margin = |read: &FunctioningComparator, frame: &GameState| {
+                    (read.sides(frame)).map(|(lhs, rhs)| i64::from(lhs) - i64::from(rhs))
+                };
+                let Some(crossing) = margin(read, before)
+                    .zip(margin(other, after))
+                    .and_then(|(from, to)| AwaitedCrossing::between(read, from, to))
+                else {
+                    continue;
+                };
+                match awaited
+                    .iter_mut()
+                    .find(|seen| seen.same_crossing(&crossing))
+                {
+                    Some(seen) => {
+                        seen.nearest = seen.nearest.min(crossing.nearest);
+                        seen.farthest = seen.farthest.max(crossing.farthest);
+                    }
+                    None => awaited.push(crossing),
+                }
+            }
+        }
+        awaited
+    }
+
     /// CR 732.2a + CR 401.2: what an offer of this reading of `span` at `frame` publishes — one
     /// repetition's signature and objects, read on a replay of its holder's view with no random
     /// outcome admitted (CR 705.1, CR 706.1), and the first repetition the signature does not
@@ -6348,6 +6485,56 @@ impl MandatoryReading {
     }
 }
 
+/// Each read of `earlier` with the first read of `later` that has its condition on the same source
+/// or, where there is none, on any source; a read with neither is left out. The search past a
+/// read's own source visits each distinct condition of `later` once, so a board of copies costs one
+/// comparison for each copy.
+fn same_conditions<'a>(
+    earlier: &'a [FunctioningComparator],
+    later: &'a [FunctioningComparator],
+) -> impl Iterator<Item = (&'a FunctioningComparator, &'a FunctioningComparator)> {
+    let mut by_source: HashMap<ObjectId, Vec<&FunctioningComparator>> = HashMap::new();
+    for read in later {
+        by_source.entry(read.source).or_default().push(read);
+    }
+    let distinct = LazyCell::new(move || {
+        let mut distinct: Vec<&FunctioningComparator> = Vec::new();
+        for read in later {
+            if !distinct.iter().any(|seen| seen.same_condition(read)) {
+                distinct.push(read);
+            }
+        }
+        distinct
+    });
+    earlier.iter().filter_map(move |read| {
+        by_source
+            .get(&read.source)
+            .and_then(|own| own.iter().find(|other| read.same_condition(other)))
+            .or_else(|| distinct.iter().find(|other| read.same_condition(other)))
+            .map(|other| (read, *other))
+    })
+}
+
+/// CR 603.2b + CR 608.1 + CR 608.2c: the comparisons a loop inside one step consults at `frame`,
+/// on sources every player may look at: each functioning one, and those of the ability on top of
+/// the stack, the only one that resolves next.
+fn consulted_comparators(frame: &GameState) -> Vec<FunctioningComparator> {
+    use crate::types::zones::Zone;
+    let top =
+        frame.stack.back().into_iter().flat_map(|entry| {
+            crate::analysis::repetition_delta::stack_entry_comparators(entry, frame)
+        });
+    crate::analysis::resource::in_step_comparators(frame)
+        .into_iter()
+        .chain(top)
+        .filter(|read| {
+            !frame.objects.get(&read.source).is_some_and(|source| {
+                source.face_down || matches!(source.zone, Zone::Hand | Zone::Library)
+            })
+        })
+        .collect()
+}
+
 /// The outcomes a mandatory reading kept that open a named choice, and whether the replay showed
 /// what no one forced outcome reproduces.
 pub(crate) struct OfferedCount {
@@ -6359,8 +6546,9 @@ pub(crate) struct OfferedCount {
 }
 
 impl OfferedCount {
-    /// CR 104.4b + CR 608.2d: `WithoutEnd`, a draw, unless an outcome may open a choice that stops
-    /// the loop; an optional action's prompt is never a proof point.
+    /// CR 104.4b + CR 608.2d: `WithoutEnd`, a draw, unless a condition is still on its way to a
+    /// crossing that may end the loop, as `approach` says, or an outcome may open a choice that
+    /// stops it; an optional action's prompt is never a proof point.
     ///
     /// The only site that can choose `WithoutEnd`: `offer_draw`, which it feeds, is the only
     /// caller of `build_shortcut_schema` or `build_shortcut_schema_within` whose count is not a
@@ -6370,10 +6558,12 @@ impl OfferedCount {
         frame: &GameState,
         span: NamedSpan,
         delta: &ResourceVector,
+        approach: Approach,
     ) -> crate::analysis::decision_template::IterationCount {
         // CR 732.2a: a repetition that shows its holder a card it could not look at (CR 401.2,
         // CR 402.3, CR 406.3, CR 708.5) has no predictable result past that card.
         if self.reveals
+            || approach == Approach::Nearing
             || an_outcome_may_stop(&self.choices, self.unforceable, |drawn| {
                 forced_outcome_proof(frame, span, drawn)
             })
@@ -6449,7 +6639,7 @@ pub(crate) fn mandatory_reading(
         .map(|viewer| &crate::game::visibility::hidden_from(&replay, *viewer) & &blanked)
         .collect();
     let mut lead = Vec::new();
-    replay_cycle(
+    let resolved = replay_cycle(
         &mut replay,
         &items,
         &end,
@@ -6457,7 +6647,8 @@ pub(crate) fn mandatory_reading(
         Some(&mut lead),
         &mut Vec::new(),
     )
-    .ok()?;
+    .ok()?
+    .len();
     let s1 = replay.clone();
     let mut frames = Vec::new();
     let mut events = Vec::new();
@@ -6554,6 +6745,8 @@ pub(crate) fn mandatory_reading(
             reveals,
         },
         second,
+        frames: [lead, frames],
+        resolved,
     })
 }
 
@@ -8866,14 +9059,18 @@ pub fn mandatory_reading_for_tests(
         .map(|reading| (reading.certificate.is_some(), reading.profile))
 }
 
-/// The count an offer of the mandatory span `span` at `state` names.
+/// The count an offer of the mandatory span `span` at `state` names when no condition is on its way
+/// to a crossing.
 #[cfg(any(test, feature = "test-support"))]
 pub fn mandatory_offered_count_for_tests(
     state: &GameState,
     span: NamedSpan,
 ) -> Option<crate::analysis::decision_template::IterationCount> {
-    mandatory_reading(state, span, ReadOn::Holder)
-        .map(|reading| reading.offered.count(state, span, &reading.delta))
+    mandatory_reading(state, span, ReadOn::Holder).map(|reading| {
+        reading
+            .offered
+            .count(state, span, &reading.delta, Approach::Stalled)
+    })
 }
 
 /// CR 608.1: one cycle of the span `state`'s trace last offered, replayed from `state` as its
@@ -8904,7 +9101,9 @@ pub fn performed_for_tests(state: &GameState) -> Option<Result<Vec<String>, Offe
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::ability_scan::{ComparatorRead, ConditionComparator, ReadScope};
     use crate::game::engine::apply;
+    use crate::types::ability::QuantityExpr;
     use crate::types::actions::DebugAction;
     use crate::types::game_state::{
         AutoPassMode, StackResolutionAutoPassOverlay, StackResolutionBudget, StackResolutionPolicy,
@@ -8981,6 +9180,49 @@ mod tests {
             SourceScan::of(&frames[1..3], &events[1..2], 0..0, 0..0).all()
         );
         assert_eq!(scan.all(), sources(&[501, 502, 503, 601, 602, 603]));
+    }
+
+    /// CR 104.4b: over every comparator and every pair of nearby margins, the awaited answer and its
+    /// distance are what stepping along the margins finds: the answer changed between the pair, or
+    /// the first other answer past the second in the direction of travel. The last rows reach as
+    /// far as two `i32` sides can lie apart.
+    #[test]
+    fn an_awaited_crossing_is_the_next_change_of_answer_along_the_margins() {
+        use Comparator::{EQ, GE, GT, LE, LT, NE};
+        for comparator in [GT, LT, GE, LE, EQ, NE] {
+            let holds = |margin: i64| comparator.evaluate(margin as i32, 0);
+            for first in -6..=6i64 {
+                for second in -6..=6i64 {
+                    let step = (second - first).signum();
+                    let expected = if step == 0 {
+                        None
+                    } else if holds(first) != holds(second) {
+                        Some(holds(second))
+                    } else {
+                        (1..20)
+                            .map(|steps| holds(second + step * steps))
+                            .find(|&answer| answer != holds(second))
+                    };
+                    let row = format!("{comparator:?} {first} -> {second}");
+                    assert_eq!(awaited_answer(comparator, first, second), expected, "{row}");
+                    let Some(answer) = expected else { continue };
+                    let nearest = (0..20)
+                        .find(|&away| {
+                            holds(first + away) == answer || holds(first - away) == answer
+                        })
+                        .expect("the answer lies nearby");
+                    assert_eq!(distance(comparator, answer, first), nearest, "{row}");
+                    assert!(nearest >= 1, "{row}");
+                }
+            }
+        }
+        let far = i64::from(i32::MAX) - i64::from(i32::MIN);
+        assert_eq!(awaited_answer(GE, -far, 1 - far), Some(true));
+        assert_eq!(distance(GE, true, -far), far);
+        assert_eq!(awaited_answer(GE, 1 - far, -far), None);
+        assert_eq!(awaited_answer(EQ, -far, far), None);
+        assert_eq!(awaited_answer(LT, far, far - 1), Some(true));
+        assert_eq!(distance(LT, true, far), far + 1);
     }
 
     /// CR 603.3b + CR 732.2a: a prompt past the record with no departure takes the first recorded
@@ -10507,6 +10749,76 @@ mod tests {
         let five = frame("Scute Swarm", SCUTE, 1, 1, &names[..5]);
         let six = frame("Scute Swarm", SCUTE, 1, 1, &names[..6]);
         assert!(crossing_explains(&[five], &[six]));
+    }
+
+    /// A read is paired with its own source's read of the same condition wherever that sits, else
+    /// with the first read of that condition on another source, and with nothing where the
+    /// condition, its controller or its scoped player differs.
+    #[test]
+    fn same_conditions_prefers_the_same_source_then_the_first_other() {
+        let read = |source: u64, threshold: i32| FunctioningComparator {
+            source: ObjectId(source),
+            controller: PlayerId(0),
+            scoped: None,
+            read: ComparatorRead::Stated(ConditionComparator {
+                lhs: QuantityExpr::Fixed { value: 0 },
+                comparator: Comparator::GE,
+                rhs: QuantityExpr::Fixed { value: threshold },
+                scope: ReadScope::Source,
+            }),
+        };
+        let of = |controller: u8, scoped: Option<u8>, read: FunctioningComparator| {
+            FunctioningComparator {
+                controller: PlayerId(controller),
+                scoped: scoped.map(PlayerId),
+                ..read
+            }
+        };
+        let later = [
+            read(1, 6),
+            read(2, 7),
+            read(2, 6),
+            read(2, 6),
+            read(3, 7),
+            of(1, None, read(4, 8)),
+            of(0, Some(1), read(5, 6)),
+        ];
+        // (earlier read, index of the `later` read it pairs with)
+        let rows = [
+            (read(1, 6), Some(0)),
+            // Its own source's read, behind another source's, and the first of two there.
+            (read(2, 6), Some(2)),
+            (read(2, 6), Some(2)),
+            (read(3, 7), Some(4)),
+            // Its source is gone, or stays without the condition: the first on another source.
+            (read(9, 6), Some(0)),
+            (read(9, 7), Some(1)),
+            (read(3, 6), Some(0)),
+            (of(0, Some(1), read(9, 6)), Some(6)),
+            // No read of `later` has the condition for the same players.
+            (read(1, 9), None),
+            (read(4, 8), None),
+            (of(0, Some(0), read(5, 6)), None),
+        ];
+        let earlier: Vec<FunctioningComparator> =
+            rows.iter().map(|(read, _)| read.clone()).collect();
+        let paired: Vec<(usize, usize)> = same_conditions(&earlier, &later)
+            .map(|(read, other)| {
+                let at = |reads: &[FunctioningComparator], read| {
+                    reads
+                        .iter()
+                        .position(|held| std::ptr::eq(held, read))
+                        .expect("a pair borrows from the slices")
+                };
+                (at(&earlier, read), at(&later, other))
+            })
+            .collect();
+        let expected: Vec<(usize, usize)> = rows
+            .iter()
+            .enumerate()
+            .filter_map(|(at, (_, other))| other.map(|other| (at, other)))
+            .collect();
+        assert_eq!(paired, expected);
     }
 
     /// CR 702.122c: crew payments record crewed-by pairs in this turn's crew ledger, so its count changes within a turn.
