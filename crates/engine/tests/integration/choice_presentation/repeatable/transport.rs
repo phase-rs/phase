@@ -28,12 +28,18 @@ use std::sync::Arc;
 pub trait Transport {
     fn install(&mut self, state: GameState);
     fn state(&self) -> GameState;
+    // Local runners have no connection lifecycle.
+    fn reconnect(&mut self, _seat: PlayerId) {}
     fn act(&mut self, actor: PlayerId, action: GameAction) -> bool;
     fn submit(&mut self, actor: PlayerId, input: InteractionSubmission) -> bool;
     fn view(&self, state: &GameState, seat: PlayerId) -> Value;
 }
 
-fn exact_choice(state: &GameState, seat: PlayerId, expected: &GameAction) -> InteractionSubmission {
+pub(crate) fn exact_choice(
+    state: &GameState,
+    seat: PlayerId,
+    expected: &GameAction,
+) -> InteractionSubmission {
     let filtered = filter_state_for_viewer(state, seat);
     let interaction = derive_viewer_interaction(state, &filtered, seat);
     let offer = &interaction.opportunities[0];
@@ -57,7 +63,21 @@ fn exact_choice(state: &GameState, seat: PlayerId, expected: &GameAction) -> Int
         .unwrap()
 }
 
+pub mod boards {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../engine/tests/integration/choice_presentation/resolution_payment/boards.rs"
+    ));
+}
+mod resolution {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../engine/tests/integration/choice_presentation/resolution_payment/transport.rs"
+    ));
+}
+
 pub fn run(t: &mut impl Transport, db: &Arc<CardDatabase>) {
+    resolution::check(t, db);
     for (name, origin, color, budget, hidden, depth) in [
         (
             "Crossover Collaboration",

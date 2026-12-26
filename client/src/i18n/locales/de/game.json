@@ -6,7 +6,8 @@
     "mulliganBottom": "Position 1 liegt danach oben auf diesem Stapel. Die letzte Karte liegt unter deiner Bibliothek."
   },
   "animation": {
-    "hiddenCard": "Verdeckte Karte"
+    "hiddenCard": "Verdeckte Karte",
+    "regenerated": "Regeneriert"
   },
   "priorZoneChoices": {
     "heading": "Bisherige Entscheidungen",
@@ -2731,6 +2732,12 @@
     "keep": "Kein Land abwerfen"
   },
   "choicePrompt": {
+    "payQuestion": "{{cost}} bezahlen?",
+    "payPlayerQuestion": "{{player}} {{cost}} bezahlen lassen?",
+    "pay": "{{cost}} bezahlen",
+    "dontPay": "Nicht bezahlen",
+    "payPlayer": "{{player}} {{cost}} bezahlen lassen",
+    "declinePlayer": "{{player}} ablehnen lassen",
     "step": {
       "lookAtTop_one": "Die oberste {{count}} Karte ansehen",
       "lookAtTop_few": "Die obersten {{count}} Karten ansehen",

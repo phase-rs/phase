@@ -63,6 +63,7 @@ import { HandDrawAnimation } from "./HandDrawAnimation.tsx";
 import { MeldForgeAnimation } from "./MeldForgeAnimation.tsx";
 import { MillRevealAnimation } from "./MillRevealAnimation.tsx";
 import { QuietRemovalAnimation } from "./QuietRemovalAnimation.tsx";
+import { RegenerationRingLayer } from "./RegenerationRingLayer.tsx";
 import { RippleRevealAnimation } from "./RippleRevealAnimation.tsx";
 import { ParticleCanvas } from "./ParticleCanvas.tsx";
 import type { ParticleCanvasHandle } from "./ParticleCanvas.tsx";
@@ -838,6 +839,15 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
           partner={forge.partner}
           result={forge.result}
           durationMs={forge.durationMs}
+          survivorId={forge.survivorId}
+          partnerId={forge.partnerId}
+          snapshotSeq={forge.snapshotSeq}
+          signal={forge.signal}
+          survivorIncarnation={forge.survivorIncarnation}
+          tileFace={forge.tileFace}
+          tileRequest={forge.tileRequest}
+          tileSize={forge.tileSize}
+          cues={forge.cues}
           onComplete={() => handleMeldForgeComplete(forge.id)}
         />
       ))}
@@ -848,6 +858,9 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
         damageAmount={activeVignette?.damageAmount ?? 0}
         speedMultiplier={speedMultiplier}
       />
+
+      {/* Regeneration rings and chips (z-56, above the hit flash) */}
+      <RegenerationRingLayer reduceMotion={reduceMotion || liveReducedMotion} />
 
       {/* Card reveals */}
       <AnimatePresence>

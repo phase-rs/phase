@@ -82,6 +82,7 @@ fn seen(events: &[GameEvent], player: PlayerId) -> Vec<Seen> {
                 amount,
                 new_total,
                 damage_source,
+                ..
             } if *player_id == player => {
                 Some(Seen::Life(*amount, new_total.total(), damage_source.0))
             }
