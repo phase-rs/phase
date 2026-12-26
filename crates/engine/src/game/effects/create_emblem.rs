@@ -628,6 +628,38 @@ mod tests {
         );
     }
 
+    /// CR 400.2 + CR 708.2: a source that is hidden now (in a hand, or face down
+    /// in exile) and has no public observation lends the emblem no identity.
+    #[test]
+    fn create_emblem_hidden_source_has_no_display_identity() {
+        for (zone, face_down) in [(Zone::Hand, false), (Zone::Exile, true)] {
+            let mut state = GameState::new_two_player(42);
+            let source_id = create_object(
+                &mut state,
+                CardId(7),
+                PlayerId(0),
+                "Hidden Creator".to_string(),
+                zone,
+            );
+            state.objects.get_mut(&source_id).unwrap().face_down = face_down;
+            let ability = ResolvedAbility::new(
+                Effect::CreateEmblem {
+                    kind: Default::default(),
+                    statics: vec![ninja_pump_static()],
+                    triggers: Vec::new(),
+                },
+                vec![],
+                source_id,
+                PlayerId(0),
+            );
+
+            resolve(&mut state, &ability, &mut Vec::new()).unwrap();
+
+            let emblem = &state.objects[&state.command_zone[0]];
+            assert!(emblem.emblem_source.is_none(), "{zone:?}");
+        }
+    }
+
     /// CR 607.1d + CR 400.7 + CR 113.7a: the emblem latches the exact object that
     /// created it — the ability's push-time incarnation capture when present,
     /// else the live incarnation (an as-enters replacement drain has no stack
