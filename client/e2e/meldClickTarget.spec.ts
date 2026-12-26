@@ -215,7 +215,7 @@ async function watchTile(page: Page, incarnation: number) {
         const hit = document.elementFromPoint(x + width / 2, y + height / 2);
         seen.__frames.push({
           stage: tile.hasAttribute("data-tile-landing") ? "sliding" : tile.hasAttribute("data-tile-unpainted") ? "waiting" : "rest",
-          box: { x, y, width, height }, hit: hit !== null && tile.contains(hit),
+          box: { x, y, width, height }, hit: hit !== null && tile.contains(hit) && !hit.closest(".card-turn-copy"),
         });
       }
       requestAnimationFrame(frame);
@@ -251,6 +251,10 @@ const presses = (page: Page) => page.evaluate(() => (window as unknown as Seen).
 
 const hostTile = `[data-permanent-card="${CARD}"]`;
 const auraTile = `[data-permanent-card="${RANCOR}"]`;
+// The art-crop frame is also present when its picture hasn't loaded and it paints the fallback.
+const liveFace = ":scope > .rounded-lg.z-10 > .select-none";
+const livePower = `${liveFace} [data-card-label="power"]`;
+const liveLoyalty = `${liveFace} [data-loyalty-badge]`;
 const slowPictureId = "00000000-0000-4000-8000-000000000000";
 const arlinnArtId = "b37aa12c-a6b3-4cf8-b5a4-0a999ff12d02";
 const imageFace = (id: string, side: "front" | "back" = "front") => ({
@@ -332,7 +336,10 @@ test("a melded permanent is clicked where it stands while its picture loads and 
   await expect.poll(picks).toEqual([{ Object: CARD }]);
 
   await expect(tile).toHaveAttribute("data-tile-landing", "");
-  expect(requests.has(imageFace(slowPictureId).art_crop), "the meld result art crop is requested").toBe(true);
+  const townshipArt = imageFace(slowPictureId).art_crop;
+  expect(requests.has(townshipArt), "the meld result art crop is requested").toBe(true);
+  await expect(tile.locator(`${liveFace} img[alt="${TOWNSHIP}"]`), "the live Township tile uses the meld result art crop")
+    .toHaveAttribute("src", townshipArt);
   await page.mouse.click(...middle(place));
   await expect.poll(picks).toEqual([{ Object: CARD }, { Object: CARD }]);
 
@@ -395,7 +402,7 @@ test("Coral Trickster shows its own target outline and is picked while its old f
   expect(await presses(page)).toEqual([{ waiting: false, sliding: false, oldFace: true, outline: "1", copyOpacity: "1" }]);
 
   await expect(tile.locator(":scope > .card-turn-copy")).toHaveCount(0);
-  await expect(tile).toContainText(TRICKSTER);
+  await expect(tile.locator(`${liveFace} [data-card-label="name"]`)).toHaveText(TRICKSTER);
 });
 
 // Rancor {G}, "Enchant creature", lies behind the card it is on and peeks out past its right edge.
@@ -421,8 +428,6 @@ interface Hits {
   at: { face: [number, number]; peek: [number, number] };
 }
 
-// The art-crop frame is also present when its picture hasn't loaded and it paints the fallback.
-const liveFace = ":scope > .rounded-lg.z-10 > .select-none";
 const pictureAt = (page: Page, half: "closing" | "opening") => page.locator(hostTile)
   .locator(half === "closing" ? ":scope > .card-turn-copy" : liveFace);
 
@@ -438,9 +443,9 @@ async function expectPainted(part: Locator) {
 
 const auraWrapper = (page: Page) => page.locator(`${hostTile} > [data-attach-peek]:has(${auraTile})`);
 
-/** The cards a pointer meets at the middle of the host and where Rancor peeks out, as soon as the host's tile matches `state`. */
-async function hitsWhile(page: Page, state: string): Promise<Hits> {
-  const found = await page.waitForFunction(({ host, aura, liveFace }) => {
+/** The cards a pointer meets over the host and where the Aura peeks out in the requested phase. */
+async function hitsWhile(page: Page, stage: "rest" | "sliding"): Promise<Hits> {
+  const found = await page.waitForFunction(({ host, aura, liveFace, stage }) => {
     const tile = document.querySelector(host);
     const attachment = tile?.querySelector(aura);
     const wrapper = attachment?.closest("[data-attach-peek]");
@@ -448,7 +453,7 @@ async function hitsWhile(page: Page, state: string): Promise<Hits> {
     const face = tile.getBoundingClientRect();
     const behind = attachment.getBoundingClientRect();
     const copy = tile.querySelector(":scope > .card-turn-copy");
-    const picture = copy ?? tile.querySelector(liveFace);
+    const picture = stage === "sliding" ? copy : tile.querySelector(liveFace);
     const midSlide = copy?.getAnimations().some((animation) => {
       const progress = animation.effect?.getComputedTiming().progress;
       return progress != null && progress > 0 && progress < 1;
@@ -457,17 +462,28 @@ async function hitsWhile(page: Page, state: string): Promise<Hits> {
     // Right of centre, over the Aura behind: the centre line is the turn's axis, which the face covers even edge-on.
     const at = { face: [face.left + face.width * 0.8, y], peek: [(face.right + behind.right) / 2, y] } as Hits["at"];
     const cardAt = ([x, top]: [number, number]) => {
-      const card = document.elementFromPoint(x, top)?.closest<HTMLElement>("[data-permanent-card]");
+      const hit = document.elementFromPoint(x, top);
+      if (hit?.closest(".card-turn-copy")) return null;
+      const card = hit?.closest<HTMLElement>("[data-permanent-card]");
       return card ? Number(card.dataset.permanentCard) : null;
+    };
+    const visibleOpacity = (part: Element | null) => {
+      if (!part) return null;
+      const style = getComputedStyle(part);
+      if (style.visibility !== "visible") return "0";
+      for (let ancestor = part.parentElement; ancestor; ancestor = ancestor.parentElement) {
+        if (Number(getComputedStyle(ancestor).opacity) === 0) return "0";
+      }
+      return style.opacity;
     };
     return {
       face: cardAt(at.face), peek: cardAt(at.peek), at,
-      auraOpacity: getComputedStyle(wrapper).opacity,
-      pictureOpacity: picture ? getComputedStyle(picture).opacity : null,
+      auraOpacity: visibleOpacity(wrapper),
+      pictureOpacity: visibleOpacity(picture),
       midSlide,
     };
   }, {
-    host: `${hostTile}${state}`, aura: auraTile, liveFace,
+    host: stage === "sliding" ? `${hostTile}[data-tile-landing]` : hostTile, aura: auraTile, liveFace, stage,
   }, { polling: "raf", timeout: 30_000 });
   return (await found.jsonValue())!;
 }
@@ -577,7 +593,7 @@ for (const pointer of ["mouse", "touch"] as const) {
       const { deliver, picks } = await join(page, boardState([
         faceDownTrickster(true), rancor,
       ], false), TRICKSTER);
-      const before = await hitsWhile(page, "");
+      const before = await hitsWhile(page, "rest");
       expect(before).toMatchObject({ face: CARD, peek: RANCOR, auraOpacity: "1", pictureOpacity: "1" });
 
       deliver(boardState([
@@ -622,7 +638,7 @@ for (const pointer of ["mouse", "touch"] as const) {
         }
       }
       await expect(page.locator("[data-card-turn-ring]")).toHaveCount(0);
-      expect(await hitsWhile(page, "")).toMatchObject({ face: CARD, peek: RANCOR, auraOpacity: "1", pictureOpacity: "1" });
+      expect(await hitsWhile(page, "rest")).toMatchObject({ face: CARD, peek: RANCOR, auraOpacity: "1", pictureOpacity: "1" });
       // The same two presses with the board at rest pick the same two cards.
       await press(before.at.face, CARD, "after the turn");
       await press(before.at.peek, strip, "after the turn");
@@ -638,9 +654,9 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
     const { deliver, picks } = await join(page, boardState([
       faceDownTrickster(true), rancor,
     ], true), TRICKSTER);
-    const at = await overhangPoints(page, `[data-permanent-card="${CARD}"] [data-card-label="power"]`);
+    const at = await overhangPoints(page, livePower);
     const edge = await edgeMidpoint(page);
-    await expectPainted(page.locator(hostTile).locator(`${liveFace} [data-card-label="power"]`));
+    await expectPainted(page.locator(hostTile).locator(livePower));
     await expectPainted(auraWrapper(page));
 
     const picked: { Object: number }[] = [];
@@ -667,14 +683,14 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
       await expectPainted(pictureAt(page, half));
       await expectPainted(auraWrapper(page));
       // The stat box moves with its face, so the resting click area answers for it in both halves.
-      await expect(page.locator(`[data-permanent-card="${CARD}"] > :not(.card-turn-copy) [data-card-label="power"]`)).toHaveCSS("pointer-events", "none");
+      await expect(page.locator(hostTile).locator(livePower)).toHaveCSS("pointer-events", "none");
       await tap(at.face, CARD, moment);
       await tap(at.peek, RANCOR, moment);
       await tap(edge, RANCOR, moment);
       await page.evaluate(() => { for (const animation of (window as unknown as Turning).__turn) animation.play(); });
     }
     await expect(page.locator("[data-card-turn-ring]")).toHaveCount(0);
-    await expectPainted(page.locator(hostTile).locator(`${liveFace} [data-card-label="power"]`));
+    await expectPainted(page.locator(hostTile).locator(livePower));
     await expectPainted(auraWrapper(page));
     await tap(at.face, CARD, "after the turn");
     await tap(at.peek, RANCOR, "after the turn");
@@ -714,7 +730,7 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
     await settled(page, host);
     await expectPainted(pictureAt(page, "closing"));
     await expectPainted(auraWrapper(page));
-    const at = await restingOverhang(page, `${host} [data-card-label="power"]`);
+    const at = await restingOverhang(page, livePower);
     const edge = await edgeMidpoint(page);
     const overlap: [number, number] = [at.face[0] - 1, at.face[1]];
     const picked: { Object: number }[] = [];
@@ -820,7 +836,7 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
     await settled(page, host);
     await expectPainted(pictureAt(page, "closing"));
     await expectPainted(auraWrapper(page));
-    const at = await restingOverhang(page, `${host} [data-card-label="power"]`);
+    const at = await restingOverhang(page, livePower);
     const edge = await edgeMidpoint(page);
     const overlap: [number, number] = [at.face[0] - 1, at.face[1]];
     const ownerAt = (point: [number, number]) => page.evaluate(([x, y]) => {
@@ -839,7 +855,7 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
       const { deliver, picks } = await join(page, boardState([
         faceDownTrickster(true), rancor,
       ], false), TRICKSTER);
-      const { face: [outside, y] } = await overhangPoints(page, `[data-permanent-card="${CARD}"] [data-card-label="power"]`);
+      const { face: [outside, y] } = await overhangPoints(page, livePower);
       const edge = await edgeMidpoint(page);
       const x = spot === "on the overhang" ? outside : edge[0] - 4;
       deliver(boardState([
@@ -870,7 +886,7 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
         const { deliver, picks } = await join(page, boardState([
           faceDownTrickster(true), rancor,
         ], false), TRICKSTER);
-        const at = await overhangPoints(page, `[data-permanent-card="${CARD}"] [data-card-label="power"]`);
+        const at = await overhangPoints(page, livePower);
         const [x, y] = spot === "P/T overhang" ? at.face : at.peek;
         const touches = pointer === "touch" ? await page.context().newCDPSession(page) : null;
         const down = async () => {
@@ -911,7 +927,7 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
         await page.mouse.click(4, 4);
         await expect(page.locator("[data-card-preview]")).toHaveCount(0);
         await expectPainted(spot === "P/T overhang"
-          ? page.locator(hostTile).locator(`${liveFace} [data-card-label="power"]`)
+          ? page.locator(hostTile).locator(livePower)
           : auraWrapper(page));
         await down();
         expect(turning, "during the turn as at rest").toEqual(await previewed());
@@ -955,17 +971,21 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
     await holdTurn(page);
     // Priority, not a target choice: the transform is her own [0] resolving, with no prompt.
     const { deliver, requests } = await join(page, boardState([arlinn(false), indestructibility], false), ARLINN_BACK);
+    const frontArt = imageFace(arlinnArtId).art_crop;
     const backArt = imageFace(arlinnArtId, "back").art_crop;
-    expect(requests.has(imageFace(arlinnArtId).art_crop), "the front art was requested before the turn").toBe(true);
+    expect(requests.has(frontArt), "the front art was requested before the turn").toBe(true);
     expect(requests.has(backArt), "the back art has not yet been requested").toBe(false);
     const host = `[data-permanent-card="${CARD}"]`;
+    const live = page.locator(host).locator(liveFace);
+    await expect(live.locator(`img[alt="${ARLINN_FRONT}"]`), "the live Arlinn tile uses the front-face art crop before the turn")
+      .toHaveAttribute("src", frontArt);
     const ownerAt = (point: [number, number]) => page.evaluate(([x, y]) => {
       const card = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-permanent-card]");
       return card ? Number(card.dataset.permanentCard) : null;
     }, point);
-    const at = await overhangPoints(page, `${host} [data-loyalty-badge]`);
+    const at = await overhangPoints(page, liveLoyalty);
     const edge = await edgeMidpoint(page);
-    const badge = page.locator(host).locator(`${liveFace} [data-loyalty-badge]`);
+    const badge = page.locator(host).locator(liveLoyalty);
     await expect(badge).toHaveAttribute("data-loyalty-value", "3");
     await expectPainted(badge);
     await expectPainted(auraWrapper(page));
@@ -977,6 +997,8 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
       { type: "Transformed", data: { object_id: CARD } },
     ]);
     await expect.poll(() => requests.has(backArt), { message: "the browser requests Arlinn's back-face art crop" }).toBe(true);
+    await expect(live.locator(`img[alt="${ARLINN_BACK}"]`), "the live Arlinn tile uses the back-face art crop")
+      .toHaveAttribute("src", backArt);
     for (const [half, share] of [["closing", 0.99], ["opening", 0.01]] as const) {
       await turnTo(page, half, share);
       const paintedBadge = half === "closing" ? pictureAt(page, half).locator('[role="img"][aria-label="3"]') : badge;
@@ -1010,7 +1032,7 @@ test("a Rancor cast while a melded permanent's picture slides in ends the slide 
   // Well before the forge's own 8 s watchdog would clear it.
   await expect(page.locator("[data-tile-landing]")).toHaveCount(0, { timeout: 2_000 });
   await expect(page.locator(`[data-permanent-card="${CARD}"] > .card-turn-copy`)).toHaveCount(0);
-  expect(await hitsWhile(page, ""), "at rest").toMatchObject({ face: CARD, peek: RANCOR, auraOpacity: "1", pictureOpacity: "1" });
+  expect(await hitsWhile(page, "rest"), "at rest").toMatchObject({ face: CARD, peek: RANCOR, auraOpacity: "1", pictureOpacity: "1" });
 });
 
 test("damage dealt while a melded permanent's picture slides in ends the slide at once", async ({ page }) => {
@@ -1035,7 +1057,7 @@ test("an Aura that leaves the numbers alone peeks out while a melded permanent's
   deliver(boardState([
     township({ attachments: [RANCOR], keywords: ["Trample", "Haste", "Indestructible"] }), indestructibility,
   ], false), []);
-  const sliding = await hitsWhile(page, "[data-tile-landing]");
+  const sliding = await hitsWhile(page, "sliding");
   expect(sliding, "hit ownership while the landing picture slides").toMatchObject({ face: CARD, peek: RANCOR });
   expect(sliding.midSlide, "the landing animation is between its endpoints").toBe(true);
   expect(sliding.pictureOpacity, "the landing picture is painted").toBe("1");
