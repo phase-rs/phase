@@ -701,16 +701,46 @@ describe("ArtCropCard on a board tile", () => {
     await act(async () => { fireEvent.load(image); });
   }
 
+  /** Village Ironsmith // Ironfang, a real double-faced card that transforms both ways. */
+  function ironsmith(transformed: boolean): GameObject {
+    const base = transformedPermanent();
+    return transformed ? {
+      ...base,
+      name: "Ironfang", transformed: true, power: 3, toughness: 1, base_power: 3, base_toughness: 1,
+      card_types: { supertypes: [], core_types: ["Creature"], subtypes: ["Werewolf"] },
+      mana_cost: { type: "NoCost" }, keywords: ["FirstStrike"], base_keywords: ["FirstStrike"],
+      color: ["Red"], base_color: ["Red"],
+      back_face: {
+        name: "Village Ironsmith", power: 1, toughness: 1,
+        card_types: { supertypes: [], core_types: ["Creature"], subtypes: ["Human", "Werewolf"] },
+        mana_cost: { type: "Cost", shards: ["Red"], generic: 1 },
+        keywords: ["FirstStrike"], abilities: [], color: ["Red"], layout_kind: "Transform",
+      },
+    } : {
+      ...base,
+      name: "Village Ironsmith", transformed: false, power: 1, toughness: 1, base_power: 1, base_toughness: 1,
+      card_types: { supertypes: [], core_types: ["Creature"], subtypes: ["Human", "Werewolf"] },
+      mana_cost: { type: "Cost", shards: ["Red"], generic: 1 },
+      keywords: ["FirstStrike"], base_keywords: ["FirstStrike"],
+      color: ["Red"], base_color: ["Red"],
+      back_face: {
+        name: "Ironfang", power: 3, toughness: 1,
+        card_types: { supertypes: [], core_types: ["Creature"], subtypes: ["Werewolf"] },
+        mana_cost: { type: "NoCost" },
+        keywords: ["FirstStrike"], abilities: [], color: ["Red"], layout_kind: "Transform",
+      },
+    };
+  }
+
   /** The tile showed one face; now it is asked for another, whose picture has a source but has not loaded. */
   async function showThenTurn() {
+    useGameStore.setState({ gameState: { objects: { 101: { ...ironsmith(true), incarnation } } } as never });
     mockUseCardImage.mockReturnValue(ready("old.png"));
     const view = render(<ArtCropCard objectId={101} keepsFace />);
     await arrive(view.container.querySelector('img[src="old.png"]')!);
     mockUseCardImage.mockReturnValue(ready("new.png"));
     act(() => {
-      useGameStore.setState(({ gameState }) => ({
-        gameState: { objects: { 101: { ...gameState!.objects[101], name: "The Legend of Kuruk", transformed: false } } } as never,
-      }));
+      useGameStore.setState({ gameState: { objects: { 101: { ...ironsmith(false), incarnation } } } as never });
     });
     return { ...view, picture: () => view.container.querySelector<HTMLElement>('img[src="new.png"]')! };
   }
@@ -720,7 +750,7 @@ describe("ArtCropCard on a board tile", () => {
     expect(picture().style.opacity).toBe("0");
     rerender(<ArtCropCard objectId={101} keepsFace key="rebuilt" />);
     expect(picture().style.opacity).toBe("0");
-    expect(screen.getByTestId("card-art-fallback")).toHaveTextContent("The Legend of Kuruk");
+    expect(screen.getByTestId("card-art-fallback")).toHaveTextContent("Village Ironsmith");
 
     await arrive(picture());
     expect(picture().style.opacity).toBe("");
@@ -772,7 +802,8 @@ describe("ArtCropCard on a board tile", () => {
 
   it("forgets a permanent that left once another tile paints", async () => {
     mockUseCardImage.mockReturnValue(ready("old.png"));
-    const before = useGameStore.getState().gameState!.objects[101];
+    const before = { ...ironsmith(true), incarnation };
+    useGameStore.setState({ gameState: { objects: { 101: before } } as never });
     const token = { ...before, id: 102, name: "Elephant" };
     const show = (...objects: GameObject[]) => useGameStore.setState({
       gameState: { objects: Object.fromEntries(objects.map((object) => [object.id, object])) } as never,
@@ -787,7 +818,7 @@ describe("ArtCropCard on a board tile", () => {
     second.unmount();
 
     // Only a remembered face would hold this one's picture back.
-    show({ ...before, name: "The Legend of Kuruk", transformed: false });
+    show({ ...ironsmith(false), incarnation });
     mockUseCardImage.mockReturnValue(ready("new.png"));
     const { container } = render(<ArtCropCard objectId={101} keepsFace />);
     expect(container.querySelector<HTMLElement>('img[src="new.png"]')!.style.opacity).toBe("");

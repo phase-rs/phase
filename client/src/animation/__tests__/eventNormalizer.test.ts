@@ -414,7 +414,7 @@ describe("normalizeEvents", () => {
           }),
           buildGameObject({ id: 11, zone: "Battlefield" }),
         ),
-        battlefield: [10, 11],
+        battlefield: merged ? [10] : [10, 11],
       });
       const exiles: GameEvent[] = meldSequence.slice(0, 2);
       const answer: GameEvent[] = [meldSequence[2], melded];

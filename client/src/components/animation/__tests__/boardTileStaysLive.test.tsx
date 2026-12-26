@@ -17,8 +17,10 @@ import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import {
+  buildPendingCast,
   buildTargetSelectionProgress,
   buildTargetSelectionSlot,
+  buildTargetSelectionWaitingFor,
   buildTriggerTargetSelectionWaitingFor,
   gameStateFactory,
 } from "../../../test/factories/gameStateFactory.ts";
@@ -125,23 +127,59 @@ async function arrive(id: ObjectId) {
   await act(async () => { fireEvent.load(picture); });
 }
 
+const BOOMERANG = 70;
+// Boomerang {U}{U}, Instant. "Return target permanent to its owner's hand."
+const boomerang = gameObjectFactory.instant().inHand().withId(BOOMERANG).named("Boomerang").colored("Blue")
+  .withCost(["Blue", "Blue"]).params({ display_visible_to_viewer: true });
+
 function show(objects: GameObject[], extra: {
-  targets?: ObjectId[]; events?: GameEvent[]; seq?: number; state?: Partial<GameState>;
+  trigger?: ObjectId; cast?: boolean; events?: GameEvent[]; seq?: number; state?: Partial<GameState>;
 } = {}) {
-  const legal: TargetRef[] = (extra.targets ?? []).map((Object) => ({ Object }));
-  const board = gameStateFactory.withPlayers(0, 1).activePlayer(0).withObjects(...objects).build();
-  const waitingFor = legal.length > 0
+  const legal: TargetRef[] = objects.filter((object) => object.zone === "Battlefield").map(({ id }) => ({ Object: id }));
+  const casting = extra.cast === true;
+  const board = gameStateFactory.withPlayers(0, 1).activePlayer(0)
+    .withObjects(...objects, ...(casting ? [boomerang.build()] : [])).build();
+  const players = casting
+    ? board.players.map((player) => (player.id === 0 ? { ...player, hand: [BOOMERANG] } : player))
+    : board.players;
+  const waitingFor = extra.trigger !== undefined
     ? buildTriggerTargetSelectionWaitingFor({
         data: {
           player: 0,
+          trigger_controller: 0,
+          trigger_event: extra.events?.find((event) => event.type === "TurnedFaceUp"),
+          trigger_events: extra.events ?? [],
+          source_id: extra.trigger,
           target_slots: [buildTargetSelectionSlot({ legal_targets: legal })],
           selection: buildTargetSelectionProgress({ current_legal_targets: legal }),
         },
       })
-    : board.waiting_for;
+    : casting
+      ? buildTargetSelectionWaitingFor({
+          data: {
+            player: 0,
+            pending_cast: buildPendingCast({
+              object_id: BOOMERANG,
+              card_id: BOOMERANG,
+              ability: { targets: [], description: "Return target permanent to its owner's hand." },
+              cost: { type: "Cost", shards: ["Blue", "Blue"], generic: 0 },
+            }),
+            target_slots: [buildTargetSelectionSlot({ legal_targets: legal })],
+            selection: buildTargetSelectionProgress({ current_legal_targets: legal }),
+          },
+        })
+      : board.waiting_for;
   act(() => {
     useGameStore.setState({
-      gameState: { ...board, ...extra.state, waiting_for: waitingFor }, waitingFor, legalActions: [], legalActionsByObject: {},
+      gameState: {
+        ...board, players, ...extra.state,
+        stack: casting
+          ? [{ id: BOOMERANG, source_id: BOOMERANG, controller: 0, kind: { type: "Spell", data: { card_id: BOOMERANG } } }]
+          : board.stack,
+        waiting_for: waitingFor,
+        has_pending_cast: casting,
+      },
+      waitingFor, legalActions: [], legalActionsByObject: {},
       viewerInteraction: null, events: extra.events ?? [], eventsPresented: extra.events !== undefined,
       lastCommittedSeq: extra.seq ?? 0,
     });
@@ -219,7 +257,7 @@ describe("a card on the board stays live", () => {
     render(<>{boardView}<CardTurnLayer /></>);
 
     show([trickster.build(), bears.build()], {
-      targets: [TRICKSTER, BEARS],
+      trigger: TRICKSTER,
       events: [{ type: "TurnedFaceUp", data: { object_id: TRICKSTER, incarnation: 1, zone: "Battlefield" } }],
     });
     // Its picture never loads here.
@@ -242,7 +280,7 @@ describe("a card on the board stays live", () => {
     show([faceDown.build(), bears.build()]);
     render(<>{boardView}<CardTurnLayer /></>);
     show([trickster.build(), bears.build()], {
-      targets: [TRICKSTER, BEARS],
+      trigger: TRICKSTER,
       events: [{ type: "TurnedFaceUp", data: { object_id: TRICKSTER, incarnation: 1, zone: "Battlefield" } }],
     });
     await pass(50);
@@ -256,7 +294,7 @@ describe("a card on the board stays live", () => {
   });
 
   it("leaves an outline the card had before out of the copy of its old face", async () => {
-    show([faceDown.build(), bears.build()], { targets: [TRICKSTER, BEARS] });
+    show([faceDown.build(), bears.build()], { cast: true });
     render(<>{boardView}<CardTurnLayer /></>);
     expect(outline(TRICKSTER)).not.toBeNull();
 
@@ -296,7 +334,7 @@ describe("a card on the board stays live", () => {
     vi.spyOn(tile(TRICKSTER).querySelector<HTMLElement>("[data-permanent-pt]")!, "getBoundingClientRect")
       .mockReturnValue(rect(150, 150, 203, 178));
     show([trickster.build({ ...enchanted, power: 4, keywords: ["Trample"] }), rancorOn(TRICKSTER), bears.build()], {
-      targets: [TRICKSTER, RANCOR, BEARS],
+      trigger: TRICKSTER,
       events: [{ type: "TurnedFaceUp", data: { object_id: TRICKSTER, incarnation: 1, zone: "Battlefield" } }],
     });
     await pass(50);
@@ -384,9 +422,12 @@ describe("a card on the board stays live", () => {
     await arrive(HEIRLOOM);
 
     // Delver transforms first; the Equipment's own trigger resolves in a later update.
-    // Insectile Aberration is 3/2 and the still front-face-up Neglected Heirloom gives it +1/+1.
+    // Insectile Aberration is 3/2 with flying, and the still front-face-up Neglected Heirloom gives it +1/+1.
+    const aberration = delver.named("Insectile Aberration").params({
+      card_types: { subtypes: ["Human", "Insect"] }, keywords: ["Flying"], base_keywords: ["Flying"],
+    });
     show([
-      delver.named("Insectile Aberration").build({ power: 4, toughness: 3, base_power: 3, base_toughness: 2, transformed: true }),
+      aberration.build({ power: 4, toughness: 3, base_power: 3, base_toughness: 2, transformed: true }),
       heirloom.build(),
     ], {
       seq: 1,
@@ -408,9 +449,9 @@ describe("a card on the board stays live", () => {
     expect(copy(HEIRLOOM)).toBeNull();
 
     // That update arrives while Delver is still closing: its copy and closing half stay the ones already running.
-    // Ashmouth Blade gives the equipped creature +3/+3, so the transformed Insectile Aberration is 6/5.
+    // Ashmouth Blade gives the equipped creature +3/+3 and first strike, so the transformed Insectile Aberration is 6/5.
     show([
-      delver.named("Insectile Aberration").build({ power: 6, toughness: 5, base_power: 3, base_toughness: 2, transformed: true }),
+      aberration.build({ power: 6, toughness: 5, base_power: 3, base_toughness: 2, transformed: true, keywords: ["Flying", "FirstStrike"] }),
       heirloom.named("Ashmouth Blade").build({ transformed: true }),
     ], {
       seq: 2,
@@ -430,8 +471,8 @@ describe("a card on the board stays live", () => {
     expect(delverClosings()).toBe(1);
   });
 
-  const attack = (attacker: ObjectId): CombatState => ({
-    attackers: [{ object_id: attacker, defending_player: 1, attack_target: { type: "Player", data: 1 }, band_id: null, blocked: false }],
+  const attack = (...attackers: ObjectId[]): CombatState => ({
+    attackers: attackers.map((attacker) => ({ object_id: attacker, defending_player: 1, attack_target: { type: "Player", data: 1 }, band_id: null, blocked: false })),
     blocker_assignments: {}, blocker_to_attacker: {}, blockers_declared_by: [], pending_blocker_declaration_events: [],
     damage_assignments: {}, first_strike_done: false, damage_step_index: null, pending_damage: [], regular_damage_done: false,
   });
@@ -458,7 +499,7 @@ describe("a card on the board stays live", () => {
     Object.defineProperty(face, "offsetWidth", { configurable: true, get: () => width });
     Object.defineProperty(face, "offsetHeight", { configurable: true, get: () => height });
     show([trickster.build({ ...enchanted, power: 4, keywords: ["Trample"] }), rancorOn(TRICKSTER), bears.build()], {
-      targets: [TRICKSTER, RANCOR, BEARS],
+      trigger: TRICKSTER,
       events: [{ type: "TurnedFaceUp", data: { object_id: TRICKSTER, incarnation: 1, zone: "Battlefield" } }],
     });
     await pass(50);
@@ -488,12 +529,17 @@ describe("a card on the board stays live", () => {
     // Moonmist: "Transform all Humans." Village Ironsmith becomes Ironfang.
     const IRONSMITH = 45;
     const ironsmith = gameObjectFactory.creature(1, 1).onBattlefield().withId(IRONSMITH).named("Village Ironsmith").colored("Red").tapped()
-      .params({ incarnation: 1, display_visible_to_viewer: true, card_types: { subtypes: ["Human", "Werewolf"] } });
+      .params({
+        incarnation: 1, display_visible_to_viewer: true, card_types: { subtypes: ["Human", "Werewolf"] },
+        keywords: ["FirstStrike"], base_keywords: ["FirstStrike"],
+      });
     const state = { combat: attack(IRONSMITH) };
     show([ironsmith.build()], { state });
     render(<>{boardView}<CardTurnLayer /></>);
     await arrive(IRONSMITH);
-    show([ironsmith.named("Ironfang").build({ power: 3, transformed: true })], {
+    // Ironfang is a 3/1 Werewolf with first strike.
+    show([ironsmith.named("Ironfang").params({ card_types: { subtypes: ["Werewolf"] } })
+      .build({ power: 3, toughness: 1, base_power: 3, base_toughness: 1, transformed: true })], {
       state, events: [{ type: "Transformed", data: { object_id: IRONSMITH } }],
     });
     await arrive(IRONSMITH);
@@ -518,7 +564,12 @@ describe("a card on the board stays live", () => {
     show([cathar.build(), exiled], { state });
     render(<>{boardView}<CardTurnLayer /></>);
     await arrive(CATHAR);
-    show([cathar.named("Moonrage Brute").build({ power: 3, toughness: 3, color: ["Red"], transformed: true }), exiled], {
+    // Moonrage Brute is a red 3/3 Werewolf with first strike and ward—pay 3 life.
+    show([cathar.named("Moonrage Brute").params({
+      card_types: { subtypes: ["Werewolf"] },
+      keywords: ["FirstStrike", { Ward: { type: "PayLife", data: 3 } }],
+      base_keywords: ["FirstStrike", { Ward: { type: "PayLife", data: 3 } }],
+    }).build({ power: 3, toughness: 3, base_power: 3, base_toughness: 3, color: ["Red"], base_color: ["Red"], transformed: true }), exiled], {
       state, events: [{ type: "Transformed", data: { object_id: CATHAR } }],
     });
     await arrive(CATHAR);
@@ -593,7 +644,7 @@ describe("a card on the board stays live", () => {
     renderMeld(BATTLEMENTS, GARRISON, township.build());
     const landTile = tile(BATTLEMENTS);
 
-    show([township.build()], { targets: [BATTLEMENTS], seq: SEQ });
+    show([township.build()], { cast: true, seq: SEQ });
     await pass(50);
     // Another card than the land whose id it keeps, so no layout glide starts at the land's place.
     expect(tile(BATTLEMENTS).dataset.layoutId).not.toBe(landTile.dataset.layoutId);
@@ -634,7 +685,7 @@ describe("a card on the board stays live", () => {
         incarnation: 2, display_visible_to_viewer: true,
         card_types: { core_types: ["Artifact", "Creature"], subtypes: ["Phyrexian", "Artificer"] },
       }).build();
-    show([mishra.build(), engine.build()]);
+    show([mishra.build(), engine.build()], { state: { combat: attack(MISHRA, ENGINE) } });
     renderMeld(MISHRA, ENGINE, lost);
     show([lost], { seq: SEQ, state: { combat: attack(MISHRA) } });
     await pass(50);

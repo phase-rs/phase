@@ -144,6 +144,7 @@ const views: Array<[string, Partial<GameObject>, () => void]> = [
 ];
 
 describe("a meld of face-down cards, copied from their board tiles", () => {
+  // Face-down cards as meld inputs and result are a state the game cannot produce; kept only to prove no name is looked up.
   it.each(views.flatMap(([viewer, pair, enter]) => DISPLAYS.flatMap((display) =>
     CAUSES.map((cause) => ({ viewer, pair, enter, display, cause })))))(
     "shows $viewer only backs and markers on $display tiles (cause: $cause)",

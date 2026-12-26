@@ -23,11 +23,12 @@ const nativePlayerDefaults = (nativeDefaults.players as Record<string, unknown>[
 const CARD = 200;
 const PARTNER = 201;
 const RANCOR = 202;
+const BOOMERANG = 210;
 const FOREST = 300;
 const TOWNSHIP = "Hanweir, the Writhing Township";
 const TRICKSTER = "Coral Trickster";
 
-function permanent(id: number, name: string, coreType: "Land" | "Creature" | "Enchantment" | "Planeswalker", subtypes: string[], stats: [number, number] | null, overrides: Record<string, unknown> = {}) {
+function permanent(id: number, name: string, coreType: "Land" | "Creature" | "Enchantment" | "Planeswalker" | "Instant", subtypes: string[], stats: [number, number] | null, overrides: Record<string, unknown> = {}) {
   const types = { supertypes: [], core_types: [coreType], subtypes };
   const [power, toughness] = stats ?? [null, null];
   return {
@@ -39,34 +40,69 @@ function permanent(id: number, name: string, coreType: "Land" | "Creature" | "En
   };
 }
 
-const lands = ["Forest", "Island", "Swamp"].map((name, index) => {
+const lands = ["Forest", "Island", "Swamp", "Mountain", "Plains"].map((name, index) => {
   const land = permanent(FOREST + index, name, "Land", [name], null);
   const types = { ...land.card_types, supertypes: ["Basic"] };
   return { ...land, card_types: types, base_card_types: types };
 });
 
-/** The viewer's board; with `choosing`, they pick a target among the cards under test and the Forest. */
+/** The viewer's board; with `choosing`, they pick a target. Only a face-up Coral Trickster has its own trigger;
+ *  every other pick is the viewer casting Boomerang ({U}{U} Instant, "Return target permanent to its owner's hand"). */
 function boardState(cards: ReturnType<typeof permanent>[], choosing: boolean) {
   const objects = [...cards, ...lands];
   const legal = objects.map(({ id }) => ({ Object: id }));
+  const trickster = choosing ? cards.find((card) => card.name === TRICKSTER) : undefined;
+  const casting = choosing && !trickster;
+  const blueBlue = { type: "Cost", shards: ["Blue", "Blue"], generic: 0 };
+  const boomerang = permanent(BOOMERANG, "Boomerang", "Instant", [], null, {
+    zone: "Hand", entered_battlefield_turn: null, color: ["Blue"], base_color: ["Blue"],
+    mana_cost: blueBlue, base_mana_cost: blueBlue,
+  });
+  const onBoard = casting ? [...objects, boomerang] : objects;
+  const turnedFaceUp = trickster && {
+    type: "TurnedFaceUp", data: { object_id: trickster.id, incarnation: trickster.incarnation, zone: "Battlefield" },
+  };
+  const targetSlots = [{ legal_targets: legal, optional: false }];
+  const selection = { current_slot: 0, selected_slots: [], current_legal_targets: legal };
   return {
     ...nativeDefaults,
     rng_seed: 1, turn_number: 3, active_player: 0, phase: "PreCombatMain",
-    players: [0, 1].map((id) => ({ ...nativePlayerDefaults, id, life: 20, library: [], hand: [], graveyard: [] })),
+    players: [0, 1].map((id) => ({
+      ...nativePlayerDefaults, id, life: 20, library: [], hand: casting && id === 0 ? [BOOMERANG] : [], graveyard: [],
+    })),
     seat_order: [0, 1],
-    objects: Object.fromEntries(objects.map((object) => [object.id, object])),
+    objects: Object.fromEntries(onBoard.map((object) => [object.id, object])),
     battlefield: objects.map((object) => object.id),
-    stack: [], exile: [], command_zone: [], next_object_id: 5000,
+    // CR 601.2a: the announced spell is a placeholder on the stack, its card still in the caster's hand.
+    stack: casting ? [{ id: BOOMERANG, source_id: BOOMERANG, controller: 0, kind: { type: "Spell", data: { card_id: BOOMERANG, casting_variant: "Normal", actual_mana_spent: 0 } } }] : [],
+    exile: [], command_zone: [], next_object_id: 5000,
     priority_player: 0, priority_passes: [], priority_passing_modes: { 0: "FullControl" },
-    waiting_for: choosing
-      ? {
-          type: "TriggerTargetSelection",
-          data: {
-            player: 0, target_slots: [{ legal_targets: legal, optional: false }],
-            selection: { current_slot: 0, selected_slots: [], current_legal_targets: legal },
+    has_pending_cast: casting, allows_cancel_cast: casting,
+    waiting_for: !choosing
+      ? { type: "Priority", data: { player: 0 } }
+      : trickster
+        ? {
+            type: "TriggerTargetSelection",
+            data: {
+              player: 0, trigger_controller: 0, trigger_event: turnedFaceUp, trigger_events: [turnedFaceUp],
+              target_slots: targetSlots, selection, source_id: trickster.id,
+            },
+          }
+        : {
+            type: "TargetSelection",
+            data: {
+              player: 0,
+              pending_cast: {
+                object_id: BOOMERANG, card_id: BOOMERANG,
+                ability: {
+                  effect: { type: "Bounce", target: { type: "Typed", type_filters: ["Permanent"], controller: null, properties: [] }, destination: null },
+                  targets: [], source_id: BOOMERANG, description: "Return target permanent to its owner's hand.",
+                },
+                cost: blueBlue, base_cost: blueBlue, casting_variant: "Normal", origin_zone: "Hand",
+              },
+              target_slots: targetSlots, selection,
+            },
           },
-        }
-      : { type: "Priority", data: { player: 0 } },
   };
 }
 
@@ -127,7 +163,7 @@ const presses = (page: Page) => page.evaluate(() => (window as unknown as Seen).
 async function join(page: Page, state: Record<string, unknown>, slow: string) {
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.emulateMedia({ reducedMotion: "no-preference" });
-  const names = [slow, "Hanweir Battlements", "Hanweir Garrison", "Forest", "Island", "Swamp"];
+  const names = [slow, "Hanweir Battlements", "Hanweir Garrison", "Forest", "Island", "Swamp", "Mountain", "Plains", "Boomerang"];
   const images = Object.fromEntries(names.map((name, index) => [name.toLowerCase(), {
     name, mana_cost: "", cmc: 0, type_line: "", colors: [], color_identity: [], keywords: [],
     oracle_id: `00000000-0000-4000-8000-00000000000${index}`, face_names: [name.toLowerCase()],
@@ -774,7 +810,8 @@ test("a Rancor cast while a melded permanent's picture slides in ends the slide 
   // Rancor is cast on the Township in a later update, while that slide is still running.
   deliver(boardState([township({ power: 9, attachments: [RANCOR] }), rancor], false), []);
   // The picture is a still with the old power, so the card takes over.
-  await expect(page.locator("[data-tile-landing]")).toHaveCount(0);
+  // Well before the forge's own 8 s watchdog would clear it.
+  await expect(page.locator("[data-tile-landing]")).toHaveCount(0, { timeout: 2_000 });
   await expect(page.locator(`[data-permanent-card="${CARD}"] > .card-turn-copy`)).toHaveCount(0);
   expect(await hitsWhile(page, ""), "at rest").toMatchObject({ face: CARD, peek: RANCOR });
 });
@@ -794,6 +831,7 @@ test("damage dealt while a melded permanent's picture slides in ends the slide a
   await placeOnce(page, "data-tile-landing");
 
   deliver(boardState([township({ damage_marked: 2 })], false), []);
-  await expect(page.locator("[data-tile-landing]")).toHaveCount(0);
+  // Well before the forge's own 8 s watchdog would clear it.
+  await expect(page.locator("[data-tile-landing]")).toHaveCount(0, { timeout: 2_000 });
   await expect(page.locator(`[data-permanent-card="${CARD}"] > .card-turn-copy`)).toHaveCount(0);
 });
