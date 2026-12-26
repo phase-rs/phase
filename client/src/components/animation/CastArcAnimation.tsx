@@ -5,7 +5,7 @@ import {
   type BoardFlightFrame, type BoardFlightMode,
 } from "../../animation/boardMotion.ts";
 import { sameCardPicture } from "../../animation/growEligibility.ts";
-import { GROW_READY_MAX_MS } from "../../animation/growMotion.ts";
+import { growWaitEndMs } from "../../animation/growMotion.ts";
 import type { BoardArcRequest } from "../../animation/presenters/types.ts";
 import { landingSpecFor } from "../../animation/landingSpec.ts";
 import type { BackPresentation } from "../../services/sleeves.ts";
@@ -215,10 +215,9 @@ export function CastArcAnimation({
           // Hold at the origin while a visible face or the grow tile loads.
           if (mayGrow && (board.endFace !== null || snapshot !== null)
             && growRef.current !== null && (tile === null || tile.poll() === "wait")) {
-            // From this look, not the planned leave: a long commit frame must not use the wait up.
             holdFrom ??= now;
             heldForGrow = true;
-            if (now < holdFrom + GROW_READY_MAX_MS) {
+            if (now < growWaitEndMs(due, holdFrom)) {
               paint(resting(), now, false);
               raf = requestAnimationFrame(tick);
               return;

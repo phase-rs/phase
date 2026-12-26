@@ -37,6 +37,15 @@ const CLOSE_TO = 0.66;
 export const NAME_SWAP = 0.7;
 /** How long a card that can grow into its tile waits for the tile's pictures. */
 export const GROW_READY_MAX_MS = 100;
+/** The least a flight still waits after its first look, when a long commit
+ *  frame has already used up the wait above. */
+export const GROW_LATE_LOOK_MS = 50;
+
+/** When a flight due to leave at `leaveAt`, which first found the pictures
+ *  loading at `lookedAt`, stops waiting for them. */
+export function growWaitEndMs(leaveAt: number, lookedAt: number): number {
+  return Math.max(leaveAt + GROW_READY_MAX_MS, lookedAt + GROW_LATE_LOOK_MS);
+}
 
 /** The landed tile, in its own layout px. */
 export interface TileGeometry {

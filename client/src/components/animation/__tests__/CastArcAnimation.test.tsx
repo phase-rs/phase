@@ -7,7 +7,7 @@ import {
   BOARD_LAND_PRESS_PEAK_MS,
   boardFlightMs,
 } from "../../../animation/boardMotion.ts";
-import { GROW_READY_MAX_MS } from "../../../animation/growMotion.ts";
+import { GROW_LATE_LOOK_MS, GROW_READY_MAX_MS } from "../../../animation/growMotion.ts";
 import type { BoardArcRequest } from "../../../animation/presenters/types.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { buildGameState } from "../../../test/factories/gameStateFactory.ts";
@@ -390,6 +390,24 @@ it("counts the hold from the first frame that looks, not from a missed leave tim
   advance(late + 32);
   expect(fake.paint).toHaveBeenCalled();
   expect(fake.dispose).not.toHaveBeenCalled();
+});
+
+it("holds only GROW_LATE_LOOK_MS more after a late first look", () => {
+  const fake = makeGrowTile("wait");
+  growMock.create.mockReturnValue(fake.tile);
+  const { advance } = frames();
+  render(<CastArcAnimation
+    snapshot={SNAPSHOT} mode="resolve-permanent" onComplete={vi.fn()} board={growBoard({ leaveAtMs: 1000 })}
+  />);
+  loadedFace();
+  advance(0);
+  const late = 1000 + GROW_READY_MAX_MS + 30;
+  advance(late);
+  advance(late + GROW_LATE_LOOK_MS - 1);
+  expect(fake.dispose).not.toHaveBeenCalled();
+  advance(late + GROW_LATE_LOOK_MS);
+  expect(fake.dispose).toHaveBeenCalledTimes(1);
+  expect(fake.paint).not.toHaveBeenCalled();
 });
 
 it("holds at the origin for a waiting grow tile and gives up after GROW_READY_MAX_MS", () => {

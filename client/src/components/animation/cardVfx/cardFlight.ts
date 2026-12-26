@@ -23,7 +23,7 @@ import type { ObjectId } from "../../../adapter/types.ts";
 import type { VfxQuality } from "../../../animation/types.ts";
 import { boardFlightFrame, boardFlightMs, boardFlightWashAmount, BOARD_LAND_PRESS_MS, type BoardFlightWash } from "../../../animation/boardMotion.ts";
 import { DRAW_FLIGHT_MS, FAN_SETTLE_MAX_MS } from "../../../animation/cardFlightTiming.ts";
-import { GROW_READY_MAX_MS, TEXT_GONE_AT } from "../../../animation/growMotion.ts";
+import { growWaitEndMs, TEXT_GONE_AT } from "../../../animation/growMotion.ts";
 import {
   DRAW_RETARGET_MS,
   type DrawApproachState,
@@ -487,9 +487,8 @@ class CardFlightEffect implements CardFlight {
   private firstFrameDrawn = false;
   /** `undefined` until the card is due to leave; `null` when it does not grow. */
   private grow: GrowTile | null | undefined;
-  /** The first frame that found the grow tile still loading. Its wait counts
-   *  from here: a long commit frame must not use it up. */
-  private growWaitFromMs: number | undefined;
+  /** The first frame that found the grow tile still loading. */
+  private growLookedMs: number | undefined;
   /** The flight time of the last frame the grow picture drew; negative while it is hidden. */
   private growPaintedT = -1;
   /** The last board frame, for finishing the landing from a lost context. */
@@ -640,7 +639,7 @@ class CardFlightEffect implements CardFlight {
         if (
           nowMs >= this.flightStartMs &&
           (!loadingSleeves || nowMs >= this.flightStartMs + SLEEVE_READY_MAX_MS) &&
-          (this.startGrow()?.poll() !== "wait" || nowMs >= (this.growWaitFromMs ??= nowMs) + GROW_READY_MAX_MS)
+          (this.startGrow()?.poll() !== "wait" || nowMs >= growWaitEndMs(this.flightStartMs, this.growLookedMs ??= nowMs))
         ) {
           this.leaveRest();
           return this.params.board ? this.flyBoard(nowMs, this.params.board.mode) : this.fly(nowMs, this.flightStartMs);

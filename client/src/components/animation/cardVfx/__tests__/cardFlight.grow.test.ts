@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import type { ObjectId } from "../../../../adapter/types.ts";
 import { BOARD_LAND_MS, BOARD_LAND_PRESS_MS } from "../../../../animation/boardMotion.ts";
-import { GROW_READY_MAX_MS, TEXT_GONE_AT } from "../../../../animation/growMotion.ts";
+import { GROW_LATE_LOOK_MS, GROW_READY_MAX_MS, TEXT_GONE_AT } from "../../../../animation/growMotion.ts";
 import { CARD_ASPECT } from "../../../../constants/ui.ts";
 import { useGameStore } from "../../../../stores/gameStore.ts";
 import type { Aim, CardPose } from "../cardAnchors.ts";
@@ -219,6 +219,19 @@ it("counts the grow tile's wait from the first frame that looks, not from a miss
   harness.frame(late + 16);
   expect(fake.paints).toHaveLength(1);
   expect(fake.dispose).not.toHaveBeenCalled();
+});
+
+it("waits only GROW_LATE_LOOK_MS more after a late first look", () => {
+  const fake = setupGrow("wait");
+  const harness = flyGrow({ board: { ...boardFor("resolve-permanent"), timing: { leaveAtMs: 1000 } } });
+  const late = 1000 + GROW_READY_MAX_MS + 30;
+  harness.frame(0);
+  harness.frame(late);
+  harness.frame(late + GROW_LATE_LOOK_MS - 1);
+  expect(fake.dispose).not.toHaveBeenCalled();
+  harness.frame(late + GROW_LATE_LOOK_MS);
+  expect(fake.dispose).toHaveBeenCalledTimes(1);
+  expect(fake.paints).toHaveLength(0);
 });
 
 it("leaves at once when the grow tile says today", () => {
