@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { cancelFrame, frame, frameData, MotionGlobalConfig } from "framer-motion";
+import { cancelFrame, frame, frameData, MotionGlobalConfig, visualElementStore } from "framer-motion";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { AttackTarget, GameObject, ObjectCounterDisplay, PlayerId } from "../../../adapter/types.ts";
@@ -710,6 +710,85 @@ describe("CardPreview chosen attributes", () => {
       await nextPaint(1000);
       expect(returned).toEqual(Array<number>(6).fill(first + 150));
       expect(zoom.querySelector('[alt="Card 202"]')).not.toBeNull();
+    } finally {
+      MotionGlobalConfig.useManualTiming = manualTiming;
+    }
+  });
+
+  it("stops a detached hand zoom spring when dismissal takes over", async () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1600 });
+    const cards = [201, 202].map((id) => battlefieldObject({ id, zone: "Hand", name: `Card ${id}` }));
+    useGameStore.setState({
+      gameState: buildGameState({ objects: buildObjectMap(...cards), next_object_id: 203 }),
+      spellCosts: {},
+    });
+    const sourceLeft = [700, 850];
+    cards.forEach((card, index) => {
+      const source = document.createElement("div");
+      source.dataset.handCard = "";
+      source.dataset.objectId = String(card.id);
+      source.getBoundingClientRect = () => new DOMRect(sourceLeft[index], 580, 120, 168);
+      source.matches = (selector) => selector === ":hover";
+      document.body.append(source);
+    });
+    const preview = (index: number) => (
+      <CardPreview cardName={cards[index].name} objectId={cards[index].id} handSourceObjectId={cards[index].id} />
+    );
+    const nextPaint = (elapsed = 16) => new Promise<void>((resolve) => {
+      frame.setup(() => { frameData.timestamp += elapsed; });
+      frame.postRender(() => resolve());
+    });
+    const manualTiming = MotionGlobalConfig.useManualTiming;
+    MotionGlobalConfig.useManualTiming = true;
+    try {
+      const { container, rerender } = render(preview(0));
+      const zoom = container.querySelector<HTMLElement>("[data-card-preview]")!;
+      const offset = visualElementStore.get(zoom)!.getValue("x")!;
+      const painted = () => Number.parseFloat(zoom.style.left)
+        + Number.parseFloat(/translateX\(([-\d.]+)px\)/.exec(zoom.style.transform)?.[1] ?? "0");
+      await nextPaint();
+      await nextPaint();
+      await nextPaint(1000);
+      expect(zoom.style.transform).toBe("none");
+      const first = painted();
+
+      rerender(preview(1));
+      await nextPaint();
+      await nextPaint();
+      let detached: typeof offset.animation;
+      frame.preRender(() => {
+        act(() => rerender(preview(0)));
+        // The new spring exists in postRender, before the old one's completion
+        // microtask clears the MotionValue's reference to it.
+        frame.postRender(() => { detached = offset.animation; });
+      });
+      await nextPaint(1000);
+      expect(detached).toBeDefined();
+      expect(offset.animation).toBeUndefined();
+      const from = painted();
+      expect(from).toBeCloseTo(first + 150, 0);
+
+      // Move the live source so the exit travels right while the abandoned
+      // spring would head left. Dismiss before that spring can tick.
+      sourceLeft[0] += 270;
+      const stop = vi.spyOn(detached!, "stop");
+      try {
+        rerender(<CardPreview cardName={null} />);
+        expect(stop).toHaveBeenCalled();
+      } finally {
+        stop.mockRestore();
+      }
+      expect(zoom).toBeInTheDocument();
+      expect(Number.parseFloat(zoom.style.left) + offset.get()).toBeCloseTo(from, 0);
+
+      await nextPaint();
+      await nextPaint(90);
+      expect(zoom.style.transform).toContain("scale(");
+      expect(painted()).toBeGreaterThan(from);
+      expect(painted()).toBeLessThan(first + 270);
+
+      await nextPaint(1000);
+      await waitFor(() => expect(container.querySelector("[data-card-preview]")).toBeNull());
     } finally {
       MotionGlobalConfig.useManualTiming = manualTiming;
     }

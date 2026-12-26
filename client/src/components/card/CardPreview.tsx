@@ -1,6 +1,6 @@
 import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay.tsx";
 import { ownPermanentSurface } from "../animation/cardVfx/cardAnchors.ts";
-import { type ReactElement, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   AnimatePresence,
   cancelFrame,
@@ -379,8 +379,8 @@ export function CardPreview({
 
   const mouseHandHover = handSourceObjectId != null && !position && !dockSide && !touchInspection
     && mobileHandGesture == null;
-  const lastMeasuredMousePreview = useRef<ReactElement | null>(null);
   const measuringNextHover = cardName != null && mouseHandHover && !handMeasurementReady;
+  const handArtSrc = measuredHandOrigin?.objectId === handSourceObjectId ? measuredHandOrigin?.artSrc : undefined;
 
   // CR 709.5: a permanent with a shared type line doesn't have the name
   // of a half it hasn't unlocked, and CR 709.5d gives a copy of a Room
@@ -388,7 +388,7 @@ export function CardPreview({
   // still resolves from the object's `printed_ref`, so an empty name is
   // a preview subject like any other. Only `null` is the caller's
   // "show nothing".
-  const preview = cardName != null && handMeasurementReady && !hideForDrag ? (
+  const preview = useMemo(() => cardName != null && handMeasurementReady && !hideForDrag ? (
     <CardPreviewInner
       key={previewKey}
       cardName={cardName}
@@ -409,21 +409,26 @@ export function CardPreview({
       mobileLayout={mobileLayout}
       touchInspection={touchInspection}
       handOrigin={handOrigin}
-      handArtSrc={measuredHandOrigin?.objectId === handSourceObjectId ? measuredHandOrigin?.artSrc : undefined}
+      handArtSrc={handArtSrc}
       mobileHandGesture={mobileHandGesture}
     />
-  ) : null;
-  useLayoutEffect(() => {
-    if (!measuringNextHover) {
-      lastMeasuredMousePreview.current = mouseHandHover && handOrigin != null ? preview : null;
-    }
-  }, [handOrigin, measuringNextHover, mouseHandHover, preview]);
+  ) : null, [
+    backCatalogName, backFaceName, cardName, dockPosition, dockSide, faceIndex, fromDialog,
+    handArtSrc, handMeasurementReady, handOrigin, hideForDrag, mobileHandGesture, mobileLayout,
+    objectGeneration, objectId, onDismiss, openedAs, position, previewKey, scryfallId,
+    showsOtherFace, sourcePrinting, touchInspection,
+  ]);
+  const measuredMousePreview = mouseHandHover && handOrigin != null ? preview : null;
+  const [lastMeasuredMousePreview, setLastMeasuredMousePreview] = useState(measuredMousePreview);
+  if (!measuringNextHover && lastMeasuredMousePreview !== measuredMousePreview) {
+    setLastMeasuredMousePreview(measuredMousePreview);
+  }
 
   if (hideForDrag) return null;
 
   // Keep the measured card present until its replacement is ready. An empty
   // presence boundary in the measurement commit starts a shrink to the hand.
-  return <AnimatePresence>{measuringNextHover ? lastMeasuredMousePreview.current : preview}</AnimatePresence>;
+  return <AnimatePresence>{measuringNextHover ? lastMeasuredMousePreview : preview}</AnimatePresence>;
 }
 
 /** The latest value seen while `current` held; once it stops holding, that value stays. */
@@ -1130,6 +1135,17 @@ function CardPreviewInner({
   const previewX = useMotionValue(0);
   const glideFromRef = useRef<{ x: number; velocity: number } | null>(null);
   const glideAnimationRef = useRef<typeof previewX.animation>(undefined);
+  const stopGlide = useCallback(() => {
+    const glide = glideAnimationRef.current;
+    if (!glide) return;
+    glideAnimationRef.current = undefined;
+    // Motion can sample a spring when stopping it. Keep the offset at the
+    // handoff, and leave any animation now registered on x alone.
+    const attached = glide === previewX.animation;
+    previewX.jump(previewX.get(), attached);
+    if (!attached) glide.stop();
+  }, [previewX]);
+  useLayoutEffect(() => stopGlide, [stopGlide]);
   const transformOrigin = touchHoldCard
     ? handOrigin
       ? "50% 100%"
@@ -1179,6 +1195,7 @@ function CardPreviewInner({
     : undefined;
 
   useLayoutEffect(() => {
+    if (!isPresent || showsDetailOverlay || mouseZoomSpeed == null) stopGlide();
     // A leaving zoom belongs to its exit animation: an imperative one would interrupt it.
     // The short-window detail doesn't subscribe to these controls. Start the
     // arrival when Alt replaces it with a newly mounted Motion element.
@@ -1216,7 +1233,8 @@ function CardPreviewInner({
       // at the edge of the screen) counts as a new place too.
       const underWay = previousHandSourceRef.current != null
         && previousHandCenterRef.current !== handPreviewCenter
-        && (glideFromRef.current !== null || previewX.isAnimating());
+        && (glideFromRef.current !== null || previewX.isAnimating()
+          || (glideAnimationRef.current != null && previewX.get() !== 0));
       if (switchesCard || underWay) {
         // From card to card the open zoom glides on from where it is painted. Its
         // place changes at once and the transform takes up the difference, so
@@ -1238,13 +1256,8 @@ function CardPreviewInner({
       const hold = () => {
         previewControls.set({ left: handPreviewLeft });
         if (from) {
-          // A previous spring can finish in update and clear the new spring's
-          // MotionValue handle after postRender. Retain it so rebasing stops it too.
-          const previousGlide = glideAnimationRef.current;
-          const detachedGlide = previousGlide === previewX.animation ? undefined : previousGlide;
+          stopGlide();
           previewX.jump(from.x);
-          detachedGlide?.stop();
-          glideAnimationRef.current = undefined;
         }
       };
       hold();
@@ -1252,6 +1265,11 @@ function CardPreviewInner({
       // takes towards a movement started with it, and would begin with a jump.
       const glide = () => {
         glideFromRef.current = null;
+        // Both can be queued across two frame batches: a `hold` left over would stop the glide started here.
+        cancelFrame(hold);
+        // A spring finishing in update can clear the new spring's MotionValue
+        // handle after postRender. Stop the retained spring before replacing it.
+        stopGlide();
         const pose = previewRestingPose(handPreviewLeft, enterDuration, mouseZoomSpeed);
         void previewControls.start({
           ...pose,
@@ -1315,6 +1333,7 @@ function CardPreviewInner({
     previewWidth,
     previewX,
     shouldReduceMotion,
+    stopGlide,
     touchHoldCard,
     touchHoldRestLeft,
     touchHoldScale,
@@ -1407,8 +1426,12 @@ function CardPreviewInner({
     }
     if (!hasLeftRef.current) return;
     hasLeftRef.current = false;
-    if (activeMobileHandDragObjectId == null) void previewControls.start(returnPoseRef.current);
-  }, [isPresent, activeMobileHandDragObjectId, previewControls]);
+    if (activeMobileHandDragObjectId == null) {
+      stopGlide();
+      void previewControls.start(returnPoseRef.current);
+      if (mouseZoomSpeed != null) glideAnimationRef.current = previewX.animation;
+    }
+  }, [isPresent, activeMobileHandDragObjectId, mouseZoomSpeed, previewControls, previewX, stopGlide]);
   // Released when this zoom finally unmounts, which AnimatePresence defers until
   // the exit animation has shrunk the zoom back onto the card.
   useLayoutEffect(() => {
