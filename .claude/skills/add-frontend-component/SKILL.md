@@ -223,7 +223,7 @@ Every string the component authors must be a translation key, not a literal. Do 
   ```tsx
   const { t } = useTranslation("game"); // opt into a ns; common is always available
   ```
-- [ ] **Add the key to `client/src/i18n/locales/en/<ns>.json` first.** English is the typing oracle — referencing a key that doesn't exist in `en/` fails type-check. Other locales fall back to English automatically; you do **not** edit `es/fr/de/it/pt` (machine-translated separately).
+- [ ] **Add the key to `client/src/i18n/locales/en/<ns>.json` and every other locale's `<ns>.json` in the same change.** English is the typing oracle — referencing a key that doesn't exist in `en/` fails type-check. Every locale must also carry the exact same keys: `client/src/i18n/__tests__/localeParity.test.ts` fails on any missing translation or orphan key, so add the key to `de`, `es`, `fr`, `it`, `ja`, `pl`, `pt`, and `zh` too (English fallback is only a runtime safety net, not a substitute for the parity test).
   - Key shape: nested dot paths, `camelCase` leaves, `<componentOrFeature>.<element>` (e.g. `"yourOverlay.confirm"`, `"yourOverlay.title"`).
 - [ ] **Plurals via CLDR, not string math.** Use `key_one` / `key_other` + `t(key, { count })`. Never `count === 1 ? "item" : "items"`.
 - [ ] **Interpolate engine data raw into a translated template.** The template is chrome (translate it); the values are engine data (leave raw): `t("yourOverlay.summary", { counterType, count })`.
