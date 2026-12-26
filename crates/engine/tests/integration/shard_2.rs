@@ -292,6 +292,7 @@ mod census_release_batch_1;
 mod census_release_batch_10;
 mod census_release_batch_11;
 mod census_release_batch_12;
+mod census_release_batch_13;
 mod census_release_batch_2;
 mod census_release_batch_3;
 mod census_release_batch_4;

@@ -2336,6 +2336,14 @@ pub(super) fn resolve_with_arrivals(
             if !up_to {
                 state.cost_payment_failed_flag = true;
             }
+            // CR 608.2c + CR 608.2d + CR 609.3: an "at random" pick with no card produces
+            // nothing, so a following "it" has no referent and "you may cast it" is not offered.
+            if matches!(ability.target_selection_mode, TargetSelectionMode::Random)
+                && ability.targets.is_empty()
+            {
+                state.last_parent_target_missing_reason =
+                    Some(ParentTargetMissingReason::ChooseFromZone);
+            }
             state.last_effect_count = Some(0);
             events.push(GameEvent::EffectResolved {
                 kind: EffectKind::from(&ability.effect),

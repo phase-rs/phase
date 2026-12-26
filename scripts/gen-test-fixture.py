@@ -65,6 +65,7 @@ PROVENANCE_SIDECAR_NAME = "card-data.provenance.json"
 # Every other referenced card is selected from the production export below.
 PARSER_BACKED_FIXTURE_CARDS = {
     "alaborn grenadier",
+    "arcane heist",
     "ash barrens",
     "bake into a pie",
     "case of the gateway express",
@@ -75,6 +76,7 @@ PARSER_BACKED_FIXTURE_CARDS = {
     "danitha, sword of hope",
     "dawnhand dissident",
     "doran, the siege tower",
+    "efreet flamepainter",
     "face yourself",
     "flourishing grapple",
     "kaheera, the orphanguard",
@@ -95,6 +97,9 @@ PARSER_BACKED_FIXTURE_CARDS = {
     "sojourner's companion",
     "sphinx of foresight",
     "spoils of the vault",
+    "storm of memories",
+    "the dawning archaic",
+    "victor timely, wily tycoon",
     "voltaic visionary",
     "witherbloom apprentice",
     "yamabushi's flame",

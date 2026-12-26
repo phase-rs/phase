@@ -286,6 +286,7 @@ mod steadfast_armasaur_lki_toughness;
 mod steelform_sliver_toughness_anthem;
 mod steward_of_the_harvest;
 mod stolen_goodies_zero_targets;
+mod storm_of_memories;
 mod strago_cast_this_way_rider;
 mod strefan_maurer_progenitor;
 mod strider_ranger_of_the_north;

@@ -1,0 +1,695 @@
+//! Runtime witnesses for the nine rows released in batch 13. Each card lets a
+//! player cast a card from a graveyard and adds "If that spell would be put into
+//! [a / your / their] graveyard, exile it instead."
+//!
+//! Released: Arcane Heist; Efreet Flamepainter; Emet-Selch of the Third Seat;
+//! Jace, Telepath Unbound; Sins of the Past; The Dawning Archaic; Victor Timely,
+//! Wily Tycoon; Vohar, Vodalian Desecrator; Wrexial, the Risen Deep. The tenth
+//! member of the class, Storm of Memories, is in `storm_of_memories.rs`.
+//!
+//! CR 614.1a: an effect that uses "instead" is a replacement effect. This one
+//! follows the spell, so a permanent spell that resolved is not covered later
+//! (Victor Timely's Mind Stone).
+//!
+//! Every card is the printed one: loaded from the card fixture where it holds the
+//! card, otherwise built from the verbatim Oracle text.
+
+use engine::game::casting::can_cast_object_now;
+use engine::game::combat::AttackTarget;
+use engine::game::engine::EngineError;
+use engine::game::object_reads::Reader;
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::ability::{SpellStackToGraveyardReplacement, TargetRef};
+use engine::types::actions::{CastChoice, GameAction};
+use engine::types::game_state::{CastOfferKind, WaitingFor};
+use engine::types::identifiers::ObjectId;
+use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
+use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
+use engine::types::zones::Zone;
+
+use crate::support::shared_card_db;
+
+const VICTOR_TIMELY: &str = "When Victor Timely enters, you may cast target artifact, instant, or sorcery card with mana value 4 or less from your graveyard without paying its mana cost. If that spell would be put into your graveyard, exile it instead.";
+
+const THE_DAWNING_ARCHAIC: &str = "This spell costs {1} less to cast for each instant and sorcery card in your graveyard.\nReach\nWhenever The Dawning Archaic attacks, you may cast target instant or sorcery card from your graveyard without paying its mana cost. If that spell would be put into your graveyard, exile it instead.";
+
+const EFREET_FLAMEPAINTER: &str = "Double strike\nWhenever this creature deals combat damage to a player, you may cast target instant or sorcery card from your graveyard without paying its mana cost. If that spell would be put into your graveyard, exile it instead.";
+
+const ARCANE_HEIST: &str = "You may cast target instant or sorcery card from an opponent's graveyard without paying its mana cost. If that spell would be put into their graveyard, exile it instead.\nCipher (Then you may exile this spell card encoded on a creature you control. Whenever that creature deals combat damage to a player, its controller may cast a copy of the encoded card without paying its mana cost.)";
+
+const JACE_TELEPATH_UNBOUND: &str = "[+1]: Up to one target creature gets -2/-0 until your next turn.\n[\u{2212}3]: You may cast target instant or sorcery card from your graveyard this turn. If that spell would be put into your graveyard, exile it instead.\n[\u{2212}9]: You get an emblem with \"Whenever you cast a spell, target opponent mills five cards.\"";
+
+fn card(s: &mut GameScenario, player: PlayerId, name: &str, zone: Zone) -> ObjectId {
+    s.add_real_card(
+        player,
+        name,
+        zone,
+        shared_card_db().expect("printed fixture"),
+    )
+}
+
+fn mana(kind: ManaType, amount: usize) -> Vec<ManaUnit> {
+    vec![ManaUnit::new(kind, ObjectId(0), false, vec![]); amount]
+}
+
+/// P0's precombat main phase with six Forests in each library.
+fn unfunded_table() -> GameScenario {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    for player in [P0, P1] {
+        for _ in 0..6 {
+            card(&mut s, player, "Forest", Zone::Library);
+        }
+    }
+    s
+}
+
+/// [`unfunded_table`] with both mana pools funded.
+fn table() -> GameScenario {
+    let mut s = unfunded_table();
+    for player in [P0, P1] {
+        let pool = [
+            ManaType::White,
+            ManaType::Blue,
+            ManaType::Black,
+            ManaType::Red,
+        ]
+        .into_iter()
+        .flat_map(|kind| mana(kind, 6))
+        .collect();
+        s.with_mana_pool(player, pool);
+    }
+    s
+}
+
+fn zone(r: &GameRunner, id: ObjectId) -> Zone {
+    r.state().objects[&id].zone
+}
+
+fn pool(r: &GameRunner, player: PlayerId) -> usize {
+    r.state().players[player.0 as usize].mana_pool.total()
+}
+
+#[track_caller]
+fn assert_settled(r: &GameRunner) {
+    assert!(r.state().stack.is_empty(), "{:?}", r.state().stack);
+    assert!(
+        matches!(
+            r.state().waiting_for,
+            WaitingFor::Priority { player } if player == P0
+        ),
+        "expected P0's priority with nothing left to answer, got {:?}",
+        r.state().waiting_for
+    );
+}
+
+#[track_caller]
+fn decide(r: &mut GameRunner, accept: bool) {
+    assert!(
+        matches!(
+            r.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player: P0, .. }
+        ),
+        "expected P0's \"you may cast\" prompt, got {:?}",
+        r.state().waiting_for
+    );
+    r.act(GameAction::DecideOptionalEffect { accept })
+        .expect("answer the \"you may cast\" prompt");
+}
+
+/// Accept the offered free cast of `card`, check that it cost no mana, and
+/// resolve it.
+#[track_caller]
+fn cast_free_and_resolve(r: &mut GameRunner, card: ObjectId) {
+    let before = pool(r, P0);
+    decide(r, true);
+    assert_eq!(zone(r, card), Zone::Stack);
+    assert_eq!(pool(r, P0), before, "cast without paying its mana cost");
+    r.advance_until_stack_empty();
+}
+
+/// Attack P1 with `attacker` alone and stop when its attack is declared.
+fn attack(r: &mut GameRunner, attacker: ObjectId) {
+    r.advance_to_combat();
+    r.declare_attackers(&[(attacker, AttackTarget::Player(P1))])
+        .expect("the attacker is legal");
+}
+
+/// The open trigger-target prompt offers exactly `legal`; choose `target`.
+#[track_caller]
+fn choose_trigger_target(r: &mut GameRunner, legal: &[ObjectId], target: ObjectId) {
+    let WaitingFor::TriggerTargetSelection {
+        target_slots,
+        selection,
+        ..
+    } = &r.state().waiting_for
+    else {
+        panic!(
+            "expected the trigger's target prompt, got {:?}",
+            r.state().waiting_for
+        );
+    };
+    let offered = &target_slots[selection.current_slot].legal_targets;
+    let expected: Vec<_> = legal.iter().copied().map(TargetRef::Object).collect();
+    assert_eq!(offered.len(), expected.len(), "{offered:?}");
+    assert!(
+        expected.iter().all(|target| offered.contains(target)),
+        "{offered:?}"
+    );
+    r.act(GameAction::ChooseTarget {
+        target: Some(TargetRef::Object(target)),
+    })
+    .expect("choose the trigger's target");
+}
+
+// ---- Victor Timely, Wily Tycoon ----
+
+/// Cast Victor Timely, target `name` in P0's graveyard with his trigger, and
+/// accept. Returns with the free cast on the stack.
+fn victor_casts(s: &mut GameScenario, name: &str) -> (ObjectId, ObjectId) {
+    let victor = s
+        .add_creature_to_hand(P0, "Victor Timely, Wily Tycoon", 3, 4)
+        .from_oracle_text(VICTOR_TIMELY)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Blue],
+            generic: 4,
+        })
+        .as_legendary()
+        .id();
+    // A second legal target, so the trigger's target is a choice.
+    card(s, P0, "Chaplain's Blessing", Zone::Graveyard);
+    let target = card(s, P0, name, Zone::Graveyard);
+    (victor, target)
+}
+
+fn resolve_victor_to_the_free_cast(r: &mut GameRunner, victor: ObjectId, target: ObjectId) {
+    r.cast(victor)
+        .target_object(target)
+        .commit()
+        .stop_at_optional()
+        .resolve();
+    assert_eq!(zone(r, victor), Zone::Battlefield);
+    let before = pool(r, P0);
+    decide(r, true);
+    assert_eq!(zone(r, target), Zone::Stack);
+    assert_eq!(pool(r, P0), before, "cast without paying its mana cost");
+}
+
+#[test]
+fn victor_timely_exiles_the_instant_he_cast() {
+    let mut s = table();
+    let (victor, revitalize) = victor_casts(&mut s, "Revitalize");
+    let mut r = s.build();
+    let life = r.life(P0);
+
+    resolve_victor_to_the_free_cast(&mut r, victor, revitalize);
+    r.advance_until_stack_empty();
+
+    assert_settled(&r);
+    assert_eq!(r.life(P0), life + 3);
+    assert_eq!(zone(&r, revitalize), Zone::Exile);
+}
+
+/// "That spell" is the spell: once Mind Stone resolved it is a permanent, and
+/// destroying it puts it into the graveyard.
+#[test]
+fn victor_timely_does_not_exile_the_artifact_that_resolved() {
+    let mut s = table();
+    let (victor, mind_stone) = victor_casts(&mut s, "Mind Stone");
+    let shatter = card(&mut s, P1, "Shatter", Zone::Hand);
+    let mut r = s.build();
+
+    resolve_victor_to_the_free_cast(&mut r, victor, mind_stone);
+    r.advance_until_stack_empty();
+    assert_settled(&r);
+    assert_eq!(zone(&r, mind_stone), Zone::Battlefield);
+
+    r.act(GameAction::PassPriority).expect("P0 passes to P1");
+    r.cast(shatter).target_object(mind_stone).resolve();
+
+    assert_settled(&r);
+    assert_eq!(zone(&r, shatter), Zone::Graveyard);
+    assert_eq!(zone(&r, mind_stone), Zone::Graveyard);
+}
+
+#[test]
+fn victor_timely_exiles_the_artifact_spell_that_was_countered() {
+    let mut s = table();
+    let (victor, mind_stone) = victor_casts(&mut s, "Mind Stone");
+    let counterspell = card(&mut s, P1, "Counterspell", Zone::Hand);
+    let mut r = s.build();
+
+    resolve_victor_to_the_free_cast(&mut r, victor, mind_stone);
+    r.act(GameAction::PassPriority).expect("P0 passes to P1");
+    r.cast(counterspell).target_object(mind_stone).resolve();
+
+    assert_settled(&r);
+    assert_eq!(zone(&r, counterspell), Zone::Graveyard);
+    assert_eq!(zone(&r, mind_stone), Zone::Exile);
+}
+
+// ---- The Dawning Archaic ----
+
+#[test]
+fn the_dawning_archaic_exiles_the_card_it_cast_when_attacking() {
+    let mut s = unfunded_table();
+    let archaic = s
+        .add_creature(P0, "The Dawning Archaic", 7, 7)
+        .from_oracle_text_with_keywords(&["Reach"], THE_DAWNING_ARCHAIC)
+        .as_legendary()
+        .id();
+    let blessing = card(&mut s, P0, "Chaplain's Blessing", Zone::Graveyard);
+    let revitalize = card(&mut s, P0, "Revitalize", Zone::Graveyard);
+    let mut r = s.build();
+    let life = r.life(P0);
+
+    attack(&mut r, archaic);
+    choose_trigger_target(&mut r, &[blessing, revitalize], revitalize);
+    r.advance_until_stack_empty();
+    cast_free_and_resolve(&mut r, revitalize);
+
+    assert_settled(&r);
+    assert_eq!(r.life(P0), life + 3);
+    assert_eq!(zone(&r, revitalize), Zone::Exile);
+    assert_eq!(zone(&r, blessing), Zone::Graveyard);
+}
+
+/// {10} less {1} for each of the three instant and sorcery cards: seven mana pays
+/// for it and six does not. The creature card in the graveyard doesn't count.
+#[test]
+fn the_dawning_archaic_costs_one_less_for_each_instant_and_sorcery() {
+    let cast_with = |available: usize| {
+        let mut s = unfunded_table();
+        for name in [
+            "Revitalize",
+            "Chaplain's Blessing",
+            "Angel's Mercy",
+            "Grizzly Bears",
+        ] {
+            card(&mut s, P0, name, Zone::Graveyard);
+        }
+        let archaic = s
+            .add_creature_to_hand(P0, "The Dawning Archaic", 7, 7)
+            .from_oracle_text_with_keywords(&["Reach"], THE_DAWNING_ARCHAIC)
+            .with_mana_cost(ManaCost::generic(10))
+            .as_legendary()
+            .id();
+        s.with_mana_pool(P0, mana(ManaType::Colorless, available));
+        let mut r = s.build();
+        let refusal = r.cast(archaic).try_resolve().err();
+        (zone(&r, archaic), pool(&r, P0), refusal)
+    };
+
+    let (zone, left, refusal) = cast_with(7);
+    assert!(refusal.is_none(), "{refusal:?}");
+    assert_eq!((zone, left), (Zone::Battlefield, 0));
+
+    let (zone, left, refusal) = cast_with(6);
+    assert!(
+        matches!(
+            &refusal,
+            Some(EngineError::ActionNotAllowed(why)) if why == "Cannot pay mana cost"
+        ),
+        "{refusal:?}"
+    );
+    assert_eq!((zone, left), (Zone::Hand, 6));
+}
+
+// ---- Efreet Flamepainter ----
+
+/// Double strike: one trigger for each combat damage step. The first cast is
+/// exiled; the second is declined, so its card stays in the graveyard.
+#[test]
+fn efreet_flamepainter_exiles_the_card_it_cast_and_leaves_the_declined_one() {
+    let mut s = unfunded_table();
+    let efreet = s
+        .add_creature(P0, "Efreet Flamepainter", 1, 4)
+        .from_oracle_text_with_keywords(&["Double strike"], EFREET_FLAMEPAINTER)
+        .id();
+    let blessing = card(&mut s, P0, "Chaplain's Blessing", Zone::Graveyard);
+    let revitalize = card(&mut s, P0, "Revitalize", Zone::Graveyard);
+    let mut r = s.build();
+    let (life, opposing_life) = (r.life(P0), r.life(P1));
+
+    attack(&mut r, efreet);
+    r.combat_damage();
+    assert_eq!(r.life(P1), opposing_life - 1);
+    choose_trigger_target(&mut r, &[blessing, revitalize], revitalize);
+    r.advance_until_stack_empty();
+    cast_free_and_resolve(&mut r, revitalize);
+    assert_eq!(r.life(P0), life + 3);
+    assert_eq!(zone(&r, revitalize), Zone::Exile);
+
+    r.combat_damage();
+    assert_eq!(r.life(P1), opposing_life - 2);
+    decide(&mut r, false);
+    r.advance_until_stack_empty();
+
+    assert_settled(&r);
+    assert_eq!(r.life(P0), life + 3);
+    assert_eq!(zone(&r, blessing), Zone::Graveyard);
+    assert_eq!(zone(&r, revitalize), Zone::Exile);
+}
+
+// ---- Wrexial, the Risen Deep ----
+
+/// Only cards in the damaged player's graveyard are legal targets, and the card
+/// cast from it is exiled.
+#[test]
+fn wrexial_casts_from_the_damaged_players_graveyard_and_exiles_the_card() {
+    let mut s = unfunded_table();
+    let wrexial = card(&mut s, P0, "Wrexial, the Risen Deep", Zone::Battlefield);
+    let own = card(&mut s, P0, "Revitalize", Zone::Graveyard);
+    let blessing = card(&mut s, P1, "Chaplain's Blessing", Zone::Graveyard);
+    let revitalize = card(&mut s, P1, "Revitalize", Zone::Graveyard);
+    let mut r = s.build();
+    let (life, opposing_life) = (r.life(P0), r.life(P1));
+
+    attack(&mut r, wrexial);
+    r.combat_damage();
+    assert_eq!(r.life(P1), opposing_life - 5);
+    choose_trigger_target(&mut r, &[blessing, revitalize], revitalize);
+    r.advance_until_stack_empty();
+    cast_free_and_resolve(&mut r, revitalize);
+
+    assert_settled(&r);
+    assert_eq!(r.life(P0), life + 3, "P0 cast it, so P0 gains the life");
+    assert_eq!(zone(&r, revitalize), Zone::Exile);
+    assert_eq!(zone(&r, blessing), Zone::Graveyard);
+    assert_eq!(zone(&r, own), Zone::Graveyard);
+}
+
+// ---- Arcane Heist ----
+
+fn arcane_heist(s: &mut GameScenario) -> ObjectId {
+    s.add_spell_to_hand(P0, "Arcane Heist", false)
+        .from_oracle_text_with_keywords(&["Cipher"], ARCANE_HEIST)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Blue; 2],
+            generic: 2,
+        })
+        .id()
+}
+
+/// Without a creature to encode it on, Arcane Heist goes to the graveyard; the
+/// card it cast from the opponent's graveyard is exiled.
+#[test]
+fn arcane_heist_exiles_the_opponents_card_it_cast() {
+    let mut s = table();
+    let heist = arcane_heist(&mut s);
+    let blessing = card(&mut s, P1, "Chaplain's Blessing", Zone::Graveyard);
+    let revitalize = card(&mut s, P1, "Revitalize", Zone::Graveyard);
+    let mut r = s.build();
+    let life = r.life(P0);
+
+    r.cast(heist)
+        .target_object(revitalize)
+        .commit()
+        .stop_at_optional()
+        .resolve();
+    cast_free_and_resolve(&mut r, revitalize);
+
+    assert_settled(&r);
+    assert_eq!(r.life(P0), life + 3);
+    assert_eq!(zone(&r, revitalize), Zone::Exile);
+    assert_eq!(zone(&r, blessing), Zone::Graveyard);
+    assert_eq!(zone(&r, heist), Zone::Graveyard);
+}
+
+/// CR 702.99a: the encoded card stays in exile, and combat damage by the encoded
+/// creature casts a copy of it. The copy's rider exiles the second card.
+#[test]
+fn arcane_heists_encoded_copy_exiles_the_card_it_cast() {
+    let mut s = table();
+    let heist = arcane_heist(&mut s);
+    let other_bears = card(&mut s, P0, "Grizzly Bears", Zone::Battlefield);
+    let bears = card(&mut s, P0, "Grizzly Bears", Zone::Battlefield);
+    let blessing = card(&mut s, P1, "Chaplain's Blessing", Zone::Graveyard);
+    let revitalize = card(&mut s, P1, "Revitalize", Zone::Graveyard);
+    let mut r = s.build();
+    let (life, opposing_life) = (r.life(P0), r.life(P1));
+
+    r.cast(heist)
+        .target_object(revitalize)
+        .commit()
+        .stop_at_optional()
+        .resolve();
+    decide(&mut r, true);
+    assert!(
+        matches!(
+            &r.state().waiting_for,
+            WaitingFor::CipherEncodeChoice { player: P0, card_id, creatures }
+                if *card_id == heist && creatures[..] == [other_bears, bears]
+        ),
+        "{:?}",
+        r.state().waiting_for
+    );
+    r.act(GameAction::CipherEncode {
+        creature: Some(bears),
+    })
+    .expect("encode Arcane Heist on the second Bears");
+    r.advance_until_stack_empty();
+    assert_settled(&r);
+    assert_eq!(r.life(P0), life + 3);
+    assert_eq!(zone(&r, heist), Zone::Exile);
+    assert_eq!(zone(&r, revitalize), Zone::Exile);
+    assert_eq!(zone(&r, blessing), Zone::Graveyard);
+
+    attack(&mut r, bears);
+    r.combat_damage();
+    assert_eq!(r.life(P1), opposing_life - 2);
+    decide(&mut r, true);
+    r.advance_until_stack_empty();
+    cast_free_and_resolve(&mut r, blessing);
+
+    assert_settled(&r);
+    assert_eq!(r.life(P0), life + 8);
+    assert_eq!(zone(&r, blessing), Zone::Exile);
+    assert_eq!(zone(&r, heist), Zone::Exile);
+}
+
+// ---- Sins of the Past ----
+
+/// The permission lasts for the turn: the card waits in the graveyard, is cast
+/// later without paying, and is then exiled. Only the targeted card is castable.
+#[test]
+fn sins_of_the_past_exiles_the_card_cast_later_in_the_turn() {
+    let mut s = table();
+    let sins = card(&mut s, P0, "Sins of the Past", Zone::Hand);
+    let blessing = card(&mut s, P0, "Chaplain's Blessing", Zone::Graveyard);
+    let revitalize = card(&mut s, P0, "Revitalize", Zone::Graveyard);
+    let mut r = s.build();
+    let life = r.life(P0);
+
+    r.cast(sins).target_object(revitalize).resolve();
+    assert_settled(&r);
+    assert_eq!(zone(&r, sins), Zone::Exile);
+    assert_eq!(zone(&r, revitalize), Zone::Graveyard);
+    assert!(can_cast_object_now(r.state(), P0, revitalize));
+    assert!(!can_cast_object_now(r.state(), P0, blessing));
+
+    let before = pool(&r, P0);
+    r.cast(revitalize).resolve();
+
+    assert_settled(&r);
+    assert_eq!(pool(&r, P0), before, "cast without paying its mana cost");
+    assert_eq!(r.life(P0), life + 3);
+    assert_eq!(zone(&r, revitalize), Zone::Exile);
+    assert_eq!(zone(&r, blessing), Zone::Graveyard);
+}
+
+// ---- Vohar, Vodalian Desecrator ----
+
+#[test]
+fn vohar_exiles_the_card_cast_with_his_sacrifice_ability() {
+    let mut s = table();
+    let vohar = card(&mut s, P0, "Vohar, Vodalian Desecrator", Zone::Battlefield);
+    let blessing = card(&mut s, P0, "Chaplain's Blessing", Zone::Graveyard);
+    let revitalize = card(&mut s, P0, "Revitalize", Zone::Graveyard);
+    let mut r = s.build();
+    let life = r.life(P0);
+
+    r.activate(vohar, 1).target_object(revitalize).resolve();
+    assert_settled(&r);
+    assert_eq!(zone(&r, vohar), Zone::Graveyard);
+    assert_eq!(zone(&r, revitalize), Zone::Graveyard);
+    assert!(can_cast_object_now(r.state(), P0, revitalize));
+    assert!(!can_cast_object_now(r.state(), P0, blessing));
+
+    let before = pool(&r, P0);
+    r.cast(revitalize).resolve();
+
+    assert_settled(&r);
+    assert_eq!(pool(&r, P0), before - 2, "Vohar's cast pays {{1}}{{W}}");
+    assert_eq!(r.life(P0), life + 3);
+    assert_eq!(zone(&r, revitalize), Zone::Exile);
+    assert_eq!(zone(&r, blessing), Zone::Graveyard);
+}
+
+// ---- Jace, Telepath Unbound ----
+
+#[test]
+fn jace_minus_three_exiles_the_card_cast_from_the_graveyard() {
+    let mut s = table();
+    let jace = card(&mut s, P0, "Jace, Telepath Unbound", Zone::Battlefield);
+    let blessing = card(&mut s, P0, "Chaplain's Blessing", Zone::Graveyard);
+    let revitalize = card(&mut s, P0, "Revitalize", Zone::Graveyard);
+    let mut r = s.build();
+    let life = r.life(P0);
+
+    r.activate(jace, 1).target_object(revitalize).resolve();
+    assert_settled(&r);
+    assert_eq!(r.state().objects[&jace].loyalty(Reader::Outside), Some(2));
+    assert_eq!(zone(&r, revitalize), Zone::Graveyard);
+    assert!(can_cast_object_now(r.state(), P0, revitalize));
+    assert!(!can_cast_object_now(r.state(), P0, blessing));
+
+    let before = pool(&r, P0);
+    r.cast(revitalize).resolve();
+
+    assert_settled(&r);
+    assert_eq!(pool(&r, P0), before - 2, "Jace's cast pays {{1}}{{W}}");
+    assert_eq!(r.life(P0), life + 3);
+    assert_eq!(zone(&r, revitalize), Zone::Exile);
+    assert_eq!(zone(&r, blessing), Zone::Graveyard);
+}
+
+#[test]
+fn jace_plus_one_shrinks_the_targeted_creature() {
+    let mut s = table();
+    let jace = card(&mut s, P0, "Jace, Telepath Unbound", Zone::Battlefield);
+    let bears = card(&mut s, P1, "Grizzly Bears", Zone::Battlefield);
+    let angel = card(&mut s, P1, "Serra Angel", Zone::Battlefield);
+    let mut r = s.build();
+
+    let outcome = r.activate(jace, 0).target_object(angel).resolve();
+
+    assert_settled(&r);
+    outcome.assert_power_toughness(angel, 2, 4);
+    outcome.assert_power_toughness(bears, 2, 2);
+    assert_eq!(r.state().objects[&jace].loyalty(Reader::Outside), Some(6));
+}
+
+#[test]
+fn jace_minus_nine_emblem_mills_five_when_a_spell_is_cast() {
+    let mut s = table();
+    let jace = s
+        .add_planeswalker_from_oracle(
+            P0,
+            "Jace, Telepath Unbound",
+            "Jace",
+            9,
+            JACE_TELEPATH_UNBOUND,
+        )
+        .id();
+    let blessing = card(&mut s, P0, "Chaplain's Blessing", Zone::Hand);
+    let mut r = s.build();
+    let life = r.life(P0);
+
+    r.activate(jace, 2).resolve();
+    assert_settled(&r);
+    assert_eq!(zone(&r, jace), Zone::Graveyard);
+    assert_eq!(r.state().players[1].graveyard.len(), 0);
+
+    r.cast(blessing).target_player(P1).resolve();
+
+    assert_settled(&r);
+    assert_eq!(r.life(P0), life + 5);
+    assert_eq!(r.state().players[1].graveyard.len(), 5);
+    assert_eq!(r.state().players[1].library.len(), 1);
+    assert_eq!(r.state().players[0].library.len(), 6);
+}
+
+// ---- Emet-Selch of the Third Seat ----
+
+/// Angel's Mercy ({2}{W}{W}) costs {W}{W} when cast from the graveyard, and is
+/// exiled. "Do this only once each turn": the next life loss offers nothing.
+#[test]
+fn emet_selch_exiles_the_card_cast_for_two_less_and_only_once() {
+    let mut s = unfunded_table();
+    card(
+        &mut s,
+        P0,
+        "Emet-Selch of the Third Seat",
+        Zone::Battlefield,
+    );
+    let mercy = card(&mut s, P0, "Angel's Mercy", Zone::Graveyard);
+    let first_shock = card(&mut s, P0, "Shock", Zone::Hand);
+    let second_shock = card(&mut s, P0, "Shock", Zone::Hand);
+    // {R} for each Shock and exactly {W}{W} for Angel's Mercy.
+    let mut funds = mana(ManaType::Red, 2);
+    funds.extend(mana(ManaType::White, 2));
+    s.with_mana_pool(P0, funds);
+    let mut r = s.build();
+    let (life, opposing_life) = (r.life(P0), r.life(P1));
+
+    // Shock is in the graveyard when the trigger is put on the stack, so
+    // Angel's Mercy is a choice between two legal targets.
+    r.cast(first_shock)
+        .target_player(P1)
+        .target_object(mercy)
+        .commit()
+        .stop_at_optional()
+        .resolve();
+    assert_eq!(r.life(P1), opposing_life - 2);
+    decide(&mut r, true);
+    assert!(
+        matches!(
+            r.state().waiting_for,
+            WaitingFor::CastOffer {
+                player: P0,
+                kind: CastOfferKind::GraveyardPaidCast {
+                    hit_card,
+                    graveyard_replacement: Some(SpellStackToGraveyardReplacement::Exile),
+                    ..
+                },
+            } if hit_card == mercy
+        ),
+        "{:?}",
+        r.state().waiting_for
+    );
+    r.act(GameAction::GraveyardPaidCastChoice {
+        choice: CastChoice::Cast,
+    })
+    .expect("cast Angel's Mercy");
+    assert!(
+        matches!(
+            r.state().waiting_for,
+            WaitingFor::ManaPayment { player: P0, .. }
+        ),
+        "{:?}",
+        r.state().waiting_for
+    );
+    r.act(GameAction::PassPriority).expect("pay {W}{W}");
+    assert_eq!(zone(&r, mercy), Zone::Stack);
+    let mana_pool = &r.state().players[0].mana_pool;
+    assert_eq!(mana_pool.count_color(ManaType::White), 0);
+    assert_eq!(mana_pool.count_color(ManaType::Red), 1);
+    r.advance_until_stack_empty();
+
+    assert_settled(&r);
+    assert_eq!(r.life(P0), life + 7);
+    assert_eq!(zone(&r, mercy), Zone::Exile);
+    assert_eq!(
+        zone(&r, first_shock),
+        Zone::Graveyard,
+        "a legal target remains for a second trigger"
+    );
+
+    r.cast(second_shock)
+        .target_player(P1)
+        .commit()
+        .stop_at_optional()
+        .resolve();
+
+    assert_settled(&r);
+    assert_eq!(
+        r.life(P1),
+        opposing_life - 4,
+        "the opponent lost life again"
+    );
+    assert_eq!(zone(&r, first_shock), Zone::Graveyard);
+    assert_eq!(zone(&r, second_shock), Zone::Graveyard);
+}
