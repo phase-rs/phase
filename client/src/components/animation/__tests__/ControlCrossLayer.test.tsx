@@ -346,6 +346,28 @@ describe("ControlCrossLayer", () => {
     expect(flights()[0].querySelectorAll("img")).toHaveLength(2);
   });
 
+  it.each<[string, ObjectId, Partial<GameObject>, Partial<GameObject>]>([
+    ["the host turns face down", 1, {}, { face_down: true }],
+    ["the host turns face up", 1, { face_down: true }, { face_down: false }],
+    ["the host transforms", 1, {}, { transformed: true }],
+    ["the attachment turns face down", 2, {}, { face_down: true }],
+  ])("unveils the landing when %s mid-flight", async (_case, id, before, after) => {
+    const view = (controller: PlayerId, face: Partial<GameObject>) => board(
+      card(1, controller, { attachments: [2], ...(id === 1 ? face : {}) }),
+      card(2, 0, id === 2 ? face : {}),
+    );
+    show(view(0, before), [{ id: 1, attached: 2 }]);
+    commit(view(1, before), [changed(1)]);
+    await pass(100);
+    expect(flights()).toHaveLength(1);
+    expect(tile()).toHaveAttribute("data-control-crossing");
+
+    commit(view(1, after), []);
+    act(() => { vi.advanceTimersToNextFrame(); });
+
+    expectAtRest();
+  });
+
   it("only glows when the card's place does not change", () => {
     show(board(card(1, 0)), [{ id: 1, top: () => 300 }]);
     commit(board(card(1, 1)), [changed(1)]);
@@ -568,17 +590,20 @@ describe("ControlCrossLayer", () => {
 
   it.each(["the live tile", "a held seat copy"])("keeps the landing tile still after pressing %s during the glide", async (target) => {
     const onCopy = target === "a held seat copy";
+    const withAttachment = (controller: PlayerId) => board(card(1, controller, { attachments: [2] }), card(2, 0));
     if (onCopy) {
-      show(board(card(1, 0)), undefined, (tiles) => <FittedSeat>{tiles}</FittedSeat>);
+      show(withAttachment(0), [{ id: 1, attached: 2 }], (tiles) => <FittedSeat>{tiles}</FittedSeat>);
       await pass(5000);
     } else {
       show(board(card(1, 0)));
     }
-    commit(board(card(1, 1)), [changed(1)]);
+    commit(onCopy ? withAttachment(1) : board(card(1, 1)), [changed(1)]);
     const landing = tile();
     landing.style.transform = glide;
     let pressed = landing;
     if (onCopy) {
+      tile(2).style.transform = glide;
+      tile(2).dataset.tapAngle = "12";
       landing.parentElement!.setAttribute("data-expanded-groups", "1");
       // The flight is waiting for the landing tile's inline glide to finish when the trial starts.
       await pass(910);
@@ -595,12 +620,20 @@ describe("ControlCrossLayer", () => {
     expect(flights()).toHaveLength(0);
     expect(pressed).not.toHaveAttribute("data-control-crossing");
     expect(pressed).toHaveAttribute("data-control-still");
+    if (onCopy) {
+      const attachment = pressed.querySelector<HTMLElement>("[data-board-surface]");
+      expect(attachment).toHaveAttribute("data-control-still");
+      expect(attachment).toHaveAttribute("data-tap-angle", "12");
+      expect(attachment).not.toHaveAttribute("data-permanent-card");
+      expect(attachment?.style.transform).toBe(glide);
+    }
     expect(landing).not.toHaveAttribute("data-control-crossing");
     expect(landing).toHaveAttribute("data-control-still");
     await pass(100);
     expect(landing).toHaveAttribute("data-control-still");
     expect(glows()).toHaveLength(0);
 
+    if (onCopy) tile(2).style.transform = "none";
     landing.style.transform = "none";
     await pass(16);
     expect(landing).not.toHaveAttribute("data-control-still");

@@ -48,14 +48,16 @@ interface Departure extends Change {
 }
 
 /**
- * The ids of everything attached to a permanent. Read from the game, not the tile: the board mounts
- * only some of a stack of attachments, and unfolds the rest when the card is picked.
+ * The face state of a permanent and the ids and faces of its attachments. The board may mount
+ * only some of a stack of attachments, so read the whole tree from the game state.
  */
-function attachedIds(state: GameState | null, id: ObjectId): string {
-  return [...(state?.objects[id]?.attachments ?? [])]
-    .map((attached) => `${attached}(${attachedIds(state, attached)})`)
+function flightFaces(state: GameState | null, id: ObjectId): string {
+  const object = state?.objects[id];
+  const attached = (object?.attachments ?? [])
+    .map((attachment) => flightFaces(state, attachment))
     .sort()
     .join(" ");
+  return `${id}:${object?.face_down}:${object?.transformed}:${object?.flipped}(${attached})`;
 }
 
 /**
@@ -155,8 +157,8 @@ export function ControlCrossLayer() {
 
       let held: HTMLElement | null = null;
       let repictured = false;
-      /** What the card wears once this update is in: only a later change of it cuts the flight. */
-      const attached = attachedIds(useGameStore.getState().gameState, change.id);
+      /** A later change to the landing faces or attachments cuts the flight. */
+      const faces = flightFaces(useGameStore.getState().gameState, change.id);
       /** How strongly the new tile painted last frame, and for how many frames in a row. */
       let seen: number | undefined;
       let still = 0;
@@ -213,8 +215,7 @@ export function ControlCrossLayer() {
 
       const draw: DrawFlight = (now) => {
         const current = permanentSurface(change.id);
-        // An attachment that left or moved no longer matches the picture in flight.
-        if (!current || attachedIds(useGameStore.getState().gameState, change.id) !== attached) {
+        if (!current || flightFaces(useGameStore.getState().gameState, change.id) !== faces) {
           return { read: () => effect.end };
         }
         if (pressed) {

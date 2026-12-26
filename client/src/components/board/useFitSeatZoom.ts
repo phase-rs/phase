@@ -385,6 +385,10 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
       untrackAuthority = trackPictureAuthority(stillCurrent);
       // The copy is a picture, not a second board: no lookup of a card may find it.
       for (const node of copy.querySelectorAll(COPIED_SURFACES)) node.setAttribute("data-board-surface", "");
+      // Keep attachments pinned after the copy loses the card attribute the still rule matches.
+      for (const node of copy.querySelectorAll("[data-control-still] [data-permanent-card]")) {
+        node.setAttribute("data-control-still", "");
+      }
       for (const node of [copy, ...copy.querySelectorAll("*")]) {
         for (const { name } of Array.from(node.attributes)) {
           if (name === "id" || (name.startsWith("data-") && !PAINTED_DATA.test(name))) node.removeAttribute(name);
