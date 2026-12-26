@@ -422,6 +422,7 @@ mod corrupted_intervening_if;
 mod corrupted_resolve_counter_poisoned;
 mod corrupted_zendikon_keeps_land_type;
 mod cosmic_intervention_graveyard_redirect;
+mod cost_modifier_target_clause;
 mod cost_paid_objects_historical_restore;
 mod cost_paid_provenance;
 mod cost_reduction_order_election;
