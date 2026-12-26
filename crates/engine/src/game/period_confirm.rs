@@ -8,7 +8,7 @@
 //! period a shortcut may repeat.
 
 use crate::game::object_reads::Reader;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
 
@@ -259,6 +259,18 @@ pub struct ConfirmedPeriod {
     /// CR 732.2a: the seats in the game on the board the offer was made on.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub(crate) seats: BTreeSet<PlayerId>,
+    /// CR 701.23a: on a period whose holder searches their own library, what each repetition
+    /// finds there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) searched: Option<SearchedLibrary>,
+}
+
+/// CR 701.23a: the library a period's holder searches and how many cards of each name one
+/// repetition finds in it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SearchedLibrary {
+    pub(crate) owner: PlayerId,
+    pub(crate) per_repetition: BTreeMap<String, u32>,
 }
 
 /// CR 732.2a: the standing answers a period's prompts read before any choice surfaces, each
@@ -1844,6 +1856,48 @@ struct FrameEnd {
     answers: UnaskedAnswers,
     /// The reads of the period's stamped stored answers ([`StandingRead`]).
     standing: Vec<StandingRead>,
+    /// CR 701.23a: each answer the run gave its holder's search inside its window, in order.
+    searched: std::cell::RefCell<Vec<SearchAnswer>>,
+}
+
+/// CR 701.23a: one answer to a search inside its window: how many cards of each name its pool
+/// offered and its answer found.
+#[derive(Clone, Debug)]
+struct SearchAnswer {
+    owner: PlayerId,
+    pool: BTreeMap<String, u32>,
+    picks: BTreeMap<String, u32>,
+}
+
+impl SearchAnswer {
+    /// The answer `action` gives `replay`'s prompt, when that is a search inside its window.
+    fn of(replay: &GameState, action: &GameAction) -> Option<Self> {
+        let (
+            WaitingFor::SearchChoice {
+                player,
+                cards: pool,
+                ..
+            },
+            GameAction::SelectCards { cards: picks },
+        ) = (&replay.waiting_for, action)
+        else {
+            return None;
+        };
+        (replay.library_search_memory.as_deref()?.open == Some(*player)).then(|| {
+            let names = |ids: &[ObjectId]| {
+                let mut names = BTreeMap::new();
+                for object in ids.iter().filter_map(|id| replay.objects.get(id)) {
+                    *names.entry(object.name.clone()).or_insert(0) += 1;
+                }
+                names
+            };
+            Self {
+                owner: *player,
+                pool: names(pool),
+                picks: names(picks),
+            }
+        })
+    }
 }
 
 /// CR 732.2a: what a run does with a recorded answer whose prompt never comes.
@@ -2056,6 +2110,7 @@ impl FrameEnd {
             stop: Default::default(),
             answers: UnaskedAnswers::Pending,
             standing: Vec::new(),
+            searched: Default::default(),
         }
     }
 
@@ -2927,6 +2982,7 @@ fn step(
             })?
             .events,
     );
+    close_ended_search_window(replay);
     let drawn = replay.rng.outcome_draws() - outcomes;
     let Some(before) = before else {
         return if drawn > 0 {
@@ -2943,6 +2999,62 @@ fn step(
         }
     });
     Ok(())
+}
+
+/// CR 701.23a: a view's search window whose search ended without a shuffle closes after the
+/// action that ended it.
+fn close_ended_search_window(replay: &mut GameState) {
+    let Some(viewer) = (replay.library_search_memory.as_deref()).and_then(|memory| memory.open)
+    else {
+        return;
+    };
+    if replay.active_library_searches.get(&viewer).is_none() {
+        crate::game::visibility::close_search_window(replay, viewer);
+    }
+}
+
+/// CR 732.2a + CR 401.2: what a replayed cycle in a view has seen of its holder's own library.
+#[derive(Default)]
+struct SearchWatch {
+    /// The holder's search window opened.
+    windowed: bool,
+    /// A card of the holder's library was shown to some seat outside a window.
+    shown: bool,
+}
+
+impl SearchWatch {
+    /// Refuses once the holder's library was searched without a window (a restricted, controlled
+    /// or simultaneous search, or one with no current record), or a window's held shuffle met a
+    /// card of that library shown to a seat.
+    fn observe(&mut self, replay: &GameState, holder: PlayerId) -> Result<(), OfferRefusal> {
+        let refused = Err(OfferRefusal::UnpredictableOutcome {
+            source: OutcomeSource::HiddenCard,
+        });
+        let Some(memory) = replay.library_search_memory.as_deref() else {
+            return Ok(());
+        };
+        let Some(originals) = &memory.originals else {
+            return Ok(());
+        };
+        if memory.unwindowed.contains(&holder) {
+            return refused;
+        }
+        if memory.open == Some(holder) {
+            self.windowed = true;
+        } else if !self.shown && !originals.is_empty() {
+            let library = replay.library_of(holder);
+            let revealed = crate::game::derived::continuously_revealed_cards(replay);
+            self.shown = library.iter().any(|id| revealed.contains(id))
+                || seats(replay).into_iter().any(|seat| {
+                    let hidden = crate::game::visibility::hidden_from(replay, seat);
+                    library.iter().any(|id| !hidden.contains(id))
+                });
+        }
+        if self.windowed && self.shown {
+            return refused;
+        }
+        Ok(())
+    }
 }
 
 /// CR 601.2h + CR 702.51a: pays a cast's mana payment with the convoke tap set the live board
@@ -2993,10 +3105,10 @@ fn rebind_convoke(
     Ok(Some(tapped))
 }
 
-/// CR 400.7 + CR 601.2h + CR 514.1: a recorded cost or cleanup-discard selection whose objects
-/// the prompt does not offer, with each such object replaced by an unused offered object of the
-/// same name; `rebound` is the recorded selection with the objects minted in the period already
-/// replaced, and `chosen` the name each recorded object had when it was chosen.
+/// CR 400.7 + CR 601.2h + CR 514.1 + CR 701.23a: a recorded cost, cleanup-discard or search
+/// selection whose objects the prompt does not offer, with each such object replaced by an unused
+/// offered object of the same name; `rebound` is the recorded selection with the objects minted in
+/// the period already replaced, and `chosen` the name each recorded object had when it was chosen.
 fn rebind_cost_selection(
     recorded: &GameAction,
     rebound: GameAction,
@@ -3006,7 +3118,9 @@ fn rebind_cost_selection(
     let (
         GameAction::SelectCards { cards: original },
         GameAction::SelectCards { cards },
-        WaitingFor::PayCost { choices, .. } | WaitingFor::DiscardToHandSize { cards: choices, .. },
+        WaitingFor::PayCost { choices, .. }
+        | WaitingFor::DiscardToHandSize { cards: choices, .. }
+        | WaitingFor::SearchChoice { cards: choices, .. },
     ) = (recorded, &rebound, &replay.waiting_for)
     else {
         return rebound;
@@ -3684,7 +3798,9 @@ fn replay_cycle_judged(
     let passers = seats(replay).len();
     let mut stacked: BTreeSet<ObjectId> = replay.stack.iter().map(|entry| entry.id).collect();
     let mut pushed = 0;
+    let mut search_watch = SearchWatch::default();
     for beat in 0.. {
+        search_watch.observe(replay, end.holder)?;
         if let Some(reveal) = end.reveal.borrow_mut().as_mut() {
             match reveal {
                 Reveal::Watch { hidden, last } => {
@@ -4776,6 +4892,7 @@ fn answer(
             .as_ref()
             .and_then(|_| CostChoices::at(replay, &action));
         let choice = answered_choice(replay, &action);
+        let searched = SearchAnswer::of(replay, &action);
         // CR 603.3b: the run keeps the record's order by the triggers it ordered.
         let ordered: Option<Vec<OrderKey>> = match &action {
             GameAction::OrderTriggers { order } => order_keys(replay)
@@ -4819,6 +4936,7 @@ fn answer(
             Err(refusal) => return Err(refusal),
         }
         done[at] = true;
+        end.searched.borrow_mut().extend(searched);
         if let Some(ordered) = ordered {
             let mut related = end.related.borrow_mut();
             if !related.contains(&ordered) {
@@ -5051,6 +5169,8 @@ struct ReplayedPeriod {
     second_from: usize,
     /// The first compared repetition's frames among those the caller recorded.
     first_frames: std::ops::Range<usize>,
+    /// The first compared repetition's answers among the run's search answers.
+    first_searches: std::ops::Range<usize>,
     /// Every frame above is read inside the probe.
     _probe: SimulationProbeGuard,
 }
@@ -5115,6 +5235,35 @@ impl ReplayedPeriod {
             frame,
             crate::game::engine::MAX_SHORTCUT_CYCLES,
         )
+    }
+
+    /// CR 701.23a + CR 732.2a: what the first compared repetition found in its holder's own
+    /// library, and the repetitions the first replayed search's pool holds cards for, by name;
+    /// `None` when no repetition found a card there. A name another card shares (CR 201.2a) only
+    /// narrows the count.
+    fn searched(&self) -> Option<(u32, SearchedLibrary)> {
+        let searched = self.end.searched.borrow();
+        let first = searched.first()?;
+        let mut per_repetition = BTreeMap::new();
+        for answer in &searched[self.first_searches.clone()] {
+            for (name, picks) in &answer.picks {
+                *per_repetition.entry(name.clone()).or_insert(0) += picks;
+            }
+        }
+        // A shortcut's own bound, not a game comparison a repetition could record.
+        let bound = crate::game::extremum::without_extremum_reads(|| {
+            crate::game::extremum::least(
+                (per_repetition.iter())
+                    .map(|(name, picks)| first.pool.get(name).copied().unwrap_or(0) / picks),
+            )
+        })?;
+        Some((
+            bound,
+            SearchedLibrary {
+                owner: first.owner,
+                per_repetition,
+            },
+        ))
     }
 
     /// Each replayed frame's floor; the closing frame's needs a third cycle.
@@ -5197,6 +5346,7 @@ fn replay_period(
     if let Some(frames) = frames.as_deref_mut() {
         frames.push(replay.clone());
     }
+    let mut first_searches = 0..end.searched.borrow().len();
     // CR 705.1 + CR 706.1 + CR 400.7: cycles that drew different outcomes differ in what those
     // outcomes made, so the compared cycles start after a lead-in, under one outcome sequence.
     let pinned = (outcomes_admitted() && replay.rng.outcome_draws() != s_n.rng.outcome_draws())
@@ -5235,6 +5385,7 @@ fn replay_period(
             if let Some(frames) = frames.as_deref_mut() {
                 frames.push(replay.clone());
             }
+            first_searches = first_searches.end..end.searched.borrow().len();
             performed
         }
     };
@@ -5277,6 +5428,7 @@ fn replay_period(
         first_from,
         second_from,
         first_frames: first_frame..second_frame,
+        first_searches,
         _probe: probe,
     })
 }
@@ -5372,6 +5524,14 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
         Some(&mut frames),
     )?;
     let representable = replayed.representable_repetitions(frame);
+    // CR 701.23a: a repetition the record holds no card for is not one the frame represents.
+    let (representable, searched) = match replayed.searched() {
+        Some((bound, searched)) => (
+            Some(representable.map_or(bound, |fits| fits.min(bound))),
+            Some(searched),
+        ),
+        None => (representable, None),
+    };
     // CR 405.5 + CR 608.1: the cover reads the floors the replayed frames keep.
     let floors = replayed.floors();
     let ReplayedPeriod {
@@ -5392,6 +5552,7 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
         first_from,
         second_from,
         first_frames,
+        first_searches: _,
         _probe,
     } = replayed;
     let departure_certified =
@@ -5453,6 +5614,7 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
             parts,
             judged,
             walked_until: None,
+            searched,
         }
         .stated(stated));
     }
@@ -5798,6 +5960,7 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
                 performed: performed.clone(),
                 parts,
                 judged: judged.clone(),
+                searched: searched.clone(),
             });
         }
         let parts = counted_offer(
@@ -5822,6 +5985,7 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
             parts,
             judged: judged.clone(),
             walked_until: None,
+            searched: searched.clone(),
         })
     };
     let mut performed_reaches = Vec::new();
@@ -6128,6 +6292,7 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
             judged,
             stated_until,
             seats: BTreeSet::new(),
+            searched,
         },
         frames: Box::new([s_n1, replay]),
         delta,
@@ -6215,6 +6380,7 @@ struct Counted {
     judged: Option<Vec<FiredTrigger>>,
     /// The first repetition the kept walk answers otherwise than the counting replay's record.
     walked_until: Option<u32>,
+    searched: Option<SearchedLibrary>,
 }
 
 impl Counted {
@@ -6235,6 +6401,7 @@ impl Counted {
             parts,
             judged,
             walked_until,
+            searched,
         } = self;
         Confirmation {
             period: ConfirmedPeriod {
@@ -6253,6 +6420,7 @@ impl Counted {
                 // CR 732.2a: a counted statement describes its first repetition alone.
                 stated_until: earlier(Some(2), walked_until),
                 seats: BTreeSet::new(),
+                searched,
             },
             delta: ResourceVector::period(&pair[0], &pair[1]),
             growth: ResourceVector::default(),
@@ -6542,6 +6710,7 @@ pub(crate) fn mandatory_period_holds(
             .map(|certified| FiredTrigger::relieved(&certified, &s_n2)),
         stated_until: None,
         seats: seats(frame),
+        searched: None,
     })
 }
 
@@ -12042,5 +12211,372 @@ mod tests {
         assert!(over_x.due(&under_y, &end(1)), "at the standing depth");
         let empty = at(&[], p0);
         assert!(play(0, &empty).due(&empty, &end(0)), "an empty stack");
+    }
+
+    mod library_search_record {
+        use super::*;
+        use crate::game::scenario::{GameRunner, GameScenario, P0, P1};
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::game::visibility::HIDDEN_CARD_NAME;
+        use crate::test_support::shared_card_db;
+        use crate::types::game_state::{CastPaymentMode, LibrarySearchMemory};
+        use crate::types::mana::{ManaType, ManaUnit};
+        use crate::types::phase::Phase;
+        use crate::types::zones::Zone;
+
+        /// Wight of the Reliquary ("{T}, Sacrifice another creature: Search your library for a
+        /// land card, put it onto the battlefield tapped, then shuffle.") and two Grizzly Bears on
+        /// P0's battlefield over eight Forests in P0's library; `customize` adds the rest.
+        fn wight_board(customize: impl FnOnce(&mut GameScenario)) -> (GameRunner, ObjectId) {
+            let db = shared_card_db();
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            let wight = scenario.add_real_card(P0, "Wight of the Reliquary", Zone::Battlefield, db);
+            for _ in 0..2 {
+                scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+            }
+            for _ in 0..8 {
+                scenario.add_real_card(P0, "Forest", Zone::Library, db);
+            }
+            for _ in 0..8 {
+                scenario.add_real_card(P1, "Island", Zone::Library, db);
+            }
+            customize(&mut scenario);
+            (scenario.build(), wight)
+        }
+
+        fn mana(kind: ManaType, count: usize) -> Vec<ManaUnit> {
+            std::iter::repeat_n(ManaUnit::new(kind, ObjectId(0), false, vec![]), count).collect()
+        }
+
+        fn act(runner: &mut GameRunner, action: GameAction) -> Vec<GameEvent> {
+            let shown = format!("{action:?}");
+            runner
+                .act(action)
+                .unwrap_or_else(|error| panic!("{shown} rejected: {error:?}"))
+                .events
+        }
+
+        fn activate(runner: &mut GameRunner, source: ObjectId) {
+            let _ = act(
+                runner,
+                GameAction::ActivateAbility {
+                    source_id: source,
+                    ability_index: 0,
+                    payment_mode: CastPaymentMode::Auto,
+                },
+            );
+        }
+
+        /// Answers each prompt until priority returns over an empty stack or `until` holds: a cost
+        /// sacrifices a Grizzly Bears, a search takes `pick` of its pool, and a target is `target`.
+        /// The events the answers emitted.
+        fn settle(
+            runner: &mut GameRunner,
+            pick: fn(&GameState, &[ObjectId]) -> Vec<ObjectId>,
+            target: TargetRef,
+            until: impl Fn(&GameState) -> bool,
+        ) -> Vec<GameEvent> {
+            let mut events = Vec::new();
+            for _ in 0..64 {
+                let state = runner.state();
+                if until(state) {
+                    return events;
+                }
+                let action = match &state.waiting_for {
+                    WaitingFor::Priority { .. } if state.stack.is_empty() => return events,
+                    WaitingFor::Priority { .. } => GameAction::PassPriority,
+                    WaitingFor::PayCost { choices, .. } => GameAction::SelectCards {
+                        cards: (choices.iter())
+                            .filter(|id| state.objects[*id].name == "Grizzly Bears")
+                            .take(1)
+                            .copied()
+                            .collect(),
+                    },
+                    WaitingFor::SearchChoice { cards, .. } => GameAction::SelectCards {
+                        cards: pick(state, cards),
+                    },
+                    WaitingFor::TargetSelection { .. }
+                    | WaitingFor::TriggerTargetSelection { .. } => GameAction::ChooseTarget {
+                        target: Some(target.clone()),
+                    },
+                    other => panic!("unexpected prompt {other:?}"),
+                };
+                events.extend(act(runner, action));
+            }
+            panic!("the board did not settle");
+        }
+
+        fn first(_: &GameState, pool: &[ObjectId]) -> Vec<ObjectId> {
+            pool.iter().take(1).copied().collect()
+        }
+
+        fn none(_: &GameState, _: &[ObjectId]) -> Vec<ObjectId> {
+            Vec::new()
+        }
+
+        fn never(_: &GameState) -> bool {
+            false
+        }
+
+        /// P0 activates the Wight and finds a Forest; its record is current once it resolves.
+        fn wight_search(runner: &mut GameRunner, wight: ObjectId) {
+            activate(runner, wight);
+            let _ = settle(runner, first, TargetRef::Player(P0), never);
+            assert!(
+                LibrarySearchMemory::current(runner.state(), P0).is_some(),
+                "reach guard: the Wight's search left a current record"
+            );
+        }
+
+        fn current(runner: &GameRunner) -> bool {
+            LibrarySearchMemory::current(runner.state(), P0).is_some()
+        }
+
+        /// CR 701.23a + CR 701.20d + CR 701.20e: the record stays current through a shuffle, and through a
+        /// shuffle that made the cards it looked at new objects; Hedron Crab's mill ("target
+        /// player mills three cards.") and Junktroller's "Put target card from a graveyard on the
+        /// bottom of its owner's library." change the library's contents and end it.
+        #[test]
+        fn a_search_record_is_current_only_while_the_library_holds_what_it_saw() {
+            let db = shared_card_db();
+            let mut crab = ObjectId(0);
+            let (mut runner, wight) = wight_board(|scenario| {
+                crab = scenario.add_real_card(P0, "Hedron Crab", Zone::Battlefield, db);
+            });
+            activate(&mut runner, wight);
+            let crab_waits = |state: &GameState| {
+                matches!(state.waiting_for, WaitingFor::Priority { .. })
+                    && state.stack.iter().any(|entry| entry.source_id == crab)
+            };
+            let _ = settle(&mut runner, first, TargetRef::Player(P0), crab_waits);
+            assert!(current(&runner), "reach guard: current before the mill");
+            let _ = settle(&mut runner, first, TargetRef::Player(P0), never);
+            assert_eq!(
+                runner.state().players[0].graveyard.len(),
+                4,
+                "the Crab milled P0"
+            );
+            assert!(!current(&runner), "a mill ends the record");
+
+            let mut junktroller = ObjectId(0);
+            let (mut runner, wight) = wight_board(|scenario| {
+                junktroller = scenario.add_real_card(P0, "Junktroller", Zone::Battlefield, db);
+            });
+            wight_search(&mut runner, wight);
+            let bears = runner.state().players[0].graveyard[0];
+            activate(&mut runner, junktroller);
+            let _ = settle(&mut runner, first, TargetRef::Object(bears), never);
+            assert_eq!(runner.state().objects[&bears].zone, Zone::Library);
+            assert!(!current(&runner), "an arrival ends the record");
+
+            let mut soothsaying = ObjectId(0);
+            let (mut runner, wight) = wight_board(|scenario| {
+                soothsaying = scenario.add_real_card(P0, "Soothsaying", Zone::Battlefield, db);
+                scenario.with_mana_pool(
+                    P0,
+                    [mana(ManaType::Blue, 2), mana(ManaType::Colorless, 3)].concat(),
+                );
+            });
+            wight_search(&mut runner, wight);
+            activate(&mut runner, soothsaying);
+            let shuffled = settle(&mut runner, first, TargetRef::Player(P0), never);
+            assert!(
+                shuffled.iter().any(|event| matches!(
+                    event,
+                    GameEvent::PlayerPerformedAction {
+                        player_id: P0,
+                        action: crate::types::events::PlayerActionKind::ShuffledLibrary,
+                        ..
+                    }
+                )),
+                "reach guard: Soothsaying shuffled"
+            );
+            assert!(current(&runner), "a shuffle keeps the record");
+            // Hand-built: the engine's shuffle does not make the cards it reorders new objects.
+            for id in runner.state().players[0].library.clone() {
+                runner
+                    .state_mut()
+                    .objects
+                    .get_mut(&id)
+                    .expect("in library")
+                    .bump_incarnation();
+            }
+            assert!(
+                current(&runner),
+                "new objects of the same cards keep the record"
+            );
+        }
+
+        /// CR 701.23i: Scholarship Sponsor's "each player who controls fewer lands than the
+        /// player who controls the most lands searches their library for a number of basic land
+        /// cards less than or equal to the difference, puts those cards onto the battlefield
+        /// tapped, then shuffles." is a simultaneous search, which ends P0's record even when P0
+        /// finds nothing and the library's contents are unchanged.
+        #[test]
+        fn a_simultaneous_search_ends_the_searchers_record() {
+            let db = shared_card_db();
+            let mut sponsor = ObjectId(0);
+            let (mut runner, wight) = wight_board(|scenario| {
+                sponsor = scenario.add_real_card(P0, "Scholarship Sponsor", Zone::Hand, db);
+                scenario.with_mana_pool(
+                    P0,
+                    [mana(ManaType::White, 1), mana(ManaType::Colorless, 3)].concat(),
+                );
+                for _ in 0..3 {
+                    scenario.add_real_card(P1, "Island", Zone::Battlefield, db);
+                }
+            });
+            wight_search(&mut runner, wight);
+            drop(runner.cast(sponsor).commit());
+            let scoped = |state: &GameState| matches!(state.waiting_for, WaitingFor::SearchChoice { player, .. } if player == P0);
+            let _ = settle(&mut runner, none, TargetRef::Player(P0), scoped);
+            assert!(
+                runner.state().pending_scoped_library_search.is_some(),
+                "premise: Scholarship Sponsor's search is the scoped group's"
+            );
+            let library = runner.state().players[0].library.len();
+            let _ = settle(&mut runner, none, TargetRef::Player(P0), never);
+            assert_eq!(
+                runner.state().players[0].library.len(),
+                library,
+                "P0 found nothing"
+            );
+            assert!(
+                !current(&runner),
+                "the simultaneous search ended the record"
+            );
+        }
+
+        /// CR 723.5 + CR 732.2a: once P1's Opposition Agent ("You control your opponents while
+        /// they're searching their libraries.") controls P0's searches, a replay of the Scute
+        /// Swarm, Retreat to Coralhelm and Wight of the Reliquary period reads a search P0 does
+        /// not make alone, and refuses on the hidden cards it would read.
+        #[test]
+        fn a_controlled_search_in_a_period_is_refused_on_the_hidden_card() {
+            use crate::analysis::corpus::{scute_coralhelm_board, Driven};
+            let db = shared_card_db();
+            let board =
+                scute_coralhelm_board(db, &[]).expect("the corpus cards are in the fixture");
+            let (reading, mut state) = board.played_to();
+            assert!(
+                matches!(reading, Some(Driven::Refused(OfferRefusal::Cover(_)))),
+                "reach guard: the period replays to its cover: {reading:?}"
+            );
+            let covered: Vec<NamedSpan> = confirm_for_tests(&state)
+                .into_iter()
+                .filter(|(_, verdict)| matches!(verdict, Err(OfferRefusal::Cover(_))))
+                .map(|(span, _)| span)
+                .collect();
+            assert!(
+                !covered.is_empty(),
+                "reach guard: a span replays to its cover"
+            );
+            let face = db
+                .get_face_by_name("Opposition Agent")
+                .expect("in the fixture");
+            let agent =
+                crate::game::deck_loading::create_object_from_card_face(&mut state, face, P1);
+            crate::game::zones::remove_from_zone(&mut state, agent, Zone::Library, P1);
+            crate::game::zones::add_to_zone(&mut state, agent, Zone::Battlefield, P1);
+            state.objects.get_mut(&agent).expect("placed").zone = Zone::Battlefield;
+            crate::game::layers::mark_layers_full(&mut state);
+            crate::game::public_state::finalize_public_state(&mut state);
+            let verdicts = confirm_for_tests(&state);
+            for span in &covered {
+                assert!(
+                    verdicts.iter().any(|(named, verdict)| named == span
+                        && *verdict
+                            == Err(OfferRefusal::UnpredictableOutcome {
+                                source: OutcomeSource::HiddenCard,
+                            })),
+                    "{verdicts:?}"
+                );
+            }
+        }
+
+        /// CR 401.2 + CR 701.24a: a view's replayed search opens a window on the cards P0's record
+        /// shows, and its shuffle, held, blanks them again and closes the window.
+        #[test]
+        fn a_views_search_window_shows_the_record_and_its_shuffle_blanks_it_again() {
+            let db = shared_card_db();
+            let mut second = ObjectId(0);
+            let (mut runner, wight) = wight_board(|scenario| {
+                second =
+                    scenario.add_real_card(P0, "Wight of the Reliquary", Zone::Battlefield, db);
+            });
+            wight_search(&mut runner, wight);
+            let _probe = SimulationProbeGuard::enter();
+            let mut view = replay_base(runner.state(), P0);
+            let library = view.players[0].library.clone();
+            assert!(
+                library
+                    .iter()
+                    .all(|id| view.objects[id].name == HIDDEN_CARD_NAME),
+                "the view blanks P0's library"
+            );
+            let mut events = Vec::new();
+            let mut play = |view: &mut GameState, seat, action| {
+                step(
+                    view,
+                    seat,
+                    action,
+                    OfferRefusal::UnanswerablePrompt,
+                    &mut events,
+                )
+                .expect("the view takes the action");
+            };
+            play(
+                &mut view,
+                P0,
+                GameAction::ActivateAbility {
+                    source_id: second,
+                    ability_index: 0,
+                    payment_mode: CastPaymentMode::Auto,
+                },
+            );
+            let bears = match &view.waiting_for {
+                WaitingFor::PayCost { choices, .. } => *choices
+                    .iter()
+                    .find(|id| view.objects[*id].name == "Grizzly Bears")
+                    .expect("a Grizzly Bears to sacrifice"),
+                other => panic!("unexpected prompt {other:?}"),
+            };
+            play(
+                &mut view,
+                P0,
+                GameAction::SelectCards { cards: vec![bears] },
+            );
+            play(&mut view, P0, GameAction::PassPriority);
+            play(&mut view, P1, GameAction::PassPriority);
+            let WaitingFor::SearchChoice { cards, .. } = view.waiting_for.clone() else {
+                panic!("the search prompts: {:?}", view.waiting_for);
+            };
+            assert_eq!(
+                cards.len(),
+                library.len(),
+                "the window offers every card it shows"
+            );
+            assert!(cards.iter().all(|id| view.objects[id].name == "Forest"));
+            assert_eq!(
+                view.library_search_memory.as_deref().unwrap().open,
+                Some(P0)
+            );
+            play(
+                &mut view,
+                P0,
+                GameAction::SelectCards {
+                    cards: vec![cards[0]],
+                },
+            );
+            assert_eq!(view.library_search_memory.as_deref().unwrap().open, None);
+            let left = &view.players[0].library;
+            assert_eq!(left.len(), library.len() - 1);
+            assert!(
+                left.iter()
+                    .all(|id| view.objects[id].name == HIDDEN_CARD_NAME),
+                "the shuffle blanked the cards still in the library"
+            );
+        }
     }
 }

@@ -634,6 +634,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         static_mode_presence,
         loop_decision_tally,
         play_trace,
+        // CR 701.23a: a player's knowledge of their last search, outside `GameState` equality.
+        library_search_memory: _,
         precast_shortcut_runtime,
         life_safety_probe,
         next_timestamp,

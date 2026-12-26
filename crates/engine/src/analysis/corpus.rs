@@ -217,7 +217,7 @@ const UNBOUNDED: u32 = crate::game::engine::MAX_SHORTCUT_CYCLES;
 /// The full acceptance corpus.
 pub(crate) static CORPUS: LazyLock<Vec<ComboRow>> = LazyLock::new(|| {
     use ObjectGrowthVerdict::ResourceRecurrence;
-    use OfferRefusal::{Cover, NoRecurrence, UnanswerablePrompt};
+    use OfferRefusal::{Cover, UnanswerablePrompt};
     const HIDDEN_CARD: OfferRefusal = OfferRefusal::UnpredictableOutcome {
         source: OutcomeSource::HiddenCard,
     };
@@ -504,7 +504,31 @@ pub(crate) static CORPUS: LazyLock<Vec<ComboRow>> = LazyLock::new(|| {
             ],
             family: ResourceFamily::Landfall,
             win_kind: WinKind::Advantage,
-            spec: refused(NoRecurrence, drive_scute_coralhelm),
+            spec: refused(Cover(ResourceRecurrence(None)), drive_scute_coralhelm),
+        },
+        ComboRow {
+            name: "Scute Swarm + Retreat to Coralhelm + Wight of the Reliquary, the top revealed by Courser of Kruphix",
+            cards: &[
+                "Scute Swarm",
+                "Retreat to Coralhelm",
+                "Wight of the Reliquary",
+                "Courser of Kruphix",
+            ],
+            family: ResourceFamily::Landfall,
+            win_kind: WinKind::Advantage,
+            spec: rules_refusal(HIDDEN_CARD, drive_scute_coralhelm_courser),
+        },
+        ComboRow {
+            name: "Scute Swarm + Retreat to Coralhelm + Wight of the Reliquary, searched under an opponent's Aven Mindcensor",
+            cards: &[
+                "Scute Swarm",
+                "Retreat to Coralhelm",
+                "Wight of the Reliquary",
+                "Aven Mindcensor",
+            ],
+            family: ResourceFamily::Landfall,
+            win_kind: WinKind::Advantage,
+            spec: rules_refusal(HIDDEN_CARD, drive_scute_coralhelm_mindcensor),
         },
         ComboRow {
             name: "Worldgorger Dragon + Animate Dead",
@@ -4942,6 +4966,26 @@ fn drive_ashaya_ranger(db: &CardDatabase) -> Option<Driven> {
 /// put it onto the battlefield tapped" fires Scute Swarm's landfall and Retreat to Coralhelm's
 /// "Landfall — ... You may tap or untap target creature", untapping the Wight.
 fn drive_scute_coralhelm(db: &CardDatabase) -> Option<Driven> {
+    scute_coralhelm_board(db, &[])?.played()
+}
+
+/// [`drive_scute_coralhelm`] with Courser of Kruphix's "Play with the top card of your library
+/// revealed." on P0's side: the searched library's top is shown to every seat (CR 401.5).
+fn drive_scute_coralhelm_courser(db: &CardDatabase) -> Option<Driven> {
+    scute_coralhelm_board(db, &[("Courser of Kruphix", P0)])?.played()
+}
+
+/// [`drive_scute_coralhelm`] with P1's Aven Mindcensor: "If an opponent would search a library,
+/// that player searches the top four cards of that library instead." (CR 701.23f).
+fn drive_scute_coralhelm_mindcensor(db: &CardDatabase) -> Option<Driven> {
+    scute_coralhelm_board(db, &[("Aven Mindcensor", P1)])?.played()
+}
+
+/// [`drive_scute_coralhelm`]'s board with `extra` on the battlefield, each under its seat.
+pub(crate) fn scute_coralhelm_board(
+    db: &CardDatabase,
+    extra: &[(&str, PlayerId)],
+) -> Option<Board> {
     let mut sc = GameScenario::new();
     sc.at_phase(Phase::PreCombatMain);
     put_n(&mut sc, db, P0, "Forest", Zone::Library, 20)?;
@@ -4954,16 +4998,19 @@ fn drive_scute_coralhelm(db: &CardDatabase) -> Option<Driven> {
     ] {
         put(&mut sc, db, P0, card, Zone::Battlefield)?;
     }
+    for (card, seat) in extra {
+        put(&mut sc, db, *seat, card, Zone::Battlefield)?;
+    }
     put_n(&mut sc, db, P0, "Forest", Zone::Battlefield, 6)?;
-    played(
-        finish(sc),
-        40,
-        |s| {
+    Some(Board {
+        runner: finish(sc),
+        stop: 40,
+        play: |s| {
             (idle(s) && untapped(s, "Wight of the Reliquary") > 0)
                 .then(|| ab(s, "Wight of the Reliquary", nonmana))
                 .flatten()
         },
-        |s, a| match a {
+        score: |s, a| match a {
             GameAction::SelectModes { indices } => i32::from(indices.as_slice() == [0]),
             GameAction::ChooseBranch { index } => i32::from(*index == 1),
             GameAction::SelectCards { cards }
@@ -4988,7 +5035,7 @@ fn drive_scute_coralhelm(db: &CardDatabase) -> Option<Driven> {
                     + accepts(a)
             }
         },
-    )
+    })
 }
 
 /// Animate Dead returning Worldgorger Dragon, whose "When this creature enters, exile all other

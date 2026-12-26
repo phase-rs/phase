@@ -9897,6 +9897,130 @@ deserialize_validating_search_map!(
     |value: &ActiveSearchDecisionControl| value.searcher
 );
 
+/// CR 701.23a + CR 401.2: what each player saw of their own library in their last search of all of
+/// it, and which cards they found there. It counts what its player saw; nothing reads it as the
+/// library.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct LibrarySearchMemory {
+    records: BTreeMap<PlayerId, SearchRecord>,
+    /// Set only in a view: the live objects behind its viewers' current records.
+    pub(crate) originals: Option<BTreeMap<ObjectId, GameObject>>,
+    /// The viewer whose search window a view holds open.
+    pub(crate) open: Option<PlayerId>,
+    /// The viewers whose own library a view searched with no window open.
+    pub(crate) unwindowed: BTreeSet<PlayerId>,
+}
+
+/// One player's last whole-library search: the cards it looked at and, once its decision ends,
+/// the cards it found.
+#[derive(Clone, Debug)]
+pub(crate) struct SearchRecord {
+    cards: BTreeSet<ObjectId>,
+    found: Option<BTreeSet<ObjectId>>,
+}
+
+/// What installing a search does to its searcher's record.
+#[derive(Clone, Debug)]
+pub(crate) enum SearchMemoryWrite {
+    /// The library cards a whole-library search of the searcher's own looked at.
+    Record(BTreeSet<ObjectId>),
+    Clear,
+}
+
+impl LibrarySearchMemory {
+    /// CR 701.23a + CR 701.24a: `holder`'s record, while their library holds exactly the cards it
+    /// looked at less the ones they found; a shuffle changes only the order, so it keeps it.
+    /// Keyed by `ObjectId`, which the new objects a reorder makes of looked-at cards keep
+    /// (CR 701.20d + CR 701.20e).
+    pub(crate) fn current(state: &GameState, holder: PlayerId) -> Option<&SearchRecord> {
+        let record = state
+            .library_search_memory
+            .as_deref()?
+            .records
+            .get(&holder)?;
+        let found = record.found.as_ref()?;
+        let library = state.library_of(holder);
+        let remaining = record.cards.difference(found).count();
+        (library.len() == remaining
+            && library
+                .iter()
+                .all(|id| record.cards.contains(id) && !found.contains(id)))
+        .then_some(record)
+    }
+
+    /// CR 401.2: the memory a view over `viewers` holds: each viewer's current record, with the
+    /// live objects behind the cards it shows.
+    pub(crate) fn view_of(state: &GameState, viewers: &[PlayerId]) -> Self {
+        let source = state.library_search_memory.as_deref();
+        let mut records = BTreeMap::new();
+        let mut originals = BTreeMap::new();
+        for &viewer in viewers {
+            let Some(record) = Self::current(state, viewer) else {
+                continue;
+            };
+            records.insert(viewer, record.clone());
+            for id in state.library_of(viewer) {
+                let live = source
+                    .and_then(|memory| memory.originals.as_ref()?.get(id))
+                    .or_else(|| state.objects.get(id));
+                if let Some(object) = live {
+                    originals.insert(*id, object.clone());
+                }
+            }
+        }
+        Self {
+            records,
+            originals: Some(originals),
+            ..Self::default()
+        }
+    }
+}
+
+impl GameState {
+    /// CR 701.23a: installs a search's look and writes or clears its searcher's record. In a view
+    /// only a search inside its window records, since any other reads cards the view blanked.
+    pub(crate) fn install_library_search(
+        &mut self,
+        search: ActiveLibrarySearch,
+        write: SearchMemoryWrite,
+    ) {
+        let searcher = search.searcher();
+        let own_library = search.effective_library_owner() == Some(searcher);
+        self.active_library_searches.insert(search);
+        let memory = self.library_search_memory.get_or_insert_with(Box::default);
+        let write = if memory.originals.is_some() && memory.open != Some(searcher) {
+            if own_library {
+                memory.unwindowed.insert(searcher);
+            }
+            SearchMemoryWrite::Clear
+        } else {
+            write
+        };
+        match write {
+            SearchMemoryWrite::Record(cards) => {
+                memory
+                    .records
+                    .insert(searcher, SearchRecord { cards, found: None });
+            }
+            SearchMemoryWrite::Clear => {
+                memory.records.remove(&searcher);
+            }
+        }
+    }
+
+    /// CR 701.23a: `searcher`'s search found `found`, which ends its record's decision.
+    pub(crate) fn note_library_search_found(&mut self, searcher: PlayerId, found: &[ObjectId]) {
+        let Some(record) = (self.library_search_memory.as_deref_mut())
+            .and_then(|memory| memory.records.get_mut(&searcher))
+        else {
+            return;
+        };
+        if record.found.is_none() {
+            record.found = Some(found.iter().copied().collect());
+        }
+    }
+}
+
 /// CR 701.23e: Whether cards surviving a SearchFound replacement batch are
 /// publicly revealed by the containing search instruction. The enum remains
 /// boolean on the wire so persisted in-flight searches from before the typed
@@ -38617,6 +38741,10 @@ declare_game_state! {
     /// steps. Live-only: never persisted, compared, or shown to a viewer.
     #[serde(skip, default)]
     pub(crate) play_trace: Option<Box<crate::game::play_trace::PlayTrace>>,
+    /// CR 701.23a: each player's record of their last whole-library search. Live-only: never
+    /// persisted, compared, or shown to a viewer.
+    #[serde(skip, default)]
+    pub(crate) library_search_memory: Option<Box<LibrarySearchMemory>>,
     /// Live-only authority for the finite pre-cast shortcut. It is absent from
     /// raw/public serialization; trusted persistence uses the explicit codec
     /// envelope in `game::precast_copy_shortcut`.
@@ -52186,6 +52314,7 @@ impl GameState {
             static_mode_presence: crate::types::statics::StaticModePresence::all_present(),
             loop_decision_tally: LoopDecisionTally::default(),
             play_trace: None,
+            library_search_memory: None,
             precast_shortcut_runtime: PrecastShortcutRuntime::default(),
             life_safety_probe: Box::default(),
             next_timestamp: 1,
@@ -57085,6 +57214,7 @@ impl GameState {
             static_mode_presence: _,
             loop_decision_tally: _,
             play_trace: _,
+            library_search_memory: _,
             precast_shortcut_runtime: _,
             // Un-card (no CR entry): engine-minted u64 identity and host-stamped
             // u64/u32 progress — no object or incarnation id, so it is out of
@@ -58523,6 +58653,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         // A monotone counter: comparing it would split every recurring position.
         loop_decision_tally: _,
         play_trace: _,
+        library_search_memory: _,
         precast_shortcut_runtime: _,
         life_safety_probe: _,
         next_timestamp: _,
