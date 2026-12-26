@@ -48,7 +48,11 @@ export function AppShell() {
     || draftChromeMode === "tablet-deckbuilding";
   const desktopDeckbuilding = draftChromeMode === "desktop-deckbuilding";
   const responsiveDraftChrome = draftTopRowChrome;
-  const boundedDraftContent = responsiveDraftChrome || desktopDeckbuilding;
+  const sealedOpening = draftChromeMode === "sealed-opening";
+  // Screens that scroll inside themselves, below the chrome row, so their
+  // content can never pass underneath it.
+  const scrollsInPage = desktopDeckbuilding || sealedOpening;
+  const boundedDraftContent = responsiveDraftChrome || scrollsInPage;
   const shellDraftPhase = draftChromeMode === "phone-deckbuilding" || draftChromeMode === "tablet-deckbuilding"
     ? "deckbuilding"
     : "drafting";
@@ -104,7 +108,7 @@ export function AppShell() {
         {/* Rail (≥820px) + body column. Both the rail and the top chrome row
             occupy real layout space (sticky), so page content can never slide
             under them — no ml/pt reserves, no z-index races for in-flow chrome. */}
-        <div className={`relative z-10 flex ${desktopDeckbuilding ? "min-h-0 flex-1" : responsiveDraftChrome ? "h-full min-h-0" : "min-h-screen"}`}>
+        <div className={`relative z-10 flex ${scrollsInPage ? "min-h-0 flex-1" : responsiveDraftChrome ? "h-full min-h-0" : "min-h-screen"}`}>
           {!phoneDraftChrome && (
             <Rail
               onSettings={(launcher) => openSettings("gameplay", launcher)}
@@ -183,7 +187,7 @@ export function AppShell() {
             <OfflineModeBadge />
             {/* Inner Suspense so a lazy route's load swaps ONLY the content area —
                 the rail/scene persist (true SPA feel). */}
-            <main className={`shell-content min-h-0 min-w-0 flex-1 ${boundedDraftContent ? "overflow-hidden" : "max-[820px]:pb-[76px]"}`}>
+            <main className={`shell-content min-h-0 min-w-0 flex-1 ${boundedDraftContent ? "overflow-hidden" : ""} ${!boundedDraftContent || sealedOpening ? "max-[820px]:pb-[76px]" : ""}`}>
               {/* Above the Suspense boundary, not inside it: a banner mounted
                   inside would be swapped out for the route spinner on every
                   lazy-chunk load and blink away on each navigation. */}

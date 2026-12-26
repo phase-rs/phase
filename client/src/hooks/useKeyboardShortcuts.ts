@@ -10,6 +10,7 @@ import { effectivePriorityPassingMode, selectPriorityMode } from "../stores/effe
 import { holdsFullControl } from "../stores/preferencesStore";
 import { useUiStore } from "../stores/uiStore";
 import { isInFocusScope } from "../components/ui/FocusScope";
+import { isAnswerPending } from "../game/answerPending";
 import { actionsEqual, dispatchAction, dispatchActionRun, undoLastAction } from "../game/dispatch";
 import { dispatchPassTurn } from "../game/passTurnRequest";
 import { isPassWithheld } from "../viewmodel/passAdmission";
@@ -168,6 +169,15 @@ export function useKeyboardShortcuts({
       if (e.repeat && press && !press.game) return;
       // Capture already cancelled any native activation of a held key.
       if (suppressedKeys.has(code)) return;
+
+      // A dialog's answer is in flight: these keys reach no game shortcut. A
+      // focused control still gets them, so Enter and Space are not recorded
+      // as suppressed (that would cancel Space's click on release). Their
+      // repeats are already held back; Escape's must be recorded.
+      if ((e.key === "Escape" || isActivationKey(e.key)) && isAnswerPending()) {
+        if (e.key === "Escape") suppressedKeys.add(code);
+        return;
+      }
 
       // Nested dialog/stack controls must not also invoke global game shortcuts. A stack
       // ability's callout is portaled to <body>, outside its entry, so it is named too.
