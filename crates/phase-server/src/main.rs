@@ -61002,6 +61002,7 @@ mod auto_pass_refusal_wire_tests {
         use engine::types::interaction::InteractionSubmission;
         use engine::types::player::PlayerId;
         struct Server<'a> {
+            manager: SharedState,
             session: &'a mut GameSession,
             tokens: Vec<String>,
             db: &'a engine::database::card_db::CardDatabase,
@@ -61009,6 +61010,59 @@ mod auto_pass_refusal_wire_tests {
         impl transport::Transport for Server<'_> {
             fn install(&mut self, state: GameState) {
                 self.session.state = state;
+            }
+            fn reconnect(&mut self, seat: PlayerId) {
+                use futures_util::FutureExt;
+
+                let (before, original) = sent_frame(&self.session.state, seat);
+                let now = Instant::now();
+                self.manager.try_lock().unwrap().record_disconnect(
+                    &self.session.game_code,
+                    seat,
+                    now,
+                );
+                self.session.mark_disconnected_at(seat, now);
+                assert!(!self.session.connected[usize::from(seat.0)]);
+                let token = &self.tokens[usize::from(seat.0)];
+                // The test owns the registry, so admission cannot wait on its lock.
+                reconnect_seat_while_session_locked(
+                    &self.manager,
+                    self.session,
+                    token,
+                    Instant::now(),
+                )
+                .now_or_never()
+                .expect("uncontended registry")
+                .unwrap();
+                assert!(self.session.connected[usize::from(seat.0)]);
+                let player = self.session.player_for_token(token).unwrap();
+                let outcome = self.session.run_ai();
+                let decision = game_started_decision(self.session, &outcome);
+                let message =
+                    build_game_started_message(self.session, &decision, player, None, Vec::new());
+                let wire = serde_json::to_value(message).unwrap();
+                assert_eq!(wire["type"], "GameStarted");
+                let data = &wire["data"];
+                assert_eq!(data["your_player"], serde_json::json!(seat));
+                let derived: DerivedViews =
+                    serde_json::from_value(data["derived"].clone()).unwrap();
+                let prompt = derived
+                    .choice_presentation
+                    .expect("reconnected actor's offer");
+                let expected = original.choice_presentation.unwrap();
+                assert_eq!(prompt.interaction_id, expected.interaction_id);
+                assert_eq!(prompt, expected);
+                let interaction: engine::types::interaction::ViewerInteraction =
+                    serde_json::from_value(data["viewer_interaction"].clone()).unwrap();
+                assert!(interaction.can_submit);
+                assert_eq!(
+                    Some(&interaction.opportunities[0].interaction_id),
+                    prompt.interaction_id.as_ref()
+                );
+                assert_eq!(
+                    data["viewer_interaction"],
+                    before["data"]["viewer_interaction"]
+                );
             }
             fn state(&self) -> GameState {
                 self.session.state.clone()
@@ -61080,6 +61134,7 @@ mod auto_pass_refusal_wire_tests {
             );
         }
         let mut host = Server {
+            manager: Arc::new(Mutex::new(manager)),
             session: &mut session,
             tokens,
             db: &db,
