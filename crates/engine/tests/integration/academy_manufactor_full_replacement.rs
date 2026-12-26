@@ -18,7 +18,7 @@
 //!   once per event, and preserve creating-instruction riders.
 //! - CR 616.1 + CR 616.1b + CR 616.1f: replacement ordering (controller redirect
 //!   before unrestricted; affected player orders non-commuting replacements).
-//! - CR 702.20a: vigilance static grant ("Artifact creatures you control have
+//! - CR 611.3a + CR 613.1f: vigilance static grant ("Artifact creatures you control have
 //!   vigilance") applies to Vraska's Sculpture Treasure but NOT to replaced
 //!   noncreature Treasure/Clue/Food tokens.
 //! - CR 707.2: copying an object acquires its copiable values; under CR 614.6
@@ -133,7 +133,7 @@ fn assert_predefined_noncreature_artifact_token(token: &GameObject, expected_sub
     assert_eq!(token.toughness(Reader::Outside), None);
     assert!(
         !token.has_keyword(&Keyword::Vigilance),
-        "CR 702.20a: noncreature {expected_subtype} must not get vigilance from Vraska"
+        "CR 611.3a + CR 613.1f: noncreature {expected_subtype} must not get vigilance from Vraska"
     );
     assert!(
         token
@@ -184,7 +184,7 @@ fn choose_order_and_settle(runner: &mut GameRunner, expected_sources: [&str; 2],
 // VM-1: Vraska, Soul of Stone + Academy Manufactor (and siblings)
 // ---------------------------------------------------------------------------
 
-/// VM-1a (CR 614.1a + CR 614.6 + CR 111.10a/b/f + CR 702.20a): Vraska's
+/// VM-1a (CR 614.1a + CR 614.6 + CR 111.10a/b/f + CR 611.3a + CR 613.1f): Vraska's
 /// noncreature-spell trigger creating a 1/1 Sculpture Treasure artifact
 /// creature token is fully replaced by Academy Manufactor with 1 predefined
 /// Clue, 1 predefined Food, and 1 predefined Treasure — none is a creature,
@@ -231,7 +231,7 @@ fn vraska_sculpture_treasure_replaced_by_noncreature_clue_food_treasure() {
     }
 }
 
-/// VM-1b (Positive reach-guard for VM-1a; CR 702.20a): Vraska WITHOUT Academy
+/// VM-1b (Positive reach-guard for VM-1a; CR 611.3a + CR 613.1f): Vraska WITHOUT Academy
 /// Manufactor creates a 1/1 Sculpture Treasure artifact creature token that
 /// receives vigilance from Vraska's static ability.
 #[test]
@@ -264,7 +264,7 @@ fn vraska_alone_creates_1_1_sculpture_treasure_creature_with_vigilance() {
     assert_eq!(token.toughness(Reader::Outside), Some(1));
     assert!(
         token.has_keyword(&Keyword::Vigilance),
-        "CR 702.20a: Vraska's static grants vigilance to artifact creatures you control"
+        "CR 611.3a + CR 613.1f: Vraska's static grants vigilance to artifact creatures you control"
     );
 }
 
