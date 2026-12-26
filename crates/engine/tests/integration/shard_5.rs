@@ -218,6 +218,7 @@ mod sorcery_timing_queries;
 mod sothera_supervoid_edict_reanimate;
 mod soul_scar_mage_damage_to_counters;
 mod soul_tether_heartwood_token;
+mod source_anaphor_delayed_trigger;
 mod source_counter_gate_anaphor_8549;
 mod source_named_then_pronoun_anaphor;
 mod source_scoped_loyalty_grant;
