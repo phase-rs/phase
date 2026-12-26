@@ -277,6 +277,7 @@ mod krark_thumb_coin_flip;
 mod krark_thumb_multiple_coin_flip_replacements;
 mod krarks_thumb_printed_card;
 mod kroxa_titan_nonland_discard_life_loss;
+mod kumenas_awakening_instead_only;
 mod kutzils_flanker_mode_one_counter;
 mod kwain_drew_this_way_gains_life;
 mod kylox_voltstrider;

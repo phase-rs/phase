@@ -7461,7 +7461,11 @@ fn split_forward_instead_clause(text: &str) -> Option<(String, String, InsteadCl
             InsteadClauseOrder::ForwardTrailingInstead,
         )
     } else if let Some((_, rest)) = nom_on_lower(trimmed_body, &trimmed_lower, |i| {
-        value((), tag("instead ")).parse(i)
+        // CR 608.2c + CR 614.15: "instead only you draw a card" (Kumena's Awakening) and
+        // "instead only creatures your opponents control get -2/-2" (Golden Demise). The
+        // override already replaces the whole instruction (CR 614.6), so "only" restates
+        // that and is part of the marker.
+        value((), (tag("instead "), opt(tag("only ")))).parse(i)
     }) {
         (
             rest.trim().to_string(),
@@ -19741,6 +19745,72 @@ mod tests {
             inner.as_ref(),
             AbilityCondition::Or { conditions } if conditions.len() == 2
         ));
+    }
+
+    /// CR 608.2c + CR 614.15: "instead only <subject>" keeps the override's subject
+    /// (Kumena's Awakening, Golden Demise); Vona's Hunger is the sibling without "only".
+    #[test]
+    fn leading_instead_only_keeps_the_override_subject() {
+        let parse = |text: &str| {
+            let InsteadLowering::Branch(def) = try_parse_generic_instead_clause(
+                text,
+                AbilityKind::Spell,
+                &mut ParseContext::default(),
+                false,
+                None,
+            ) else {
+                panic!("instead clause must lower to a conditional branch: {text}");
+            };
+            assert!(
+                matches!(
+                    &def.condition,
+                    Some(AbilityCondition::ConditionInstead { inner })
+                        if matches!(**inner, AbilityCondition::HasCityBlessing)
+                ),
+                "got {:?}",
+                def.condition
+            );
+            def
+        };
+
+        let kumena = parse("If you have the city's blessing, instead only you draw a card.");
+        assert!(
+            matches!(
+                &*kumena.effect,
+                Effect::Draw {
+                    count: QuantityExpr::Fixed { value: 1 },
+                    target: TargetFilter::Controller,
+                }
+            ),
+            "got {:?}",
+            kumena.effect
+        );
+        assert_eq!(kumena.player_scope, None);
+
+        let demise = parse(
+            "If you have the city's blessing, instead only creatures your opponents control get -2/-2 until end of turn.",
+        );
+        let Effect::PumpAll {
+            power: crate::types::ability::PtValue::Fixed(-2),
+            toughness: crate::types::ability::PtValue::Fixed(-2),
+            target: TargetFilter::Typed(filter),
+        } = &*demise.effect
+        else {
+            panic!("expected a -2/-2 PumpAll, got {:?}", demise.effect);
+        };
+        assert!(filter.type_filters.contains(&TypeFilter::Creature));
+        assert_eq!(filter.controller, Some(ControllerRef::Opponent));
+        assert_eq!(demise.duration, Some(Duration::UntilEndOfTurn));
+
+        let vona = parse(
+            "If you have the city's blessing, instead each opponent sacrifices half the creatures they control of their choice, rounded up.",
+        );
+        assert!(
+            matches!(&*vona.effect, Effect::Sacrifice { .. }),
+            "got {:?}",
+            vona.effect
+        );
+        assert_eq!(vona.player_scope, Some(PlayerFilter::Opponent));
     }
 
     /// CR 201.5 + CR 608.2c: `body_pronoun_override` applies strictly to the
