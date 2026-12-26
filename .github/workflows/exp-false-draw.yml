@@ -1,0 +1,49 @@
+# Throwaway; never merge.
+name: Experiment - false-draw tests
+on:
+  push:
+    branches: [exp/false-draw-tests]
+permissions:
+  contents: read
+jobs:
+  run:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: step0
+            cmd: |
+              git checkout -q HEAD~2 -- crates
+              git apply .github/exp/step0.patch
+              cargo nextest run -p phase-engine --features phase-engine/test-support --test integration -E 'test(/step0_/)' --no-capture --no-fail-fast
+          - name: candidate
+            cmd: |
+              cargo nextest run --profile ci --no-fail-fast -p phase-engine --features proptest --lib --tests -E 'test(/mandatory_loop_draws|loop_shortcut|interaction_contract|loop_counter_growth|play_trace|period_confirm|resource::|game::engine::|census/)' --status-level all
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 3
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
+        with:
+          cache: false
+          rustflags: ""
+      - uses: taiki-e/install-action@b80e2bb2635f28eb98b9fce1e2f0887e1535c6b2 # v2.90.0
+        with:
+          tool: cargo-nextest
+      - name: Run
+        env:
+          CARGO_INCREMENTAL: "0"
+          PROPTEST_CASES: "32"
+        run: |
+          mkdir -p /tmp/out
+          set -o pipefail
+          { ${{ matrix.cmd }}
+          } 2>&1 | tee /tmp/out/log.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: fd-${{ matrix.name }}
+          path: /tmp/out

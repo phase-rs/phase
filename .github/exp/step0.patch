@@ -1,0 +1,301 @@
+diff --git a/crates/engine/src/game/engine.rs b/crates/engine/src/game/engine.rs
+index e83a9a42a521..a6a5b9dc8a28 100644
+--- a/crates/engine/src/game/engine.rs
++++ b/crates/engine/src/game/engine.rs
+@@ -4395,6 +4395,33 @@ fn mandatory_outcome(
+         None => {
+             let proof = std::cell::OnceCell::new();
+             let decision = decide_mandatory_span(state, span, &proof);
++            // Step 0 probe: with STEP0_HOLD set, a draw is refused so the loop's later cycles are
++            // read as well.
++            let decision = match decision {
++                MandatoryDecision::Keep(Witnessed::Declared) => {
++                    let held = std::env::var_os("STEP0_HOLD").is_some();
++                    eprintln!(
++                        "STEP0 DRAW span={}..{} p1_life={} held_back={held}",
++                        span.start, span.end, state.players[1].life
++                    );
++                    MandatoryDecision::Keep(if held {
++                        Witnessed::Refused
++                    } else {
++                        Witnessed::Declared
++                    })
++                }
++                decision => {
++                    let verdict = match &decision {
++                        MandatoryDecision::Won { winner, .. } => format!("won by {winner:?}"),
++                        MandatoryDecision::Keep(Witnessed::Offered { count, .. }) => {
++                            format!("offered {count:?}")
++                        }
++                        MandatoryDecision::Keep(kept) => format!("{kept:?}"),
++                    };
++                    eprintln!("STEP0 verdict span={}..{} {verdict}", span.start, span.end);
++                    decision
++                }
++            };
+             if let Some(&(outcomes, proof)) = proof.get() {
+                 super::play_trace::note_order_proof(state, span.start, outcomes, proof);
+             }
+diff --git a/crates/engine/src/game/period_confirm.rs b/crates/engine/src/game/period_confirm.rs
+index 098f0a3b1a86..bf27e5505026 100644
+--- a/crates/engine/src/game/period_confirm.rs
++++ b/crates/engine/src/game/period_confirm.rs
+@@ -6401,6 +6401,19 @@ pub(crate) enum ReadOn {
+     Holder,
+ }
+ 
++/// Step 0 probe: P1's life, and the counters on each permanent P1 controls.
++fn step0_board(state: &GameState) -> String {
++    let counters: Vec<String> = state
++        .battlefield
++        .iter()
++        .filter_map(|id| state.objects.get(id))
++        .filter(|object| object.controller == PlayerId(1))
++        .filter(|object| !object.counters(Reader::Outside).is_empty())
++        .map(|object| format!("{}={:?}", object.name, object.counters(Reader::Outside)))
++        .collect();
++    format!("{} {}", state.players[1].life, counters.join(","))
++}
++
+ /// The mandatory span `span` replayed for two cycles from `frame` on the board `on` names. On
+ /// `ReadOn::Game` it is the engine's reading, on that view, whose draw or win no player declares
+ /// (CR 104.4b, CR 104.2a, CR 732.4) and where an out in any player's hand that is legal only
+@@ -6447,7 +6460,7 @@ pub(crate) fn mandatory_reading(
+         .map(|viewer| &crate::game::visibility::hidden_from(&replay, *viewer) & &blanked)
+         .collect();
+     let mut lead = Vec::new();
+-    replay_cycle(
++    let performed = replay_cycle(
+         &mut replay,
+         &items,
+         &end,
+@@ -6455,6 +6468,12 @@ pub(crate) fn mandatory_reading(
+         Some(&mut lead),
+         &mut Vec::new(),
+     )
++    .map_err(|refusal| {
++        eprintln!(
++            "STEP0 reading {on:?} span={}..{} first cycle refused: {refusal:?}",
++            span.start, span.end
++        );
++    })
+     .ok()?;
+     let s1 = replay.clone();
+     let mut frames = Vec::new();
+@@ -6468,6 +6487,37 @@ pub(crate) fn mandatory_reading(
+         &mut events,
+         None,
+     );
++    let live = play_trace::span_entries(frame, span)?
++        .iter()
++        .skip(span.start)
++        .take(span.end - span.start)
++        .filter(|entry| matches!(entry.kind, EntryKind::Resolution { .. }))
++        .count();
++    eprintln!(
++        "STEP0 reading {on:?} span={}..{} lead={} frames={} same_length={} replayed_abilities={} \
++         live_resolutions={} same_count={} second={second:?} p1_life={}",
++        span.start,
++        span.end,
++        lead.len(),
++        frames.len(),
++        lead.len() == frames.len(),
++        performed.len(),
++        live,
++        performed.len() == live,
++        step0_board(frame),
++    );
++    eprintln!(
++        "STEP0   lead   {}",
++        lead.iter().map(step0_board).collect::<Vec<_>>().join(" | ")
++    );
++    eprintln!(
++        "STEP0   frames {}",
++        frames
++            .iter()
++            .map(step0_board)
++            .collect::<Vec<_>>()
++            .join(" | ")
++    );
+     // CR 104.2a + CR 704.5c + CR 800.4a: a second cycle performed without coming round (its
+     // holder won or left in it, or another seat left) is read as far as it went.
+     if !second.performed() {
+diff --git a/crates/engine/tests/integration/mandatory_loop_draws.rs b/crates/engine/tests/integration/mandatory_loop_draws.rs
+index caf2dee76348..ffa5aa567eb9 100644
+--- a/crates/engine/tests/integration/mandatory_loop_draws.rs
++++ b/crates/engine/tests/integration/mandatory_loop_draws.rs
+@@ -158,6 +158,7 @@ struct Board {
+     p0_cards: &'static [&'static str],
+     /// Real cards on P1's battlefield; Grief Tyrant enters with its four -1/-1 counters.
+     p1_cards: &'static [&'static str],
++    p1_hand: &'static [&'static str],
+     /// Creatures on P1's battlefield built from their verbatim Oracle text: name, power,
+     /// toughness, text.
+     p1_from_oracle: &'static [(&'static str, i32, i32, &'static str)],
+@@ -401,6 +402,9 @@ fn build(board: Board, mode: LoopDetectionMode) -> Option<Built> {
+             scenario.add_real_card(seat, name, Zone::Battlefield, db);
+         }
+     }
++    for &name in board.p1_hand {
++        scenario.add_real_card(P1, name, Zone::Hand, db);
++    }
+     for &(name, power, toughness, text) in board.p1_from_oracle {
+         scenario.add_creature_from_oracle(P1, name, power, toughness, text);
+     }
+@@ -851,6 +855,7 @@ const PLAIN: Board = Board {
+     lumberknot: false,
+     p0_cards: &[],
+     p1_cards: &[],
++    p1_hand: &[],
+     p1_from_oracle: &[],
+     p1_token: None,
+     p1_bears: false,
+@@ -8827,3 +8832,148 @@ fn a_face_down_command_zone_card_is_an_out_only_when_its_owner_may_turn_it_up()
+     };
+     assert_p0_sent_the_same(&legs, OFFERED_WITHOUT_END);
+ }
++
++/// Step 0 probe: drives each named board as the plan lays it, as the engine stands and with its
++/// draws held back, printing what it reads. It asserts nothing.
++fn step0(row: &str, board: Board, seed: Option<u32>, beats: usize) {
++    for (mode, hold) in [
++        (LoopDetectionMode::Interactive, false),
++        (LoopDetectionMode::Interactive, true),
++        (LoopDetectionMode::Off, false),
++    ] {
++        // SAFETY: nextest runs each test in its own process, on one thread.
++        unsafe {
++            if hold {
++                std::env::set_var("STEP0_HOLD", "1");
++            } else {
++                std::env::remove_var("STEP0_HOLD");
++            }
++        }
++        eprintln!("STEP0 ==== {row} mode={mode:?} hold={hold}");
++        let Some(mut built) = build(board, mode) else {
++            eprintln!("STEP0 {row}: no card data");
++            return;
++        };
++        if let Some(seed) = seed {
++            let state = built.runner.state_mut();
++            let nine_lives = owned_in(state, P1, "Nine Lives", Zone::Battlefield);
++            state
++                .objects
++                .get_mut(&nine_lives)
++                .expect("Nine Lives")
++                .counters_mut(Reader::Outside)
++                .insert(CounterType::Generic("incarnation".to_string()), seed);
++        }
++        let mut last = String::new();
++        let mut beat = 0;
++        let run = drive_built(built, board, Drive::Pass, beats, |state, _| {
++            let counters: Vec<String> = (state.battlefield.iter())
++                .map(|id| &state.objects[id])
++                .filter(|object| object.controller == P1)
++                .filter(|object| !object.counters(Reader::Outside).is_empty())
++                .map(|object| format!("{}={:?}", object.name, object.counters(Reader::Outside)))
++                .collect();
++            let now = format!("p1_life={} {}", state.players[1].life, counters.join(","));
++            if now != last {
++                eprintln!("STEP0 {row} beat={beat} {now}");
++                last = now;
++            }
++            beat += 1;
++        });
++        eprintln!(
++            "STEP0 RESULT {row} mode={mode:?} hold={hold} terminal={:?} p1_life={} {last}",
++            run.terminal,
++            run.life(P1)
++        );
++    }
++}
++
++#[test]
++fn step0_m1_nine_lives() {
++    let board = Board {
++        p0_cards: &["Gibbering Fiend"],
++        p1_cards: &["Nine Lives"],
++        first: Some("Gibbering Fiend"),
++        ..PLAIN
++    };
++    step0("M1", board, Some(4), 90);
++}
++
++#[test]
++fn step0_m3_transcendence() {
++    let board = Board {
++        soul_warden: Some(P1),
++        p1_cards: &["Transcendence"],
++        p1_life: 15,
++        ..PLAIN
++    };
++    step0("M3", board, None, 90);
++}
++
++#[test]
++fn step0_m4_serra_ascendant() {
++    let board = Board {
++        soul_warden: Some(P1),
++        p1_cards: &["Serra Ascendant"],
++        p1_life: 26,
++        ..PLAIN
++    };
++    step0("M4", board, None, 90);
++}
++
++#[test]
++fn step0_m5b_prize_pig() {
++    let board = Board {
++        soul_warden: Some(P1),
++        p1_cards: &["Prize Pig"],
++        ..PLAIN
++    };
++    step0("M5b", board, None, 130);
++}
++
++#[test]
++fn step0_m10_phial_of_galadriel() {
++    let board = Board {
++        soul_warden: Some(P1),
++        p1_cards: &["Phial of Galadriel"],
++        p1_life: 1,
++        ..PLAIN
++    };
++    step0("M10", board, None, 90);
++}
++
++#[test]
++fn step0_m8_avatar_of_hope_and_swamp() {
++    let leg = |hand: &'static [&'static str]| {
++        let board = Board {
++            soul_warden: Some(P1),
++            p1_life: 1,
++            p1_hand: hand,
++            ..PLAIN
++        };
++        (board, &no_setup as &dyn Fn(&mut GameState))
++    };
++    let Some(legs) = p0_frames([leg(&["Avatar of Hope"]), leg(&["Swamp"])]) else {
++        eprintln!("STEP0 M8: no card data");
++        return;
++    };
++    for ((run, frames), hand) in legs.iter().zip(["Avatar of Hope", "Swamp"]) {
++        eprintln!(
++            "STEP0 RESULT M8 hand={hand} terminal={:?} p1_life={} frames={}",
++            run.terminal,
++            run.life(P1),
++            frames.len()
++        );
++    }
++    let differing: Vec<_> = (legs[0].1.iter().zip(&legs[1].1).enumerate())
++        .filter(|(_, (sent, other))| !sent.differs(other).is_empty())
++        .map(|(frame, (sent, other))| (frame, sent.differs(other)))
++        .collect();
++    eprintln!("STEP0 RESULT M8 frames P0 is sent that differ: {differing:?}");
++    let state = legs[0].0.state();
++    let avatar = owned_in(state, P1, "Avatar of Hope", Zone::Hand);
++    let read = engine::analysis::resource::functioning_comparator_seats_for_tests(state)
++        .iter()
++        .any(|(source, _)| *source == avatar);
++    eprintln!("STEP0 RESULT M8 the Avatar's condition is read in hand: {read}");
++}
