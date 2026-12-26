@@ -1,8 +1,18 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 import { PoolPanel } from "../PoolPanel";
-import type { DraftPlayerView } from "../../../adapter/draft-adapter";
+import type { DraftPlayerView, DraftWorkspaceDeckRequest } from "../../../adapter/draft-adapter";
+import { analyzeWorkspaceDeckFake } from "../../../test/helpers/draftWorkspaceEngineFake";
+
+const engine = vi.hoisted(() => ({
+  analyzeWorkspaceDeck: vi.fn(),
+}));
+engine.analyzeWorkspaceDeck.mockImplementation(analyzeWorkspaceDeckFake);
+vi.mock("../../../adapter/draft-adapter", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../../adapter/draft-adapter")>(),
+  analyzeWorkspaceDeck: (request: DraftWorkspaceDeckRequest) => engine.analyzeWorkspaceDeck(request),
+}));
 
 // The panel reads its disclosure state from the store, so the collapsed
 // sibling below is driven through the same authority production uses.
@@ -69,6 +79,8 @@ describe("PoolPanel — CR 903.13e granted filler", () => {
   afterEach(() => {
     cleanup();
     storeState.poolPanelOpen = true;
+    engine.analyzeWorkspaceDeck.mockReset();
+    engine.analyzeWorkspaceDeck.mockImplementation(analyzeWorkspaceDeckFake);
   });
 
   /**
@@ -142,5 +154,36 @@ describe("PoolPanel — CR 903.13e granted filler", () => {
     // Reach-guard: the collapsed header still renders.
     expect(screen.getByText("1 card drafted")).toBeInTheDocument();
     expect(screen.queryByText(GRANTED)).toBeNull();
+    expect(screen.queryByRole("region", { name: "Your picks" })).toBeNull();
+  });
+
+  it("renders engine-backed curve and statistics for the panel pool and inside the Stats dialog", async () => {
+    engine.analyzeWorkspaceDeck.mockImplementation(analyzeWorkspaceDeckFake);
+
+    render(<PoolPanel view={TEST_VIEW} />);
+
+    const summary = screen.getByRole("region", { name: "Your picks" });
+    expect(summary).toBeInTheDocument();
+
+    // Verify the real pool feeds workspace analysis and its resolved stats appear in the summary.
+    await waitFor(() => {
+      expect(summary.querySelector('[data-picks-type="creatures"] dd')).toHaveTextContent("1");
+      expect(summary.querySelector("[data-picks-avg-mv]")).toHaveTextContent("3.0");
+      expect(summary.querySelector('[data-mana-curve-meter="3"]')).toHaveAttribute("aria-valuenow", "1");
+    });
+    expect(engine.analyzeWorkspaceDeck).toHaveBeenCalledWith({
+      physical_deck: TEST_VIEW.pool,
+      virtual_deck: [],
+      authorized_addition_names: [],
+    } satisfies DraftWorkspaceDeckRequest);
+    expect(summary.querySelector('[data-picks-color="blue"]')).toHaveAttribute("aria-label", "Blue: 1");
+
+    // Opening Stats renders values from the same engine analysis response.
+    fireEvent.click(screen.getByRole("button", { name: "Stats" }));
+    const dialog = screen.getByRole("dialog", { name: "Pick statistics" });
+    expect(within(dialog).getByText("Average Mana Cost")).toBeInTheDocument();
+    expect(within(dialog).getByText("3.00")).toBeInTheDocument();
+    expect(within(dialog).getByText("Creature")).toBeInTheDocument();
+    expect(dialog.querySelector('[data-mana-curve-meter="3"]')).toHaveAttribute("aria-valuenow", "1");
   });
 });

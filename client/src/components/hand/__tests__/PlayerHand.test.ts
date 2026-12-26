@@ -500,6 +500,7 @@ describe("handHoldPatchGeometry", () => {
   function buildFan(
     cards: Array<[marginLeft: string, kind: FanCardKind]>,
     fromStripLeft?: (strip: number) => number,
+    leaving: number[] = [],
   ): Array<{ left: number; width: number }> {
     const bar = document.createElement("div");
     bar.setAttribute("data-player-bar-layout", "");
@@ -514,6 +515,7 @@ describe("handHoldPatchGeometry", () => {
       const strip = CARD_WIDTH
         + Math.min(0, index + 1 < cards.length ? Number.parseFloat(cards[index + 1][0]) || 0 : 0);
       const layer = document.createElement("div");
+      if (leaving.includes(index)) layer.setAttribute("inert", "");
       const left = layerLeft;
       layerLeft += CARD_WIDTH + margin;
       layer.getBoundingClientRect = () => rect(left, 0, CARD_WIDTH + margin, 400);
@@ -563,6 +565,10 @@ describe("handHoldPatchGeometry", () => {
       { left: -77, width: 60 },
       { left: -77, width: CARD_WIDTH },
     ]);
+  });
+
+  it("keeps the whole card while the only card after it is leaving", () => {
+    expect(buildFan([["0px", "hand"], ["-77px", "hand"]], undefined, [1])[0]).toEqual({ left: 0, width: CARD_WIDTH });
   });
 
   it("reads the next wing or companion as the covering card", () => {
