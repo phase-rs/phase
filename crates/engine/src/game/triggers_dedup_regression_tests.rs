@@ -4041,6 +4041,7 @@ fn owner_collected_filter_never_drops_non_zone_change_events() {
     let mut state = setup();
     let zone_change = zone_change_event(ObjectId(7));
     let life = GameEvent::LifeChanged {
+        position: Default::default(),
         player_id: PlayerId(0),
         amount: -1,
         new_total: crate::types::events::LifeTotalReading::default(),
