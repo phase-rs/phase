@@ -1,3 +1,5 @@
+use std::collections::{BTreeMap, HashSet};
+
 use engine::types::player::PlayerId;
 use serde::{Deserialize, Serialize};
 
@@ -908,6 +910,76 @@ pub struct SharedStackDecisionView {
     pub refusal: Option<SharedStackRefusal>,
 }
 
+/// Engine-authoritative visibility state for [`DraftLogView`].
+///
+/// Published directly by `draft_log_for_player` so display surfaces never infer
+/// hidden seats from `seats.len()` (which misclassifies a completed session
+/// whose pre-feature snapshot recorded only one seat's final pick).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DraftLogVisibility {
+    /// Only the viewer's own seat is exposed until the draft session completes.
+    OwnSeatUntilComplete,
+    /// Only the viewer's own seat is exposed because post-draft multiplayer
+    /// play occurs outside the draft session (e.g. Commander Draft), so
+    /// opponents' picks must stay hidden rather than leaking before that game.
+    OwnSeatOnly,
+    /// Every seat with recorded picks is exposed.
+    AllSeats,
+}
+
+/// One card inside a recorded pack snapshot in [`DraftLogPickView`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftLogPackCardView {
+    pub instance_id: String,
+    pub picked: bool,
+}
+
+/// One display-ready pick step projected inside [`DraftLogPackGroupView`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftLogPickView {
+    pub pack_number: u8,
+    pub pick_number: u8,
+    /// Every card present in the pack before this pick, in pack order,
+    /// annotated with whether this seat picked it on this step.
+    pub pack_cards: Vec<DraftLogPackCardView>,
+    /// Instance IDs picked on this step, in pick order.
+    pub picked_instance_ids: Vec<String>,
+}
+
+/// One pack's picks for a seat, grouped by `pack_number` in encounter order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftLogPackGroupView {
+    pub pack_number: u8,
+    pub picks: Vec<DraftLogPickView>,
+}
+
+/// One seat's recorded pick history exposed in [`DraftLogView`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeatDraftLogView {
+    pub seat_index: u8,
+    pub packs: Vec<DraftLogPackGroupView>,
+}
+
+/// Engine-projected pick history for a player view.
+///
+/// Visibility rule (single authority in `draft_log_visibility` / `draft_log_for_player`):
+/// - For procedures with `DraftLaunchCapability::CommanderMultiplayer`,
+///   `DraftStatus::Complete` is reached before the multiplayer Commander game
+///   begins, so `visibility` stays `OwnSeatOnly` and `seats` exposes ONLY the
+///   viewer's own seat.
+/// - For all other multi-seat procedures, `visibility` is
+///   `OwnSeatUntilComplete` before `DraftStatus::Complete` (exposing ONLY the
+///   viewer's own seat) and `AllSeats` at `DraftStatus::Complete` (exposing
+///   every seat with recorded picks).
+/// - `cards` contains metadata ONLY for instance IDs referenced by visible
+///   entries in `seats` — never any unseen card.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftLogView {
+    pub visibility: DraftLogVisibility,
+    pub seats: Vec<SeatDraftLogView>,
+    pub cards: BTreeMap<String, DraftCardInstance>,
+}
+
 /// Filtered draft state for a specific player. Built from scratch (not a reference
 /// into DraftSession) to prevent accidental hidden state leakage.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1134,6 +1206,16 @@ pub struct DraftPlayerView {
     /// apply it as they do at a physical table, and the UI says so in words.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub play_first_chooser: Option<u8>,
+    /// Pick-by-pick draft log visible to this player.
+    ///
+    /// Before `DraftStatus::Complete`, contains only the viewer's own recorded
+    /// picks so no hidden information leaks during play. Once
+    /// `DraftStatus::Complete`, contains every seat with recorded picks, except
+    /// in Commander Draft, where it still contains only the viewer's.
+    /// `None` when no visible picks exist (Lobby, Sealed, Winston, before Pick 1,
+    /// or pre-log snapshots).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft_log: Option<DraftLogView>,
 }
 
 /// Re-export view-facing types from `types` for convenience.
@@ -1863,7 +1945,166 @@ pub fn filter_for_player(session: &DraftSession, seat_index: u8) -> DraftPlayerV
         match_config: session.kind.match_config(),
         shared_stack: shared_stack_view_for(session, is_drafting, Some(seat_index)),
         play_first_chooser: play_first_chooser(session),
+        draft_log: draft_log_for_player(session, seat_index),
     }
+}
+
+/// Engine-authoritative visibility for `DraftPlayerView::draft_log`.
+///
+/// Exhaustive over [`DraftLaunchCapability`] and [`DraftStatus`] so any new
+/// capability or status requires an explicit information-hiding decision.
+/// Procedures with `CommanderMultiplayer` reach `DraftStatus::Complete` before
+/// the multiplayer Commander game begins, so opponents' picks stay hidden
+/// (`OwnSeatOnly`) instead of leaking before play.
+fn draft_log_visibility(session: &DraftSession) -> DraftLogVisibility {
+    if session.seats.len() <= 1 {
+        return DraftLogVisibility::AllSeats;
+    }
+    match session.kind.procedure().launch_capability() {
+        DraftLaunchCapability::CommanderMultiplayer => DraftLogVisibility::OwnSeatOnly,
+        DraftLaunchCapability::None => match session.status {
+            DraftStatus::Complete => DraftLogVisibility::AllSeats,
+            DraftStatus::Lobby
+            | DraftStatus::Drafting
+            | DraftStatus::Review
+            | DraftStatus::Paused
+            | DraftStatus::Deckbuilding
+            | DraftStatus::Pairing
+            | DraftStatus::MatchInProgress
+            | DraftStatus::RoundComplete
+            | DraftStatus::Abandoned => DraftLogVisibility::OwnSeatUntilComplete,
+        },
+    }
+}
+
+fn project_seat_draft_log(seat_index: u8, entries: &[DraftPickLogEntry]) -> SeatDraftLogView {
+    let mut packs: Vec<DraftLogPackGroupView> = Vec::new();
+    for entry in entries {
+        let pack_cards = entry
+            .pack_instance_ids
+            .iter()
+            .map(|instance_id| DraftLogPackCardView {
+                instance_id: instance_id.clone(),
+                picked: entry.picked_instance_ids.iter().any(|id| id == instance_id),
+            })
+            .collect();
+        let pick_view = DraftLogPickView {
+            pack_number: entry.pack_number,
+            pick_number: entry.pick_number,
+            pack_cards,
+            picked_instance_ids: entry.picked_instance_ids.clone(),
+        };
+        if let Some(group) = packs
+            .iter_mut()
+            .find(|group| group.pack_number == entry.pack_number)
+        {
+            group.picks.push(pick_view);
+        } else {
+            packs.push(DraftLogPackGroupView {
+                pack_number: entry.pack_number,
+                picks: vec![pick_view],
+            });
+        }
+    }
+    SeatDraftLogView { seat_index, packs }
+}
+
+fn draft_log_for_player(session: &DraftSession, seat_index: u8) -> Option<DraftLogView> {
+    if session.pick_log.is_empty() {
+        return None;
+    }
+
+    let visibility = draft_log_visibility(session);
+    let seats: Vec<SeatDraftLogView> = match visibility {
+        DraftLogVisibility::AllSeats => session
+            .pick_log
+            .iter()
+            .enumerate()
+            .take(session.seats.len())
+            .filter(|(_, picks)| !picks.is_empty())
+            .filter_map(|(idx, picks)| {
+                u8::try_from(idx)
+                    .ok()
+                    .map(|idx| project_seat_draft_log(idx, picks))
+            })
+            .collect(),
+        DraftLogVisibility::OwnSeatUntilComplete | DraftLogVisibility::OwnSeatOnly => session
+            .pick_log
+            .get(usize::from(seat_index))
+            .filter(|picks| !picks.is_empty())
+            .map(|picks| vec![project_seat_draft_log(seat_index, picks)])
+            .unwrap_or_default(),
+    };
+
+    if seats.is_empty() {
+        return None;
+    }
+
+    let referenced_ids: HashSet<&str> = seats
+        .iter()
+        .flat_map(|seat| seat.packs.iter())
+        .flat_map(|group| group.picks.iter())
+        .flat_map(|pick| {
+            pick.pack_cards
+                .iter()
+                .map(|card| card.instance_id.as_str())
+                .chain(pick.picked_instance_ids.iter().map(String::as_str))
+        })
+        .collect();
+
+    let mut cards: BTreeMap<String, DraftCardInstance> = BTreeMap::new();
+    let all_session_cards = session
+        .pools
+        .iter()
+        .flatten()
+        .chain(
+            session
+                .current_pack
+                .iter()
+                .flatten()
+                .flat_map(|pack| pack.0.iter()),
+        )
+        .chain(
+            session
+                .packs_by_seat
+                .iter()
+                .flatten()
+                .flat_map(|pack| pack.0.iter()),
+        )
+        .chain(
+            session
+                .fifo
+                .as_ref()
+                .into_iter()
+                .flat_map(|fifo| fifo.seats.iter())
+                .flat_map(|seat| seat.queue.iter())
+                .flat_map(|queued| queued.pack.0.iter()),
+        )
+        .chain(session.removed_pick_log_cards.iter())
+        .chain(
+            session
+                .fifo
+                .as_ref()
+                .into_iter()
+                .flat_map(|fifo| fifo.cards.values().map(|prov| &prov.card)),
+        );
+
+    for card in all_session_cards {
+        if referenced_ids.contains(card.instance_id.as_str())
+            && !cards.contains_key(&card.instance_id)
+        {
+            cards.insert(card.instance_id.clone(), card.clone());
+            if cards.len() == referenced_ids.len() {
+                break;
+            }
+        }
+    }
+
+    Some(DraftLogView {
+        visibility,
+        seats,
+        cards,
+    })
 }
 
 fn face_up_draft_cards(
@@ -5673,5 +5914,387 @@ mod tests {
             .collect();
         assert_eq!(statuses, vec![PickStatus::Pending; 4]);
         assert!(!statuses.contains(&PickStatus::Waiting));
+    }
+
+    #[test]
+    fn draft_log_hides_other_seats_during_play_and_exposes_all_at_complete() {
+        let (base, _) = test_session(2);
+        let mut config = base.config;
+        config.pod_size = 2;
+        config.pack_count = 1;
+        config.cards_per_pack = 2;
+        let seats = vec![
+            DraftSeat::Human {
+                player_id: PlayerId(0),
+                display_name: "Alice".to_string(),
+            },
+            DraftSeat::Bot {
+                name: "Bot 1".to_string(),
+            },
+        ];
+        let mut session = DraftSession::new(config, seats, "LOGVIS".to_string());
+        let source = FixturePackSource {
+            set_code: "TST".to_string(),
+            cards_per_pack: 2,
+        };
+        // Lobby: no draft_log yet.
+        assert!(filter_for_player(&session, 0).draft_log.is_none());
+
+        session::apply(&mut session, DraftAction::StartDraft, Some(&source)).unwrap();
+        // Before Pick 1: still None.
+        assert!(filter_for_player(&session, 0).draft_log.is_none());
+
+        // Only seat 1 picks first — seat 0 must still get None (no leak!).
+        let seat1_card0 = session.current_pack[1].as_ref().unwrap().0[0]
+            .instance_id
+            .clone();
+        let seat1_pack0_ids: Vec<String> = session.current_pack[1]
+            .as_ref()
+            .unwrap()
+            .0
+            .iter()
+            .map(|c| c.instance_id.clone())
+            .collect();
+        session::apply(
+            &mut session,
+            DraftAction::Pick {
+                seat: 1,
+                card_instance_ids: vec![seat1_card0],
+            },
+            None,
+        )
+        .unwrap();
+        assert!(
+            filter_for_player(&session, 0).draft_log.is_none(),
+            "seat 0 has no picks yet and must not see seat 1's log"
+        );
+
+        // Seat 0 picks from its own pack — now seat 0 sees ONLY seat 0's pick and cards.
+        let seat0_pack0_ids: Vec<String> = session.current_pack[0]
+            .as_ref()
+            .unwrap()
+            .0
+            .iter()
+            .map(|c| c.instance_id.clone())
+            .collect();
+        session::apply(
+            &mut session,
+            DraftAction::Pick {
+                seat: 0,
+                card_instance_ids: vec![seat0_pack0_ids[0].clone()],
+            },
+            None,
+        )
+        .unwrap();
+
+        // Check every non-Complete status hides seat 1's log from seat 0.
+        for status in DraftStatus::ALL {
+            if status == DraftStatus::Complete {
+                continue;
+            }
+            let mut probe = session.clone();
+            probe.status = status;
+            let view = filter_for_player(&probe, 0);
+            let log = view
+                .draft_log
+                .expect("seat 0 has made a pick so its own log is visible");
+            assert_eq!(
+                log.visibility,
+                DraftLogVisibility::OwnSeatUntilComplete,
+                "status {status:?} must publish OwnSeatUntilComplete visibility"
+            );
+            assert_eq!(
+                log.seats.iter().map(|s| s.seat_index).collect::<Vec<_>>(),
+                vec![0],
+                "status {status:?} must expose only viewer's own seat"
+            );
+            let first_pack = &log.seats[0].packs[0];
+            assert_eq!(first_pack.pack_number, 0);
+            assert_eq!(first_pack.picks.len(), 1);
+            assert_eq!(
+                first_pack.picks[0].pack_cards,
+                vec![
+                    DraftLogPackCardView {
+                        instance_id: seat0_pack0_ids[0].clone(),
+                        picked: true,
+                    },
+                    DraftLogPackCardView {
+                        instance_id: seat0_pack0_ids[1].clone(),
+                        picked: false,
+                    },
+                ]
+            );
+            for seat1_only_id in &seat1_pack0_ids {
+                assert!(
+                    !log.cards.contains_key(seat1_only_id),
+                    "status {status:?} must not leak seat 1's unseen card {seat1_only_id} in cards catalog"
+                );
+            }
+            for seat0_id in &seat0_pack0_ids {
+                assert!(
+                    log.cards.contains_key(seat0_id),
+                    "seat 0's own pack card {seat0_id} must resolve"
+                );
+            }
+        }
+
+        // Complete the remaining pick, then mark Complete: all seats are exposed.
+        for seat in 0..2u8 {
+            let id = session.current_pack[usize::from(seat)].as_ref().unwrap().0[0]
+                .instance_id
+                .clone();
+            session::apply(
+                &mut session,
+                DraftAction::Pick {
+                    seat,
+                    card_instance_ids: vec![id],
+                },
+                None,
+            )
+            .unwrap();
+        }
+        assert_eq!(session.status, DraftStatus::Deckbuilding);
+        let deckbuilding_log = filter_for_player(&session, 0).draft_log.unwrap();
+        assert_eq!(
+            deckbuilding_log.visibility,
+            DraftLogVisibility::OwnSeatUntilComplete
+        );
+        assert_eq!(
+            deckbuilding_log.seats.len(),
+            1,
+            "Deckbuilding still exposes only viewer's own seat"
+        );
+
+        session.status = DraftStatus::Complete;
+        let complete_view = filter_for_player(&session, 0);
+        let complete_log = complete_view
+            .draft_log
+            .expect("Complete view exposes full pod draft_log");
+        assert_eq!(complete_log.visibility, DraftLogVisibility::AllSeats);
+        assert_eq!(
+            complete_log
+                .seats
+                .iter()
+                .map(|s| s.seat_index)
+                .collect::<Vec<_>>(),
+            vec![0, 1]
+        );
+        assert_eq!(complete_log.seats[0].packs.len(), 1);
+        assert_eq!(complete_log.seats[0].packs[0].picks.len(), 2);
+        assert_eq!(complete_log.seats[1].packs.len(), 1);
+        assert_eq!(complete_log.seats[1].packs[0].picks.len(), 2);
+        for id in seat0_pack0_ids.iter().chain(&seat1_pack0_ids) {
+            assert!(
+                complete_log.cards.contains_key(id),
+                "Complete view must resolve every card {id}"
+            );
+        }
+    }
+
+    #[test]
+    fn completed_partial_legacy_log_publishes_all_seats_visibility_with_one_seat() {
+        // Resumed pre-feature two-seat snapshot where only seat 0 made a pick
+        // after upgrade and then the session completed: `seats.len() == 1`, yet
+        // `visibility` is `AllSeats` so the UI does not falsely promise unlock.
+        let (base, _) = test_session(2);
+        let mut config = base.config;
+        config.pod_size = 2;
+        config.pack_count = 1;
+        config.cards_per_pack = 2;
+        let mut session = DraftSession::new(config, base.seats, "PARTLOG".to_string());
+        let source = FixturePackSource {
+            set_code: "TST".to_string(),
+            cards_per_pack: 2,
+        };
+        session::apply(&mut session, DraftAction::StartDraft, Some(&source)).unwrap();
+        // Simulate pre-feature picks already done before upgrade: seat 1 has no log entries,
+        // seat 0 records one final pick, then session reaches Complete.
+        let card_id = session.current_pack[0].as_ref().unwrap().0[0]
+            .instance_id
+            .clone();
+        session::apply(
+            &mut session,
+            DraftAction::Pick {
+                seat: 0,
+                card_instance_ids: vec![card_id],
+            },
+            None,
+        )
+        .unwrap();
+        session.status = DraftStatus::Complete;
+
+        let log = filter_for_player(&session, 0)
+            .draft_log
+            .expect("partial completed log is still projected");
+        assert_eq!(log.seats.len(), 1);
+        assert_eq!(log.visibility, DraftLogVisibility::AllSeats);
+    }
+
+    #[test]
+    fn commander_draft_complete_hides_opponent_picks_before_multiplayer_game() {
+        let (base, _) = test_session(4);
+        let mut config = base.config;
+        config.kind = DraftKind::CommanderDraft;
+        config.pod_size = 4;
+        config.pack_count = 1;
+        config.cards_per_pack = 4;
+        let seats = (0..4u8)
+            .map(|i| DraftSeat::Human {
+                player_id: PlayerId(i),
+                display_name: format!("Player {i}"),
+            })
+            .collect();
+        let mut session = DraftSession::new(config, seats, "CMDRLOG".to_string());
+        let source = FixturePackSource {
+            set_code: "TST".to_string(),
+            cards_per_pack: 4,
+        };
+        session::apply(&mut session, DraftAction::StartDraft, Some(&source)).unwrap();
+
+        let seat1_pack_ids: Vec<String> = session.current_pack[1]
+            .as_ref()
+            .unwrap()
+            .0
+            .iter()
+            .map(|c| c.instance_id.clone())
+            .collect();
+        // Every seat picks 2 cards (CR 903.13b) so every seat has recorded entries.
+        for seat in 0..4u8 {
+            let chosen: Vec<String> = session.current_pack[usize::from(seat)]
+                .as_ref()
+                .unwrap()
+                .0
+                .iter()
+                .take(2)
+                .map(|c| c.instance_id.clone())
+                .collect();
+            session::apply(
+                &mut session,
+                DraftAction::Pick {
+                    seat,
+                    card_instance_ids: chosen,
+                },
+                None,
+            )
+            .unwrap();
+        }
+        // CommanderDraft transitions straight to Complete after deck submission,
+        // BEFORE the multiplayer Commander game is played.
+        session.status = DraftStatus::Complete;
+
+        let log = filter_for_player(&session, 0)
+            .draft_log
+            .expect("viewer still sees own picks in CommanderDraft Complete");
+        assert_eq!(log.visibility, DraftLogVisibility::OwnSeatOnly);
+        assert_eq!(
+            log.seats.iter().map(|s| s.seat_index).collect::<Vec<_>>(),
+            vec![0],
+            "CommanderDraft Complete must not expose opponents' pick logs before play"
+        );
+        for opp_id in &seat1_pack_ids {
+            assert!(
+                !log.cards.contains_key(opp_id),
+                "CommanderDraft Complete must not leak seat 1's unseen card {opp_id}"
+            );
+        }
+    }
+
+    #[test]
+    fn fifo_draft_log_falls_back_to_retained_fifo_cards_when_removed_ledger_lacks_entry() {
+        let (base, _) = test_session(2);
+        let mut config = base.config;
+        config.flow = DraftFlow::FifoAsync;
+        config.pod_size = 2;
+        config.pack_count = 1;
+        config.cards_per_pack = 3;
+        config.selection_policy = DraftSelectionPolicy {
+            burns_per_pick: 1,
+            discard_threshold: 1,
+        };
+        let mut session = DraftSession::new_fifo(
+            config,
+            base.seats,
+            "FIFOCAT".to_string(),
+            DraftSessionId("fifo-cat".to_string()),
+        )
+        .unwrap();
+        let source = FixturePackSource {
+            set_code: "TST".to_string(),
+            cards_per_pack: 3,
+        };
+        session::apply_at(&mut session, DraftAction::StartDraft, Some(&source), 1_000).unwrap();
+
+        let prompt_id = session.fifo.as_ref().unwrap().seats[0]
+            .prompt
+            .as_ref()
+            .unwrap()
+            .id
+            .clone();
+        let pack_ids: Vec<String> = session
+            .head_pack(0)
+            .unwrap()
+            .0
+            .iter()
+            .map(|c| c.instance_id.clone())
+            .collect();
+        let seat1_pack_ids: Vec<String> = session
+            .head_pack(1)
+            .unwrap()
+            .0
+            .iter()
+            .map(|c| c.instance_id.clone())
+            .collect();
+        session::apply_at(
+            &mut session,
+            DraftAction::Select {
+                seat: 0,
+                prompt_id,
+                picked_card_instance_ids: vec![pack_ids[0].clone()],
+                burned_card_instance_ids: vec![pack_ids[1].clone()],
+                effect_card_instance_ids: Vec::new(),
+            },
+            None,
+            1_100,
+        )
+        .unwrap();
+        // Simulate removed_pick_log_cards hitting capacity and omitting a removed card.
+        session.removed_pick_log_cards.clear();
+
+        let log = filter_for_player(&session, 0)
+            .draft_log
+            .expect("seat 0 log resolves via fifo.cards");
+        for id in &pack_ids {
+            assert!(
+                log.cards.contains_key(id),
+                "referenced card {id} must resolve from fifo.cards even when omitted from removed_pick_log_cards"
+            );
+        }
+        for unseen_id in &seat1_pack_ids {
+            assert!(
+                !log.cards.contains_key(unseen_id),
+                "unreferenced card {unseen_id} from fifo.cards must never leak"
+            );
+        }
+    }
+
+    #[test]
+    fn non_pick_and_pass_formats_omit_draft_log() {
+        let winston = started_winston(2, 6);
+        assert!(filter_for_player(&winston, 0).draft_log.is_none());
+
+        let (base, _) = test_session(2);
+        let mut sealed_config = base.config;
+        sealed_config.kind = DraftKind::Sealed;
+        sealed_config.pack_count = 6;
+        sealed_config.cards_per_pack = 14;
+        sealed_config.source = DraftSource::single_set("TST");
+        let mut sealed = DraftSession::new(sealed_config, base.seats, "SEALEDLOG".to_string());
+        let source = FixturePackSource {
+            set_code: "TST".to_string(),
+            cards_per_pack: 14,
+        };
+        session::apply(&mut sealed, DraftAction::StartDraft, Some(&source)).unwrap();
+        sealed.status = DraftStatus::Complete;
+        assert!(filter_for_player(&sealed, 0).draft_log.is_none());
     }
 }
