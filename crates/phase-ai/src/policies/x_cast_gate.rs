@@ -1,5 +1,5 @@
-//! Hard-veto gate for casting/activating an {X}-cost spell or ability whose
-//! only affordable X is 0 and whose payoff scales with X — a guaranteed no-op.
+//! Gate for casting/activating an {X}-cost spell or ability whose only
+//! affordable X is 0 and whose payoff scales with X — a guaranteed no-op.
 //!
 //! Issue: the AI commits to `GameAction::CastSpell` / `ActivateAbility` at the
 //! `WaitingFor::Priority` seam, *before* X is chosen (X is announced downstream
@@ -9,37 +9,63 @@
 //! to 0/0 with Mirror Entity, etc. `XValuePolicy` cannot help — it only scores
 //! the `ChooseX` candidates *after* the cast is already committed.
 //!
-//! This gate rejects the pre-cast commitment when three things hold:
+//! This gate judges the pre-cast commitment when three things hold:
 //! 1. the cost carries an `{X}` mana shard,
 //! 2. `casting_costs::max_x_value` (the engine's single X-affordability
-//!    authority, CR 601.2b/f) reports the only legal X is 0, and
+//!    authority, CR 601.2b/f) reports the only legal X is 0, and no cost
+//!    reduction may pay for more (`spell_x_can_only_be_zero`), and
 //! 3. the payoff genuinely scales with X (via `x_reference`, the shared
 //!    detector the ramp policy also consumes), with any *fixed* non-X residual
 //!    still being trivial (classified by
-//!    `self_cost::residual_effects_are_trivial_at_x_zero`).
+//!    `self_cost::residual_effects_at_x_zero`).
 //!
-//! Rejecting the cast makes the AI `Pass` (always a Priority candidate) and hold
-//! the card — it never loses the card, it just waits until X≥1 is affordable.
-//! Build for the class, not the card: every rule 1–3 match is gated regardless
+//! When every effect is proven to do nothing the verdict is a `Reject`: the AI
+//! `Pass`es (always a Priority candidate) and holds the card until X≥1 is
+//! affordable. Five shapes get a critical penalty instead, because a payoff
+//! outside the spell could want the cast and no engine function lists them all;
+//! the search still prices it when the candidate is in the root beam:
+//! - a creature that is only its X counters and dies as it enters
+//!   (`enters_and_dies_at_x_zero`),
+//! - a prepared copy, which costs no card,
+//! - a spell whose X is 0 only because of a tax,
+//! - an effect whose target count is X,
+//! - "draw X cards, then discard a card".
+//!
+//! The penalty is withheld when the commitment itself may trigger something
+//! (`tactical_gate::cast_may_fire_trigger`).
+//!
+//! Build for the class, not the card: every rule 1–3 match is judged regardless
 //! of card name; fixed-payoff {X} cards (whose payoff does not reference X) are
 //! structurally spared.
 
 use super::stack_awareness::StackForecast;
+use engine::game::casting::effective_spell_cost;
+use engine::game::effects::prepare::linked_prepared_copy_id;
+use engine::game::filter::{matches_target_filter, FilterContext};
+use engine::game::functioning_abilities::{active_replacements, game_functioning_statics};
 use engine::game::game_object::GameObject;
+use engine::game::keywords::{effective_keyword_instances, object_has_effective_keyword_kind};
 use engine::game::max_x_value;
+use engine::game::object_reads::Reader;
 use engine::types::ability::{
-    AbilityCost, AbilityDefinition, AbilityKind, Effect, QuantityExpr, QuantityRef,
+    AbilityCost, AbilityDefinition, AbilityKind, ContinuousModification, Effect, QuantityExpr,
+    QuantityRef, ReplacementDefinition, ReplacementMode, TargetFilter,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
-use engine::types::game_state::GameState;
+use engine::types::game_state::{GameState, NextSpellModifier};
 use engine::types::identifiers::ObjectId;
+use engine::types::keywords::{Keyword, KeywordKind};
 use engine::types::mana::{ManaCost, ManaCostShard};
 use engine::types::player::PlayerId;
+use engine::types::replacements::ReplacementEvent;
+use engine::types::statics::{CostModifyMode, StaticMode};
+use engine::types::zones::Zone;
 
 use crate::ability_chain::AbilityWalk;
-use crate::cast_facts::collect_definition_effects;
+use crate::cast_facts::{cast_facts_for_object, collect_definition_effects, CastFacts};
 use crate::features::DeckFeatures;
+use crate::tactical_gate::{cast_may_fire_trigger, target_filter_is_proven_disjoint_from_spell};
 
 use super::context::PolicyContext;
 use super::registry::{DecisionKind, PolicyId, PolicyReason, PolicyVerdict, TacticalPolicy};
@@ -63,10 +89,10 @@ impl TacticalPolicy for XCastGatePolicy {
         _state: &GameState,
         _player: PlayerId,
     ) -> Option<f32> {
-        // A hard-veto backstop for every {X}-cost cast / activation candidate,
-        // on or off the AI's turn (instant-speed X). The verdict is a `Reject`,
-        // not an activation-scaled delta — mirrors `SelfCostValuePolicy`.
-        // activation-constant: unconditional Reject backstop; gating in `verdict`.
+        // A backstop for every {X}-cost cast / activation candidate, on or off
+        // the AI's turn (instant-speed X). Its `Reject` and its penalty mean the
+        // same thing in every deck and on every turn, so neither is scaled.
+        // activation-constant: unconditional backstop; gating in `verdict`.
         Some(1.0)
     }
 
@@ -82,10 +108,8 @@ impl TacticalPolicy for XCastGatePolicy {
         ctx: &PolicyContext<'_>,
         sweep: &mut super::context::PolicySweep<'_>,
     ) -> PolicyVerdict {
-        gate_rejects(ctx, &mut sweep.stack).map_or_else(
-            || PolicyVerdict::neutral(PolicyReason::new("x_cast_gate_na")),
-            PolicyVerdict::reject,
-        )
+        gate_verdict(ctx, &mut sweep.stack)
+            .unwrap_or_else(|| PolicyVerdict::neutral(PolicyReason::new("x_cast_gate_na")))
     }
 }
 
@@ -114,64 +138,52 @@ fn mana_cost_has_x(cost: &ManaCost) -> bool {
     matches!(cost, ManaCost::Cost { shards, .. } if shards.iter().any(|s| matches!(s, ManaCostShard::X)))
 }
 
-/// Collect the payoff effects to price at X=0 and whether the spell object
-/// itself references X (X-counter-ETB creatures, dynamic-P/T statics).
-///
-/// For an activated ability the payoff is just its own resolution chain. For a
-/// spell (v3 CORRECTION 2) the residual walk takes effects from `CastFacts`'s
-/// definition lists — the printed spell abilities, immediate ETB triggers, and
-/// immediate ETB replacements — because the boolean `EffectProfile` cannot
-/// yield `&Effect`s. Object-level X detection stays independent via
-/// `spell_object_references_x`, so X-counter-ETB creatures are gated even when
-/// their X reference is a replacement rather than a flat effect.
+/// The payoff of a spell to price at X=0: its printed spell abilities, immediate
+/// ETB triggers and immediate ETB replacements, from `CastFacts`'s definition
+/// lists, because the boolean `EffectProfile` cannot yield `&Effect`s.
 ///
 /// The payoff is kept as one walk per definition, in the order the flat list
 /// used to concatenate them, so the created-token pairing (CR 608.2c) is read
-/// against each definition's own chain and never across definitions.
-fn payoff_effects_and_x_ref<'a>(
-    ctx: &PolicyContext<'a>,
-    object_id: ObjectId,
+/// against each definition's own chain and never across definitions. Each walk
+/// stays beside its definition, whose nodes carry the conditions and target
+/// counts an effect alone lacks.
+fn spell_payoff_walks<'a>(
+    facts: Option<CastFacts<'a>>,
     ability: &'a AbilityDefinition,
-    is_spell: bool,
-) -> (Vec<AbilityWalk<'a>>, bool) {
-    if !is_spell {
-        return (vec![AbilityWalk::unconditional(ability)], false);
-    }
-
-    let walks = match ctx.cast_facts() {
-        Some(facts) => {
-            let definition_walk =
-                |def: &'a AbilityDefinition| AbilityWalk::of(def, collect_definition_effects(def));
-            facts
-                .primary_effects
-                .into_iter()
-                .map(definition_walk)
-                .chain(
-                    facts
-                        .immediate_etb_triggers
-                        .into_iter()
-                        .filter_map(|trigger| trigger.execute.as_deref())
-                        .map(definition_walk),
-                )
-                .chain(
-                    facts
-                        .immediate_replacements
-                        .into_iter()
-                        .filter_map(|replacement| replacement.execute.as_deref())
-                        .map(definition_walk),
-                )
-                .collect()
-        }
-        None => vec![AbilityWalk::unconditional(ability)],
+) -> Vec<(&'a AbilityDefinition, AbilityWalk<'a>)> {
+    let Some(facts) = facts else {
+        return vec![(ability, AbilityWalk::unconditional(ability))];
     };
-    let object_level_x = x_reference::spell_object_references_x(ctx.state, object_id);
-    (walks, object_level_x)
+    facts
+        .primary_effects
+        .into_iter()
+        .chain(
+            facts
+                .immediate_etb_triggers
+                .into_iter()
+                .filter_map(|trigger| trigger.execute.as_deref()),
+        )
+        .chain(
+            facts
+                .immediate_replacements
+                .into_iter()
+                .filter_map(|replacement| replacement.execute.as_deref()),
+        )
+        .map(|definition| {
+            (
+                definition,
+                AbilityWalk::of(definition, collect_definition_effects(definition)),
+            )
+        })
+        .collect()
 }
 
 /// The reviewer's unified predicate, made chain-aware (v3 CORRECTION 1): the
 /// payoff is a guaranteed no-op at X=0 iff every effect either scales with X (so
 /// resolves to 0) or is a trivial fixed residual — and at least one effect
-/// actually references X.
+/// actually references X. `object_level_x` says the spell object itself
+/// references X outside its spell ability (X-counter-ETB creatures, dynamic-P/T
+/// statics).
 ///
 /// `prev_was_x` tracks *only the immediately preceding* effect: an effect that
 /// reads `PreviousEffectAmount` is transitively 0 at X=0 exactly when
@@ -185,20 +197,37 @@ fn payoff_effects_and_x_ref<'a>(
 /// placement is X-scaled is X-scaled itself, exactly as a
 /// `Token { enter_with_counters: X }` is. The walks are visited in order and
 /// the carry state crosses walk boundaries as the flat list did.
+///
+/// The veto is decided before the two weaker readings, so they never turn it
+/// into a penalty.
 fn no_op_at_x_zero(
     stack: &mut StackForecast<'_>,
     ai_player: PlayerId,
     source_id: ObjectId,
     ability: &AbilityDefinition,
-    walks: &[AbilityWalk<'_>],
+    walks: &[(&AbilityDefinition, AbilityWalk<'_>)],
     object_level_x: bool,
-) -> bool {
+) -> Option<ZeroCastVerdict> {
     let mut references_any_x = object_level_x;
     let mut prev_was_x = object_level_x;
-    let mut residual_effects = Vec::new();
-    for walk in walks {
+    let mut draws_no_card = false;
+    let mut residuals: Vec<(&AbilityDefinition, &Effect)> = Vec::new();
+    for (definition, walk) in walks {
         for effect in walk.effects() {
             if x_reference::effect_matches_in_walk(walk, effect, x_reference::effect_references_x) {
+                let amount =
+                    x_reference::effect_quantity(effect).filter(|amount| amount.contains_x());
+                let proven_zero =
+                    amount.is_some_and(x_reference::quantity_is_proven_zero_at_x_zero);
+                // "X plus 1 damage" does something at X=0. A conditional amount
+                // ("X plus 2 instead if ...") may not apply, so it doesn't count.
+                if amount.is_some()
+                    && !proven_zero
+                    && x_reference::unconditional_node(definition, effect).is_some()
+                {
+                    return None;
+                }
+                draws_no_card |= proven_zero && matches!(effect, Effect::Draw { .. });
                 references_any_x = true;
                 prev_was_x = true;
                 continue;
@@ -215,13 +244,56 @@ fn no_op_at_x_zero(
                 prev_was_x = true;
                 continue;
             }
-            residual_effects.push(*effect);
+            residuals.push((definition, effect));
             prev_was_x = false;
         }
     }
-    references_any_x
-        && residual_effects_at_x_zero(stack, ai_player, source_id, ability, &residual_effects)
+
+    let mut residuals_are_trivial = |residuals: &[(&AbilityDefinition, &Effect)]| {
+        let effects: Vec<&Effect> = residuals.iter().map(|&(_, effect)| effect).collect();
+        residual_effects_at_x_zero(stack, ai_player, source_id, ability, &effects)
             == ResidualVerdict::TrivialAtXZero
+    };
+    if references_any_x && residuals_are_trivial(&residuals) {
+        return Some(ZeroCastVerdict::Reject);
+    }
+
+    let unreduced = residuals.len();
+    residuals.retain(|(definition, effect)| {
+        !x_reference::unconditional_node(definition, effect)
+            .is_some_and(x_reference::chooses_nothing_at_x_zero)
+    });
+    if residuals.len() < unreduced && residuals_are_trivial(&residuals) {
+        return Some(ZeroCastVerdict::Discourage);
+    }
+
+    let [(definition, effect)] = residuals.as_slice() else {
+        return None;
+    };
+    (draws_no_card
+        && is_mandatory_own_discard(definition, effect)
+        && !holds_another_madness_card(stack.state(), ai_player, source_id))
+    .then_some(ZeroCastVerdict::Discourage)
+}
+
+/// "Then discard a card": without the draw in front of it, only a loss.
+fn is_mandatory_own_discard(definition: &AbilityDefinition, effect: &Effect) -> bool {
+    matches!(
+        effect,
+        Effect::Discard {
+            count,
+            target: TargetFilter::Controller,
+            ..
+        } if !count.is_up_to()
+    ) && x_reference::unconditional_node(definition, effect)
+        .is_some_and(|node| !node.optional && node.optional_for.is_none())
+}
+
+/// CR 702.35a: discarding a card with madness casts it.
+fn holds_another_madness_card(state: &GameState, player: PlayerId, source_id: ObjectId) -> bool {
+    state.players[player.0 as usize].hand.iter().any(|&id| {
+        id != source_id && object_has_effective_keyword_kind(state, id, KeywordKind::Madness)
+    })
 }
 
 /// Whether a root's payoff is structurally dependent on the announced X.
@@ -325,9 +397,9 @@ fn prove_modal_root_at_x_zero(
                 Some((XDependency::NotXDependent, ZeroProof::Unknown))
             }
         } else if effect_has_any_x_reference(effect) {
-            match effect_quantity(effect) {
+            match x_reference::effect_quantity(effect) {
                 Some(quantity) if quantity.contains_x() => {
-                    let zero_proof = if quantity_is_proven_zero_at_x_zero(quantity) {
+                    let zero_proof = if x_reference::quantity_is_proven_zero_at_x_zero(quantity) {
                         ZeroProof::ProvenZero
                     } else {
                         ZeroProof::Meaningful
@@ -374,7 +446,7 @@ fn prove_modal_root_at_x_zero(
 
 fn effect_has_exact_previous_amount(effect: &Effect) -> bool {
     matches!(
-        effect_quantity(effect),
+        x_reference::effect_quantity(effect),
         Some(QuantityExpr::Ref {
             qty: QuantityRef::PreviousEffectAmount { .. }
         })
@@ -389,34 +461,6 @@ fn combine_zero_proofs(left: ZeroProof, right: ZeroProof) -> ZeroProof {
     }
 }
 
-/// The scalar payloads whose zero behavior is explicit. Effects outside this
-/// set still report X-dependence through `x_reference`, but are `Unknown` for
-/// the modal veto rather than guessed to be zero.
-fn effect_quantity(effect: &Effect) -> Option<&QuantityExpr> {
-    match effect {
-        Effect::DealDamage { amount, .. }
-        | Effect::DamageAll { amount, .. }
-        | Effect::DamageEachPlayer { amount, .. }
-        | Effect::GainLife { amount, .. }
-        | Effect::LoseLife { amount, .. } => Some(amount),
-        Effect::Draw { count, .. }
-        | Effect::Mill { count, .. }
-        | Effect::Discard { count, .. }
-        | Effect::Scry { count, .. }
-        | Effect::Surveil { count, .. }
-        | Effect::Dig { count, .. }
-        | Effect::ExileTop { count, .. }
-        | Effect::PutAtLibraryPosition { count, .. }
-        | Effect::PutCounter { count, .. }
-        | Effect::PutCounterAll { count, .. }
-        | Effect::CopyTokenOf { count, .. }
-        | Effect::SearchLibrary { count, .. } => Some(count),
-        Effect::Sacrifice { count, .. } => count.count_expr(),
-        Effect::Token { count, .. } => Some(count),
-        _ => None,
-    }
-}
-
 /// True when `effect` contains an announced-X reference in either its scalar
 /// payload or its primary target filter. The latter has no structural zero
 /// proof, so [`prove_modal_root_at_x_zero`] treats it as unknown.
@@ -427,37 +471,222 @@ fn effect_has_any_x_reference(effect: &Effect) -> bool {
             .is_some_and(x_reference::target_filter_references_x)
 }
 
-/// Exact structural zero proof for a `QuantityExpr` that already references X.
-/// In particular, an `Offset { inner: X, offset: 1 }` (X+1) is not zero.
-fn quantity_is_proven_zero_at_x_zero(expr: &QuantityExpr) -> bool {
-    match expr {
-        QuantityExpr::Ref {
-            qty: QuantityRef::Variable { name },
-        } => name == "X",
-        QuantityExpr::Fixed { value } => *value == 0,
-        QuantityExpr::Offset { inner, offset } => {
-            *offset == 0 && quantity_is_proven_zero_at_x_zero(inner)
-        }
-        QuantityExpr::ClampMin { inner, minimum } => {
-            *minimum <= 0 && quantity_is_proven_zero_at_x_zero(inner)
-        }
-        QuantityExpr::Multiply { inner, .. }
-        | QuantityExpr::DivideRounded { inner, .. }
-        | QuantityExpr::UpTo { max: inner } => quantity_is_proven_zero_at_x_zero(inner),
-        QuantityExpr::Sum { exprs } | QuantityExpr::Max { exprs } => {
-            !exprs.is_empty() && exprs.iter().all(quantity_is_proven_zero_at_x_zero)
-        }
-        QuantityExpr::Difference { left, right } => {
-            quantity_is_proven_zero_at_x_zero(left) && quantity_is_proven_zero_at_x_zero(right)
-        }
-        QuantityExpr::Power { .. } | QuantityExpr::Ref { .. } => false,
-    }
+/// What the policy concludes about a commitment whose X can only be 0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ZeroCastVerdict {
+    /// Every effect is proven to do nothing.
+    Reject,
+    /// The commitment buys nothing itself, but something this module can't
+    /// enumerate (hand size, a graveyard count, a spell count) could want it.
+    /// The candidate stays, so the search can still price that payoff.
+    Discourage,
 }
 
-fn gate_rejects(
+/// The verdict on the resolution of `object`, a spell with a spell ability.
+fn spell_at_x_zero(
     ctx: &PolicyContext<'_>,
-    stack: &mut super::stack_awareness::StackForecast<'_>,
-) -> Option<PolicyReason> {
+    stack: &mut StackForecast<'_>,
+    object: &GameObject,
+    facts: Option<CastFacts<'_>>,
+) -> Option<ZeroCastVerdict> {
+    if object.modal.is_some() {
+        // Spell-level modes are alternatives at cast commitment. A modal veto is
+        // sound only when every selectable mode proves zero independently; never
+        // flatten roots into one chain.
+        return modal_spell_no_op_at_x_zero(stack, ctx.ai_player, object, object.id)
+            .then_some(ZeroCastVerdict::Reject);
+    }
+    // Conservative modal/multi-Spell-ability guard: a card with more than one
+    // castable spell ability, or a modal `ChooseOneOf` chain, may have a
+    // non-no-op mode at X=0 we do not analyse — don't gate (miss a veto rather
+    // than suppress a real cast).
+    let mut spell_abilities = object
+        .abilities
+        .iter()
+        .filter(|a| a.kind == AbilityKind::Spell);
+    let ability = spell_abilities.next()?;
+    if spell_abilities.next().is_some()
+        || collect_definition_effects(ability)
+            .iter()
+            .any(|e| matches!(e, Effect::ChooseOneOf { .. }))
+    {
+        return None;
+    }
+    let object_level_x = x_reference::spell_object_references_x(ctx.state, object.id);
+    no_op_at_x_zero(
+        stack,
+        ctx.ai_player,
+        object.id,
+        ability,
+        &spell_payoff_walks(facts, ability),
+        object_level_x,
+    )
+}
+
+/// CR 704.3 + CR 704.5f: a creature that is only its X counters is put into the
+/// graveyard before any player gets priority, unless something changes how it
+/// enters.
+fn enters_and_dies_at_x_zero(state: &GameState, object: &GameObject) -> bool {
+    is_only_a_body_of_x_counters(object) && !entry_may_be_changed(state, object)
+}
+
+fn is_only_a_body_of_x_counters(object: &GameObject) -> bool {
+    matches!(object.zone, Zone::Hand | Zone::Command)
+        && object.card_types.core_types.contains(&CoreType::Creature)
+        && object
+            .toughness(Reader::Outside)
+            .is_some_and(|toughness| toughness <= 0)
+        && object.trigger_definitions.is_empty()
+        && object.base_trigger_definitions.is_empty()
+        && object.static_definitions.is_empty()
+        && object.base_static_definitions.is_empty()
+        && !object.replacement_definitions.is_empty()
+        && object
+            .replacement_definitions
+            .iter_unchecked()
+            .all(enters_with_no_counters_at_x_zero)
+}
+
+/// CR 107.3m + CR 614.12: "This creature enters with X counters on it", and
+/// nothing else.
+fn enters_with_no_counters_at_x_zero(replacement: &ReplacementDefinition) -> bool {
+    replacement.event == ReplacementEvent::Moved
+        && replacement.mode == ReplacementMode::Mandatory
+        && replacement.destination_zone == Some(Zone::Battlefield)
+        && replacement.valid_card == Some(TargetFilter::SelfRef)
+        && replacement.execute.as_deref().is_some_and(|execute| {
+            execute.sub_ability.is_none()
+                && execute.else_ability.is_none()
+                && execute.mode_abilities.is_empty()
+                && matches!(
+                    &*execute.effect,
+                    Effect::PutCounter {
+                        count,
+                        target: TargetFilter::SelfRef,
+                        ..
+                    } if x_reference::quantity_is_proven_zero_at_x_zero(count)
+                )
+        })
+}
+
+/// Whether anything else in the game could touch `object` as it enters, such as
+/// an anthem or an additional counter. What the effect does is not read: one that
+/// isn't proven to miss the creature counts.
+fn entry_may_be_changed(state: &GameState, object: &GameObject) -> bool {
+    let may_touch = |filter: Option<&TargetFilter>| match filter {
+        None => true,
+        Some(TargetFilter::SelfRef) => false,
+        Some(filter) => !target_filter_is_proven_disjoint_from_spell(filter, object),
+    };
+    // CR 113.6 + CR 113.6b: a replacement works from the battlefield or as an
+    // emblem unless it names its zones. A copy of the card in a library does nothing.
+    let functions = |source: &GameObject, replacement: &ReplacementDefinition| {
+        if replacement.active_zones.is_empty() {
+            matches!(source.zone, Zone::Battlefield | Zone::Command)
+        } else {
+            replacement.active_zones.contains(&source.zone)
+        }
+    };
+    game_functioning_statics(state).any(|(_, definition)| may_touch(definition.affected.as_ref()))
+        || active_replacements(state).any(|(_, source, replacement)| {
+            source.id != object.id
+                && functions(source, replacement)
+                && may_touch(replacement.valid_card.as_ref())
+        })
+        // CR 611.2c: a set fixed when the effect began can't include this creature.
+        || state.transient_continuous_effects.iter().any(|effect| {
+            effect.affected_recipient.is_none() && effect.fixed_affected_set.is_none()
+        })
+}
+
+/// Whether no X above 0 can be paid for `spell`.
+///
+/// CR 601.2f: before the announcement the engine's cap reads a cost with {X} still
+/// in it, so a reduction beyond that cost's generic mana, which would pay for X, is
+/// lost. A board that may have one is unknown. The veto still holds while generic
+/// mana is left over, because the reductions in that cost are then used up. A discount
+/// that depends on targets (Killian, Ink Duelist) isn't in that cost, so the veto
+/// misses it.
+fn spell_x_can_only_be_zero(
+    state: &GameState,
+    caster: PlayerId,
+    spell: &GameObject,
+    printed: &ManaCost,
+    verdict: ZeroCastVerdict,
+) -> bool {
+    let effective = effective_spell_cost(state, caster, spell.id).filter(mana_cost_has_x);
+    let cost = effective.as_ref().unwrap_or(printed);
+    let known_reductions_are_used_up =
+        verdict == ZeroCastVerdict::Reject && matches!(cost, ManaCost::Cost { generic: 1.., .. });
+    max_x_value(state, caster, cost, Some(spell.id)) == 0
+        && (known_reductions_are_used_up || !cost_may_be_reduced(state, caster, spell))
+}
+
+/// Whether any effect may make `spell` cheaper for `caster`. Affinity counts its
+/// permanents; other amounts and conditions are not read.
+fn cost_may_be_reduced(state: &GameState, caster: PlayerId, spell: &GameObject) -> bool {
+    let reduces = |keyword: &Keyword| match keyword {
+        // CR 702.41a: {1} less for each matching permanent the caster controls.
+        Keyword::Affinity(counted) => {
+            let filter = TargetFilter::Typed(counted.clone());
+            let filter_ctx = FilterContext::from_source(state, spell.id);
+            state.battlefield.iter().any(|&id| {
+                state.objects[&id].controller == caster
+                    && matches_target_filter(state, id, &filter, &filter_ctx)
+            })
+        }
+        // CR 702.125a: {1} less for each opponent.
+        Keyword::Undaunted => true,
+        _ => false,
+    };
+    // `Affinity` has no `KeywordKind` of its own.
+    [KeywordKind::Unknown, KeywordKind::Undaunted]
+        .into_iter()
+        .any(|kind| {
+            effective_keyword_instances(state, spell.id, kind)
+                .iter()
+                .any(&reduces)
+        })
+        || spell.static_definitions.iter_all().any(|definition| {
+            matches!(
+                definition.mode,
+                StaticMode::ModifyCost {
+                    mode: CostModifyMode::Reduce,
+                    ..
+                }
+            )
+        })
+        || spell
+            .casting_permissions
+            .iter()
+            .any(|permission| permission.cast_cost_modifier().is_some())
+        || state
+            .pending_spell_cost_reductions
+            .iter()
+            .any(|reduction| reduction.player == caster)
+        || state.pending_next_spell_modifiers.iter().any(|next| {
+            next.player == caster
+                && matches!(&next.modifier, NextSpellModifier::HasKeyword { keyword } if reduces(keyword))
+        })
+        || state.transient_continuous_effects.iter().any(|effect| {
+            effect.modifications.iter().any(|modification| {
+                matches!(modification, ContinuousModification::GrantStaticAbility { .. })
+            })
+        })
+        || game_functioning_statics(state).any(|(source, definition)| match &definition.mode {
+            StaticMode::CastWithKeyword { keyword } => reduces(keyword),
+            StaticMode::DefilerCostReduction { .. } => source.controller == caster,
+            _ => definition.board_wide_cost_modifier().is_some_and(|modifier| {
+                modifier.mode == CostModifyMode::Reduce
+                    && modifier.caster_scope.admits(caster, source.controller)
+                    && !modifier.spell_filter.is_some_and(|filter| {
+                        target_filter_is_proven_disjoint_from_spell(filter, spell)
+                    })
+            }),
+        })
+}
+
+fn gate_verdict(ctx: &PolicyContext<'_>, stack: &mut StackForecast<'_>) -> Option<PolicyVerdict> {
     // Perf: the board-wide `max_x_value` affordability sweep below only needs to
     // be correct at the committed decision. In beam/rollout lookahead an X=0 cast
     // is already dominated by its resulting-state eval, so scoring it neutral there
@@ -466,49 +695,42 @@ fn gate_rejects(
         return None;
     }
 
+    // Card-local payoff walk FIRST (no board sweep): if the payoff is not a
+    // guaranteed no-op at X=0 (a fixed meaningful residual, or it does not scale
+    // with X), the gate can never fire — skip the affordability sweep entirely.
     let state = ctx.state;
-    let (ability, object_id, x_manacost, is_spell): (
-        &AbilityDefinition,
-        ObjectId,
-        &ManaCost,
-        bool,
-    ) = match &ctx.candidate.action {
+    let (verdict, reason, object_id, x_manacost) = match &ctx.candidate.action {
         GameAction::CastSpell { object_id, .. } => {
             let object = state.objects.get(object_id)?;
             let x_manacost = spell_x_manacost(object)?;
-            if object.modal.is_some() {
-                // Spell-level modes are alternatives at cast commitment. A
-                // modal veto is sound only when every selectable mode proves
-                // zero independently; never flatten roots into one chain.
-                if !modal_spell_no_op_at_x_zero(stack, ctx.ai_player, object, *object_id) {
-                    return None;
-                }
-                // The modal proof has already supplied the card-local no-op
-                // discriminator; any representative root is sufficient for
-                // the common affordability tail below.
-                let ability = object.abilities.first()?;
-                (ability, *object_id, x_manacost, true)
+            let resolves = object
+                .abilities
+                .iter()
+                .any(|ability| ability.kind == AbilityKind::Spell);
+            let (verdict, reason) = if resolves {
+                let verdict = spell_at_x_zero(ctx, stack, object, ctx.cast_facts())?;
+                (verdict, "x_cast_zero_no_op")
+            } else if enters_and_dies_at_x_zero(state, object) {
+                (ZeroCastVerdict::Discourage, "x_cast_zero_dead_body")
             } else {
-                // Conservative modal/multi-Spell-ability guard: a card with more
-                // than one castable spell ability, or a modal `ChooseOneOf`
-                // chain, may have a non-no-op mode at X=0 we do not analyse —
-                // don't gate (miss a veto rather than suppress a real cast).
-                let mut spell_abilities = object
-                    .abilities
-                    .iter()
-                    .filter(|a| a.kind == AbilityKind::Spell);
-                let ability = spell_abilities.next()?;
-                if spell_abilities.next().is_some() {
-                    return None;
-                }
-                if collect_definition_effects(ability)
-                    .iter()
-                    .any(|e| matches!(e, Effect::ChooseOneOf { .. }))
-                {
-                    return None;
-                }
-                (ability, *object_id, x_manacost, true)
-            }
+                return None;
+            };
+            (verdict, reason, *object_id, x_manacost)
+        }
+        // CR 722.3c: the copy waiting in exile is the spell that is cast. Casting
+        // it costs no card, so nothing is lost by a later cast.
+        GameAction::CastPreparedCopy { source } => {
+            let copy = state
+                .objects
+                .get(&linked_prepared_copy_id(state, *source)?)?;
+            let x_manacost = spell_x_manacost(copy)?;
+            spell_at_x_zero(ctx, stack, copy, Some(cast_facts_for_object(copy)))?;
+            (
+                ZeroCastVerdict::Discourage,
+                "x_cast_zero_prepared_copy",
+                copy.id,
+                x_manacost,
+            )
         }
         GameAction::ActivateAbility {
             source_id,
@@ -518,44 +740,61 @@ fn gate_rejects(
             let object = state.objects.get(source_id)?;
             let ability = object.abilities.get(*ability_index)?;
             let x_manacost = ability.cost.as_ref().and_then(activated_x_manacost)?;
-            (ability, *source_id, x_manacost, false)
+            let verdict = no_op_at_x_zero(
+                stack,
+                ctx.ai_player,
+                *source_id,
+                ability,
+                &[(ability, AbilityWalk::unconditional(ability))],
+                false,
+            )?;
+            (verdict, "x_cast_zero_no_op", *source_id, x_manacost)
         }
         _ => return None,
     };
 
-    // Card-local payoff walk FIRST (no board sweep): if the payoff is not a
-    // guaranteed no-op at X=0 (a fixed meaningful residual, or it does not scale
-    // with X), the gate can never fire — skip the affordability sweep entirely.
-    // AND is commutative, so ordering the cheap card-local predicate before the
-    // board-wide sweep cannot change any verdict; it only spares the sweep.
-    if !is_spell
-        || state
-            .objects
-            .get(&object_id)
-            .is_none_or(|object| object.modal.is_none())
-    {
-        let (walks, object_level_x) = payoff_effects_and_x_ref(ctx, object_id, ability, is_spell);
-        if !no_op_at_x_zero(
-            stack,
-            ctx.ai_player,
-            object_id,
-            ability,
-            &walks,
-            object_level_x,
-        ) {
-            return None;
+    // CR 601.2f: a tax alone leaves only X=0 (Thalia), so a payoff may still want the cast.
+    let verdict = match verdict {
+        ZeroCastVerdict::Reject
+            if max_x_value(state, ctx.ai_player, x_manacost, Some(object_id)) != 0 =>
+        {
+            ZeroCastVerdict::Discourage
         }
+        verdict => verdict,
+    };
+
+    // The commitment itself can be the payoff (prowess, Blood Artist).
+    if verdict == ZeroCastVerdict::Discourage && cast_may_fire_trigger(state, object_id) {
+        return None;
     }
 
     // Board-wide affordability sweep LAST, only for genuine no-op-at-X=0 payoffs
     // at the root. `max_x_value` already caps X to what the caster can legally
     // pay (CR 601.2b/f), so max ≥ 1 means the ramp path (`XValuePolicy`) handles
     // it — don't gate.
-    if max_x_value(state, ctx.ai_player, x_manacost, Some(object_id)) != 0 {
+    let x_can_only_be_zero = match &ctx.candidate.action {
+        GameAction::ActivateAbility { .. } => {
+            max_x_value(state, ctx.ai_player, x_manacost, Some(object_id)) == 0
+        }
+        _ => spell_x_can_only_be_zero(
+            state,
+            ctx.ai_player,
+            state.objects.get(&object_id)?,
+            x_manacost,
+            verdict,
+        ),
+    };
+    if !x_can_only_be_zero {
         return None;
     }
 
-    Some(PolicyReason::new("x_cast_zero_no_op").with_fact("max_x", 0))
+    let reason = PolicyReason::new(reason).with_fact("max_x", 0);
+    Some(match verdict {
+        ZeroCastVerdict::Reject => PolicyVerdict::reject(reason),
+        ZeroCastVerdict::Discourage => {
+            PolicyVerdict::critical(x_reference::X_ZERO_WASTE_PENALTY, reason)
+        }
+    })
 }
 
 #[cfg(test)]

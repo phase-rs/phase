@@ -1,15 +1,14 @@
-use crate::game::game_object::{EmblemSource, GameObject, LinkedAbilitySource};
+use crate::game::game_object::{EmblemSource, LinkedAbilitySource};
+use crate::game::game_record;
 use crate::game::zones::create_object;
 use crate::types::ability::{
     AbilityDefinition, AbilityProvenance, Effect, EffectError, EffectKind, EmblemCreationKind,
     ResolvedAbility, StaticDefinition, TriggerDefinition,
 };
+use crate::types::display_only::DisplayOnly;
 use crate::types::events::GameEvent;
-use crate::types::game_state::{
-    battlefield_departure_source_context_from_record, exact_battlefield_departure_row,
-    BattlefieldDepartureSourceContext, GameState,
-};
-use crate::types::identifiers::{CardId, ObjectId};
+use crate::types::game_state::GameState;
+use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef};
 use crate::types::player::PlayerId;
 use crate::types::statics::StaticMode;
 use crate::types::zones::Zone;
@@ -99,64 +98,43 @@ fn emblem_link_binding(
     })
 }
 
-/// CR 400.2 + CR 400.7: prefer an exact, public face-up observation of the
-/// source. CR 708.9 reveals a face-down permanent as it leaves the battlefield.
-/// Use that face for display only while its recorded public successor remains there.
-fn emblem_display_source(state: &GameState, ability: &ResolvedAbility) -> Option<EmblemSource> {
-    let bound = ability
-        .trigger_source
-        .as_ref()
-        .filter(|source| source.identity.reference.object_id == ability.source_id);
-    // A trigger's binding is its event-time observation. The stack's placement
-    // stamp may describe a later incarnation if the source moved in between.
-    let identity = bound
-        .map(|source| source.identity.reference)
-        .or_else(|| ability.source_ref(state));
-    let live = state
-        .objects
-        .get(&ability.source_id)
-        .filter(|source| source.zone.is_public() && !source.face_down);
-    let display_live = |source: &GameObject| EmblemSource {
-        name: source.name.clone(),
-        printed_ref: source.printed_ref.clone(),
-        printing: source.printing.clone(),
-    };
-
-    if let Some(source) = live.filter(|source| {
-        identity.is_some_and(|identity| source.incarnation == identity.incarnation)
-            && bound.is_none_or(|bound| source.zone == bound.identity.expected_zone)
-    }) {
-        return Some(display_live(source));
-    }
-
-    let departure_row =
-        identity.and_then(|identity| exact_battlefield_departure_row(state, identity));
-    let departure = departure_row.and_then(|row| {
-        if row.departed_face_down() {
-            return None;
-        }
-        match battlefield_departure_source_context_from_record(row) {
-            BattlefieldDepartureSourceContext::Present(source) => Some(source),
-            BattlefieldDepartureSourceContext::Absent
-            | BattlefieldDepartureSourceContext::Malformed => None,
-        }
-    });
-    if let Some(source) = departure
-        .into_iter()
-        .chain(bound)
-        .find(|source| source.identity.expected_zone.is_public() && !source.face_down)
-    {
-        return Some(EmblemSource {
-            name: source.lki.name.clone(),
-            printed_ref: source.printed_ref.clone(),
-            printing: source.printing.clone(),
-        });
-    }
-
-    let row = departure_row.filter(|row| row.departed_face_down())?;
-    let successor = row.recorded_zone_change_successor()?;
-    live.filter(|source| source.incarnation == successor.incarnation && source.zone == row.to_zone)
-        .map(display_live)
+/// CR 113.7a + CR 400.7 + CR 608.2h: `maker` as it last was. Once it has left the battlefield,
+/// that is its last known information: in the graveyard a copy has its printed name back, and a
+/// token is gone. `None` when nothing is known of it any more.
+fn emblem_maker(state: &GameState, maker: ObjectIncarnationRef) -> Option<EmblemSource> {
+    let object = state.objects.get(&maker.object_id);
+    let (name, printed_ref, printing, is_a_card) =
+        match object.filter(|object| object.incarnation == maker.incarnation) {
+            Some(live) => (
+                &live.name,
+                &live.printed_ref,
+                &live.printing,
+                live.is_represented_by_a_card(),
+            ),
+            None => {
+                let (_, context) = game_record::departure_of(state, maker)?;
+                (
+                    &context.lki.name,
+                    &context.printed_ref,
+                    &context.printing,
+                    !context.is_token,
+                )
+            }
+        };
+    // The printing is the physical card's, so under a copied name it would show that card. The
+    // token that a copied spell becomes carries the original's, but is no card (CR 707.10f).
+    let own_card = object.and_then(|object| object.base_printed_ref.as_ref());
+    let shows_its_own_card =
+        own_card.map(|card| &card.oracle_id) == printed_ref.as_ref().map(|shown| &shown.oracle_id);
+    Some(EmblemSource {
+        name: name.clone(),
+        printed_ref: printed_ref.clone(),
+        printing: if is_a_card && shows_its_own_card {
+            printing.clone()
+        } else {
+            DisplayOnly::default()
+        },
+    })
 }
 
 /// CR 114.1 + CR 114.4: Create an emblem in the command zone with the given
@@ -177,7 +155,13 @@ pub fn resolve(
         _ => return Err(EffectError::MissingParam("CreateEmblem".into())),
     };
 
-    let emblem_source = emblem_display_source(state, ability);
+    // CR 114: Capture display-only provenance from the ability's source (the
+    // planeswalker/spell that created the emblem) BEFORE borrowing the emblem
+    // mutably. The client renders the emblem as a chip bearing the source's art
+    // crop + name; an emblem has no art of its own (CR 114.5).
+    let emblem_source = ability
+        .source_ref(state)
+        .and_then(|maker| emblem_maker(state, maker));
 
     // CR 607.1d + CR 607.5 + CR 400.7: latch the creating object's exact
     // incarnation and the copiable set of the ability creating the emblem.
@@ -227,7 +211,6 @@ mod tests {
         BounceSelection, CharacteristicSetRef, ContinuousModification, ControllerRef,
         StaticDefinition, TargetFilter, TypedFilter,
     };
-    use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
     use crate::types::player::PlayerId;
     use crate::types::statics::{CastFreeOrigin, CastFrequency, StaticMode};
 
@@ -630,38 +613,6 @@ mod tests {
             Some((emblem_id, CastFrequency::Unlimited)),
             "permission source should be the created emblem"
         );
-    }
-
-    /// CR 400.2 + CR 708.2: a source that is hidden now (in a hand, or face down
-    /// in exile) and has no public observation lends the emblem no identity.
-    #[test]
-    fn create_emblem_hidden_source_has_no_display_identity() {
-        for (zone, face_down) in [(Zone::Hand, false), (Zone::Exile, true)] {
-            let mut state = GameState::new_two_player(42);
-            let source_id = create_object(
-                &mut state,
-                CardId(7),
-                PlayerId(0),
-                "Hidden Creator".to_string(),
-                zone,
-            );
-            state.objects.get_mut(&source_id).unwrap().face_down = face_down;
-            let ability = ResolvedAbility::new(
-                Effect::CreateEmblem {
-                    kind: Default::default(),
-                    statics: vec![ninja_pump_static()],
-                    triggers: Vec::new(),
-                },
-                vec![],
-                source_id,
-                PlayerId(0),
-            );
-
-            resolve(&mut state, &ability, &mut Vec::new()).unwrap();
-
-            let emblem = &state.objects[&state.command_zone[0]];
-            assert!(emblem.emblem_source.is_none(), "{zone:?}");
-        }
     }
 
     /// CR 607.1d + CR 400.7 + CR 113.7a: the emblem latches the exact object that

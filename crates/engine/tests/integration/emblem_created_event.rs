@@ -1,4 +1,5 @@
 use crate::support::shared_card_db;
+use engine::database::card_db::CardDatabase;
 use engine::game::engine::{apply_as_current, resume_restored_stack_automation};
 use engine::game::engine_resolve_batch::RestoredStackAutomationOutcome;
 use engine::game::game_object::GameObject;
@@ -16,7 +17,8 @@ use engine::types::display_only::DisplayOnly;
 use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{
-    CastPaymentMode, FaceState, GameState, PersistedGameState, StackEntryKind, WaitingFor,
+    ActionResult, CastPaymentMode, FaceState, GameState, PersistedGameState, StackEntryKind,
+    WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::log::{
@@ -601,7 +603,7 @@ fn departed_gideon_token_supplies_display_identity_to_the_event_object() {
         .expect("exact departed source display");
     assert_eq!(shown.name, "Gideon, Ally of Zendikar");
     assert_eq!(shown.printed_ref.as_ref(), Some(&original_ref));
-    assert_eq!(shown.printing.get(), original_printing.get());
+    assert!(shown.printing.get().is_none());
 }
 
 #[test]
@@ -610,7 +612,7 @@ fn departed_gideon_prefers_exact_observation_to_live_public_face() {
 }
 
 #[test]
-fn exact_public_departure_wins_over_bound_trigger_observation() {
+fn bound_trigger_observation_does_not_override_exact_bfz_departure() {
     check_departed_gideon_display(true);
 }
 
@@ -687,7 +689,7 @@ fn check_departed_gideon_display(with_trigger_observation: bool) {
         runner.state().objects[&source].printing.get(),
         &previous_printing
     );
-    let id = finish_pending_gideon_ultimate(&mut runner);
+    let (id, _) = finish_pending_gideon_ultimate(&mut runner);
     let provenance = runner.state().objects[&id]
         .emblem_source
         .as_ref()
@@ -697,27 +699,16 @@ fn check_departed_gideon_display(with_trigger_observation: bool) {
     assert_eq!(provenance.printing.get(), &previous_printing);
 }
 
-fn gideon_with_pending_ultimate_revealed_in_exile() -> (GameRunner, ObjectId, ObjectId) {
-    let db = shared_card_db().unwrap();
+const GIDEON_NAME: &str = "Gideon, Ally of Zendikar";
+
+fn gideon_scenario(db: &CardDatabase) -> (GameScenario, ObjectId) {
     let mut scenario = legacy(2);
     scenario.add_real_card(P0, "Oath of Teferi", Zone::Battlefield, db);
-    let gideon = scenario.add_real_card(P0, "Gideon, Ally of Zendikar", Zone::Battlefield, db);
-    let conversion = scenario.add_real_card(P0, "Cyber Conversion", Zone::Hand, db);
-    let swords = scenario.add_real_card(P0, "Swords to Plowshares", Zone::Hand, db);
-    let pull = scenario.add_real_card(P0, "Pull from Eternity", Zone::Hand, db);
-    set_mana(
-        &mut scenario,
-        [
-            ManaType::Blue,
-            ManaType::Blue,
-            ManaType::White,
-            ManaType::White,
-            ManaType::Black,
-        ],
-    );
-    scenario.add_real_card(P0, "Cremate", Zone::Hand, db);
-    scenario.add_real_card(P0, "Island", Zone::Library, db);
-    let mut runner = scenario.build();
+    let gideon = scenario.add_real_card(P0, GIDEON_NAME, Zone::Battlefield, db);
+    (scenario, gideon)
+}
+
+fn queue_gideon_ultimate(runner: &mut GameRunner, gideon: ObjectId) -> u64 {
     // Select the original BFZ printing as part of the starting board.
     stamp_printing(
         runner.state_mut().objects.get_mut(&gideon).unwrap(),
@@ -725,11 +716,6 @@ fn gideon_with_pending_ultimate_revealed_in_exile() -> (GameRunner, ObjectId, Ob
         "29",
     );
     let original = &runner.state().objects[&gideon];
-    let original_printed_ref = original
-        .printed_ref
-        .clone()
-        .expect("Gideon's printed reference");
-    let original_printing = original.printing.clone();
     let incarnation = original.incarnation;
     assert_eq!(original.loyalty(Reader::Outside), Some(4));
     let plus_one = original
@@ -752,33 +738,68 @@ fn gideon_with_pending_ultimate_revealed_in_exile() -> (GameRunner, ObjectId, Ob
     );
     let ultimate = activate(runner.state(), gideon, -4);
     assert!(created(&runner.act(ultimate).unwrap().events).is_empty());
-    assert_eq!(runner.state().stack.len(), 1);
-    assert_eq!(
-        runner.state().objects[&gideon].loyalty(Reader::Outside),
-        Some(1)
-    );
-    assert!(matches!(&runner.state().stack[0].kind,
+    let gideon_object = &runner.state().objects[&gideon];
+    assert_eq!(gideon_object.loyalty(Reader::Outside), Some(1));
+    assert!(gideon_object.printing.get().is_some());
+    assert_pending_gideon_ultimate(runner.state(), gideon, incarnation);
+    incarnation
+}
+
+fn assert_pending_gideon_ultimate(state: &GameState, gideon: ObjectId, incarnation: u64) {
+    // CR 113.7a: the activation survives changes to its source.
+    assert_eq!(state.stack.len(), 1);
+    assert!(matches!(
+        &state.stack[0].kind,
         StackEntryKind::ActivatedAbility { source_id, ability }
-            if *source_id == gideon && ability.source_incarnation == Some(incarnation)));
+            if *source_id == gideon
+                && ability.source_incarnation == Some(incarnation)
+                && matches!(&ability.effect, Effect::CreateEmblem { .. })
+    ));
+}
 
+fn resolve_gideon_response(runner: &mut GameRunner, spell: ObjectId, gideon: ObjectId) {
     // CR 117.1a + CR 117.4: resolve only the instant on top each time.
-    runner.cast(conversion).target_object(gideon).commit();
+    runner.cast(spell).target_object(gideon).commit();
     assert_eq!(runner.state().stack.len(), 2);
-    assert!(created(&pass_window(&mut runner, 2)).is_empty());
+    assert!(created(&pass_window(runner, 2)).is_empty());
     assert_eq!(runner.state().stack.len(), 1);
-    assert!(runner.state().objects[&gideon].face_down);
+}
 
-    runner.cast(swords).target_object(gideon).commit();
-    assert_eq!(runner.state().stack.len(), 2);
-    assert!(created(&pass_window(&mut runner, 2)).is_empty());
-    assert_eq!(runner.state().stack.len(), 1);
+fn gideon_with_pending_ultimate_revealed_in_exile() -> (GameRunner, ObjectId, ObjectId) {
+    let db = shared_card_db().unwrap();
+    let (mut scenario, gideon) = gideon_scenario(db);
+    let conversion = scenario.add_real_card(P0, "Cyber Conversion", Zone::Hand, db);
+    let swords = scenario.add_real_card(P0, "Swords to Plowshares", Zone::Hand, db);
+    let pull = scenario.add_real_card(P0, "Pull from Eternity", Zone::Hand, db);
+    set_mana(
+        &mut scenario,
+        [
+            ManaType::Blue,
+            ManaType::Blue,
+            ManaType::White,
+            ManaType::White,
+            ManaType::Black,
+        ],
+    );
+    scenario.add_real_card(P0, "Cremate", Zone::Hand, db);
+    scenario.add_real_card(P0, "Island", Zone::Library, db);
+    let mut runner = scenario.build();
+    let incarnation = queue_gideon_ultimate(&mut runner, gideon);
+    let original_printed_ref = runner.state().objects[&gideon]
+        .printed_ref
+        .clone()
+        .expect("Gideon's printed reference");
+
+    resolve_gideon_response(&mut runner, conversion, gideon);
+    assert!(runner.state().objects[&gideon].face_down);
+    resolve_gideon_response(&mut runner, swords, gideon);
     // CR 400.7 + CR 406.3 + CR 708.9: the new exile object is face up.
     let exiled = &runner.state().objects[&gideon];
     assert_eq!(exiled.zone, Zone::Exile);
     assert_ne!(exiled.incarnation, incarnation);
     assert!(!exiled.face_down);
     assert_eq!(exiled.printed_ref.as_ref(), Some(&original_printed_ref));
-    assert_eq!(exiled.printing.get(), original_printing.get());
+    assert!(exiled.printing.get().is_none());
     let departure = runner
         .state()
         .zone_changes_this_turn
@@ -798,43 +819,185 @@ fn gideon_with_pending_ultimate_revealed_in_exile() -> (GameRunner, ObjectId, Ob
     (runner, gideon, pull)
 }
 
-fn finish_pending_gideon_ultimate(runner: &mut GameRunner) -> ObjectId {
-    // CR 113.7a: the paid ability survives the removal of its source.
-    let events = pass_window(runner, 2);
+fn finish_pending_gideon_ultimate(runner: &mut GameRunner) -> (ObjectId, ActionResult) {
+    // CR 117.4: the second consecutive pass resolves the pending ability.
+    assert!(runner.state().command_zone.is_empty());
+    let first_pass = runner.act(GameAction::PassPriority).unwrap();
+    assert!(created(&first_pass.events).is_empty());
+    assert!(runner.state().command_zone.is_empty());
+    assert_eq!(runner.state().stack.len(), 1);
+    let result = runner.act(GameAction::PassPriority).unwrap();
     assert!(runner.state().stack.is_empty());
-    assert!(matches!(
-        runner.state().waiting_for,
-        WaitingFor::Priority { .. }
-    ));
+    assert!(matches!(result.waiting_for, WaitingFor::Priority { .. }));
+    // CR 114.2: Gideon's emblem goes to the command zone, owned and controlled by P0.
     assert_eq!(runner.state().command_zone.len(), 1);
     let id = runner.state().command_zone[0];
-    assert_eq!(created(&events), [(P0, id)]);
-    id
+    let emblem = &runner.state().objects[&id];
+    assert!(emblem.is_emblem);
+    assert_eq!(emblem.zone, Zone::Command);
+    assert_eq!(emblem.owner, P0);
+    assert_eq!(emblem.controller, P0);
+    assert_eq!(created(&result.events), [(P0, id)]);
+    (id, result)
+}
+
+fn assert_gideon_announcement(
+    state: &GameState,
+    result: &ActionResult,
+    gideon: ObjectId,
+    emblem_id: ObjectId,
+) {
+    let visible = filter_events_for_viewer(&result.events, state, PlayerId(u8::MAX));
+    let expected = serde_json::json!({
+        "type": "EmblemCreated",
+        "data": { "player_id": P0, "object_id": emblem_id },
+    });
+    for events in [&result.events, &visible] {
+        let mut grants = events
+            .iter()
+            .filter(|event| matches!(event, GameEvent::EmblemCreated { .. }));
+        let event = grants
+            .next()
+            .expect("the resolving pass announced the emblem");
+        assert_eq!(serde_json::to_value(event).unwrap(), expected);
+        assert!(grants.next().is_none());
+    }
+    assert!(result.events.windows(2).any(|pair| matches!(
+        pair,
+        [
+            GameEvent::EmblemCreated { player_id, object_id },
+            GameEvent::EffectResolved {
+                kind: EffectKind::CreateEmblem,
+                source_id,
+                subject: None,
+            },
+        ] if *player_id == P0 && *object_id == emblem_id && *source_id == gideon
+    )));
+
+    let mut announcements = result.log_entries.iter().filter(|row| {
+        row.segments
+            .iter()
+            .any(|segment| matches!(segment, LogSegment::Text(text) if text == " gets an emblem"))
+    });
+    let row = announcements
+        .next()
+        .expect("the published emblem announcement");
+    assert!(matches!(
+        row.segments.as_slice(),
+        [LogSegment::PlayerName { player_id: P0, .. }, LogSegment::Text(text)]
+            if text == " gets an emblem"
+    ));
+    assert_eq!(row.presentation.visibility, LogVisibility::Public);
+    assert!(row.token_image_ref.is_none());
+    assert!(announcements.next().is_none());
+    assert!(!result.log_entries.iter().any(|row| {
+        row.segments.iter().any(|segment| match segment {
+            LogSegment::CardName { name, object_id } => *object_id == gideon || name == GIDEON_NAME,
+            LogSegment::Text(text) => text == "'s effect resolves" || text.contains(GIDEON_NAME),
+            _ => false,
+        })
+    }));
 }
 
 #[test]
-fn gideon_exiled_after_turning_face_down_uses_public_exile_face() {
-    let (mut runner, gideon, _) = gideon_with_pending_ultimate_revealed_in_exile();
-    let exiled = &runner.state().objects[&gideon];
-    let printed_ref = exiled
+fn face_down_gideon_announces_emblem_without_source_identity() {
+    let db = shared_card_db().unwrap();
+    let (mut scenario, gideon) = gideon_scenario(db);
+    let conversion = scenario.add_real_card(P0, "Cyber Conversion", Zone::Hand, db);
+    set_mana(&mut scenario, [ManaType::Blue, ManaType::Blue]);
+    let mut runner = scenario.build();
+    let incarnation = queue_gideon_ultimate(&mut runner, gideon);
+
+    resolve_gideon_response(&mut runner, conversion, gideon);
+    assert_pending_gideon_ultimate(runner.state(), gideon, incarnation);
+    let source = &runner.state().objects[&gideon];
+    // CR 708.2: Cyber Conversion retains this permanent but hides its identity.
+    assert_eq!(source.zone, Zone::Battlefield);
+    assert_eq!(source.incarnation, incarnation);
+    assert!(source.face_down);
+    assert!(source.name.is_empty());
+    assert!(source.printed_ref.is_none());
+    assert!(source.printing.get().is_none());
+
+    let (id, result) = finish_pending_gideon_ultimate(&mut runner);
+    assert_gideon_announcement(runner.state(), &result, gideon, id);
+}
+
+#[test]
+fn bounced_gideon_announces_emblem_without_source_identity() {
+    let db = shared_card_db().unwrap();
+    let (mut scenario, gideon) = gideon_scenario(db);
+    let unsummon = scenario.add_real_card(P0, "Unsummon", Zone::Hand, db);
+    set_mana(&mut scenario, [ManaType::Blue]);
+    let mut runner = scenario.build();
+    let incarnation = queue_gideon_ultimate(&mut runner, gideon);
+    let original = &runner.state().objects[&gideon];
+    let printed_ref = original
         .printed_ref
         .clone()
         .expect("Gideon's printed reference");
-    let printing = exiled.printing.clone();
-    assert!(printing.get().is_some());
-    let id = finish_pending_gideon_ultimate(&mut runner);
-    let projected = filter_state_for_unseated_viewer(runner.state());
-    let shown = projected.objects[&id]
+    let printing = original.printing.clone();
+
+    resolve_gideon_response(&mut runner, unsummon, gideon);
+    let state = runner.state();
+    assert_pending_gideon_ultimate(state, gideon, incarnation);
+    // CR 400.2 + CR 400.7: the successor is a new object in a hidden zone.
+    assert_eq!(state.objects[&gideon].zone, Zone::Hand);
+    assert!(state.players[P0.0 as usize].hand.contains(&gideon));
+    assert_ne!(state.objects[&gideon].incarnation, incarnation);
+    let projected = filter_state_for_unseated_viewer(state);
+    let hidden = &projected.objects[&gideon];
+    assert_eq!(hidden.name, "Hidden Card");
+    assert!(hidden.printed_ref.is_none());
+    assert!(hidden.printing.get().is_none());
+
+    let departure = state
+        .zone_changes_this_turn
+        .iter()
+        .filter(|row| row.from_zone == Some(Zone::Battlefield) && row.to_zone == Zone::Hand)
+        .filter_map(|row| row.trigger_source_context())
+        .find(|context| {
+            context.identity.reference.object_id == gideon
+                && context.identity.reference.incarnation == incarnation
+                && context.identity.expected_zone == Zone::Battlefield
+        })
+        .expect("Gideon's exact battlefield-to-hand departure");
+    assert_eq!(departure.lki.name, GIDEON_NAME);
+    assert_eq!(departure.printed_ref.as_ref(), Some(&printed_ref));
+    assert_eq!(departure.printing.get(), printing.get());
+
+    let (id, result) = finish_pending_gideon_ultimate(&mut runner);
+    // Reach guard: the announcement stays anonymous even with populated maker metadata.
+    let maker = runner.state().objects[&id]
         .emblem_source
         .as_ref()
-        .expect("the watcher sees Gideon's public exile face as the emblem source");
-    assert_eq!(shown.name, "Gideon, Ally of Zendikar");
-    assert_eq!(shown.printed_ref.as_ref(), Some(&printed_ref));
-    assert_eq!(shown.printing.get(), printing.get());
+        .expect("the emblem captured Gideon's battlefield identity");
+    assert_eq!(maker.name, GIDEON_NAME);
+    assert_eq!(maker.printed_ref.as_ref(), Some(&printed_ref));
+    assert_eq!(maker.printing.get(), printing.get());
+    assert_gideon_announcement(runner.state(), &result, gideon, id);
+}
+
+fn assert_face_down_departure_emblem_source(emblem: &GameObject) {
+    let maker = emblem
+        .emblem_source
+        .as_ref()
+        .expect("the original face-down battlefield departure is the maker");
+    assert!(maker.name.is_empty());
+    assert!(maker.printed_ref.is_none());
+    assert!(maker.printing.get().is_none());
 }
 
 #[test]
-fn gideon_moved_again_after_reveal_lends_no_display_identity() {
+fn gideon_in_exile_uses_original_face_down_departure() {
+    let (mut runner, _, _) = gideon_with_pending_ultimate_revealed_in_exile();
+    let (id, _) = finish_pending_gideon_ultimate(&mut runner);
+    let projected = filter_state_for_unseated_viewer(runner.state());
+    assert_face_down_departure_emblem_source(&projected.objects[&id]);
+}
+
+#[test]
+fn gideon_in_graveyard_uses_original_face_down_departure() {
     let (mut runner, gideon, pull) = gideon_with_pending_ultimate_revealed_in_exile();
     let exile_incarnation = runner.state().objects[&gideon].incarnation;
     runner.cast(pull).target_object(gideon).commit();
@@ -848,14 +1011,12 @@ fn gideon_moved_again_after_reveal_lends_no_display_identity() {
     assert!(!moved.face_down);
     assert_eq!(moved.name, "Gideon, Ally of Zendikar");
 
-    let id = finish_pending_gideon_ultimate(&mut runner);
-    let emblem = &runner.state().objects[&id];
-    assert!(emblem.is_emblem);
-    assert!(emblem.emblem_source.is_none());
+    let (id, _) = finish_pending_gideon_ultimate(&mut runner);
+    assert_face_down_departure_emblem_source(&runner.state().objects[&id]);
 }
 
 #[test]
-fn gideon_returned_to_exile_after_reveal_lends_no_display_identity() {
+fn gideon_returned_to_exile_uses_original_face_down_departure() {
     let (mut runner, gideon, pull) = gideon_with_pending_ultimate_revealed_in_exile();
     let exile_incarnation = runner.state().objects[&gideon].incarnation;
     let cremate = runner
@@ -876,8 +1037,8 @@ fn gideon_returned_to_exile_after_reveal_lends_no_display_identity() {
     assert_ne!(returned.incarnation, exile_incarnation);
     assert!(!returned.face_down);
 
-    let id = finish_pending_gideon_ultimate(&mut runner);
-    assert!(runner.state().objects[&id].emblem_source.is_none());
+    let (id, _) = finish_pending_gideon_ultimate(&mut runner);
+    assert_face_down_departure_emblem_source(&runner.state().objects[&id]);
 }
 
 #[test]
