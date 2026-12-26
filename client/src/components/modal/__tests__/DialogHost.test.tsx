@@ -1,11 +1,18 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DialogHost, isClickThroughWaitingFor } from "../DialogHost.tsx";
 import { DialogShell } from "../DialogShell.tsx";
+import { AssistPaymentUI } from "../../mana/AssistPaymentUI.tsx";
+import { director } from "../../../animation/director.ts";
+import { abandonPendingDispatches } from "../../../game/dispatch.ts";
+import { buildEngineAdapterMock } from "../../../test/factories/engineAdapterFactory.ts";
+import { buildLegalActionsResult, gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
+import { nextSnapshotSeq } from "../../../adapter/types.ts";
 import { GAME_Z_LAYER } from "../../../constants/ui.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
+import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import type { WaitingFor } from "../../../adapter/types.ts";
 
 function setWaitingFor(waitingFor: WaitingFor | null) {
@@ -54,7 +61,7 @@ describe("DialogHost", () => {
     cleanup();
     setWaitingFor(null);
     useGameStore.setState({ gameState: null });
-    useUiStore.setState({ pendingAbilityChoice: null, enchantmentsDialogPlayer: null });
+    useUiStore.setState({ pendingAbilityChoice: null, enchantmentsDialogPlayer: null, answeredPrompt: null });
   });
 
   it("hides the peek-restore tab while the dialog is visible (un-peeked)", () => {
@@ -462,5 +469,258 @@ describe("DialogHost", () => {
     );
     const wrapper = container.firstElementChild as HTMLElement | null;
     expect(wrapper?.style.pointerEvents).toBe("none");
+  });
+});
+
+describe("DialogHost around an answered prompt", () => {
+  const asked: WaitingFor = { type: "AssignBlockerDamage", data: { player: 0, blocker_id: 20, total_damage: 2, attackers: [10, 11] } };
+  const priority: WaitingFor = { type: "Priority", data: { player: 0 } };
+
+  beforeEach(() => {
+    useGameStore.setState({ gameState: stubGameState });
+    setWaitingFor(asked);
+  });
+  afterEach(() => {
+    cleanup();
+    setWaitingFor(null);
+    useGameStore.setState({ gameState: null });
+    useUiStore.setState({ answeredPrompt: null, enchantmentsDialogPlayer: null });
+  });
+
+  const shown = () => screen.getByTestId("prompt").parentElement!;
+  const faded = () => shown().className;
+  const expectOutOfReach = () => {
+    expect(faded()).toContain("opacity-0");
+    expect(shown().hasAttribute("inert")).toBe(true);
+  };
+  const expectInReach = () => {
+    expect(faded()).not.toContain("opacity-0");
+    expect(shown().hasAttribute("inert")).toBe(false);
+  };
+  const mount = () => render(<DialogHost><div data-testid="prompt" /></DialogHost>);
+
+  it("puts it out of sight and reach, through the next board", () => {
+    mount();
+    expect(shown().hasAttribute("inert")).toBe(false);
+
+    act(() => useUiStore.setState({ answeredPrompt: asked }));
+    expect(faded()).toContain("opacity-0");
+    expect(shown().hasAttribute("inert")).toBe(true);
+
+    act(() => setWaitingFor(priority));
+    expect(faded()).toContain("opacity-0");
+  });
+
+  // CR 702.132a: the chosen helper answers, and the prompt has no `player` field.
+  it("fades the Assist payment panel the helper answered, and leaves the next payment usable", async () => {
+    const owed: WaitingFor = { type: "AssistPayment", data: { caster: 1, chosen: 0, max_generic: 2 } };
+    const before = gameStateFactory.withPlayers(0, 1).priority(1).onTurn(3).build();
+    const after = { ...before, waiting_for: { type: "Priority" as const, data: { player: 1 } } };
+    const animating: { end?: () => void } = {};
+    const played = vi.spyOn(director, "play").mockImplementation(() => new Promise<void>((resolve) => {
+      animating.end = resolve;
+    }));
+    // Fan Favorite's helper taps Ancient Tomb for {2}: the Tomb deals its controller 2 damage.
+    const submitAction = vi.fn().mockResolvedValue({ events: [{ type: "LifeChanged", data: { player_id: 0, amount: -2 } }] });
+    useGameStore.setState({
+      adapter: buildEngineAdapterMock(before, {
+        submitAction,
+        getSnapshot: vi.fn(async () => ({ state: after, legalResult: buildLegalActionsResult(), seq: nextSnapshotSeq() })),
+      }),
+      gameMode: "ai", gameState: { ...before, waiting_for: owed }, lastCommittedSeq: 0,
+    });
+    setWaitingFor(owed);
+    abandonPendingDispatches();
+    render(<DialogHost><AssistPaymentUI /></DialogHost>);
+    const commit = () => screen.getByRole("button", { name: /pay/i });
+    fireEvent.change(screen.getByRole("spinbutton"), { target: { value: "2" } });
+    const panel = commit();
+
+    await act(async () => { fireEvent.click(panel); });
+    await vi.waitFor(() => expect(played).toHaveBeenCalled());
+    expect(submitAction).toHaveBeenCalledWith({ type: "CommitAssistPayment", data: { generic: 2 } }, 0);
+
+    expect(useGameStore.getState().waitingFor).toBe(owed);
+    expect(panel.closest(".opacity-0")).not.toBeNull();
+    expect(panel.closest("[inert]")).not.toBeNull();
+
+    await act(async () => { animating.end?.(); });
+    await vi.waitFor(() => expect(useGameStore.getState().waitingFor).toEqual(after.waiting_for));
+    act(() => setWaitingFor({ type: "AssistPayment", data: { caster: 1, chosen: 0, max_generic: 1 } }));
+
+    // At once: the host would drop the mark by itself after a second.
+    expect(commit().closest("[inert], .opacity-0")).toBeNull();
+    abandonPendingDispatches();
+    played.mockRestore();
+    useGameStore.setState({ adapter: null, gameMode: null });
+  });
+
+  it("leaves a board-target prompt's overlay as it was", () => {
+    const targeting = { type: "TargetSelection", data: { player: 0 } } as unknown as WaitingFor;
+    setWaitingFor(targeting);
+    mount();
+
+    act(() => useUiStore.setState({ answeredPrompt: targeting }));
+
+    expect(faded()).not.toContain("opacity-0");
+  });
+
+  it("forgets the answer after the exit, however fast the prompts change", () => {
+    vi.useFakeTimers();
+    try {
+      mount();
+      act(() => useUiStore.setState({ answeredPrompt: asked }));
+      for (let i = 0; i < 4; i++) {
+        act(() => setWaitingFor({ ...priority }));
+        act(() => { vi.advanceTimersByTime(350); });
+      }
+      expect(useUiStore.getState().answeredPrompt).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  const outOfReach = (element: Element) => element.closest("[inert], .opacity-0") != null;
+  const mountWithViewer = (onClick = vi.fn()) =>
+    render(
+      <DialogHost viewers={<button type="button" data-testid="viewer" onClick={onClick} />}>
+        <div data-testid="prompt" />
+      </DialogHost>,
+    );
+
+  it("keeps it out of reach while a viewer the player opens is in use", () => {
+    const onClick = vi.fn();
+    mountWithViewer(onClick);
+    act(() => useUiStore.setState({ answeredPrompt: asked }));
+
+    act(() => useUiStore.setState({ enchantmentsDialogPlayer: 0 }));
+    expect(shown().hasAttribute("inert")).toBe(true);
+    expect(faded()).toContain("opacity-0");
+    expect(outOfReach(screen.getByTestId("viewer"))).toBe(false);
+    fireEvent.click(screen.getByTestId("viewer"));
+    expect(onClick).toHaveBeenCalledTimes(1);
+
+    act(() => setWaitingFor(priority));
+    expect(faded()).toContain("opacity-0");
+    expect(shown().hasAttribute("inert")).toBe(true);
+    expect(outOfReach(screen.getByTestId("viewer"))).toBe(false);
+  });
+
+  it("lets Escape close a viewer, and not the answered prompt", () => {
+    const closePrompt = vi.fn();
+    const closeViewer = vi.fn();
+    render(
+      <DialogHost viewers={<DialogShell title="Viewer" onClose={closeViewer}>cards</DialogShell>}>
+        <DialogShell title="Choose" onClose={closePrompt}>body</DialogShell>
+      </DialogHost>,
+    );
+    act(() => useUiStore.setState({ answeredPrompt: asked }));
+
+    fireEvent.keyDown(window, { key: "Escape" });
+
+    expect(closeViewer).toHaveBeenCalledTimes(1);
+    expect(closePrompt).not.toHaveBeenCalled();
+  });
+
+  it("does the same with a viewer already open, and after it closes", () => {
+    useUiStore.setState({ enchantmentsDialogPlayer: 0 });
+    mountWithViewer();
+
+    act(() => useUiStore.setState({ answeredPrompt: asked }));
+    expect(shown().hasAttribute("inert")).toBe(true);
+    expect(outOfReach(screen.getByTestId("viewer"))).toBe(false);
+
+    act(() => useUiStore.setState({ enchantmentsDialogPlayer: null }));
+    expect(faded()).toContain("opacity-0");
+    expect(shown().hasAttribute("inert")).toBe(true);
+  });
+
+  it("keeps it hidden under another seat's prompt", () => {
+    mount();
+    act(() => useUiStore.setState({ answeredPrompt: asked }));
+
+    act(() => setWaitingFor({ ...asked, data: { ...asked.data, player: 1 } } as WaitingFor));
+
+    expect(faded()).toContain("opacity-0");
+  });
+
+  it("shows a prompt an undo puts back after the next board", () => {
+    mount();
+    act(() => useUiStore.setState({ answeredPrompt: asked }));
+    act(() => setWaitingFor(priority));
+    expectOutOfReach();
+
+    act(() => setWaitingFor({ ...asked }));
+
+    expectInReach();
+  });
+
+  it("shows the next prompt", () => {
+    mount();
+    act(() => useUiStore.setState({ answeredPrompt: asked }));
+    expectOutOfReach();
+
+    act(() => setWaitingFor({ ...asked }));
+
+    expectInReach();
+  });
+
+  it.each([
+    [1, "a short fade"],
+    [0, "no fade at all"],
+  ])("at animation speed %s goes with %s", (speed) => {
+    usePreferencesStore.setState({ animationSpeedMultiplier: speed });
+    mount();
+
+    act(() => useUiStore.setState({ answeredPrompt: asked }));
+
+    expect(faded()).toContain("opacity-0");
+    expect(faded().includes("transition-opacity duration-150")).toBe(speed > 0);
+    usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
+  });
+
+  it("gives a prompt that stands after all its focus back, at full strength", () => {
+    render(<DialogHost><button type="button" data-testid="prompt" /></DialogHost>);
+    const option = screen.getByTestId("prompt");
+    act(() => option.focus());
+
+    act(() => useUiStore.setState({ answeredPrompt: asked }));
+    expectOutOfReach();
+    // jsdom leaves focus on an inert element; a browser drops it to the page.
+    act(() => option.blur());
+    act(() => useUiStore.setState({ answeredPrompt: null }));
+
+    expect(document.activeElement).toBe(option);
+    expectInReach();
+    expect(faded()).not.toContain("transition-opacity");
+  });
+
+  it("shows a prompt an undo puts back before the exit is over, with its focus", () => {
+    render(<DialogHost><button type="button" data-testid="prompt" /></DialogHost>);
+    const option = screen.getByTestId("prompt");
+    act(() => option.focus());
+    act(() => useUiStore.setState({ answeredPrompt: asked }));
+    expectOutOfReach();
+    act(() => option.blur());
+    expect(document.activeElement).not.toBe(option);
+
+    // Undone before the next board lands, so the dialog never unmounts.
+    act(() => setWaitingFor({ ...asked }));
+    expect(document.activeElement).toBe(option);
+
+    expectInReach();
+  });
+
+  it("ignores Escape on a dialog whose answer is in flight", () => {
+    const onClose = vi.fn();
+    render(<DialogHost><DialogShell title="Choose" onClose={onClose}>body</DialogShell></DialogHost>);
+
+    act(() => useUiStore.setState({ answeredPrompt: asked }));
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onClose).not.toHaveBeenCalled();
+
+    act(() => useUiStore.setState({ answeredPrompt: null }));
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

@@ -1020,9 +1020,8 @@ fn a_run_goes_on_when_another_player_leaves_at_their_own_discard() {
 }
 
 /// CR 800.4a + CR 614.12a: Mirror March copies Metallic Mimic twice, and P0 concedes while
-/// the first copy asks for its creature type. The second copy, the rest of the trigger and
-/// the run go with P0. (The copy that asked still enters; so does any token paused there,
-/// with or without coins.)
+/// the first copy asks for its creature type. That copy never entered; it, the second copy,
+/// the rest of the trigger and the run go with P0.
 #[test]
 fn a_run_ends_when_its_controller_leaves_at_a_copy_tokens_entry_choice() {
     let db = shared_card_db().expect("printed integration card database");
@@ -1072,7 +1071,7 @@ fn a_run_ends_when_its_controller_leaves_at_a_copy_tokens_entry_choice() {
         state.resolution_stack
     );
     assert!(state.resolving_stack_entry.is_none());
-    assert!(tokens(&runner, "Metallic Mimic") <= 1, "no second copy");
+    assert_eq!(tokens(&runner, "Metallic Mimic"), 0, "no copy enters");
     for _ in 0..4 {
         assert!(
             matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player != P0)
