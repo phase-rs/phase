@@ -7635,49 +7635,17 @@ fn apply_create_token_replacement(
             if let Some((mut substitute_spec, _, _, _)) =
                 crate::game::effects::token::resolve_token_spec(state, &ability)
             {
-                // CR 614.6 + the Divine Visitation ruling ("Anything else
-                // specified in the effect creating the token (such as tapped
-                // …) still applies"): the substitute keeps the creating
-                // instruction's tapped entry, so a batch appended after this
-                // substitution inherits it too.
-                substitute_spec.tapped |= spec.tapped;
-                // CR 614.6 + the same ruling: "tapped and attacking" and a
-                // delayed disposal ("sacrifice it at end of combat") are
-                // specified by the creating instruction, not by the replaced
-                // token, so they apply to the substitute. A copy batch carries
-                // its own attack destination and disposal; its probe spec only
-                // seeds `enters_attacking`.
-                substitute_spec.enters_attacking |= spec.enters_attacking;
-                // CR 614.6 + the Divine Visitation ruling ("Anything else
-                // specified in the effect creating the token ... still
-                // applies"): the creating instruction's blocking rider (CR
-                // 509.4) applies to the substitute. The id resolved once at
-                // propose time against the pinned incarnation (CR 400.7 +
-                // CR 608.2k) travels verbatim — no re-resolution. Mirrors
-                // the `sacrifice_at` rider rule in
-                // `keep_creating_instruction_entry`.
-                match spec.blocking_choice {
-                    TokenBlockingChoice::ControllerChooses => {
-                        substitute_spec.set_blocking_choice(TokenBlockingChoice::ControllerChooses);
-                    }
-                    TokenBlockingChoice::Pinned => {
-                        if let Some(pin) = spec.blocking_attacker_ref() {
-                            substitute_spec.set_blocking_attacker_ref(Some(pin));
-                        }
-                    }
-                }
-                match copy.as_deref() {
-                    Some(batch_copy) => {
-                        substitute_spec.attack_request = batch_copy.attack_request.clone();
-                        substitute_spec.sacrifice_at = batch_copy.sacrifice_at.clone();
-                    }
-                    None => {
-                        substitute_spec.attack_request = spec.attack_request.clone();
-                        substitute_spec.sacrifice_at = spec.sacrifice_at.clone();
-                    }
-                }
+                let substitute_blocking =
+                    AdmittedBlocking::of_spec(spec.as_ref(), copy.as_deref()).into_request();
+                keep_creating_instruction_entry(
+                    &spec,
+                    copy.as_deref(),
+                    substitute_blocking,
+                    ReplacedTokenBatchRole::Primary,
+                    &mut substitute_spec,
+                );
                 spec = Box::new(substitute_spec);
-                // CR 614.1a + CR 707.9b: the substitute's characteristics are
+                // CR 614.1a + CR 707.9: the substitute's characteristics are
                 // the created token's (Divine Visitation: "that many 4/4 white
                 // Angel creature tokens ... are created instead"); the replaced
                 // copy's body — and the exception that made it a creature —
@@ -7759,49 +7727,72 @@ fn apply_create_token_replacement(
             }
         }
 
-        // CR 614.1a + CR 616.1f: Manufactor's "instead create one of each" — add
-        // a batch to this event for every listed spec whose subtype is *not*
-        // already the event's own batch's subtype. The own batch keeps its
-        // count (Doubling Season etc. composes via `quantity_modification`
-        // above), and each added batch is sized at `new_count` so a multiplier
-        // ordered earlier (CR 616.1) reaches the added subtypes; one ordered
-        // later applies to every batch of the event.
-        if let Some(specs) = ensure_specs {
-            let source_controller = state
-                .objects
-                .get(&rid.source)
-                .map(|o| o.controller)
-                .unwrap_or(owner);
-            let appended_blocking = compound_adjustment
-                .as_ref()
-                .and_then(|adjustment| adjustment.appended_blocking)
-                .or(whole_event_appended_blocking)
-                .unwrap_or(AppendedTokenBlocking::Unspecified);
-            for mut extra in specs {
-                if token_specs_share_subtype(&extra, &spec) {
-                    continue;
-                }
-                extra.source_id = rid.source;
-                extra.controller = source_controller;
-                // CR 614.1c + CR 614.6: as for an added batch above — its own
-                // entry state, carrying the creating instruction's `tapped`.
-                extra.tapped |= spec.tapped;
-                // CR 614.6 + CR 509.4: each added token carries the blocking
-                // instruction of the batch this replacement expands.
-                appended_blocking.apply_to(&mut extra);
-                push_appended_token_batch(
-                    &mut appended,
-                    &applied,
-                    TokenBatch {
-                        owner,
-                        spec: Box::new(extra),
-                        copy: None,
-                        enter_tapped: EtbTapState::Unspecified,
-                        count: new_count,
-                        redirected_to: None,
-                        applied: HashSet::new(),
-                    },
+        // CR 614.1a + CR 614.6 + CR 111.10 + CR 616.1f + CR 707.9:
+        // Full multi-token substitution (Academy Manufactor — "instead create
+        // one of each"; Bilbo, Fellow Conspirator — "instead create a Food
+        // token and a Treasure token"). CR 614.6: the original token creation
+        // event never happens, so the original token's characteristics (e.g.,
+        // Vraska's 1/1 Sculpture Treasure creature type/P/T/vigilance) and any
+        // copy body (`copy = None`, e.g., Esix or Mirror Match copying Tough
+        // Cookie / Parcel Myr) are entirely replaced by the predefined specs in
+        // `ensure_specs`. Creating-instruction entry riders still apply to every
+        // resulting batch (CR 614.6 + CR 122.6a + CR 506.3a + CR 508.4 +
+        // CR 509.4 + CR 603.7).
+        if let Some(mut specs) = ensure_specs {
+            if !specs.is_empty() {
+                let appended_blocking = compound_adjustment
+                    .as_ref()
+                    .and_then(|adjustment| adjustment.appended_blocking)
+                    .or(whole_event_appended_blocking)
+                    .unwrap_or(AppendedTokenBlocking::Unspecified);
+                // Place a spec whose subtype matches the replaced token in the
+                // primary slot for subtype-slot continuity (e.g., Strike It Rich's
+                // Treasure -> [Treasure, Clue, Food]), while still replacing all
+                // characteristics with the canonical spec. A multi-subtype token
+                // (e.g., Clue + Treasure) removes at most one slot and emits all
+                // remaining specs, yielding one of each rather than dropping any.
+                let primary_idx = specs
+                    .iter()
+                    .position(|candidate| token_specs_share_subtype(candidate, &spec))
+                    .unwrap_or(0);
+                let mut primary_spec = specs.remove(primary_idx);
+                primary_spec.source_id = rid.source;
+                primary_spec.controller = owner;
+                keep_creating_instruction_entry(
+                    &spec,
+                    copy.as_deref(),
+                    appended_blocking,
+                    ReplacedTokenBatchRole::Primary,
+                    &mut primary_spec,
                 );
+
+                for mut extra in specs {
+                    extra.source_id = rid.source;
+                    extra.controller = owner;
+                    keep_creating_instruction_entry(
+                        &spec,
+                        copy.as_deref(),
+                        appended_blocking,
+                        ReplacedTokenBatchRole::Additional,
+                        &mut extra,
+                    );
+                    push_appended_token_batch(
+                        &mut appended,
+                        &applied,
+                        TokenBatch {
+                            owner,
+                            spec: Box::new(extra),
+                            copy: None,
+                            enter_tapped: EtbTapState::Unspecified,
+                            count: new_count,
+                            redirected_to: None,
+                            applied: HashSet::new(),
+                        },
+                    );
+                }
+
+                spec = Box::new(primary_spec);
+                copy = None;
             }
         }
 
@@ -19751,9 +19742,21 @@ pub(crate) enum TokenSubstitute {
     Nothing,
 }
 
+/// CR 614.6 + CR 508.4: whether a substitute spec occupies the replaced
+/// batch's primary slot or an additional batch produced by a multi-token
+/// substitution (`ensure_token_specs`). Primary keeps the full
+/// `TokenAttackRequest`; Additional projects per-entrant attack assignments
+/// through `TokenAttackRequest::for_added_token` so extra tokens do not
+/// double-seat per-entrant destinations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReplacedTokenBatchRole {
+    Primary,
+    Additional,
+}
+
 /// The entry-state fields of a substitute spec. [`TokenSpec`] and
-/// [`CopyTokenSpec`] carry the same four fields; this trait lets the one
-/// entry-state rule below write both.
+/// [`CopyTokenSpec`] share the same creating-instruction entry-rider contract;
+/// this trait lets the single CR 614.6 rule below write both.
 trait SubstituteEntryTarget {
     fn tapped(&self) -> bool;
     fn set_tapped(&mut self, tapped: bool);
@@ -19763,6 +19766,7 @@ trait SubstituteEntryTarget {
     fn set_blocking_attacker(&mut self, attacker: ObjectIncarnationRef);
     fn set_blocking_choice(&mut self, choice: TokenBlockingChoice);
     fn set_sacrifice_at(&mut self, sacrifice_at: Option<Duration>);
+    fn extend_enter_with_counters(&mut self, counters: &[(CounterType, u32)]);
 }
 
 impl SubstituteEntryTarget for TokenSpec {
@@ -19795,6 +19799,10 @@ impl SubstituteEntryTarget for TokenSpec {
     fn set_sacrifice_at(&mut self, sacrifice_at: Option<Duration>) {
         self.sacrifice_at = sacrifice_at;
     }
+
+    fn extend_enter_with_counters(&mut self, counters: &[(CounterType, u32)]) {
+        self.enter_with_counters.extend_from_slice(counters);
+    }
 }
 
 impl SubstituteEntryTarget for CopyTokenSpec {
@@ -19826,31 +19834,59 @@ impl SubstituteEntryTarget for CopyTokenSpec {
     fn set_sacrifice_at(&mut self, sacrifice_at: Option<Duration>) {
         self.sacrifice_at = sacrifice_at;
     }
+
+    fn extend_enter_with_counters(&mut self, _counters: &[(CounterType, u32)]) {
+        // CopyTokenSpec has no enter_with_counters field; `substitute_token_batch`
+        // carries `orig.enter_with_counters` on the wrapper `TokenSpec` that
+        // `apply_create_token_batch` reads.
+    }
 }
 
-/// CR 614.6 + the Jinnie Fay ruling ("Anything else specified in the effect
-/// creating the tokens ... still applies"): the one entry-state rule. The
-/// creating instruction's tapped and attacking merge onto the substitute, and
-/// its named attack destination and token-spec rider (`sacrifice_at`, CR 603.7a)
-/// replace the substitute's own when the instruction names one.
-fn keep_creating_instruction_entry(orig: &TokenSpec, sub: &mut impl SubstituteEntryTarget) {
-    sub.set_tapped(sub.tapped() | orig.tapped);
-    sub.set_enters_attacking(sub.enters_attacking() | orig.enters_attacking);
-    if !orig.attack_request.is_unspecified() {
-        sub.set_attack_request(orig.attack_request.clone());
+/// CR 614.6 + CR 109.3 + CR 122.1 + CR 122.6a + CR 506.3a + CR 508.4 +
+/// CR 509.4 + CR 603.7 (Divine Visitation / Jinnie Fay rulings: "Anything
+/// else specified in the effect creating the tokens ... still applies"):
+/// single CR 614.6 creating-instruction entry-rider authority shared by all
+/// three token-substitution paths (`substitute`, `ensure_specs`, and
+/// `substitute_token_batch`).
+fn keep_creating_instruction_entry(
+    orig_spec: &TokenSpec,
+    orig_copy: Option<&CopyTokenSpec>,
+    blocking: AppendedTokenBlocking,
+    role: ReplacedTokenBatchRole,
+    sub: &mut impl SubstituteEntryTarget,
+) {
+    let tapped = orig_spec.tapped || orig_copy.is_some_and(|c| c.tapped);
+    let enters_attacking =
+        orig_spec.enters_attacking || orig_copy.is_some_and(|c| c.enters_attacking);
+    let attack_request = orig_copy
+        .map(|c| &c.attack_request)
+        .filter(|req| !req.is_unspecified())
+        .unwrap_or(&orig_spec.attack_request);
+    let sacrifice_at = orig_copy
+        .and_then(|c| c.sacrifice_at.as_ref())
+        .or(orig_spec.sacrifice_at.as_ref());
+
+    sub.set_tapped(sub.tapped() | tapped);
+    sub.set_enters_attacking(sub.enters_attacking() | enters_attacking);
+    if !attack_request.is_unspecified() {
+        let resolved = match role {
+            ReplacedTokenBatchRole::Primary => attack_request.clone(),
+            ReplacedTokenBatchRole::Additional => attack_request.for_added_token(),
+        };
+        sub.set_attack_request(resolved);
     }
-    match orig.blocking_choice {
-        TokenBlockingChoice::ControllerChooses => {
+    match blocking {
+        AppendedTokenBlocking::Unspecified => {}
+        AppendedTokenBlocking::Named(attacker) => sub.set_blocking_attacker(attacker),
+        AppendedTokenBlocking::ControllerChooses => {
             sub.set_blocking_choice(TokenBlockingChoice::ControllerChooses);
         }
-        TokenBlockingChoice::Pinned => {
-            if let Some(attacker) = orig.blocking_attacker_ref() {
-                sub.set_blocking_attacker(attacker);
-            }
-        }
     }
-    if orig.sacrifice_at.is_some() {
-        sub.set_sacrifice_at(orig.sacrifice_at.clone());
+    if let Some(duration) = sacrifice_at {
+        sub.set_sacrifice_at(Some(duration.clone()));
+    }
+    if !orig_spec.enter_with_counters.is_empty() {
+        sub.extend_enter_with_counters(&orig_spec.enter_with_counters);
     }
 }
 
@@ -19866,12 +19902,12 @@ fn substitute_token_batch(
     let ProposedEvent::CreateToken {
         owner,
         spec: orig,
+        copy: orig_copy,
         enter_tapped,
         count,
         appended,
         redirected_to,
         applied,
-        ..
     } = view
     else {
         debug_assert!(
@@ -19880,10 +19916,17 @@ fn substitute_token_batch(
         );
         return Ok(view);
     };
+    let blocking = AdmittedBlocking::of_spec(&orig, orig_copy.as_deref()).into_request();
     match sub {
         TokenSubstitute::Token(new) => {
             let mut spec = new.as_ref().clone();
-            keep_creating_instruction_entry(&orig, &mut spec);
+            keep_creating_instruction_entry(
+                &orig,
+                orig_copy.as_deref(),
+                blocking,
+                ReplacedTokenBatchRole::Primary,
+                &mut spec,
+            );
             Ok(ProposedEvent::CreateToken {
                 owner,
                 spec: Box::new(spec),
@@ -19897,7 +19940,13 @@ fn substitute_token_batch(
         }
         TokenSubstitute::Copy(new) => {
             let mut copy = new.as_ref().clone();
-            keep_creating_instruction_entry(&orig, &mut copy);
+            keep_creating_instruction_entry(
+                &orig,
+                orig_copy.as_deref(),
+                blocking,
+                ReplacedTokenBatchRole::Primary,
+                &mut copy,
+            );
             let mut spec = crate::game::effects::token::copy_probe_spec_for(
                 copy.source_id,
                 copy.controller,
@@ -19908,6 +19957,13 @@ fn substitute_token_batch(
             spec.enters_attacking = copy.enters_attacking;
             spec.attack_request = copy.attack_request.clone();
             spec.set_blocking_intent(copy.blocking_choice, copy.blocking_attacker);
+            if !orig.enter_with_counters.is_empty() {
+                // CR 614.6 + CR 122.6a: `apply_create_token_batch` reads
+                // `spec.enter_with_counters` for copy batches; carry once on
+                // the wrapper `TokenSpec` (never doubled).
+                spec.enter_with_counters
+                    .extend_from_slice(&orig.enter_with_counters);
+            }
             Ok(ProposedEvent::CreateToken {
                 owner,
                 spec: Box::new(spec),
@@ -40665,12 +40721,12 @@ mod tests {
             .all(|o| o.owner == PlayerId(0)));
     }
 
-    /// CR 614.1a + CR 111.1: Manufactor's "ensure one of each" — when the
-    /// proposed event creates a Treasure, the applier adds Clue and Food batches
-    /// to the same event, but does NOT re-add Treasure (already present in the
-    /// primary spec). Idempotence: the added batches share the event's applied
-    /// set, which holds the Manufactor `ReplacementId`, so it does not re-fire
-    /// on its own output (CR 614.5).
+    /// CR 614.1a + CR 614.6 + CR 111.10: Manufactor's full multi-token
+    /// substitution — when the proposed event creates a Treasure, the applier
+    /// replaces the primary batch with the canonical Treasure spec and emits
+    /// Clue and Food batches on the same event. Idempotence: all resulting
+    /// batches share the event's applied set, which holds the Manufactor
+    /// `ReplacementId`, so it does not re-fire on its own output (CR 614.5).
     #[test]
     fn create_token_applier_ensure_specs_emits_only_missing_subtypes_cr_614_1a() {
         fn artifact_spec(name: &str) -> TokenSpec {
@@ -40766,6 +40822,306 @@ mod tests {
             1,
             "missing Food emitted by ensure-all"
         );
+    }
+
+    /// CR 614.1a + CR 614.6 + CR 111.10 + CR 122.6a + CR 508.4 + CR 509.4 +
+    /// CR 603.7 + CR 707.9: `ensure_token_specs` fully replaces the primary
+    /// token's characteristics (e.g., Vraska's 1/1 Sculpture Treasure creature)
+    /// and clears any copy payload (`copy = None`) while transferring all
+    /// creating-instruction entry riders (`tapped`, `enters_attacking`,
+    /// `attack_request`, `blocking`, `sacrifice_at`, `enter_with_counters`)
+    /// onto every resulting batch.
+    #[test]
+    fn create_token_applier_ensure_specs_replaces_primary_characteristics_and_copy_cr_614_6() {
+        use crate::game::game_object::{DisplayIdentity, DisplaySource};
+        use crate::types::keywords::Keyword;
+        use crate::types::proposed_event::TokenCharacteristics;
+
+        fn canonical_spec(name: &str) -> TokenSpec {
+            TokenSpec {
+                blocking_attacker: None,
+                blocking_attacker_incarnation: None,
+                blocking_choice: Default::default(),
+                characteristics: TokenCharacteristics {
+                    display_name: name.to_string(),
+                    power: None,
+                    toughness: None,
+                    loyalty: None,
+                    core_types: vec![CoreType::Artifact],
+                    subtypes: vec![name.to_string()],
+                    supertypes: Vec::new(),
+                    colors: Vec::new(),
+                    keywords: Vec::new(),
+                },
+                script_name: name.to_string(),
+                static_abilities: Vec::new(),
+                enter_with_counters: Vec::new(),
+                tapped: false,
+                enters_attacking: false,
+                attack_request: TokenAttackRequest::Unspecified,
+                sacrifice_at: None,
+                source_id: ObjectId(0),
+                controller: PlayerId(0),
+                attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+                copied_face: None,
+            }
+        }
+
+        let manufactor = ObjectId(701);
+        let repl = ReplacementDefinition::new(ReplacementEvent::CreateToken)
+            .condition(ReplacementCondition::TokenSubtypeMatches {
+                subtypes: vec![
+                    "Clue".to_string(),
+                    "Food".to_string(),
+                    "Treasure".to_string(),
+                ],
+            })
+            .ensure_token_specs(vec![
+                canonical_spec("Clue"),
+                canonical_spec("Food"),
+                canonical_spec("Treasure"),
+            ]);
+        let mut state = test_state_with_object(manufactor, Zone::Battlefield, vec![repl]);
+        let donor = ObjectId(702);
+        let attacker_pin = ObjectIncarnationRef::of(ObjectId(703), 1);
+        state.objects.insert(
+            donor,
+            GameObject::new(
+                donor,
+                CardId(2),
+                PlayerId(0),
+                "Sculpture Donor".to_string(),
+                Zone::Battlefield,
+            ),
+        );
+        state.battlefield.push_back(donor);
+
+        let mut sculpture_treasure = canonical_spec("Sculpture Treasure");
+        sculpture_treasure.characteristics.power = Some(1);
+        sculpture_treasure.characteristics.toughness = Some(1);
+        sculpture_treasure.characteristics.core_types =
+            vec![CoreType::Artifact, CoreType::Creature];
+        sculpture_treasure.characteristics.subtypes =
+            vec!["Sculpture".to_string(), "Treasure".to_string()];
+        sculpture_treasure.characteristics.keywords = vec![Keyword::Vigilance];
+        sculpture_treasure.enter_with_counters = vec![(CounterType::Plus1Plus1, 2)];
+        sculpture_treasure.tapped = false;
+        sculpture_treasure.enters_attacking = false;
+        sculpture_treasure.set_blocking_attacker_ref(Some(attacker_pin));
+        sculpture_treasure.source_id = donor;
+
+        let values = crate::game::printed_cards::intrinsic_copiable_values(&state.objects[&donor]);
+        let copy_payload = CopyTokenSpec {
+            blocking_attacker: Some(attacker_pin),
+            blocking_choice: TokenBlockingChoice::Pinned,
+            values: Box::new(values),
+            display: DisplayIdentity {
+                display_source: DisplaySource::Token,
+                ..Default::default()
+            },
+            extra_keywords: Vec::new(),
+            additional_modifications: Vec::new(),
+            tapped: true,
+            enters_attacking: true,
+            attack_request: TokenAttackRequest::PerEntrant {
+                first: PlayerId(1),
+                rest: vec![PlayerId(1)],
+            },
+            sacrifice_at: Some(Duration::UntilEndOfCombat),
+            source_id: donor,
+            controller: PlayerId(0),
+            donor: None,
+            double_faced: None,
+        };
+
+        let proposed = ProposedEvent::CreateToken {
+            redirected_to: None,
+            owner: PlayerId(0),
+            spec: Box::new(sculpture_treasure),
+            copy: Some(Box::new(copy_payload)),
+            enter_tapped: EtbTapState::Unspecified,
+            count: 1,
+            appended: Vec::new(),
+            applied: HashSet::new(),
+        };
+
+        let mut events = Vec::new();
+        let ReplacementResult::Execute(ProposedEvent::CreateToken {
+            spec,
+            copy,
+            appended,
+            ..
+        }) = replace_event(&mut state, proposed, &mut events)
+        else {
+            panic!("expected Execute(CreateToken)");
+        };
+
+        assert!(
+            copy.is_none(),
+            "CR 614.6 + CR 707.9: ensure_token_specs must clear the replaced copy payload"
+        );
+        assert_eq!(spec.characteristics.display_name, "Treasure");
+        assert_eq!(spec.characteristics.core_types, vec![CoreType::Artifact]);
+        assert_eq!(spec.characteristics.subtypes, vec!["Treasure".to_string()]);
+        assert_eq!(spec.characteristics.power, None);
+        assert_eq!(spec.characteristics.toughness, None);
+        assert!(spec.characteristics.keywords.is_empty());
+        assert!(spec.tapped, "primary inherits copy.tapped");
+        assert!(
+            spec.enters_attacking,
+            "primary inherits copy.enters_attacking"
+        );
+        assert_eq!(
+            spec.attack_request,
+            TokenAttackRequest::PerEntrant {
+                first: PlayerId(1),
+                rest: vec![PlayerId(1)],
+            },
+            "primary keeps full PerEntrant attack_request"
+        );
+        assert_eq!(spec.blocking_attacker_ref(), Some(attacker_pin));
+        assert_eq!(spec.sacrifice_at, Some(Duration::UntilEndOfCombat));
+        assert_eq!(spec.enter_with_counters, vec![(CounterType::Plus1Plus1, 2)]);
+
+        assert_eq!(appended.len(), 2, "Clue and Food emitted as extra batches");
+        let extra_names: Vec<&str> = appended
+            .iter()
+            .map(|b| b.spec.characteristics.display_name.as_str())
+            .collect();
+        assert_eq!(extra_names, vec!["Clue", "Food"]);
+        for batch in &appended {
+            assert!(batch.copy.is_none());
+            assert_eq!(
+                batch.spec.characteristics.core_types,
+                vec![CoreType::Artifact]
+            );
+            assert_eq!(batch.spec.characteristics.power, None);
+            assert_eq!(batch.spec.characteristics.toughness, None);
+            assert!(batch.spec.tapped, "additional batch inherits copy.tapped");
+            assert!(
+                batch.spec.enters_attacking,
+                "additional batch inherits copy.enters_attacking"
+            );
+            assert_eq!(
+                batch.spec.attack_request,
+                TokenAttackRequest::ChooseDefender,
+                "additional batch projects PerEntrant through for_added_token"
+            );
+            assert_eq!(batch.spec.blocking_attacker_ref(), Some(attacker_pin));
+            assert_eq!(batch.spec.sacrifice_at, Some(Duration::UntilEndOfCombat));
+            assert_eq!(
+                batch.spec.enter_with_counters,
+                vec![(CounterType::Plus1Plus1, 2)]
+            );
+        }
+    }
+
+    /// CR 614.1a + CR 614.6 + CR 111.10: replacing a single token carrying two
+    /// or all three matching subtypes (e.g., Clue + Treasure, or Clue + Food +
+    /// Treasure) still produces exactly one Clue, one Food, and one Treasure
+    /// (total 3, never 2 or 1). Synthetic token — no printed card creates a
+    /// single Clue Treasure token (nearest printed card: Vraska's Sculpture
+    /// Treasure).
+    #[test]
+    fn create_token_applier_ensure_specs_multi_subtype_token_emits_one_of_each_cr_614_6() {
+        use crate::types::proposed_event::TokenCharacteristics;
+
+        fn canonical_spec(name: &str) -> TokenSpec {
+            TokenSpec {
+                blocking_attacker: None,
+                blocking_attacker_incarnation: None,
+                blocking_choice: Default::default(),
+                characteristics: TokenCharacteristics {
+                    display_name: name.to_string(),
+                    power: None,
+                    toughness: None,
+                    loyalty: None,
+                    core_types: vec![CoreType::Artifact],
+                    subtypes: vec![name.to_string()],
+                    supertypes: Vec::new(),
+                    colors: Vec::new(),
+                    keywords: Vec::new(),
+                },
+                script_name: name.to_string(),
+                static_abilities: Vec::new(),
+                enter_with_counters: Vec::new(),
+                tapped: false,
+                enters_attacking: false,
+                attack_request: TokenAttackRequest::Unspecified,
+                sacrifice_at: None,
+                source_id: ObjectId(0),
+                controller: PlayerId(0),
+                attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+                copied_face: None,
+            }
+        }
+
+        for multi_subtypes in [
+            vec!["Clue".to_string(), "Treasure".to_string()],
+            vec![
+                "Clue".to_string(),
+                "Food".to_string(),
+                "Treasure".to_string(),
+            ],
+        ] {
+            let manufactor = ObjectId(710);
+            let repl = ReplacementDefinition::new(ReplacementEvent::CreateToken)
+                .condition(ReplacementCondition::TokenSubtypeMatches {
+                    subtypes: vec![
+                        "Clue".to_string(),
+                        "Food".to_string(),
+                        "Treasure".to_string(),
+                    ],
+                })
+                .ensure_token_specs(vec![
+                    canonical_spec("Clue"),
+                    canonical_spec("Food"),
+                    canonical_spec("Treasure"),
+                ]);
+            let mut state = test_state_with_object(manufactor, Zone::Battlefield, vec![repl]);
+
+            let mut hybrid = canonical_spec("Hybrid");
+            hybrid.characteristics.subtypes = multi_subtypes.clone();
+            let proposed = ProposedEvent::CreateToken {
+                redirected_to: None,
+                owner: PlayerId(0),
+                spec: Box::new(hybrid),
+                copy: None,
+                enter_tapped: EtbTapState::Unspecified,
+                count: 1,
+                appended: Vec::new(),
+                applied: HashSet::new(),
+            };
+
+            let mut events = Vec::new();
+            let ReplacementResult::Execute(primary) =
+                replace_event(&mut state, proposed, &mut events)
+            else {
+                panic!("expected Execute for {multi_subtypes:?}");
+            };
+            crate::game::effects::token::apply_create_token_after_replacement(
+                &mut state,
+                primary,
+                &mut events,
+            );
+
+            let tokens: Vec<_> = state.objects.values().filter(|o| o.is_token).collect();
+            assert_eq!(
+                tokens.len(),
+                3,
+                "multi-subtype {multi_subtypes:?} must yield exactly 3 tokens"
+            );
+            for expected in ["Clue", "Food", "Treasure"] {
+                let count = tokens
+                    .iter()
+                    .filter(|o| o.card_types.subtypes == vec![expected.to_string()])
+                    .count();
+                assert_eq!(
+                    count, 1,
+                    "multi-subtype {multi_subtypes:?} must yield 1 canonical {expected}"
+                );
+            }
+        }
     }
 
     fn compound_test_token_spec(name: &str, core: CoreType, source_id: ObjectId) -> TokenSpec {
@@ -41360,7 +41716,7 @@ mod tests {
         let marker = AppliedReplacementKey::object(donor, 3);
 
         // The creating instruction's spec: tapped, attacking a named
-        // destination, with an end-of-combat sacrifice rider.
+        // destination, with an end-of-combat sacrifice rider and entry counters.
         let mut orig = test_token_spec(PlayerId(0), CoreType::Artifact);
         orig.tapped = true;
         orig.enters_attacking = true;
@@ -41369,6 +41725,7 @@ mod tests {
             rest: Vec::new(),
         };
         orig.sacrifice_at = Some(Duration::UntilEndOfCombat);
+        orig.enter_with_counters = vec![(CounterType::Plus1Plus1, 2)];
 
         let view = || ProposedEvent::CreateToken {
             owner: PlayerId(0),
@@ -41426,6 +41783,11 @@ mod tests {
             Some(Duration::UntilEndOfCombat),
             "the instruction's sacrifice rider is carried"
         );
+        assert_eq!(
+            spec.enter_with_counters,
+            vec![(CounterType::Plus1Plus1, 2)],
+            "CR 122.6a + CR 614.6: the instruction's entry counters are carried once"
+        );
 
         // Copy arm: carried onto the copy payload and the probe spec alike.
         let values = crate::game::printed_cards::intrinsic_copiable_values(&state.objects[&donor]);
@@ -41479,6 +41841,11 @@ mod tests {
         assert!(spec.enters_attacking);
         assert_eq!(spec.attack_request, copy.attack_request);
         assert_eq!(spec.sacrifice_at, copy.sacrifice_at);
+        assert_eq!(
+            spec.enter_with_counters,
+            vec![(CounterType::Plus1Plus1, 2)],
+            "CR 122.6a + CR 614.6: copy substitute wrapper spec carries entry counters once without doubling"
+        );
 
         // Nothing arm: the covered view is dropped.
         assert!(
