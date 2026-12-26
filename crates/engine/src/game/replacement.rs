@@ -7727,7 +7727,7 @@ fn apply_create_token_replacement(
             }
         }
 
-        // CR 614.1a + CR 614.6 + CR 111.10 + CR 616.1f + CR 707.9:
+        // CR 614.1a + CR 614.6 + CR 111.10 + CR 616.1f + CR 707.2 + CR 707.9:
         // Full multi-token substitution (Academy Manufactor — "instead create
         // one of each"; Bilbo, Fellow Conspirator — "instead create a Food
         // token and a Treasure token"). CR 614.6: the original token creation
@@ -40825,7 +40825,7 @@ mod tests {
     }
 
     /// CR 614.1a + CR 614.6 + CR 111.10 + CR 122.6a + CR 508.4 + CR 509.4 +
-    /// CR 603.7 + CR 707.9: `ensure_token_specs` fully replaces the primary
+    /// CR 603.7 + CR 707.2: `ensure_token_specs` fully replaces the primary
     /// token's characteristics (e.g., Vraska's 1/1 Sculpture Treasure creature)
     /// and clears any copy payload (`copy = None`) while transferring all
     /// creating-instruction entry riders (`tapped`, `enters_attacking`,
@@ -40958,7 +40958,7 @@ mod tests {
 
         assert!(
             copy.is_none(),
-            "CR 614.6 + CR 707.9: ensure_token_specs must clear the replaced copy payload"
+            "CR 614.6 + CR 707.2: ensure_token_specs must clear the replaced copy payload"
         );
         assert_eq!(spec.characteristics.display_name, "Treasure");
         assert_eq!(spec.characteristics.core_types, vec![CoreType::Artifact]);

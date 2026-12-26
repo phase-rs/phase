@@ -21,7 +21,8 @@
 //! - CR 702.20a: vigilance static grant ("Artifact creatures you control have
 //!   vigilance") applies to Vraska's Sculpture Treasure but NOT to replaced
 //!   noncreature Treasure/Clue/Food tokens.
-//! - CR 707.9: copy token payloads are cleared when replaced by predefined
+//! - CR 707.2: copying an object acquires its copiable values; under CR 614.6
+//!   those copied characteristics are discarded when replaced by predefined
 //!   tokens.
 
 use engine::game::combat::AttackTarget;
@@ -430,7 +431,7 @@ fn crafty_cutpurse_redirect_feeds_academy_manufactor_with_owner_controller_invar
 // VM-2: Copy-token full replacement (Goldhound vs Grizzly Bears reach-guard)
 // ---------------------------------------------------------------------------
 
-/// VM-2 (CR 614.6 + CR 707.9 + CR 111.10a/b/f): Copying Goldhound (1/1
+/// VM-2 (CR 614.6 + CR 707.2 + CR 111.10a/b/f): Copying Goldhound (1/1
 /// Treasure Dog artifact creature with first strike and menace) via Cackling
 /// Counterpart while controlling Academy Manufactor clears the copy body and
 /// creates 1 predefined Clue, 1 predefined Food, and 1 predefined Treasure.
@@ -502,7 +503,7 @@ fn copy_token_of_goldhound_replaced_by_predefined_clue_food_treasure() {
 // VM-3: Creating-instruction riders (tapped, attacking, CR 506.3a, end-of-combat exile)
 // ---------------------------------------------------------------------------
 
-/// VM-3a (CR 614.6 + CR 614.1c): Long-Bodied Grey Dog ("create a tapped
+/// VM-3a (CR 614.6 + CR 110.5b): Long-Bodied Grey Dog ("create a tapped
 /// Treasure token") + Academy Manufactor causes all 3 replaced tokens (Clue,
 /// Food, Treasure) to enter tapped; Strike It Rich (untapped Treasure) leaves
 /// all 3 untapped.

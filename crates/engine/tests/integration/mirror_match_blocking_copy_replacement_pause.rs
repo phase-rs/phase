@@ -5601,7 +5601,7 @@ fn mirror_match_academy_manufactor_added_clue_and_treasure_keep_the_blocking_ins
     let context = "Academy Manufactor full replacement Clue/Food/Treasure blocking";
     assert_mirror_match_finished_without_parked_state(&runner, mirror, context);
 
-    // CR 614.6 + CR 707.9: Tough Cookie copy must be fully replaced — no Tough
+    // CR 614.6 + CR 707.2: Tough Cookie copy must be fully replaced — no Tough
     // Cookie token, no Golem subtype, and no Tough Cookie ETB trigger.
     let p0_tokens: Vec<_> = runner
         .state()

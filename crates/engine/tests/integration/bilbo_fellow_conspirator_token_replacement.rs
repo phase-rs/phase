@@ -151,7 +151,7 @@ fn opponents_food_batch_is_unchanged() {
     assert_eq!(token_count(&runner, P1, "Treasure"), 0);
 }
 
-/// CR 614.1a + CR 614.6 + CR 111.10a + CR 111.10b + CR 707.9: Bilbo's wording
+/// CR 614.1a + CR 614.6 + CR 111.10a + CR 111.10b + CR 707.2: Bilbo's wording
 /// ("instead create a Food token and a Treasure token") is a full replacement,
 /// not an appender. Copying Tough Cookie (a 2/2 Food Golem artifact creature)
 /// produces 1 predefined noncreature Food and 1 predefined noncreature Treasure
