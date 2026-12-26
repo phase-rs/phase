@@ -765,7 +765,8 @@ face = [
   { key = "goblin maskmaker", class = "dropped_qualifier", clauses = ["Whenever this creature attacks, face-down spells you cast this turn cost {1} less to cast."] },
   { key = "goblin ringleader", class = "dropped_qualifier", clauses = ["and the rest on the bottom of your library in any order."] },
   { key = "goblin secret agent", class = "wrong_count", clauses = ["At the beginning of your upkeep, reveal a card from your hand at random."] },
-  { key = "goblin ski patrol", class = "wrong_object", clauses = ["Its controller sacrifices it at the beginning of the next end step."] },
+  # After a control change, the new controller still does not sacrifice it.
+  { key = "goblin ski patrol", class = "wrong_player", clauses = ["Its controller sacrifices it at the beginning of the next end step."] },
   { key = "goblin snowman", class = "target_wrong", clauses = ["Whenever this creature blocks, prevent all combat damage that would be dealt to and dealt by it this turn.", "{T}: This creature deals 1 damage to target creature it's blocking."] },
   { key = "goblin war cry", class = "wrong_player", clauses = ["Target opponent chooses a creature they control.", "Other creatures they control can't block this turn."] },
   { key = "goblin wardriver", class = "wrong_duration", clauses = ["Battle cry"] },
