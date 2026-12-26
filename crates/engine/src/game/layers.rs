@@ -2467,6 +2467,7 @@ fn static_condition_uses_object_population(condition: &StaticCondition) -> bool 
         | StaticCondition::SourceIsEnchanted
         | StaticCondition::SourceIsMonstrous
         | StaticCondition::SourceIsHarnessed
+        | StaticCondition::SourceIsSolved
         | StaticCondition::SourceAttachedToCreature
         | StaticCondition::SourceMatchesFilter { .. }
         // CR 401.1: reads the controller's LIBRARY top card, never battlefield
@@ -2642,6 +2643,7 @@ fn static_condition_characteristic_reads_at(
         | StaticCondition::SourceIsSaddled
         | StaticCondition::SourceIsMonstrous
         | StaticCondition::SourceIsHarnessed
+        | StaticCondition::SourceIsSolved
         | StaticCondition::SourceIsPaired
         | StaticCondition::SourceInZone { .. }
         | StaticCondition::EnchantedIsFaceDown
@@ -2787,6 +2789,7 @@ fn entered_object_perturbs_static_condition(
         | StaticCondition::SourceIsEnchanted
         | StaticCondition::SourceIsMonstrous
         | StaticCondition::SourceIsHarnessed
+        | StaticCondition::SourceIsSolved
         | StaticCondition::SourceAttachedToCreature
         | StaticCondition::SourceMatchesFilter { .. }
         // CR 401.1: reads the controller's LIBRARY top card, never battlefield
@@ -3284,6 +3287,14 @@ fn evaluate_condition_inner(
             .objects
             .get(&source_id)
             .is_some_and(|obj| obj.harnessed),
+        // CR 719.3b + CR 702.169b: True when the source permanent has the solved
+        // designation. Same read as `ActivationRestriction::IsSolved`
+        // (`restrictions::check_activation_restrictions`).
+        StaticCondition::SourceIsSolved => state
+            .objects
+            .get(&source_id)
+            .and_then(|obj| obj.case_state.as_ref())
+            .is_some_and(|case| case.is_solved),
         // CR 301.5 + CR 303.4: True when source Aura/Equipment is attached to a
         // creature. A Player host (CR 303.4 + CR 702.5d) is never a creature, so
         // we filter to Object hosts via `as_object`.
@@ -6094,6 +6105,7 @@ fn static_condition_reads_player_state(
         | StaticCondition::SourceIsEnchanted
         | StaticCondition::SourceIsMonstrous
         | StaticCondition::SourceIsHarnessed
+        | StaticCondition::SourceIsSolved
         | StaticCondition::SourceAttachedToCreature
         | StaticCondition::RecipientAttackingOwnerTarget { .. }
         | StaticCondition::SourceIsPaired
@@ -6237,6 +6249,7 @@ fn static_condition_reads_monarch(condition: &StaticCondition) -> bool {
         | StaticCondition::SourceIsEnchanted
         | StaticCondition::SourceIsMonstrous
         | StaticCondition::SourceIsHarnessed
+        | StaticCondition::SourceIsSolved
         | StaticCondition::SourceAttachedToCreature
         | StaticCondition::RecipientAttackingOwnerTarget { .. }
         | StaticCondition::SourceIsPaired

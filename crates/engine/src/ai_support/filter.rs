@@ -792,9 +792,11 @@ struct ObjectFingerprint {
     class_level: Option<u8>,
     room_unlocks: Option<RoomUnlockState>,
     /// CR 719.3c: `CaseState` derives neither `PartialEq` nor `Hash`, and the
-    /// ONLY `case_state` read on a covered legality path is the
+    /// `case_state` reads on a covered legality path are the
     /// `ActivationRestriction::IsSolved` arm (`game::restrictions`
-    /// `check_activation_restrictions`, which reads `cs.is_solved` alone). That
+    /// `check_activation_restrictions`) and the `StaticCondition::SourceIsSolved`
+    /// arm (`game::layers` `evaluate_condition_inner`), and both read
+    /// `cs.is_solved` alone. That
     /// is a faithful projection FOR LEGALITY (not for general equality), so the
     /// fingerprint captures just the `is_solved` bool rather than the whole
     /// struct. The other `case_state` reader, `TriggerCondition::SolveConditionMet`
