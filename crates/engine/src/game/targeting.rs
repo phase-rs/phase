@@ -3381,6 +3381,34 @@ fn blocker_incarnation_from_event(event: &GameEvent) -> Option<(ObjectId, u64)> 
     }
 }
 
+/// CR 601.2c + CR 113.8: whether `entry` can be the stack object a
+/// `BecomesTarget` event names by `source_id` and `targeter`. A spell is exactly
+/// the entry carrying that announcement; an ability targeter is never a spell,
+/// even when its source is a spell on the stack (Elder Deep-Fiend's cast
+/// trigger). A legacy event without a targeter matches by id or source.
+pub(crate) fn is_targeting_entry(
+    state: &GameState,
+    entry: &StackEntry,
+    source_id: ObjectId,
+    targeter: Option<crate::types::events::Targeter>,
+) -> bool {
+    use crate::types::events::Targeter;
+    let id_matches = entry.id == source_id || entry.source_id == source_id;
+    let is_spell = matches!(entry.kind, StackEntryKind::Spell { .. });
+    match targeter {
+        None => id_matches,
+        Some(Targeter::Ability(_)) => id_matches && !is_spell,
+        Some(Targeter::Spell(announcement)) => {
+            is_spell
+                && entry.id == source_id
+                && state
+                    .objects
+                    .get(&entry.id)
+                    .is_some_and(|obj| obj.spell_announcement == Some(announcement))
+        }
+    }
+}
+
 /// CR 109.4 + CR 608.2h: the controller of the spell `announcement` names:
 /// live on the stack (object `id` still carries that announcement), else its
 /// departure record. `None` when neither exists (it resolved, or the cast was

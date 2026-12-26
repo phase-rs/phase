@@ -3,7 +3,7 @@
 //! A spell's own cast trigger
 //! (storm, cascade, "when you cast this spell") is a different stack object that
 //! only shares the spell as its source, so countering the spell leaves it there.
-//! The ward activation row distinguishes the triggering referent from the stack entry that was countered.
+//! Ward counters the stack object that targeted, not another one sharing its source.
 
 use crate::support::shared_card_db;
 use engine::game::object_reads::Reader;
@@ -1127,7 +1127,7 @@ fn ward_counters_an_activated_ability_that_targeted_the_warded_creature() {
             .act(GameAction::PayUnlessCost { pay: false })
             .unwrap(),
     );
-    assert!(trace.events.iter().any(|event| matches!(event, GameEvent::SpellCountered { object_id, countered_by, .. } if *object_id == pinger && *countered_by == warded)));
+    assert!(trace.events.iter().any(|event| matches!(event, GameEvent::SpellCountered { object_id, countered_by, .. } if *object_id == ability && *countered_by == warded)));
     let receipts: Vec<_> = trace
         .events
         .iter()
@@ -1356,4 +1356,168 @@ fn ward_counters_a_divided_damage_ability() {
         runner.state().objects[&warded].damage_marked(Reader::Outside),
         0
     );
+}
+
+/// P0 has cast Grapeshot at P1's warded creature. Storm and ward both wait
+/// above it, ward on top.
+fn grapeshot_at_ward() -> (GameRunner, ObjectId, ObjectId, ObjectId) {
+    let db = shared_card_db().expect("integration card fixture");
+    let mut sc = scenario();
+    let grapeshot = sc.add_real_card(P0, "Grapeshot", Zone::Hand, db);
+    let counterspell = sc.add_real_card(P0, "Counterspell", Zone::Hand, db);
+    let warded = warded(&mut sc);
+    sc.with_mana_pool(
+        P0,
+        pool(&[
+            (1, ManaType::Colorless),
+            (1, ManaType::Red),
+            (2, ManaType::Blue),
+        ]),
+    );
+    let mut runner = build(sc);
+    runner.cast(grapeshot).target_object(warded).commit();
+    let storm = trigger_of(&runner, grapeshot);
+    let ward = trigger_of(&runner, warded);
+    assert_eq!(
+        runner
+            .state()
+            .stack
+            .iter()
+            .map(|entry| entry.id)
+            .collect::<Vec<_>>(),
+        vec![grapeshot, storm, ward]
+    );
+    (runner, grapeshot, storm, counterspell)
+}
+
+/// Ward counters the spell that targeted, not the storm trigger above it.
+#[test]
+fn ward_counters_a_storm_spell_and_leaves_its_storm_trigger() {
+    let (mut runner, grapeshot, storm, _) = grapeshot_at_ward();
+    let trace = resolve_top_entry(&mut runner);
+    assert_eq!(trace.countered(), vec![grapeshot]);
+    assert_eq!(zone_of(&runner, grapeshot), Zone::Graveyard);
+    assert!(on_stack(&runner, storm), "ward left the storm trigger");
+}
+
+/// Once the targeting spell has left the stack, ward counters nothing.
+#[test]
+fn ward_counters_nothing_once_the_targeting_spell_has_left_the_stack() {
+    let (mut runner, grapeshot, storm, counterspell) = grapeshot_at_ward();
+    runner.cast(counterspell).target_object(grapeshot).commit();
+    let counter = resolve_top_entry(&mut runner);
+    assert_eq!(counter.countered(), vec![grapeshot]);
+
+    let ward = resolve_top_entry(&mut runner);
+    assert!(ward.countered().is_empty());
+    assert!(on_stack(&runner, storm), "ward left the storm trigger");
+}
+
+const PING_AND_DRAW: &str = "When this creature enters, it deals 1 damage to target creature an opponent controls.\nWhen this creature enters, draw a card.";
+
+struct TwoTriggers {
+    runner: GameRunner,
+    warded: ObjectId,
+    ping: ObjectId,
+    draw: ObjectId,
+    stifle: ObjectId,
+}
+
+/// One creature's two enters triggers, the one that targets P1's warded
+/// creature below the one that targets nothing, with ward above both.
+fn two_triggers_at_ward() -> TwoTriggers {
+    let db = shared_card_db().expect("integration card fixture");
+    let mut sc = scenario();
+    let creature = sc
+        .add_creature_to_hand_from_oracle(P0, "Ping and Draw", 2, 2, PING_AND_DRAW)
+        .with_mana_cost(ManaCost::generic(0))
+        .id();
+    let stifle = sc.add_real_card(P0, "Stifle", Zone::Hand, db);
+    let warded = warded(&mut sc);
+    sc.with_mana_pool(P0, mana(1, ManaType::Blue));
+    let mut runner = build(sc);
+    runner.cast(creature).commit();
+    let mut trace = Trace::default();
+    for _ in 0..4 {
+        if runner.state().stack.len() == 3 {
+            break;
+        }
+        pass(&mut runner, &mut trace);
+        settle(&mut runner, &mut trace);
+    }
+    let entries: Vec<_> = runner.state().stack.iter().cloned().collect();
+    let [ping, draw, ward] = entries.as_slice() else {
+        panic!("two enters triggers and a ward trigger: {entries:?}");
+    };
+    assert_eq!(
+        ping.ability().map(|a| a.targets.clone()),
+        Some(vec![TargetRef::Object(warded)])
+    );
+    assert_eq!((ping.source_id, draw.source_id), (creature, creature));
+    assert!(is_ward_trigger(&ward.kind));
+    TwoTriggers {
+        warded,
+        ping: ping.id,
+        draw: draw.id,
+        stifle,
+        runner,
+    }
+}
+
+/// Ward counters the ability that targeted, not another ability of the same
+/// source above it.
+#[test]
+fn ward_counters_the_targeting_ability_and_not_another_one_of_its_source() {
+    let TwoTriggers {
+        mut runner,
+        ping,
+        draw,
+        ..
+    } = two_triggers_at_ward();
+    let trace = resolve_top_entry(&mut runner);
+    assert_eq!(trace.countered(), vec![ping]);
+    assert!(on_stack(&runner, draw), "ward left the draw trigger");
+}
+
+/// Changing the targeting ability's targets does not save it from ward.
+#[test]
+fn ward_counters_the_targeting_ability_after_its_targets_changed() {
+    let TwoTriggers {
+        mut runner,
+        warded,
+        draw,
+        ping,
+        ..
+    } = two_triggers_at_ward();
+    // Stand in for a retargeting effect, and leave one ability of the source so
+    // the choice does not depend on declared targets.
+    let state = runner.state_mut();
+    state.stack.retain(|entry| entry.id != draw);
+    let entry = state.stack.iter_mut().find(|e| e.id == ping).unwrap();
+    let targets = &mut entry.ability_mut().unwrap().targets;
+    assert_eq!(*targets, vec![TargetRef::Object(warded)]);
+    *targets = vec![TargetRef::Player(P1)];
+
+    let trace = resolve_top_entry(&mut runner);
+    assert_eq!(trace.countered(), vec![ping]);
+}
+
+/// Once the targeting ability has left the stack, ward does not move on to
+/// another ability of the same source.
+#[test]
+fn ward_counters_nothing_once_the_targeting_ability_has_left_the_stack() {
+    let TwoTriggers {
+        mut runner,
+        ping,
+        draw,
+        stifle,
+        ..
+    } = two_triggers_at_ward();
+    runner.cast(stifle).target_object(ping).commit();
+    let stifled = resolve_top_entry(&mut runner);
+    assert_eq!(stifled.countered(), vec![ping]);
+
+    let ward = resolve_top_entry(&mut runner);
+    assert!(ward.countered().is_empty());
+    assert!(on_stack(&runner, draw), "ward left the draw trigger");
 }
