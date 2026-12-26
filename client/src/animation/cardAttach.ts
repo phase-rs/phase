@@ -89,33 +89,41 @@ type Polygon = [number, number][];
 
 /** A rounded box as a polygon, each corner in `CORNER_STEPS` straight pieces. */
 const CORNER_STEPS = 4;
+const CORNERS = [[1, -1, -90], [1, 1, 0], [-1, 1, 90], [-1, -1, 180]];
 function polygonOf({ x, y, w, h, angleDeg, radius }: Shape): Polygon {
   const angle = (angleDeg * Math.PI) / 180;
-  const [cos, sin] = [Math.cos(angle), Math.sin(angle)];
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
   const r = Math.min(radius, w / 2, h / 2);
-  const corners = [[1, -1, -90], [1, 1, 0], [-1, 1, 90], [-1, -1, 180]];
-  return corners.flatMap(([sx, sy, from]) => Array.from({ length: CORNER_STEPS + 1 }, (_, step): [number, number] => {
-    const turn = ((from + (90 * step) / CORNER_STEPS) * Math.PI) / 180;
-    const dx = sx * (w / 2 - r) + r * Math.cos(turn);
-    const dy = sy * (h / 2 - r) + r * Math.sin(turn);
-    return [x + dx * cos - dy * sin, y + dx * sin + dy * cos];
-  }));
+  const polygon: Polygon = [];
+  for (const [sx, sy, from] of CORNERS) {
+    for (let step = 0; step <= CORNER_STEPS; step++) {
+      const turn = ((from + (90 * step) / CORNER_STEPS) * Math.PI) / 180;
+      const dx = sx * (w / 2 - r) + r * Math.cos(turn);
+      const dy = sy * (h / 2 - r) + r * Math.sin(turn);
+      polygon.push([x + dx * cos - dy * sin, y + dx * sin + dy * cos]);
+    }
+  }
+  return polygon;
 }
 
 /** The part of `polygon` on one side of the line through `a` and `b`: inside a clockwise outline, or outside it. */
 function halfPlane(polygon: Polygon, a: [number, number], b: [number, number], inside: boolean): Polygon {
   const side = ([x, y]: [number, number]) =>
     ((b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0])) * (inside ? 1 : -1);
-  return polygon.flatMap((point, i) => {
+  const kept: Polygon = [];
+  for (let i = 0; i < polygon.length; i++) {
+    const point = polygon[i];
     const next = polygon[(i + 1) % polygon.length];
-    const [here, there] = [side(point), side(next)];
-    const kept: Polygon = here >= 0 ? [point] : [];
+    const here = side(point);
+    const there = side(next);
+    if (here >= 0) kept.push(point);
     if (here * there < 0) {
       const at = here / (here - there);
       kept.push([point[0] + (next[0] - point[0]) * at, point[1] + (next[1] - point[1]) * at]);
     }
-    return kept;
-  });
+  }
+  return kept;
 }
 
 function area(polygon: Polygon): number {
@@ -130,7 +138,8 @@ function without(piece: Polygon, hole: Polygon): Polygon[] {
   const out: Polygon[] = [];
   let rest = piece;
   for (let i = 0; i < hole.length && rest.length > 2; i++) {
-    const [a, b] = [hole[i], hole[(i + 1) % hole.length]];
+    const a = hole[i];
+    const b = hole[(i + 1) % hole.length];
     // A round end has no straight side.
     if (Math.hypot(b[0] - a[0], b[1] - a[1]) < 1e-6) continue;
     const beyond = halfPlane(rest, a, b, false);
@@ -164,6 +173,8 @@ export function cutAround(bounds: Pick<TileBox, "x" | "y">, reach: number, holes
 const ease = (t: number) => (t < 0.5 ? 4 * t ** 3 : 1 - (2 - 2 * t) ** 3 / 2);
 const easeOut = (t: number) => 1 - (1 - t) ** 3;
 const mix = (from: number, to: number, at: number) => from + (to - from) * at;
+const curve = (from: number, dip: number, to: number, at: number) =>
+  (1 - at) ** 2 * from + 2 * (1 - at) * at * dip + at ** 2 * to;
 const mixPose = (from: AttachPose, to: AttachPose, at: number): AttachPose => ({
   x: mix(from.x, to.x, at),
   y: mix(from.y, to.y, at),
@@ -186,10 +197,13 @@ export function attachFrame(from: AttachPose | null, host: TileBox, end: TileBox
   const below: AttachPose = { ...end, y: host.y + halfHeight(host) + halfHeight(end) + GAP_PX };
   if (from && clock <= TRAVEL_MS) {
     const at = ease(clock / TRAVEL_MS);
-    const dip = { x: mix(from.x, below.x, 0.25), y: Math.max(from.y, below.y) + DIP_PX };
-    const curve = (axis: "x" | "y") =>
-      (1 - at) ** 2 * from[axis] + 2 * (1 - at) * at * dip[axis] + at ** 2 * below[axis];
-    return { behind: { pose: { ...mixPose(from, below, at), x: curve("x"), y: curve("y") }, opacity: 1 }, front: null };
+    const pose = {
+      x: curve(from.x, mix(from.x, below.x, 0.25), below.x, at),
+      y: curve(from.y, Math.max(from.y, below.y) + DIP_PX, below.y, at),
+      w: mix(from.w, below.w, at),
+      angleDeg: mix(from.angleDeg, below.angleDeg, at),
+    };
+    return { behind: { pose, opacity: 1 }, front: null };
   }
   const covered: AttachPose = { ...end, x: host.x, y: host.y };
   const shown: AttachPose = { ...covered, w: end.w * SHOWN_SCALE };

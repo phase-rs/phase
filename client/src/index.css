@@ -832,10 +832,22 @@ html.game-viewport-lock #root {
 }
 
 .card-attach-card,
+.card-attach-content,
 .card-attach-face {
   position: absolute;
   left: 0;
   top: 0;
+}
+
+.card-attach-card {
+  /* Keep the copy's raster at its untransformed size as the compositor scales
+     it. The screen-space clip is on the parent, independent of this bitmap. */
+  will-change: transform;
+}
+
+.card-attach-content,
+.card-attach-face {
+  transform-origin: 0 0;
 }
 
 .card-attach-face {

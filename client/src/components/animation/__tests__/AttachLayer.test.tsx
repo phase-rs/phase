@@ -299,10 +299,10 @@ async function equip() {
   return view;
 }
 
-function stackEntry() {
+function stackEntry(box = "box:800,100,100,140") {
   const element = document.createElement("div");
   element.setAttribute("data-stack-entry", String(CARD));
-  element.title = "box:800,100,100,140";
+  element.title = box;
   document.body.append(element);
 }
 
@@ -422,7 +422,7 @@ const interruptions: Array<[string, () => void]> = [
 describe("AttachLayer", () => {
   it("brings an Aura from the stack as the whole card, once", async () => {
     await board(casting());
-    stackEntry();
+    stackEntry("box:770,58,160,224");
     const arrive = vi.fn();
     rememberCardLanding(CARD, 1, useGameStore.getState().gameSessionGeneration, 1, arrive);
     commit(enchanted(), RESOLVES);
@@ -430,12 +430,17 @@ describe("AttachLayer", () => {
     await pass(16);
 
     expectCentre([850, 170]);
+    expect(copy().style.width).toBe("160px");
+    expect(copy().style.transform).toContain("scale(1)");
     expect(whole()!.querySelector("img")).toHaveAttribute("src", `/${STRENGTH}.png`);
     expect(whole()!.style.opacity).toBe("1");
     // Neither the spell on the stack nor the board's own arrival shows it a second time.
     expect(flightVeilCovers(useAnimationStore.getState(), CARD, "Stack")).toBe(true);
     takeCardLanding(CARD, 1, useGameStore.getState().gameSessionGeneration, 1, tile());
     expect(arrive).not.toHaveBeenCalled();
+
+    await pass(500);
+    expect(copy().style.width).toBe("160px");
   });
 
   it("keeps the whole card up until the tile's picture has decoded", async () => {

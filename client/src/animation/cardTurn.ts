@@ -291,12 +291,12 @@ export function detachedTileCopy(tile: HTMLElement): DetachedTileCopy {
 /** Whether the tile's own card has painted this face. A copy carries no mark,
  *  and the marks of attached cards and exile ghosts are their own. */
 export function tilePaintsFace(tile: HTMLElement, face: string): boolean {
-  return [...tile.querySelectorAll<HTMLElement>("[data-painted-face]")].some((card) => {
+  for (const card of tile.querySelectorAll<HTMLElement>("[data-painted-face]")) {
+    if (card.dataset.paintedFace !== face || card.closest("[data-permanent-card]") !== tile) continue;
     const other = card.closest("[data-exile-ghost], [data-attach-peek]");
-    return card.dataset.paintedFace === face
-      && card.closest("[data-permanent-card]") === tile
-      && (other === null || !tile.contains(other));
-  });
+    if (other === null || !tile.contains(other)) return true;
+  }
+  return false;
 }
 
 /** A child's own `translate`, which `offsetLeft` and `offsetTop` leave out. */

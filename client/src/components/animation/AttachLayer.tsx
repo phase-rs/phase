@@ -1,4 +1,4 @@
-import { visualElementStore } from "framer-motion";
+import { cancelFrame, frame as motionFrame, visualElementStore } from "framer-motion";
 import { useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
@@ -18,6 +18,7 @@ import {
   isAttachedTo,
   leftHosts,
   type AttachFrame,
+  type AttachPose,
 } from "../../animation/cardAttach.ts";
 import { subscribeDrawMotion } from "../../animation/cardFlightTiming.ts";
 import { dropCardLanding } from "../../animation/cardLanding.ts";
@@ -83,6 +84,8 @@ const HIDDEN_SCALE = 0.96;
 interface Mover {
   root: HTMLElement;
   card: HTMLElement;
+  content: HTMLElement;
+  face?: HTMLElement;
 }
 
 /** The card's own picture, as a whole card: for one that comes from off the board,
@@ -138,6 +141,10 @@ interface Move extends TileOwner {
   peek?: HTMLElement;
   placed: boolean;
   landed: boolean;
+  waitingForGlide?: boolean;
+  width?: number;
+  height?: number;
+  rasterWidth?: number;
   /** Unscaled time into the move, and into the whole card's fade. */
   clock: number;
   faded: number;
@@ -160,9 +167,12 @@ function openMover(): Mover {
   root.setAttribute("aria-hidden", "true");
   const card = document.createElement("div");
   card.className = "card-attach-card";
+  const content = document.createElement("div");
+  content.className = "card-attach-content";
+  card.append(content);
   root.append(card);
   document.body.append(root);
-  return { root, card };
+  return { root, card, content };
 }
 
 /** The spot on screen a card leaves, if the viewer sees it there. */
@@ -181,18 +191,23 @@ function entryPose(before: GameObject, events: readonly GameEvent[]): CardPose |
   return zone === "Stack" ? stackCardPose(before.id) : viewportCardPose(zoneSurface(zone, before.id, before.owner));
 }
 
-/** Attached cards slide to a new host by framer-motion's shared layout; the copy
- *  makes that move instead, and the tile stands where it will stay. The
- *  projection's own `finishAnimation` puts the tile back where the slide had
- *  got to: stopping its animation plays one more step of it. */
-function endLayoutGlide(tile: HTMLElement): void {
+/** Snap the live tile to its new host before the copy measures where to land. */
+function endLayoutGlide(tile: HTMLElement): boolean {
   const projection = visualElementStore.get(tile)?.projection as
-    { currentAnimation?: { complete(): void } } | undefined;
-  projection?.currentAnimation?.complete();
+    { pendingAnimation?: Parameters<typeof cancelFrame>[0]; currentAnimation?: { complete(): void };
+      mixTargetDelta?: (progress: number) => void; finishAnimation(): void } | undefined;
+  if (!projection || (!projection.pendingAnimation && !projection.currentAnimation)) return false;
+  if (projection.pendingAnimation) {
+    cancelFrame(projection.pendingAnimation);
+    projection.pendingAnimation = undefined;
+    // The layout track runs from 0 to 1000. This one has no controls yet.
+    projection.mixTargetDelta?.(1000);
+    projection.finishAnimation();
+  } else {
+    projection.currentAnimation?.complete();
+  }
+  return true;
 }
-
-const near = (a: TileBox, b: { x: number; y: number }, reach: number) =>
-  Math.hypot(a.x - b.x, a.y - b.y) < reach + Math.hypot(a.w, a.h) / 2 + BADGE_REACH_PX;
 
 /**
  * Plays an attach after the update commits: the real tile is in its place from
@@ -302,7 +317,7 @@ export function AttachLayer() {
      * Whether the move may go on: its cards still stand on the board, and the
      * real tile is held and unseen, also when React has rebuilt it.
      */
-    const check = (move: Move): { tile: HTMLElement; hostTile: HTMLElement } | null => {
+    const check = (move: Move): HTMLElement | null => {
       const hostTile = findTurnTile(move.host);
       if (move.landed) {
         if (!hostTile || hostTile !== move.tile) release(move);
@@ -317,52 +332,68 @@ export function AttachLayer() {
       const peek = tile.closest<HTMLElement>("[data-attach-peek]") ?? tile;
       if (peek !== move.peek) move.peek?.removeAttribute(ARRIVING_ATTRIBUTE);
       move.peek = peek;
-      peek.setAttribute(ARRIVING_ATTRIBUTE, "");
-      return { tile, hostTile };
+      if (!peek.hasAttribute(ARRIVING_ATTRIBUTE)) peek.setAttribute(ARRIVING_ATTRIBUTE, "");
+      return hostTile;
     };
     verify.current = () => {
       for (const move of [...moves.values()]) if (move.placed) check(move);
     };
 
-    const partsOf = (move: Move, card: HTMLElement, box: TileBox): Shape[] => {
+    const addCardShapes = (shapes: Shape[], move: Move, card: HTMLElement, box: TileBox): void => {
+      shapes.push(tileShape(box, tileZoom(card), paintReach(window.getComputedStyle(card))));
       let parts = move.parts.get(card);
       if (!parts) move.parts.set(card, parts = partsBeyond(card, box));
-      return parts.flatMap((part) => partShape(part) ?? []);
+      for (const part of parts) {
+        const shape = partShape(part);
+        if (shape) shapes.push(shape);
+      }
     };
-    const cardShapes = (move: Move, card: HTMLElement, box: TileBox): Shape[] => [
-      tileShape(box, tileZoom(card), paintReach(window.getComputedStyle(card))),
-      ...partsOf(move, card, box),
-    ];
     /** What of the cards around `at` the copy must stay behind. */
-    const coverAround = (move: Move, host: HTMLElement, at: { x: number; y: number }, reach: number): Shape[] =>
-      Array.from(document.querySelectorAll<HTMLElement>(OTHER_CARDS)).flatMap((card) => {
+    const addCoverAround = (shapes: Shape[], move: Move, host: HTMLElement, at: AttachPose) => {
+      const id = String(move.id);
+      for (const card of document.querySelectorAll<HTMLElement>(OTHER_CARDS)) {
         // What hangs on another card is among that card's own parts.
         if (host.contains(card) || card.parentElement?.closest("[data-permanent-card]")
-          || card.dataset.stackEntry === String(move.id)) return [];
-        const rect = card.getBoundingClientRect();
-        const bounds = {
-          x: rect.left + rect.width / 2, y: rect.top + rect.height / 2, w: rect.width, h: rect.height, angleDeg: 0,
-        };
-        if (!(rect.width > 0) || !near(bounds, at, reach)
-          || window.getComputedStyle(card).visibility === "hidden") return [];
-        if (card.hasAttribute("data-permanent-card")) return cardShapes(move, card, tileBox(card));
-        const pose = viewportCardPose(card);
-        return pose ? [{ ...pose, radius: pose.w * CARD_RADIUS_SHARE }] : [];
-      });
+          || card.dataset.stackEntry === id) continue;
+        const { left, top, width, height } = card.getBoundingClientRect();
+        const distance = Math.hypot(left + width / 2 - at.x, top + height / 2 - at.y);
+        if (!(width > 0) || !(distance < at.w + Math.hypot(width, height) / 2 + BADGE_REACH_PX)
+          || window.getComputedStyle(card).visibility === "hidden") continue;
+        if (card.hasAttribute("data-permanent-card")) {
+          addCardShapes(shapes, move, card, tileBox(card));
+        } else {
+          const pose = viewportCardPose(card);
+          if (pose) shapes.push({ ...pose, radius: pose.w * CARD_RADIUS_SHARE });
+        }
+      }
+    };
 
-    const draw = (mover: Mover, shown: AttachFrame["front"], width: number, height: number, cover: readonly Shape[]) => {
+    const clipFor = (move: Move, outer: HTMLElement, pose: AttachPose, width: number, height: number, host?: TileBox) => {
+      const cover: Shape[] = [];
+      if (host) addCardShapes(cover, move, outer, host);
+      addCoverAround(cover, move, outer, pose);
+      // Include the whole card, its shadow and the parts around the tile.
+      const reach = Math.max(pose.w, (pose.w * height) / width) * 1.2 + CLIP_MARGIN_PX;
+      return cutAround(pose, reach, cover);
+    };
+
+    const sizeMover = (mover: Mover, width: number, height: number, rasterWidth: number, artWidth?: number) => {
+      const scale = rasterWidth / width;
+      mover.card.style.width = `${rasterWidth}px`;
+      mover.card.style.height = `${height * scale}px`;
+      mover.content.style.width = `${width}px`;
+      mover.content.style.height = `${height}px`;
+      mover.content.style.scale = String(scale);
+      if (mover.face && artWidth) mover.face.style.scale = String(width / artWidth);
+    };
+
+    const draw = (mover: Mover, shown: AttachFrame["front"], width: number, height: number, clip: string, opacity?: number) => {
       mover.root.style.visibility = shown ? "visible" : "";
       if (!shown) return;
-      const { pose: { x, y, w, angleDeg }, opacity } = shown;
-      Object.assign(mover.card.style, {
-        width: `${width}px`,
-        height: `${height}px`,
-        opacity: String(opacity),
-        transform: `translate(${x - width / 2}px, ${y - height / 2}px) rotate(${angleDeg}deg) scale(${w / width})`,
-      });
-      // As far as the whole card, its shadow and the tile's parts paint from its middle.
-      const reach = Math.max(w, (w * height) / width) * 1.2 + CLIP_MARGIN_PX;
-      mover.root.style.clipPath = cutAround({ x, y }, reach, cover);
+      const { pose: { x, y, w, angleDeg } } = shown;
+      mover.card.style.opacity = String(opacity ?? shown.opacity);
+      mover.card.style.transform = `translate(${x - width / 2}px, ${y - height / 2}px) rotate(${angleDeg}deg) scale(${w / width})`;
+      mover.root.style.clipPath = clip;
     };
 
     const showArt = (move: Move, art: [DetachedTileCopy, DetachedTileCopy]) => {
@@ -373,11 +404,11 @@ export function AttachLayer() {
         face.className = "card-attach-face";
         face.style.width = `${width}px`;
         face.style.height = `${height}px`;
-        face.style.transformOrigin = "0 0";
         face.append(node);
-        mover.card.querySelector(".card-attach-face")?.remove();
+        mover.face?.remove();
+        mover.face = face;
         // Under the whole card, which fades to show it.
-        mover.card.prepend(face);
+        mover.content.prepend(face);
       }
     };
 
@@ -392,10 +423,14 @@ export function AttachLayer() {
     };
 
     const step = (move: Move, now: number) => {
-      const pair = check(move);
-      if (!pair) return;
-      const { tile, hostTile } = pair;
-      endLayoutGlide(tile);
+      const hostTile = check(move);
+      if (!hostTile || move.waitingForGlide) return;
+      const tile = move.tile!;
+      if (endLayoutGlide(tile)) {
+        move.waitingForGlide = true;
+        motionFrame.postRender(() => { move.waitingForGlide = false; });
+        return;
+      }
       const expired = now >= move.deadline;
       // A full card's attached tile is a line that never loads its picture.
       const painted = move.full || tilePaintsFace(tile, move.face);
@@ -428,24 +463,30 @@ export function AttachLayer() {
       const { behind, front } = attachFrame(move.from, host, end, move.clock);
       const width = move.full ? outer.offsetWidth : move.art?.[0].width ?? tile.offsetWidth;
       const height = move.full ? outer.offsetHeight : move.art?.[0].height ?? tile.offsetHeight;
-      if (move.full && move.art) {
-        for (const face of [move.behind, move.front].flatMap(({ card }) => card.querySelector<HTMLElement>(".card-attach-face") ?? [])) {
-          face.style.scale = String(width / move.art[0].width);
-        }
+      // The untransformed compositor layer covers the larger endpoint at native
+      // resolution. Grow it only if live board geometry needs a larger backing.
+      const rasterWidth = Math.max(move.rasterWidth ?? 0, width, move.from?.w ?? 0, end.w);
+      const behindClip = behind ? clipFor(move, outer, behind.pose, width, height, host) : "";
+      const frontClip = front ? clipFor(move, outer, front.pose, width, height) : "";
+      // The attached tile is part of its host, and as pale.
+      const opacity = behind && front ? Number(window.getComputedStyle(outer).opacity || 1) : 1;
+      if (width !== move.width || height !== move.height || rasterWidth !== move.rasterWidth) {
+        const artWidth = move.full ? move.art?.[0].width : undefined;
+        sizeMover(move.behind, width, height, rasterWidth, artWidth);
+        sizeMover(move.front, width, height, rasterWidth, artWidth);
+        move.width = width;
+        move.height = height;
+        move.rasterWidth = rasterWidth;
       }
-      const around = (shown: AttachFrame["front"]) =>
-        // The whole card is taller than a tile, and wider than one is high.
-        shown ? coverAround(move, outer, shown.pose, shown.pose.w) : [];
-      draw(move.behind, behind && {
-        ...behind,
-        // The attached tile is part of its host, and as pale.
-        opacity: front ? Number(window.getComputedStyle(outer).opacity || 1) : 1,
-      }, width, height, behind ? [...cardShapes(move, outer, host), ...around(behind)] : []);
-      draw(move.front, front, width, height, around(front));
-      for (const [index, shown] of (move.whole?.hosts ?? []).entries()) {
-        shown.style.opacity = String(1 - Math.min(1, move.faded / ATTACH_FADE_MS));
+      const rasterHeight = height * (rasterWidth / width);
+      draw(move.behind, behind, rasterWidth, rasterHeight, behindClip, opacity);
+      draw(move.front, front, rasterWidth, rasterHeight, frontClip);
+      const hosts = move.whole?.hosts;
+      if (hosts) {
+        const fade = String(1 - Math.min(1, move.faded / ATTACH_FADE_MS));
+        for (const shown of hosts) shown.style.opacity = fade;
         // Behind its host for good, a shadow would still show round it.
-        if (index === 0) shown.style.boxShadow = move.full && front ? "none" : "";
+        hosts[0].style.boxShadow = move.full && front ? "none" : "";
       }
 
       if (move.clock >= ATTACH_END_MS && (painted || expired)) land(move, hostTile);
@@ -506,7 +547,7 @@ export function AttachLayer() {
         const hosts = (full ? [move.behind, move.front] : [move.behind]).map((mover) => {
           const host = document.createElement("div");
           host.className = "card-attach-whole";
-          mover.card.append(host);
+          mover.content.append(host);
           return host;
         });
         move.whole = { key: ++keys, snapshot, hosts, overArt: move.art !== undefined };
