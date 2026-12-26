@@ -131,7 +131,7 @@ describe("useWarmGrowPrintings", () => {
 
     renderHook(() => {
       // Go offline after rendering captured the enabled gate, before its scan.
-      useEffect(() => useConnectivityStore.setState({ forcedOffline: true }), []);
+      useEffect(() => { useConnectivityStore.setState({ forcedOffline: true }); }, []);
       useWarmGrowPrintings();
     });
     expect(warm).toHaveBeenCalledWith(hand.id);
