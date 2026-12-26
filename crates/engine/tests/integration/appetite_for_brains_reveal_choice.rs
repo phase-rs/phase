@@ -4,12 +4,19 @@
 //! CR 202.3 + CR 608.2d: the restriction qualifies the card being chosen, so the caster is offered
 //! exactly the cards in the revealed hand that meet the bound, and may not choose another. The
 //! chosen card is the "that card" the rest of the spell exiles or discards.
+//!
+//! Sly Spy shares the wording but its restriction ("with the longest name") is not implemented, so
+//! its choice and the discard that depends on it must not run.
 
 use std::collections::HashSet;
 
+use engine::database::mtgjson::AtomicCard;
+use engine::database::synthesis::build_oracle_face;
+use engine::game::combat::AttackTarget;
+use engine::game::coverage::card_face_coverage;
 use engine::game::scenario::{CastOutcome, GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
-use engine::types::confirmed_misparse::{ConfirmedMisparses, MisparseClass};
+use engine::types::confirmed_misparse::ConfirmedMisparses;
 use engine::types::events::GameEvent;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
@@ -22,6 +29,7 @@ const APPETITE_FOR_BRAINS: &str = "Target opponent reveals their hand. You choos
 const TRANSGRESS_THE_MIND: &str = "Devoid (This card has no color.)\nTarget player reveals their hand. You choose a card from it with mana value 3 or greater and exile that card.";
 /// Front face of Pelakka Predation // Pelakka Caverns.
 const PELAKKA_PREDATION: &str = "Target opponent reveals their hand. You choose a card from it with mana value 3 or greater. That player discards that card.";
+const SLY_SPY: &str = "Whenever this creature deals combat damage to a player, that player reveals their hand. You choose a card from it with the longest name. That player discards that card.";
 const TIDINGS: &str = "Draw four cards.";
 const MIND_SPRING: &str = "Draw X cards.";
 
@@ -169,6 +177,19 @@ fn assert_in_zone(runner: &GameRunner, cards: &[ObjectId], zone: Zone) {
     }
 }
 
+/// The cards of P1's hand that were revealed.
+fn revealed_from_opponent(events: &[GameEvent]) -> HashSet<ObjectId> {
+    events
+        .iter()
+        .find_map(|event| match event {
+            GameEvent::CardsRevealed {
+                player, card_ids, ..
+            } if *player == P1 => Some(card_ids.iter().copied().collect()),
+            _ => None,
+        })
+        .expect("the opponent's hand is revealed")
+}
+
 #[test]
 fn appetite_for_brains_offers_only_mana_value_four_or_greater_and_exiles_the_choice() {
     let mut scenario = main_phase_scenario();
@@ -212,17 +233,10 @@ fn appetite_for_brains_with_no_eligible_card_exiles_nothing_and_asks_nothing() {
     let mut runner = scenario.build();
 
     let outcome = cast_at_opponent(&mut runner, appetite);
-    let revealed = outcome
-        .events()
-        .iter()
-        .find_map(|event| match event {
-            GameEvent::CardsRevealed {
-                player, card_ids, ..
-            } if *player == P1 => Some(card_ids.iter().copied().collect::<HashSet<_>>()),
-            _ => None,
-        })
-        .expect("the opponent's hand is revealed");
-    assert_eq!(revealed, HashSet::from(hand));
+    assert_eq!(
+        revealed_from_opponent(outcome.events()),
+        HashSet::from(hand)
+    );
 
     assert_finished(&runner);
     assert_in_zone(&runner, &hand, Zone::Hand);
@@ -275,8 +289,64 @@ fn pelakka_predation_discards_the_chosen_card() {
     );
 }
 
-/// The three repaired cards are no longer held unsupported. Sly Spy ("with the longest name")
-/// shares their wording, but its restriction is unread, so it is held.
+/// CR 608.2d: with Hill Giant and Swamp in hand, Swamp doesn't have the longest name and can't be
+/// chosen. The restriction isn't implemented, so nothing may be chosen, and "that card"
+/// (CR 608.2c) names nothing to discard, from either hand. P0 holds exactly one card because a
+/// discard with no chosen card would fall back to Sly Spy's controller and take a one-card hand
+/// without a prompt.
+#[test]
+fn sly_spy_reveals_the_hand_but_offers_and_discards_nothing() {
+    for holds_hill_giant in [true, false] {
+        let mut scenario = main_phase_scenario();
+        let spy = scenario
+            .add_creature_from_oracle(P0, "Sly Spy", 2, 2, SLY_SPY)
+            .with_subtypes(vec!["Human", "Spy"])
+            .with_mana_cost(cost(2, &[ManaCostShard::Black]))
+            .id();
+        let swamp = swamp(&mut scenario);
+        let mut hand = vec![swamp];
+        if holds_hill_giant {
+            hand.push(hill_giant(&mut scenario));
+        }
+        let controllers_card = scenario
+            .add_creature_to_hand(P0, "Gray Ogre", 2, 2)
+            .with_subtypes(vec!["Ogre"])
+            .with_mana_cost(cost(2, &[ManaCostShard::Red]))
+            .id();
+        let mut runner = scenario.build();
+
+        runner.advance_to_combat();
+        runner
+            .declare_attackers(&[(spy, AttackTarget::Player(P1))])
+            .expect("Sly Spy can attack");
+        // Drives until combat ends or a player must choose something.
+        let outcome = runner.combat_damage();
+
+        // CR 510.2 + CR 510.3a: the damage was dealt, and its trigger revealed the hand.
+        assert_eq!(outcome.life_delta(P1), -2);
+        assert_eq!(
+            revealed_from_opponent(outcome.events()),
+            hand.iter().copied().collect::<HashSet<_>>()
+        );
+
+        // No prompt opened: neither a RevealChoice nor a DiscardChoice.
+        assert_finished(&runner);
+        assert!(runner
+            .act(GameAction::SelectCards { cards: vec![swamp] })
+            .is_err());
+        assert_in_zone(&runner, &hand, Zone::Hand);
+        assert_in_zone(&runner, &[controllers_card], Zone::Hand);
+        assert!(runner
+            .state()
+            .players
+            .iter()
+            .all(|player| player.graveyard.is_empty()));
+        assert!(runner.state().exile.is_empty());
+    }
+}
+
+/// None of these cards is misparsed: the first three are repaired, and Sly Spy's unread
+/// restriction is an explicit gap.
 #[test]
 fn reveal_choice_cards_have_no_stale_misparse_row() {
     let misparses = ConfirmedMisparses::committed();
@@ -284,6 +354,7 @@ fn reveal_choice_cards_have_no_stale_misparse_row() {
         "appetite for brains",
         "transgress the mind",
         "pelakka predation",
+        "sly spy",
     ]
     .into_iter()
     .filter(|key| misparses.get(key).is_some())
@@ -292,8 +363,47 @@ fn reveal_choice_cards_have_no_stale_misparse_row() {
         marked.is_empty(),
         "stale confirmed-misparse marks: {marked:?}"
     );
+}
+
+/// Sly Spy stays reported as unsupported, naming the restriction that is not implemented.
+#[test]
+fn sly_spy_unread_restriction_is_a_visible_coverage_gap() {
+    let card: AtomicCard = serde_json::from_value(serde_json::json!({
+        "name": "Sly Spy",
+        "manaCost": "{2}{B}",
+        "colors": ["B"],
+        "colorIdentity": ["B"],
+        "power": "2",
+        "toughness": "2",
+        "text": SLY_SPY,
+        "layout": "normal",
+        "type": "Creature — Human Spy",
+        "types": ["Creature"],
+        "subtypes": ["Human", "Spy"],
+        "supertypes": [],
+        "keywords": [],
+        "manaValue": 3.0,
+        "identifiers": { "scryfallOracleId": "aea37cab-79c7-44c9-b2fa-f505df267425" },
+    }))
+    .unwrap();
+    let mut face = build_oracle_face(&card, None);
+    ConfirmedMisparses::committed().stamp_all([("sly spy", &mut face)]);
+    let gaps: Vec<_> = card_face_coverage(&face)
+        .gaps
+        .into_iter()
+        .map(|gap| (gap.handler, gap.source_text.unwrap_or_default()))
+        .collect();
     assert_eq!(
-        misparses.class_of("sly spy"),
-        Some(MisparseClass::DroppedQualifier)
+        gaps,
+        [
+            (
+                "Effect:reveal_choice_card_filter".to_string(),
+                "You choose a card from it with the longest name".to_string()
+            ),
+            (
+                "Effect:unbound_reveal_choice".to_string(),
+                "That player discards that card".to_string()
+            ),
+        ]
     );
 }

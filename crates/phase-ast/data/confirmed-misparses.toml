@@ -1777,8 +1777,6 @@ face = [
   { key = "slinza, the spiked stampede", class = "wrong_object", clauses = ["Each other Beast creature you control enters with an additional +1/+1 counter on it.", "When you do, Slinza fights target creature you don't control."] },
   { key = "sliver weftwinder", class = "missing_effect", clauses = ["Sliver creatures you control have \"When this creature enters, conjure a random card from the Slivers Spellbook into the top five cards of your library at random, then draw a card.\""] },
   { key = "sludge titan", class = "wrong_count", clauses = ["You may put a creature card and/or a land card from among them into your hand."] },
-  # Manual: the "longest name" restriction is not read, so the choice would offer every card.
-  { key = "sly spy", class = "dropped_qualifier", clauses = ["You choose a card from it with the longest name."] },
   { key = "smell fear", class = "target_wrong", clauses = ["Target creature you control fights up to one target creature you don't control."] },
   { key = "smog smasher", class = "wrong_object", clauses = ["They gain haste.", "Sacrifice them at the beginning of the next end step."] },
   { key = "smoldering egg", class = "dropped_qualifier", clauses = ["Then if this creature has seven or more ember counters on it, remove them and transform this creature."] },

@@ -5667,8 +5667,14 @@ pub(super) fn parse_hand_reveal_ast(
     // This function only handles hand-related reveals.
 
     if nom_primitives::scan_contains(lower, "hand") {
-        let (target, card_filter, cardinality, choice_count) =
-            parse_hand_reveal_target_and_card_filter(after_reveal_lower, ctx);
+        let Some((target, card_filter, cardinality, choice_count)) =
+            parse_hand_reveal_target_and_card_filter(after_reveal_lower, ctx)
+        else {
+            return Some(HandRevealImperativeAst::UnreadableCardFilter {
+                gap: super::sequence::UNREADABLE_REVEAL_CHOICE,
+                fragment: text.to_string(),
+            });
+        };
         // CR 701.20a: a counted reveal ("X cards from their hand", "a card at
         // random from their hand") reveals that many cards, not the whole hand.
         // Only the shape no typed recognizer above claimed reaches the count
@@ -5685,7 +5691,8 @@ pub(super) fn parse_hand_reveal_ast(
         if cardinality == ObjectSelectionCardinality::AnyNumber
             && matches!(card_filter, TargetFilter::None)
         {
-            return Some(HandRevealImperativeAst::UnreadableAnyNumberFilter {
+            return Some(HandRevealImperativeAst::UnreadableCardFilter {
+                gap: "reveal_any_number_card_filter",
                 fragment: text.to_string(),
             });
         }
@@ -5761,15 +5768,16 @@ fn parse_reveal_hand_owner(input: &str) -> OracleResult<'_, TargetFilter> {
     alt((parse_subject_hand_owner, parse_hand_possessive_target)).parse(input)
 }
 
+/// `None`: a fused "and you choose …" whose restriction is unread.
 fn parse_hand_reveal_target_and_card_filter(
     after_reveal_lower: &str,
     ctx: &mut ParseContext,
-) -> (
+) -> Option<(
     TargetFilter,
     TargetFilter,
     ObjectSelectionCardinality,
     Option<QuantityExpr>,
-) {
+)> {
     // CR 109.5 + CR 701.20a: "your hand" is a whole hand too, the ability
     // controller's.
     if let Ok((_, target)) = all_consuming(terminated(
@@ -5781,12 +5789,12 @@ fn parse_hand_reveal_target_and_card_filter(
     ))
     .parse(after_reveal_lower.trim())
     {
-        return (
+        return Some((
             target,
             TargetFilter::None,
             ObjectSelectionCardinality::SINGLE,
             None,
-        );
+        ));
     }
 
     // CR 701.20a + reflexive choose: "<possessive> hand and you choose a [filter]
@@ -5811,12 +5819,12 @@ fn parse_hand_reveal_target_and_card_filter(
                 // CR 608.2c + CR 608.2d: a trailing "for each <quantity>" sets
                 // how many cards are chosen; the card filter is read without it.
                 let (choose, choice_count) = super::split_reveal_choice_for_each(choose, ctx);
-                return (
+                return Some((
                     target,
-                    super::parse_choose_filter(choose, ctx),
+                    super::parse_choose_filter(choose, ctx)?,
                     ObjectSelectionCardinality::SINGLE,
                     choice_count,
-                );
+                ));
             }
         }
     }
@@ -5860,13 +5868,13 @@ fn parse_hand_reveal_target_and_card_filter(
             alt((tag::<_, _, OracleError<'_>>(noun_in), tag(noun_from))),
         )
         .parse(after_quantifier) else {
-            return (TargetFilter::Any, TargetFilter::None, cardinality, None);
+            return Some((TargetFilter::Any, TargetFilter::None, cardinality, None));
         };
         let target = parse_hand_possessive_target(hand_phrase)
             .map(|(_, target)| resolve_scoped_hand_owner(target, ctx))
             .unwrap_or(TargetFilter::Any);
         if descriptor.trim().is_empty() {
-            return (target, TargetFilter::Any, cardinality, None);
+            return Some((target, TargetFilter::Any, cardinality, None));
         }
         let singular = format!("{} card", descriptor.trim());
         let (filter, rem) =
@@ -5874,44 +5882,44 @@ fn parse_hand_reveal_target_and_card_filter(
         if rem.trim().is_empty()
             && matches!(filter, TargetFilter::Typed(_) | TargetFilter::Or { .. })
         {
-            return (target, filter, cardinality, None);
+            return Some((target, filter, cardinality, None));
         }
-        return (target, TargetFilter::None, cardinality, None);
+        return Some((target, TargetFilter::None, cardinality, None));
     }
 
     // CR 701.20a: "reveal a card from your hand" / "reveal an [type] card from ..."
     let Ok((after_article, _)) =
         alt((tag::<_, _, OracleError<'_>>("a "), tag("an "))).parse(after_reveal_lower)
     else {
-        return (
+        return Some((
             TargetFilter::Any,
             TargetFilter::None,
             ObjectSelectionCardinality::SINGLE,
             None,
-        );
+        ));
     };
     if let Ok((hand_phrase, _)) = tag::<_, _, OracleError<'_>>("card from ").parse(after_article) {
         let target = parse_hand_possessive_target(hand_phrase)
             .map(|(_, target)| resolve_scoped_hand_owner(target, ctx))
             .unwrap_or(TargetFilter::Any);
-        return (
+        return Some((
             target,
             TargetFilter::Any,
             ObjectSelectionCardinality::SINGLE,
             None,
-        );
+        ));
     }
     let Ok((hand_phrase, descriptor)) = terminated(
         take_until::<_, _, OracleError<'_>>(" card from "),
         tag(" card from "),
     )
     .parse(after_article) else {
-        return (
+        return Some((
             TargetFilter::Any,
             TargetFilter::None,
             ObjectSelectionCardinality::SINGLE,
             None,
-        );
+        ));
     };
     let target = parse_hand_possessive_target(hand_phrase)
         .map(|(_, target)| resolve_scoped_hand_owner(target, ctx))
@@ -5920,14 +5928,14 @@ fn parse_hand_reveal_target_and_card_filter(
     let (filter, rem) =
         parse_type_phrase_folding_with_ctx(&singular, &mut ctx.clone_player_antecedents());
     if rem.trim().is_empty() && matches!(filter, TargetFilter::Typed(_)) {
-        (target, filter, ObjectSelectionCardinality::SINGLE, None)
+        Some((target, filter, ObjectSelectionCardinality::SINGLE, None))
     } else {
-        (
+        Some((
             target,
             TargetFilter::None,
             ObjectSelectionCardinality::SINGLE,
             None,
-        )
+        ))
     }
 }
 
@@ -5989,8 +5997,8 @@ pub(super) fn lower_hand_reveal_ast(ast: HandRevealImperativeAst) -> Effect {
         },
         // CR 701.20: Reveal a targeted object (Hauntwoods Shrieker).
         HandRevealImperativeAst::RevealObject { target } => Effect::Reveal { target },
-        HandRevealImperativeAst::UnreadableAnyNumberFilter { fragment } => {
-            Effect::unimplemented("reveal_any_number_card_filter", fragment)
+        HandRevealImperativeAst::UnreadableCardFilter { gap, fragment } => {
+            Effect::unimplemented(gap, fragment)
         }
     }
 }
@@ -6777,8 +6785,16 @@ pub(super) fn parse_choose_ast(
             value((), tag("you may choose ")).parse(input)
         })
         .is_some();
+        // CR 608.2c + CR 608.2d: a trailing "for each <quantity>" (Last Rites) is the number of
+        // cards chosen, not a restriction; the reveal's continuation carries it.
+        let (choose, _) = super::split_reveal_choice_for_each(lower, ctx);
+        let Some(card_filter) = super::parse_choose_filter(choose, ctx) else {
+            return Some(ChooseImperativeAst::UnreadableRevealHandFilter {
+                clause: text.to_string(),
+            });
+        };
         return Some(ChooseImperativeAst::RevealHandFilter {
-            card_filter: super::parse_choose_filter(lower, ctx),
+            card_filter,
             choice_optional,
         });
     }
@@ -9227,6 +9243,9 @@ pub(super) fn lower_choose_ast(ast: ChooseImperativeAst) -> Effect {
             reveal: true,
             cardinality: ObjectSelectionCardinality::SINGLE,
         },
+        ChooseImperativeAst::UnreadableRevealHandFilter { clause } => {
+            Effect::unimplemented(super::sequence::UNREADABLE_REVEAL_CHOICE, clause)
+        }
         // CR 608.2d: Anaphoric "choose N of them/those" → select from the tracked set
         // populated by the preceding effect (RevealTop, RevealHand, ExileTop, etc.).
         // CR 400.7j: the source-bound "one of the exiled cards" form instead carries

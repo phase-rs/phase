@@ -916,6 +916,27 @@ pub(crate) fn parse_search_filter(text: &str, ctx: &mut ParseContext) -> TargetF
     parse_search_filter_fallback(type_word, suffix_text, is_basic, ctx)
 }
 
+/// [`parse_search_filter`] for a caller that offers cards by the filter: `None` when any of the
+/// text went unread, because the filter then admits cards the text excludes. The parse reports
+/// each unread part as a `TargetFallback`; those diagnostics stay on `ctx`.
+pub(super) fn parse_search_filter_in_full(
+    text: &str,
+    ctx: &mut ParseContext,
+) -> Option<TargetFilter> {
+    // Set earlier diagnostics aside: `push_diagnostic` drops a repeat, so a count taken before
+    // and after would miss text that an earlier attempt already reported.
+    let earlier = std::mem::take(&mut ctx.diagnostics);
+    let filter = parse_search_filter(text, ctx);
+    let own = std::mem::replace(&mut ctx.diagnostics, earlier);
+    let unread = own
+        .iter()
+        .any(|diagnostic| matches!(diagnostic, OracleDiagnostic::TargetFallback { .. }));
+    for diagnostic in own {
+        ctx.push_diagnostic(diagnostic);
+    }
+    (!unread).then_some(filter)
+}
+
 /// CR 201.2 + CR 701.23a: Parse a "card named X" search filter (e.g. the filter
 /// region of "search ... for a card named God-Pharaoh's Gift"), returning a
 /// `FilterProp::Named` filter (name match is case-insensitive at runtime).
