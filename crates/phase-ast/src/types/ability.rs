@@ -49269,18 +49269,21 @@ pub struct ReplacementDefinition {
     /// `controller` are filled from the replacement source at apply time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub additional_token_spec: Option<Box<AdditionalTokenSpec>>,
-    /// CR 614.1a + CR 111.1: Ensure-all token-creation replacement. Used by
-    /// Academy Manufactor ("If you would create a Clue, Food, or Treasure
-    /// token, instead create one of each"). Each listed spec whose subtype
-    /// is *not already present* in the proposed event's `TokenSpec.subtypes`
-    /// is emitted as an additional `CreateToken` event via the same recursive
-    /// `replace_event` path Chatterfang uses, preserving CR 616.1 ordering
-    /// and idempotence (the `applied: HashSet<AppliedReplacementKey>` set on each
-    /// spawned event blocks re-application of the same Manufactor).
+    /// CR 614.1a + CR 614.6 + CR 111.10: Full multi-token substitution
+    /// replacement. Used by Academy Manufactor ("If you would create a Clue,
+    /// Food, or Treasure token, instead create one of each") and Bilbo, Fellow
+    /// Conspirator ("If you would create a Food token, instead create a Food
+    /// token and a Treasure token"). Per CR 614.6 the original token creation
+    /// never happens, so the proposed event's token characteristics and any
+    /// copy body (`copy = None`) are entirely replaced by the listed predefined
+    /// `TokenSpec`s while preserving creating-instruction entry riders
+    /// (`tapped`, `enters_attacking`, `attack_request`, `blocking`,
+    /// `sacrifice_at`, `enter_with_counters`) on each resulting batch and
+    /// `applied` idempotence (CR 614.5).
     ///
-    /// Distinct from `additional_token_spec` (which always appends): this
-    /// field is *conditional* on subtype absence. The two fields are
-    /// orthogonal — a single replacement may set either, but not both.
+    /// Distinct from `additional_token_spec` (which preserves the original
+    /// token and appends extra batches, e.g. "those tokens plus ..."). The two
+    /// fields are orthogonal — a single replacement may set either, but not both.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ensure_token_specs: Option<Vec<crate::types::token_spec::TokenSpec>>,
     /// CR 614.1a + CR 122.1a: Counter-type discriminator for `AddCounter`
@@ -49817,9 +49820,9 @@ impl ReplacementDefinition {
         self
     }
 
-    /// CR 614.1a + CR 111.1: Attach the ensure-all token-spec list (Manufactor).
-    /// At apply time, only specs whose subtype is missing from the proposed
-    /// event's `TokenSpec.subtypes` are emitted.
+    /// CR 614.1a + CR 614.6: Replace each admitted token with one token of each
+    /// listed spec (Manufactor, Bilbo). A matching subtype selects the primary
+    /// batch. Use `additional_token_spec` to keep the original and append tokens.
     pub fn ensure_token_specs(mut self, specs: Vec<crate::types::token_spec::TokenSpec>) -> Self {
         self.ensure_token_specs = Some(specs);
         self

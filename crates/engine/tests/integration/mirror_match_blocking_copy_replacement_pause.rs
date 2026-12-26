@@ -5564,18 +5564,19 @@ fn brimaz_blocking_token_pinned_to_blinked_planeswalker_attacker_enters_unblocki
     assert_attacker_blocked(&runner, walker, context);
 }
 
-// fails if the Academy Manufactor ensure_specs branch in replacement.rs stops applying appended_blocking.apply_to(extra): the added Clue and Treasure carry no pin and do not block Tough Cookie.
-/// CR 614.6 + CR 509.4 + CR 616.1f: P1 attacks with Tough Cookie (a Food
-/// artifact creature). P0 controls Academy Manufactor, March of the Machines
-/// (so the added noncreature-artifact Clue and Treasure are creatures) and
-/// Glorious Anthem (so both survive). Mirror Match creates a copy of Tough
-/// Cookie; Academy Manufactor adds a Clue and a Treasure token to that same
-/// creation event, and both inherit the creating instruction's blocking rider:
-/// they block Tough Cookie with no prompt, and all three Mirror Match tokens
-/// are exiled at end of combat (Fog prevents combat damage so they live to the
-/// exile). The copy's own enters trigger creates another Food and Manufactor
-/// turns it into one of each; those ETB tokens are not part of Mirror Match's
-/// creation and do not block.
+// fails if the Academy Manufactor ensure_specs branch in replacement.rs stops replacing the primary copy or stops transferring blocking onto all three replaced batches.
+/// CR 614.1a + CR 614.6 + CR 111.10a + CR 111.10b + CR 111.10f + CR 509.4 +
+/// CR 613.1 + CR 614.12 + CR 616.1f: P1 attacks with Tough Cookie (a Food
+/// Golem artifact creature, 2/2). P0 controls Academy Manufactor, March of the
+/// Machines (animating MV-0 artifacts to 0/0 artifact creatures), and Glorious
+/// Anthem (+1/+1 so they survive as 1/1 creatures). Mirror Match proposes a
+/// copy of Tough Cookie blocking Tough Cookie and exiled at end of combat;
+/// Academy Manufactor fully replaces the event with 1 predefined Food, 1
+/// predefined Clue, and 1 predefined Treasure — NO Tough Cookie copy is
+/// created and NO Tough Cookie ETB trigger fires. All three replaced tokens
+/// inherit the creating instruction's blocking pin and end-of-combat exile,
+/// block Tough Cookie as animated 1/1 creatures with no prompt, and are all
+/// exiled at end of combat leaving 0 P0 tokens on the battlefield.
 #[test]
 fn mirror_match_academy_manufactor_added_clue_and_treasure_keep_the_blocking_instruction() {
     let db = shared_card_db().expect("integration card fixture must load");
@@ -5597,46 +5598,63 @@ fn mirror_match_academy_manufactor_added_clue_and_treasure_keep_the_blocking_ins
     runner.state_mut().waiting_for = WaitingFor::Priority { player: P1 };
     reach_caster_priority_in_declare_blockers(&mut runner, &[(attacker, AttackTarget::Player(P0))]);
     activate_islands_and_cast_mirror_match(&mut runner, mirror, &islands);
-    let context = "Academy Manufactor added Clue and Treasure blocking";
+    let context = "Academy Manufactor full replacement Clue/Food/Treasure blocking";
     assert_mirror_match_finished_without_parked_state(&runner, mirror, context);
+
+    // CR 614.6 + CR 707.2: Tough Cookie copy must be fully replaced — no Tough
+    // Cookie token, no Golem subtype, and no Tough Cookie ETB trigger.
+    let p0_tokens: Vec<_> = runner
+        .state()
+        .battlefield
+        .iter()
+        .filter_map(|id| runner.state().objects.get(id))
+        .filter(|obj| obj.is_token && obj.controller == P0)
+        .collect();
+    assert!(
+        p0_tokens.iter().all(|obj| obj.name != "Tough Cookie"),
+        "{context}: Tough Cookie copy must not survive Manufactor replacement"
+    );
+    assert!(
+        p0_tokens
+            .iter()
+            .all(|obj| !obj.card_types.subtypes.iter().any(|s| s == "Golem")),
+        "{context}: Golem subtype must not survive Manufactor replacement"
+    );
+    assert!(
+        runner.state().stack.is_empty(),
+        "{context}: replaced Tough Cookie copy must not queue an ETB Food trigger"
+    );
 
     let blockers = blockers_of(&runner, attacker);
     assert_eq!(
         blockers.len(),
         3,
-        "{context}: the copy, the Clue and the Treasure all block Tough Cookie, got {blockers:?}"
+        "{context}: the replaced Food, Clue and Treasure all block Tough Cookie, got {blockers:?}"
     );
-    let copy = only_token_name(&runner, P0, "Tough Cookie", context);
-    let clue = blockers
-        .iter()
-        .copied()
-        .find(|token| {
-            runner.state().objects[token]
-                .card_types
-                .subtypes
-                .iter()
-                .any(|subtype| subtype == "Clue")
-        })
-        .unwrap_or_else(|| panic!("{context}: the added Clue token must block, got {blockers:?}"));
-    let treasure = blockers
-        .iter()
-        .copied()
-        .find(|token| {
-            runner.state().objects[token]
-                .card_types
-                .subtypes
-                .iter()
-                .any(|subtype| subtype == "Treasure")
-        })
-        .unwrap_or_else(|| {
-            panic!("{context}: the added Treasure token must block, got {blockers:?}")
-        });
+    let find_blocker = |expected: &str| {
+        blockers
+            .iter()
+            .copied()
+            .find(|token| {
+                runner.state().objects[token]
+                    .card_types
+                    .subtypes
+                    .iter()
+                    .any(|subtype| subtype == expected)
+            })
+            .unwrap_or_else(|| {
+                panic!("{context}: the replaced {expected} token must block, got {blockers:?}")
+            })
+    };
+    let food = find_blocker("Food");
+    let clue = find_blocker("Clue");
+    let treasure = find_blocker("Treasure");
     assert_sorted_sets_equal(
         &blockers,
-        &[copy, clue, treasure],
-        &format!("{context}: Tough Cookie is blocked by the copy, the Clue and the Treasure"),
+        &[food, clue, treasure],
+        &format!("{context}: Tough Cookie is blocked by the predefined Food, Clue and Treasure"),
     );
-    for (name, token) in [("Clue", clue), ("Treasure", treasure)] {
+    for (name, token) in [("Food", food), ("Clue", clue), ("Treasure", treasure)] {
         let object = &runner.state().objects[&token];
         assert!(object.is_token, "{context}: the {name} is a token");
         assert_eq!(object.controller, P0, "{context}: P0 controls the {name}");
@@ -5645,24 +5663,19 @@ fn mirror_match_academy_manufactor_added_clue_and_treasure_keep_the_blocking_ins
             "{context}: reach guard: March of the Machines makes the {name} a creature, got {:?}",
             object.card_types.core_types
         );
-        assert!(
-            object
-                .toughness(Reader::Outside)
-                .is_some_and(|toughness| toughness >= 1),
-            "{context}: reach guard: Glorious Anthem keeps the {name} alive, toughness {:?}",
-            object.toughness(Reader::Outside)
+        // MV 0 under March of the Machines + Glorious Anthem (+1/+1) = 1/1
+        // (distinct from Tough Cookie's 2/2 + 1/1 = 3/3!).
+        assert_eq!(
+            object.toughness(Reader::Outside),
+            Some(1),
+            "{context}: predefined {name} animated by March + Anthem must have toughness 1 (not Tough Cookie's 3)"
         );
         assert_eq!(
             blocking_attackers_of(&runner, token),
             vec![attacker],
-            "{context}: the added {name} blocks Tough Cookie"
+            "{context}: the replaced {name} blocks Tough Cookie"
         );
     }
-    assert_eq!(
-        blocking_attackers_of(&runner, copy),
-        vec![attacker],
-        "{context}: the Mirror Match copy blocks Tough Cookie"
-    );
     assert_attacker_blocked(&runner, attacker, context);
 
     // Fog keeps the blocking tokens alive through combat damage so the
@@ -5682,13 +5695,13 @@ fn mirror_match_academy_manufactor_added_clue_and_treasure_keep_the_blocking_ins
         "{context}: reach guard: Fog resolved before combat damage"
     );
     let exiled = advance_to_postcombat_main_collecting_exile(&mut runner);
-    let mut expected_exiled = vec![copy, clue, treasure];
+    let mut expected_exiled = vec![food, clue, treasure];
     expected_exiled.sort();
     assert_sorted_sets_equal(
         &exiled,
         &expected_exiled,
         &format!(
-            "{context}: Mirror Match exiles the copy, the Clue and the Treasure at end of combat"
+            "{context}: Mirror Match exiles the replaced Food, Clue and Treasure at end of combat"
         ),
     );
     for token in &expected_exiled {
@@ -5701,6 +5714,17 @@ fn mirror_match_academy_manufactor_added_clue_and_treasure_keep_the_blocking_ins
             "{context}: the exiled token {token:?} is gone from the battlefield"
         );
     }
+    let remaining_p0_tokens = runner
+        .state()
+        .battlefield
+        .iter()
+        .filter_map(|id| runner.state().objects.get(id))
+        .filter(|obj| obj.is_token && obj.controller == P0)
+        .count();
+    assert_eq!(
+        remaining_p0_tokens, 0,
+        "{context}: no ETB tokens were created by a Tough Cookie copy"
+    );
 }
 
 // fails if choose_entry_blocking_attacker_or_enter (combat.rs) stops marking the entrant before its creature check: the Food is not yet a creature, gets no prompt and never blocks.
