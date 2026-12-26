@@ -1854,6 +1854,15 @@ pub fn has_different_game_choice(at: &GameState, seat: PlayerId) -> bool {
     has_different_choice(at, seat, ChoiceReading::EveryLegalAction)
 }
 
+/// Run a hypothetical action sequence on a clone with explicit priority passes
+/// and without recording the sequence as live play.
+pub fn with_simulation_probe<T>(state: &GameState, probe: impl FnOnce(GameState) -> T) -> T {
+    let _guard = crate::game::engine::SimulationProbeGuard::enter();
+    let mut scratch = state.clone();
+    crate::game::priority::clear_pass_automation_for_probe(&mut scratch);
+    probe(scratch)
+}
+
 /// CR 732.2c: the priority state `seat` reaches when the reducer takes `shorten` and every later
 /// responder accepts, with the divergence latch cleared so a pass stays answerable there; `None`
 /// unless the take latches `seat` at its own priority.

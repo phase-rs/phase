@@ -72,8 +72,9 @@ rows! {
     g6_paid: BALLISTA, &[F;2], None, 1, Funded;
     g7_own: BALLISTA, &[], Some((P0,ANTHEM)), 0, Body(1,1);
     g7_opponent: BALLISTA, &[], Some((P1,ANTHEM)), 0, Dies;
-    x1_ballista: BALLISTA, &[F;4], None, 2, Choose(2);
-    x1_primo: "Primo, the Unbounded", &[F,F,F,F,I], None, 2, Choose(4);
+    // Control rows already chose maximum X at base. Endless One is the X1 regression.
+    x1_control_ballista: BALLISTA, &[F;4], None, 2, Choose(2);
+    x1_control_primo: "Primo, the Unbounded", &[F,F,F,F,I], None, 2, Choose(4);
     x1_endless: "Endless One", &[F;3], None, 3, Choose(3);
     x2_goldvein: "Goldvein Hydra", &[F;4], None, 3, Choose(3);
     x2_hooded: "Hooded Hydra", &[F;5], None, 3, Choose(3);

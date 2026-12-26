@@ -726,7 +726,8 @@ fn choose_action_with_session_inner(
         contract,
         priority_shortcut,
     };
-    let ranks_x = mana_x_preference(&state.waiting_for);
+    let mana_x = mana_x_preference(&state.waiting_for);
+    let ranks_x = |action: &GameAction| config.search.enabled && mana_x(action);
     let mut draw = SelectionDraw::default();
     let mut root_deadline = RootSearchDeadline::default();
     let mut score_and_select = |prompt_answers: PromptAnswerValidation| {
@@ -14520,6 +14521,68 @@ mod tests {
         assert_eq!(preferred_index(&scored, 0, ranks_x), 1);
         assert_eq!(preferred_index(&scored, 2, ranks_x), 2);
         assert_eq!(preferred_index(&scored, 3, ranks_x), 3);
+    }
+
+    #[test]
+    fn x_heuristic_chooser_keeps_mana_draws_and_receipts() {
+        let db = CardDatabase::from_integration_fixture_cached().unwrap();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        for _ in 0..4 {
+            scenario.add_real_card(P0, "Forest", Zone::Battlefield, &db);
+        }
+        let id = scenario.add_real_card(P0, "Walking Ballista", Zone::Hand, &db);
+        let mut runner = scenario.build();
+        let cast = engine::ai_support::candidate_actions(runner.state()).into_iter()
+            .find(|c| matches!(c.action, GameAction::CastSpell { object_id, payment_mode: CastPaymentMode::Auto, .. } if object_id == id))
+            .expect("issued Ballista cast");
+        runner.act(cast.action).unwrap();
+        let state = runner.state();
+        assert!(matches!(&state.waiting_for, WaitingFor::ChooseXValue {
+            player: P0, min: 0, max: 2, pending_cast, ..
+        } if pending_cast.object_id == id && pending_cast.cost.has_x()));
+        let contract = issue_chooser_contract(state, P0);
+        for difficulty in [AiDifficulty::VeryEasy, AiDifficulty::Easy] {
+            let config =
+                create_config_for_players(difficulty, Platform::Native, 2).into_measurement(42);
+            assert!(!config.search.enabled);
+            let mut scores = score_candidates(state, P0, &config);
+            scores.sort_by(|a, b| a.0.cmp_stable(&b.0));
+            let mut sampled_lower = false;
+            for seed in 0..64 {
+                let index = softmax_select_index(
+                    &scores,
+                    config.temperature,
+                    &mut SmallRng::seed_from_u64(seed),
+                )
+                .unwrap();
+                let (expected, score) = &scores[index];
+                assert!(matches!(expected, GameAction::ChooseX { .. }));
+                sampled_lower |= scores
+                    .iter()
+                    .any(|(a, s)| matches!(a, GameAction::ChooseX { .. }) && s > score);
+                let selection = choose_action_with_session_diagnostic(
+                    state,
+                    &config,
+                    &mut SmallRng::seed_from_u64(seed),
+                    &AiSession::arc_from_game(state),
+                    &contract,
+                );
+                assert_eq!(selection.action.as_ref(), Some(expected), "seed {seed}");
+                let ordinary = crate::decision_receipt::ranked_receipt(
+                    &contract,
+                    &scores,
+                    Some(index),
+                    config.temperature,
+                    expected.clone(),
+                );
+                assert_eq!(
+                    serde_json::to_value(selection.receipt.unwrap()).unwrap(),
+                    serde_json::to_value(ordinary).unwrap()
+                );
+            }
+            assert!(sampled_lower, "expected a below-best draw in {scores:?}");
+        }
     }
 
     #[test]
