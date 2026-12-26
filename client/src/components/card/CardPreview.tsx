@@ -367,12 +367,8 @@ export function CardPreview({
 
   const handMeasurementReady =
     handSourceObjectId == null || measuredHandOrigin?.objectId === handSourceObjectId;
-  // Measuring the next hover takes another commit. Keep the open zoom present
-  // through that commit so Motion does not start its dismissal.
-  const waitingForNextHover = !handMeasurementReady && !!measuredHandOrigin?.origin
-    && !touchInspection && !position && !dockSide;
   const handOrigin =
-    measuredHandOrigin && (measuredHandOrigin.objectId === handSourceObjectId || waitingForNextHover)
+    measuredHandOrigin && measuredHandOrigin.objectId === handSourceObjectId
       ? measuredHandOrigin.origin
       : null;
   // A hand browse is one continuous preview session. Keeping this key stable
@@ -391,7 +387,7 @@ export function CardPreview({
           still resolves from the object's `printed_ref`, so an empty name is
           a preview subject like any other. Only `null` is the caller's
           "show nothing". */}
-      {cardName != null && (handMeasurementReady || waitingForNextHover) ? (
+      {cardName != null && handMeasurementReady ? (
         <CardPreviewInner
           key={previewKey}
           cardName={cardName}
@@ -1122,8 +1118,6 @@ function CardPreviewInner({
   const previousHandCenterRef = useRef(0);
   const mouseLedRef = useRef(false);
   const previewX = useMotionValue(0);
-  const previewY = useMotionValue(0);
-  const previewScale = useMotionValue(1);
   const glideFromRef = useRef<{ x: number; velocity: number } | null>(null);
   const transformOrigin = touchHoldCard
     ? handOrigin
@@ -1240,16 +1234,11 @@ function CardPreviewInner({
       const glide = () => {
         glideFromRef.current = null;
         const pose = previewRestingPose(handPreviewLeft, enterDuration, mouseZoomSpeed);
-        // A spring can keep a little measured speed after reaching its target.
-        const spring = springAtSpeed(SLIM_HAND_SPRING, mouseZoomSpeed);
-        const still = { ...spring, velocity: 0 };
         void previewControls.start({
           ...pose,
           transition: {
             ...pose.transition,
-            ...(previewScale.get() === pose.scale && { scale: still }),
-            ...(previewY.get() === pose.y && { y: still }),
-            x: { ...spring, ...(from && { velocity: from.velocity }) },
+            x: { ...springAtSpeed(SLIM_HAND_SPRING, mouseZoomSpeed), ...(from && { velocity: from.velocity }) },
           },
         });
       };
@@ -1305,8 +1294,6 @@ function CardPreviewInner({
     previewControls,
     previewWidth,
     previewX,
-    previewY,
-    previewScale,
     shouldReduceMotion,
     touchHoldCard,
     touchHoldRestLeft,
@@ -1447,7 +1434,7 @@ function CardPreviewInner({
     <motion.div
       ref={previewRef}
       className={`fixed z-[100] pointer-events-none drop-shadow-[0_22px_28px_rgba(0,0,0,0.62)] ${coversCard ? "[&_*]:pointer-events-none!" : ""}`}
-      style={{ ...style, x: previewX, y: previewY, scale: previewScale, transformOrigin, visibility: hideExit ? "hidden" : undefined }}
+      style={{ ...style, x: previewX, transformOrigin, visibility: hideExit ? "hidden" : undefined }}
       initial={
         animatePreview
           ? touchHoldCard
