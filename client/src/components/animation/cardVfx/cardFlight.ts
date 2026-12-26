@@ -487,6 +487,9 @@ class CardFlightEffect implements CardFlight {
   private firstFrameDrawn = false;
   /** `undefined` until the card is due to leave; `null` when it does not grow. */
   private grow: GrowTile | null | undefined;
+  /** The first frame that found the grow tile still loading. Its wait counts
+   *  from here: a long commit frame must not use it up. */
+  private growWaitFromMs: number | undefined;
   /** The flight time of the last frame the grow picture drew; negative while it is hidden. */
   private growPaintedT = -1;
   /** The last board frame, for finishing the landing from a lost context. */
@@ -637,7 +640,7 @@ class CardFlightEffect implements CardFlight {
         if (
           nowMs >= this.flightStartMs &&
           (!loadingSleeves || nowMs >= this.flightStartMs + SLEEVE_READY_MAX_MS) &&
-          (this.startGrow()?.poll() !== "wait" || nowMs >= this.flightStartMs + GROW_READY_MAX_MS)
+          (this.startGrow()?.poll() !== "wait" || nowMs >= (this.growWaitFromMs ??= nowMs) + GROW_READY_MAX_MS)
         ) {
           this.leaveRest();
           return this.params.board ? this.flyBoard(nowMs, this.params.board.mode) : this.fly(nowMs, this.flightStartMs);

@@ -208,6 +208,19 @@ it("leaves after GROW_READY_MAX_MS, disposes the grow tile and flies visible as 
   expect(growMock.create).toHaveBeenCalledTimes(1);
 });
 
+it("counts the grow tile's wait from the first frame that looks, not from a missed leave time", () => {
+  const fake = setupGrow("wait");
+  const harness = flyGrow({ board: { ...boardFor("resolve-permanent"), timing: { leaveAtMs: 1000 } } });
+  const late = 1000 + GROW_READY_MAX_MS + 30;
+  harness.frame(0);
+  harness.frame(late);
+  expect(fake.dispose).not.toHaveBeenCalled();
+  fake.setPoll("grow");
+  harness.frame(late + 16);
+  expect(fake.paints).toHaveLength(1);
+  expect(fake.dispose).not.toHaveBeenCalled();
+});
+
 it("leaves at once when the grow tile says today", () => {
   const fake = setupGrow("today");
   const harness = flyGrow();

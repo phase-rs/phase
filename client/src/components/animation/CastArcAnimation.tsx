@@ -215,7 +215,8 @@ export function CastArcAnimation({
           // Hold at the origin while a visible face or the grow tile loads.
           if (mayGrow && (board.endFace !== null || snapshot !== null)
             && growRef.current !== null && (tile === null || tile.poll() === "wait")) {
-            holdFrom ??= due;
+            // From this look, not the planned leave: a long commit frame must not use the wait up.
+            holdFrom ??= now;
             heldForGrow = true;
             if (now < holdFrom + GROW_READY_MAX_MS) {
               paint(resting(), now, false);

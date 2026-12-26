@@ -372,6 +372,26 @@ it("disposes the grow tile on unmount", () => {
   expect(fake.dispose).toHaveBeenCalledTimes(1);
 });
 
+it("counts the hold from the first frame that looks, not from a missed leave time", () => {
+  const fake = makeGrowTile("wait");
+  fake.setPaintResult("drawn");
+  growMock.create.mockReturnValue(fake.tile);
+  const { advance } = frames();
+  render(<CastArcAnimation
+    snapshot={SNAPSHOT} mode="resolve-permanent" onComplete={vi.fn()} board={growBoard({ leaveAtMs: 1000 })}
+  />);
+  loadedFace();
+  advance(0);
+  const late = 1000 + GROW_READY_MAX_MS + 30;
+  advance(late);
+  expect(fake.dispose).not.toHaveBeenCalled();
+  fake.setPoll("grow");
+  advance(late + 16);
+  advance(late + 32);
+  expect(fake.paint).toHaveBeenCalled();
+  expect(fake.dispose).not.toHaveBeenCalled();
+});
+
 it("holds at the origin for a waiting grow tile and gives up after GROW_READY_MAX_MS", () => {
   const fake = makeGrowTile("wait");
   growMock.create.mockReturnValue(fake.tile);
