@@ -668,7 +668,7 @@ for (const [name, width, height, hasTouch] of [
       // Let the hand open its gap, and the pointer come to rest.
       await page.waitForTimeout(500);
       await recordHandPaths(page);
-      await page.clock.pauseAt(await page.evaluate(() => Date.now()) + 1_000);
+      await page.clock.pauseAt(await page.evaluate(() => Date.now() + 10_000));
       // A real clock moves on within a frame; on a frozen one Motion can leave a card's transform cleared.
       await page.evaluate(() => {
         const now = performance.now.bind(performance);

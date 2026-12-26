@@ -672,9 +672,8 @@ test("moving the lands and support divider adds the row's room for the rail and 
   const drag = async (x: number) => {
     // Hovering waits until the handle holds still and is what lies under the pointer.
     await splitter.hover();
-    const box = (await splitter.boundingBox())!;
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     await page.mouse.down();
+    const box = (await splitter.boundingBox())!;
     await page.mouse.move(x, box.y + box.height / 2, { steps: 10 });
     await page.mouse.up();
   };

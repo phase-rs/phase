@@ -135,25 +135,28 @@ for (const layout of LAYOUTS) test.describe(layout.name, () => {
           const button = Array.from(document.querySelectorAll(`[data-testid="${testId}"]`)).find((node) => {
             const box = node.getBoundingClientRect();
             return box.width > 0 && box.height > 0 && getComputedStyle(node).visibility !== "hidden";
-          })!;
-          const { left, top, width, height } = button.querySelector(":scope > span")!.getBoundingClientRect();
+          });
+          const span = button?.querySelector(":scope > span");
+          if (!span) return null;
+          const { left, top, width, height } = span.getBoundingClientRect();
           return { x: left, y: top, width, height };
         };
-        const sample = () => ({ mode: face("bar-mode-chip"), manual: face("bar-manual") });
+        const sample = () => {
+          const mode = face("bar-mode-chip"), manual = face("bar-manual");
+          return mode && manual ? { mode, manual } : null;
+        };
         const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
         await nextFrame();
-        let previous = sample();
-        for (let frame = 0; frame < 120; frame++) {
-          await nextFrame();
-          const next = sample();
-          if (JSON.stringify(next) === JSON.stringify(previous)) return next;
-          previous = next;
-        }
-        throw new Error("the mode and Manual faces did not hold still for two frames");
+        const previous = sample();
+        await nextFrame();
+        const next = sample();
+        return JSON.stringify(next) === JSON.stringify(previous) ? next : null;
       });
       let modeWidth!: number;
       await expect.poll(async () => {
-        const { mode, manual } = await faces();
+        const pair = await faces();
+        if (!pair) return Infinity;
+        const { mode, manual } = pair;
         modeWidth = mode.width;
         return Math.abs(manual.x - mode.x - modeWidth - (layout.touch ? 4 : 2) * modeWidth / 28);
       }, { message: "px by which the gap between the mode face and the Manual face is off" }).toBeLessThan(1);

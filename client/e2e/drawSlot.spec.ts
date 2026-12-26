@@ -113,15 +113,16 @@ async function recordPath(page: Page) {
           raised: document.querySelector("[data-player-hand][data-hand-raised]") !== null,
         });
       }
-      requestAnimationFrame(sample);
     };
-    requestAnimationFrame(sample);
+    // Read after the flight's callbacks have painted the frame.
+    const frame = () => { setTimeout(sample); requestAnimationFrame(frame); };
+    requestAnimationFrame(frame);
   });
 }
 
 /** Stops the page's clock, so that the flight is stepped in frames of one length, and returns the stepper. */
 async function stepFrames(page: Page) {
-  await page.clock.pauseAt(await page.evaluate(() => Date.now()) + 1_000);
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 10_000));
   // A real clock moves on within a frame; on a frozen one Motion can leave a card's transform cleared.
   await page.evaluate(() => {
     const now = performance.now.bind(performance);
@@ -329,10 +330,15 @@ for (const [width, height] of [[1920, 1080], [1366, 768]] as const) {
           // The engine can take real time to reply while the browser clock is paused.
           const launchDeadline = Date.now() + 15_000;
           const painted = () => page.evaluate(() => (window as unknown as { drawPath: PathPoint[] }).drawPath.length);
-          while (await painted() < 12 && Date.now() < launchDeadline) await frame();
+          while (await painted() < 2 && Date.now() < launchDeadline) await frame();
           inputAt = await painted();
-          expect(inputAt, "frames the flight painted before the input").toBeGreaterThanOrEqual(12);
+          expect(inputAt, "frames the flight painted before the input").toBe(2);
           if (toggle) {
+            expect(await page.evaluate(() => {
+              const flight = document.querySelector("[data-hand-draw-flight]");
+              return flight !== null && getComputedStyle(flight).visibility === "visible"
+                && document.querySelectorAll("[data-hand-card]").length === 7;
+            }), "the flight is visible and uncommitted at input").toBe(true);
             if (change === "raised") await raise();
             else await page.mouse.move(10, 10);
           }
@@ -371,9 +377,9 @@ for (const [width, height] of [[1920, 1080], [1366, 768]] as const) {
       expect(Math.max(...after.map((step) => Math.hypot(step.x, step.y))), "the hand change bends the flight without a jump")
         .toBeLessThanOrEqual(2 * Math.max(...before.map((step) => Math.hypot(step.x, step.y))) + 10);
 
-      // Match the untoggled flight by horizontal position so its ordinary arc and deceleration cancel out.
+      // Match the untoggled flight by horizontal position within the first ten frames after input.
       const uncommitted = control.filter((point) => point.cards === 7);
-      const paintedTurn = path.slice(toggled + 6).filter((point) => point.cards === 7).flatMap((point) => {
+      const paintedTurn = path.slice(toggled, inputAt + 10).filter((point) => point.cards === 7).flatMap((point) => {
         const next = uncommitted.findIndex((sample) => toward * (sample.left - point.left) >= 0);
         if (next < 1) return [];
         const [start, end] = [uncommitted[next - 1], uncommitted[next]];
