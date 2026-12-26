@@ -4434,6 +4434,7 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
             recipient_scope,
             scope,
             damage_source_filter,
+            lifetime,
             ..
         } => {
             d.push(("amount".into(), format!("{amount:?}")));
@@ -4452,6 +4453,10 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
             // change reading as "No card-parse changes".
             if let Some(f) = damage_source_filter {
                 d.push(("damage_source_filter".into(), fmt_target(f)));
+            }
+            // CR 615.8: a shield spent by one damage event, not a turn-long one.
+            if !lifetime.is_continuous() {
+                d.push(("lifetime".into(), format!("{lifetime:?}")));
             }
         }
         Effect::CreateDamageReplacement {
@@ -21008,6 +21013,33 @@ mod tests {
                 .iter()
                 .any(|k| k == "damage_source_filter"),
             "an absent damage_source_filter must not appear",
+        );
+    }
+
+    #[test]
+    fn prevent_damage_signature_exposes_a_one_opportunity_lifetime() {
+        use crate::types::ability::RedirectionLifetime;
+        let lifetime_detail = |lifetime: RedirectionLifetime| {
+            effect_details(&Effect::PreventDamage {
+                amount: PreventionAmount::All,
+                amount_dynamic: None,
+                target: TargetFilter::Controller,
+                recipient_scope: EffectScope::Single,
+                scope: PreventionScope::AllDamage,
+                damage_source_filter: Some(TargetFilter::ChosenDamageSource { filter: None }),
+                prevention_duration: None,
+                lifetime,
+            })
+            .into_iter()
+            .find(|(k, _)| k == "lifetime")
+        };
+        assert!(
+            lifetime_detail(RedirectionLifetime::OneOpportunity).is_some(),
+            "a one-time shield must be visible in the parse-diff signature",
+        );
+        assert!(
+            lifetime_detail(RedirectionLifetime::Continuous).is_none(),
+            "a turn-long shield keeps its signature",
         );
     }
 
