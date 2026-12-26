@@ -23,10 +23,10 @@ import {
   exportAuthoritativeGameStateZip,
 } from "../services/gameStateExport";
 
-/** Enter follows its button: while End turn or Pass All is drawn switched off, the key arms nothing either. */
-function passTurnButtonOff(): boolean {
+/** Enter respects held controls and disabled priority controls. Other prompts keep their global shortcut routing. */
+function passTurnButtonOff(inPriority: boolean): boolean {
   const button = document.querySelector<HTMLButtonElement>('[data-corner-press="endTurn"], [data-corner-press="passAll"]');
-  return button !== null && (button.disabled || button.getAttribute("aria-disabled") === "true");
+  return button !== null && (button.getAttribute("aria-disabled") === "true" || (inPriority && button.disabled));
 }
 
 function isActivationKey(key: string): boolean {
@@ -294,7 +294,7 @@ export function useKeyboardShortcuts({
           // current turn's end.
           if (canCancelAutoPass) {
             dispatchAction({ type: "CancelAutoPass" });
-          } else if (mayArmPassTurn && !gameState?.derived?.auto_pass_refusal && !passTurnButtonOff()) {
+          } else if (mayArmPassTurn && !gameState?.derived?.auto_pass_refusal && !passTurnButtonOff(waitingFor?.type === "Priority")) {
             // The same engine answer as the Pass turn button, not the manual-pass one: a seat that already passed may
             // still arm its own auto-pass.
             void dispatchPassTurn();
