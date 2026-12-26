@@ -2334,27 +2334,10 @@ pub(in crate::game) fn priority_play_land_announcements(
         state.phase,
         crate::types::phase::Phase::PreCombatMain | crate::types::phase::Phase::PostCombatMain
     );
-    let land_limit =
-        state
-            .max_lands_per_turn
-            .saturating_add(super::static_abilities::additional_land_drops(
-                state,
-                land_resource_owner,
-            ));
-    let lands_played = if state.format_config.topology().has_shared_team_turns() {
-        state
-            .players
-            .iter()
-            .find(|player| player.id == land_resource_owner)
-            .map(|player| player.lands_played_this_turn)
-            .unwrap_or(0)
-    } else {
-        state.lands_played_this_turn
-    };
     if !is_main_phase
         || !state.stack.is_empty()
         || state.active_player != semantic_holder
-        || lands_played >= land_limit
+        || super::static_abilities::land_allowance_reached(state, land_resource_owner)
         || super::static_abilities::player_has_static_other(
             state,
             land_resource_owner,

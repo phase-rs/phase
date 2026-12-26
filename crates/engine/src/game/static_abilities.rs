@@ -3341,6 +3341,25 @@ pub fn additional_land_drops(state: &GameState, player: PlayerId) -> u8 {
     total
 }
 
+/// CR 305.2a + CR 305.2b + CR 805.4c: whether `player` has played every land
+/// their allowance permits this turn. Shared team turns count each player's own
+/// plays. Otherwise only the active player plays lands, on the single counter.
+pub(crate) fn land_allowance_reached(state: &GameState, player: PlayerId) -> bool {
+    let limit = state
+        .max_lands_per_turn
+        .saturating_add(additional_land_drops(state, player));
+    let played = if state.format_config.topology().has_shared_team_turns() {
+        state
+            .players
+            .iter()
+            .find(|p| p.id == player)
+            .map_or(0, |p| p.lands_played_this_turn)
+    } else {
+        state.lands_played_this_turn
+    };
+    played >= limit
+}
+
 /// CR 305.2 + CR 611.2c: Sum the additional land drops a player is granted by
 /// transient continuous effects (e.g. Escape to the Wilds' "play an additional
 /// land this turn"). The typed-summing twin of

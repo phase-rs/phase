@@ -6094,7 +6094,7 @@ pub(crate) mod tests {
     /// decision again under `EachCandidate`, a second scoring pass. That second
     /// pass must run under the root-search deadline the first pass started.
     ///
-    /// Fails if the chooser hands a pass a fresh `RootSearchDeadline`: the
+    /// Fails if the chooser hands a pass a fresh `RootScoringContext`: the
     /// second pass then starts a deadline of its own, at a later instant.
     #[test]
     fn ai_driver_retakes_a_decision_under_the_deadline_its_first_pass_started() {
@@ -6183,7 +6183,7 @@ pub(crate) mod tests {
     /// `ai_driver_scores_again_when_its_root_search_rejects_an_admitted_type`
     /// and `ai_driver_scores_again_when_a_policy_rejected_beam_type_fails`.
     ///
-    /// Fails if the scorer hands its second pass a fresh `RootSearchDeadline`:
+    /// Fails if the scorer hands its second pass a fresh `RootScoringContext`:
     /// that pass then starts a deadline of its own, at a later instant.
     #[test]
     fn ai_driver_scores_again_under_the_deadline_its_root_search_started() {

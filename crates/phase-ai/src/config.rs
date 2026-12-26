@@ -708,8 +708,9 @@ pub struct PolicyPenalties {
     /// land being played — an unconditional "enters tapped" replacement, or an
     /// ETB "sacrifice it unless you pay" trigger — charged only while an
     /// alternative land with neither rider is also playable this turn. A land
-    /// carrying both riders (Gateway Plaza) is charged twice. Consumed by
-    /// `LandSequencingPolicy`, which subtracts this magnitude.
+    /// carrying both riders (Gateway Plaza) is charged twice. A land ranked by
+    /// the root's land preference is charged once instead, when it is below the
+    /// best. Consumed by `LandSequencingPolicy`, which subtracts this magnitude.
     #[serde(default = "default_land_tempo_rider_penalty")]
     pub land_tempo_rider_penalty: f64,
     /// Pay-life COUNT at or above which a self-cost activation whose payoff is
