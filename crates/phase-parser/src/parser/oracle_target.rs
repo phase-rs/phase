@@ -8257,6 +8257,65 @@ fn parse_current_pairing_end(input: &str) -> OracleResult<'_, ()> {
     .parse(input)
 }
 
+/// CR 509.1g: which current-pairing suffix `parse_current_pairing_suffix` matched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CurrentPairingForm {
+    /// "blocking <subject>": the candidate blocks the subject
+    /// (`FilterProp::BlockingSource`).
+    BlocksSubject,
+    /// Every other form, as the `CombatRelation` its `BlockPairingForm` denotes.
+    Relation(BlockPairingForm),
+}
+
+/// CR 509.1g + CR 509.1h: a current-pairing suffix with its leading space, in any
+/// of its forms. Returns the form and the subject word, which the caller binds.
+fn parse_current_pairing_suffix(
+    input: &str,
+) -> OracleResult<'_, (CurrentPairingForm, CombatRelationSubjectWord)> {
+    preceded(
+        tag(" "),
+        alt((
+            // CR 509.1g + CR 608.2c: "blocking <it|~|this creature>", bare or as
+            // the relative clause "that's blocking it" (Arc Spitter) — the
+            // creatures currently blocking the ability's source (Plague Wight's
+            // "each creature blocking it"). Tried before the pairing clause; its
+            // "blocking or blocked by" head fails the subject-word parse here, so
+            // the two never overlap. Only the relative-clause form declines a
+            // trailing time window.
+            map(
+                alt((
+                    delimited(
+                        tag("blocking "),
+                        parse_source_subject_word,
+                        parse_relation_word_boundary,
+                    ),
+                    delimited(
+                        (
+                            alt((tag("that's "), tag("that is "), tag("that are "))),
+                            tag("blocking "),
+                        ),
+                        parse_source_subject_word,
+                        parse_current_pairing_end,
+                    ),
+                )),
+                |word| (CurrentPairingForm::BlocksSubject, word),
+            ),
+            // CR 509.1g + CR 608.2c: "<it|~|this creature><'s| is> blocking" — the
+            // creatures the source is currently blocking (Tinder Wall, Wall of Vapor).
+            map(parse_source_is_blocking_clause, |word| {
+                (
+                    CurrentPairingForm::Relation(BlockPairingForm::BlockedBy),
+                    word,
+                )
+            }),
+            map(parse_block_pairing_clause, |(form, word)| {
+                (CurrentPairingForm::Relation(form), word)
+            }),
+        )),
+    )
+    .parse(input)
+}
+
 /// One block-history clause: who blocked whom, against which partner, in which window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct BlockHistoryClause {
@@ -8546,7 +8605,7 @@ pub(crate) fn restricting_block_pairings(filter: &TargetFilter) -> Vec<BlockHist
 /// context, where that fallback would bind the source for "destroy target
 /// creature and all creatures it blocked this turn". It answers for the source
 /// only: `resolve_relation_subject` handles a `ParentTarget` pin first, and any
-/// other antecedent leaves the clause unconsumed for the swallow audit.
+/// other antecedent leaves the clause unconsumed.
 pub(crate) fn bare_pronoun_names_ability_source(ctx: &ParseContext) -> bool {
     match &ctx.object_pronoun_ref {
         Some(pin) => matches!(pin, TargetFilter::SelfRef),
@@ -8650,56 +8709,17 @@ fn parse_combat_relation_suffix(text: &str, ctx: &ParseContext) -> Option<(Filte
             text.len() - rest.len(),
         ));
     }
-    // CR 509.1g + CR 608.2c: "blocking <it|~|this creature>", bare or as the
-    // relative clause "that's blocking it" (Arc Spitter) — the creatures
-    // currently blocking the ability's source (Plague Wight's "each creature
-    // blocking it"). Tried before the pairing clause; its "blocking or blocked
-    // by" head fails the subject-word parse here, so the two never overlap. Only
-    // the relative-clause form declines a trailing time window.
-    if let Ok((rest, word)) = alt((
-        delimited(
-            tag::<_, _, OracleError<'_>>(" blocking "),
-            parse_source_subject_word,
-            parse_relation_word_boundary,
-        ),
-        delimited(
-            (
-                alt((tag(" that's "), tag(" that is "), tag(" that are "))),
-                tag("blocking "),
-            ),
-            parse_source_subject_word,
-            parse_current_pairing_end,
-        ),
-    ))
-    .parse(text)
-    {
-        return matches!(
-            resolve_relation_subject(word, CombatClauseKind::Pairing, ctx)?,
-            CombatRelationSubject::Source
-        )
-        .then(|| (FilterProp::BlockingSource, text.len() - rest.len()));
-    }
-    // CR 509.1g + CR 608.2c: "<it|~|this creature><'s| is> blocking" — the
-    // creatures the source is currently blocking (Tinder Wall, Wall of Vapor).
-    if let Ok((rest, word)) = preceded(tag(" "), parse_source_is_blocking_clause).parse(text) {
-        return Some((
-            FilterProp::CombatRelation {
-                relation: BlockPairingForm::BlockedBy.relation(),
-                subject: resolve_relation_subject(word, CombatClauseKind::Pairing, ctx)?,
-            },
-            text.len() - rest.len(),
-        ));
-    }
-    let (rest, (form, word)) = preceded(tag(" "), parse_block_pairing_clause)
-        .parse(text)
-        .ok()?;
-    Some((
-        FilterProp::CombatRelation {
+    let (rest, (form, word)) = parse_current_pairing_suffix(text).ok()?;
+    let subject = resolve_relation_subject(word, CombatClauseKind::Pairing, ctx)?;
+    let prop = match form {
+        CurrentPairingForm::BlocksSubject => matches!(subject, CombatRelationSubject::Source)
+            .then_some(FilterProp::BlockingSource)?,
+        CurrentPairingForm::Relation(form) => FilterProp::CombatRelation {
             relation: form.relation(),
-            subject: resolve_relation_subject(word, CombatClauseKind::Pairing, ctx)?,
+            subject,
         },
-        text.len() - rest.len(),
-    ))
+    };
+    Some((prop, text.len() - rest.len()))
 }
 
 /// CR 508.1b: Postnominal "attacking you" / "attacking your opponents" on a
