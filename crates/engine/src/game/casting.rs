@@ -10570,6 +10570,11 @@ fn choice_set_from_candidates(
 ) -> CastingVariantChoiceSet {
     candidates.dedup();
     let had_multiple_candidates = candidates.len() > 1;
+    let unpayable_residual = if had_multiple_candidates {
+        UnpayableResidual::Refused
+    } else {
+        UnpayableResidual::MayUsePrintedCost
+    };
     let mut options = Vec::new();
 
     for candidate in candidates {
@@ -10602,11 +10607,12 @@ fn choice_set_from_candidates(
             ) else {
                 continue;
             };
-            if !can_cast_prepared_now_with_probe(
+            if !can_cast_prepared_now(
                 &prepared.transformed_state,
                 player,
                 &prepared.prepared,
                 probe,
+                unpayable_residual,
             ) {
                 continue;
             }
@@ -27758,6 +27764,41 @@ fn alternative_cast_mana_is_payable(
         || optional_kicker_declaration_is_payable(state, player, prepared, None)
 }
 
+/// CR 601.2g + CR 605.3a: whether mana abilities activated by hand might pay the printed
+/// cost of `spell` although the payment planner says no. Its "no" is final only if all the
+/// mana can be counted (not Tolarian Academy's, which is less once the planner has
+/// sacrificed an artifact) and no ability needs a choice that the planner doesn't make
+/// (Krark-Clan Ironworks). Whether that mana is enough is not checked.
+fn printed_cost_may_be_payable_by_hand(
+    state: &GameState,
+    player: PlayerId,
+    spell: ObjectId,
+) -> bool {
+    use super::mana_sources::{ManaCoverage, ManualManaAbilityScope};
+
+    let printed_cost = &state.objects[&spell].mana_cost;
+    super::mana_sources::reserved_offer_coverage(state, player, spell, printed_cost, &[])
+        == ManaCoverage::MayFallShort
+        || super::mana_sources::has_activatable_player_choice_mana_ability_for_payment(
+            state,
+            player,
+            None,
+            None,
+            ManualManaAbilityScope::AnyManual,
+        )
+}
+
+/// What an offer does about an Evoke, Blitz or Bestow cost whose non-mana part can't
+/// be paid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UnpayableResidual {
+    /// The cast would pay that cost: refuse it.
+    Refused,
+    /// The cast handler goes on with the printed cost, because the card has no other
+    /// option to choose from. The offer stands while that cost might be paid by hand.
+    MayUsePrintedCost,
+}
+
 /// Whether `prepared` can be cast now for the cost it was prepared with. Only the
 /// face it was prepared on is judged (CR 715.3a / CR 720.3a / CR 709.3a / CR 712.11c),
 /// so a cost menu never offers a cost that only the card's other face could pay
@@ -27768,6 +27809,18 @@ fn can_cast_prepared_now_with_probe(
     player: PlayerId,
     prepared: &PreparedSpellCast,
     probe: Option<&PriorityCastProbe>,
+) -> bool {
+    can_cast_prepared_now(state, player, prepared, probe, UnpayableResidual::Refused)
+}
+
+/// [`can_cast_prepared_now_with_probe`] with the answer to an unpayable non-mana part
+/// explicit.
+fn can_cast_prepared_now(
+    state: &GameState,
+    player: PlayerId,
+    prepared: &PreparedSpellCast,
+    probe: Option<&PriorityCastProbe>,
+    unpayable_residual: UnpayableResidual,
 ) -> bool {
     // CR 601.2a + CR 609.4b + CR 611.2f: an option announced under a graveyard
     // grant is priced under that grant's payment terms (Whispersteel Dagger's
@@ -27923,24 +27976,31 @@ fn can_cast_prepared_now_with_probe(
             );
     }
 
-    // CR 702.34a + CR 118.3 + CR 601.2h: Flashback's alternative cost must be
-    // payable in full. Pre-check every non-mana component so legal actions do
-    // not offer a cast that the payment pipeline must reject later. The
-    // components are the announced instance's (CR 113.2c + CR 601.2b).
-    if prepared.casting_variant == CastingVariant::Flashback {
-        match super::keywords::bound_flashback_cost(
-            state,
-            prepared.object_id,
-            prepared.alternative_cost_keyword.as_ref(),
-        ) {
-            Ok(Some(FlashbackCost::NonMana(ref cost)))
-                if !cost.is_payable_for_spell(state, player, prepared.object_id) =>
-            {
+    // CR 118.3 + CR 118.9 + CR 601.2h: The non-mana part of the card's own
+    // alternative cost must be payable in full. Payment applies the same check
+    // before mana abilities, so legal actions must not offer a cast it rejects.
+    // For Flashback and Escape the cost is the announced instance's (CR 113.2c +
+    // CR 601.2b).
+    match casting_costs::alternative_cost_residual(
+        state,
+        player,
+        prepared.object_id,
+        prepared.casting_variant,
+        prepared.alternative_cost_keyword.as_ref(),
+    ) {
+        Ok(Some(residual)) if !residual.is_payable_for_spell(state, player, prepared.object_id) => {
+            let printed_cost_is_open = unpayable_residual == UnpayableResidual::MayUsePrintedCost
+                && matches!(
+                    prepared.casting_variant,
+                    CastingVariant::Evoke | CastingVariant::Blitz | CastingVariant::Bestow
+                )
+                && printed_cost_may_be_payable_by_hand(state, player, prepared.object_id);
+            if !printed_cost_is_open {
                 return false;
             }
-            Err(_) => return false,
-            Ok(_) => {}
         }
+        Err(_) => return false,
+        Ok(_) => {}
     }
 
     // CR 401.5 + CR 118.9 + CR 119.8: Top-of-library alt-cost casts (Bolas's
@@ -27964,8 +28024,8 @@ fn can_cast_prepared_now_with_probe(
     // alternative pay-life; Festival of Embers additional pay-life; Dragon Man,
     // Reformed Robot additional discard) must be able to pay that cost in full for
     // the cast to be legal. Use the general affordability authority
-    // (`AbilityCost::is_payable`, mirroring the Flashback gate above) rather than a
-    // pay-life special case: `is_payable`'s PayLife arm calls the same
+    // (`AbilityCost::is_payable`, mirroring the alternative-cost gate above) rather
+    // than a pay-life special case: `is_payable`'s PayLife arm calls the same
     // `can_pay_life_cast_or_activation_cost`, so pay-life legality is unchanged,
     // while discard/sacrifice/remove-counter riders are now correctly gated so
     // legal actions never offer an unpayable cast (e.g. Dragon Man from an empty
