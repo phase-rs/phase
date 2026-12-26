@@ -709,8 +709,8 @@ fn reject_pre_departed_card_copies(
             index,
             message: format!(
                 "recording predates replay format version {EXILE_CARD_COPY_FORMAT_VERSION}: a \
-                 player left the game with copies of cards still to cast, which were cast for \
-                 them when it was recorded (CR 800.4a)"
+                 player left the game with copies of cards still to cast, and the engine that \
+                 recorded it went on with that instruction (CR 800.4a)"
             ),
         });
     }

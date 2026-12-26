@@ -11,6 +11,9 @@
 //! `EXILE_CARD_COPY_FORMAT_VERSION`, the same number, refuses an older recording at the step
 //! that makes it.
 //!
+//! Tests built on `recorded_from` record their own boards with printed cards, for steps that no
+//! file covers. What they say about earlier formats comes from reading the v0.149.0 source.
+//!
 //! How the files were produced is recorded in `tests/fixtures/second_rite_v0_149_v13.provenance`;
 //! never regenerate them.
 
@@ -788,8 +791,8 @@ fn an_arcane_bombardment_without_a_card_is_refused_where_it_resolves() {
 }
 
 /// Whether P0's `player_count`-player recording of `actions` is refused at its last step, P0's
-/// concession with copies still to cast. The current format always replays, and then goes on to
-/// the next player without casting a copy.
+/// concession with copies still to cast. The current format always replays. In a game of three it
+/// then goes on to the next player without casting a copy.
 fn assert_concession_is_refused_unless_it_ends_the_game(
     player_count: u8,
     board: &GameState,
