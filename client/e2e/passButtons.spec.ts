@@ -1505,8 +1505,8 @@ test.describe("one press, one pass", () => {
     const afterConcession = {
       ...empty,
       players: empty.players.map((player: Player) => player.id === 2 ? { ...player, is_eliminated: true } : player),
-      objects: Object.fromEntries(Object.entries(twoBolts.objects).filter(([, card]) => card.owner !== 2)),
-      battlefield: empty.battlefield.filter((id) => id !== 103),
+      objects: Object.fromEntries(Object.entries(twoBolts.objects).filter(([, card]) => !(typeof card === "object" && card !== null && "owner" in card && card.owner === 2))),
+      battlefield: empty.battlefield.filter((id: number) => id !== 103),
       stack: [b.entry],
     };
     const { passes, deliver } = await openOnlineFixture(page, empty, {
