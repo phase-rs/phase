@@ -2639,14 +2639,10 @@ fn mana_payment_direct_actions(
     player: PlayerId,
     convoke_mode: Option<ConvokeMode>,
 ) -> Result<Vec<GameAction>, InteractionReasonCode> {
-    let has_delve = state.pending_cast.as_ref().is_some_and(|pending| {
-        super::casting::spell_has_delve_payment_for(
-            state,
-            player,
-            pending.object_id,
-            pending.casting_variant == CastingVariant::Fuse,
-        )
-    });
+    let has_delve = state
+        .pending_cast
+        .as_ref()
+        .is_some_and(|pending| super::casting::pending_has_delve_payment(state, player, pending));
     let activation_upper_bound = state
         .battlefield
         .iter()

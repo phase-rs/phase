@@ -5,7 +5,8 @@ use serde::ser::{Impossible, SerializeMap, SerializeStruct};
 use serde::{Serialize, Serializer};
 
 use crate::types::ability::{
-    AbilityCost, AdditionalCost, BeholdCostAction, TapCreaturesSelectionMode, TargetFilter,
+    AbilityCost, AbilityUseTally, ActivationRestriction, AdditionalCost, BeholdCostAction,
+    TapCreaturesSelectionMode, TargetFilter,
 };
 use crate::types::actions::GameAction;
 use crate::types::events::GameEvent;
@@ -1652,6 +1653,126 @@ fn invalid_cast_undo_rules(error: serde_json::Error) -> EngineError {
     EngineError::InvalidAction(format!("Invalid cast undo object rules: {error}"))
 }
 
+/// CR 733.1: whether `after` is the game `before` was, apart from what a cancelled
+/// activation leaves behind (the allocators and the journal), the identity of floating mana
+/// (a land untapped and tapped again adds the same mana) and the activation counts nothing
+/// reads, the order of a hand, and each
+/// seat's settings for passing priority. No cost or mana ability depends on those. A board
+/// that can't be compared counts as changed.
+pub(super) fn boards_differ_only_in_records(before: &GameState, after: &GameState) -> bool {
+    let mut members = CastUndoMembers::changed(before, after, &[]);
+    members.shared.insert(JOURNAL_KEY);
+    if activation_counts_read_alike(before, after) {
+        members.shared.extend([
+            "activated_abilities_this_turn",
+            "activated_abilities_this_game",
+        ]);
+    }
+    cast_undo_edits(before, after, &[], |side| {
+        cast_undo_projected_value(side, &members, CastUndoForm::Exact)
+    })
+    .is_ok_and(|edits| edits.iter().all(is_record_edit))
+}
+
+/// CR 602.5b: whether the two boards count activations alike, except of abilities whose
+/// count nothing reads. Taking back a land's tap for mana leaves its count in place.
+fn activation_counts_read_alike(before: &GameState, after: &GameState) -> bool {
+    [
+        (
+            &before.activated_abilities_this_turn,
+            &after.activated_abilities_this_turn,
+        ),
+        (
+            &before.activated_abilities_this_game,
+            &after.activated_abilities_this_game,
+        ),
+    ]
+    .into_iter()
+    .all(|(before, after_counts)| {
+        before
+            .keys()
+            .chain(after_counts.keys())
+            .filter(|key| before.get(key) != after_counts.get(key))
+            .all(|key| activation_count_is_unread(after, key))
+    })
+}
+
+/// CR 602.5b: whether `key` counts a mana ability that neither limits how often it can be
+/// activated nor reads how often it was.
+fn activation_count_is_unread(
+    state: &GameState,
+    key: &crate::types::game_state::AbilityUsageKey,
+) -> bool {
+    let Some(source) = state.objects.get(&key.source) else {
+        return false;
+    };
+    (0..source.abilities.len())
+        .filter_map(|index| casting::activation_ability_definition(state, key.source, index))
+        .find(|ability| restrictions::ability_usage_key_for_definition(key.source, ability) == *key)
+        .is_some_and(|ability| {
+            mana_abilities::is_mana_ability(&ability)
+                && !ability.reads_ability_use_count(AbilityUseTally::Activated)
+                && !ability
+                    .activation_restrictions
+                    .iter()
+                    .any(limits_activation_count)
+        })
+}
+
+/// CR 602.5b: whether `restriction` compares a number of activations.
+fn limits_activation_count(restriction: &ActivationRestriction) -> bool {
+    match restriction {
+        ActivationRestriction::OnlyOnceEachTurn
+        | ActivationRestriction::OnlyOnce
+        | ActivationRestriction::MaxTimesEachTurn { .. } => true,
+        ActivationRestriction::AsSorcery
+        | ActivationRestriction::AsInstant
+        | ActivationRestriction::DuringYourTurn
+        | ActivationRestriction::DuringYourUpkeep
+        | ActivationRestriction::DuringCombat
+        | ActivationRestriction::BeforeAttackersDeclared
+        | ActivationRestriction::BeforeCombatDamage
+        | ActivationRestriction::RequiresCondition { .. }
+        | ActivationRestriction::IsSolved
+        | ActivationRestriction::SourceIsHarnessed
+        | ActivationRestriction::ClassLevelIs { .. }
+        | ActivationRestriction::LevelCounterRange { .. }
+        | ActivationRestriction::CounterThreshold { .. }
+        | ActivationRestriction::MatchesCardCastTiming => false,
+    }
+}
+
+fn is_record_edit(edit: &SpellCastUndo) -> bool {
+    match edit {
+        SpellCastUndo::Hand { removed, added, .. } => removed.is_empty() && added.is_empty(),
+        SpellCastUndo::Value { path, .. } | SpellCastUndo::Splice { path, .. } => {
+            is_mana_identity(path)
+                || path.first().is_some_and(|member| {
+                    [
+                        "cancelled_casts",
+                        "active_interaction_slots",
+                        "auto_pass",
+                        "phase_stops",
+                        "priority_passing_modes",
+                        "priority_passing_returns",
+                        "priority_passing_interrupted",
+                    ]
+                    .contains(&member.as_str())
+                })
+        }
+    }
+}
+
+/// Whether `path` names the id of one unit in a player's mana pool. Two units that differ
+/// only in it are equal (`ManaUnit`).
+fn is_mana_identity(path: &[String]) -> bool {
+    matches!(
+        path,
+        [players, _, pool, mana, _, id]
+            if players == "players" && pool == "mana_pool" && mana == "mana" && id == "pip_id"
+    )
+}
+
 fn cast_undo_preserves(field: &str) -> bool {
     [
         "state_revision",
@@ -3106,6 +3227,46 @@ mod tests {
             &with_records(&base, &[&r2]),
         );
         assert_ne!(rules_twin.comparison, removal.comparison);
+    }
+
+    /// CR 602.5b: one more activation of a plain mana ability is no difference between two
+    /// boards; of an ability limited to a number of activations, it is.
+    #[test]
+    fn boards_differ_by_an_activation_count_only_where_it_limits() {
+        let limited = |name: &str, oracle: &str, printed: &[ActivationRestriction]| {
+            let mut scenario = crate::game::scenario::GameScenario::new();
+            let source = scenario
+                .add_creature_from_oracle(PlayerId(0), name, 1, 1, oracle)
+                .id();
+            let before = scenario.build().state().clone();
+            let ability = &before.objects[&source].abilities[0];
+            assert!(mana_abilities::is_mana_ability(ability), "{name}");
+            assert_eq!(ability.activation_restrictions, printed, "{name}");
+            let key = restrictions::ability_usage_key(&before, source, 0).expect("its key");
+            let mut after = before.clone();
+            after.activated_abilities_this_turn.insert(key.clone(), 1);
+            after.activated_abilities_this_game.insert(key, 1);
+            !boards_differ_only_in_records(&before, &after)
+        };
+        assert!(!limited("Llanowar Elves", "{T}: Add {G}.", &[]));
+        assert!(limited(
+            "Wall of Roots",
+            "Defender\nPut a -0/-1 counter on this creature: Add {G}. Activate only once each turn.",
+            &[ActivationRestriction::OnlyOnceEachTurn],
+        ));
+        assert!(limited(
+            "Loot, the Pathfinder",
+            "Double strike, vigilance, haste\n\
+             Exhaust — {G}, {T}: Add three mana of any one color. (Activate each exhaust ability only once.)\n\
+             Exhaust — {U}, {T}: Draw three cards.\n\
+             Exhaust — {R}, {T}: Loot deals 3 damage to any target.",
+            &[ActivationRestriction::OnlyOnce],
+        ));
+        assert!(limited(
+            "Manaforge Cinder",
+            "{1}: Add {B} or {R}. Activate no more than three times each turn.",
+            &[ActivationRestriction::MaxTimesEachTurn { count: 3 }],
+        ));
     }
 
     /// An inverse edit restoring `id`'s untapped status.

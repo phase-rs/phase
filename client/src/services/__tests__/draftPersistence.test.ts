@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { draftLobbyMetadataFixture } from "../../adapter/__tests__/draftProcedureFixture";
 
 // Mock idb-keyval before importing the module under test
 const mockStore = new Map<string, unknown>();
@@ -616,7 +617,7 @@ describe("draftPersistence", () => {
         "Swiss",
         "Casual",
       );
-      Reflect.set(restorer, "adapter", { importSession });
+      Reflect.set(restorer, "adapter", { importSession, draftLobbyMetadata: vi.fn(async () => draftLobbyMetadataFixture()) });
       await expect(restorer.restoreFromPersisted(admitted.session)).resolves.toEqual(restoredView);
       expect(importSession).toHaveBeenCalledWith(draftSessionJson, 2);
     });
@@ -799,6 +800,28 @@ describe("draftPersistence", () => {
 
       await expect(loadDraftHostSession("empty-seq")).resolves.toMatchObject({ type: "invalid" });
       await expect(loadDraftHostSession("bad-seq")).resolves.toMatchObject({ type: "invalid" });
+    });
+
+    it("rejects a persisted Cube snapshot whose pack_count exceeds the u8 wire ceiling", async () => {
+      mockStore.set("phase-draft-host:huge-cube", {
+        ...testSession,
+        poolInput: {
+          type: "Cube",
+          data: {
+            cube_list_text: "1 Lightning Bolt\n",
+            cube_name: "Oversized Cube",
+            cube_draft_settings: {
+              pod_size: 2,
+              pack_count: 300,
+              cards_per_pack: 15,
+              min_deck_size: 40,
+              addable_cards: { policy: "StandardBasics", custom: [] },
+            },
+          },
+        },
+      });
+
+      await expect(loadDraftHostSession("huge-cube")).resolves.toMatchObject({ type: "invalid" });
     });
 
     it("round-trips per-seat workspace snapshots", async () => {
