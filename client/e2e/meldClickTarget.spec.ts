@@ -835,3 +835,27 @@ test("damage dealt while a melded permanent's picture slides in ends the slide a
   await expect(page.locator("[data-tile-landing]")).toHaveCount(0, { timeout: 2_000 });
   await expect(page.locator(`[data-permanent-card="${CARD}"] > .card-turn-copy`)).toHaveCount(0);
 });
+
+test("an Aura that leaves the numbers alone peeks out while a melded permanent's picture still slides in", async ({ page }) => {
+  await watchTile(page, 2);
+  const { deliver } = await join(page, boardState([
+    permanent(CARD, "Hanweir Battlements", "Land", [], null),
+    permanent(PARTNER, "Hanweir Garrison", "Creature", ["Human", "Soldier"], [2, 3], { color: ["Red"], base_color: ["Red"] }),
+  ], false), TOWNSHIP);
+  const types = { supertypes: ["Legendary"], core_types: ["Creature"], subtypes: ["Eldrazi", "Ooze"] };
+  const township = (overrides: Record<string, unknown>) => permanent(CARD, TOWNSHIP, "Creature", [], [7, 4], {
+    incarnation: 2, merge_kind: "Meld", merged_components: [CARD, PARTNER], card_types: types, base_card_types: types,
+    keywords: ["Trample", "Haste"], base_keywords: ["Trample", "Haste"], ...overrides,
+  });
+  deliver(boardState([township({})], false), [{ type: "Melded", data: { object_id: CARD, partner_id: PARTNER, controller: 0 } }]);
+  await placeOnce(page, "data-tile-landing");
+
+  // Indestructibility: {3}{W}, "Enchant permanent. Enchanted permanent has indestructible."
+  const indestructibility = permanent(RANCOR, "Indestructibility", "Enchantment", ["Aura"], null, {
+    color: ["White"], base_color: ["White"], attached_to: { type: "Object", data: CARD },
+  });
+  deliver(boardState([
+    township({ attachments: [RANCOR], keywords: ["Trample", "Haste", "Indestructible"] }), indestructibility,
+  ], false), []);
+  expect(await hitsWhile(page, "[data-tile-landing]"), "sliding").toMatchObject({ face: CARD, peek: RANCOR });
+});
