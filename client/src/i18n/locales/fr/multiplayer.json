@@ -373,5 +373,24 @@
     "finalViewsUnpublished": "La concession a atteint un état final Full, mais les vues finales natives n’ont pas pu être publiées.",
     "concedeUnreconciled": "Impossible de rapprocher le résultat de la concession ; le siège reste verrouillé.",
     "receiptUnsent": "L’accusé de réception durable du résultat final n’a pas pu être envoyé ; en attente d’une nouvelle livraison"
+  },
+  "queue": {
+    "title": "Jouer maintenant",
+    "leave": "Quitter la file d'attente",
+    "static": "Toujours disponible",
+    "rotating": "Change chaque semaine",
+    "waiting": "en attente",
+    "playAiWhileWaiting": "Jouer contre l'IA en attendant",
+    "promptHost": "Adversaire trouvé — héberger la table ?",
+    "promptGuest": "Adversaire trouvé — rejoindre la table ?",
+    "promptWaiting": "Adversaire trouvé — en attente du code de salle…",
+    "play": "Jouer",
+    "connectFailed": "Impossible de se connecter au lobby",
+    "joinFailed": "Impossible de rejoindre la file d'attente",
+    "joinTimeout": "Délai dépassé pour rejoindre la file d'attente",
+    "connectionLost": "Connexion au lobby perdue — file d'attente quittée",
+    "matchExpired": "Délai du match dépassé — relancez la recherche",
+    "claimFailed": "Impossible de lancer la partie — le match n'est plus disponible",
+    "opponentLeft": "L'adversaire a quitté la file — vous attendez toujours"
   }
 }

@@ -17,6 +17,8 @@ export interface ConnAttachment {
    * registration under the same code.
    */
   host_game: { game_code: string; generation: number } | null;
+  /** Queue entry this connection owns, if any. Mirrors `ConnState::queue_id`. */
+  queue_id: string | null;
   reservations: unknown[];
   /**
    * Tournament codes this connection CREATED — one appended per successful

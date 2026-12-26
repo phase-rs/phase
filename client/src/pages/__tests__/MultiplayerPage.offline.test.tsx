@@ -23,6 +23,9 @@ const mocks = vi.hoisted(() => ({
     closeSubscriptionSocket: vi.fn(),
     clearAllToasts: vi.fn(),
     serverAddress: "wss://example.test/ws",
+    hostingServer: null as string | null,
+    sourceStatus: new Map(),
+    subscribeAmbientLobby: vi.fn(() => () => {}),
     // The page reads both off the store now; without them the mode selector
     // resolves to `undefined` and the switch's setter is not callable.
     connectionMode: null as "server" | "p2p" | null,
@@ -176,6 +179,8 @@ describe("MultiplayerPage offline entry", () => {
     mocks.gameState.gameMode = null;
     mocks.gameState.gameState = null;
     mocks.gameState.adapter = null;
+    mocks.multiplayerState.hostingServer = null;
+    mocks.multiplayerState.sourceStatus = new Map();
     vi.stubGlobal("WebSocket", class {
       constructor(...args: unknown[]) {
         mocks.webSocketConstructed(...args);
@@ -290,5 +295,17 @@ describe("MultiplayerPage offline entry", () => {
     expect(mocks.audio).not.toHaveBeenCalled();
     expectNoOfflineTeardown();
     expectNoTransportConstruction();
+  });
+
+  it("renders the queue panel when the broker advertises queue capability", () => {
+    const origin = "wss://example.test/ws";
+    mocks.multiplayerState.hostingServer = origin;
+    mocks.multiplayerState.sourceStatus = new Map([
+      [origin, { serverInfo: { queueEnabled: true } }],
+    ]);
+    renderPage();
+
+    expect(screen.getByRole("button", { name: /Standard/ })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Play now" })).toBeInTheDocument();
   });
 });

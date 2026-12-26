@@ -373,5 +373,24 @@
     "finalViewsUnpublished": "Die Aufgabe hat einen Full-Endzustand erreicht, aber die nativen Endansichten konnten nicht veröffentlicht werden.",
     "concedeUnreconciled": "Das Ergebnis der Aufgabe konnte nicht abgeglichen werden; der Platz bleibt gesperrt.",
     "receiptUnsent": "Die dauerhafte Empfangsbestätigung für das Endergebnis konnte nicht gesendet werden; warte auf erneute Zustellung"
+  },
+  "queue": {
+    "title": "Jetzt spielen",
+    "leave": "Warteschlange verlassen",
+    "static": "Immer verfügbar",
+    "rotating": "Wechselt wöchentlich",
+    "waiting": "wartend",
+    "playAiWhileWaiting": "Während des Wartens gegen KI spielen",
+    "promptHost": "Gegner gefunden — Tisch hosten?",
+    "promptGuest": "Gegner gefunden — Tisch beitreten?",
+    "promptWaiting": "Gegner gefunden — warte auf den Raumcode…",
+    "play": "Spielen",
+    "connectFailed": "Verbindung zur Lobby fehlgeschlagen",
+    "joinFailed": "Beitritt zur Warteschlange fehlgeschlagen",
+    "joinTimeout": "Zeitüberschreitung beim Beitritt zur Warteschlange",
+    "connectionLost": "Lobbyverbindung verloren — Warteschlange verlassen",
+    "matchExpired": "Zeitüberschreitung beim Match — erneut suchen",
+    "claimFailed": "Match konnte nicht gestartet werden — die Warteschlangen-Paarung ist nicht mehr verfügbar",
+    "opponentLeft": "Gegner hat die Warteschlange verlassen — du wartest weiter"
   }
 }

@@ -26,6 +26,7 @@ test("rejects blocked player names on host, join, lookup, and tournament-join fr
     "CreateGameWithSettings",
     "JoinGameWithPassword",
     "LookupJoinTarget",
+    "JoinQueue",
     "JoinTournament",
   ]) {
     assert.equal(

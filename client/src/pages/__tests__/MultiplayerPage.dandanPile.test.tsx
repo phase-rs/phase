@@ -7,6 +7,7 @@ const harness = vi.hoisted(() => ({
   navigate: vi.fn(),
   hostSetup: null as Record<string, unknown> | null,
   lobby: null as Record<string, unknown> | null,
+  myDecks: null as Record<string, unknown> | null,
 }));
 
 vi.mock("../../services/serverMetrics", () => ({
@@ -38,7 +39,12 @@ vi.mock("../../components/lobby/LobbyView", () => ({
 vi.mock("../../components/chrome/ScreenChrome", () => ({ ScreenChrome: () => null }));
 vi.mock("../../components/chrome/ShellContext", () => ({ useInShell: () => false }));
 vi.mock("../../components/menu/MenuParticles", () => ({ MenuParticles: () => null }));
-vi.mock("../../components/menu/MyDecks", () => ({ MyDecks: () => <div data-testid="deck-select" /> }));
+vi.mock("../../components/menu/MyDecks", () => ({
+  MyDecks: (props: Record<string, unknown>) => {
+    harness.myDecks = props;
+    return <div data-testid="deck-select" />;
+  },
+}));
 vi.mock("../../audio/useAudioContext", () => ({ useAudioContext: () => undefined }));
 vi.mock("../../stores/cardDataStore", () => ({
   useCardDataStore: { getState: () => ({ warm: vi.fn() }) },
@@ -78,6 +84,7 @@ import { ACTIVE_DECK_KEY, STORAGE_KEY_PREFIX } from "../../constants/storage";
 import { MultiplayerPage } from "../MultiplayerPage";
 import { saveActiveGame } from "../../stores/gameStore";
 import { adHocLobbySource, useMultiplayerStore } from "../../stores/multiplayerStore";
+import { useQueueStore } from "../../stores/queueStore";
 import { LOBBY_PROTOCOL_VERSION, PROTOCOL_VERSION } from "../../adapter/ws-adapter";
 import multiplayerEn from "../../i18n/locales/en/multiplayer.json";
 import type { PileSource } from "../../services/pileSource";
@@ -457,5 +464,69 @@ describe("MultiplayerPage — host-supplied pile, host-setup chrome", () => {
     localStorage.removeItem(ACTIVE_DECK_KEY);
     await renderHostSetupFor("Standard");
     expect(screen.getByText(multiplayerEn.page.noDeckWarning)).toBeInTheDocument();
+  });
+});
+
+describe("MultiplayerPage — queue deck selection", () => {
+  const join = vi.fn(async () => true);
+
+  function queueReady(overrides: Record<string, unknown> = {}) {
+    useMultiplayerStore.setState({
+      hostingServer: URL_A,
+      connectionMode: "p2p",
+      sourceStatus: new Map([[URL_A, {
+        state: "open",
+        playerCount: 0,
+        serverInfo: {
+          version: "test",
+          buildCommit: "test",
+          mode: "LobbyOnly",
+          protocolVersion: PROTOCOL_VERSION,
+          lobbyProtocolVersion: LOBBY_PROTOCOL_VERSION,
+          queueEnabled: true,
+        },
+      }]]),
+      formatConfig: null,
+      ...overrides,
+    });
+    useQueueStore.setState({ status: "idle", format: null, originUrl: null, join });
+  }
+
+  it("filters the deck picker by the queue's format after hosting another one", async () => {
+    queueReady({ formatConfig: { format: "Commander", max_players: 4 } });
+    renderPage("/multiplayer");
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: /Standard.*waiting/ }));
+    expect(await screen.findByTestId("deck-select")).toBeInTheDocument();
+    expect(harness.myDecks!.selectedFormat).toBe("Standard");
+  });
+
+  it("returns to the lobby showing the queue after a refused deck is replaced", async () => {
+    localStorage.setItem(ACTIVE_DECK_KEY, "Active");
+    queueReady();
+    compat.evaluateDeckCompatibility
+      .mockResolvedValueOnce(verdict(false, "Not this deck"))
+      .mockResolvedValue(verdict(true));
+    renderPage("/multiplayer");
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: /Standard.*waiting/ }));
+    expect(await screen.findByTestId("deck-select")).toBeInTheDocument();
+    expect(useQueueStore.getState().status).toBe("idle");
+
+    // A failed join keeps the picker usable.
+    join.mockResolvedValueOnce(false);
+    await act(async () => {
+      await (harness.myDecks!.onSelectDeck as (name: string) => Promise<void>)("Active");
+    });
+    expect(screen.getByTestId("deck-select")).toBeInTheDocument();
+    expect(join).toHaveBeenCalledWith("Standard", URL_A);
+
+    // A legal choice while the queue is reached returns to the lobby, not Host Game.
+    await act(async () => {
+      await (harness.myDecks!.onSelectDeck as (name: string) => Promise<void>)("Active");
+    });
+    expect(screen.queryByTestId("deck-select")).toBeNull();
+    expect(screen.queryByTestId("host-setup")).toBeNull();
+    expect(screen.getByRole("button", { name: /Standard.*waiting/ })).toBeInTheDocument();
   });
 });

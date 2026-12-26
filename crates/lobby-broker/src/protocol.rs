@@ -21,6 +21,12 @@ use engine::types::format::{FormatConfig, GameFormat};
 use engine::types::match_config::{MatchConfig, MatchType};
 use serde::{Deserialize, Serialize};
 
+/// serde skip predicate for capability booleans whose `false` is the default
+/// and must stay off the wire for pre-capability byte compatibility.
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 /// Machine-readable reasons for server error replies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1896,6 +1902,34 @@ impl From<&crate::tournament::TournamentMeta> for TournamentView {
     }
 }
 
+/// One format's waiting-player count, broadcast in `QueueUpdate`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct QueueFormatCount {
+    pub format: GameFormat,
+    pub waiting: u32,
+}
+
+/// Public view of a matched pair. Carries no secret: `host_claim_token`
+/// lives only in `QueueManager` and in the host's private `QueueJoined` reply.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct QueueMatchView {
+    pub pair_id: String,
+    pub format: GameFormat,
+    pub host_queue_id: String,
+    pub guest_queue_id: String,
+    pub host_name: String,
+    pub guest_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub game_code: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum QueueCancelReason {
+    OpponentLeft,
+    Expired,
+}
+
 /// The lobby subset of `server_core::protocol::ClientMessage`. Wire-compatible:
 /// the `type`/`data` tags and field shapes match the canonical enum exactly.
 ///
@@ -1926,6 +1960,16 @@ pub enum LobbyClientMessage {
     },
     SubscribeLobby,
     UnsubscribeLobby,
+    JoinQueue {
+        format: GameFormat,
+        display_name: String,
+    },
+    LeaveQueue,
+    ClaimQueueMatch {
+        pair_id: String,
+        claim_token: String,
+        game_code: String,
+    },
     CreateGameWithSettings {
         deck: DeckData,
         display_name: String,
@@ -2204,6 +2248,9 @@ impl LobbyClientMessage {
             Self::ClientHello { .. }
             | Self::SubscribeLobby
             | Self::UnsubscribeLobby
+            | Self::JoinQueue { .. }
+            | Self::LeaveQueue
+            | Self::ClaimQueueMatch { .. }
             | Self::CreateGameWithSettings { .. }
             | Self::JoinGameWithPassword { .. }
             | Self::LookupJoinTarget { .. }
@@ -2249,6 +2296,11 @@ pub enum LobbyServerMessage {
         /// and which therefore must keep tracking the full-game constant.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         lobby_protocol_version: Option<u32>,
+        /// True when this broker implements the queue message set. Additive and
+        /// optional: older brokers omit it, older clients ignore it. Omitted
+        /// when false so queue-less hellos stay byte-identical to the old shape.
+        #[serde(default, skip_serializing_if = "is_false")]
+        queue_enabled: bool,
     },
     GameCreated {
         game_code: String,
@@ -2273,6 +2325,21 @@ pub enum LobbyServerMessage {
     },
     PlayerCount {
         count: u32,
+    },
+    QueueJoined {
+        queue_id: String,
+        claim_token: String,
+        format: GameFormat,
+    },
+    QueueUpdate {
+        queues: Vec<QueueFormatCount>,
+    },
+    QueueMatched {
+        pair: QueueMatchView,
+    },
+    QueuePairCancelled {
+        pair_id: String,
+        reason: QueueCancelReason,
     },
     PasswordRequired {
         game_code: String,
@@ -2507,6 +2574,9 @@ fn is_known_lobby_tag(tag: &str) -> bool {
         "ClientHello"
             | "SubscribeLobby"
             | "UnsubscribeLobby"
+            | "JoinQueue"
+            | "LeaveQueue"
+            | "ClaimQueueMatch"
             | "CreateGameWithSettings"
             | "JoinGameWithPassword"
             | "LookupJoinTarget"
@@ -2787,6 +2857,57 @@ mod tests {
     }
 
     #[test]
+    fn queue_frames_roundtrip() {
+        let join = LobbyClientMessage::JoinQueue {
+            format: engine::types::format::GameFormat::Standard,
+            display_name: "Alice".into(),
+        };
+        let json = serde_json::to_string(&join).unwrap();
+        assert_eq!(
+            json,
+            r#"{"type":"JoinQueue","data":{"format":"Standard","display_name":"Alice"}}"#
+        );
+        let back: LobbyClientMessage = serde_json::from_str(&json).unwrap();
+        assert!(matches!(back, LobbyClientMessage::JoinQueue { .. }));
+
+        let matched = LobbyServerMessage::QueueMatched {
+            pair: QueueMatchView {
+                pair_id: "p1".into(),
+                format: engine::types::format::GameFormat::Standard,
+                host_queue_id: "h1".into(),
+                guest_queue_id: "g1".into(),
+                host_name: "Alice".into(),
+                guest_name: "Bob".into(),
+                game_code: None,
+            },
+        };
+        let json = serde_json::to_string(&matched).unwrap();
+        assert!(json.contains(r#""type":"QueueMatched""#));
+        assert!(json.contains(r#""pair_id":"p1""#));
+
+        let hello = |queue_enabled: bool| LobbyServerMessage::ServerHello {
+            server_version: "0.1.0".into(),
+            build_commit: "abc".into(),
+            protocol_version: PROTOCOL_VERSION,
+            mode: ServerMode::LobbyOnly,
+            lobby_protocol_version: Some(LOBBY_PROTOCOL_VERSION),
+            queue_enabled,
+        };
+        let off = serde_json::to_string(&hello(false)).unwrap();
+        assert!(!off.contains("queue_enabled"), "{off}");
+        let on = serde_json::to_string(&hello(true)).unwrap();
+        assert!(on.contains(r#""queue_enabled":true"#), "{on}");
+        let back: LobbyServerMessage = serde_json::from_str(&on).unwrap();
+        assert!(matches!(
+            back,
+            LobbyServerMessage::ServerHello {
+                queue_enabled: true,
+                ..
+            }
+        ));
+    }
+
+    #[test]
     fn unknown_tag_routes_to_reject() {
         // `Action` is a real canonical tag but NOT a lobby tag — must reject,
         // not parse into a magic variant.
@@ -3004,6 +3125,15 @@ mod tests {
         // One representative frame per tournament variant, as a client would
         // actually send it.
         let frames = [
+            (
+                "JoinQueue",
+                r#"{"type":"JoinQueue","data":{"format":"Standard","display_name":"Alice"}}"#,
+            ),
+            ("LeaveQueue", r#"{"type":"LeaveQueue"}"#),
+            (
+                "ClaimQueueMatch",
+                r#"{"type":"ClaimQueueMatch","data":{"pair_id":"p1","claim_token":"t1","game_code":"ABC123"}}"#,
+            ),
             (
                 "CreateTournament",
                 r#"{"type":"CreateTournament","data":{"name":"Friday Night","arity":2,"scoring":{"win_points":3,"draw_points":1,"loss_points":0},"bracket":"Swiss","total_rounds":3}}"#,
