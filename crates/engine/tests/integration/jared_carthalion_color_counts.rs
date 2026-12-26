@@ -85,6 +85,7 @@ fn scenario() -> GameScenario {
 fn jared(scenario: &mut GameScenario, loyalty: u32) -> ObjectId {
     scenario
         .add_planeswalker_from_oracle(P0, "Jared Carthalion", "Jared", loyalty, JARED)
+        .with_mana_cost(cost(FUSION_ELEMENTAL.1, 0))
         .id()
 }
 
