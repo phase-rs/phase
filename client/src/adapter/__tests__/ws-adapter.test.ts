@@ -12821,7 +12821,11 @@ async function assertReceivedFoilReaders(state: GameState, fixtures: ReturnType<
       }),
     )));
     const images = () => [...container.querySelectorAll("img")];
-    await waitFor(() => expect(images().map((node) => node.getAttribute("src"))).toEqual(fixtures.map(({ url }) => url)));
+    // A cold printings catalog can take longer to resolve than the default waitFor deadline.
+    await waitFor(
+      () => expect(images().map((node) => node.getAttribute("src"))).toEqual(fixtures.map(({ url }) => url)),
+      { timeout: 5_000 },
+    );
     for (const [index, node] of images().entries()) {
       expect(node.nextElementSibling?.hasAttribute("data-card-foil") ?? false).toBe(false);
       Object.defineProperties(node, {

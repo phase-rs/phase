@@ -6,7 +6,8 @@
     "mulliganBottom": "La posición 1 queda encima de este montón. La última carta queda en el fondo de tu biblioteca."
   },
   "animation": {
-    "hiddenCard": "Carta oculta"
+    "hiddenCard": "Carta oculta",
+    "regenerated": "Regenerada"
   },
   "priorZoneChoices": {
     "heading": "Elecciones anteriores",

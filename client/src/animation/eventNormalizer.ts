@@ -66,7 +66,6 @@ const NON_VISUAL_EVENTS = new Set([
   // SagaChapterAbilityResolved; the observed ability's stack entry animates.
   "AbilityTriggered",
   "ReplacementApplied",
-  "Regenerated",
   "AttackersDeclared",
   "BlockersDeclared",
   "CombatDamageDealtToPlayer",
@@ -1162,7 +1161,9 @@ export function normalizeEvents(
   reported: GameEvent[],
   options?: NormalizeEventsOptions,
 ): AnimationStep[] {
-  let events = reported;
+  // A regeneration shield consumed (CR 701.19a) shows as a ring, which the
+  // dispatcher reads from the reported batch. It never closes or splits a beat.
+  let events: GameEvent[] = reported.filter((event) => event.type !== "Regenerated");
   // Pair a marker to the move it reports, not to an earlier tutor of the same
   // object. Gallery/replayed batches can also report the marker first.
   let pendingMoves = new Map<number, GameEvent>();
