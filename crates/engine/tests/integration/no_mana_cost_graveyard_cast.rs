@@ -659,17 +659,19 @@ fn the_fugitive_doctors_flashback_stays_payable_beside_liers() {
         let paid = unfunded.act(GameAction::ChooseTarget { target });
         assert!(paid.is_err(), "the cast is free");
         fund(&mut r, "RGCC");
+        // An older version charged the latest grant's cost: Lier's is taken back.
+        let mut older = GameRunner::from_state(r.state().clone());
+        assert_castable(&mut older, vision);
+        let mut older = resume_older_save(&older, lier_last, false, true);
+        let target = Some(TargetRef::Player(P0));
+        older
+            .act(GameAction::ChooseTarget { target })
+            .expect("the target is chosen");
+        assert_eq!(older.state().stack.is_empty(), lier_last);
         if lier_last {
-            // An older version charged the latest grant's cost.
-            let mut older = GameRunner::from_state(r.state().clone());
-            assert_castable(&mut older, vision);
-            let mut older = resume_older_save(&older, true, false, true);
-            let target = Some(TargetRef::Player(P0));
-            older
-                .act(GameAction::ChooseTarget { target })
-                .expect("the target is chosen");
-            assert!(older.state().stack.is_empty(), "the cast goes on");
             assert_eq!(older.state().objects[&vision].zone, Zone::Graveyard);
+        } else {
+            assert_eq!(pool(&older), 0, "{{2}}{{R}}{{G}} is paid");
         }
         let hand = r.state().players[0].hand.len();
         assert_castable(&mut r, vision);
@@ -832,10 +834,19 @@ fn a_saved_cast_without_a_reversal_history_finishes() {
         let target = Some(TargetRef::Player(P0));
         r.act(GameAction::ChooseTarget { target })
             .expect("the target is chosen");
-        if let WaitingFor::PayCost { choices, count, .. } = r.state().waiting_for.clone() {
-            let cards = choices.into_iter().take(count).collect();
-            r.act(GameAction::SelectCards { cards })
-                .expect("the cost is paid");
+        if !will {
+            let WaitingFor::PayCost { choices, count, .. } = r.state().waiting_for.clone() else {
+                panic!("escape exiles cards: {:?}", r.state().waiting_for);
+            };
+            assert_eq!(count, 3);
+            let cards: Vec<_> = choices.into_iter().take(count).collect();
+            r.act(GameAction::SelectCards {
+                cards: cards.clone(),
+            })
+            .expect("three cards are exiled");
+            for card in cards {
+                assert_eq!(r.state().objects[&card].zone, Zone::Exile);
+            }
         }
         settle(&mut r, None);
         assert_eq!(r.state().players[0].hand.len(), 3, "{granter}");

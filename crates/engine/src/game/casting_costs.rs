@@ -17706,10 +17706,18 @@ pub(super) fn alternative_cost_residual(
                 super::keywords::bound_flashback_cost(state, object_id, alternative_cost_keyword)?;
             super::casting::split_flashback_cost_components(flashback_cost.as_ref()).1
         }
-        CastingVariant::Escape => {
-            super::keywords::bound_escape_data(state, object_id, alternative_cost_keyword)?
-                .map(|(_, residual)| residual)
-        }
+        // Read without the mana sub-cost: a legacy save that finishes an escape for a
+        // missing mana cost still owes the exile.
+        CastingVariant::Escape => super::keywords::bound_alternative_cost_keyword(
+            state,
+            object_id,
+            crate::types::keywords::KeywordKind::Escape,
+            alternative_cost_keyword,
+        )?
+        .and_then(|keyword| match keyword {
+            Keyword::Escape(cost) => super::casting::split_escape_cost_components(&cost).1,
+            _ => None,
+        }),
         CastingVariant::Evoke => keyword_residual(|keyword| match keyword {
             Keyword::Evoke(cost) => Some(super::casting::split_evoke_cost_components(cost).1),
             _ => None,
