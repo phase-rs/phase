@@ -521,7 +521,7 @@ class CardFlightEffect implements CardFlight {
     if (params.rest) this.restOn(params.rest, back);
     this.stopGrowWatch = params.board?.growMember?.watch((now) => {
       if (!this.sleevesReady(now)) return "wait";
-      return this.startGrow()?.poll("group") ?? "today";
+      return this.startGrow()?.poll() ?? "today";
     });
     if (params.board?.mode === "resolve-permanent") {
       params.board.signal.addEventListener("abort", this.cancelGrow, { once: true });
@@ -677,7 +677,7 @@ class CardFlightEffect implements CardFlight {
 
   private readyToDepart(now: number, due: number): boolean {
     const group = this.params.board?.growMember?.decide(now);
-    const state = group ?? this.startGrow()?.poll(undefined, now) ?? "today";
+    const state = group ?? this.startGrow()?.poll() ?? "today";
     if (state === "wait") {
       this.growLookedMs ??= now;
       if (group || now < growWaitEndMs(due, this.growLookedMs)) return false;

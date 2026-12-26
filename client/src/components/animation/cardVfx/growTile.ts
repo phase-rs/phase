@@ -19,7 +19,7 @@ import {
   TITLE,
 } from "../../../animation/growMotion.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
-import { scheduleFlightFrame } from "../flightFrame.ts";
+import { scheduleFlightFrame, scheduleFlightWrite } from "../flightFrame.ts";
 import { setFlightStyle } from "../flightStyle.ts";
 import { CARD_SURFACE_IDENTITY_ATTRIBUTES, permanentSurface } from "./cardAnchors.ts";
 
@@ -45,7 +45,7 @@ export type GrowPaintResult = "drawn" | "card" | "stale";
 export interface GrowTile {
   /** `wait` while the printing list or a picture is loading, `today` when this
    *  card flies as it did before. */
-  poll(phase?: "prepare" | "group", now?: number): GrowReadiness;
+  poll(phase?: "prepare"): GrowReadiness;
   /** Draws one frame. */
   paint(pose: GrowPaint): GrowPaintResult;
   /** Reads the live tile for one frame and returns the write phase. */
@@ -142,15 +142,14 @@ interface Picture {
   remove(): void;
 }
 
-const pendingBuilds = new Set<(now: number) => void>();
+const pendingBuilds = new Set<() => void>();
 let cancelBuildFrame: (() => void) | undefined;
-let lastBuildFrame: number | undefined;
 
 /** Construction clones tiles and samples canvases. Admit one picture per
  * frame, even when several waiting flights become eligible together. */
-function queueBuild(build: (now: number) => void): () => void {
+function queueBuild(build: () => void): () => void {
   pendingBuilds.add(build);
-  cancelBuildFrame ??= scheduleFlightFrame(buildNext);
+  cancelBuildFrame ??= scheduleFlightWrite(buildNext);
   return () => {
     pendingBuilds.delete(build);
     if (pendingBuilds.size === 0) {
@@ -161,40 +160,13 @@ function queueBuild(build: (now: number) => void): () => void {
 }
 
 /** A build writes the DOM, so it runs in the frame's write pass. */
-function buildNext(now: number): (() => void) | undefined {
+function buildNext() {
   cancelBuildFrame = undefined;
-  if (pendingBuilds.size === 0) return undefined;
-  if (lastBuildFrame === now) {
-    cancelBuildFrame = scheduleFlightFrame(buildNext);
-    return undefined;
-  }
-  return () => {
-    const build = pendingBuilds.values().next().value;
-    if (!build) return;
-    pendingBuilds.delete(build);
-    if (pendingBuilds.size > 0) cancelBuildFrame ??= scheduleFlightFrame(buildNext);
-    build(now);
-  };
-}
-
-const pendingSetup = new Map<HTMLElement, () => void>();
-let setupQueued = false;
-
-/** Share one insertion and one layout pass among the pictures prepared this turn. */
-function queueSetup(root: HTMLElement, measure: () => void) {
-  pendingSetup.set(root, measure);
-  if (setupQueued) return;
-  setupQueued = true;
-  queueMicrotask(() => {
-    setupQueued = false;
-    const batch = [...pendingSetup];
-    pendingSetup.clear();
-    if (batch.length === 0) return;
-    const fragment = document.createDocumentFragment();
-    for (const [node] of batch) fragment.appendChild(node);
-    document.body.appendChild(fragment);
-    for (const [, read] of batch) read();
-  });
+  const build = pendingBuilds.values().next().value;
+  if (!build) return;
+  pendingBuilds.delete(build);
+  if (pendingBuilds.size > 0) cancelBuildFrame = scheduleFlightWrite(buildNext);
+  build();
 }
 
 /** Builds the layers over the landed tile `el`, hidden until the first draw. */
@@ -222,6 +194,8 @@ function buildPicture(
   root.setAttribute("aria-hidden", "true");
   root.setAttribute("inert", "");
 
+  // As in control-cross, let the live tile's markup and CSS paint the copy.
+  // Sanitize that template once before cloning the individual grow layers.
   const copyTile = () => {
     const copy = el.cloneNode(true) as HTMLElement;
     for (const node of [copy, ...Array.from(copy.querySelectorAll<HTMLElement>("*"))]) {
@@ -234,6 +208,10 @@ function buildPicture(
     });
     // The art-less fallback under the picture prints the card's name.
     artOf(copy)?.parentElement?.querySelector(":scope > [aria-hidden]")?.remove();
+    return copy;
+  };
+  const template = copyTile();
+  const copyLayer = (copy = template.cloneNode(true) as HTMLElement) => {
     const holder = layer();
     Object.assign(holder.style, { width: `${W}px`, height: `${H}px`, transformOrigin: "0 0" });
     holder.appendChild(copy);
@@ -250,7 +228,8 @@ function buildPicture(
   };
   /** A copy showing nothing but one part, without the tile's own shadow. */
   const only = (part: "name" | "pt" | "icon") => {
-    const { holder, copy } = copyTile();
+    if (!templateParts[part]) return null;
+    const { holder, copy } = copyLayer();
     const node = parts(copy)[part];
     copy.style.visibility = "hidden";
     const shadowed = copy.querySelector<HTMLElement>('[class*="drop-shadow-[0_4px_6px"]');
@@ -260,11 +239,12 @@ function buildPicture(
   };
 
   // The frame around the art, without name, badge, icon or art.
-  const frame = copyTile();
+  const templateParts = parts(template);
+  const frame = copyLayer();
   const framed = parts(frame.copy);
   hide(framed.name, framed.pt, framed.icon, framed.art);
   // What the tile paints over its art: shading, counters, overlays.
-  const over = copyTile();
+  const over = copyLayer();
   const overParts = parts(over.copy);
   const header = overParts.name?.parentElement;
   hide(overParts.name, overParts.pt, overParts.icon, overParts.art, header, header?.previousElementSibling as HTMLElement | null);
@@ -274,9 +254,9 @@ function buildPicture(
   const tileName = only("name");
   const icon = only("icon");
   const pt = only("pt");
-  const full = copyTile();
+  const full = copyLayer(template);
 
-  const hasPt = parts(full.copy).pt !== null;
+  const hasPt = templateParts.pt !== null;
   const card = layer();
   const cardImage = faceCopy(face);
   Object.assign(cardImage.style, { width: "100%", height: "100%", borderRadius: "4.6% / 3.3%" });
@@ -301,30 +281,28 @@ function buildPicture(
   Object.assign(artImage.style, { width: "100%", height: "100%", maxWidth: "none", objectFit: "cover", display: "block" });
   artBox.appendChild(artImage);
 
-  const layers = [card, frame.holder, artBox, over.holder, title, tileName, icon, pt];
+  const layers = [card, frame.holder, artBox, over.holder, title, tileName, icon, pt]
+    .filter((node) => node !== null);
   root.append(...layers, full.holder);
   const artRadius = parseFloat(getComputedStyle(art.parentElement!).borderTopLeftRadius) || 0;
-  let geometry: TileGeometry | undefined;
-  queueSetup(root, () => {
-    // Measured on the untransformed copy, in the tile's own layout px.
-    const origin = full.copy.getBoundingClientRect();
-    const within = (node: HTMLElement | null): Box | null => {
-      if (!node) return null;
-      const r = node.getBoundingClientRect();
-      return { x: r.left - origin.left, y: r.top - origin.top, w: r.width, h: r.height };
-    };
-    const measured = parts(full.copy);
-    const name = within(measured.name);
-    geometry = {
-      width: W,
-      height: H,
-      art: within(measured.art)!,
-      artRadius,
-      name: name && { ...name, fontPx: parseFloat(getComputedStyle(measured.name!).fontSize) || 0 },
-      pt: within(measured.pt),
-      icon: within(measured.icon),
-    };
-  });
+  document.body.appendChild(root);
+  // Measure the untransformed copy after the frame's flight reads and writes.
+  const origin = full.copy.getBoundingClientRect();
+  const within = (node: HTMLElement | null): Box | null => {
+    if (!node) return null;
+    const r = node.getBoundingClientRect();
+    return { x: r.left - origin.left, y: r.top - origin.top, w: r.width, h: r.height };
+  };
+  const name = within(templateParts.name);
+  const geometry: TileGeometry = {
+    width: W,
+    height: H,
+    art: within(templateParts.art)!,
+    artRadius,
+    name: name && { ...name, fontPx: parseFloat(getComputedStyle(templateParts.name!).fontSize) || 0 },
+    pt: within(templateParts.pt),
+    icon: within(templateParts.icon),
+  };
   const cost = useGameStore.getState().gameState?.objects[id]?.mana_cost;
   // A printed {0} is one symbol, not none: an empty Cost still has a cost box.
   const pips = cost?.type === "Cost"
@@ -387,7 +365,8 @@ function buildPicture(
     return staleNow();
   };
 
-  const tilePart = (holder: HTMLElement, placed: (Placed & { opacity: number }) | null) => {
+  const tilePart = (holder: HTMLElement | null, placed: (Placed & { opacity: number }) | null) => {
+    if (!holder) return;
     setFlightStyle(holder, "opacity", String(placed?.opacity ?? 0));
     if (placed) setFlightStyle(holder, "transform", `translate(${placed.x}px, ${placed.y}px) scale(${placed.scale})`);
   };
@@ -405,10 +384,14 @@ function buildPicture(
     setFlightStyle(cardImage, "clipPath", at.card.ptCut ? cardHoles : titleHole);
 
     const around = `translate(${at.around.x}px, ${at.around.y}px) scale(${at.around.sx}, ${at.around.sy})`;
-    for (const holder of [frame.holder, over.holder, tileName]) setFlightStyle(holder, "transform", around);
+    setFlightStyle(frame.holder, "transform", around);
+    setFlightStyle(over.holder, "transform", around);
     setFlightStyle(frame.holder, "opacity", String(at.frameOpacity));
     setFlightStyle(over.holder, "opacity", String(at.overArtOpacity));
-    setFlightStyle(tileName, "opacity", String(at.tileNameOpacity));
+    if (tileName) {
+      setFlightStyle(tileName, "transform", around);
+      setFlightStyle(tileName, "opacity", String(at.tileNameOpacity));
+    }
 
     setFlightStyle(title, "opacity", String(at.title?.opacity ?? 0));
     if (at.title) {
@@ -438,7 +421,6 @@ function buildPicture(
   };
 
   const remove = () => {
-    pendingSetup.delete(root);
     copyAttempt += 1;
     observer.disconnect();
     root.remove();
@@ -446,8 +428,6 @@ function buildPicture(
   return {
     decoded: Promise.all(Array.from(root.querySelectorAll("img"), async (img) => img.decode())),
     preparePaint(pose) {
-      const measured = geometry;
-      if (!measured) return () => "card";
       if (stale()) return () => "stale";
       const turned = Math.cos(pose.flip);
       const { x, y, angleDeg, scaleX, scaleY, t } = pose;
@@ -467,12 +447,12 @@ function buildPicture(
         // Hand over the updated tile once its pictures have decoded.
         if (done && changed) {
           changed = false;
-          replaceCopy(copyTile().copy);
+          replaceCopy(copyTile());
         }
         setFlightStyle(full.holder, "opacity", done ? "1" : "0");
         if (done) setFlightStyle(full.holder, "transform", `translate(${(-W * k) / 2}px, ${(-H * k) / 2}px) scale(${k})`);
         for (const node of layers) setFlightStyle(node, "display", done ? "none" : "block");
-        if (!done) apply(growFrame(measured, pose, pips));
+        if (!done) apply(growFrame(geometry, pose, pips));
         return "drawn";
       };
     },
@@ -535,7 +515,7 @@ export function createGrowTile(
     };
   };
 
-  const poll = (phase?: "prepare" | "group" | "build", now?: number): GrowReadiness => {
+  const poll = (phase?: "prepare" | "build"): GrowReadiness => {
     if (refused) return "today";
     if (picture && prepared && phase !== "prepare" && picture.stale()) remove();
     if (picture) return decoded ? "grow" : "wait";
@@ -560,20 +540,17 @@ export function createGrowTile(
       return refuse();
     }
     if (!art || !loaded(art)) return "wait";
-    if (phase === "prepare" || phase === "group" || (now !== undefined && lastBuildFrame === now)) {
-      cancelBuild ??= queueBuild((frame) => {
+    if (phase !== "build") {
+      cancelBuild ??= queueBuild(() => {
         cancelBuild = undefined;
-        poll("build", frame);
+        poll("build");
       });
       return "wait";
     }
-    cancelBuild?.();
-    cancelBuild = undefined;
-    if (now !== undefined) lastBuildFrame = now;
     tile = el;
     const built = buildPicture(id, face, el, art, zIndex);
     picture = built;
-    prepared = phase === "build";
+    prepared = true;
     void built.decoded.then(
       () => { if (picture === built) decoded = true; },
       () => {

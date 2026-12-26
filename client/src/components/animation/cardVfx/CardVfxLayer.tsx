@@ -393,6 +393,8 @@ class CardVfxController {
   private fallBack(objectId: ObjectId, token: number) {
     const pending = this.takePending(objectId, token);
     if (!pending) return;
+    // A face failure can hand off before the first flight frame after leaveAt.
+    pending.spec.board?.growMember?.decide(performance.now(), "pending-face");
     pending.rest?.surface.dispose();
     if (pending.offerCancelled?.()) {
       // Covered events still run; the quiet flight's own Classic does not.
@@ -544,8 +546,7 @@ class CardVfxController {
       signal.addEventListener("abort", abort, { once: true });
       let cancelCheck: (() => void) | undefined;
       if (growMember) {
-        // Even an entirely faceless group needs a departure check. A pending
-        // member reads as "wait" until its renderer takes over.
+        // Start the shared grow clock even when only this face is still pending.
         const check = (now: number): (() => void) => growMember.decide(now, "pending-face") === "today"
           ? () => this.fallBack(objectId, token)
           : () => { cancelCheck = scheduleFlightFrame(check); };
@@ -960,6 +961,7 @@ class CardVfxController {
     }
     const pending = this.takePending(objectId, token);
     if (!pending) return;
+    pending.spec.board?.growMember?.decide(performance.now(), "pending-face");
     if (pending.offerCancelled?.()) {
       pending.rest?.surface.dispose();
       // Covered events still run; the quiet flight's own Classic does not.

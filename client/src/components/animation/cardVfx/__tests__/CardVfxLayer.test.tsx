@@ -1026,19 +1026,20 @@ describe("CardVfxLayer present contract", () => {
     expect(gl.constructed).toBe(1);
   });
 
-  it("hands pending WebGL faces to Classic at their group departure", async () => {
+  it.each([false, true])("hands pending WebGL faces to Classic at their departure (lone survivor: %s)", async (solo) => {
     const { present } = await readyLayer();
     const due = performance.now();
     const departure = new GrowDeparture(due);
     const cards = [X, Y].map((id) => {
       const picture = face(id, `Pending ${id}`);
-      const { flight } = committedBoard(spec(id, RESOLVE, { startFace: picture, endFace: picture }), "resolve-permanent");
+      const { flight, controller } = committedBoard(spec(id, RESOLVE, { startFace: picture, endFace: picture }), "resolve-permanent");
       const growMember = departure.join(flight.board.signal);
       const classic = vi.fn();
       present({ ...flight, pace: 2, board: { ...flight.board, timing: { leaveAtMs: due }, growMember } }, classic);
       expect(faceLoader(picture.cardName)).not.toBeNull();
-      return { picture, growMember, classic };
+      return { picture, growMember, classic, controller };
     });
+    if (solo) act(() => cards.pop()!.controller.abort());
 
     await advance(GROW_READY_MAX_MS - 1);
     for (const { classic } of cards) expect(classic).not.toHaveBeenCalled();

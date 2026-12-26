@@ -159,6 +159,7 @@ describe("grow tile over a mounted PermanentCard", () => {
     const grow = createGrowTile(X, face);
     if (!grow) throw new Error("expected the card to grow into its tile");
     expect(grow.poll()).toBe("wait");
+    flushAnimationFrame();
     await settle();
     expect(grow.poll()).toBe("grow");
     expect(grow.paint(pose())).toBe("drawn");

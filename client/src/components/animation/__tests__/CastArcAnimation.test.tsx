@@ -667,6 +667,55 @@ it("holds only GROW_LATE_LOOK_MS more after a late first look", () => {
   expect(fake.paint).not.toHaveBeenCalled();
 });
 
+it("prepares a solo Classic landing while it rests and uses the picture on the due frame", () => {
+  const fake = makeGrowTile("wait");
+  fake.setPaintResult("drawn");
+  growMock.create.mockReturnValue(fake.tile);
+  const { advance } = frames();
+  const due = 1000;
+  const onComplete = vi.fn();
+  render(<CastArcAnimation
+    snapshot={SNAPSHOT} mode="resolve-permanent" onComplete={onComplete} board={growBoard({ leaveAtMs: due })}
+  />);
+  loadedFace();
+  advance(due - 32);
+  expect(fake.poll).toHaveBeenCalledWith("prepare");
+  expect(fake.paint).not.toHaveBeenCalled();
+
+  fake.setPoll("grow");
+  advance(due);
+  expect(fake.paints[0]?.t).toBe(0);
+  advance(due + BOARD_LAND_MS + BOARD_LAND_PRESS_MS);
+  expect(onComplete).toHaveBeenCalledTimes(1);
+});
+
+it("uses the pending face deadline when Classic takes over a lone survivor", () => {
+  const due = 1000;
+  const departure = new GrowDeparture(due);
+  const { signal } = new AbortController();
+  const growMember = departure.join(signal);
+  const peer = new AbortController();
+  departure.join(peer.signal);
+  peer.abort();
+  // The WebGL face was still pending when its first check ran.
+  growMember.decide(due, "pending-face");
+
+  const fake = makeGrowTile("wait");
+  growMock.create.mockReturnValue(fake.tile);
+  const { advance } = frames();
+  render(<CastArcAnimation
+    snapshot={SNAPSHOT} mode="resolve-permanent" onComplete={vi.fn()}
+    board={{ ...growBoard({ leaveAtMs: due }), growMember, signal }}
+  />);
+  loadedFace();
+  advance(due + GROW_READY_MAX_MS - 16);
+  expect(fake.dispose).not.toHaveBeenCalled();
+  advance(due + GROW_READY_MAX_MS);
+  expect(growMember.choice()).toBe("today");
+  expect(fake.dispose).toHaveBeenCalledTimes(1);
+  expect(fake.paint).not.toHaveBeenCalled();
+});
+
 it("holds at the origin for a waiting grow tile and gives up after GROW_READY_MAX_MS", () => {
   const fake = makeGrowTile("wait");
   growMock.create.mockReturnValue(fake.tile);
