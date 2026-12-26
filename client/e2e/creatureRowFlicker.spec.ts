@@ -243,6 +243,13 @@ function installRailRecorder() {
   recorder.start();
 }
 
+/**
+ * The values in turn, without repeats in a row. A limit on how often a board moves counts the paddings, or the old
+ * padding and card width: the recorder also starts a frame for each step a card takes on its way.
+ */
+const turns = <T,>(values: T[]) => values.filter((value, index) => index === 0 || value !== values[index - 1]);
+const paddingsOf = (picture: string) => picture.match(/padding=\S+/g)?.join(" ") ?? "";
+
 /** Installs a fresh recorder into the loaded page and starts from the next painted frame. */
 async function recordFromNow(page: Page) {
   await page.evaluate(installRailRecorder);
@@ -382,7 +389,8 @@ for (const [label, board, creatures, most] of [["28 creatures", BOARD, 24, 3], [
       // The board did change: the creature beyond the first count is there, or gone again.
       await expect.soft(page.locator(`[data-testid="player-area-0"] [data-object-id="${1050 + creatures}"]`)).toHaveCount(count - creatures);
       console.log(`FLICK ${label}, ${step}: ${seen.join(" then ")}`);
-      expect.soft(seen.length, `${step}: the layouts in turn were ${seen.join(" then ")}`).toBeLessThanOrEqual(most);
+      const paddings = turns(seen.map(paddingsOf));
+      expect.soft(paddings.length, `${step}: the paddings in turn were ${paddings.join(" then ")}`).toBeLessThanOrEqual(most);
       expect.soft(seen.length - new Set(seen).size, `${step}: returns to a layout it left: ${seen.join(" then ")}`).toBe(0);
       await still(page, `${label}, ${step}`);
     }
@@ -613,10 +621,12 @@ for (const { name: board, seats, moves } of LOAD_BOARDS) {
         await expect(page.getByTestId("player-area-0")).toBeVisible();
       }
       await page.waitForTimeout(6000);
-      const states = (await paintedFrames(page)).map((frame) => frame.picture);
-      console.log(`FLICK load ${board} ${load}: ${states.length - 1} moves, ${states.slice(0, 8).join(" then ")}`);
+      const frames = await paintedFrames(page);
+      const states = frames.map((frame) => frame.picture);
+      const moved = turns(frames.map((frame) => frame.simple)).length - 1;
+      console.log(`FLICK load ${board} ${load}: ${moved} moves, ${states.slice(0, 8).join(" then ")}`);
       expect.soft(states.length, `load ${load}: the board was seen`).toBeGreaterThan(0);
-      expect.soft(states.length - 1, `load ${load}: moves`).toBeLessThanOrEqual(moves);
+      expect.soft(moved, `load ${load}: moves`).toBeLessThanOrEqual(moves);
       expect.soft(states.length - new Set(states).size, `load ${load}: returns to a layout it left`).toBe(0);
       await still(page, `load ${load} of ${board}`);
     }
@@ -700,8 +710,9 @@ test("a rail whose parts move moves the board at most twice each way and never g
     }, transform);
     const seen = (await paintedFrames(page)).map((frame) => frame.picture);
     console.log(`FLICK rail ${step}: ${seen.join(" then ")}`);
-    if (step === "dragged up") expect.soft(seen.length, `rail ${step}: the layouts changed`).toBeGreaterThan(1);
-    expect.soft(seen.length, `rail ${step}: the layouts in turn were ${seen.join(" then ")}`).toBeLessThanOrEqual(3);
+    const paddings = turns(seen.map(paddingsOf));
+    if (step === "dragged up") expect.soft(paddings.length, `rail ${step}: the paddings changed`).toBeGreaterThan(1);
+    expect.soft(paddings.length, `rail ${step}: the paddings in turn were ${paddings.join(" then ")}`).toBeLessThanOrEqual(3);
     expect.soft(seen.length - new Set(seen).size, `rail ${step}: returns to a layout it left: ${seen.join(" then ")}`).toBe(0);
   }
 });
