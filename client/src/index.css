@@ -654,6 +654,17 @@ html {
   }
 }
 
+/* A copied spell lifting off the original (useCopyPeel): unseen while it waits, and until it has landed
+   the mouse stays with what is under it, the original above all. */
+[data-copy-peel="waiting"] {
+  visibility: hidden !important;
+}
+
+[data-copy-peel],
+[data-copy-peel] * {
+  pointer-events: none !important;
+}
+
 /* While a fan card carries, its face turns inside an unrotated layout slot. Only the face (and a lifted
    card's hover skirt) may take the pointer: a slot's empty corner would take it from the card showing there. */
 @layer components {
