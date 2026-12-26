@@ -4061,12 +4061,24 @@ fn drain_pending_change_zone_iteration(state: &mut GameState, events: &mut Vec<G
         }
         // CR 608.2c: the paused instruction published only what had moved before
         // the pause; a later "this way" reads every object the instruction moved.
-        state.last_zone_changed_ids =
-            crate::types::game_state::settled_logical_zone_change_records(
-                &logical_zone_change_group,
-            )
-            .into_iter()
-            .map(|record| record.object_id)
+        // The group's terminal outcomes cover only members that left the
+        // battlefield, so the moves are read from its occurrences.
+        state.last_zone_changed_ids = logical_zone_change_group
+            .all_origin_occurrences
+            .iter()
+            .filter_map(|occurrence| {
+                let GameEvent::ZoneChanged {
+                    object_id, record, ..
+                } = &occurrence.event
+                else {
+                    return None;
+                };
+                let departed = record.trigger_source_context()?.identity.reference;
+                logical_zone_change_group
+                    .announced_members()
+                    .contains(&departed)
+                    .then_some(*object_id)
+            })
             .collect();
         state.supersede_discard_zone_change_ledger();
         events.push(GameEvent::EffectResolved {
@@ -89290,6 +89302,82 @@ mod library_reorder_iteration_carrier_tests {
                 !state.revealed_cards.contains(&id) && !state.holds_stack_bound_reveal(id),
                 "{label} stops being revealed"
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod paused_move_this_way_ledger_tests {
+    use super::*;
+    use crate::game::zones::{create_object, move_to_zone};
+    use crate::types::game_state::{
+        PendingChangeZoneIteration, PendingZoneChangeDelivery, ZoneChangeAnnouncement,
+    };
+    use crate::types::identifiers::{CardId, ObjectIncarnationRef};
+    use crate::types::proposed_event::ProposedEvent;
+
+    /// CR 608.2c + CR 903.9b: once a paused return to hand is answered, "this
+    /// way" names the card it moved, from any origin and to either answer's zone.
+    #[test]
+    fn a_resumed_return_lists_the_card_it_moved() {
+        for origin in [Zone::Graveyard, Zone::Exile, Zone::Battlefield] {
+            for arrival in [Zone::Hand, Zone::Command] {
+                let mut state = GameState::new_two_player(42);
+                let card = create_object(
+                    &mut state,
+                    CardId(93021),
+                    PlayerId(0),
+                    "Returned card".to_string(),
+                    origin,
+                );
+                let logical_zone_change_group =
+                    crate::game::triggers::allocate_logical_zone_change_group(
+                        &mut state,
+                        &ZoneChangeAnnouncement::all(&[card], Zone::Hand),
+                    );
+                let mut paused = PendingZoneChangeDelivery::new(
+                    ObjectIncarnationRef::from_object(&state.objects[&card]),
+                    ProposedEvent::zone_change(card, origin, Zone::Hand, None),
+                );
+                let mut events = Vec::new();
+                move_to_zone(&mut state, card, arrival, &mut events);
+                paused.append_delivery_events(&events);
+                state.push_change_zone_iteration(PendingChangeZoneIteration {
+                    library_reorder: None,
+                    logical_zone_change_group,
+                    pending_return_result_producer: None,
+                    paused_current: Some(paused),
+                    remaining: Vec::new(),
+                    source_id: ObjectId(93022),
+                    controller: PlayerId(0),
+                    performed_by: PlayerId(0),
+                    origin: Some(origin),
+                    destination: Zone::Hand,
+                    enter_transformed: false,
+                    enters_under_player: None,
+                    duration: None,
+                    track_exiled_by_source: false,
+                    face_down_in_exile: Default::default(),
+                    moved_count: None,
+                    face_down_profile: None,
+                    with_entry_effect: None,
+                    host_restriction: None,
+                    library_placement: None,
+                    library_shuffle: Default::default(),
+                    enter_attached_to: None,
+                    effect_kind: EffectKind::ChangeZone,
+                });
+
+                drain_pending_change_zone_iteration(&mut state, &mut events);
+
+                assert!(state.active_change_zone_frame().is_none());
+                assert_eq!(state.objects[&card].zone, arrival);
+                assert_eq!(
+                    state.last_zone_changed_ids,
+                    vec![card],
+                    "{origin:?} to {arrival:?}"
+                );
+            }
         }
     }
 }
