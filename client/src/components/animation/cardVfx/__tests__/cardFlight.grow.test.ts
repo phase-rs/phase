@@ -51,7 +51,7 @@ function makeGrowTile(initial: PollResult = "grow") {
   });
   const finish = vi.fn<() => void>();
   const dispose = vi.fn<() => void>();
-  const tile: GrowTile = { poll, paint, finish, dispose };
+  const tile: GrowTile = { poll, paint, preparePaint: (pose) => () => paint(pose), finish, dispose };
   return {
     tile,
     poll,

@@ -96,6 +96,7 @@ function makeFace(src = NORMAL_URL): HTMLImageElement {
 }
 
 interface TileOptions {
+  id?: number;
   grouped?: boolean;
   artCropClass?: boolean;
   artSrc?: string;
@@ -106,6 +107,7 @@ interface TileOptions {
 }
 
 function makeTile({
+  id = X,
   grouped = false,
   artCropClass = true,
   artSrc = ART_CROP_URL,
@@ -115,10 +117,10 @@ function makeTile({
   tileOpacity,
 }: TileOptions = {}) {
   const tile = document.createElement("div");
-  const permanentId = grouped ? X + 100 : X;
+  const permanentId = grouped ? id + 100 : id;
   tile.dataset.permanentCard = String(permanentId);
-  if (grouped) tile.dataset.groupedIds = `${permanentId} ${X}`;
-  tile.dataset.objectId = String(X);
+  if (grouped) tile.dataset.groupedIds = `${permanentId} ${id}`;
+  tile.dataset.objectId = String(id);
   if (artCropClass) tile.classList.add("permanent-card-art-crop");
   Object.assign(tile.style, { width: `${TILE_W}px`, height: `${TILE_H}px` });
   if (tileOpacity !== undefined) tile.style.opacity = String(tileOpacity);
@@ -148,7 +150,7 @@ function makeTile({
 
   const pt = document.createElement("div");
   pt.dataset.permanentPt = "";
-  pt.dataset.objectId = String(X);
+  pt.dataset.objectId = String(id);
   pt.dataset.box = "76,64,18,12";
 
   const icon = document.createElement("button");
@@ -284,10 +286,51 @@ describe("createGrowTile", () => {
     expect(overlay()).toBeNull();
     expect(grow.poll()).toBe("wait");
     expect(grow.poll()).toBe("wait");
+    await settle();
     expect(overlay()).not.toBeNull();
     release();
     await settle();
     expect(grow.poll()).toBe("grow");
+  });
+
+  it.each([2, 4])("inserts all %i hidden grow copies before measuring the first", async (count) => {
+    const objects = Array.from({ length: count }, (_, index) => card({ id: X + index }));
+    placeCard();
+    useGameStore.setState({
+      gameState: buildGameState({ objects: buildObjectMap(...objects), battlefield: objects.map(({ id }) => id) }),
+    });
+    const reads: string[][] = [];
+    vi.mocked(Element.prototype.getBoundingClientRect).mockImplementation(function (this: Element) {
+      if (this.closest("[data-grow-tile]")) {
+        reads.push(Array.from(document.querySelectorAll<HTMLElement>("[data-grow-tile]"))
+          .filter((node) => node.style.opacity === "0").map((node) => node.dataset.growTile!));
+      }
+      const [left, top, width, height] = this.getAttribute("data-box")?.split(",").map(Number) ?? [];
+      return new DOMRect(left, top, width, height);
+    });
+    const grows = objects.map(({ id }) => {
+      makeTile({ id });
+      const grow = createGrowTile(id, makeFace());
+      if (!grow) throw new Error("expected a grow copy for each tile");
+      expect(grow.poll()).toBe("wait");
+      return grow;
+    });
+    await settle();
+    expect(reads.length).toBeGreaterThan(0);
+    for (const roots of reads) expect(roots).toEqual(objects.map(({ id }) => String(id)));
+    for (const grow of grows) expect(grow.poll()).toBe("grow");
+  });
+
+  it("does not insert a queued grow copy after disposal", async () => {
+    placeCard();
+    makeTile();
+    const grow = createGrowTile(X, makeFace())!;
+    const append = vi.spyOn(document.body, "appendChild");
+    expect(grow.poll()).toBe("wait");
+    grow.dispose();
+    await settle();
+    expect(append).not.toHaveBeenCalled();
+    expect(overlay()).toBeNull();
   });
 
   it("waits for unknown printings, warms them once, and grows when they arrive", async () => {
@@ -373,8 +416,8 @@ describe("createGrowTile", () => {
     Object.defineProperty(art, "complete", { configurable: true, value: true });
     Object.defineProperty(art, "naturalWidth", { configurable: true, value: 1000 });
     expect(grow.poll()).toBe("wait");
-    expect(overlay()).not.toBeNull();
     await settle();
+    expect(overlay()).not.toBeNull();
     expect(grow.poll()).toBe("grow");
   });
 
@@ -593,10 +636,13 @@ describe("createGrowTile", () => {
     tile.style.visibility = "hidden";
     grow.finish();
     expect(overlay()).not.toBeNull();
+    const computed = vi.spyOn(globalThis, "getComputedStyle");
     flushAnimationFrame();
     expect(overlay()).not.toBeNull();
+    expect(computed).not.toHaveBeenCalledWith(tile);
     tile.style.visibility = "visible";
     await settle();
+    expect(computed).toHaveBeenCalledWith(tile);
     expect(overlay()).toBeNull();
   });
 
@@ -657,7 +703,6 @@ describe("createGrowTile", () => {
     const grow = createGrowTile(X, makeFace());
     if (!grow) throw new Error("expected the card to grow into its tile");
     expect(grow.poll()).toBe("wait");
-    expect(overlay()).not.toBeNull();
     await settle();
     expect(grow.poll()).toBe("today");
     expect(overlay()).toBeNull();
@@ -745,4 +790,18 @@ describe("createGrowTile", () => {
     expect(shownCopyArt()?.src).toBe(ART_CROP_URL);
     expect(overlay()).not.toBeNull();
   });
+});
+
+it("updates a moving grow copy without writing identical layer styles", async () => {
+  const { grow } = await readyGrowTile();
+  grow.paint(growPose());
+  const root = overlay()!;
+  const card = root.firstElementChild as HTMLElement;
+  const cardWidth = vi.spyOn(card.style, "width", "set");
+  const cardClip = vi.spyOn(card.style, "clipPath", "set");
+  const display = vi.spyOn(root.style, "display", "set");
+  const transform = vi.spyOn(root.style, "transform", "set");
+  expect(grow.paint(growPose({ x: 520 }))).toBe("drawn");
+  expect(transform).toHaveBeenCalledTimes(1);
+  for (const setter of [cardWidth, cardClip, display]) expect(setter).not.toHaveBeenCalled();
 });

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import {
   boardFlightFrame, boardFlightMs, boardFlightWashAmount, BOARD_LAND_PRESS_MS,
@@ -14,7 +14,9 @@ import { GAME_Z } from "../../constants/ui.ts";
 import type { BoardFlightLayer } from "../../animation/boardMotion.ts";
 import { CardBackFallback } from "../card/CardBackFallback.tsx";
 import type { CardPose } from "./cardVfx/cardAnchors.ts";
-import { createGrowTile, type GrowPaintResult, type GrowTile } from "./cardVfx/growTile.ts";
+import { createGrowTile, type GrowTile } from "./cardVfx/growTile.ts";
+import { scheduleFlightFrame } from "./flightFrame.ts";
+import { setFlightStyle } from "./flightStyle.ts";
 import { opponentRowStripProgress, useOpponentRowFlight } from "./opponentRowFlight.ts";
 
 import {
@@ -85,9 +87,9 @@ export function CastArcAnimation({
   const departureRef = useRef<HTMLDivElement>(null);
   const growRef = useRef<GrowTile | null | undefined>(undefined);
   const rowOwnerId = board.opponentRow === true ? board.ownerId ?? board.flight?.route.ownerId : undefined;
-  const { stripRef, clipRef, paint: paintOpponentRow, turn } = useOpponentRowFlight(board.opponentRow === true, rowOwnerId);
+  const { stripRef, clipRef, preparePaint: prepareOpponentRow, turn } = useOpponentRowFlight(board.opponentRow === true, rowOwnerId);
   // The grow tile outlives an effect re-run; StrictMode's remount starts fresh.
-  useEffect(() => () => {
+  useLayoutEffect(() => () => {
     growRef.current?.dispose();
     growRef.current = undefined;
   }, []);
@@ -108,7 +110,7 @@ export function CastArcAnimation({
     // Settled at the first paint the grow picture could take: a picture that
     // resolves later must not leave that picture behind beside the card.
     let differ: boolean | undefined;
-    let raf: number;
+    let cancelFrame: () => void;
     /** The grow tile, built once its face has loaded. `null` stays
      *  "no grow" for this flight. */
     const growTileFor = (): GrowTile | null => {
@@ -140,50 +142,39 @@ export function CastArcAnimation({
       return departure.src !== arrival.src && !sameCardPicture(departure.src, arrival.src);
     };
     const resting = () => boardFlightFrame(mode, origin, origin, 0, duration, pressMs, landing);
-    const paint = (pose: BoardFlightFrame, now: number, grown: boolean) => {
+    const prepareCard = (pose: BoardFlightFrame, now: number) => {
       const { t, x, y, w, h, angleDeg, scaleX, scaleY, alpha } = pose;
-      node.style.width = `${w}px`;
-      node.style.height = `${h}px`;
-      node.style.transform = `translate(${x - w / 2}px, ${y - h / 2}px) rotate(${angleDeg}deg) scale(${scaleX}, ${scaleY})`;
-      node.style.visibility = grown ? "hidden" : "visible";
-      node.style.opacity = String(alpha);
-      paintOpponentRow(opponentRowStripProgress(t));
-      const wash = board.timing?.wash;
-      if (wash) {
-        const amount = boardFlightWashAmount(now, wash);
-        const hue = wash.look === "water" ? amount * 160 : 0;
-        node.style.filter = `grayscale(${amount * 0.8}) brightness(${1 + amount * 0.25}) sepia(${amount * 0.2}) hue-rotate(${hue}deg)`;
-      }
-      if (arrivalRef.current) arrivalRef.current.style.visibility = t >= 0.5 ? "inherit" : "hidden";
-      if (departureRef.current) departureRef.current.style.visibility = t < 0.5 ? "inherit" : "hidden";
+      const paintOpponentRow = prepareOpponentRow(opponentRowStripProgress(t));
+      return (grown: boolean) => {
+        setFlightStyle(node, "width", `${w}px`);
+        setFlightStyle(node, "height", `${h}px`);
+        setFlightStyle(node, "transform", `translate(${x - w / 2}px, ${y - h / 2}px) rotate(${angleDeg}deg) scale(${scaleX}, ${scaleY})`);
+        setFlightStyle(node, "visibility", grown ? "hidden" : "visible");
+        setFlightStyle(node, "opacity", String(alpha));
+        paintOpponentRow();
+        const wash = board.timing?.wash;
+        if (wash) {
+          const amount = boardFlightWashAmount(now, wash);
+          const hue = wash.look === "water" ? amount * 160 : 0;
+          setFlightStyle(node, "filter", `grayscale(${amount * 0.8}) brightness(${1 + amount * 0.25}) sepia(${amount * 0.2}) hue-rotate(${hue}deg)`);
+        }
+        if (arrivalRef.current) setFlightStyle(arrivalRef.current, "visibility", t >= 0.5 ? "inherit" : "hidden");
+        if (departureRef.current) setFlightStyle(departureRef.current, "visibility", t < 0.5 ? "inherit" : "hidden");
+      };
     };
-    /** Paints the grow tile for one frame; `null` leaves the DOM card showing. */
-    const paintGrow = (pose: BoardFlightFrame, destination: CardPose): GrowPaintResult | null => {
-      const grow = growTileFor();
-      if (!grow) return null;
-      const state = grow.poll();
-      if (state === "today") {
-        dropGrow();
-        return null;
-      }
-      if (state === "wait") return null;
-      // A different departing picture still shows until the flip at the middle.
-      if (pose.t < 0.5 && (differ ??= facesDiffer())) return null;
-      const result = grow.paint({
-        x: pose.x, y: pose.y, angleDeg: pose.angleDeg, scaleX: pose.scaleX, scaleY: pose.scaleY,
-        flip: 0, t: pose.t, progress: pose.progress, from: origin, toWidth: destination.w,
+    const whileActive = (write: () => void) => () => {
+      if (board.signal?.aborted) onComplete();
+      else write();
+    };
+    const prepareRest = (now: number) => {
+      const paint = prepareCard(resting(), now);
+      return whileActive(() => {
+        paint(false);
+        cancelFrame = scheduleFlightFrame(tick);
       });
-      if (result === "stale") {
-        dropGrow();
-        return "stale";
-      }
-      return result;
     };
-    const tick = (now: number) => {
-      if (board.signal?.aborted || !(duration > 0)) {
-        onComplete();
-        return;
-      }
+    function tick(now: number): () => void {
+      if (board.signal?.aborted || !(duration > 0)) return onComplete;
       const aimed = board.aim();
       const waiting = !aimed && board.waitForAim?.() === true;
       const destination = aimed ?? (waiting ? lastDestination : null);
@@ -194,21 +185,17 @@ export function CastArcAnimation({
           dueAt = null;
           holdFrom = null;
           heldForGrow = false;
-          paint(resting(), now, false);
-          raf = requestAnimationFrame(tick);
-          return;
+          return prepareRest(now);
         }
-        onComplete();
-        return;
+        return onComplete;
       }
+      let discardGrow = false;
       if (began === undefined) {
         dueAt ??= Math.max(now, board.timing?.leaveAtMs ?? now);
         const due = dueAt;
         if (now < due) {
           // Still resting at the origin before its leave time.
-          paint(resting(), now, false);
-          raf = requestAnimationFrame(tick);
-          return;
+          return prepareRest(now);
         }
         if (mode === "resolve-permanent" && !startsMidFlight) {
           const tile = growTileFor();
@@ -217,40 +204,51 @@ export function CastArcAnimation({
             && growRef.current !== null && (tile === null || tile.poll() === "wait")) {
             holdFrom ??= now;
             heldForGrow = true;
-            if (now < growWaitEndMs(due, holdFrom)) {
-              paint(resting(), now, false);
-              raf = requestAnimationFrame(tick);
-              return;
-            }
-            dropGrow();
+            if (now < growWaitEndMs(due, holdFrom)) return prepareRest(now);
+            discardGrow = true;
           }
         }
         began = heldForGrow ? now : due;
-        if (mode === "resolve-permanent" && !startsMidFlight) {
+        if (mode === "resolve-permanent" && !startsMidFlight && !discardGrow) {
           const tile = growTileFor();
           // Decided at take-off: a tile not ready by now flies as a card.
-          if (!tile || tile.poll() !== "grow") dropGrow();
+          if (!tile || tile.poll() !== "grow") discardGrow = true;
         }
       }
       const elapsed = Math.max(0, now - began);
       const pose = boardFlightFrame(mode, origin, destination, elapsed, duration, pressMs, landing);
-      const grown = mode === "resolve-permanent" ? paintGrow(pose, destination) : null;
-      if (grown === "stale") {
-        onComplete();
-        return;
-      }
-      paint(pose, now, grown === "drawn");
-      lastDestination = destination;
-      if (elapsed >= duration + pressMs) {
-        growRef.current?.finish();
-        onComplete();
-      } else {
-        raf = requestAnimationFrame(tick);
-      }
-    };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, [board, mode, onComplete, paintOpponentRow, snapshot, timeScale]);
+      const grow = mode === "resolve-permanent" && !discardGrow ? growTileFor() : null;
+      const growState = grow?.poll();
+      if (growState === "today") discardGrow = true;
+      // A different departing picture still shows until the flip at the middle.
+      const paintGrow = growState === "grow" && !(pose.t < 0.5 && (differ ??= facesDiffer()))
+        ? grow?.preparePaint({
+          x: pose.x, y: pose.y, angleDeg: pose.angleDeg, scaleX: pose.scaleX, scaleY: pose.scaleY,
+          flip: 0, t: pose.t, progress: pose.progress, from: origin, toWidth: destination.w,
+        })
+        : undefined;
+      const paint = prepareCard(pose, now);
+      return whileActive(() => {
+        if (discardGrow) dropGrow();
+        const grown = paintGrow?.();
+        if (grown === "stale") {
+          dropGrow();
+          onComplete();
+          return;
+        }
+        paint(grown === "drawn");
+        lastDestination = destination;
+        if (elapsed >= duration + pressMs) {
+          growRef.current?.finish();
+          onComplete();
+        } else {
+          cancelFrame = scheduleFlightFrame(tick);
+        }
+      });
+    }
+    cancelFrame = scheduleFlightFrame(tick);
+    return () => cancelFrame();
+  }, [board, mode, onComplete, prepareOpponentRow, snapshot, timeScale]);
 
   const zIndex = boardFlightZIndex(board.layer);
   return createPortal(

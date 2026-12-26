@@ -1,4 +1,5 @@
 import { act, cleanup, render } from "@testing-library/react";
+import { flushSync } from "react-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import {
@@ -45,13 +46,15 @@ function makeGrowTile(initial: PollResult = "grow") {
   let paintResult: PaintResult = "card";
   const poll = vi.fn<() => PollResult>(() => pollResult);
   const paint = vi.fn<(pose: GrowPaint) => PaintResult>(() => paintResult);
+  const preparePaint = vi.fn((pose: GrowPaint) => () => paint(pose));
   const finish = vi.fn<() => void>();
   const dispose = vi.fn<() => void>();
-  const tile: GrowTile = { poll, paint, finish, dispose };
+  const tile: GrowTile = { poll, paint, preparePaint, finish, dispose };
   return {
     tile,
     poll,
     paint,
+    preparePaint,
     finish,
     dispose,
     setPoll(next: PollResult) {
@@ -63,8 +66,10 @@ function makeGrowTile(initial: PollResult = "grow") {
   };
 }
 
-function loadedFace(): HTMLImageElement {
-  const img = document.querySelector<HTMLImageElement>("[data-board-card-flight] img");
+function loadedFace(root?: ParentNode): HTMLImageElement {
+  const img = root
+    ? root.querySelector<HTMLImageElement>("img")
+    : document.querySelector<HTMLImageElement>("[data-board-card-flight] img");
   if (!img) throw new Error("expected the departure face image");
   Object.defineProperty(img, "complete", { configurable: true, value: true });
   Object.defineProperty(img, "naturalWidth", { configurable: true, value: 100 });
@@ -93,15 +98,119 @@ afterEach(() => {
 });
 
 function frames() {
-  let pending: FrameRequestCallback | undefined;
+  let nextId = 0;
+  const pending = new Map<number, FrameRequestCallback>();
   vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
-    pending = callback;
-    return 1;
+    pending.set(++nextId, callback);
+    return nextId;
   });
-  vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => { pending = undefined; });
+  vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id) => { pending.delete(id); });
   vi.spyOn(performance, "now").mockReturnValue(0);
-  return { advance: (now: number) => act(() => { pending?.(now); }) };
+  return {
+    advance: (now: number) => act(() => {
+      for (const id of [...pending.keys()]) {
+        const callback = pending.get(id);
+        pending.delete(id);
+        callback?.(now);
+      }
+    }),
+  };
 }
+
+it.each([2, 4])("reads all %i Classic destinations and grow tiles before painting any flight", (count) => {
+  const { advance } = frames();
+  const order: string[] = [];
+  const flights = Array.from({ length: count }, (_, index) => {
+    const fake = makeGrowTile();
+    fake.preparePaint.mockImplementation((pose) => {
+      order.push(`grow-read ${index}`);
+      return () => fake.paint(pose);
+    });
+    fake.paint.mockImplementation(() => {
+      order.push(`grow-write ${index}`);
+      return "drawn";
+    });
+    const board = {
+      ...growBoard(),
+      objectId: index + 7,
+      ownerId: index,
+      opponentRow: true,
+      aim: () => {
+        order.push(`aim ${index}`);
+        return TO;
+      },
+    };
+    growMock.create.mockImplementationOnce(() => fake.tile);
+    return { board, fake };
+  });
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    if (this.dataset.playerHud !== undefined) order.push(`hud ${this.dataset.playerHud}`);
+    return new DOMRect(10, 20, 30, 40);
+  });
+  render(<>{flights.map(({ board }) => (
+    <div key={board.objectId} data-player-hud={board.ownerId}>
+      <CastArcAnimation snapshot={SNAPSHOT} mode="resolve-permanent" board={board} onComplete={vi.fn()} />
+    </div>
+  ))}</>);
+  for (const shell of document.querySelectorAll("[data-board-card-flight]")) loadedFace(shell);
+  advance(100);
+  order.length = 0;
+  advance(100 + BOARD_LAND_MS / 2);
+
+  expect(order).toEqual([
+    ...flights.flatMap((_, index) => [`aim ${index}`, `grow-read ${index}`, `hud ${index}`]),
+    ...flights.map((_, index) => `grow-write ${index}`),
+  ]);
+  for (const { fake } of flights) expect(fake.paint.mock.lastCall?.[0].t).toBe(0.5);
+});
+
+it("skips a Classic flight's prepared paint if another completion aborts it", () => {
+  const { advance } = frames();
+  const controller = new AbortController();
+  const complete = vi.fn();
+  const finishFirst = vi.fn(() => controller.abort());
+  render(<>
+    <CastArcAnimation snapshot={null} mode="cast" board={growBoard()} onComplete={finishFirst} />
+    <CastArcAnimation snapshot={null} mode="cast" board={{ ...growBoard(), signal: controller.signal }} onComplete={complete} />
+  </>);
+  advance(0);
+  const [, second] = document.querySelectorAll<HTMLElement>("[data-board-card-flight]");
+  const transform = second.style.transform;
+  advance(boardFlightMs("cast"));
+  expect(second.style.transform).toBe(transform);
+  expect(finishFirst).toHaveBeenCalledTimes(1);
+  expect(complete).toHaveBeenCalledTimes(1);
+});
+
+it("discards prepared grow work when another flight unmounts its owner", () => {
+  const { advance } = frames();
+  const fake = makeGrowTile();
+  growMock.create.mockReturnValue(fake.tile);
+  const firstBoard = { ...growBoard(), timing: { startedAtMs: -boardFlightMs("cast") } };
+  render(<CastArcAnimation snapshot={null} mode="cast" board={firstBoard}
+    onComplete={() => flushSync(() => second.unmount())} />);
+  const second = render(<CastArcAnimation snapshot={SNAPSHOT} mode="resolve-permanent" board={growBoard()} onComplete={vi.fn()} />);
+  loadedFace();
+  advance(0);
+  expect(fake.preparePaint).toHaveBeenCalledTimes(1);
+  expect(fake.paint).not.toHaveBeenCalled();
+  expect(fake.dispose).toHaveBeenCalledTimes(1);
+});
+
+it("writes movement without assigning unchanged Classic flight styles", () => {
+  const { advance } = frames();
+  render(<CastArcAnimation snapshot={null} mode="cast" board={{ ...growBoard(), aim: () => ({ ...FROM, x: TO.x }) }} onComplete={vi.fn()} />);
+  advance(0);
+  const node = document.querySelector<HTMLElement>("[data-board-card-flight]")!;
+  const width = vi.spyOn(node.style, "width", "set");
+  const height = vi.spyOn(node.style, "height", "set");
+  const alpha = vi.spyOn(node.style, "opacity", "set");
+  const visibility = vi.spyOn(node.style, "visibility", "set");
+  const transform = vi.spyOn(node.style, "transform", "set");
+  advance(boardFlightMs("cast") / 4);
+  expect(transform).toHaveBeenCalledTimes(1);
+  for (const setter of [width, height, alpha, visibility]) expect(setter).not.toHaveBeenCalled();
+});
 
 it("clips and turns a Classic return into an opponent's hand row like a draw", () => {
   const { advance } = frames();

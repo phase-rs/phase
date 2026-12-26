@@ -18,6 +18,8 @@ import {
   TITLE,
 } from "../../../animation/growMotion.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
+import { scheduleFlightFrame } from "../flightFrame.ts";
+import { setFlightStyle } from "../flightStyle.ts";
 import { CARD_SURFACE_IDENTITY_ATTRIBUTES, permanentSurface } from "./cardAnchors.ts";
 
 export interface GrowPaint {
@@ -45,6 +47,8 @@ export interface GrowTile {
   poll(): "wait" | "grow" | "today";
   /** Draws one frame. */
   paint(pose: GrowPaint): GrowPaintResult;
+  /** Reads the live tile for one frame and returns the write phase. */
+  preparePaint(pose: GrowPaint): () => GrowPaintResult;
   /** Removes the picture as the real tile becomes visible. */
   finish(): void;
   /** Removes the picture now, unless `finish` is waiting for the tile. */
@@ -75,7 +79,10 @@ const PT_PATCHES: readonly (readonly [Box, Box])[] = [
 const TITLE_BLANK: Box = { x: 0.066, y: TITLE.y, w: 0.016, h: TITLE.h };
 
 function place(el: HTMLElement, { x, y, w, h }: Box): void {
-  Object.assign(el.style, { left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${h}px` });
+  setFlightStyle(el, "left", `${x}px`);
+  setFlightStyle(el, "top", `${y}px`);
+  setFlightStyle(el, "width", `${w}px`);
+  setFlightStyle(el, "height", `${h}px`);
 }
 
 function layer(): HTMLDivElement {
@@ -129,8 +136,28 @@ const artOf = (root: HTMLElement) => root.querySelector<HTMLImageElement>("img.o
 const loaded = (img: HTMLImageElement) => img.complete && img.naturalWidth > 0;
 
 interface Picture {
-  draw(pose: GrowPaint): GrowPaintResult;
+  preparePaint(pose: GrowPaint): () => GrowPaintResult;
   remove(): void;
+}
+
+const pendingSetup = new Map<HTMLElement, () => void>();
+let setupQueued = false;
+
+/** Share one insertion and one layout pass among the pictures prepared this turn. */
+function queueSetup(root: HTMLElement, measure: () => void) {
+  pendingSetup.set(root, measure);
+  if (setupQueued) return;
+  setupQueued = true;
+  queueMicrotask(() => {
+    setupQueued = false;
+    const batch = [...pendingSetup];
+    pendingSetup.clear();
+    if (batch.length === 0) return;
+    const fragment = document.createDocumentFragment();
+    for (const [node] of batch) fragment.appendChild(node);
+    document.body.appendChild(fragment);
+    for (const [, read] of batch) read();
+  });
 }
 
 /** Builds the layers over the landed tile `el`, hidden until the first draw. */
@@ -239,26 +266,28 @@ function buildPicture(
 
   const layers = [card, frame.holder, artBox, over.holder, title, tileName, icon, pt];
   root.append(...layers, full.holder);
-  document.body.appendChild(root);
-
-  // Measured on the untransformed copy, in the tile's own layout px.
-  const origin = full.copy.getBoundingClientRect();
-  const within = (node: HTMLElement | null): Box | null => {
-    if (!node) return null;
-    const r = node.getBoundingClientRect();
-    return { x: r.left - origin.left, y: r.top - origin.top, w: r.width, h: r.height };
-  };
-  const measured = parts(full.copy);
-  const name = within(measured.name);
-  const geometry: TileGeometry = {
-    width: W,
-    height: H,
-    art: within(measured.art)!,
-    artRadius: parseFloat(getComputedStyle(art.parentElement!).borderTopLeftRadius) || 0,
-    name: name && { ...name, fontPx: parseFloat(getComputedStyle(measured.name!).fontSize) || 0 },
-    pt: within(measured.pt),
-    icon: within(measured.icon),
-  };
+  const artRadius = parseFloat(getComputedStyle(art.parentElement!).borderTopLeftRadius) || 0;
+  let geometry: TileGeometry | undefined;
+  queueSetup(root, () => {
+    // Measured on the untransformed copy, in the tile's own layout px.
+    const origin = full.copy.getBoundingClientRect();
+    const within = (node: HTMLElement | null): Box | null => {
+      if (!node) return null;
+      const r = node.getBoundingClientRect();
+      return { x: r.left - origin.left, y: r.top - origin.top, w: r.width, h: r.height };
+    };
+    const measured = parts(full.copy);
+    const name = within(measured.name);
+    geometry = {
+      width: W,
+      height: H,
+      art: within(measured.art)!,
+      artRadius,
+      name: name && { ...name, fontPx: parseFloat(getComputedStyle(measured.name!).fontSize) || 0 },
+      pt: within(measured.pt),
+      icon: within(measured.icon),
+    };
+  });
   const cost = useGameStore.getState().gameState?.objects[id]?.mana_cost;
   // A printed {0} is one symbol, not none: an empty Cost still has a cost box.
   const pips = cost?.type === "Cost"
@@ -277,7 +306,6 @@ function buildPicture(
     }
     return dim;
   };
-  let dim = areaOpacity();
   // Tile mutations run the stale checks unless only the foil clock advanced,
   // and rebuild the full copy once the flight lands, except for the tile's own
   // inline style (its tap fade and turn, which the copy overrides).
@@ -319,35 +347,37 @@ function buildPicture(
   };
 
   const tilePart = (holder: HTMLElement, placed: (Placed & { opacity: number }) | null) => {
-    holder.style.opacity = String(placed?.opacity ?? 0);
-    if (placed) holder.style.transform = `translate(${placed.x}px, ${placed.y}px) scale(${placed.scale})`;
+    setFlightStyle(holder, "opacity", String(placed?.opacity ?? 0));
+    if (placed) setFlightStyle(holder, "transform", `translate(${placed.x}px, ${placed.y}px) scale(${placed.scale})`);
   };
+  const cardHoles = holes([TITLE, PT]);
+  const titleHole = holes([TITLE]);
   const apply = (at: GrowFrame) => {
     place(artBox, at.art);
-    artBox.style.borderRadius = `${at.art.radius}px`;
+    setFlightStyle(artBox, "borderRadius", `${at.art.radius}px`);
     place(card, at.card);
     for (const [part, box] of under) place(box, partOf({ x: 0, y: 0, w: at.card.w, h: at.card.h }, part));
     place(textPlate, partOf({ x: 0, y: 0, w: at.card.w, h: at.card.h }, TEXT));
-    textPlate.style.opacity = String(at.textFade);
-    card.style.opacity = String(at.card.opacity);
-    card.style.clipPath = `inset(${inset(at.card.inset)} round ${at.card.radius}px)`;
-    cardImage.style.clipPath = holes(at.card.ptCut ? [TITLE, PT] : [TITLE]);
+    setFlightStyle(textPlate, "opacity", String(at.textFade));
+    setFlightStyle(card, "opacity", String(at.card.opacity));
+    setFlightStyle(card, "clipPath", `inset(${inset(at.card.inset)} round ${at.card.radius}px)`);
+    setFlightStyle(cardImage, "clipPath", at.card.ptCut ? cardHoles : titleHole);
 
     const around = `translate(${at.around.x}px, ${at.around.y}px) scale(${at.around.sx}, ${at.around.sy})`;
-    for (const holder of [frame.holder, over.holder, tileName]) holder.style.transform = around;
-    frame.holder.style.opacity = String(at.frameOpacity);
-    over.holder.style.opacity = String(at.overArtOpacity);
-    tileName.style.opacity = String(at.tileNameOpacity);
+    for (const holder of [frame.holder, over.holder, tileName]) setFlightStyle(holder, "transform", around);
+    setFlightStyle(frame.holder, "opacity", String(at.frameOpacity));
+    setFlightStyle(over.holder, "opacity", String(at.overArtOpacity));
+    setFlightStyle(tileName, "opacity", String(at.tileNameOpacity));
 
-    title.style.opacity = String(at.title?.opacity ?? 0);
+    setFlightStyle(title, "opacity", String(at.title?.opacity ?? 0));
     if (at.title) {
       const wholeW = at.title.at.w / TITLE.w;
       const wholeH = at.title.at.h / TITLE.h;
       place(title, at.title.at);
       place(titleImage, { x: -TITLE.x * wholeW, y: -TITLE.y * wholeH, w: wholeW, h: wholeH });
-      title.style.clipPath = `inset(${inset(at.title.inset)})`;
+      setFlightStyle(title, "clipPath", `inset(${inset(at.title.inset)})`);
       place(costPlate, at.title.costPlate);
-      costPlate.style.opacity = String(at.title.costPlate.opacity);
+      setFlightStyle(costPlate, "opacity", String(at.title.costPlate.opacity));
     }
     tilePart(pt, at.pt);
     tilePart(icon, at.icon);
@@ -367,47 +397,44 @@ function buildPicture(
   };
 
   const remove = () => {
+    pendingSetup.delete(root);
     copyAttempt += 1;
     observer.disconnect();
     root.remove();
   };
   return {
     decoded: Promise.all(Array.from(root.querySelectorAll("img"), async (img) => img.decode())),
-    draw(pose) {
-      // Every layout and style read happens before the first write.
+    preparePaint(pose) {
+      const measured = geometry;
+      if (!measured) return () => "card";
       markDirty(observer.takeRecords());
-      const stale = staleNow();
+      if (staleNow()) return () => "stale";
       const turned = Math.cos(pose.flip);
       const { x, y, angleDeg, scaleX, scaleY, t } = pose;
       const done = t >= 1;
-      if (t >= DIM_FROM) dim = areaOpacity();
-      if (stale) {
-        remove();
-        return "stale";
-      }
-      const replacement = done && changed ? copyTile().copy : null;
-
-      root.style.display = turned <= 0 ? "none" : "block";
-      if (turned <= 0) return "card";
-      const still = Math.abs(angleDeg) < 0.01 && Math.abs(scaleX - 1) < 0.0005 && Math.abs(scaleY - 1) < 0.0005;
-      root.style.transform = still && turned === 1
-        ? `translate(${x}px, ${y}px)`
-        : `translate(${x}px, ${y}px) rotate(${angleDeg}deg) scale(${scaleX * turned}, ${scaleY})`;
       const arriving = Math.min(1, Math.max(0, (t - DIM_FROM) / (1 - DIM_FROM)));
-      root.style.opacity = String(1 + (dim - 1) * arriving);
+      const opacity = turned > 0 && arriving > 0 ? 1 + (areaOpacity() - 1) * arriving : 1;
+      return () => {
+        setFlightStyle(root, "display", turned <= 0 ? "none" : "block");
+        if (turned <= 0) return "card";
+        const still = Math.abs(angleDeg) < 0.01 && Math.abs(scaleX - 1) < 0.0005 && Math.abs(scaleY - 1) < 0.0005;
+        setFlightStyle(root, "transform", still && turned === 1
+          ? `translate(${x}px, ${y}px)`
+          : `translate(${x}px, ${y}px) rotate(${angleDeg}deg) scale(${scaleX * turned}, ${scaleY})`);
+        setFlightStyle(root, "opacity", String(opacity));
 
-      const k = pose.toWidth / W;
-      // The tile changed since take-off; hand over what it shows now once its
-      // pictures have decoded.
-      if (replacement) {
-        changed = false;
-        replaceCopy(replacement);
-      }
-      full.holder.style.opacity = done ? "1" : "0";
-      full.holder.style.transform = `translate(${(-W * k) / 2}px, ${(-H * k) / 2}px) scale(${k})`;
-      for (const node of layers) node.style.display = done ? "none" : "block";
-      if (!done) apply(growFrame(geometry, pose, pips));
-      return "drawn";
+        const k = pose.toWidth / W;
+        // Hand over the updated tile once its pictures have decoded.
+        if (done && changed) {
+          changed = false;
+          replaceCopy(copyTile().copy);
+        }
+        setFlightStyle(full.holder, "opacity", done ? "1" : "0");
+        if (done) setFlightStyle(full.holder, "transform", `translate(${(-W * k) / 2}px, ${(-H * k) / 2}px) scale(${k})`);
+        for (const node of layers) setFlightStyle(node, "display", done ? "none" : "block");
+        if (!done) apply(growFrame(measured, pose, pips));
+        return "drawn";
+      };
     },
     remove,
   };
@@ -429,9 +456,12 @@ export function createGrowTile(
   let warmSettled = false;
   let missing = 0;
   let observer: MutationObserver | null = null;
+  let cancelHandover: (() => void) | undefined;
   let finishing = false;
 
   const remove = () => {
+    cancelHandover?.();
+    cancelHandover = undefined;
     observer?.disconnect();
     observer = null;
     picture?.remove();
@@ -441,6 +471,21 @@ export function createGrowTile(
   const refuse = () => {
     refused = true;
     return "today" as const;
+  };
+
+  const preparePaint = (pose: GrowPaint): (() => GrowPaintResult) => {
+    const current = picture;
+    if (!current) return () => "card";
+    const paint = current.preparePaint(pose);
+    return () => {
+      if (picture !== current) return "card";
+      const result = paint();
+      if (result === "stale") {
+        remove();
+        refuse();
+      }
+      return result;
+    };
   };
 
   return {
@@ -478,34 +523,26 @@ export function createGrowTile(
       );
       return "wait";
     },
-    paint(pose) {
-      if (!picture) return "card";
-      const result = picture.draw(pose);
-      if (result === "stale") {
-        remove();
-        refuse();
-      }
-      return result;
-    },
+    paint: (pose) => preparePaint(pose)(),
+    preparePaint,
     finish() {
       const el = tile;
-      if (!el || !picture) return;
+      if (!el || !picture || finishing) return;
       finishing = true;
-      const handOver = () => {
-        if (el.isConnected && getComputedStyle(el).visibility === "hidden") return false;
-        remove();
-        return true;
-      };
+      const visible = () => !el.isConnected || getComputedStyle(el).visibility !== "hidden";
       // The unveil is a React commit; this removes the picture before it paints.
-      observer = new MutationObserver(handOver);
+      observer = new MutationObserver(() => { if (visible()) remove(); });
       observer.observe(el, { attributes: true, attributeFilter: ["class", "style"] });
       let frames = 0;
-      const poll = () => {
-        if (!picture || handOver()) return;
-        if (++frames > HANDOVER_MAX_FRAMES) remove();
-        else requestAnimationFrame(poll);
+      const poll = (): (() => void) | undefined => {
+        if (!picture) return;
+        // PermanentCard sets the veil inline and removes it in the commit.
+        // Keep the computed fallback for other or inherited visibility.
+        if (++frames > HANDOVER_MAX_FRAMES || !el.isConnected
+          || (el.style.visibility !== "hidden" && visible())) return remove;
+        return () => { cancelHandover = scheduleFlightFrame(poll); };
       };
-      requestAnimationFrame(poll);
+      cancelHandover = scheduleFlightFrame(poll);
     },
     dispose() {
       if (!finishing) remove();
