@@ -108,9 +108,11 @@ impl<'a> PolicySweep<'a> {
     /// The score-only worker selector uses ordinary softmax and ranked_receipt.
     /// Candidate traces build a fresh sweep and show the old card-local verdict.
     /// On the last drop, rank at least two forecastable plays among two to
-    /// seven issued hand lands. Prefer more castable hand or commander sources
-    /// (zero with the land's own trigger pending). If any ranked play leaves
-    /// another permanent's trigger pending, omit cast counts for all ranked plays.
+    /// seven issued hand lands. Prefer more castable hand or commander sources.
+    /// A pending trigger from the land itself gives that play zero casts, even
+    /// when other triggers are pending. Otherwise, a nonempty stack makes
+    /// castability unknown. If any ranked play has unknown castability, omit
+    /// cast counts for every ranked play. Unsupported prompts exclude the play.
     /// Next prefer fewer forecastable taplands left, then untapped entry.
     /// Plays changing active battlefield statics or player
     /// designations and unsupported entries keep their local verdict and their
