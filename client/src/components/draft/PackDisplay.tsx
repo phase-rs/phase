@@ -22,6 +22,7 @@ import type {
 import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay";
 import type { CardHoverInfo } from "../card/CardPreview";
 import { menuButtonClass } from "../menu/buttonStyles";
+import { CardSupportBadge } from "./CardSupportBadge";
 import { draftCardHoverInfo, useDraftCardFace } from "./DraftCardFace.tsx";
 import { liftedInstanceIds, type DraftWorkspaceLiftedDrag } from "./workspace/useDraftWorkspaceDrag";
 import {
@@ -455,6 +456,7 @@ function PackCard({
           />
         )}
       </button>
+      <CardSupportBadge cardName={card.name} />
       {hasAlternateFace && (
         <button
           type="button"

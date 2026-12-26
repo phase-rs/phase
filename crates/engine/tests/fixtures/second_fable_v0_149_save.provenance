@@ -1,0 +1,495 @@
+Frozen released-writer save fixture: the persisted save the released v0.149.0
+engine writes for the game of `second_fable_v0_149_v13.json`, taken while the
+second Reflection of Kiki-Jiki is tapped and locked.
+
+Never regenerate this file with a newer engine: its value is that it is what
+v0.149.0 wrote, byte for byte. It is written by the generator below, which runs
+on a clean checkout of the tag.
+
+The game is the one described in `second_fable_v0_149_v13.provenance`. The save
+is taken at the first priority window with an empty stack after P0 has activated
+the second Reflection of Kiki-Jiki, so the Reflection is tapped and its next
+untap step is still to come: after 510 actions, turn 31, P0's first main phase,
+P0 has priority. P1's Spider-Woman, Secret Agent is on the battlefield. The
+Reflection carries the first Reflection's "can't become untapped" replacement
+(condition `ControllerControlsSource`), in both `replacement_definitions` and
+`base_replacement_definitions`, with no `target_recipient_incarnation`.
+
+Generating tag and commit: v0.149.0, 74f777c6d767cd33ee81cfc7a7eb93c1c04d15cf
+Toolchain: the tag's `rust-toolchain.toml`, rustc 1.102.0-nightly
+(65ce8611f 2026-11-18).
+Writer: serde_json::to_string(&PersistedGameState::capture(state)), the released
+  engine's persisted save. Public actions only; no Debug action. Card data:
+  v0.149.0's committed integration fixture.
+
+Command, in a clean checkout of the tag, with the generator below saved as
+crates/engine/tests/integration/zz_second_fable_v0_149_recording.rs and a
+matching `mod zz_second_fable_v0_149_recording;` line in shard_5.rs:
+
+  mkdir -p <out>
+  CARGO_INCREMENTAL=0 FIXTURE_DIR=<out> cargo test --locked -p phase-engine --test integration_5 \
+    generate_second_fable_v149_recording -- --nocapture
+
+Output fixture: copy `<out>/second_fable_v0_149_save.json` to
+  crates/engine/tests/fixtures/second_fable_v0_149_save.json.gz after
+`gzip -n` (the size and SHA-256 below are of the uncompressed JSON)
+Result of the run:
+
+  GEN save: after_actions=510 turn=31 phase=PreCombatMain active=PlayerId(0)
+    waiting=Priority { player: PlayerId(0) } reflection=ObjectId(22)
+  GEN seed=0 total_actions=543
+  GEN self-check seek(543) == live final state: true
+  second_fable_v0_149_save.json: 654237 bytes,
+  SHA-256 b4b3e19e3741ff4b929f5ac7754f8328addbe6cdc89551c3cae55ab83840e62a
+
+The same run also wrote the recording, byte for byte the committed
+second_fable_v0_149_v13.json (SHA-256
+6355f1b3bc8db29d8e4bf78bb509a477d19fbe2a23657ecdd34f0c152997a660), so the save
+is from that game, in which v0.149.0 keeps the Reflection tapped through P0's
+next untap step.
+
+Do not edit the JSON save by hand.
+
+Generator:
+
+//! Scratch generator for the released-writer recording of the second Fable of the
+//! Mirror-Breaker. Not for commit. Run on a clean worktree of v0.149.0 as
+//! crates/engine/tests/integration/zz_second_fable_v0_149_recording.rs with a matching
+//! `mod zz_second_fable_v0_149_recording;` line in shard_5.rs.
+//!
+//! Plays one two-player game through public actions only. P0 casts Fable of the
+//! Mirror-Breaker twice; P1's Spider-Woman, Secret Agent locks the first Reflection of
+//! Kiki-Jiki with flash, and P0 casts Unsummon to return that card to hand. The second
+//! Reflection keeps the stored lock in v0.149.0 and stays tapped in P0's next untap step.
+
+use std::sync::Arc;
+
+use engine::ai_support::legal_actions_full;
+use engine::database::card_db::CardDatabase;
+use engine::database::ComboTable;
+use engine::game::deck_loading::{DeckList, PlayerDeckList};
+use engine::game::engine::apply;
+use engine::game::replay::{reconstruct_initial_state, ReplayPlayer};
+use engine::types::ability::TargetRef;
+use engine::types::actions::{GameAction, MulliganChoice};
+use engine::types::format::FormatConfig;
+use engine::types::game_state::{GameState, PersistedGameState, WaitingFor};
+use engine::types::identifiers::ObjectId;
+use engine::types::match_config::MatchConfig;
+use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
+use engine::types::replay::{ReplayHeader, ReplayLog};
+
+const P0: PlayerId = PlayerId(0);
+const P1: PlayerId = PlayerId(1);
+const FABLE: &str = "Fable of the Mirror-Breaker";
+const REFLECTION: &str = "Reflection of Kiki-Jiki";
+const UNSUMMON: &str = "Unsummon";
+const SPIDER_WOMAN: &str = "Spider-Woman, Secret Agent";
+const GOBLIN_SHAMAN: &str = "Goblin Shaman";
+const MAX_TURN: u32 = 40;
+
+fn cards(cards: &[(&str, usize)]) -> Vec<String> {
+    cards
+        .iter()
+        .flat_map(|(name, count)| std::iter::repeat_n(name.to_string(), *count))
+        .collect()
+}
+
+fn header(seed: u64) -> ReplayHeader {
+    ReplayHeader {
+        accepted_registrations: None,
+        format_config: FormatConfig::historic(),
+        match_config: MatchConfig::default(),
+        player_count: 2,
+        first_player: Some(0),
+        seed,
+        deck_data: Some(DeckList {
+            player: PlayerDeckList {
+                main_deck: cards(&[
+                    (FABLE, 4),
+                    (UNSUMMON, 4),
+                    ("Mountain", 26),
+                    ("Island", 26),
+                ]),
+                ..Default::default()
+            },
+            opponent: PlayerDeckList {
+                main_deck: cards(&[(SPIDER_WOMAN, 4), ("Island", 56)]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
+    }
+}
+
+fn in_hand(state: &GameState, player: PlayerId, name: &str) -> Option<ObjectId> {
+    state.players[player.0 as usize]
+        .hand
+        .iter()
+        .copied()
+        .find(|id| state.objects[id].name == name)
+}
+
+fn hand_contains(state: &GameState, player: PlayerId, card: ObjectId) -> bool {
+    state.players[player.0 as usize]
+        .hand
+        .iter()
+        .any(|held| *held == card)
+}
+
+fn on_battlefield(state: &GameState, player: PlayerId, name: &str) -> Option<ObjectId> {
+    state
+        .battlefield
+        .iter()
+        .copied()
+        .find(|id| {
+            let object = &state.objects[id];
+            object.controller == player && object.name == name
+        })
+}
+
+fn names_target(action: &GameAction, wanted: ObjectId) -> bool {
+    match action {
+        GameAction::ChooseTarget { target } => *target == Some(TargetRef::Object(wanted)),
+        GameAction::SelectTargets { targets } => targets == &vec![TargetRef::Object(wanted)],
+        GameAction::SelectCards { cards } => cards == &vec![wanted],
+        _ => false,
+    }
+}
+
+fn facts(state: &GameState) -> String {
+    let reflection = on_battlefield(state, P0, REFLECTION).map(|id| {
+        let object = &state.objects[&id];
+        format!("tapped={} controller={:?}", object.tapped, object.controller)
+    });
+    let battlefield: Vec<&str> = state
+        .battlefield
+        .iter()
+        .map(|id| state.objects[id].name.as_str())
+        .collect();
+    let hand: Vec<&str> = state.players[P0.0 as usize]
+        .hand
+        .iter()
+        .map(|id| state.objects[id].name.as_str())
+        .collect();
+    format!(
+        "turn={} phase={:?} reflection={reflection:?} P0_hand={hand:?} battlefield={battlefield:?} stack={}",
+        state.turn_number,
+        state.phase,
+        state.stack.len(),
+    )
+}
+
+fn run(
+    seed: u64,
+    db: &Arc<CardDatabase>,
+    combos: &ComboTable,
+) -> Option<(ReplayLog, GameState, Vec<String>, Option<String>)> {
+    let mut save: Option<String> = None;
+    let header = header(seed);
+    let mut live = reconstruct_initial_state(&header, Some(db), combos).expect("initial state");
+    let mut log = ReplayLog::new(header);
+    let mut trace = Vec::new();
+    let mut wanted = ObjectId(0);
+    let mut fable: Option<ObjectId> = None;
+    let mut unsummon_used = false;
+    let mut activated_turn: Option<u32> = None;
+
+    for _ in 0..8000 {
+        if live.turn_number > MAX_TURN || matches!(live.waiting_for, WaitingFor::GameOver { .. }) {
+            return None;
+        }
+        let done = matches!(live.waiting_for, WaitingFor::Priority { player } if player == P0)
+            && live.active_player == P0
+            && live.phase == Phase::PreCombatMain
+            && live.stack.is_empty()
+            && activated_turn.is_some_and(|turn| live.turn_number > turn)
+            && fable.is_some_and(|id| {
+                live.battlefield.iter().any(|on| *on == id)
+                    && live.objects[&id].name == REFLECTION
+                    && live.objects[&id].tapped
+            });
+        if done {
+            return Some((log, live, trace, save));
+        }
+        // The released writer's persisted save, taken once: the first priority window with an
+        // empty stack where the second Reflection is tapped and before its next untap step.
+        if save.is_none()
+            && activated_turn == Some(live.turn_number)
+            && live.stack.is_empty()
+            && matches!(live.waiting_for, WaitingFor::Priority { .. })
+            && on_battlefield(&live, P1, SPIDER_WOMAN).is_some()
+            && fable.is_some_and(|id| {
+                live.battlefield.iter().any(|on| *on == id)
+                    && live.objects[&id].name == REFLECTION
+                    && live.objects[&id].tapped
+            })
+        {
+            let id = fable.unwrap();
+            println!(
+                "GEN save: after_actions={} turn={} phase={:?} active={:?} waiting={:?} reflection={id:?}",
+                log.actions.len(),
+                live.turn_number,
+                live.phase,
+                live.active_player,
+                live.waiting_for,
+            );
+            save = Some(
+                serde_json::to_string(&PersistedGameState::capture(live.clone()))
+                    .expect("the released save writer"),
+            );
+        }
+        let state = &live;
+        let (actor, action) = match state.waiting_for.clone() {
+            WaitingFor::MulliganDecision { pending, .. } => (
+                pending[0].player,
+                GameAction::MulliganDecision {
+                    choice: MulliganChoice::Keep,
+                },
+            ),
+            WaitingFor::Priority { player } => {
+                let main = player == state.active_player
+                    && state.stack.is_empty()
+                    && matches!(state.phase, Phase::PreCombatMain | Phase::PostCombatMain);
+                let p1_flash_window = player == P1
+                    && state.active_player == P0
+                    && state.stack.is_empty()
+                    && matches!(state.phase, Phase::PreCombatMain | Phase::PostCombatMain);
+                let mut chosen: Option<GameAction> = None;
+
+                if main || p1_flash_window {
+                    let legal = legal_actions_full(state).0;
+
+                    if main {
+                        let lands: Vec<GameAction> = legal
+                            .iter()
+                            .filter(|action| matches!(action, GameAction::PlayLand { .. }))
+                            .cloned()
+                            .collect();
+                        if !lands.is_empty() {
+                            let land = if player == P0 {
+                                let count = |name: &str| {
+                                    state
+                                        .battlefield
+                                        .iter()
+                                        .copied()
+                                        .filter(|id| {
+                                            let object = &state.objects[id];
+                                            object.controller == P0 && object.name == name
+                                        })
+                                        .count()
+                                };
+                                let wanted_land = if count("Mountain") <= count("Island") {
+                                    "Mountain"
+                                } else {
+                                    "Island"
+                                };
+                                lands
+                                    .iter()
+                                    .find(|action| match action {
+                                        GameAction::PlayLand { object_id, .. } => {
+                                            state.objects[object_id].name == wanted_land
+                                        }
+                                        _ => false,
+                                    })
+                                    .unwrap_or(&lands[0])
+                                    .clone()
+                            } else {
+                                lands[0].clone()
+                            };
+                            chosen = Some(land);
+                        }
+                    }
+
+                    if chosen.is_none() && player == P0 {
+                        let cast = |object: ObjectId| -> Option<GameAction> {
+                            legal
+                                .iter()
+                                .find(|action| {
+                                    matches!(
+                                        action,
+                                        GameAction::CastSpell { object_id, .. }
+                                            if *object_id == object
+                                    )
+                                })
+                                .cloned()
+                        };
+                        let reflection = on_battlefield(state, P0, REFLECTION);
+                        let spider = on_battlefield(state, P1, SPIDER_WOMAN).is_some();
+
+                        if reflection.is_none() && on_battlefield(state, P0, FABLE).is_none() {
+                            let fable_card = match fable {
+                                Some(id) => hand_contains(state, P0, id).then_some(id),
+                                None => in_hand(state, P0, FABLE),
+                            };
+                            if let Some(card) = fable_card {
+                                if let Some(action) = cast(card) {
+                                    fable = Some(card);
+                                    chosen = Some(action);
+                                }
+                            }
+                        }
+
+                        if chosen.is_none() {
+                            if let (Some(reflection), true) = (reflection, spider) {
+                                if !unsummon_used {
+                                    if let Some(unsummon) = in_hand(state, P0, UNSUMMON) {
+                                        if let Some(action) = cast(unsummon) {
+                                            unsummon_used = true;
+                                            wanted = reflection;
+                                            chosen = Some(action);
+                                        }
+                                    }
+                                } else if !state.objects[&reflection].tapped {
+                                    if let Some(shaman) = on_battlefield(state, P0, GOBLIN_SHAMAN) {
+                                        if let Some(action) = legal
+                                            .iter()
+                                            .find(|action| {
+                                                matches!(
+                                                    action,
+                                                    GameAction::ActivateAbility {
+                                                        source_id,
+                                                        ability_index,
+                                                        ..
+                                                    } if *source_id == reflection
+                                                        && *ability_index == 0
+                                                )
+                                            })
+                                            .cloned()
+                                        {
+                                            wanted = shaman;
+                                            activated_turn = Some(state.turn_number);
+                                            chosen = Some(action);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if chosen.is_none() && p1_flash_window {
+                        if let Some(reflection) = on_battlefield(state, P0, REFLECTION) {
+                            if on_battlefield(state, P1, SPIDER_WOMAN).is_none() {
+                                if let Some(spider) = in_hand(state, P1, SPIDER_WOMAN) {
+                                    if let Some(action) = legal
+                                        .iter()
+                                        .find(|action| {
+                                            matches!(
+                                                action,
+                                                GameAction::CastSpell { object_id, .. }
+                                                    if *object_id == spider
+                                            )
+                                        })
+                                        .cloned()
+                                    {
+                                        wanted = reflection;
+                                        chosen = Some(action);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                (player, chosen.unwrap_or(GameAction::PassPriority))
+            }
+            WaitingFor::TargetSelection { player, .. }
+            | WaitingFor::TriggerTargetSelection { player, .. } => {
+                let legal = legal_actions_full(state).0;
+                let pick = legal
+                    .iter()
+                    .find(|action| names_target(action, wanted))
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        panic!("seed {seed}: no legal target for {wanted:?} in {legal:?}")
+                    });
+                (player, pick)
+            }
+            WaitingFor::OptionalEffectChoice { player, .. } => (
+                player,
+                GameAction::DecideOptionalEffect { accept: false },
+            ),
+            WaitingFor::DeclareAttackers { .. } => (
+                state.waiting_for.acting_player().unwrap(),
+                GameAction::DeclareAttackers {
+                    attacks: vec![],
+                    bands: vec![],
+                },
+            ),
+            WaitingFor::DeclareBlockers { .. } => (
+                state.waiting_for.acting_player().unwrap(),
+                GameAction::DeclareBlockers {
+                    assignments: vec![],
+                },
+            ),
+            WaitingFor::DiscardToHandSize {
+                player,
+                count,
+                cards,
+            } => (
+                player,
+                GameAction::SelectCards {
+                    cards: cards[..count].to_vec(),
+                },
+            ),
+            other => panic!("seed {seed}: unexpected prompt {other:?}"),
+        };
+
+        let seq = log.actions.len();
+        let label = format!("{actor:?} {}", action.variant_name());
+        if let Err(error) = apply(&mut live, actor, action.clone()) {
+            println!("GEN seed {seed} seq {seq}: {label} rejected: {error:?}");
+            return None;
+        }
+        log.push_action(actor, action);
+        if !label.contains("PassPriority") {
+            trace.push(format!(
+                "seq {seq}: {label} -> turn {} {:?} stack {}",
+                live.turn_number,
+                live.phase,
+                live.stack.len(),
+            ));
+        }
+    }
+    None
+}
+
+#[test]
+fn generate_second_fable_v149_recording() {
+    let Ok(out) = std::env::var("FIXTURE_DIR") else {
+        eprintln!("FIXTURE_DIR not set; skipping");
+        return;
+    };
+    let out = std::path::Path::new(&out);
+    let db = Arc::new(CardDatabase::from_integration_fixture_cached().expect("integration fixture"));
+    let combos = ComboTable::default();
+    let (seed, (log, live, trace, save)) = (0..500)
+        .find_map(|seed| run(seed, &db, &combos).map(|result| (seed, result)))
+        .expect("a seed plays the Fable line");
+    for line in &trace {
+        println!("GEN {line}");
+    }
+    println!("GEN seed={seed} total_actions={}", log.actions.len());
+    println!("GEN final: {}", facts(&live));
+    let reflection = on_battlefield(&live, P0, REFLECTION).expect("the second Reflection");
+    assert!(
+        live.objects[&reflection].tapped,
+        "the released engine keeps the second Reflection tapped"
+    );
+    let json = serde_json::to_string(&log).expect("serialize like export_replay_log");
+    assert!(json.contains("\"format_version\":13"));
+    let mut player = ReplayPlayer::load(serde_json::from_str(&json).unwrap(), Some(&db), &combos)
+        .expect("the released loader reads its own recording");
+    let len = player.len();
+    let end = serde_json::to_value(player.seek(len).expect("seek the end")).unwrap();
+    let same = end == serde_json::to_value(&live).unwrap();
+    println!("GEN self-check seek({len}) == live final state: {same}");
+    assert!(same);
+    let file = "second_fable_v0_149_v13.json";
+    std::fs::write(out.join(file), &json).unwrap();
+    println!("GEN written {file} ({} bytes)", json.len());
+    let save = save.expect("the save window was reached");
+    std::fs::write(out.join("second_fable_v0_149_save.json"), &save).unwrap();
+    println!("GEN written second_fable_v0_149_save.json ({} bytes)", save.len());
+}

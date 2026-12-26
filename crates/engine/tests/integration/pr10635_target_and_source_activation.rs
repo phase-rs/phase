@@ -356,9 +356,6 @@ fn disjunctive_owner_shuffle_moves_only_the_announced_object() {
 }
 
 #[test]
-// The unrelated Etrata loss-condition gap is not a support claim here. A third
-// player keeps the source-owner instruction observable even if that gap eliminates
-// the damaged player; the targeted exile must still precede any elimination.
 fn etrata_shuffles_the_source_not_its_earlier_exile_target() {
     let mut scenario = GameScenario::new_n_player(3, 42);
     scenario.at_phase(Phase::PreCombatMain);
@@ -424,7 +421,7 @@ fn etrata_shuffles_the_source_not_its_earlier_exile_target() {
                 .events,
         );
     }
-    let exile = events
+    events
         .iter()
         .position(|event| {
             matches!(
@@ -438,18 +435,10 @@ fn etrata_shuffles_the_source_not_its_earlier_exile_target() {
             )
         })
         .expect("the targeted instruction exiles the victim");
-    if let Some(loss) = events.iter().position(|event| {
-        matches!(
-            event,
-            GameEvent::PlayerLost { player_id, reasons: _ } | GameEvent::PlayerEliminated { player_id }
-                if *player_id == P1
-        )
-    }) {
-        assert!(
-            exile < loss,
-            "targeted exile must precede any unrelated elimination"
-        );
-    }
+    assert!(!events.iter().any(|event| matches!(
+        event,
+        GameEvent::PlayerLost { .. } | GameEvent::PlayerEliminated { .. }
+    )));
     let state = runner.state();
     // CR 201.5 + CR 400.3: the named source is distinct from the earlier target,
     // and goes to its owner's library even under another player's control.
