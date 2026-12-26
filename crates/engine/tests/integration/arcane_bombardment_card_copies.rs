@@ -324,8 +324,8 @@ fn wizards_spellbook_casts_a_copy_from_exile_on_a_20() {
     assert_eq!(copies(&runner), []);
 }
 
-/// P0 leaves the game. The others go on, and no spell is cast. A copy that waited in exile ceases
-/// to exist at the next check of state-based actions (CR 704.5e).
+/// P0 leaves the game. The others go on, and no spell is cast. A copy that waited in exile leaves
+/// the game with P0, who owned it (CR 800.4a).
 fn concede_without_a_cast(runner: &mut GameRunner) {
     let conceded = runner.act(GameAction::Concede { player_id: P0 });
     let mut events = conceded.expect("concede").events;

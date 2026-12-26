@@ -101,9 +101,9 @@ pub fn resolve(
         _ => return Err(EffectError::MissingParam("CastCopyOfCard".to_string())),
     };
 
-    // CR 800.4a: the player left the game while choosing the copies, or while casting one of
-    // them. The rest of the instruction copies and casts nothing. Copies already made in exile
-    // cease to exist (CR 704.5e).
+    // CR 800.4b + CR 800.4d: a player who left the game while choosing the copies, or while
+    // casting one of them, casts no further copies, and no further copies are created for them.
+    // The copies they already owned left the game with them (CR 800.4a).
     if !crate::game::players::is_alive(state, ability.controller) {
         events.push(GameEvent::EffectResolved {
             kind: EffectKind::CastCopyOfCard,
