@@ -101,14 +101,31 @@ const turnedBack = (next: Game, previous: Game) => next.pendingUndoId !== previo
   || next.rewindCount !== previous.rewindCount
   || next.gameSessionGeneration !== previous.gameSessionGeneration;
 
+function* firstCopyAnnouncements(events: readonly GameEvent[]) {
+  const originals = new Set(beingCopied);
+  for (const event of events) {
+    if (event.type !== "SpellCopied" || originals.has(event.data.original_id)) continue;
+    originals.add(event.data.original_id);
+    yield event;
+  }
+}
+
+/** Copies eligible for temporary rows when a snapshot currently being presented commits. */
+export function incomingCopyIds(events: readonly GameEvent[]): ReadonlySet<ObjectId> {
+  const ids = new Set<ObjectId>();
+  for (const event of firstCopyAnnouncements(events)) {
+    if (!flown.has(event)) ids.add(event.data.object_id);
+  }
+  return ids;
+}
+
 useGameStore.subscribe((state, previous) => {
   if (turnedBack(state, previous)) {
     beingCopied.clear();
     clearArriving();
   }
   if (state.announcedEvents !== previous.announcedEvents) {
-    for (const event of state.announcedEvents ?? []) {
-      if (event.type !== "SpellCopied" || beingCopied.has(event.data.original_id)) continue;
+    for (const event of firstCopyAnnouncements(state.announcedEvents ?? [])) {
       beingCopied.add(event.data.original_id);
       // An update caught up on without its animations, as after a hidden tab, is not in `presentedEvents`.
       if (!document.hidden && state.presentedEvents?.has(event) && !shown.has(event)) shown.set(event, performance.now());
@@ -133,10 +150,10 @@ function newCopy(entryId: ObjectId): SpellCopied | null {
  * arrival replaces the usual entrance. When flights are disabled, a fresh copy
  * appears in place. Disabling flights, speed 0 or cancellation also ends a peel.
  */
-export function useCopyPeel(entryId: ObjectId, ref: RefObject<HTMLElement | null>, speed: number, allowFlight = true): boolean {
+export function useCopyPeel(entryId: ObjectId | null, ref: RefObject<HTMLElement | null>, speed: number, allowFlight = true): boolean {
   // Decided once, at the entry's first drawing: a later change of speed neither starts nor repeats a flight.
   const [first] = useState(() => {
-    const copy = newCopy(entryId);
+    const copy = entryId === null ? null : newCopy(entryId);
     return copy ? { copy, speed: allowFlight ? speed : 0, allowFlight } : null;
   });
   const flight = first && first.speed > 0 ? first : null;

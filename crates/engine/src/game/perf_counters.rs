@@ -301,6 +301,10 @@ pub struct PerfCounterSnapshot {
     /// validator. This is the one acceptance not proven to preserve the team
     /// requirement maximum.
     pub block_last_resort_offer_accepted: u64,
+    /// CR 732.2a: plays and answers the play trace recorded at an outermost action boundary.
+    pub play_trace_actions_recorded: u64,
+    /// CR 732.2a: replays the confirmer drove to decide a named span.
+    pub period_confirm_replays: u64,
 }
 
 /// Work at the copy-entry view seam, separate from AI baseline counters.
@@ -969,6 +973,8 @@ thread_local! {
         block_completion_search_exhaustions: 0,
         block_team_maximum_unproven: 0,
         block_last_resort_offer_accepted: 0,
+        play_trace_actions_recorded: 0,
+        period_confirm_replays: 0,
     }) };
     #[cfg(feature = "test-support")]
     static HOMOGENEOUS_TARGET_WALK_CACHE_COUNTERS: Cell<HomogeneousTargetWalkCacheCounters> = const {
@@ -1070,6 +1076,14 @@ thread_local! {
             applied: 0,
             settled: 0,
             recorded: 0,
+            slice_commands: 0,
+            reappended: 0,
+            folded: 0,
+            margins_read: 0,
+            crossings_read: 0,
+            pairs_tested: 0,
+            ledger_compares: 0,
+            balance_lookups: 0,
         })
     };
     #[cfg(feature = "test-support")]
@@ -1641,6 +1655,14 @@ pub fn snapshot() -> PerfCounterSnapshot {
     COUNTERS.with(|c| c.get())
 }
 
+pub(crate) fn record_play_trace_action() {
+    with_mut(|s| s.play_trace_actions_recorded += 1);
+}
+
+pub(crate) fn record_period_confirm_replay() {
+    with_mut(|s| s.period_confirm_replays += 1);
+}
+
 #[cfg(feature = "test-support")]
 pub fn homogeneous_target_walk_cache_snapshot() -> HomogeneousTargetWalkCacheCounters {
     HOMOGENEOUS_TARGET_WALK_CACHE_COUNTERS.with(Cell::get)
@@ -2183,6 +2205,22 @@ pub struct PeriodBatchCounters {
     pub settled: u64,
     /// Settle points a slice application recorded without settling.
     pub recorded: u64,
+    /// Commands a slice application applied, and summed commands a fold applied.
+    pub slice_commands: u64,
+    /// Kept entries a fold re-appended, the fold check's included.
+    pub reappended: u64,
+    /// Repetitions a take's commit folded.
+    pub folded: u64,
+    /// Watch margins a certification's sampler read, each start included.
+    pub margins_read: u64,
+    /// Watches a breakpoint read asked for their crossing.
+    pub crossings_read: u64,
+    /// Offset pairs those crossings were tested over, one count per pair a read iterates.
+    pub pairs_tested: u64,
+    /// Counter-added ledger entries an insertion compared its record with.
+    pub ledger_compares: u64,
+    /// Growth balances a certification's accumulation or lookup examined; a keyed access counts one.
+    pub balance_lookups: u64,
 }
 
 #[cfg(feature = "test-support")]
@@ -2194,6 +2232,14 @@ impl PeriodBatchCounters {
             applied: self.applied - earlier.applied,
             settled: self.settled - earlier.settled,
             recorded: self.recorded - earlier.recorded,
+            slice_commands: self.slice_commands - earlier.slice_commands,
+            reappended: self.reappended - earlier.reappended,
+            folded: self.folded - earlier.folded,
+            margins_read: self.margins_read - earlier.margins_read,
+            crossings_read: self.crossings_read - earlier.crossings_read,
+            pairs_tested: self.pairs_tested - earlier.pairs_tested,
+            ledger_compares: self.ledger_compares - earlier.ledger_compares,
+            balance_lookups: self.balance_lookups - earlier.balance_lookups,
         }
     }
 }

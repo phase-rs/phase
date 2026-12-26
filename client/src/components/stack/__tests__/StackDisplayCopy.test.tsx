@@ -825,6 +825,38 @@ describe("Twinning Staff copies joining Train of Thought's existing copies", () 
     }
   });
 
+  it("keeps the resolving spell's slot for an announced copy that needs its own row", async () => {
+    const bolt = spellEntry(BOLT, LIGHTNING_BOLT_CARD, { Player: 1 }, 1);
+    const first = spellEntry(COPY, LIGHTNING_BOLT_CARD, { Player: 1 }, 1);
+    const resolving = spellEntry(REVERBERATE, REVERBERATE_CARD, { Object: COPY }, 2);
+    const objects = [boltObject(BOLT), boltObject(COPY, { is_token: true })];
+    await receive(gameState([bolt, first, resolving], [...objects, reverberateObject(REVERBERATE)]));
+    render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+    const panel = screen.getByTestId("stack-panel");
+    const rect = vi.spyOn(panel, "getBoundingClientRect").mockReturnValue(new DOMRect(200, 100, 240, 400));
+    const arriving = spellEntry(SECOND_COPY, LIGHTNING_BOLT_CARD, { Player: 1 }, 1);
+    const next = snapshot(gameState(
+      [bolt, first, arriving], [...objects, boltObject(SECOND_COPY, { is_token: true })], {},
+      [group(BOLT, BOLT), group(COPY, COPY, SECOND_COPY)],
+    ));
+    const announcement = copied(SECOND_COPY, LIGHTNING_BOLT_CARD, COPY);
+    const resolve: GameEvent = { type: "ZoneChanged", data: { object_id: REVERBERATE, from: "Stack", to: "Graveyard" } };
+    try {
+      act(() => {
+        const animation = useAnimationStore.getState();
+        animation.setAnimationNewState(next.state, undefined, [resolve, announcement]);
+        animation.enqueueSteps([{ effects: [{ event: resolve, duration: 0, boardFlightPacing: 1 }], duration: 0 }], next.seq);
+      });
+      expect(stackSlideWaitMs(useAnimationStore.getState().activeStep!)).toBe(0);
+      act(() => useAnimationStore.getState().clearQueue());
+      await receive(next.state, [announcement]);
+      expect(cardAt(SECOND_COPY)).toHaveAttribute("data-copy-peel", "waiting");
+      expect(within(cardAt(SECOND_COPY)).getByTestId("stack-next-badge")).toBeInTheDocument();
+    } finally {
+      rect.mockRestore();
+    }
+  });
+
   it("keeps two rows reserved when the lower copy lands during the upper copy's battlefield resolution", async () => {
     const original: GameObject = { ...bears, zone: "Stack" };
     const lower = { ...original, id: COPY, is_token: true };
