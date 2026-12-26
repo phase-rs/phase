@@ -1,5 +1,5 @@
 import { Color, type Points, Scene } from "three";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { EffectHost } from "../cardVfxScene.ts";
 import { createLandingDust, dustColor, landingDustKind } from "../landingDust.ts";
@@ -14,6 +14,10 @@ function host(): EffectHost {
 }
 
 const POSE = { x: 300, y: 400, w: 63, h: 88, angleDeg: 0 };
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 describe("landing dust", () => {
   it("V4-4: plain dust for no colour, tinted toward the card's colours otherwise", () => {
@@ -69,25 +73,31 @@ describe("landing dust", () => {
   it("samples the dust around the landing footprint with outward velocities", () => {
     const effectHost = host();
     const pose = { x: 300, y: 400, w: 120, h: 90, angleDeg: 0 };
-    createLandingDust(effectHost, pose, null, 1, 1, 150);
+    const perimeter = 2 * (pose.w + pose.h);
+    // One interior point per edge, in perimeter order, each off its edge's
+    // midpoint with the spread pointing further away from the centre.
+    const samples = [
+      { s: pose.w * 0.75, x: pose.w / 4, y: pose.h / 2, nx: 0, ny: 1, spread: 5 / 6 },
+      { s: pose.w + pose.h * 0.25, x: pose.w / 2, y: pose.h / 4, nx: 1, ny: 0, spread: 1 / 6 },
+      { s: pose.w + pose.h + pose.w * 0.75, x: -pose.w / 4, y: -pose.h / 2, nx: 0, ny: -1, spread: 5 / 6 },
+      { s: pose.w * 2 + pose.h + pose.h * 0.25, x: -pose.w / 2, y: -pose.h / 4, nx: -1, ny: 0, spread: 1 / 6 },
+    ];
+    // Per speck: perimeter position, speed, spread, life, size.
+    const random = samples.flatMap(({ s, spread }) => [s / perimeter, 0.5, spread, 0.5, 0.5]);
+    vi.spyOn(Math, "random").mockImplementation(() => {
+      const value = random.shift();
+      if (value === undefined) throw new Error("more random values drawn than sampled");
+      return value;
+    });
+    createLandingDust(effectHost, pose, null, 1, 1, samples.length);
     const points = effectHost.scene.getObjectByName("landing-dust") as Points;
     const positions = points.geometry.getAttribute("position");
     const velocities = points.geometry.getAttribute("aVel");
-    const xs: number[] = [];
-    const ys: number[] = [];
-    for (let i = 0; i < positions.count; i += 1) {
-      const x = positions.getX(i);
-      const y = -positions.getY(i);
-      xs.push(x);
-      ys.push(y);
-      expect(Math.abs(x - pose.x)).toBeLessThanOrEqual(pose.w / 2 + 1e-6);
-      expect(Math.abs(y - pose.y)).toBeLessThanOrEqual(pose.h / 2 + 1e-6);
-      expect(Math.hypot(velocities.getX(i), velocities.getY(i))).toBeGreaterThan(0);
-      const dx = x - pose.x;
-      const dy = positions.getY(i) + pose.y;
-      expect(velocities.getX(i) * dx > 0 || velocities.getY(i) * dy > 0).toBe(true);
-    }
-    expect(Math.max(...xs) - Math.min(...xs)).toBeGreaterThan(pose.w * 0.9);
-    expect(Math.max(...ys) - Math.min(...ys)).toBeGreaterThan(pose.h * 0.9);
+    expect(positions.count).toBe(samples.length);
+    samples.forEach(({ x, y, nx, ny }, i) => {
+      expect(positions.getX(i)).toBeCloseTo(pose.x + x, 6);
+      expect(positions.getY(i)).toBeCloseTo(-pose.y + y, 6);
+      expect(velocities.getX(i) * nx + velocities.getY(i) * ny).toBeGreaterThan(0);
+    });
   });
 });

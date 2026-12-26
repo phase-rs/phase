@@ -235,6 +235,12 @@ it("fades a committed resolve-spell board flight to 0.7 scale with no press, tou
   const duration = boardFlightMs("resolve-spell");
   const mesh = card(harness.host);
   harness.frame(0);
+  // A quarter of the way, eased progress is 0.15625 and linear would be 0.25.
+  const quarter = 0.15625;
+  harness.frame(duration / 4);
+  expect(mesh.material.uniforms.uAlpha.value).toBeCloseTo(1 - quarter, 6);
+  expect(mesh.scale.x).toBeCloseTo((FROM.w + (TO.w - FROM.w) * quarter) * (1 - 0.3 * quarter), 4);
+  expect(mesh.scale.y).toBeCloseTo((FROM.h + (TO.h - FROM.h) * quarter) * (1 - 0.3 * quarter), 4);
   harness.frame(duration / 2);
   expect(harness.touchdowns).toEqual([]);
   expect(harness.releases).toEqual([]);
@@ -266,6 +272,9 @@ it("flies a committed cast board flight on the smoothstep with its swell, no tou
   const duration = boardFlightMs("cast");
   const mesh = card(harness.host);
   harness.frame(0);
+  // A quarter of the way, eased progress is 0.15625 and linear would be 0.25.
+  harness.frame(duration / 4);
+  expect(mesh.position.x).toBeCloseTo(FROM.x + (TO.x - FROM.x) * 0.15625, 6);
   harness.frame(duration / 2);
   expect(harness.touchdowns).toEqual([]);
   expect(mesh.position.x).toBeCloseTo(FROM.x + (TO.x - FROM.x) * 0.5, 6);
