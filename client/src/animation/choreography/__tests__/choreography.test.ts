@@ -2149,7 +2149,9 @@ describe("resolving permanent arrival cue", () => {
     { count: 2, stepMs: 500 },
     { count: 1, stepMs: 0, activation: "visible" },
     { count: 1, stepMs: 0, activation: "hidden" },
-  ])("sets grow eligibility for $count board arrivals in a $stepMs ms step (activation: $activation)", ({ count, stepMs, activation }) => {
+    { count: 1, stepMs: 0, otherArrival: "Graveyard" },
+    { count: 1, stepMs: 0, otherArrival: "Token" },
+  ])("sets grow eligibility for $count board arrivals in a $stepMs ms step (activation: $activation, other arrival: $otherArrival)", ({ count, stepMs, activation, otherArrival }) => {
     useGameStore.setState({ lastCommittedSeq: 0 });
     const ids = Array.from({ length: count }, (_, index) => X + index);
     const pre = gameState(...ids.map((id) => llanowar(id, "Hand", 1)));
@@ -2159,6 +2161,17 @@ describe("resolving permanent arrival cue", () => {
       data: { object_id: id, from: "Hand", to: "Battlefield", record: { entered_incarnation: 2 } },
     }));
     const effects = events.map(effectFor);
+    if (otherArrival) {
+      const id = X + 20;
+      post.objects[id] = otherArrival === "Token"
+        ? buildGameObject({ id, zone: "Battlefield", name: "Soldier", is_token: true })
+        : llanowar(id, "Battlefield", 2);
+      const event: GameEvent = otherArrival === "Token"
+        ? { type: "TokenCreated", data: { object_id: id, name: "Soldier", source_id: X } }
+        : { type: "ZoneChanged", data: { object_id: id, from: "Graveyard", to: "Battlefield", record: { entered_incarnation: 2 } } };
+      events.push(event);
+      effects.push(effectFor(event));
+    }
     if (activation) {
       const source = buildGameObject({
         id: X + 10, name: "Shivan Dragon", zone: "Battlefield", incarnation: 1, display_visible_to_viewer: true,
@@ -2219,7 +2232,7 @@ describe("resolving permanent arrival cue", () => {
     expect(copies).toHaveLength(activation === "visible" ? 1 : 0);
     expect(spawnCastArc.mock.calls.filter(([, mode]) => mode === "resolve-permanent")
       .map(([, , , board]) => board.timing?.skipGrow === true))
-      .toEqual(ids.map(() => count > 1 || activation === "visible"));
+      .toEqual(ids.map(() => count > 1 || activation === "visible" || otherArrival !== undefined));
   });
 
   it("gives an arrival past the batch cap a landing press without travel", () => {
@@ -2261,14 +2274,17 @@ describe("resolving permanent arrival cue", () => {
     takeCardLanding(overflowId, 2, useGameStore.getState().gameSessionGeneration, 5, surface);
     expect(animate).toHaveBeenCalledTimes(1);
     expect(animate).toHaveBeenCalledWith(
-      [{ scale: "1 1" }, { scale: "1.012 0.98", offset: 0.5 }, { scale: "1 1" }],
+      [{ scale: "1 1" }, { scale: "1.012 0.98" }, { scale: "1 1" }],
       expect.objectContaining({ easing: "linear" }),
     );
     expect(spawnCastArc).not.toHaveBeenCalled();
     cancelPresentationTails();
   });
 
-  it("flashes an arrival past the batch cap when motion is reduced", () => {
+  it.each([
+    { label: "reduced motion", reduceMotion: true, vfxQuality: "full" as const },
+    { label: "minimal quality", reduceMotion: false, vfxQuality: "minimal" as const },
+  ])("flashes an arrival past the batch cap with $label", ({ reduceMotion, vfxQuality }) => {
     useGameStore.setState({ lastCommittedSeq: 0 });
     const ids = Array.from({ length: FLIGHT_BATCH_MAX + 1 }, (_, index) => 200 + index);
     const overflowId = ids[FLIGHT_BATCH_MAX];
@@ -2279,11 +2295,11 @@ describe("resolving permanent arrival cue", () => {
       type: "ZoneChanged",
       data: { object_id: id, from: "Stack", to: "Battlefield", record: { entered_incarnation: 2 } },
     }));
-    const effects = events.map((event) => ({ ...effectFor(event), boardFlightPacing: 0 }));
+    const effects = events.map((event) => ({ ...effectFor(event), boardFlightPacing: reduceMotion ? 0 : 1 }));
     const spawnCastArc = vi.fn<ClassicPresenter["spawnCastArc"]>();
     const context: ChoreographyContext = {
       stepEffects: effects, owningStepMs: 500, snapshotSeq: 5, pace: 1,
-      vfxQuality: "full", reduceMotion: true,
+      vfxQuality, reduceMotion,
       classic: { ...recordingClassic([]), spawnCastArc },
       cardVfx: createCardVfxPresenter(() => null),
     };

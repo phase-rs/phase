@@ -56,7 +56,6 @@ import {
 import { type CounterRippleParams, counterRippleKind, createCounterRipple } from "./counterRipple.ts";
 import { createExileDissolve, type ExileDissolveParams, exileDissolveKind } from "./exileDissolve.ts";
 import { createLandingDust, landingDustKind } from "./landingDust.ts";
-import { landingSpecFor } from "../../../animation/landingSpec.ts";
 import { createQuietTurns, type QuietTurns } from "./quietTurns.ts";
 
 /** One running effect. `update` draws a frame and returns whether it is still
@@ -527,8 +526,7 @@ class CardVfxSceneRuntime implements CardVfxScene, EffectHost {
       previous.dispose(true);
     }
     const dusty = request.route.to === "Battlefield" && request.tier === "full";
-    const legacyLanding = request.board?.timing?.skipGrow === true;
-    const dustAtTouchdown = request.board?.mode === "resolve-permanent" && !legacyLanding;
+    const dustAtTouchdown = request.board?.mode === "resolve-permanent" && !request.board.timing?.skipGrow;
     const kickUpDust = (specks?: number) => this.add(
       createLandingDust(this, flight.currentState(), landingColors, request.pace, this.pixelRatio, specks),
     );
@@ -538,18 +536,12 @@ class CardVfxSceneRuntime implements CardVfxScene, EffectHost {
       back: this.backTexture,
       startBack,
       endBack,
-      // A board flight raises its dust as it touches down, any other as it is released.
+      // A solo board landing raises weighted dust at touchdown. Other flights raise ordinary dust at release.
       onTouchdown: (landing) => {
         if (dusty && landing.dust) kickUpDust(landing.specks);
       },
       onRelease: (reason) => {
-        if (reason === "land" && dusty && !dustAtTouchdown) {
-          if (legacyLanding) kickUpDust();
-          else {
-            const landing = landingSpecFor(objectId);
-            if (landing.dust) kickUpDust(landing.specks);
-          }
-        }
+        if (reason === "land" && dusty && !dustAtTouchdown) kickUpDust();
         request.onRelease(reason);
       },
     });

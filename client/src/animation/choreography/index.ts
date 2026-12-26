@@ -120,12 +120,17 @@ const drawHandsByStep = new WeakMap<readonly StepEffect[], Map<number, ReadonlyM
 
 /** A step with multiple board flights uses ordinary travel, including staggered flights. */
 function hasOtherBoardFlight(
-  current: AnimationEvent, context: ChoreographyContext, specContext: Parameters<typeof cardFlightSpecFor>[1],
+  current: Extract<AnimationEvent, { type: "ZoneChanged" }>, context: ChoreographyContext,
+  specContext: Parameters<typeof cardFlightSpecFor>[1],
 ): boolean {
   return context.stepEffects.some((effect) => {
     const { event, boardFlightPacing } = effect;
     if (event === current) return false;
     if (event.type === "AbilityActivated") return hasActivationCopy(effect, context, specContext.pre, specContext.post);
+    if (event.type === "TokenCreated") {
+      return event.data.object_id !== current.data.object_id
+        && specContext.post?.objects[event.data.object_id]?.zone === "Battlefield";
+    }
     if (event.type === "ZoneChanged" && event.data.to === "Battlefield") {
       const object = specContext.post?.objects[event.data.object_id];
       const incarnation = event.data.record?.entered_incarnation;

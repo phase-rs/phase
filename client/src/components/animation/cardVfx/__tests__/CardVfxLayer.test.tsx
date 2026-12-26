@@ -1249,11 +1249,10 @@ describe("CardVfxLayer present contract", () => {
     }
     expect(veiled(X)).toBe(false);
 
-    // The mana value is absent, so the default landing raises 70 specks.
     expect(dustRenders().length > 0).toBe(dusty);
     if (dusty) {
       expect(dustClouds()).toBe(1);
-      expect(dustSpecks()).toBe(70);
+      expect(dustSpecks()).toBe(110);
     }
     // One landing, one dust cloud; it clears itself and the loop goes idle.
     for (const call of dustRenders()) {
@@ -1866,13 +1865,13 @@ describe("CardVfxLayer landing dust", () => {
   // Frames from a flight's first drawn frame (elapsed 0) to its touchdown and release.
   const TOUCHDOWN_FRAME = Math.ceil(BOARD_LAND_MS / FRAME_MS);
   const RELEASE_FRAME = Math.ceil((BOARD_LAND_MS + BOARD_LAND_PRESS_MS) / FRAME_MS);
-  type Arrival = { kind: "library" | "token" | "effect-put"; route: CardFlightRoute; name: string; manaValue: number; specks: number };
+  type Arrival = { kind: "library" | "token" | "effect-put"; route: CardFlightRoute; name: string; manaValue: number };
   const ARRIVALS: Arrival[] = [
     // Colossal Dreadmaw — {4}{G}{G}. Raise the Alarm's Soldier token is a 1/1 with mana value 0.
-    { kind: "library", route: { from: "Library", to: "Battlefield", ownerId: 0 }, name: "Colossal Dreadmaw", manaValue: 6, specks: 150 },
-    { kind: "token", route: { from: "Stack", to: "Battlefield", ownerId: 0 }, name: "Soldier", manaValue: 0, specks: 70 },
+    { kind: "library", route: { from: "Library", to: "Battlefield", ownerId: 0 }, name: "Colossal Dreadmaw", manaValue: 6 },
+    { kind: "token", route: { from: "Stack", to: "Battlefield", ownerId: 0 }, name: "Soldier", manaValue: 0 },
     // Hill Giant — {3}{R}. An effect puts it onto the battlefield from exile.
-    { kind: "effect-put", route: { from: "Exile", to: "Battlefield", ownerId: 0 }, name: "Hill Giant", manaValue: 4, specks: 110 },
+    { kind: "effect-put", route: { from: "Exile", to: "Battlefield", ownerId: 0 }, name: "Hill Giant", manaValue: 4 },
   ];
 
   function seedTable(
@@ -1995,6 +1994,49 @@ describe("CardVfxLayer landing dust", () => {
     expect(dustClouds()).toBe(count);
   });
 
+  it.each([1, 2])("raises 110 specks per release when %i creatures return from the graveyard", async (count) => {
+    const cards = [
+      { id: X, name: "Colossal Dreadmaw", manaValue: 6 },
+      { id: Y, name: "Centaur Courser", manaValue: 3 },
+    ].slice(0, count);
+    useGameStore.setState({
+      gameState: buildGameState({
+        players: buildPlayers([0, 1]),
+        objects: buildObjectMap(...cards.map(({ id, name }) => gameObjectFactory.withId(id).named(name).controlledBy(0).build())),
+        derived: { mana_values: Object.fromEntries(cards.map(({ id, manaValue }) => [id, manaValue])) },
+      }),
+    });
+    const { present } = await readyLayer();
+    const route: CardFlightRoute = { from: "Graveyard", to: "Battlefield", ownerId: 0 };
+    const fallbacks = cards.map(({ id, name }, index) => {
+      anchor({ "data-zone-fan-card": "Graveyard", "data-object-id": String(id) }, 40 + index * 80, 600);
+      addFace(anchor({ "data-permanent-card": String(id) }, 300 + index * 80, 400));
+      return present(spec(id, route, { startFace: face(id, name), endFace: face(id, name) }));
+    });
+    commitEngine();
+    await frames(1);
+    await act(async () => {
+      for (const { name } of cards) {
+        const loaders = faceLoaders(name);
+        expect(loaders.length).toBeGreaterThan(0);
+        for (const loader of loaders) fireEvent.load(loader);
+      }
+    });
+    await advance(RESOLVE_FLIGHT_MS + 3 * FRAME_MS);
+    expect(cards.every(({ id }) => veiled(id))).toBe(true);
+
+    for (let i = 0; i < 20 && cards.every(({ id }) => veiled(id)); i += 1) {
+      expect(noDustSeen()).toBe(true);
+      await frames(1);
+    }
+    for (const { id } of cards) expect(veiled(id)).toBe(false);
+    for (const fallback of fallbacks) expect(fallback).not.toHaveBeenCalled();
+    expect(visibleDust(last(calls("render"))).map(({ object }) =>
+      (object as Points).geometry.getAttribute("position").count,
+    )).toEqual(cards.map(() => 110));
+    expect(dustClouds()).toBe(count);
+  });
+
   it.each([
     [3, 70, "Centaur Courser"],
     [4, 110, "Hill Giant"],
@@ -2043,7 +2085,7 @@ describe("CardVfxLayer landing dust", () => {
   });
 
   it.each(ARRIVALS)(
-    "gives a $kind arrival on a 4:3 art-crop tile one dust cloud of its mana value's size on the first unveiled frame",
+    "gives a $kind arrival on a 4:3 art-crop tile ordinary dust on the first unveiled frame",
     async (arrival) => {
       const split = document.createElement("div");
       split.setAttribute("data-split-seats", "");
@@ -2070,9 +2112,9 @@ describe("CardVfxLayer landing dust", () => {
       }
       expect(veiled(X)).toBe(false);
       expect(classic).not.toHaveBeenCalled();
-      // The first unveiled frame raises exactly one cloud of the card's weight.
+      // The first unveiled frame raises exactly one ordinary cloud.
       expect(dustRenders().length).toBeGreaterThan(0);
-      expect(dustSpecks()).toBe(arrival.specks);
+      expect(dustSpecks()).toBe(110);
       expect(dustClouds()).toBe(1);
       const footprint = dustFootprint();
       expect(Math.abs(footprint.x - 360)).toBeLessThan(35);
@@ -2202,7 +2244,7 @@ describe("CardVfxLayer landing dust", () => {
   }
 
   it.each(ARRIVALS)(
-    "gives a $kind arrival on the viewer's own board its mana value's dust",
+    "gives a $kind arrival on the viewer's own board ordinary dust at release",
     async (arrival) => {
       const split = document.createElement("div");
       split.setAttribute("data-split-seats", "");
@@ -2227,13 +2269,13 @@ describe("CardVfxLayer landing dust", () => {
       }
       expect(veiled(X)).toBe(false);
       expect(classic).not.toHaveBeenCalled();
-      expect(dustSpecks()).toBe(arrival.specks);
+      expect(dustSpecks()).toBe(110);
       expect(dustClouds()).toBe(1);
     },
   );
 
   it.each(ARRIVALS)(
-    "raises no dust for a $kind arrival in a split opponent row",
+    "raises ordinary dust at release for a $kind arrival in a split opponent row",
     async (arrival) => {
       const split = document.createElement("div");
       split.setAttribute("data-split-seats", "");
@@ -2275,7 +2317,8 @@ describe("CardVfxLayer landing dust", () => {
       const arrived = last(flightRenders())?.children?.find((child) => child.name === "card-flight");
       expect(arrived?.position[0]).toBeCloseTo(331.5, 1);
       expect(arrived?.position[1]).toBeCloseTo(-444, 1);
-      expect(noDustSeen()).toBe(true);
+      expect(dustSpecks()).toBe(110);
+      expect(dustClouds()).toBe(1);
     },
   );
 });
