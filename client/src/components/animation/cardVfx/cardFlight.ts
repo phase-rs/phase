@@ -21,7 +21,7 @@ import {
 
 import type { ObjectId } from "../../../adapter/types.ts";
 import type { VfxQuality } from "../../../animation/types.ts";
-import { boardFlightFrame, boardFlightMs, boardFlightWashAmount, BOARD_LAND_PRESS_MS, type BoardFlightWash } from "../../../animation/boardMotion.ts";
+import { boardFlightFinished, boardFlightFrame, boardFlightMs, boardFlightWashAmount, BOARD_LAND_PRESS_MS, type BoardFlightWash } from "../../../animation/boardMotion.ts";
 import { DRAW_FLIGHT_MS, FAN_SETTLE_MAX_MS } from "../../../animation/cardFlightTiming.ts";
 import {
   DRAW_RETARGET_MS,
@@ -660,7 +660,7 @@ class CardFlightEffect implements CardFlight {
       quaternion: planar.clone().multiply(new Quaternion().setFromAxisAngle(Y_AXIS, flip)),
     };
     this.state = frame;
-    if (elapsed >= duration + pressMs) {
+    if (boardFlightFinished(elapsed, duration, pressMs)) {
       // Release the commit owner's veil at landing, before dispose or any later reveal.
       this.release("land", { kind: "fading", startMs: nowMs, durationMs: 0, frame });
       return false;

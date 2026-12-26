@@ -5,8 +5,10 @@ import { motion } from "framer-motion";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { CardType, GameEvent, GameObject, GameState, ManaCost, ObjectId, Zone } from "../../../adapter/types.ts";
+import { BOARD_LAND_MS, BOARD_LAND_PRESS_MS } from "../../../animation/boardMotion.ts";
 import { clearCardLandings, rememberCardLanding, takeCardLanding } from "../../../animation/cardLanding.ts";
 import { normalizeEvents } from "../../../animation/eventNormalizer.ts";
+import { GAME_Z } from "../../../constants/ui.ts";
 import { useCardImage } from "../../../hooks/useCardImage.ts";
 import { flightVeilCovers, useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
@@ -279,7 +281,7 @@ async function board(before: GameState, shown = 1, layout: Layout = {}, attachFi
   act(() => { useGameStore.setState({ gameState: before, events: [], eventsPresented: false }); });
   const view = render(
     <>
-      <Board shown={shown} {...layout} />
+      <div data-flex-zone="battlefield"><Board shown={shown} {...layout} /></div>
       {attachFirst ? <><AttachLayer /><CardTurnLayer /></> : <><CardTurnLayer /><AttachLayer /></>}
     </>,
   );
@@ -470,6 +472,49 @@ describe("AttachLayer", () => {
     expect(copy().querySelector(".card-attach-face")).not.toBeNull();
   });
 
+  it("hands off from the opaque stack card to the art tile on the board landing clock", async () => {
+    await enchant();
+    const handoff = BOARD_LAND_MS + BOARD_LAND_PRESS_MS;
+    for (let elapsed = 0; elapsed < handoff; elapsed += 16) {
+      const card = copy();
+      expect(card.style.opacity).toBe("1");
+      expect(card.querySelector<HTMLElement>(".card-attach-whole")?.style.opacity).toBe("1");
+      expect(card.querySelector<HTMLElement>(".card-attach-face")?.style.opacity).toBe("0");
+      await pass(16);
+    }
+    expect(copy().style.opacity).toBe("1");
+    expect(copy().querySelector<HTMLElement>(".card-attach-whole")?.style.opacity).toBe("0");
+    expect(copy().querySelector<HTMLElement>(".card-attach-face")?.style.opacity).toBe("1");
+  });
+
+  it("flies from the stack above Hill Giant and sinks behind the host on the same layer", async () => {
+    await board(casting());
+    stackEntry("box:310,275,100,140");
+    commit(enchanted(), RESOLVES);
+    await loadImages();
+    await pass(16);
+
+    const layer = drawn()[0];
+    expect(clips(layer)).toBe("");
+    expect(layer.parentElement).toBe(tile(GIANT).parentElement);
+    expect(layer.style.zIndex).toBe(String(GAME_Z.boardOverlay));
+
+    await pass(192);
+    expect(drawn()).toEqual([layer]);
+    expect(clips(layer)).toBe("");
+    expect(seen()).toBe(false);
+
+    await pass(512);
+    expect(drawn()).toContain(layer);
+    expect(layer.style.zIndex).toBe(String(GAME_Z.boardOverlay));
+    expect(clips(layer)).toContain("M 106 300");
+    expect(seen()).toBe(false);
+
+    await pass(128);
+    expect(layers()).toHaveLength(0);
+    expect(seen()).toBe(true);
+  });
+
   it("starts an Equipment at its own tile, in its tile's look", async () => {
     await equip();
 
@@ -494,7 +539,7 @@ describe("AttachLayer", () => {
     expect(tile(BEARS).contains(glows()[0])).toBe(true);
   });
 
-  it("shows an Aura in front of its immediate host and travels behind the outer tile", async () => {
+  it("flies above the outer tile and shows an Aura in front of its immediate host", async () => {
     const equipment = card(SECOND, SPLITTER, on(BEARS));
     await board(table(equipment, card(CARD, PRODUCTION, { zone: "Stack" })));
     stackEntry();
@@ -504,7 +549,7 @@ describe("AttachLayer", () => {
     ), [entered("Stack"), attached(SECOND)]);
     await loadImages();
     await pass(16);
-    expect(clips(drawn()[0])).toContain("M 106 300");
+    expect(clips(drawn()[0])).toBe("");
 
     await pass(500);
     const { left, top, width, height } = tile(SECOND).getBoundingClientRect();
@@ -599,6 +644,8 @@ describe("AttachLayer", () => {
     expect(whole()).toBeNull();
     expectCentre([182, 445]);
     expect(copy().style.opacity).toBe("0");
+    await pass(16);
+    expect(copy().querySelector<HTMLElement>(".card-attach-face")?.style.opacity).toBe("1");
   });
 
   it("lands at the deadline without the tile's picture", async () => {
@@ -711,12 +758,16 @@ describe("AttachLayer", () => {
     await loadImages(tile(SECOND));
     await pass(16);
     expect(auraLayer.style.visibility).toBe("visible");
-    expect(clips(auraLayer)).toContain("M 106 300");
-    expect(clips(auraLayer)).not.toContain("M 230 365");
+    expect(clips(auraLayer)).toBe("");
 
     await pass(900);
     expect(seen(SECOND)).toBe(true);
     expect(seen()).toBe(false);
+    expect(auraLayer.style.visibility).toBe("visible");
+    expect(clips(auraLayer)).toBe("");
+
+    await loadImages(tile());
+    await pass(352);
     expect(auraLayer.style.visibility).toBe("visible");
     expect(clips(auraLayer)).toContain("M 230 365");
   });

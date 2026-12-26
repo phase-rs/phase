@@ -3,6 +3,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import type { GameEvent, GameObject, GameState, ObjectId, Zone } from "../../adapter/types.ts";
+import { BOARD_LAND_MS, BOARD_LAND_PRESS_MS, boardFlightFinished } from "../../animation/boardMotion.ts";
 import {
   ATTACH_BELOW_MS,
   ATTACH_END_MS,
@@ -56,6 +57,7 @@ import {
   type TilePart,
 } from "../../animation/tileShape.ts";
 import { PT_GLOW_STEP_MS, type StepEffect } from "../../animation/types.ts";
+import { GAME_Z } from "../../constants/ui.ts";
 import { useAnimationStore, type HeldPT } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
@@ -72,6 +74,7 @@ import {
 
 /** Cards the copy passes behind, whatever they do to each other. */
 const OTHER_CARDS = "[data-permanent-card], [data-hand-card], [data-library-pile], [data-stack-entry]";
+const HAND_CARDS = "[data-hand-card]";
 /** How far a card's badges may reach past it. */
 const BADGE_REACH_PX = 24;
 const CARD_RADIUS_SHARE = 0.047;
@@ -119,6 +122,7 @@ interface Move extends TileOwner {
   arrives?: Payoff;
   /** Where the card visibly came from. Without it, it only rises at its host. */
   from: CardPose | null;
+  fromStack: boolean;
   /** The face the attached tile will paint. */
   face: string;
   pace: number;
@@ -161,7 +165,7 @@ function pictureTwice(tile: HTMLElement): [DetachedTileCopy, DetachedTileCopy] {
   return [art, { ...art, node: cloneTileCopy(art.node) }];
 }
 
-function openMover(): Mover {
+function openMover(board?: HTMLElement): Mover {
   const root = document.createElement("div");
   root.className = "card-attach-layer";
   root.setAttribute("aria-hidden", "true");
@@ -171,7 +175,17 @@ function openMover(): Mover {
   content.className = "card-attach-content";
   card.append(content);
   root.append(card);
-  document.body.append(root);
+  if (board) {
+    root.style.zIndex = String(GAME_Z.boardOverlay);
+    // The board column contains fixed descendants. Keep the clip and the card
+    // in viewport coordinates even when the column starts away from (0, 0).
+    const column = board.closest("[data-game-board-column]")?.getBoundingClientRect();
+    if (column) {
+      root.style.left = `${-column.left}px`;
+      root.style.top = `${-column.top}px`;
+    }
+  }
+  (board ?? document.body).append(root);
   return { root, card, content };
 }
 
@@ -237,6 +251,10 @@ export function AttachLayer() {
         host.remove();
       }
       move.whole = undefined;
+      if (move.fromStack) {
+        if (move.behind.face) move.behind.face.style.opacity = "1";
+        if (move.front.face) move.front.face.style.opacity = "1";
+      }
       sync();
     };
     /** Shows the creature's new power and toughness, with their number and glow unless they are out of date. */
@@ -359,9 +377,9 @@ export function AttachLayer() {
       }
     };
     /** What of the cards around `at` the copy must stay behind. */
-    const addCoverAround = (shapes: Shape[], move: Move, host: HTMLElement, at: AttachPose) => {
+    const addCoverAround = (shapes: Shape[], move: Move, host: HTMLElement, at: AttachPose, cards: string) => {
       const id = String(move.id);
-      for (const card of document.querySelectorAll<HTMLElement>(OTHER_CARDS)) {
+      for (const card of document.querySelectorAll<HTMLElement>(cards)) {
         // What hangs on another card is among that card's own parts.
         if (host.contains(card) || card.parentElement?.closest("[data-permanent-card]")
           || card.dataset.stackEntry === id) continue;
@@ -378,10 +396,10 @@ export function AttachLayer() {
       }
     };
 
-    const clipFor = (move: Move, outer: HTMLElement, pose: AttachPose, width: number, height: number, host?: TileBox) => {
+    const clipFor = (move: Move, outer: HTMLElement, pose: AttachPose, width: number, height: number, host?: TileBox, cards = OTHER_CARDS) => {
       const cover: Shape[] = [];
       if (host) addCardShapes(cover, move, outer, host);
-      addCoverAround(cover, move, outer, pose);
+      addCoverAround(cover, move, outer, pose, cards);
       // Include the whole card, its shadow and the parts around the tile.
       const reach = Math.max(pose.w, (pose.w * height) / width) * 1.2 + CLIP_MARGIN_PX;
       return cutAround(pose, reach, cover);
@@ -414,10 +432,11 @@ export function AttachLayer() {
         face.className = "card-attach-face";
         face.style.width = `${width}px`;
         face.style.height = `${height}px`;
+        if (move.fromStack && move.whole) face.style.opacity = "0";
         face.append(node);
         mover.face?.remove();
         mover.face = face;
-        // Under the whole card, which fades to show it.
+        // Under the whole card until the picture changes.
         mover.content.prepend(face);
       }
     };
@@ -426,8 +445,8 @@ export function AttachLayer() {
     const advance = (move: Move, now: number) => {
       const passed = move.last === undefined ? 0 : (now - move.last) / move.pace;
       move.last = now;
-      if (!move.full && move.whole && move.art && move.clock >= ATTACH_FADE_FROM_MS) move.faded += passed;
-      const waits = !move.full && (move.whole ? move.faded < ATTACH_FADE_MS : !move.art);
+      if (!move.fromStack && !move.full && move.whole && move.art && move.clock >= ATTACH_FADE_FROM_MS) move.faded += passed;
+      const waits = !move.full && (!move.art || (!move.fromStack && move.whole && move.faded < ATTACH_FADE_MS));
       const next = move.clock + passed;
       move.clock = Math.min(waits ? ATTACH_BELOW_MS : ATTACH_END_MS, next);
     };
@@ -477,8 +496,13 @@ export function AttachLayer() {
       // The untransformed compositor layer covers the larger endpoint at native
       // resolution. Grow it only if live board geometry needs a larger backing.
       const rasterWidth = Math.max(move.rasterWidth ?? 0, width, move.from?.w ?? 0, end.w);
-      const behindClip = behind ? clipFor(move, outer, behind.pose, width, height, outerBox) : "";
-      const frontClip = front ? clipFor(move, outer, front.pose, width, height) : "";
+      // The resting fan can paint below the battlefield row. Keep its cut, but
+      // only mask board cards on the copy sinking into the attachment strip.
+      const approaches = move.fromStack && !front;
+      const behindClip = behind ? clipFor(move, outer, behind.pose, width, height,
+        approaches ? undefined : outerBox, approaches ? HAND_CARDS : OTHER_CARDS) : "";
+      const frontClip = front ? clipFor(move, outer, front.pose, width, height,
+        undefined, move.fromStack ? HAND_CARDS : OTHER_CARDS) : "";
       // The attached tile is part of its host, and as pale.
       const opacity = behind && front ? Number(window.getComputedStyle(outer).opacity || 1) : 1;
       if (width !== move.width || height !== move.height || rasterWidth !== move.rasterWidth) {
@@ -490,10 +514,21 @@ export function AttachLayer() {
         move.rasterWidth = rasterWidth;
       }
       const rasterHeight = height * (rasterWidth / width);
-      draw(move.behind, behind, rasterWidth, rasterHeight, behindClip, opacity);
-      draw(move.front, front, rasterWidth, rasterHeight, frontClip);
+      // Keep the stack picture in its original raster backing through the rise.
+      // Only the two-sided sink needs the second copy.
+      const riseOnFlightLayer = move.fromStack && !move.full && !behind;
+      draw(move.behind, riseOnFlightLayer ? front : behind, rasterWidth, rasterHeight,
+        riseOnFlightLayer ? frontClip : behindClip, riseOnFlightLayer ? undefined : opacity);
+      draw(move.front, riseOnFlightLayer ? null : front, rasterWidth, rasterHeight, frontClip);
       const hosts = move.whole?.hosts;
-      if (hosts) {
+      if (hosts && move.fromStack && !move.full) {
+        const landedPicture = move.art !== undefined && boardFlightFinished(move.clock, BOARD_LAND_MS, BOARD_LAND_PRESS_MS);
+        if (landedPicture && hosts[0].style.opacity !== "0") {
+          hosts[0].style.opacity = "0";
+          move.behind.face!.style.opacity = "1";
+          move.front.face!.style.opacity = "1";
+        }
+      } else if (hosts) {
         const fade = String(1 - Math.min(1, move.faded / ATTACH_FADE_MS));
         for (const shown of hosts) shown.style.opacity = fade;
         // Behind its host for good, a shadow would still show round it.
@@ -544,11 +579,13 @@ export function AttachLayer() {
         ? visibleAnimationImageSnapshot(old) : null;
       const snapshot = full ? paintedPermanentSnapshot(object) : entering;
       const from = tile ? tileBox(tile) : old && snapshot && entryPose(old, news);
+      const fromStack = from !== null && old?.zone === "Stack";
+      const board = fromStack ? document.querySelector<HTMLElement>('[data-flex-zone="battlefield"]') ?? document.body : undefined;
       const move: Move = {
         id, incarnation: object.incarnation ?? 0,
         host: { id: hostId, incarnation: after.objects[hostId].incarnation ?? 0 },
-        from, full, face: faceKey(object), pace, deadline: performance.now() + TURN_PICTURE_WAIT_MS,
-        behind: openMover(), front: openMover(), parts: new WeakMap(),
+        from, fromStack, full, face: faceKey(object), pace, deadline: performance.now() + TURN_PICTURE_WAIT_MS,
+        behind: openMover(board), front: openMover(board), parts: new WeakMap(),
         tile: null, settled: false, placed: false, landed: false, clock: 0, faded: 0, animations: [], end: () => release(move),
       };
       if (tile && (!full || tile === found) && tilePaintsFace(tile, move.face)) {
@@ -558,6 +595,7 @@ export function AttachLayer() {
         const hosts = (full ? [move.behind, move.front] : [move.behind]).map((mover) => {
           const host = document.createElement("div");
           host.className = "card-attach-whole";
+          if (fromStack && !full) host.style.opacity = "1";
           mover.content.append(host);
           return host;
         });

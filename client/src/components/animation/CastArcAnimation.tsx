@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import {
-  boardFlightFrame, boardFlightMs, boardFlightWashAmount, BOARD_LAND_PRESS_MS,
+  boardFlightFinished, boardFlightFrame, boardFlightMs, boardFlightWashAmount, BOARD_LAND_PRESS_MS,
   type BoardFlightMode,
 } from "../../animation/boardMotion.ts";
 import type { BoardArcRequest } from "../../animation/presenters/types.ts";
@@ -129,7 +129,7 @@ export function CastArcAnimation({
       const elapsed = Math.max(0, now - began);
       paint(destination, elapsed, now);
       lastDestination = destination;
-      if (elapsed >= duration + pressMs) onComplete();
+      if (boardFlightFinished(elapsed, duration, pressMs)) onComplete();
       else frame = requestAnimationFrame(tick);
     };
     frame = requestAnimationFrame(tick);

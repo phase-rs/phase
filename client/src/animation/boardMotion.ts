@@ -50,6 +50,12 @@ export const BOARD_LAND_PRESS_MS = 110;
 export const BOARD_ARRIVAL_FLASH_MS = 400;
 export const BOARD_LAND_PRESS_SCALE_X = 1.012;
 export const BOARD_LAND_PRESS_SCALE_Y = 0.98;
+
+/** The opaque flight picture gives way to the destination after the set-down. */
+export function boardFlightFinished(elapsed: number, travelMs: number, pressMs: number): boolean {
+  return elapsed >= travelMs + pressMs;
+}
+
 const BOARD_SPELL_FADE_MS = 260;
 export const BOARD_SPELL_FADE_SCALE = 0.7;
 
