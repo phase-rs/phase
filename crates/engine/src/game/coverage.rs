@@ -5502,6 +5502,8 @@ fn fmt_ability_condition(cond: &AbilityCondition) -> String {
         } => match subject {
             // CR 603.2: the object the trigger event names, not a declared target.
             ObjectScope::EventSource => format!("triggering object is {}", fmt_target(filter)),
+            // CR 702.110b: the creature the exploit event sacrificed.
+            ObjectScope::EventTarget => format!("exploited creature was {}", fmt_target(filter)),
             ObjectScope::Source
             | ObjectScope::Target
             | ObjectScope::Recipient
@@ -5509,7 +5511,6 @@ fn fmt_ability_condition(cond: &AbilityCondition) -> String {
             | ObjectScope::Anaphoric
             | ObjectScope::Demonstrative
             | ObjectScope::AmassedArmy
-            | ObjectScope::EventTarget
             | ObjectScope::OtherRevealedCard
             | ObjectScope::OwnedLinkedExileCard
             | ObjectScope::BatchSource

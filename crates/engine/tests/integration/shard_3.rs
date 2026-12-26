@@ -377,6 +377,7 @@ mod graveyard_permission_owner_zone;
 mod graveyard_permission_turn_timing;
 mod graveyard_possessive_owner_scope;
 mod graveyard_to_hand_activation_zone;
+mod graveyard_to_library_untargeted_choice;
 mod greasefang_begin_combat_vehicle;
 mod great_aurora_owner_shuffle;
 mod great_work_chapter_three_8750;

@@ -236,7 +236,8 @@ fn werewolf_combat_at_blocker_prompt() -> (GameRunner, ObjectId, ObjectId, usize
 /// on activation from creatures blocking or blocked by the werewolf, so the
 /// blocked bear is the only legal target (the werewolf itself is a creature but
 /// is excluded), so it is auto-selected: the activation is accepted, its
-/// {B} is paid, and the ability goes on the stack. Resolution is not asserted: a pre-existing defect re-prompts the counter's target at resolution (see PR residuals).
+/// {B} is paid, and the ability goes on the stack.
+/// Resolution is covered by `lesser_werewolf_counter_goes_on_the_activation_target` in `dropped_if_gates.rs`.
 #[test]
 fn lesser_werewolf_activates_only_during_declare_blockers_step() {
     let (mut runner, bear, werewolf, index) = werewolf_combat_at_blocker_prompt();
