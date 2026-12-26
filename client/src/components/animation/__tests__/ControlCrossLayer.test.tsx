@@ -333,30 +333,39 @@ describe("ControlCrossLayer", () => {
     expect(flights()[0].textContent).toContain("Goaded");
   });
 
-  it("restores the still pose when an earlier flight releases the same landing pile", async () => {
-    function Pile() {
-      const objects = useGameStore((s) => s.gameState?.objects);
-      const members = [2, 3];
-      const arrived = members.filter((id) => objects?.[id]?.controller === 1);
-      return (
-        <>
-          <Tile id={1} grouped={[1, ...arrived].join(" ")} />
-          {members.filter((id) => !arrived.includes(id)).map((id) => <Tile key={id} id={id} />)}
-        </>
-      );
-    }
+  function SharedLandingPile({ splitLast = false }: { splitLast?: boolean }) {
+    const objects = useGameStore((s) => s.gameState?.objects);
+    const members = [2, 3];
+    const arrived = members.filter((id) => objects?.[id]?.controller === 1 && !(splitLast && id === 3));
+    return (
+      <>
+        <Tile id={1} grouped={[1, ...arrived].join(" ")} />
+        {members.filter((id) => !arrived.includes(id)).map((id) => <Tile key={id} id={id} />)}
+      </>
+    );
+  }
+
+  const betweenFlights = 160;
+  async function startSharedFlights() {
     commit(board(card(1, 1), card(2, 0), card(3, 0)), []);
-    render(<><Pile /><ControlCrossLayer /></>);
-    const landing = tile();
+    const view = render(<><SharedLandingPile /><ControlCrossLayer /></>);
     commit(board(card(1, 1), card(2, 1), card(3, 0)), [changed(2)]);
-    await pass(160);
+    await pass(betweenFlights);
     commit(board(card(1, 1), card(2, 1), card(3, 1)), [changed(3)]);
 
     expect(flights()).toHaveLength(2);
-    expect(landing).toHaveAttribute("data-grouped-ids", "1 2 3");
-    expect(landing).toHaveAttribute("data-control-still");
+    expect(tile()).toHaveAttribute("data-grouped-ids", "1 2 3");
+    expect(tile()).toHaveAttribute("data-control-still");
+    return view;
+  }
 
-    await pass(CROSS_MS - 160 + 32);
+  it("keeps the shared landing still on the frame the first flight lands", async () => {
+    await startSharedFlights();
+    const landing = tile();
+
+    await pass(CROSS_MS - betweenFlights);
+    expect(flights()).toHaveLength(2);
+    act(() => { vi.advanceTimersToNextFrame(); });
     expect(flights()).toHaveLength(1);
     expect(flights()[0]).toHaveAttribute("data-control-cross", "3");
     expect(landing).toHaveAttribute("data-control-still");
@@ -364,6 +373,41 @@ describe("ControlCrossLayer", () => {
     const setAttribute = vi.spyOn(landing, "setAttribute");
     await pass(32);
     expect(setAttribute).not.toHaveBeenCalledWith("data-control-still", "");
+
+    await pass(betweenFlights);
+    expect(flights()).toHaveLength(0);
+    expect(landing).not.toHaveAttribute("data-control-still");
+  });
+
+  it("keeps a pressed shared landing still when one flight is interrupted", async () => {
+    await startSharedFlights();
+    const landing = tile();
+    landing.style.transform = glide;
+
+    fireEvent.pointerDown(landing.querySelector("img")!);
+    expect(flights()).toHaveLength(0);
+    commit(board(card(1, 1), card(3, 1)), []);
+    expect(landing).toHaveAttribute("data-control-still");
+    act(() => { vi.advanceTimersToNextFrame(); });
+    expect(landing).toHaveAttribute("data-control-still");
+
+    landing.style.transform = "none";
+    act(() => { vi.advanceTimersToNextFrame(); });
+    expect(landing).not.toHaveAttribute("data-control-still");
+  });
+
+  it("keeps the original landing still when the second flight retargets in the same frame", async () => {
+    const view = await startSharedFlights();
+    const landing = tile();
+    landing.style.transform = glide;
+
+    view.rerender(<><SharedLandingPile splitLast /><ControlCrossLayer /></>);
+    act(() => { vi.advanceTimersToNextFrame(); });
+
+    expect(flights()).toHaveLength(2);
+    expect(landing).toHaveAttribute("data-grouped-ids", "1 2");
+    expect(landing).toHaveAttribute("data-control-still");
+    expect(tile(3)).toHaveAttribute("data-control-still");
   });
 
   it.each([2, 7])("flies up to six of %i separated members from one picture of the old pile", (count) => {

@@ -90,6 +90,7 @@ export function ControlCrossLayer() {
 
   useLayoutEffect(() => {
     const running = new Map<ObjectId, Effect>();
+    const stillHolders = new Map<HTMLElement, number>();
     let departures: Departure[] = [];
     const drawing = new Set<DrawFlight>();
     let frame: number | undefined;
@@ -176,8 +177,15 @@ export function ControlCrossLayer() {
       };
       /** Gives the tile back to the board. */
       const release = () => {
+        if (!held) return;
         unveil(held);
-        held?.removeAttribute(STILL_ATTRIBUTE);
+        const holders = stillHolders.get(held)!;
+        if (holders === 1) {
+          stillHolders.delete(held);
+          held.removeAttribute(STILL_ATTRIBUTE);
+        } else {
+          stillHolders.set(held, holders - 1);
+        }
         held = null;
       };
       const effect: Effect = {
@@ -224,9 +232,10 @@ export function ControlCrossLayer() {
             if (current !== held) {
               release();
               held = current;
+              const holders = stillHolders.get(current) ?? 0;
+              stillHolders.set(current, holders + 1);
+              if (holders === 0) current.setAttribute(STILL_ATTRIBUTE, "");
             }
-            // Another flight can release this tile. Restore the still pose before measuring it.
-            if (!current.hasAttribute(STILL_ATTRIBUTE)) current.setAttribute(STILL_ATTRIBUTE, "");
             if (checkPicture) unveil(current);
           },
           read: () => {
