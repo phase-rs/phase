@@ -28165,6 +28165,143 @@ mod state_transport_derived_tests {
     use engine::types::identifiers::ObjectId;
     use engine::types::phase::Phase;
 
+    /// CR 607.2d: every message the server builds from a game state is a view and
+    /// omits `GameObject::linked_color`; the database row keeps it.
+    #[tokio::test]
+    async fn no_server_message_carries_the_linked_color() {
+        use engine::game::{
+            game_object::LinkedColor,
+            scenario::{GameScenario, P0, P1},
+        };
+        use engine::types::{
+            ability::{Effect, ResolvedAbility, TargetRef},
+            events::GameEvent,
+            game_state::EnteringAuraAuthority,
+            mana::ManaColor,
+            zones::Zone,
+        };
+
+        let mut manager = SessionManager::new();
+        let (code, _) = manager.create_game(Default::default(), None);
+        let handle = manager.session(&code).unwrap();
+        let mut session = handle.lock().await;
+        let mut scenario = GameScenario::new();
+        let chooser = scenario.add_vanilla(P0, 1, 3);
+        let other = scenario.add_vanilla(P1, 2, 2);
+        let aura = scenario
+            .add_enchantment_from_oracle(
+                P0,
+                "Pacifism",
+                "Enchant creature\nEnchanted creature can't attack or block.",
+            )
+            .with_subtypes(vec!["Aura"])
+            .id();
+        session.state = scenario.build().state().clone();
+        let set = session.state.objects[&chooser].characteristic_set();
+        session
+            .state
+            .objects
+            .get_mut(&chooser)
+            .unwrap()
+            .linked_color = LinkedColor::Chosen {
+            color: ManaColor::Red,
+            set,
+        };
+        // CR 303.4f: an Aura copy waits for its host with its entrant parked.
+        session.state.waiting_for = WaitingFor::ReturnAsAuraTarget {
+            player: P0,
+            source_id: aura,
+            returned_id: aura,
+            legal_targets: vec![TargetRef::Object(chooser), TargetRef::Object(other)],
+            pending_effect: Box::new(ResolvedAbility::new(Effect::NoOp, vec![], aura, P0)),
+        };
+        let entrant = Box::new(session.state.objects[&aura].clone());
+        session.state.entering_aura_authority = Some(EnteringAuraAuthority {
+            aura_id: aura,
+            entrant,
+        });
+        let (_, joined) = session
+            .join_with_reservation(Default::default(), None, "Guest".into(), None)
+            .unwrap();
+        assert!(joined.objects.contains_key(&chooser));
+
+        let state = &session.state;
+        let key = server_core::FullSessionKey {
+            game_code: code,
+            generation: 1,
+        };
+        let decision = DecisionSnapshot::from_state(state);
+        let events = [GameEvent::ZoneChanged {
+            object_id: chooser,
+            from: Some(Zone::Stack),
+            to: Zone::Battlefield,
+            record: Box::new(state.objects[&chooser].snapshot_for_zone_change(
+                chooser,
+                Some(Zone::Stack),
+                Zone::Battlefield,
+            )),
+        }];
+        let source = game_executor::StateUpdateSource {
+            revision: 1,
+            state,
+            events: std::borrow::Cow::Borrowed(&events),
+            log_entries: &[],
+            saying: false,
+            decision: None,
+        };
+        let json = |message: ServerMessage| serde_json::to_string(&message).unwrap();
+        let mut views = vec![
+            ("joined seat", serde_json::to_string(&joined).unwrap()),
+            (
+                "spectator start",
+                json(build_spectator_game_started_message(&session).unwrap()),
+            ),
+            (
+                "spectator update",
+                json(build_spectator_state_update_message(&key, state, &events, &[], 1).unwrap()),
+            ),
+        ];
+        for seat in [P0, P1] {
+            views.extend([
+                // Also the reconnect message.
+                (
+                    "start",
+                    json(build_game_started_message(
+                        &session,
+                        &decision,
+                        seat,
+                        None,
+                        vec![],
+                    )),
+                ),
+                (
+                    "update",
+                    json(build_state_update_message(&source, &key, seat, vec![], &[])),
+                ),
+                (
+                    "final view",
+                    recipient_terminal_final_view_json(state, seat).unwrap(),
+                ),
+            ]);
+        }
+        for (name, view) in views {
+            assert!(view.contains("Vanilla"), "{name} shows the permanents");
+            assert!(
+                view.contains("entering_aura_authority"),
+                "{name} has the parked entrant"
+            );
+            if name.contains("update") {
+                assert!(view.contains("\"ZoneChanged\""), "{name} has the event");
+            }
+            assert!(!view.contains("linked_color"), "{name}");
+        }
+        let row = serde_json::to_string(&session.to_persisted()).unwrap();
+        assert_eq!(
+            row.matches("\"linked_color\"").count(),
+            state.objects.len() + 1
+        );
+    }
+
     /// A running Archenemy game: P0 against the heroes P1 and P2, who hold Shivan Dragon and
     /// Serra Angel. It is P1's main phase, and P1 also holds `land`.
     struct ArchenemyTable {

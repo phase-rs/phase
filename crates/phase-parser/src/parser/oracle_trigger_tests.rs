@@ -54078,6 +54078,71 @@ fn spell_quality_disjunction_does_not_split_property_or_inside_relative_clause()
     }
 }
 
+/// CR 607.2d: "of the chosen color" on a cast trigger lowers to the source's
+/// LINKED choice. "spell" is only the head noun for "you cast a" (colour is the
+/// whole filter), while the "a player casts a" path keeps its `Card` leg.
+#[test]
+fn chosen_color_cast_triggers_read_the_linked_choice() {
+    let linked = FilterProp::IsChosenColor {
+        chosen_by: crate::types::ability::ChosenColorBy::SourceLinked,
+    };
+    let property_only =
+        TargetFilter::Typed(TypedFilter::default().properties(vec![linked.clone()]));
+    let card = TargetFilter::Typed(TypedFilter::card().properties(vec![linked]));
+    for (name, line, expected) in [
+        (
+            "Prism Ring",
+            "Whenever you cast a spell of the chosen color, you gain 1 life.",
+            &property_only,
+        ),
+        (
+            "Diamond Mare",
+            "Whenever you cast a spell of the chosen color, you gain 1 life.",
+            &property_only,
+        ),
+        (
+            "Diamond Knight",
+            "Whenever you cast a spell of the chosen color, put a +1/+1 counter on this creature.",
+            &property_only,
+        ),
+        (
+            "Paradise Plume",
+            "Whenever a player casts a spell of the chosen color, you may gain 1 life.",
+            &card,
+        ),
+        (
+            "Jeweled Torque",
+            "Whenever a player casts a spell of the chosen color, you may pay {2}. If you do, you gain 2 life.",
+            &card,
+        ),
+        (
+            "Curse of Wizardry",
+            "Whenever a player casts a spell of the chosen color, that player loses 1 life.",
+            &card,
+        ),
+    ] {
+        let def = parse_trigger_line(line, name);
+        assert_eq!(def.valid_card.as_ref(), Some(expected), "{name}");
+    }
+}
+
+/// CR 607.2d: the linked read is scoped to cast triggers. A static "of the
+/// chosen color" still reads the current answer, and the post-spell modifier
+/// grammar shared with other callers does not take the phrase.
+#[test]
+fn chosen_color_linked_read_stays_on_cast_triggers() {
+    let def = crate::parser::oracle_static::parse_static_line(
+        "Creatures you control of the chosen color get +1/+1.",
+    )
+    .expect("Hall of Triumph's static parses");
+    let affected = def.affected.expect("Hall of Triumph affects creatures");
+    assert!(
+        filter_contains_filter_prop(&affected, &|prop| *prop == FilterProp::CHOSEN_COLOR),
+        "got {affected:?}"
+    );
+    assert_eq!(parse_post_spell_modifier("of the chosen color"), None);
+}
+
 /// CR 109.5 + CR 603.4 + CR 601.2: Gendered and neuter active-voice
 /// cast-provenance intervening-if clauses ("if you cast it/him/her/them
 /// [from <zone>] [and <cond>]") hoist cleanly to `TriggerCondition::WasCast`

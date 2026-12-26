@@ -7004,7 +7004,7 @@ fn scan_filter_prop(x: &FilterProp, mode: ScanMode) -> Axes<'_> {
         | FilterProp::ManaSymbolCount { .. }
         | FilterProp::HasSupertype { .. }
         | FilterProp::IsChosenCreatureType { chosen_by: crate::types::ability::ChosenCreatureTypeBy::Source }
-        | FilterProp::IsChosenColor { chosen_by: crate::types::ability::ChosenColorBy::Source }
+        | FilterProp::IsChosenColor { chosen_by: crate::types::ability::ChosenColorBy::Source | crate::types::ability::ChosenColorBy::SourceLinked }
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget

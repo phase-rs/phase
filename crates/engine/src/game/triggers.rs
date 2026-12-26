@@ -5102,6 +5102,18 @@ fn collect_matching_triggers_inner(
                     state,
                     linked_play_reader(definition_ref.as_ref()),
                 )
+            } else if trig_def.mode == TriggerMode::SpellCast
+                && matches!(event, GameEvent::SpellCast { .. })
+                && reads_linked_color(trig_def)
+            {
+                match_linked_color_cast(
+                    event,
+                    trig_def,
+                    &match_context,
+                    state,
+                    obj_id,
+                    definition_ref.as_ref(),
+                )
             } else {
                 matcher(event, trig_def, &match_context, state)
             };
@@ -28574,6 +28586,85 @@ fn record_trigger_fired(
         Some(&definition_ref),
         event,
     );
+}
+
+/// CR 607.2d: whether a cast trigger names the color of its linked choice ("a
+/// spell of the chosen color").
+fn reads_linked_color(trig_def: &TriggerDefinition) -> bool {
+    use crate::types::ability::ChosenColorBy;
+
+    trig_def.valid_card.as_ref().is_some_and(|filter| {
+        crate::types::ability::filter_contains_filter_prop(filter, &|prop| {
+            matches!(
+                prop,
+                FilterProp::IsChosenColor {
+                    chosen_by: ChosenColorBy::SourceLinked
+                }
+            )
+        })
+    })
+}
+
+/// CR 607.2d: whether `object` has a trigger that reads its linked color, or may
+/// have one that is suppressed now: in its base abilities (Dress Down), on the
+/// face it has while face down (CR 708.2a), or under a copy effect, which hides
+/// the abilities it overrides (CR 707.2).
+pub(crate) fn may_read_linked_color(object: &GameObject) -> bool {
+    object.layer1_copy_effect.is_some()
+        || object
+            .trigger_definitions
+            .iter_all()
+            .map(|entry| entry.definition())
+            .chain(object.base_trigger_definitions.iter())
+            .chain(
+                object
+                    .back_face
+                    .iter()
+                    .flat_map(|face| face.trigger_definitions.iter_all()),
+            )
+            .any(reads_linked_color)
+}
+
+/// CR 607.2d + CR 607.5a: match a cast trigger that names its linked color. Only
+/// the answer recorded for the ability set that supplies this occurrence counts.
+/// With no such answer (none was made, it belongs to another set, or the trigger
+/// was gained from another object) the color is undefined and nothing matches.
+/// Only the matcher sees the changed values; the ability is built from the
+/// original definition and context.
+fn match_linked_color_cast(
+    event: &GameEvent,
+    trig_def: &TriggerDefinition,
+    context: &TriggerSourceContext,
+    state: &GameState,
+    source: ObjectId,
+    definition_ref: Option<&TriggerDefinitionRef>,
+) -> bool {
+    use super::game_object::LinkedColor;
+    use super::trigger_matchers::match_spell_cast;
+
+    let Some(source) = state.objects.get(&source) else {
+        return false;
+    };
+    match source.linked_color {
+        LinkedColor::Undefined => false,
+        LinkedColor::Chosen { color, set } => {
+            if linked_play_reader(definition_ref).map(|reader| reader.characteristic_set)
+                != Some(set)
+            {
+                return false;
+            }
+            let mut context = context.clone();
+            let choices = &mut context.lki.chosen_attributes;
+            choices.retain(|choice| !matches!(choice, ChosenAttribute::Color(_)));
+            choices.push(ChosenAttribute::Color(color));
+            match_spell_cast(event, trig_def, &context, state)
+        }
+        LinkedColor::Legacy => {
+            let mut any_color = trig_def.clone();
+            any_color.valid_card = None;
+            match_spell_cast(event, &any_color, context, state)
+        }
+    }
 }
 
 /// CR 607.2a: Bind the reader to the occurrence of the characteristic

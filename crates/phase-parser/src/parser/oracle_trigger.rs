@@ -17306,6 +17306,21 @@ fn conjoin_filter_property(filter: TargetFilter, prop: FilterProp) -> TargetFilt
     }
 }
 
+/// CR 607.2d + CR 105.4: "of the chosen color" after "spell" names the colour
+/// recorded by the source's linked "choose a color" ability (Prism Ring,
+/// Paradise Plume). The whole modifier must be that phrase.
+fn parse_chosen_color_spell_modifier(modifier: &str) -> Option<FilterProp> {
+    all_consuming(value(
+        FilterProp::IsChosenColor {
+            chosen_by: crate::types::ability::ChosenColorBy::SourceLinked,
+        },
+        tag::<_, _, OracleError<'_>>("of the chosen color"),
+    ))
+    .parse(modifier.trim())
+    .ok()
+    .map(|(_, prop)| prop)
+}
+
 /// CR 700.2 + CR 722.3d: spell-designation adjectives that qualify "spell" in a
 /// cast trigger ("a modal spell", "a prepared spell"). The trailing space in
 /// each tag is the word boundary.
@@ -24485,7 +24500,24 @@ fn try_parse_player_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefiniti
         }
 
         // Fall back to the classic type-phrase parser for bare type filters.
-        let (filter, _rest) = parse_type_phrase_folding(payload);
+        let (filter, rest) = parse_type_phrase_folding(payload);
+        // CR 607.2d: "spell of the chosen color" restricts colour only, so the
+        // `Card` read from the head noun "spell" is not a type restriction.
+        let filter = match parse_chosen_color_spell_modifier(rest) {
+            Some(prop) => {
+                let filter = match filter {
+                    TargetFilter::Typed(mut typed) => {
+                        typed
+                            .type_filters
+                            .retain(|ty| !matches!(ty, TypeFilter::Card));
+                        TargetFilter::Typed(typed)
+                    }
+                    other => other,
+                };
+                conjoin_filter_property(filter, prop)
+            }
+            None => filter,
+        };
         let filter = if is_another {
             add_another_prop(filter)
         } else {
@@ -24638,12 +24670,20 @@ fn try_parse_player_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefiniti
                 };
                 def.valid_card = Some(filter);
             } else {
-                let (filter, _rest) = parse_type_phrase_folding(spell_clause);
+                let (filter, rest) = parse_type_phrase_folding(spell_clause);
+                let chosen_color = parse_chosen_color_spell_modifier(rest);
                 let filter = with_spell_designation(filter, designation);
-                let is_meaningful = match &filter {
-                    TargetFilter::Typed(tf) => tf.has_meaningful_type_constraint(),
-                    TargetFilter::Or { .. } => true,
-                    _ => false,
+                // A colour restriction is meaningful with no type restriction:
+                // "a spell of the chosen color" must not fire on every spell.
+                let is_meaningful = chosen_color.is_some()
+                    || match &filter {
+                        TargetFilter::Typed(tf) => tf.has_meaningful_type_constraint(),
+                        TargetFilter::Or { .. } => true,
+                        _ => false,
+                    };
+                let filter = match chosen_color {
+                    Some(prop) => conjoin_filter_property(filter, prop),
+                    None => filter,
                 };
                 let filter = if spell_not_owned_by_caster {
                     conjoin_filter_property(

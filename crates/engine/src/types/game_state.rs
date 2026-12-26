@@ -119,7 +119,9 @@ use crate::game::target_occurrences::{
 };
 use crate::game::triggers::trigger_source_context_for_latch;
 
-use crate::game::game_object::{AttachTarget, BackFaceData, CaseState, GameObject, PhaseStatus};
+use crate::game::game_object::{
+    AttachTarget, BackFaceData, CaseState, GameObject, LinkedColor, PhaseStatus,
+};
 
 fn default_rng() -> GameRng {
     GameRng::seed_from_u64(0)
@@ -36976,6 +36978,11 @@ impl TokenProjection {
     pub fn chosen_attributes_mut(&mut self) -> &mut Vec<ChosenAttribute> {
         &mut self.0.chosen_attributes
     }
+
+    /// CR 607.2d: the entrant's linked color, narrow for the same reason.
+    pub fn linked_color_mut(&mut self) -> &mut LinkedColor {
+        &mut self.0.linked_color
+    }
 }
 
 /// CR 614.12: the entrant of a liminal (decided-but-not-yet-entered) projection.
@@ -37030,6 +37037,15 @@ impl LiminalEntrant {
         match self {
             Self::Token(token) => token.chosen_attributes_mut(),
             Self::Card(object) => &mut object.chosen_attributes,
+        }
+    }
+
+    /// CR 607.2d: the entrant's linked color. See
+    /// [`TokenProjection::linked_color_mut`].
+    pub fn linked_color_mut(&mut self) -> &mut LinkedColor {
+        match self {
+            Self::Token(token) => token.linked_color_mut(),
+            Self::Card(object) => &mut object.linked_color,
         }
     }
 
@@ -38604,7 +38620,8 @@ declare_game_state! {
     /// Not redacted by `visibility::filter_state_for_viewer` (unlike
     /// `liminal_entries`, which can hold a face-down/meld projection no viewer
     /// may see): this entrant is a token or card that is already on the
-    /// battlefield, so its characteristics are public information.
+    /// battlefield, so its characteristics are public information. Only the
+    /// entrant's `linked_color` bookkeeping is omitted there, as for every object.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entering_aura_authority: Option<EnteringAuraAuthority>,
     /// CR 614.12a: set by `continue_replacement` when an optional `MayCost`
@@ -49586,6 +49603,22 @@ impl GameState {
         )
     }
 
+    /// CR 614.12a: whether the active post-replacement frame sits directly on the copy
+    /// batch whose token asked its as-enters choice.
+    pub(crate) fn active_replacement_tail_is_a_copy_token_entry(&self) -> bool {
+        use super::resolution::ResolutionFrame;
+        let below = self
+            .resolution_stack
+            .iter()
+            .len()
+            .checked_sub(2)
+            .and_then(|slot| self.resolution_stack.iter().nth(slot));
+        matches!(
+            self.resolution_stack.last(),
+            Some(ResolutionFrame::PostReplacement(_))
+        ) && matches!(below, Some(ResolutionFrame::CopyToken(_)))
+    }
+
     /// CR 400.7 + CR 701.50b/f: Capture the original conniver before any
     /// replacement-driven draw can pause its tail. The resulting subject is the
     /// authority for the later discard/counter step; it is never rebound through
@@ -52788,6 +52821,17 @@ impl GameState {
         self.objects
             .get_mut(&id)
             .map(|object| &mut object.chosen_attributes)
+    }
+
+    /// CR 607.2d: the linked color of the object `id` names, with the same
+    /// liminal precedence as [`GameState::chosen_attributes_mut`].
+    pub fn linked_color_mut(&mut self, id: ObjectId) -> Option<&mut LinkedColor> {
+        if let Some(entry) = self.liminal_entries.get_mut(&id) {
+            return Some(entry.object.linked_color_mut());
+        }
+        self.objects
+            .get_mut(&id)
+            .map(|object| &mut object.linked_color)
     }
 
     /// CR 614.1c + CR 122.6a: schedule counters onto a TOKEN entrant whose entry
@@ -58540,6 +58584,7 @@ pub(crate) fn object_content_eq(x: &GameObject, y: &GameObject) -> bool {
         // Firewall-blind per-iteration accumulators on
         // live battlefield/exile objects.
         && x.chosen_attributes == y.chosen_attributes // CR 205.2 remember/choose accumulator
+        && linked_color_content_eq(x, y) // CR 607.2d linked color
         && x.goaded_by == y.goaded_by // CR 701.15c goad set
         && x.detained_by == y.detained_by // CR 701.35a detain set
         && x.casting_permissions == y.casting_permissions // CR 715.3d exile-grant Vec
@@ -58556,6 +58601,43 @@ pub(crate) fn object_content_eq(x: &GameObject, y: &GameObject) -> bool {
         // never equates to its pre-reveal self on this axis alone.
         && x.is_horde_deck_token == y.is_horde_deck_token
         && x.horde_library_rarity == y.horde_library_rarity
+}
+
+/// CR 607.2d + CR 104.4b: whether two objects' linked colors give the same
+/// readings, now and after a later copy effect ends or a mutate moves the record.
+/// A copy effect that is still the current ability set may have a new id in each
+/// iteration, so its id is not a difference. A record of another set is compared
+/// exactly: only some of those can be read again.
+///
+/// `Legacy` and `Undefined` differ only to an ability that reads the color, so
+/// without one a token from an older save matches a new token.
+fn linked_color_content_eq(x: &GameObject, y: &GameObject) -> bool {
+    match (x.linked_color, y.linked_color) {
+        (
+            LinkedColor::Chosen {
+                color: x_color,
+                set: x_set,
+            },
+            LinkedColor::Chosen {
+                color: y_color,
+                set: y_set,
+            },
+        ) => {
+            let current = x_set == x.characteristic_set();
+            x_color == y_color
+                && current == (y_set == y.characteristic_set())
+                && (x_set == y_set
+                    || (current
+                        && std::mem::discriminant(&x_set) == std::mem::discriminant(&y_set)))
+        }
+        (LinkedColor::Legacy, LinkedColor::Undefined)
+        | (LinkedColor::Undefined, LinkedColor::Legacy) => {
+            use crate::game::triggers::may_read_linked_color;
+
+            !may_read_linked_color(x) && !may_read_linked_color(y)
+        }
+        (x_record, y_record) => x_record == y_record,
+    }
 }
 
 /// CR 104.4b compile-time totality guard for the object-growth cover gate's
@@ -80907,6 +80989,169 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         assert!(
             loop_states_equal(&a, &a.clone()),
             "identical states must confirm as a repeat"
+        );
+    }
+
+    /// CR 607.2d + CR 104.4b: the loop check tells linked colors apart whenever a
+    /// later reading could differ, and ignores the new id a copy effect that is
+    /// still the current ability set gets in each iteration.
+    #[test]
+    fn linked_color_loop_equality() {
+        use crate::types::ability::{CharacteristicSetRef, CopyEffectInstanceRef};
+
+        let effect = |continuous_effect_id| CopyEffectInstanceRef {
+            continuous_effect_id,
+            modification_index: 0,
+        };
+        let mare = |linked_color, current: Option<u64>| {
+            let mut object = GameObject::new(
+                ObjectId(600),
+                CardId(1),
+                PlayerId(0),
+                "Diamond Mare".to_string(),
+                Zone::Battlefield,
+            );
+            object.linked_color = linked_color;
+            object.layer1_copy_effect = current.map(effect);
+            object
+        };
+        let own = |color| LinkedColor::Chosen {
+            color,
+            set: CharacteristicSetRef::Own,
+        };
+        let copied = |id| LinkedColor::Chosen {
+            color: ManaColor::Red,
+            set: CharacteristicSetRef::Copied(effect(id)),
+        };
+        let legs = [
+            (
+                "same record",
+                mare(own(ManaColor::Red), None),
+                mare(own(ManaColor::Red), None),
+            ),
+            (
+                "color",
+                mare(own(ManaColor::Red), None),
+                mare(own(ManaColor::Green), None),
+            ),
+            (
+                "set: current against stale",
+                mare(copied(1), Some(1)),
+                mare(copied(1), Some(2)),
+            ),
+            (
+                "new id of a live copy",
+                mare(copied(1), Some(1)),
+                mare(copied(2), Some(2)),
+            ),
+            (
+                "masked: merge effect against another copy",
+                mare(copied(3), Some(9)),
+                mare(copied(4), Some(9)),
+            ),
+        ];
+        assert_eq!(
+            legs.map(|(leg, x, y)| (leg, object_content_eq(&x, &y))),
+            [
+                ("same record", true),
+                ("color", false),
+                ("set: current against stale", false),
+                ("new id of a live copy", true),
+                ("masked: merge effect against another copy", false),
+            ]
+        );
+    }
+
+    /// CR 607.2d + CR 732.2a: an object from a save older than the linked color
+    /// record matches a new one, unless either has an ability that reads the
+    /// color, also one that is suppressed now.
+    #[test]
+    fn old_and_new_objects_match_without_a_linked_color_reader() {
+        use crate::game::scenario::{GameScenario, P0};
+        use crate::types::ability::{CopyEffectInstanceRef, FaceDownProfile};
+
+        let mut scenario = GameScenario::new();
+        let mare = scenario
+            .add_creature_from_oracle(
+                P0,
+                "Diamond Mare",
+                1,
+                3,
+                "As this creature enters, choose a color.\n\
+                 Whenever you cast a spell of the chosen color, you gain 1 life.",
+            )
+            .id();
+        let saproling = scenario.add_creature(P0, "Saproling", 1, 1).id();
+        let runner = scenario.build();
+        let object = |id: ObjectId| runner.state().objects[&id].clone();
+        let mare = object(mare);
+        let mut token = object(saproling);
+        token.is_token = true;
+
+        let mut suppressed = mare.clone();
+        suppressed.trigger_definitions = Default::default();
+        let mut granted = token.clone();
+        granted.trigger_definitions = mare.trigger_definitions.clone();
+        let mut face_down = mare.clone();
+        face_down.back_face = Some(crate::game::printed_cards::snapshot_object_face(&mare));
+        crate::game::morph::apply_face_down_creature_characteristics(
+            &mut face_down,
+            &FaceDownProfile::vanilla_2_2(),
+        );
+        let mut copy = token.clone();
+        copy.layer1_copy_effect = Some(CopyEffectInstanceRef {
+            continuous_effect_id: 1,
+            modification_index: 0,
+        });
+
+        let with = |object: &GameObject, linked_color| {
+            let mut object = object.clone();
+            object.linked_color = linked_color;
+            object
+        };
+        let old = |object: &GameObject| with(object, LinkedColor::Legacy);
+        let new = |object: &GameObject| with(object, LinkedColor::Undefined);
+        let chose = |object: &GameObject, color| {
+            let set = object.characteristic_set();
+            with(object, LinkedColor::Chosen { color, set })
+        };
+        let red = ManaColor::Red;
+        let legs = [
+            ("tokens without a reader", old(&token), new(&token)),
+            ("Mares", old(&mare), new(&mare)),
+            (
+                "Mares, abilities removed",
+                old(&suppressed),
+                new(&suppressed),
+            ),
+            ("tokens granted the trigger", old(&granted), new(&granted)),
+            ("only the old one has it", old(&granted), new(&token)),
+            ("only the new one has it", old(&token), new(&granted)),
+            ("face-down Mares", old(&face_down), new(&face_down)),
+            ("under a copy effect", old(&copy), new(&copy)),
+            ("a color against old", chose(&token, red), old(&token)),
+            ("a color against none", chose(&token, red), new(&token)),
+            (
+                "two colors",
+                chose(&granted, red),
+                chose(&granted, ManaColor::Green),
+            ),
+        ];
+        assert_eq!(
+            legs.map(|(leg, x, y)| (leg, object_content_eq(&x, &y), object_content_eq(&y, &x))),
+            [
+                ("tokens without a reader", true, true),
+                ("Mares", false, false),
+                ("Mares, abilities removed", false, false),
+                ("tokens granted the trigger", false, false),
+                ("only the old one has it", false, false),
+                ("only the new one has it", false, false),
+                ("face-down Mares", false, false),
+                ("under a copy effect", false, false),
+                ("a color against old", false, false),
+                ("a color against none", false, false),
+                ("two colors", false, false),
+            ]
         );
     }
 

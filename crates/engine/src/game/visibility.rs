@@ -2,7 +2,7 @@ use crate::game::object_reads::Reader;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::game_object::{LinkedColor, ObjectIncarnationRefExt};
 use crate::types::ability::DamageInstructionResult;
 use crate::types::ability_visit::{
     granter_symbols, granter_symbols_mut, DefinitionNode, DefinitionNodeMut,
@@ -1802,8 +1802,38 @@ fn disclose_hidden_hand_identities(state: &GameState, filtered: &mut GameState) 
         };
         let mut disclosed = canonical.clone();
         disclosed.display_visible_to_viewer = true;
+        disclosed.linked_color = LinkedColor::Legacy;
         disclosed.perpetual_keyword_origins_forget();
         filtered.objects.insert(id, disclosed);
+    }
+}
+
+/// Keeps `GameObject::linked_color` out of a view for the objects a projection
+/// holds outside `objects`: departed spells and an entering Aura's entrant. Only
+/// departed records that carry it are written, so a map without one stays shared
+/// with the authoritative state.
+fn omit_parked_linked_colors(filtered: &mut GameState) {
+    if let Some(parked) = filtered.entering_aura_authority.as_mut() {
+        parked.entrant.linked_color = LinkedColor::Legacy;
+    }
+    let recorded: Vec<(ObjectId, u64)> = filtered
+        .departed_stack_spells
+        .iter()
+        .flat_map(|(object_id, incarnations)| {
+            incarnations
+                .iter()
+                .filter(|(_, departed)| departed.object.linked_color != LinkedColor::Legacy)
+                .map(move |(incarnation, _)| (*object_id, *incarnation))
+        })
+        .collect();
+    for (object_id, incarnation) in recorded {
+        if let Some(departed) = filtered
+            .departed_stack_spells
+            .get_mut(&object_id)
+            .and_then(|incarnations| incarnations.get_mut(&incarnation))
+        {
+            departed.object.linked_color = LinkedColor::Legacy;
+        }
     }
 }
 
@@ -5055,7 +5085,11 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // those rules from reveal/private-look bookkeeping.
     for (_, object) in filtered.objects.iter_mut() {
         object.display_visible_to_viewer = object.name != HIDDEN_CARD_NAME;
+        // CR 607.2d: the record is engine bookkeeping. The chosen color itself is
+        // public in `chosen_attributes`; `Legacy` is written as a missing key.
+        object.linked_color = LinkedColor::Legacy;
     }
+    omit_parked_linked_colors(&mut filtered);
 
     redact_damage_decision(state, &mut filtered, viewer);
     filtered.card_back_seats = DisplayOnly::new(project_card_back_seats(&filtered));
@@ -7597,6 +7631,9 @@ fn hide_card(state: &mut GameState, obj_id: ObjectId) {
         obj.static_definitions.clear();
         obj.printed_ref = None;
         obj.foretold = false;
+        // A stub leaves the key out, so it cannot tell that this card was a
+        // permanent that made (or could have made) a linked choice.
+        obj.linked_color = LinkedColor::Legacy;
         // A perpetual change follows the card into the hidden zone and would
         // tell it apart there.
         obj.perpetual_mods.clear();
@@ -15287,6 +15324,267 @@ mod tests {
             )),
             "opponent must see the chosen card name on a battlefield permanent, got {seen:?}"
         );
+    }
+
+    /// CR 402.3: a permanent that chose a color and returned to its owner's hand
+    /// is an ordinary hidden card to the opponent; the record of a linked choice
+    /// must not mark it. No view carries the record, on the battlefield either:
+    /// there the color is public in `chosen_attributes`.
+    #[test]
+    fn hidden_card_omits_the_linked_color() {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(crate::types::phase::Phase::PreCombatMain);
+        let mare = scenario
+            .add_creature_to_hand_from_oracle(
+                P0,
+                "Diamond Mare",
+                1,
+                3,
+                "As this creature enters, choose a color.\n\
+                 Whenever you cast a spell of the chosen color, you gain 1 life.",
+            )
+            .id();
+        let unsummon = scenario
+            .add_spell_to_hand_from_oracle(
+                P0,
+                "Unsummon",
+                true,
+                "Return target creature to its owner's hand.",
+            )
+            .id();
+        let mut runner = scenario.build();
+        runner.cast(mare).resolve();
+        runner
+            .act(GameAction::ChooseOption {
+                choice: "Red".to_string(),
+            })
+            .expect("choose the color");
+        runner.advance_until_stack_empty();
+        let opponent_sees_the_key = |state: &GameState| {
+            serde_json::to_value(&filter_state_for_viewer(state, P1).objects[&mare])
+                .expect("the projected object serializes")
+                .get("linked_color")
+                .is_some()
+        };
+        let on_battlefield = (
+            runner.state().objects[&mare].zone,
+            opponent_sees_the_key(runner.state()),
+        );
+        runner.cast(unsummon).target_object(mare).resolve();
+        let in_hand = (
+            runner.state().objects[&mare].zone,
+            opponent_sees_the_key(runner.state()),
+        );
+        assert_eq!(
+            [on_battlefield, in_hand],
+            [(Zone::Battlefield, false), (Zone::Hand, false)]
+        );
+    }
+
+    /// CR 607.2d: `GameObject::linked_color` is engine bookkeeping. Every way a
+    /// state reaches a person is a view and omits it at any depth; every way the
+    /// engine hands a state to itself (saves, AI workers) keeps it.
+    ///
+    /// A new way to send a state belongs in one of the two lists below; a new
+    /// field that holds a whole `GameObject` belongs in the states they send.
+    #[test]
+    fn no_view_carries_the_linked_color() {
+        use crate::game::derived_views::ClientGameStateRef;
+        use crate::types::game_state::{
+            EnteringAuraAuthority, LiminalEntrant, LiminalEntry, LiminalEntryKind,
+            PendingRepeatIteration, PersistedGameState, StagedSpellCopy, TokenProjection,
+            TrustedGameStateEnvelope,
+        };
+        use crate::types::resolved_commands::ResolvedCopyCreationCommand;
+        use serde_json::{to_value, Value};
+
+        fn count(value: &Value) -> usize {
+            match value {
+                Value::Object(fields) => fields
+                    .iter()
+                    .map(|(key, child)| usize::from(key == "linked_color") + count(child))
+                    .sum(),
+                Value::Array(items) => items.iter().map(count).sum(),
+                _ => 0,
+            }
+        }
+
+        let mut scenario = GameScenario::new();
+        let mare = scenario.add_vanilla(P0, 1, 3);
+        let bear = scenario.add_vanilla(P1, 2, 2);
+        let own_card = scenario
+            .add_creature_to_hand(P0, "Grizzly Bears", 2, 2)
+            .id();
+        let hidden_card = scenario
+            .add_creature_to_hand(P1, "Runeclaw Bear", 2, 2)
+            .id();
+        let aura = scenario
+            .add_enchantment_from_oracle(
+                P0,
+                "Pacifism",
+                "Enchant creature\nEnchanted creature can't attack or block.",
+            )
+            .with_subtypes(vec!["Aura"])
+            .id();
+        let mut state = scenario.build().state().clone();
+        state.debug_mode = true;
+        state.debug_permitted.insert(P0);
+        let set = state.objects[&mare].characteristic_set();
+        state.objects.get_mut(&mare).unwrap().linked_color = LinkedColor::Chosen {
+            color: crate::types::mana::ManaColor::Red,
+            set,
+        };
+        let departed = departed_record(state.objects[&mare].clone());
+        state
+            .departed_stack_spells
+            .insert(mare, im::HashMap::from(vec![(1u64, departed)]));
+        // CR 303.4f: an Aura copy waits for its host with its entrant parked.
+        state.waiting_for = WaitingFor::ReturnAsAuraTarget {
+            player: P0,
+            source_id: aura,
+            returned_id: aura,
+            legal_targets: vec![TargetRef::Object(mare), TargetRef::Object(bear)],
+            pending_effect: Box::new(ResolvedAbility::new(Effect::NoOp, vec![], aura, P0)),
+        };
+        state.entering_aura_authority = Some(EnteringAuraAuthority {
+            aura_id: aura,
+            entrant: Box::new(state.objects[&aura].clone()),
+        });
+        for id in [bear, own_card, hidden_card, aura] {
+            assert_eq!(state.objects[&id].linked_color, LinkedColor::Undefined);
+        }
+        // Every live object, the departed spell and the entrant.
+        let saved = state.objects.len() + 2;
+
+        // The carriers a projection drops whole: an entry in progress, a copy
+        // birth in the rules journal and a staged spell copy.
+        let at_rest = state.clone();
+        state.liminal_entries.insert(
+            ObjectId(900),
+            LiminalEntry {
+                blocking_attacker: None,
+                copy_settlement: None,
+                object: LiminalEntrant::Token(TokenProjection::materialize(
+                    state.objects[&bear].clone(),
+                )),
+                name: "Liminal Token".to_string(),
+                source_id: bear,
+                controller: P1,
+                enters_attacking: false,
+                attack_destination: crate::types::ability::EntryAttackDestination::AnyDefender,
+                attach_to: None,
+                sacrifice_at: None,
+                remaining_count: 0,
+                created_ids: Vec::new(),
+                copy_resume: None,
+                spec_resume: None,
+                enter_tapped: crate::types::proposed_event::EtbTapState::Unspecified,
+                enter_with_counters: Vec::new(),
+                kind: LiminalEntryKind::Token,
+                replacement_applied: std::collections::HashSet::new(),
+            },
+        );
+        let cause = state.current_or_begin_rules_execution_node();
+        let body = Box::new(state.objects[&bear].clone());
+        state
+            .resolved_rules_journal
+            .record_copy_creation(ResolvedCopyCreationCommand {
+                resulting_next_object_id: body.id.0 + 1,
+                body,
+                cause,
+            })
+            .expect("the copy birth is journaled");
+        let staged = departed_record(state.objects[&bear].clone());
+        state.push_repeat_for(PendingRepeatIteration {
+            ability: Box::new(ResolvedAbility::new(Effect::NoOp, vec![], bear, P1)),
+            tracked_members: vec![bear],
+            iterated_counter_kinds: vec![],
+            next_iteration: 1,
+            total_iterations: 1,
+            order_fixed: None,
+            staged_copies: Some(vec![StagedSpellCopy {
+                entry: staged.entry,
+                object: Some(staged.object),
+                original_id: bear,
+                copied_trigger_firing: None,
+                trigger_event_batch: None,
+            }]),
+            spell_copy_sources: vec![],
+            spell_copy_base_counts: None,
+            created_tokens: None,
+        });
+
+        let owner = filter_state_for_viewer(&state, P0);
+        let revealed = filter_state_for_viewer_with_hand_disclosure(
+            &state,
+            P0,
+            HandDisclosure::DebugRevealAll,
+        );
+        // The carriers are in the views, so their silence below means something.
+        assert!(owner.departed_stack_spells[&mare].contains_key(&1));
+        assert!(owner.entering_aura_authority.is_some());
+        assert_eq!(owner.objects[&own_card].name, "Grizzly Bears");
+        assert_eq!(revealed.objects[&hidden_card].name, "Runeclaw Bear");
+
+        let views = [
+            // Server messages, P2P guests, native bridge, saved final views.
+            ("own seat", to_value(&owner)),
+            ("opponent", to_value(filter_state_for_viewer(&state, P1))),
+            // The server's spectator sentinel.
+            (
+                "spectator",
+                to_value(filter_state_for_viewer(&state, PlayerId(u8::MAX))),
+            ),
+            (
+                "unseated",
+                to_value(filter_state_for_unseated_viewer(&state)),
+            ),
+            ("debug reveal", to_value(&revealed)),
+            // The browser's own envelope: local seat, P2P host's guest snapshot,
+            // replay viewer (`replay_seek_js`) and the unseated form.
+            (
+                "local seat",
+                to_value(ClientGameStateRef::wrap_with_hand_disclosure(
+                    &state,
+                    P0,
+                    HandDisclosure::DebugRevealAll,
+                )),
+            ),
+            (
+                "guest snapshot",
+                to_value(ClientGameStateRef::wrap_filtered(&state, &owner, Some(P0))),
+            ),
+            (
+                "replay viewer",
+                to_value(ClientGameStateRef::wrap(&state, Some(P0))),
+            ),
+            (
+                "unseated client",
+                to_value(ClientGameStateRef::wrap(&state, None)),
+            ),
+        ];
+        for (name, view) in views {
+            assert_eq!(count(&view.expect(name)), 0, "{name}");
+        }
+
+        let full_states = [
+            ("raw state", to_value(&state), saved + 3),
+            // Server database and takeback.
+            (
+                "persisted state",
+                to_value(PersistedGameState::capture(at_rest.clone())),
+                saved,
+            ),
+            // Browser saves, P2P host resume and AI workers.
+            (
+                "trusted envelope",
+                to_value(TrustedGameStateEnvelope::capture(at_rest)),
+                saved,
+            ),
+        ];
+        for (name, full, records) in full_states {
+            assert_eq!(count(&full.expect(name)), records, "{name}");
+        }
     }
 
     #[test]
