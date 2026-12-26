@@ -103,17 +103,15 @@ export function resolvePickPreview(
  * The live pick preview for a drafting page: collects what `PackDisplay`
  * reports through `packCallbacks` and resolves it with the store's selected
  * card. Every page that mounts the pack beside a workspace reads this one.
+ *
+ * The pack owns these choices and reports each change, including when it clears
+ * them or unmounts. This copy is never reset on its own: a checked draft effect
+ * can outlive a pick step, and the pack would not report it again.
  */
 export function usePickPreview(view: DraftPlayerView | null, selectedCardId: string | null) {
   const [hoveredPackCardId, setHoveredPackCardId] = useState<string | null>(null);
   const [additionalSelectedIds, setAdditionalSelectedIds] = useState<readonly string[]>([]);
   const [activeEffectCardId, setActiveEffectCardId] = useState<string | null>(null);
-  const hasSharedStack = view?.shared_stack != null;
-  useEffect(() => {
-    setHoveredPackCardId(null);
-    setAdditionalSelectedIds([]);
-    setActiveEffectCardId(null);
-  }, [view?.current_pack_number, view?.pick_number, hasSharedStack]);
   const preview = useMemo(
     () => resolvePickPreview(view, { hoveredPackCardId, selectedCardId, additionalSelectedIds, activeEffectCardId }),
     [activeEffectCardId, additionalSelectedIds, hoveredPackCardId, selectedCardId, view],

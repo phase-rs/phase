@@ -185,6 +185,26 @@ describe.each([
     expect(summary().querySelector('[data-picks-type="creatures"] dd')).toHaveTextContent("0");
     expect(summary().querySelector('[data-picks-type="noncreature_spells"] dd')).toHaveTextContent("2");
   });
+
+  it("keeps projecting a checked effect when the step advances without using it", async () => {
+    install(makeView([librarian]));
+    render(<MemoryRouter><Page /></MemoryRouter>);
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await waitFor(() => expect(meterText("4")).toBe("1"));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Cogwork Librarian" }));
+
+    // A pick made for the seat (an expired timer) leaves the Librarian in the pool.
+    const next = makeView([librarian, serra]);
+    act(() => install({ ...next, pick_number: 2, current_pack: [shock, bolt] }));
+    await waitFor(() => expect(meterText("5")).toBe("1"));
+    expect(screen.getByRole("checkbox", { name: "Cogwork Librarian" })).toBeChecked();
+
+    // The pack still commits these two with the effect, so the preview returns the Librarian.
+    fireEvent.click(packButton("Shock"));
+    fireEvent.click(packButton("Lightning Bolt"));
+    await waitFor(() => expect(meterText("1")).toBe("0 (+2 preview)"));
+    expect(meterText("4")).toBe("1 (-1 preview)");
+  });
 });
 
 it("waits for all three cards of a Commander Draft effect pick, as the engine counts it", async () => {
