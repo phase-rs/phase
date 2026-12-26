@@ -229,6 +229,7 @@ mod spell_entry_triggers;
 mod spell_queller_ltb_owner_cast;
 mod spell_resolution_child_boundary;
 mod spell_resolution_final_part_after_paused_instruction;
+mod spell_target_zone_gates;
 mod spellbook_draft_real_cards;
 mod spellbook_view_disclosure;
 mod spellstutter_sprite_counter_with_x;
