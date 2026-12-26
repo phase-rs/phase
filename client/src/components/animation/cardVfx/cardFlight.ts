@@ -674,6 +674,7 @@ class CardFlightEffect implements CardFlight {
   }
 
   private growReadyToLeave(nowMs: number, dueMs: number): boolean {
+    if (this.boardStartMs !== undefined) return true;
     if (this.startGrow()?.poll() !== "wait") return true;
     const timing = this.params.board?.timing;
     const deadline = timing
@@ -698,7 +699,7 @@ class CardFlightEffect implements CardFlight {
       this.boardStartMs = nowMs;
       if (mode === "resolve-permanent") this.landing = landingSpecFor(this.objectId);
       // Decided at take-off: a tile not ready by now flies as a card.
-      if (this.grow && this.grow.poll() !== "grow") this.dropGrow();
+      if (this.grow && !this.grow.startTravel()) this.dropGrow();
     }
     if (this.params.board?.timing) this.params.board.timing.startedAtMs ??= this.boardStartMs;
     const elapsed = nowMs - this.boardStartMs;

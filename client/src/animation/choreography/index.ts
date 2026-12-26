@@ -5,7 +5,7 @@
 
 import { audioManager } from "../../audio/AudioManager.ts";
 import { cardVfxSpecFor } from "../../components/animation/cardVfx/cardVfxSpecs.ts";
-import { cardFlightSpecFor, COUNTER_RIPPLE_MS, COUNTER_WASH_MS, rippleLookFor, type CardFlightSpec } from "../../components/animation/cardVfx/cardFlightSpecs.ts";
+import { boardFlightMode, cardFlightSpecFor, COUNTER_RIPPLE_MS, COUNTER_WASH_MS, rippleLookFor } from "../../components/animation/cardVfx/cardFlightSpecs.ts";
 import { drawAnchors, type CardPose } from "../../components/animation/cardVfx/cardAnchors.ts";
 import { cardDrawFlight, drawOwner, isCardDrawMove, isDrawEffect, planCardDrawSlots } from "../cardDrawFlights.ts";
 import { isBoardFlightEvent, type BoardFlightTiming } from "../boardMotion.ts";
@@ -116,18 +116,19 @@ function counterTravel(context: ChoreographyContext, pre: GameState | null) {
 
 const drawHandsByStep = new WeakMap<readonly StepEffect[], Map<number, ReadonlyMap<number, CardPose>>>();
 
-/** Compare the planned departure slots before either renderer sees an arrival. */
-function sharesLandingSlot(
-  flight: CardFlightSpec, context: ChoreographyContext, specContext: Parameters<typeof cardFlightSpecFor>[1],
+/** A step with multiple board flights uses ordinary travel, including staggered flights. */
+function hasOtherBoardFlight(
+  current: AnimationEvent, context: ChoreographyContext, specContext: Parameters<typeof cardFlightSpecFor>[1],
 ): boolean {
   return context.stepEffects.some(({ event, boardFlightPacing }) => {
-    if (event.type !== "ZoneChanged" || event.data.to !== "Battlefield"
-      || event.data.object_id === flight.objectId || !isBoardFlightEvent(event, specContext.post)) return false;
-    const object = specContext.post?.objects[event.data.object_id];
-    const incarnation = event.data.record?.entered_incarnation;
-    if (object?.zone !== "Battlefield" || (incarnation != null && (object.incarnation ?? 0) !== incarnation)) return false;
+    if (event === current || !isBoardFlightEvent(event, specContext.post)) return false;
+    if (event.type === "ZoneChanged" && event.data.to === "Battlefield") {
+      const object = specContext.post?.objects[event.data.object_id];
+      const incarnation = event.data.record?.entered_incarnation;
+      if (object?.zone !== "Battlefield" || (incarnation != null && (object.incarnation ?? 0) !== incarnation)) return false;
+    }
     const candidate = cardFlightSpecFor(event, { ...specContext, pace: context.pace * (boardFlightPacing ?? 1) });
-    return candidate !== null && !candidate.arrivalOnly && candidate.delayMs === flight.delayMs;
+    return candidate !== null && !candidate.arrivalOnly && boardFlightMode(candidate.route) !== null;
   });
 }
 
@@ -204,7 +205,7 @@ export function presentEffect(effect: StepEffect, context: ChoreographyContext):
     const cue = stackExit ? counter?.get(event.data.object_id) : undefined;
     const leaveAtMs = Math.max(performance.now() + boardFlight.delayMs, cue?.leaveAtMs ?? 0);
     const skipGrow = boardArrival && !still && !boardFlight.arrivalOnly
-      && sharesLandingSlot(boardFlight, context, specContext);
+      && hasOtherBoardFlight(event, context, specContext);
     return presentBoardFlight(effect, {
       ...context, landings, boardFlight, boardTiming: { ...cue, leaveAtMs, ...(skipGrow && { skipGrow }) },
     });

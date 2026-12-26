@@ -2136,11 +2136,11 @@ describe("resolving permanent arrival cue", () => {
   });
 
   it.each([
-    { count: 1, stepMs: 0, shared: false },
-    { count: 2, stepMs: 0, shared: true },
-    { count: 4, stepMs: 0, shared: true },
-    { count: 2, stepMs: 500, shared: false },
-  ])("sets grow eligibility for $count board arrivals in a $stepMs ms step", ({ count, stepMs, shared }) => {
+    { count: 1, stepMs: 0 },
+    { count: 2, stepMs: 0 },
+    { count: 4, stepMs: 0 },
+    { count: 2, stepMs: 500 },
+  ])("sets grow eligibility for $count board arrivals in a $stepMs ms step", ({ count, stepMs }) => {
     useGameStore.setState({ lastCommittedSeq: 0 });
     const ids = Array.from({ length: count }, (_, index) => X + index);
     const pre = gameState(...ids.map((id) => llanowar(id, "Stack", 1)));
@@ -2176,7 +2176,7 @@ describe("resolving permanent arrival cue", () => {
     }, { presentedEvents: events });
     ids.forEach((id, index) => takeCardLanding(id, 2, useGameStore.getState().gameSessionGeneration, 5, surfaces[index]));
     expect(spawnCastArc.mock.calls.map(([, mode, , board]) => [mode, board.timing?.skipGrow === true]))
-      .toEqual(ids.map(() => ["resolve-permanent", shared]));
+      .toEqual(ids.map(() => ["resolve-permanent", count > 1]));
   });
 
   it("gives an arrival past the batch cap a landing press without travel", () => {

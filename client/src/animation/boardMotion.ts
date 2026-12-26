@@ -17,7 +17,7 @@ export interface BoardFlightTiming {
   wash?: BoardFlightWash;
   /** The earliest counter-wash start on this flight's clock; a late launch shifts the whole clock. */
   clockStartMs?: number;
-  /** A landing slot shared by multiple cards uses the ordinary board flight. */
+  /** Steps with multiple board flights use ordinary travel. */
   skipGrow?: boolean;
   /** The first renderer to wait for a grow picture sets this absolute deadline. */
   growWaitUntilMs?: number;

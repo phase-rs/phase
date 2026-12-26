@@ -45,6 +45,8 @@ export interface GrowTile {
   /** `wait` while the printing list or a picture is loading, `today` when this
    *  card flies as it did before. */
   poll(): "wait" | "grow" | "today";
+  /** Freezes the grow picture at takeoff. False means the card flies as a card. */
+  startTravel(): boolean;
   /** Draws one frame. */
   paint(pose: GrowPaint): GrowPaintResult;
   /** Reads the live tile for one frame and returns the write phase. */
@@ -459,7 +461,7 @@ export function createGrowTile(
   let tile: HTMLElement | null = null;
   let decodeState: "pending" | "ready" | "failed" = "pending";
   let retried = false;
-  let startedPainting = false;
+  let travelling = false;
   let refused = false;
   let warming = false;
   let warmSettled = false;
@@ -485,8 +487,7 @@ export function createGrowTile(
 
   const preparePaint = (pose: GrowPaint): (() => GrowPaintResult) => {
     const current = picture;
-    if (!current) return () => "card";
-    startedPainting = true;
+    if (!current || refused) return () => "card";
     const paint = current.preparePaint(pose);
     return () => {
       if (picture !== current) return "card";
@@ -502,7 +503,8 @@ export function createGrowTile(
   return {
     poll() {
       if (refused) return "today";
-      if (picture && !startedPainting && picture.changedWhileResting()) {
+      if (travelling) return picture ? "grow" : "today";
+      if (picture && picture.changedWhileResting()) {
         remove();
         if (retried) return refuse();
         retried = true;
@@ -540,6 +542,14 @@ export function createGrowTile(
         () => { if (picture === built) decodeState = "failed"; },
       );
       return "wait";
+    },
+    startTravel() {
+      travelling = true;
+      if (refused || decodeState !== "ready") {
+        refuse();
+        return false;
+      }
+      return true;
     },
     paint: (pose) => preparePaint(pose)(),
     preparePaint,

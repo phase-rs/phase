@@ -51,7 +51,14 @@ function makeGrowTile(initial: PollResult = "grow") {
   });
   const finish = vi.fn<() => void>();
   const dispose = vi.fn<() => void>();
-  const tile: GrowTile = { poll, paint, preparePaint: (pose) => () => paint(pose), finish, dispose };
+  const tile = {
+    poll,
+    startTravel: () => pollResult === "grow",
+    paint,
+    preparePaint: (pose: GrowPaint) => () => paint(pose),
+    finish,
+    dispose,
+  };
   return {
     tile,
     poll,
@@ -336,6 +343,20 @@ it("hands the grow tile the arriving face of a hidden-hand card while the back t
   // Half way the front shows; the picture is now facing the viewer.
   expect(harness.frame(BOARD_LAND_MS * 0.5)).toBe(true);
   expect(fake.paints.at(-1)?.flip).toBeLessThan(Math.PI / 2);
+});
+
+it("does not check grow readiness after WebGL takeoff while the back still shows", () => {
+  const fake = setupGrow("grow");
+  const harness = flyGrow({ flip: "toFront" });
+  expect(harness.frame(0)).toBe(true);
+  expect(fake.paints[0].flip).toBeGreaterThan(Math.PI / 2);
+
+  // A change would make the tile wait if the resting readiness check ran again.
+  fake.poll.mockClear();
+  fake.setPoll("wait");
+  expect(harness.frame(BOARD_LAND_MS * 0.5)).toBe(true);
+  expect(fake.paints.at(-1)?.flip).toBeLessThan(Math.PI / 2);
+  expect(fake.poll).not.toHaveBeenCalled();
 });
 
 it("calls finish when the flight releases after the press", () => {

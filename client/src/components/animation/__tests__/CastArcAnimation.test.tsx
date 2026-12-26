@@ -66,7 +66,7 @@ function makeGrowTile(initial: PollResult = "grow") {
   const preparePaint = vi.fn((pose: GrowPaint) => () => paint(pose));
   const finish = vi.fn<() => void>();
   const dispose = vi.fn<() => void>();
-  const tile: GrowTile = { poll, paint, preparePaint, finish, dispose };
+  const tile = { poll, startTravel: () => pollResult === "grow", paint, preparePaint, finish, dispose };
   return {
     tile,
     poll,
@@ -135,38 +135,25 @@ function frames() {
   };
 }
 
-it.each([2, 4])("reads all %i Classic destinations and grow tiles before painting any flight", (count) => {
+it.each([2, 4])("reads all %i Classic destinations and clips before painting any flight in the step", (count) => {
   const { advance } = frames();
   const order: string[] = [];
-  const flights = Array.from({ length: count }, (_, index) => {
-    const fake = makeGrowTile();
-    fake.preparePaint.mockImplementation((pose) => {
-      order.push(`grow-read ${index}`);
-      return () => fake.paint(pose);
-    });
-    fake.paint.mockImplementation(() => {
-      order.push(`grow-write ${index}`);
-      return "drawn";
-    });
-    const board = {
-      ...growBoard(),
-      objectId: index + 7,
-      ownerId: index,
-      opponentRow: true,
-      aim: () => {
-        order.push(`aim ${index}`);
-        return TO;
-      },
-    };
-    growMock.create.mockImplementationOnce(() => fake.tile);
-    return { board, fake };
-  });
+  const flights = Array.from({ length: count }, (_, index) => ({
+    ...growBoard({ leaveAtMs: 100, skipGrow: true }),
+    objectId: index + 7,
+    ownerId: index,
+    opponentRow: true,
+    aim: () => {
+      order.push(`aim ${index}`);
+      return TO;
+    },
+  }));
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
     if (this.dataset.playerHud !== undefined) order.push(`hud ${this.dataset.playerHud}`);
     if (this.dataset.opponentHandClip !== undefined) order.push(`strip ${this.dataset.opponentHandClip}`);
     return new DOMRect(10, 20, 30, 40);
   });
-  render(<>{flights.map(({ board }) => (
+  render(<>{flights.map((board) => (
     <div key={board.objectId} data-player-hud={board.ownerId}>
       <div data-opponent-hand-clip={board.ownerId} />
       <CastArcAnimation snapshot={SNAPSHOT} mode="resolve-permanent" board={board} onComplete={vi.fn()} />
@@ -175,9 +162,8 @@ it.each([2, 4])("reads all %i Classic destinations and grow tiles before paintin
   const shells = Array.from(document.querySelectorAll<HTMLElement>("[data-board-card-flight]"));
   expect(shells).toHaveLength(count);
   flightStyleTrace.record = (element, property) => {
-    const shell = element.hasAttribute("data-board-card-flight")
-      ? element
-      : element.querySelector<HTMLElement>("[data-board-card-flight]");
+    const shell = element.closest<HTMLElement>("[data-board-card-flight]")
+      ?? element.querySelector<HTMLElement>("[data-board-card-flight]");
     if (!shell) return;
     const index = shells.indexOf(shell);
     if (index < 0) return;
@@ -196,32 +182,32 @@ it.each([2, 4])("reads all %i Classic destinations and grow tiles before paintin
 
   advance(100);
   expect(order).toEqual([
-    ...flights.flatMap((_, index) => [`aim ${index}`, `grow-read ${index}`, `hud ${index}`]),
+    ...flights.flatMap((_, index) => [`aim ${index}`, `hud ${index}`]),
     ...flights.flatMap((_, index) => [
-      `grow-write ${index}`, `shell-width ${index}`, `shell-height ${index}`, `shell-transform ${index}`,
+      `shell-width ${index}`, `shell-height ${index}`, `shell-transform ${index}`,
       `plate-clip ${index}`, `departure-visibility ${index}`,
     ]),
   ]);
   order.length = 0;
   advance(100 + BOARD_LAND_MS / 2);
   expect(order).toEqual([
-    ...flights.flatMap((_, index) => [`aim ${index}`, `grow-read ${index}`, `hud ${index}`]),
+    ...flights.flatMap((_, index) => [`aim ${index}`, `hud ${index}`]),
     ...flights.flatMap((_, index) => [
-      `grow-write ${index}`, `shell-width ${index}`, `shell-height ${index}`, `shell-transform ${index}`,
-      `plate-clip ${index}`, `arrival-visibility ${index}`, `departure-visibility ${index}`,
+      `shell-width ${index}`, `shell-height ${index}`, `shell-transform ${index}`,
+      `arrival-visibility ${index}`, `departure-visibility ${index}`,
     ]),
   ]);
-  for (const { fake } of flights) expect(fake.paint.mock.lastCall?.[0].t).toBe(0.5);
 
   order.length = 0;
   advance(100 + BOARD_LAND_MS * 0.8);
   expect(order).toEqual([
-    ...flights.flatMap((_, index) => [`aim ${index}`, `grow-read ${index}`, `hud ${index}`, `strip ${index}`]),
+    ...flights.flatMap((_, index) => [`aim ${index}`, `hud ${index}`, `strip ${index}`]),
     ...flights.flatMap((_, index) => [
-      `grow-write ${index}`, `shell-width ${index}`, `shell-height ${index}`, `shell-transform ${index}`,
+      `shell-width ${index}`, `shell-height ${index}`, `shell-transform ${index}`,
       `strip-clip ${index}`,
     ]),
   ]);
+  expect(growMock.create).not.toHaveBeenCalled();
 });
 
 it("skips a Classic flight's prepared paint if another completion aborts it", () => {
@@ -700,7 +686,7 @@ it("holds at the origin until the departure face image loads", () => {
   expect(shell.style.visibility).toBe("hidden");
 });
 
-it("takes over a Classic flight mounted mid-flight once the grow tile is ready, without holding", () => {
+it("keeps the Classic card visible when a grow picture could load after a mid-flight takeover", () => {
   const fake = makeGrowTile("wait");
   fake.setPaintResult("drawn");
   growMock.create.mockReturnValue(fake.tile);
@@ -715,7 +701,6 @@ it("takes over a Classic flight mounted mid-flight once the grow tile is ready, 
   loadedFace();
   advance(startedAtMs + 50);
   const shell = document.querySelector<HTMLElement>('[data-board-card-flight="resolve-permanent"]')!;
-  expect(growMock.create).toHaveBeenCalledTimes(1);
   expect(fake.paint).not.toHaveBeenCalled();
   expect(shell.style.visibility).toBe("visible");
   const start = "translate(68.5px, 156px) rotate(0deg) scale(1, 1)";
@@ -723,11 +708,12 @@ it("takes over a Classic flight mounted mid-flight once the grow tile is ready, 
 
   fake.setPoll("grow");
   advance(startedAtMs + 66);
-  expect(fake.paint).toHaveBeenCalledTimes(1);
-  expect(shell.style.visibility).toBe("hidden");
+  expect(shell.style.visibility).toBe("visible");
+  expect(growMock.create).not.toHaveBeenCalled();
+  expect(fake.paint).not.toHaveBeenCalled();
 });
 
-it("waits for the middle when Classic takes over a hidden-hand landing in flight", () => {
+it("keeps the Classic card visible when it takes over a hidden-hand landing in flight", () => {
   const fake = makeGrowTile("grow");
   fake.setPaintResult("drawn");
   growMock.create.mockReturnValue(fake.tile);
@@ -739,10 +725,10 @@ it("waits for the middle when Classic takes over a hidden-hand landing in flight
   />);
   loadedFace();
   advance(startedAtMs + BOARD_LAND_MS * 0.25);
-  expect(growMock.create).toHaveBeenCalledTimes(1);
   expect(fake.paint).not.toHaveBeenCalled();
   advance(startedAtMs + BOARD_LAND_MS * 0.6);
-  expect(fake.paint).toHaveBeenCalledTimes(1);
+  expect(growMock.create).not.toHaveBeenCalled();
+  expect(fake.paint).not.toHaveBeenCalled();
 });
 
 it("grows a hidden-hand Classic landing from the arrival face once the back turns away", () => {
