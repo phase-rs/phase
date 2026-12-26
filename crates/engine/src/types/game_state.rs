@@ -5735,7 +5735,7 @@ impl PendingContinuation {
             attachment_choice: None,
             attachment_remainder: None,
             attach_completion: None,
-            player_scope_tail: state.resolving_player_scope_tail.clone(),
+            player_scope_tail: state.resolving_player_scope_tail.as_deref().cloned(),
             player_scope_queue_end: false,
             x_announcement: None,
             replacement_action: crate::game::quantity::current_replacement_action(),
@@ -5766,7 +5766,7 @@ mod player_scope_tail_serde_tests {
 
     fn continuation_with_tail(tail: PendingPlayerScopeTail) -> PendingContinuation {
         let state = GameState {
-            resolving_player_scope_tail: Some(tail),
+            resolving_player_scope_tail: Some(Box::new(tail)),
             ..GameState::default()
         };
         let chain = ResolvedAbility::new(Effect::NoOp, Vec::new(), ObjectId(7), PlayerId(0));
@@ -30671,6 +30671,34 @@ pub enum WaitingFor {
     DeclareAttackers {
         player: PlayerId,
         valid_attacker_ids: Vec<ObjectId>,
+        /// CR 805.10b + CR 508.1a: the declaring seat's own creatures among
+        /// `valid_attacker_ids`, for "Attack with All" and per-creature
+        /// offer gating alike. The client uses this list unchanged —
+        /// never a local controller filter, which breaks on a controlled
+        /// turn (Mindslaver). `#[serde(default)]`: legacy snapshots predate
+        /// the field, and the protocol bump refuses mixed-version play, so
+        /// only old test fixtures read it as empty.
+        #[serde(default)]
+        declarer_valid_attacker_ids: Vec<ObjectId>,
+        /// CR 805.10b: the declaring seat's own creatures, keyed by seat,
+        /// for every living member of the attacking team. The client offers
+        /// each viewer the list for the decision owner they answer for —
+        /// their own seat, or the controlled seat on a controlled turn — so
+        /// both bulk ("Attack with All") and per-creature selection always
+        /// offer the same, correct creatures. `#[serde(default)]`: legacy
+        /// snapshots predate the field.
+        #[serde(
+            default,
+            serialize_with = "crate::types::deterministic_serde::hash_map",
+            deserialize_with = "crate::types::deterministic_serde::deserialize_numeric_hash_map"
+        )]
+        valid_attacker_ids_by_owner: HashMap<PlayerId, Vec<ObjectId>>,
+        /// CR 805.10b: set only when a failing multi-share completion
+        /// cleared every share and re-parked: the merged-declaration
+        /// failure the team must rebuild around. `None` for an ordinary
+        /// incomplete declaration.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reopened_reason: Option<String>,
         #[serde(default)]
         valid_attack_targets: Vec<crate::game::combat::AttackTarget>,
         /// CR 508.1a–d: engine-authoritative per-attacker selectable
@@ -38553,6 +38581,32 @@ pub struct TouchReceipt {
     pub at_revision: u64,
 }
 
+/// CR 508.1 + CR 805.10b: one teammate's staged share of a shared-team
+/// attack declaration. Each living member of the attacking team stages their
+/// own share (possibly empty); when every member has staged — or the merged
+/// set already covers every eligible attacker — the shares merge into one
+/// combined declaration that commits through the single existing path (tax,
+/// exert/enlist, triggers, priority). Staging touches nothing: no tap, no
+/// combat state, so a failing final validation rejects with the board
+/// untouched (unlike a committed split, which would need a rewind).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StagedAttackDeclaration {
+    pub attacks: Vec<(ObjectId, AttackTarget)>,
+    pub bands: Vec<Vec<ObjectId>>,
+}
+
+/// Transient, non-serialized cache of the board-dependent attacker-target
+/// support computed for the live `DeclareAttackers` window. Reused across
+/// staged share handoffs and reopens (where only `staged_attack_declarations`
+/// and `waiting_for` change), and cleared on any other action, departure,
+/// refresh, or combat commit.
+#[derive(Debug, Clone)]
+pub struct CachedAttackTargetSupport {
+    pub valid_attacker_ids: Vec<ObjectId>,
+    pub valid_attack_targets_by_attacker: HashMap<ObjectId, Vec<AttackTarget>>,
+    pub attacker_constraints: HashMap<ObjectId, crate::game::combat::CombatRequirement>,
+}
+
 // A pre-entry board keeps its objects and their derived indexes together. Every
 // other field is refreshed exhaustively from live state by declare_game_state.
 macro_rules! refresh_pre_entry_context_field {
@@ -38569,6 +38623,7 @@ macro_rules! refresh_pre_entry_context_field {
     ($view:ident, $live:ident, remote_type_layer_recipients) => {};
     ($view:ident, $live:ident, started_static_effects) => {};
     ($view:ident, $live:ident, pre_entry_board_cache) => {};
+    ($view:ident, $live:ident, cached_attack_target_support) => {};
     ($view:ident, $live:ident, replacement_destructions) => {};
     ($view:ident, $live:ident, detached_staged_entry) => {};
     ($view:ident, $live:ident, $field:ident) => {
@@ -38930,6 +38985,22 @@ declare_game_state! {
     /// history, not board position (same treatment as pause-scoped state).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub block_declaration_backup: Option<Box<BlockDeclarationBackup>>,
+    /// CR 508.1 + CR 805.10b: staged shares of the current shared-team attack
+    /// declaration, keyed by staging teammate. Cleared at each declare-attackers
+    /// step entry and consumed (cleared) by the commit; empty while no
+    /// declaration is being staged. Serialized: a mid-step save/restore must
+    /// not lose who has declared. Boxed: the map rides in every GameState by
+    /// value (see the stack budget in `game_state_size.rs`) but is populated
+    /// only mid-declaration.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    #[serde(serialize_with = "crate::types::deterministic_serde::hash_map")]
+    pub staged_attack_declarations: Box<HashMap<PlayerId, StagedAttackDeclaration>>,
+    /// Transient cache of the unstaged attacker-target support for the live
+    /// `DeclareAttackers` prompt. Reused across staged handoffs and reopens
+    /// while board legality inputs are unchanged; never serialized, never
+    /// compared.
+    #[serde(skip)]
+    pub(crate) cached_attack_target_support: Option<std::sync::Arc<CachedAttackTargetSupport>>,
 
     // Game flow
     pub waiting_for: WaitingFor,
@@ -40688,7 +40759,7 @@ declare_game_state! {
     /// The serialized authority lives on `PendingContinuation`; every pause
     /// re-parks it before control returns to callers.
     #[serde(skip)]
-    pub(crate) resolving_player_scope_tail: Option<PendingPlayerScopeTail>,
+    pub(crate) resolving_player_scope_tail: Option<Box<PendingPlayerScopeTail>>,
 
     /// Execution-local handoff of a completed player-scoped token clause's
     /// per-seat creation results to its detached tail. Installed only around
@@ -52777,6 +52848,7 @@ impl GameState {
             active_simultaneous_entrants: Vec::new(),
             active_departure_combat: None,
             pre_entry_board_cache: Default::default(),
+            cached_attack_target_support: None,
             active_copy_token_resolution_tokens: None,
             active_casting_permission_index: None,
             active_exile_cast_route: None,
@@ -52798,6 +52870,7 @@ impl GameState {
             rng: GameRng::seed_from_u64(seed),
             combat: None,
             block_declaration_backup: None,
+            staged_attack_declarations: Box::default(),
             waiting_for: WaitingFor::Priority {
                 player: starting_player,
             },
@@ -57576,6 +57649,10 @@ impl GameState {
             combat: _,
             // Rewind snapshot OF combat (plus pools/life): ranked with it.
             block_declaration_backup: _,
+            // Staged attack shares: unranked transient step state — every
+            // submit strictly grows the staged set, so no loop can revisit a
+            // position with a different staged map.
+            staged_attack_declarations: _,
             crew_activated_this_turn: _,
             crew_resolved_this_turn: _,
             crew_history_this_turn: _,
@@ -57696,6 +57773,7 @@ impl GameState {
             active_simultaneous_entrants: _,
             active_departure_combat: _,
             pre_entry_board_cache: _,
+            cached_attack_target_support: _,
             active_copy_token_resolution_tokens: _,
             active_casting_permission_index: _,
             active_exile_cast_route: _,
@@ -59149,6 +59227,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         active_simultaneous_entrants: _,
         active_departure_combat: _,
         pre_entry_board_cache: _,
+        cached_attack_target_support: _,
         active_copy_token_resolution_tokens: _,
         active_casting_permission_index: _,
         active_exile_cast_route: _,
@@ -59170,6 +59249,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         rng: _,
         combat: _,
         block_declaration_backup: _,
+        staged_attack_declarations: _,
         waiting_for: _,
         // `game_end` (CR 104.1 terminal record): EXCLUDED from `impl PartialEq for
         // GameState`, and that is the SAFE direction. It is written once, when the game
@@ -59996,6 +60076,7 @@ impl PartialEq for GameState {
             && self.command_zone == other.command_zone
             && self.rng_seed == other.rng_seed
             && self.combat == other.combat
+            && self.staged_attack_declarations == other.staged_attack_declarations
             && self.waiting_for == other.waiting_for
             && self.next_resolve_all_consent_epoch == other.next_resolve_all_consent_epoch
             && self.viewer_projection == other.viewer_projection
@@ -83290,6 +83371,9 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         variants.push(Box::new(WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![],
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),

@@ -14250,6 +14250,9 @@ mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: rep,
             valid_attacker_ids: vec![bear],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![crate::game::combat::AttackTarget::Player(foe)],
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),

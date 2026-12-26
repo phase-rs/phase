@@ -322,7 +322,8 @@ fn essence_sliver_controller_gains_the_damage_dealt() {
         .with_subtypes(vec!["Sliver"])
         .id();
     let mut runner = scenario.build();
-    runner.state_mut().waiting_for = build_declare_attackers_waiting_for(runner.state());
+    runner.state_mut().waiting_for =
+        build_declare_attackers_waiting_for(runner.state(), runner.state().active_player);
     runner
         .act(GameAction::DeclareAttackers {
             attacks: vec![(sliver, AttackTarget::Player(P1))],
@@ -405,7 +406,8 @@ fn threefold_thunderhulk_attacking_beside_another_creature_creates_power_gnomes(
     scenario.with_counter(hulk, CounterType::Plus1Plus1, 4);
     let bear = scenario.add_creature(P0, "Bear", 2, 2).id();
     let mut runner = scenario.build();
-    runner.state_mut().waiting_for = build_declare_attackers_waiting_for(runner.state());
+    runner.state_mut().waiting_for =
+        build_declare_attackers_waiting_for(runner.state(), runner.state().active_player);
     runner
         .act(GameAction::DeclareAttackers {
             attacks: vec![
