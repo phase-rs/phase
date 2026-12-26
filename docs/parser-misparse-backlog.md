@@ -2647,7 +2647,6 @@ per-player target announcement.
 - Archmage's Newt
 - Archnemesis
 - Argivian Welcome
-- Armored Skyhunter
 - Arthur, Marigold Knight
 - Ashiok's Forerunner
 - Biotransference
