@@ -82,6 +82,8 @@ function Shield({ cue }: { cue: PreventionCue }) {
     if (glide.from === "middle" && glide.barX !== undefined) {
       distance += glide.barX - shieldMidpoint(glide.barX, glide.size);
     }
+    // Near the right edge there is less room to come from: the new shield never starts off the screen.
+    distance = Math.min(distance, Math.max(0, window.innerWidth - between - glide.size));
   }
   const frameTime = frameData.timestamp <= performance.now() ? frameData.timestamp : 0;
   const x = useMotionValue(!reduced && glide ? aside + distance * glideRemaining(glide, frameTime) : aside);

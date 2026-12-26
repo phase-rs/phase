@@ -200,7 +200,9 @@ describe("PreventionShieldLayer", () => {
     expect(boxAt(bar)[1]).toBeLessThan(bar);
   });
 
-  it.each([[20, 0], [500, 424], [1010, 848]])("settles a player's two shields on the screen: plate at %i px", async (x, left) => {
+  it.each([
+    [20, 0, -18], [500, 424, 462], [900, 824, 848], [1010, 848, 848],
+  ])("keeps a player's two shields on the screen from the first frame: plate at %i px", async (x, left, start) => {
     vi.useRealTimers();
     vi.stubGlobal("innerWidth", 1000);
     try {
@@ -211,11 +213,12 @@ describe("PreventionShieldLayer", () => {
           at: { x, y: 200 }, underBar: true, amount: hit, froms: [], size: 76, sideBySide: true, speed: 1,
         });
       });
-      await vi.waitFor(() => {
-        const second = container.querySelectorAll<HTMLElement>("[data-prevention-shield]")[1]!.style;
-        const shift = parseFloat(/translateX\((-?[\d.]+)px\)/.exec(second.transform)?.[1] ?? "0");
-        expect(parseFloat(second.left) + shift).toBe(left + 76);
-      });
+      const lefts = () => [...container.querySelectorAll<HTMLElement>("[data-prevention-shield]")].map(({ style }) =>
+        parseFloat(style.left) + parseFloat(/translateX\((-?[\d.]+)px\)/.exec(style.transform)?.[1] ?? "0"));
+      // The older one sets off from where it stood, unless that would push the new one off the right edge.
+      await Promise.resolve();
+      expect(lefts()).toEqual([start, start + 76]);
+      await vi.waitFor(() => expect(lefts()).toEqual([left, left + 76]));
     } finally {
       vi.unstubAllGlobals();
     }

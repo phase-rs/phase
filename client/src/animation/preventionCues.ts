@@ -108,7 +108,7 @@ export const usePreventionCues = create<PreventionCueStore>((set) => ({
     let glide: PreventionCue["glide"];
     let turn = lands;
     const earlier = unread.map((other, index): PreventionCue => {
-      if (index === 0 && other.stampsAt <= lands && (other.side !== "right" || other.stampsAt <= now)) {
+      if (index === 0 && other.stampsAt <= lands) {
         if (side === "left" && other.side !== "left") {
           if (other.stampsAt <= now) {
             glide = { at: now, from: other.side ?? "middle", ms: PREVENTION_GLIDE_MS * cue.speed, size: other.size,

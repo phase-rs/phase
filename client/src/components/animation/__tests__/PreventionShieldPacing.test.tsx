@@ -559,6 +559,29 @@ describe("prevention shield pacing", () => {
     expect(readableShields(container).find(({ cue }) => cue.side === "left")?.cue.amount).toBe(3);
   });
 
+  it("gives a shield whose streak still flies the left turn at its own landing", () => {
+    const { container } = render(<PreventionShieldLayer />);
+    const streak = [{ x: 0, y: 0 }];
+    const show = (amount: number, froms: PreventionCue["froms"] = []) => act(() => usePreventionCues.getState().show({
+      target: { Player: 1 }, hit: amount, holdMs: HOLD_MS, at: { x: 200, y: 200 }, underBar: true,
+      amount, froms, size: 76, sideBySide: true, speed: 1,
+    }));
+    const left = () => readableShields(container).find(({ cue }) => cue.side === "left")?.cue;
+    for (const amount of [1, 2, 3, 4, 5]) {
+      show(amount);
+      act(() => { vi.advanceTimersByTime(40); });
+    }
+    act(() => { vi.advanceTimersByTime(640); });
+    show(6, streak);
+    const sixth = usePreventionCues.getState().cues.find(({ amount }) => amount === 6)!;
+    act(() => { vi.advanceTimersByTime(60); });
+    show(7, streak);
+    act(() => { vi.advanceTimersByTime(119); });
+    expect(left()?.amount).toBe(4);
+    act(() => { vi.advanceTimersByTime(1); });
+    expect(left()).toMatchObject({ id: sixth.id, amount: 6, froms: streak });
+  });
+
   it.each([100, 130, 180, 240])("gives each of three hits with streaks its time, %i ms apart", (apart) => {
     const { container } = render(<PreventionShieldLayer />);
     const samples: Sample[] = [];
