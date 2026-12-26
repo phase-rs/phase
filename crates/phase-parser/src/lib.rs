@@ -7,4 +7,6 @@
 //! The phase.rs Oracle parser: Oracle text to the `phase-ast` ability vocabulary.
 
 pub use phase_ast::types;
+pub mod card_input;
+pub mod mtgjson;
 pub mod parser;

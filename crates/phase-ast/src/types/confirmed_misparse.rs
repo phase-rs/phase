@@ -67,7 +67,7 @@ impl MisparseClass {
 }
 
 /// One exact exported face and its census-cited broken clauses.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConfirmedMisparse {
     pub key: String,

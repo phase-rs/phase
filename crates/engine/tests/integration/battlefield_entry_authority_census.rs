@@ -338,7 +338,7 @@ fn token_anchor() -> String {
 ///   and they are the COMMON multi-line form in Rust — MEASURED: of 156 raw-string openers in
 ///   `engine/src` (`(?<![A-Za-z0-9_])(b|c)?r#*"`, counted per occurrence), 28 have no closing
 ///   delimiter on the same line, several of them brace-dense JSON fixtures in
-///   `database/card_db.rs` and `database/mtgjson.rs`. The earlier revision named neither the raw
+///   `database/card_db.rs`. The earlier revision named neither the raw
 ///   form nor the right line.
 ///   What keeps this LATENT is the population this scanner actually walks — the anchor LINES, not
 ///   the subset it keeps: 326 `ZoneChanged` and 38 `TokenCreated` anchor lines in `engine/src`, of

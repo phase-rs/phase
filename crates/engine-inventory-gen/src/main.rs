@@ -81,15 +81,16 @@ struct ClusterSmell {
 /// Every directory whose `pub enum`s are engine surface a variant proposal must be able to
 /// discover. CLAUDE.md makes an inventory grep the mandatory discoverability gate before
 /// proposing a variant and scopes it to "any other engine enum", so the walk is the WHOLE
-/// engine across its crates rather than a hand-kept subset: a `types/` + `analysis/` walk leaves 85
-/// top-level `pub enum`s structurally invisible to the gate (`crates/engine/src`: `game/` 61,
-/// `ai_support/` 13, `database/` 4; `crates/phase-parser/src`: `parser/` 7). That split is the standing
+/// engine across its crates rather than a hand-kept subset: a `types/` + `analysis/` walk leaves 243
+/// top-level `pub enum`s structurally invisible to the gate (`crates/engine/src`: `game/` 168,
+/// `ai_support/` 21, `database/` 17, `ai_deck_manifest.rs` 1; `crates/phase-parser/src`: `parser/` 35,
+/// `mtgjson.rs` 1). That split is the standing
 /// reason for the walk root, and it is re-derivable at any time by grouping the emitted
 /// `file` fields. One root is also shorter than the list it replaces.
 ///
 /// THE TOTALS ARE A SNAPSHOT, NOT A STANDING FACT — deliberately stated apart from the split
 /// above, because pinning the two together is what let one stale digit rot the other. Measured
-/// 2026-08-13: 655 enums, 5320 variants. If they move, RE-TAKE them rather than re-label; and
+/// 2026-12-25: 1278 enums, 7715 variants. If they move, RE-TAKE them rather than re-label; and
 /// prefer not to read them here at all, since every run prints its own totals on the success
 /// line, which is the only current answer. What must stay true is the invariant those totals
 /// are evidence for: the catalogue holds one entry per DECLARATION, so `enum_count` and the
@@ -97,9 +98,9 @@ struct ClusterSmell {
 ///
 /// THE CATALOGUE KEY IS MODULE-QUALIFIED (`types::card::LayoutKind`), because the widened walk
 /// makes ident collisions reachable and an ident key drops one side of every collision. Measured
-/// on this tree: `LayoutKind` is declared in BOTH `types/card.rs` and `database/synthesis.rs`,
+/// on this tree: `LayoutKind` is declared in BOTH `types/card.rs` and `mtgjson.rs`,
 /// and the two are NOT variant-identical — `Omen` exists only in `card.rs`, `Specialize` only in
-/// `synthesis.rs`. An ident key therefore answered the discoverability gate with ONE enum's
+/// `mtgjson.rs`. An ident key therefore answered the discoverability gate with ONE enum's
 /// variant list, so an existence check for the shadowed variant returned a FALSE NEGATIVE — the
 /// exact outcome CLAUDE.md makes this grep mandatory to prevent. It also made the output
 /// irreproducible: which side survived was decided by `readdir` order.

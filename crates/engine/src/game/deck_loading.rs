@@ -7,6 +7,7 @@ use std::sync::{Arc, OnceLock};
 use rand::seq::SliceRandom;
 use serde::{Deserialize, Serialize};
 
+use crate::database::mtgjson::hidden_face_key;
 use crate::database::{CardDatabase, ComboTable};
 use crate::game::bracket_estimate::{estimate_bracket, ComboDeclaration, CommanderBracketTier};
 use crate::starter_decks::DeckData;
@@ -480,7 +481,7 @@ pub fn round_trip_name(db: &CardDatabase, face: &CardFace) -> String {
     };
     match db.get_face_by_name(&face.name) {
         Some(found) if found.scryfall_oracle_id.as_deref() == Some(oracle_id) => face.name.clone(),
-        Some(_) | None => format!("{} [{}]", face.name.to_lowercase(), oracle_id),
+        Some(_) | None => hidden_face_key(&face.name.to_lowercase(), oracle_id),
     }
 }
 
