@@ -2188,7 +2188,7 @@ fn rehydrate_card_db_metadata(state: &mut GameState, db: &CardDatabase) {
         state.card_face_registry = std::sync::Arc::new(registry);
     }
 
-    // CR 100.4b + CR 305.6: Limited games with sideboards include an arbitrary
+    // MTR 7.2 + CR 305.6: Limited games with sideboards include an arbitrary
     // supply of the five basic lands outside the game. Seed any missing basic
     // land faces into `card_face_registry` so `limited_basic_land_face` can
     // serve database-backed printed faces even when `state.card_db` is absent.

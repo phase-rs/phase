@@ -917,7 +917,7 @@ export type OutsideGameChoiceSource =
     }
   /** CR 702.139a: the player's revealed companion, still outside the game. */
   | { type: "Companion"; data: { card: CardFacePartial } }
-  /** CR 100.4b + CR 305.6: basic land from Limited outside-the-game supply. */
+  /** MTR 7.2 + CR 305.6: basic land from Limited outside-the-game supply. */
   | {
       type: "LimitedBasicLand";
       data: { land_type: BasicLandType; card: CardFacePartial };

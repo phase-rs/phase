@@ -8136,7 +8136,7 @@ pub(super) fn handle_resolution_choice(
                         )?;
                         chosen_ids.push(object_id);
                     }
-                    // CR 100.4b + CR 305.6 + CR 400.11b: materialize a basic
+                    // MTR 7.2 + CR 305.6 + CR 400.11b: materialize a basic
                     // land from the Limited basic-land supply without touching
                     // `deck_pools` or `outside_game_cards_brought_in`.
                     OutsideGameSelection::LimitedBasicLand { land_type } => {

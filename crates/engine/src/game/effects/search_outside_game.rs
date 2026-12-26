@@ -28,7 +28,7 @@ use crate::types::mana::ManaCost;
 use crate::types::player::PlayerId;
 use crate::types::zones::Zone;
 
-/// CR 100.4b + CR 305.6 + CR 400.11a: Limited formats with sideboards
+/// MTR 7.2 + CR 305.6 + CR 400.11a: Limited formats with sideboards
 /// include an arbitrary number of the five basic lands (Plains, Island,
 /// Swamp, Mountain, Forest) outside the game. Commander Draft has
 /// `SideboardPolicy::Forbidden` and must not offer the Limited supply.
@@ -113,7 +113,7 @@ pub(crate) fn outside_game_object_display_name(
     obj.name.clone()
 }
 
-/// CR 400.11a + CR 406.3 + CR 702.139a + CR 723.4 + CR 100.4b: Single authority
+/// CR 400.11a + CR 406.3 + CR 702.139a + CR 723.4 + MTR 7.2: Single authority
 /// assembling the eligible outside-game candidate pool (sideboard, Limited basic
 /// land supply, revealed unused companion, and format/pool-gated owned face-up
 /// exile). Shared by `resolve` and `optional_search_is_infeasible` so
@@ -172,7 +172,7 @@ fn collect_outside_game_candidates(
             })
             .unwrap_or_default();
 
-        // CR 100.4b + CR 305.6 + CR 400.11a: Limited events with sideboards
+        // MTR 7.2 + CR 305.6 + CR 400.11a: Limited events with sideboards
         // include an arbitrary supply of the five basic lands (Plains, Island,
         // Swamp, Mountain, Forest — never Wastes or Snow-Covered basics).
         if has_limited_basic_land_supply(state) {
@@ -234,7 +234,7 @@ fn collect_outside_game_candidates(
     choices
 }
 
-/// CR 400.11 + CR 406.3 + CR 702.139a + CR 100.4b: Single authority mapping an
+/// CR 400.11 + CR 406.3 + CR 702.139a + MTR 7.2: Single authority mapping an
 /// `OutsideGameSelection` back to its offered `OutsideGameChoiceEntry`.
 /// Exhaustive over `OutsideGameChoiceSource` so any new source variant forces
 /// lockstep handling.

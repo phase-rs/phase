@@ -2381,7 +2381,7 @@ pub fn fallback_action(
                         OutsideGameChoiceSource::Companion { .. } => {
                             OutsideGameSelection::Companion
                         }
-                        // CR 100.4b + CR 305.6: Limited basic-land supply.
+                        // MTR 7.2 + CR 305.6: Limited basic-land supply.
                         OutsideGameChoiceSource::LimitedBasicLand { land_type, .. } => {
                             OutsideGameSelection::LimitedBasicLand {
                                 land_type: *land_type,

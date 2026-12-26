@@ -688,7 +688,7 @@ describe("OutsideGameModal", () => {
   });
 
   it("renders LimitedBasicLand rows, enforces conflict_keys against physical sideboard Forest, and dispatches LimitedBasicLand on confirm", () => {
-    // F4 (CR 100.4b + CR 305.6 + CR 201.2b): Limited basic-land supply rows
+    // F4 (MTR 7.2 + CR 305.6 + CR 201.2b): Limited basic-land supply rows
     // render with "From basic land supply", respect mutual exclusion with a
     // physical sideboard Forest via `conflict_keys`, and dispatch the typed
     // `OutsideGameSelection::LimitedBasicLand` wire shape.

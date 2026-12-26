@@ -676,7 +676,8 @@ fn vm5_three_player_multiplayer_opponent_election() {
     );
 }
 
-/// VM-6: Revealed unused companion as one of the 2 revealed cards (CR 702.139a, CR 702.139c, CR 400.11b).
+/// VM-6: A revealed, unused companion is outside the game (CR 702.139a). Extrapolate brings in only
+/// the opponent's pick.
 #[test]
 fn vm6_revealed_companion_single_card_consumption_both_branches() {
     let setup_with_companion = || {
@@ -709,7 +710,7 @@ fn vm6_revealed_companion_single_card_consumption_both_branches() {
     assert_eq!(hand_names(&branch_a, P0), vec!["Doom Blade".to_string()]);
     assert!(
         !branch_a.state().players[0].companion.as_ref().unwrap().used,
-        "CR 702.139c + CR 400.11b: unchosen companion must remain unused outside the game"
+        "Extrapolate leaves the unchosen companion outside the game and available for its special action"
     );
     assert_eq!(branch_a.state().outside_game_cards_brought_in.len(), 1);
 
@@ -2275,7 +2276,7 @@ fn f3_extrapolate_delivers_complete_split_card_both_halves_castable() {
     }
 }
 
-/// F4 (CR 100.4b + CR 305.6 + CR 400.11a + Extrapolate ruling 2026-08-21):
+/// F4 (MTR 7.2 + CR 305.6 + CR 400.11a + Extrapolate ruling 2026-08-21):
 /// A real Limited match launched via `resolve_accepted_limited_registration`
 /// with an empty drafted sideboard complement (`sideboard: vec![]`) offers the
 /// five basic lands (`Plains`, `Island`, `Swamp`, `Mountain`, `Forest`) outside
@@ -2365,7 +2366,7 @@ fn f4_limited_empty_complement_extrapolate_reveals_and_delivers_playable_basic_l
             assert_eq!(
                 names,
                 vec!["Plains", "Island", "Swamp", "Mountain", "Forest"],
-                "CR 100.4b + CR 305.6: exact five basic lands (never Wastes or Snow-Covered)"
+                "MTR 7.2: the supplemental supply contains Plains, Island, Swamp, Mountain, and Forest"
             );
             for choice in choices {
                 assert!(matches!(
@@ -2430,7 +2431,7 @@ fn f4_limited_empty_complement_extrapolate_reveals_and_delivers_playable_basic_l
         .expect("Stage 2 delivers Forest into P0's hand");
     assert!(
         runner.state().outside_game_cards_brought_in.is_empty(),
-        "CR 100.4b: Limited basic land supply must not consume physical sideboard tracking"
+        "taking a land from the supplemental supply must leave physical sideboard tracking unchanged"
     );
 
     let forest_id = runner.state().players[P0.0 as usize]
@@ -3460,7 +3461,7 @@ fn f2_extrapolate_reveals_full_split_identity_and_delivers_original_slot() {
     }
 }
 
-/// F3 (CR 305.6 + CR 100.4b): Limited game with NO `card_db` AND empty
+/// F3 (CR 305.6 + MTR 7.2): Limited game with NO `card_db` AND empty
 /// `card_face_registry` brings in fallback `Forest` (synthesized via
 /// `database::synthesis::synthesize_basic_land_mana`), plays it (`PlayLand`),
 /// and taps it (`TapLandForMana`) for `{G}`. Paired negative control verifies

@@ -19669,7 +19669,7 @@ pub enum OutsideGameChoiceSource {
     Companion {
         card: Box<crate::types::card::CardFace>,
     },
-    /// CR 100.4b + CR 305.6 + CR 400.11a: One of the five basic lands
+    /// MTR 7.2 + CR 305.6 + CR 400.11a: One of the five basic lands
     /// (Plains, Island, Swamp, Mountain, Forest) available in arbitrary
     /// quantity in a Limited event's sideboard / outside-the-game pool.
     /// Boxed `CardFace` keeps `WaitingFor` within the `GameState` stack budget.

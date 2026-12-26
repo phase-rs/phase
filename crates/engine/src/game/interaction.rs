@@ -2437,7 +2437,7 @@ fn outside_selection_projection(
         } else {
             total.checked_add(match &choice.source {
                 OutsideGameChoiceSource::Sideboard { .. } => choice.count as usize,
-                // CR 100.4b + CR 305.6: cap Limited basic land candidates to the
+                // Cap the Limited basic-land supply (MTR 7.2) to the
                 // prompt's selection count so `candidate_count` stays small.
                 OutsideGameChoiceSource::LimitedBasicLand { .. } => {
                     choice.count.min(*count as u32) as usize
