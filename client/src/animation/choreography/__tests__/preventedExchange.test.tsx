@@ -150,6 +150,8 @@ function classicFor(
 
 interface StepResult {
   before: Outcome;
+  /** As it stands when the layer's contact is about to fire. */
+  atContact: Outcome;
   after: Outcome;
   layerImpacts: number;
 }
