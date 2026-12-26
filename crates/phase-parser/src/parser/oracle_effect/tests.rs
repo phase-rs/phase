@@ -2267,6 +2267,273 @@ fn cosmic_cube_full_trigger_carries_dynamic_constraint() {
     }
 }
 
+/// One resolving `GenericEffect` node found anywhere in a parse: its two
+/// duration carriers and the modification types it applies.
+struct DurationNode {
+    outer: serde_json::Value,
+    embedded: serde_json::Value,
+    modifications: Vec<String>,
+}
+
+/// Every `GenericEffect` node in `value`, in any position (ability chains, modes,
+/// granted abilities).
+fn collect_duration_nodes(value: &serde_json::Value, out: &mut Vec<DurationNode>) {
+    if let Some(effect) = value.get("effect").filter(|e| e["type"] == "GenericEffect") {
+        let modifications = effect["static_abilities"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|s| s["modifications"].as_array().into_iter().flatten())
+            .filter_map(|m| m["type"].as_str().map(str::to_string))
+            .collect();
+        out.push(DurationNode {
+            outer: value["duration"].clone(),
+            embedded: effect["duration"].clone(),
+            modifications,
+        });
+    }
+    match value {
+        serde_json::Value::Object(map) => map.values().for_each(|v| collect_duration_nodes(v, out)),
+        serde_json::Value::Array(items) => {
+            items.iter().for_each(|v| collect_duration_nodes(v, out))
+        }
+        _ => {}
+    }
+}
+
+fn parsed_json(name: &str, oracle: &str, keywords: &[&str], types: &[&str]) -> serde_json::Value {
+    let owned = |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let parsed = parse_oracle_text(oracle, name, &owned(keywords), &owned(types), &[]);
+    serde_json::to_value(&parsed).expect("parse serializes")
+}
+
+fn duration_nodes_with(parsed: &serde_json::Value, modification: &str) -> Vec<DurationNode> {
+    let mut nodes = Vec::new();
+    collect_duration_nodes(parsed, &mut nodes);
+    nodes.retain(|n| n.modifications.iter().any(|m| m == modification));
+    nodes
+}
+
+/// CR 611.2a (issue #6917): a resolving clause that sets characteristics and
+/// states no duration is permanent on both duration carriers.
+#[test]
+fn undurated_characteristic_change_is_permanent() {
+    use crate::types::ability::Duration;
+    let permanent = serde_json::to_value(Duration::Permanent).expect("duration serializes");
+    // (name, oracle, keywords, types, modification, nodes carrying it)
+    type Case<'a> = (
+        &'a str,
+        &'a str,
+        &'a [&'a str],
+        &'a [&'a str],
+        &'a str,
+        usize,
+    );
+    let cases: &[Case] = &[
+        (
+            "Oko, Thief of Crowns",
+            "[+2]: Create a Food token. (It's an artifact with \"{2}, {T}, Sacrifice this token: You gain 3 life.\")\n[+1]: Target artifact or creature loses all abilities and becomes a green Elk creature with base power and toughness 3/3.\n[\u{2212}5]: Exchange control of target artifact or creature you control and target creature an opponent controls with power 3 or less.",
+            &["Food"],
+            &["Planeswalker"],
+            "RemoveAllAbilities",
+            1,
+        ),
+        (
+            "Lizard, Connors's Curse",
+            "Trample\nLizard Formula \u{2014} When Lizard, Connors's Curse enters, up to one other target creature loses all abilities and becomes a green Lizard creature with base power and toughness 4/4.",
+            &["Lizard Formula", "Trample"],
+            &["Creature"],
+            "RemoveAllAbilities",
+            1,
+        ),
+        (
+            "Abigale, Eloquent First-Year",
+            "Flying, first strike, lifelink\nWhen Abigale enters, up to one other target creature loses all abilities. Put a flying counter, a first strike counter, and a lifelink counter on that creature.",
+            &["First strike", "Flying", "Lifelink"],
+            &["Creature"],
+            "RemoveAllAbilities",
+            1,
+        ),
+        (
+            "Retched Wretch",
+            "When this creature dies, if it had a -1/-1 counter on it, return it to the battlefield under its owner's control and it loses all abilities.",
+            &[],
+            &["Creature"],
+            "RemoveAllAbilities",
+            1,
+        ),
+        (
+            "Hellcat, Undying Vigilante",
+            "Haste\nWhen Hellcat dies, return her to the battlefield under her owner's control with a +1/+1 counter on her. She loses all abilities and gains haste.",
+            &["Haste"],
+            &["Creature"],
+            "RemoveAllAbilities",
+            1,
+        ),
+        (
+            "The Irencrag",
+            "{T}: Add {C}.\nWhenever a legendary creature you control enters, you may have The Irencrag become a legendary Equipment artifact named Everflame, Heroes' Legacy. If you do, it gains equip {3} and \"Equipped creature gets +3/+3\" and loses all other abilities.",
+            &[],
+            &["Artifact"],
+            "RemoveAllAbilities",
+            1,
+        ),
+        (
+            "Admiral Brass, Unsinkable",
+            "When Admiral Brass enters, mill four cards.\nAt the beginning of combat on your turn, you may return target Pirate creature card from your graveyard to the battlefield with a finality counter on it. It has base power and toughness 4/4. It gains haste until end of turn. (If a creature with a finality counter on it would die, exile it instead.)",
+            &["Mill"],
+            &["Creature"],
+            "SetPower",
+            1,
+        ),
+        // The quoted indestructible grant is a separate node that this rule
+        // does not reach; it is deliberately not asserted here.
+        (
+            "Tenth District Hero",
+            "{1}{W}, Collect evidence 2: This creature becomes a Human Detective with base power and toughness 4/4 and gains vigilance.\n{2}{W}, Collect evidence 4: If this creature is a Detective, it becomes a legendary creature named Mileva, the Stalwart, it has base power and toughness 5/5, and it gains \"Other creatures you control have indestructible.\"",
+            &["Collect evidence"],
+            &["Creature"],
+            "SetPower",
+            2,
+        ),
+        (
+            "Tezzeret, Betrayer of Flesh",
+            "The first activated ability of an artifact you activate each turn costs {2} less to activate.\n[+1]: Draw two cards. Then discard two cards unless you discard an artifact card.\n[\u{2212}2]: Target artifact becomes an artifact creature. If it isn't a Vehicle, it has base power and toughness 4/4.\n[\u{2212}6]: You get an emblem with \"Whenever an artifact you control becomes tapped, draw a card.\"",
+            &[],
+            &["Planeswalker"],
+            "SetPower",
+            1,
+        ),
+        (
+            "Shellephant",
+            "{0}: Choose one. You may activate this ability while Shellephant is in any zone.\n\u{2022} Shellephant has base power and toughness 1/4.\n\u{2022} Shellephant has base power and toughness 3/3.",
+            &[],
+            &["Creature"],
+            "SetPower",
+            2,
+        ),
+        (
+            "Gigantoplasm",
+            "You may have this creature enter as a copy of any creature on the battlefield, except it has \"{X}: This creature has base power and toughness X/X.\"",
+            &[],
+            &["Creature"],
+            "SetPowerDynamic",
+            1,
+        ),
+        (
+            "Trench Gorger",
+            "Trample\nWhen this creature enters, you may search your library for any number of land cards, exile them, then shuffle. If you do, this creature has base power and base toughness each equal to the number of cards exiled this way.",
+            &["Trample"],
+            &["Creature"],
+            "SetPowerDynamic",
+            1,
+        ),
+        (
+            "Oko, Lorwyn Liege",
+            "At the beginning of your first main phase, you may pay {G}. If you do, transform Oko.\n[+2]: Up to one target creature gains all creature types. (This effect doesn't end.)\n[+1]: Target creature gets -2/-0 until your next turn.",
+            &["Mill", "Transform"],
+            &["Planeswalker"],
+            "AddAllCreatureTypes",
+            1,
+        ),
+    ];
+    for &(name, oracle, keywords, types, modification, count) in cases {
+        let parsed = parsed_json(name, oracle, keywords, types);
+        let nodes = duration_nodes_with(&parsed, modification);
+        assert_eq!(nodes.len(), count, "{name}: {modification} nodes");
+        for node in nodes {
+            assert_eq!(node.outer, permanent, "{name}: ability duration");
+            assert_eq!(node.embedded, permanent, "{name}: effect duration");
+        }
+    }
+}
+
+/// CR 611.2a: a printed window is kept whether it leads the sentence or trails a
+/// compound or a lone base power and toughness.
+#[test]
+fn stated_window_on_characteristic_change_is_kept() {
+    use crate::types::ability::Duration;
+    let end_of_turn = serde_json::to_value(Duration::UntilEndOfTurn).expect("duration serializes");
+    for (name, oracle, types, modification) in [
+        (
+            "Turn to Frog",
+            "Until end of turn, target creature loses all abilities and becomes a blue Frog with base power and toughness 1/1.",
+            "Instant",
+            "RemoveAllAbilities",
+        ),
+        (
+            "Warkite Marauder",
+            "Flying\nWhenever this creature attacks, target creature defending player controls loses all abilities and has base power and toughness 0/1 until end of turn.",
+            "Creature",
+            "RemoveAllAbilities",
+        ),
+        (
+            "Diminish",
+            "Target creature has base power and toughness 1/1 until end of turn.",
+            "Instant",
+            "SetPower",
+        ),
+    ] {
+        let parsed = parsed_json(name, oracle, &[], &[types]);
+        let nodes = duration_nodes_with(&parsed, modification);
+        assert_eq!(nodes.len(), 1, "{name}: {modification} nodes");
+        assert_eq!(nodes[0].outer, end_of_turn, "{name}: ability duration");
+        assert_eq!(nodes[0].embedded, end_of_turn, "{name}: effect duration");
+    }
+}
+
+/// Two shapes this rule leaves alone. Both `None` values are known to be wrong
+/// and are out of scope here: "perpetually" outlasts the game's normal effects,
+/// and Lockjaw's second conjunct prints "this turn".
+#[test]
+fn deferred_and_restriction_clauses_keep_no_duration() {
+    let patriar = parsed_json(
+        "Patriar's Humiliation",
+        "Target creature perpetually loses all abilities, then Patriar's Humiliation deals damage to it equal to the number of creatures you control.",
+        &[],
+        &["Instant"],
+    );
+    let nodes = duration_nodes_with(&patriar, "RemoveAllAbilities");
+    assert_eq!(nodes.len(), 1);
+    assert!(nodes[0].outer.is_null() && nodes[0].embedded.is_null());
+
+    let lockjaw = parsed_json(
+        "Lockjaw, Slobbering Teleporter",
+        "Vigilance\nAt the beginning of combat on your turn, if you've cast a noncreature spell this turn, put a +1/+1 counter on Lockjaw. When you do, Lockjaw and up to one other target creature you control can't be blocked this turn.",
+        &["Vigilance"],
+        &["Creature"],
+    );
+    let nodes = duration_nodes_with(&lockjaw, "AddStaticMode");
+    assert_eq!(nodes.len(), 2);
+    assert!(nodes
+        .iter()
+        .any(|n| n.outer.is_null() && n.embedded.is_null()));
+}
+
+/// CR 611.2a + CR 400.7: "it loses all other abilities" still folds into the
+/// returned Aura's grants now that the sibling clause carries `Permanent`.
+#[test]
+fn loses_all_other_abilities_still_folds_into_return_as_aura() {
+    fn find_return_as_aura(value: &serde_json::Value) -> Option<&serde_json::Value> {
+        match value {
+            serde_json::Value::Object(_) if value["type"] == "ReturnAsAura" => Some(value),
+            serde_json::Value::Object(map) => map.values().find_map(find_return_as_aura),
+            serde_json::Value::Array(items) => items.iter().find_map(find_return_as_aura),
+            _ => None,
+        }
+    }
+
+    let parsed = parsed_json(
+        "Bronzehide Lion",
+        "{G}{W}: This creature gains indestructible until end of turn.\nWhen this creature dies, return it to the battlefield. It's an Aura enchantment with enchant creature you control and \"{G}{W}: Enchanted creature gains indestructible until end of turn,\" and it loses all other abilities.",
+        &[],
+        &["Creature"],
+    );
+    let aura = find_return_as_aura(&parsed).expect("the dies trigger returns as an Aura");
+    assert_eq!(aura["grants"][0]["type"], "RemoveAllAbilities");
+    assert!(duration_nodes_with(&parsed, "RemoveAllAbilities").is_empty());
+}
+
 /// CR 205.1b + CR 611.2a (issue #5950): an additive type grant with no stated
 /// duration — "That creature gains bushido 1 and becomes a Samurai in addition
 /// to its other creature types" (Sensei Golden-Tail's training ability) — is

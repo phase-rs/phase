@@ -3892,7 +3892,6 @@ Crackling Emergence and Harmonious Emergence still need the destruction replacem
 - Idris, Soul of the TARDIS
 - Kindle the Inner Flame
 - Kinzu of the Bleak Coven
-- Lizard, Connors's Curse
 - Mercenary Informer
 - Mirage Phalanx
 - Mirran Safehouse
