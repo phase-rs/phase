@@ -263,15 +263,15 @@ fn a_copy_waits_while_the_first_one_divides_its_damage() {
     assert_eq!(cast_spells(&events), offered);
 }
 
-/// The ability of Wizard's Spellbook on a 20 has the same wording. The seed decides the roll.
-#[test]
-fn wizards_spellbook_casts_a_copy_from_exile_on_a_20() {
+/// Wizard's Spellbook has the same wording on a 20. Returns the game after the first seed that
+/// rolls one, and the Shock in `owner`'s graveyard that the ability targeted.
+fn wizards_spellbook_on_a_20(players: u8, owner: PlayerId) -> (GameRunner, ObjectId) {
     let db = shared_card_db().expect("the integration card database");
     let rolled_20 = (0..400).find_map(|seed| {
-        let mut scenario = GameScenario::new_n_player(2, seed);
+        let mut scenario = GameScenario::new_n_player(players, seed);
         scenario.at_phase(Phase::PreCombatMain);
         let book = scenario.add_real_card(P0, "Wizard's Spellbook", Zone::Battlefield, db);
-        let shock = scenario.add_real_card(P0, "Shock", Zone::Graveyard, db);
+        let shock = scenario.add_real_card(owner, "Shock", Zone::Graveyard, db);
         let mut runner = scenario.build();
         runner
             .act(GameAction::ActivateAbility {
@@ -286,7 +286,7 @@ fn wizards_spellbook_casts_a_copy_from_exile_on_a_20() {
             targeted.expect("target Shock");
         }
         let mut events = Vec::new();
-        for _ in [P0, P1] {
+        for _ in 0..players {
             let passed = runner.act(GameAction::PassPriority);
             events.extend(passed.expect("pass priority").events);
         }
@@ -301,7 +301,12 @@ fn wizards_spellbook_casts_a_copy_from_exile_on_a_20() {
         };
         events.iter().any(on_20).then_some((runner, shock))
     });
-    let (mut runner, shock) = rolled_20.expect("a seed that rolls a 20");
+    rolled_20.expect("a seed that rolls a 20")
+}
+
+#[test]
+fn wizards_spellbook_casts_a_copy_from_exile_on_a_20() {
+    let (mut runner, shock) = wizards_spellbook_on_a_20(2, P0);
 
     let offered = offered_copies(&mut runner);
     assert_eq!(offered.len(), 1);
@@ -309,7 +314,7 @@ fn wizards_spellbook_casts_a_copy_from_exile_on_a_20() {
     choose(&mut runner, offered.clone());
     let targeted = runner
         .act(GameAction::ChooseTarget {
-            target: Some(TargetRef::Player(PlayerId(1))),
+            target: Some(TargetRef::Player(P1)),
         })
         .expect("target P1");
     assert_eq!(cast_spells(&targeted.events), offered);
@@ -317,4 +322,28 @@ fn wizards_spellbook_casts_a_copy_from_exile_on_a_20() {
     assert_eq!(runner.life(P1), 18);
     assert_eq!(runner.state().objects[&shock].zone, Zone::Exile);
     assert_eq!(copies(&runner), []);
+}
+
+/// CR 800.4a: P0 leaves a game of three while choosing which copies to cast. The ability had
+/// targeted P1's Shock, which stays in exile. No copy of it is made or cast for P0.
+#[test]
+fn a_player_who_leaves_at_the_choice_casts_no_copy() {
+    let (mut runner, shock) = wizards_spellbook_on_a_20(3, P1);
+    let offered = offered_copies(&mut runner);
+    assert_eq!(offered.len(), 1);
+
+    let conceded = runner.act(GameAction::Concede { player_id: P0 });
+    let mut events = conceded.expect("concede").events;
+    for _ in 0..4 {
+        let WaitingFor::Priority { player } = runner.state().waiting_for else {
+            panic!("{:?}", runner.state().waiting_for);
+        };
+        assert_ne!(player, P0);
+        let passed = runner.act(GameAction::PassPriority);
+        events.extend(passed.expect("pass priority").events);
+        assert_eq!(copies(&runner), [], "the copy left with P0");
+        assert_eq!(runner.state().stack.len(), 0);
+    }
+    assert_eq!(cast_spells(&events), []);
+    assert_eq!(runner.state().objects[&shock].zone, Zone::Exile);
 }

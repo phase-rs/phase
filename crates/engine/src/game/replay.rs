@@ -662,7 +662,8 @@ fn reject_pre_exile_card_copy_recording(
 /// finishes the resolution first, so the division that completes such a cast ends elsewhere.
 /// Where the cast itself goes back to the offer it came from (Invoke Calamity, ripple), both
 /// stop at that offer, and the recording replays. A resolution with nothing left to do after
-/// the cast (cascade) is refused too, although the game may have gone on in the same way.
+/// the cast (cascade), or whose next step is another prompt (the last ripple hit), is refused
+/// too, although the game may have gone on in the same way.
 fn reject_pre_settled_division_recording(
     format_version: Option<u32>,
     divides_during_resolution: Option<ObjectId>,

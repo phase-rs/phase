@@ -343,8 +343,7 @@ fn offer_copies(state: &mut GameState, ability: &ResolvedAbility, copies: Vec<Ob
         return;
     };
     // CR 707.12a: "you may cast UP TO N of the copies" caps how many of
-    // the copies may be cast. `count: None` (the 13 existing cards) means
-    // every copy may be cast. The choice is always `up_to` (the player
+    // the copies may be cast. `count: None` means every copy may be cast. The choice is always `up_to` (the player
     // chooses individually whether to cast each copy), so the cap is the
     // upper bound `min(N, available)`.
     let cap = count
@@ -366,6 +365,9 @@ fn offer_copies(state: &mut GameState, ability: &ResolvedAbility, copies: Vec<Ob
         count: None,
         constraint: constraint.clone(),
     };
+    // The answer names what to cast. Until then the resume has no targets of its own, so if
+    // the player leaves the game without answering (CR 800.4a), nothing is copied or cast.
+    resume.clear_targets();
     resume.sub_ability = None;
     // CR 707.12a: under a "copy that card N times" loop the
     // `repeat_for` driver owns the iterations; this resume is the rest

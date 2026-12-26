@@ -1240,9 +1240,9 @@ fn tracked_set_id_from_filter(filter: &TargetFilter) -> Option<TrackedSetId> {
 /// same resolution chain (that case stays on the `TrackedSet` path via
 /// `copy_source_from_tracked_set`). Resolved via the source's durable
 /// `exile_links`, the same linked-ability lookup `cast_from_zone.rs` uses for
-/// `CastFromZone { ExiledBySource }`. An Imprint or Hideaway source has at most
-/// one such card, and its callers take the first; "each card exiled with"
-/// (Arcane Bombardment) takes all, in the order in which they were exiled.
+/// `CastFromZone { ExiledBySource }`. The cards come in the order in which they
+/// were exiled. "Each card exiled with" (Arcane Bombardment) takes all; "the
+/// exiled card" takes the first, also for a source that exiled several.
 fn linked_exiled_cards(
     state: &GameState,
     ability: &ResolvedAbility,
