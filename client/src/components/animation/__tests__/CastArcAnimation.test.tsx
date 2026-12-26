@@ -145,23 +145,63 @@ it.each([2, 4])("reads all %i Classic destinations and grow tiles before paintin
   });
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
     if (this.dataset.playerHud !== undefined) order.push(`hud ${this.dataset.playerHud}`);
+    if (this.dataset.opponentHandClip !== undefined) order.push(`strip ${this.dataset.opponentHandClip}`);
     return new DOMRect(10, 20, 30, 40);
   });
   render(<>{flights.map(({ board }) => (
     <div key={board.objectId} data-player-hud={board.ownerId}>
+      <div data-opponent-hand-clip={board.ownerId} />
       <CastArcAnimation snapshot={SNAPSHOT} mode="resolve-permanent" board={board} onComplete={vi.fn()} />
     </div>
   ))}</>);
-  for (const shell of document.querySelectorAll("[data-board-card-flight]")) loadedFace(shell);
-  advance(100);
-  order.length = 0;
-  advance(100 + BOARD_LAND_MS / 2);
+  const traceWrite = (
+    style: CSSStyleDeclaration,
+    property: "width" | "height" | "transform" | "clipPath",
+    index: number,
+    label: string,
+  ) => {
+    vi.spyOn(style, property, "set").mockImplementation(() => {
+      order.push(`${label} ${index}`);
+    });
+  };
+  const shells = Array.from(document.querySelectorAll<HTMLElement>("[data-board-card-flight]"));
+  expect(shells).toHaveLength(count);
+  shells.forEach((shell, index) => {
+    loadedFace(shell);
+    traceWrite(shell.style, "width", index, "shell-width");
+    traceWrite(shell.style, "height", index, "shell-height");
+    traceWrite(shell.style, "transform", index, "shell-transform");
+    traceWrite(shell.parentElement!.style, "clipPath", index, "plate-clip");
+    traceWrite(shell.parentElement!.parentElement!.style, "clipPath", index, "strip-clip");
+  });
 
+  advance(100);
   expect(order).toEqual([
     ...flights.flatMap((_, index) => [`aim ${index}`, `grow-read ${index}`, `hud ${index}`]),
-    ...flights.map((_, index) => `grow-write ${index}`),
+    ...flights.flatMap((_, index) => [
+      `grow-write ${index}`, `shell-width ${index}`, `shell-height ${index}`, `shell-transform ${index}`,
+      `plate-clip ${index}`,
+    ]),
+  ]);
+  order.length = 0;
+  advance(100 + BOARD_LAND_MS / 2);
+  expect(order).toEqual([
+    ...flights.flatMap((_, index) => [`aim ${index}`, `grow-read ${index}`, `hud ${index}`]),
+    ...flights.flatMap((_, index) => [
+      `grow-write ${index}`, `shell-width ${index}`, `shell-height ${index}`, `shell-transform ${index}`,
+    ]),
   ]);
   for (const { fake } of flights) expect(fake.paint.mock.lastCall?.[0].t).toBe(0.5);
+
+  order.length = 0;
+  advance(100 + BOARD_LAND_MS * 0.8);
+  expect(order).toEqual([
+    ...flights.flatMap((_, index) => [`aim ${index}`, `grow-read ${index}`, `hud ${index}`, `strip ${index}`]),
+    ...flights.flatMap((_, index) => [
+      `grow-write ${index}`, `shell-width ${index}`, `shell-height ${index}`, `shell-transform ${index}`,
+      `strip-clip ${index}`,
+    ]),
+  ]);
 });
 
 it("skips a Classic flight's prepared paint if another completion aborts it", () => {
@@ -186,7 +226,7 @@ it("discards prepared grow work when another flight unmounts its owner", () => {
   const { advance } = frames();
   const fake = makeGrowTile();
   growMock.create.mockReturnValue(fake.tile);
-  const firstBoard = { ...growBoard(), timing: { startedAtMs: -boardFlightMs("cast") } };
+  const firstBoard = { ...growBoard(), timing: { leaveAtMs: -boardFlightMs("cast"), startedAtMs: -boardFlightMs("cast") } };
   render(<CastArcAnimation snapshot={null} mode="cast" board={firstBoard}
     onComplete={() => flushSync(() => second.unmount())} />);
   const second = render(<CastArcAnimation snapshot={SNAPSHOT} mode="resolve-permanent" board={growBoard()} onComplete={vi.fn()} />);
