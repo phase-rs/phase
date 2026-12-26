@@ -252,6 +252,7 @@ impl Envelope {
             | ServerMessage::InteractionPreviewFailed { .. }
             | ServerMessage::OpponentDisconnected { .. }
             | ServerMessage::OpponentReconnected { .. }
+            | ServerMessage::AwaitedSeats { .. }
             | ServerMessage::GameOver { .. }
             | ServerMessage::AiDriverFault { .. }
             | ServerMessage::TerminalBootstrapResult { .. }

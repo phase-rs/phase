@@ -1142,7 +1142,7 @@ describe("DamageDealt under reduced motion", () => {
   });
 });
 
-// Under the New style, without a bolt (no card effects, or they decline) a spell's hit must not lift its card off the stack.
+// Without a bolt (no card effects, or they decline) a spell's hit must not lift its card off the stack, in either style.
 describe.each([["without card effects", "none"], ["when the card effects decline", "decline"]] as const)(
   "a spell's hit %s",
   (_name, mode) => {
@@ -1208,15 +1208,16 @@ describe.each([["without card effects", "none"], ["when the card effects decline
       expect(calls).toContain(landed);
     });
 
-    it.each(targets)("still swings the stack card for a player who picked Classic, at %s", (_target, target, landed) => {
+    // Phones default to the Classic style, which draws no card effects of its own.
+    it.each(targets)("leaves the stack card in place under Classic too, at %s", (_target, target, landed, burst) => {
       usePreferencesStore.setState({ cardAnimationStyle: "classic" });
       casting(damageSource, damageTarget, boardObject(TOKEN));
       vi.mocked(applyCardSlam).mockClear();
 
       const { calls } = run(hit(target), mode, { cardElement: (id) => (id === X ? onStack() : boardObjectElement()) });
 
-      expect(applyCardSlam).toHaveBeenCalledTimes(1);
-      expect(calls).toContain(landed);
+      expect(applyCardSlam).not.toHaveBeenCalled();
+      expect(calls.filter((call) => !call.startsWith("sfx:"))).toEqual([burst, landed]);
     });
 
     it.each(targets)("still swings a source on the battlefield at %s", (_target, target, landed) => {
@@ -1273,11 +1274,13 @@ it("bursts on the life total itself when no card flies to it", () => {
   document.body.appendChild(plate);
   const style = usePreferencesStore.getState().cardAnimationStyle;
   onTestFinished(() => { usePreferencesStore.setState({ cardAnimationStyle: style }); });
-  const burstAt = (style: "webgl" | "classic") => {
+  const burstAt = (style: "webgl" | "classic", from: "stack" | "battlefield") => {
     usePreferencesStore.setState({ cardAnimationStyle: style });
     seed(gameState(damageSource), gameState(damageSource));
     const card = document.createElement("div");
-    card.setAttribute("data-stack-entry", String(X));
+    if (from === "stack") card.setAttribute("data-stack-entry", String(X));
+    // Away from the life total, so a burst left at the card shows.
+    card.getBoundingClientRect = () => new DOMRect(10, 600, 60, 84);
     const at: number[][] = [];
     const recorder = recordingClassic([], () => card);
     const classic: ClassicPresenter = {
@@ -1295,9 +1298,12 @@ it("bursts on the life total itself when no card flies to it", () => {
     return at;
   };
 
-  expect(burstAt("webgl")).toEqual([[200, 220]]);
+  expect(burstAt("webgl", "stack")).toEqual([[200, 220]]);
+  expect(burstAt("classic", "stack")).toEqual([[200, 220]]);
   // A card that does swing stops short of the total, and bursts where it stops.
-  expect(burstAt("classic")).not.toEqual([[200, 220]]);
+  const swung = burstAt("classic", "battlefield");
+  expect(swung).toHaveLength(1);
+  expect(swung).not.toEqual([[200, 220]]);
 });
 
 describe("commit-owned spell landing", () => {
@@ -2140,17 +2146,46 @@ describe("resolving permanent arrival cue", () => {
     { count: 2, stepMs: 0 },
     { count: 4, stepMs: 0 },
     { count: 2, stepMs: 500 },
-  ])("sets grow eligibility for $count board arrivals in a $stepMs ms step", ({ count, stepMs }) => {
+    { count: 1, stepMs: 0, activation: "visible" },
+    { count: 1, stepMs: 0, activation: "hidden" },
+  ])("sets grow eligibility for $count board arrivals in a $stepMs ms step (activation: $activation)", ({ count, stepMs, activation }) => {
     useGameStore.setState({ lastCommittedSeq: 0 });
     const ids = Array.from({ length: count }, (_, index) => X + index);
     const pre = gameState(...ids.map((id) => llanowar(id, "Stack", 1)));
     const post = gameState(...ids.map((id) => llanowar(id, "Battlefield", 2)));
-    seed(pre, post);
     const events = ids.map((id): GameEvent => ({
       type: "ZoneChanged",
       data: { object_id: id, from: "Stack", to: "Battlefield", record: { entered_incarnation: 2 } },
     }));
     const effects = events.map(effectFor);
+    if (activation) {
+      const source = buildGameObject({
+        id: X + 10, name: "Shivan Dragon", zone: "Battlefield", incarnation: 1, display_visible_to_viewer: true,
+      });
+      pre.objects[source.id] = source;
+      post.objects[source.id] = source;
+      const entry = buildStackEntry({
+        id: X + 11, source_id: source.id,
+        kind: { type: "ActivatedAbility", data: { source_id: source.id, ability: { targets: [] } } },
+      });
+      post.stack = [entry];
+      const activated: GameEvent = {
+        type: "AbilityActivated",
+        data: { player_id: 0, kind: "Normal", source_id: source.id, stack_entry: entry.id },
+      };
+      events.push(activated);
+      effects.push({ ...effectFor(activated), activationCopyPacing: 1 });
+      if (activation === "visible") {
+        const surface = document.createElement("div");
+        surface.dataset.permanentCard = String(source.id);
+        surface.getBoundingClientRect = () => new DOMRect(250, 350, 90, 64);
+        Object.defineProperty(surface, "offsetWidth", { value: 90 });
+        Object.defineProperty(surface, "offsetHeight", { value: 64 });
+        document.body.append(surface);
+        onTestFinished(() => surface.remove());
+      }
+    }
+    seed(pre, post);
     const spawnCastArc = vi.fn<ClassicPresenter["spawnCastArc"]>();
     const context: ChoreographyContext = {
       stepEffects: effects, owningStepMs: stepMs, snapshotSeq: 5, pace: 1,
@@ -2175,8 +2210,12 @@ describe("resolving permanent arrival cue", () => {
       state: post, seq: 5, legalResult: buildLegalActionsResult(),
     }, { presentedEvents: events });
     ids.forEach((id, index) => takeCardLanding(id, 2, useGameStore.getState().gameSessionGeneration, 5, surfaces[index]));
-    expect(spawnCastArc.mock.calls.map(([, mode, , board]) => [mode, board.timing?.skipGrow === true]))
-      .toEqual(ids.map(() => ["resolve-permanent", count > 1]));
+    const copies = spawnCastArc.mock.calls.filter(([, mode]) => mode === "activation-copy");
+    onTestFinished(() => { for (const [, , , board] of copies) board.onSettled?.(); });
+    expect(copies).toHaveLength(activation === "visible" ? 1 : 0);
+    expect(spawnCastArc.mock.calls.filter(([, mode]) => mode === "resolve-permanent")
+      .map(([, , , board]) => board.timing?.skipGrow === true))
+      .toEqual(ids.map(() => count > 1 || activation === "visible"));
   });
 
   it("gives an arrival past the batch cap a landing press without travel", () => {

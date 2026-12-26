@@ -25,6 +25,7 @@ import type { Choreography, ChoreographyContext } from "../presenters/types.ts";
 import { showsDamageNumber } from "../lifePop.ts";
 import { stepLandings } from "../stepLandings.ts";
 import { quietRemovalFor } from "../quietRemoval.ts";
+import { hasActivationCopy, presentActivationCopy } from "./activationCopy.ts";
 import { presentCardsRevealed } from "./cardsRevealed.ts";
 import { presentDamageDealt } from "./damageDealt.ts";
 import { presentDestruction } from "./destruction.ts";
@@ -50,6 +51,7 @@ const CHOREOGRAPHIES: Partial<Record<AnimationEvent["type"], Choreography>> = {
   Melded: presentMelded,
   TokenCreated: presentTokenCreated,
   CardsRevealed: presentCardsRevealed,
+  AbilityActivated: presentActivationCopy,
 };
 
 function presentClassicEffect(effect: StepEffect, context: Parameters<Choreography>[1]): void {
@@ -120,8 +122,11 @@ const drawHandsByStep = new WeakMap<readonly StepEffect[], Map<number, ReadonlyM
 function hasOtherBoardFlight(
   current: AnimationEvent, context: ChoreographyContext, specContext: Parameters<typeof cardFlightSpecFor>[1],
 ): boolean {
-  return context.stepEffects.some(({ event, boardFlightPacing }) => {
-    if (event === current || !isBoardFlightEvent(event, specContext.post)) return false;
+  return context.stepEffects.some((effect) => {
+    const { event, boardFlightPacing } = effect;
+    if (event === current) return false;
+    if (event.type === "AbilityActivated") return hasActivationCopy(effect, context, specContext.pre, specContext.post);
+    if (!isBoardFlightEvent(event, specContext.post)) return false;
     if (event.type === "ZoneChanged" && event.data.to === "Battlefield") {
       const object = specContext.post?.objects[event.data.object_id];
       const incarnation = event.data.record?.entered_incarnation;
