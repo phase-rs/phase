@@ -568,13 +568,14 @@ fn choose_action_with_session_inner(
     }
 
     // CR 107.1c + CR 704.3: a seat whose loss is due (0 or less life, or a draw from an
-    // empty library) loses once this resolution is done, whether or not it repeats the
-    // process (Ad Nauseam). Both answers then score the same, so stop: a tie could
-    // otherwise repeat without end.
+    // empty library) loses once this resolution is done unless another pass changes that.
+    // The search reads both answers as a loss until it reaches the end of the resolution, so
+    // compare how each one ends, and stop on a tie: a tie could otherwise repeat without end.
     if matches!(&state.waiting_for, WaitingFor::RepeatDecision { player, .. } if *player == ai_player)
         && engine::game::sba::has_pending_player_loss_sba(state, Some(&[ai_player]))
     {
-        if let Some(action) = bind_specialist(GameAction::DecideOptionalEffect { accept: false }) {
+        let accept = only_repeating_avoids_due_loss(state, ai_player);
+        if let Some(action) = bind_specialist(GameAction::DecideOptionalEffect { accept }) {
             return direct(Some(action));
         }
     }
@@ -885,6 +886,81 @@ fn random_card_predicate_guess(
         );
     }
     Some(action)
+}
+
+/// Successors one [`only_repeating_avoids_due_loss`] comparison may simulate; an exhausted
+/// budget finds no way out of the loss.
+const DUE_LOSS_TRIALS: usize = 256;
+
+/// CR 107.1c + CR 104.4a: at `ai_player`'s "repeat this process" prompt with their loss due,
+/// whether stopping loses while some number of further passes does not. Kindle the Carnage can
+/// take the last opponent to 0 life as well, which is a draw. Ad Nauseam changes nothing for its
+/// caster, so both answers end in the same loss.
+fn only_repeating_avoids_due_loss(state: &GameState, ai_player: PlayerId) -> bool {
+    let mut trials = DUE_LOSS_TRIALS;
+    let mut avoids = |accept| {
+        simulated_successor(state, GameAction::DecideOptionalEffect { accept })
+            .is_some_and(|board| avoids_due_loss(board, ai_player, &mut trials))
+    };
+    !avoids(false) && avoids(true)
+}
+
+/// Whether `ai_player` can finish the resolution `board` is in without losing, whatever the other
+/// players answer: one of their own answers has to work, and every answer of anyone else.
+fn avoids_due_loss(mut board: Box<GameState>, ai_player: PlayerId, trials: &mut usize) -> bool {
+    loop {
+        // CR 704.3: the due loss is applied before a player receives priority.
+        match board.waiting_for {
+            WaitingFor::GameOver { winner: None } => return true,
+            WaitingFor::GameOver { winner: Some(_) } | WaitingFor::Priority { .. } => {
+                return !board.players[usize::from(ai_player.0)].is_eliminated;
+            }
+            _ => {}
+        }
+        let Some(chooser) = board.waiting_for.acting_player() else {
+            return false;
+        };
+        let own = chooser == ai_player;
+        let mut answers: Vec<GameAction> = AiDecisionContract::issue(&board, chooser)
+            .candidates
+            .into_iter()
+            .map(|candidate| candidate.action)
+            .collect();
+        // The last answer is followed in this loop and the others recursively, so a line of
+        // repeats goes last and does not nest.
+        answers.sort_by_key(|answer| {
+            matches!(answer, GameAction::DecideOptionalEffect { accept: true })
+        });
+        let mut last = None;
+        for answer in answers {
+            let Some(left) = trials.checked_sub(1) else {
+                return false;
+            };
+            *trials = left;
+            let Some(next) = simulated_successor(&board, answer) else {
+                continue;
+            };
+            if let Some(previous) = last.replace(next) {
+                if avoids_due_loss(previous, ai_player, trials) == own {
+                    return own;
+                }
+            }
+        }
+        let Some(next) = last else {
+            return false;
+        };
+        board = next;
+    }
+}
+
+/// `state` after the acting player's `action`, or `None` when the engine rejects it. Boxed, and
+/// kept out of its callers' stack frames, because `GameState` is large.
+#[inline(never)]
+fn simulated_successor(state: &GameState, action: GameAction) -> Option<Box<GameState>> {
+    let mut next = Box::new(state.clone());
+    engine::game::engine::apply_as_current_for_simulation(&mut next, action)
+        .is_ok()
+        .then_some(next)
 }
 
 /// The AI's root priority domain under the pre-cast exchange gate

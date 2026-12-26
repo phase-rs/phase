@@ -2160,7 +2160,8 @@ fn a_becomes_target_trigger_on_the_seat_withholds_the_lethal_read() {
 
 /// Vraska's 0: "You draw a card and lose 1 life. Proliferate." At 1 life the AI still
 /// proliferates before anyone loses (CR 704.4), so both players lose at once and the game is a
-/// draw (CR 104.4a), which is not read as a win; at 2 life it wins.
+/// draw (CR 104.4a), which is not read as a win; at 2 life it wins. The engine test
+/// `vraska_zero_at_one_life_against_nine_poison_is_a_draw` plays the ability.
 #[test]
 fn vraska_zero_is_lethal_only_when_the_ai_survives_it() {
     for life in [1, 2] {

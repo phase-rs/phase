@@ -3142,8 +3142,8 @@ fn death_by_dragons_candidate_source_leaves_with_non_chooser_doubling_first() {
 
 /// CR 704.3 + CR 704.4 + CR 608.2f + CR 616.1: the chooser's loss is due while a
 /// token park exists — P0 casts Dragons targeting P2, P1 controls Jinnie Fay.
-/// Documented sim: P1 falls to 0 life during the resolution (state edit before
-/// the accept). P1 is still in the game until a player would receive priority,
+/// P1's life total is made up, not from a printed play: the test writes it
+/// before the accept. P1 is still in the game until a player would receive priority,
 /// so P1 accepts, chooses the Cat and creates it in the one shared event with
 /// P0's Dragon. The spell then finishes and P1 loses (CR 704.5a), taking the Cat.
 #[test]
@@ -3159,7 +3159,7 @@ fn death_by_dragons_chooser_at_zero_life_answers_before_the_loss() {
 
     let _ = runner.cast(dragons).target_player(P2).resolve();
     assert_jinnie_optional_parked(&runner, jinnie);
-    // Documented sim: P1 fell to 0 life earlier in this resolution.
+    // Made up, not from a printed play: P1 fell to 0 life earlier in this resolution.
     runner
         .state_mut()
         .players
@@ -3184,14 +3184,21 @@ fn death_by_dragons_chooser_at_zero_life_answers_before_the_loss() {
         .act(GameAction::ChooseBranch { index: 0 })
         .expect("P1 chooses the Cat branch")
         .events;
-    let created: Vec<ObjectId> = events
+    let (created, mut names): (Vec<ObjectId>, Vec<&str>) = events
         .iter()
         .filter_map(|event| match event {
-            GameEvent::TokenCreated { object_id, .. } => Some(*object_id),
+            GameEvent::TokenCreated {
+                object_id, name, ..
+            } => Some((*object_id, name.as_str())),
             _ => None,
         })
-        .collect();
-    assert_eq!(created.len(), 2, "P0's and P1's tokens: {created:?}");
+        .unzip();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        ["Cat", "Dragon"],
+        "P1's chosen Cat is created with P0's Dragon"
+    );
     assert!(
         runner.state().players[1].is_eliminated,
         "CR 704.5a: P1 loses once the spell has resolved"

@@ -1957,6 +1957,10 @@ const GRAVEYARD_ARCHIVIST: &str =
 /// action, and its own graveyard move triggers Graveyard Archivist before the action
 /// returns. Only then is the payer's life total checked (CR 704.5a): one who is back
 /// above 0 stays in the game.
+///
+/// Both cards and P1's life total are made up, not from a printed play.
+/// `torment_of_hailfire_loss_timing::a_player_back_above_zero_life_before_the_spell_is_done_stays`
+/// covers the recovery with printed cards.
 #[test]
 fn a_payer_without_life_pays_and_loses_only_if_still_at_zero_when_the_spell_is_done() {
     for (payer_life, payer_loses) in [(0, false), (-5, true)] {

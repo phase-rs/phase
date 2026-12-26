@@ -14,7 +14,7 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::AbilityCost;
 use engine::types::actions::{GameAction, UnlessCostBranch};
 use engine::types::events::GameEvent;
-use engine::types::game_state::WaitingFor;
+use engine::types::game_state::{CastPaymentMode, ReplacementCandidateSummary, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -171,4 +171,132 @@ fn the_last_opponent_at_zero_life_ends_the_game_only_after_the_spell() {
         runner.state().waiting_for,
         WaitingFor::GameOver { winner: Some(P0) }
     ));
+}
+
+/// P0 casts Traumatic Critique ("Traumatic Critique deals X damage to any target. Draw two cards,
+/// then discard a card.") for lethal damage on P1, who controls Notion Thief ("If an opponent
+/// would draw a card except the first one they draw in each of their draw steps, instead that
+/// player skips that draw and you draw a card."), Abundance ("If you would draw a card, you may
+/// instead choose land or nonland and reveal cards from the top of your library until you reveal
+/// a card of the chosen kind. ...") and Words of Worship. P1 answers with Words of Worship
+/// ("{1}: The next time you would draw a card this turn, you gain 5 life instead."). P1 is at 0
+/// life when Notion Thief gives them P0's first draw, and has to choose what replaces it
+/// (CR 616.1). Words of Worship puts P1 back above 0 before the check (CR 704.3), so P1 stays.
+#[test]
+fn a_player_back_above_zero_life_before_the_spell_is_done_stays() {
+    let db = shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let critique = scenario.add_real_card(P0, "Traumatic Critique", Zone::Hand, db);
+    let discard = scenario.add_real_card(P0, "Forest", Zone::Hand, db);
+    scenario.add_real_card(P0, "Swamp", Zone::Hand, db);
+    scenario.add_real_card(P1, "Notion Thief", Zone::Battlefield, db);
+    let abundance = scenario.add_real_card(P1, "Abundance", Zone::Battlefield, db);
+    let words = scenario.add_real_card(P1, "Words of Worship", Zone::Battlefield, db);
+    for player in [P0, P1, P2] {
+        for _ in 0..3 {
+            scenario.add_real_card(player, "Plains", Zone::Library, db);
+        }
+    }
+    scenario.with_life(P1, 3);
+    let mana = |color| ManaUnit::new(color, ObjectId(0), false, vec![]);
+    scenario.with_mana_pool(
+        P0,
+        [
+            ManaType::Blue,
+            ManaType::Red,
+            ManaType::Red,
+            ManaType::Red,
+            ManaType::Red,
+        ]
+        .map(mana)
+        .to_vec(),
+    );
+    scenario.with_mana_pool(P1, vec![mana(ManaType::White)]);
+    let mut runner = scenario.build();
+
+    drop(runner.cast(critique).x(3).target_player(P1).commit());
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes to P1");
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: words,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("P1 answers with Words of Worship");
+    runner.resolve_top();
+    assert_eq!(life(&runner, P1), 3);
+    assert_eq!(runner.state().stack.len(), 1);
+    runner.resolve_top();
+
+    // P0's first draw is P1's now. Abundance and Words of Worship can both replace it.
+    let candidates = replacements_offered_to(&runner, P1);
+    assert_eq!(candidates.len(), 2);
+    assert_eq!(life(&runner, P1), 0, "Traumatic Critique dealt 3 damage");
+    assert!(!runner.state().players[1].is_eliminated);
+    let index = candidates
+        .iter()
+        .position(|candidate| candidate.source_id != abundance)
+        .expect("Words of Worship is offered");
+    let mut events = runner
+        .act(GameAction::ChooseReplacement { index })
+        .expect("P1 picks Words of Worship")
+        .events;
+    assert_eq!(life(&runner, P1), 5, "Words of Worship: P1 gains 5 life");
+
+    // P0's second draw is P1's too, and only Abundance is left. P1 turns it down and draws.
+    let candidates = replacements_offered_to(&runner, P1);
+    assert!(candidates
+        .iter()
+        .all(|candidate| candidate.source_id == abundance));
+    let index = candidates
+        .iter()
+        .position(|candidate| candidate.description == "Decline")
+        .expect("Abundance is optional");
+    events.extend(
+        runner
+            .act(GameAction::ChooseReplacement { index })
+            .expect("P1 turns Abundance down")
+            .events,
+    );
+    assert_eq!(runner.state().players[1].hand.len(), 1, "P1 drew a card");
+
+    // The spell's last instruction, then the state-based action check.
+    assert_eq!(runner.state().waiting_for.acting_player(), Some(P0));
+    events.extend(
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![discard],
+            })
+            .expect("P0 discards a card")
+            .events,
+    );
+    assert_eq!(runner.state().objects[&discard].zone, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&critique].zone, Zone::Graveyard);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    assert_eq!(losers(&events), []);
+    assert!(!runner.state().players[1].is_eliminated);
+    assert_eq!(life(&runner, P1), 5);
+}
+
+fn replacements_offered_to(
+    runner: &GameRunner,
+    chooser: PlayerId,
+) -> &[ReplacementCandidateSummary] {
+    let WaitingFor::ReplacementChoice {
+        player, candidates, ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "{chooser:?} must choose a replacement, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(*player, chooser);
+    candidates
 }
