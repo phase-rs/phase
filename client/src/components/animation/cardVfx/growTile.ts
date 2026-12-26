@@ -9,6 +9,7 @@ import {
   type Box,
   type GrowFrame,
   growFrame,
+  NAME_SWAP,
   partOf,
   type Placed,
   PT,
@@ -316,6 +317,8 @@ function buildPicture(
   // inline style (its tap fade and turn, which the copy overrides).
   let dirty = false;
   let changed = false;
+  let artMatches = true;
+  let printedFaceGone = false;
   let copyAttempt = 0;
   const markDirty = (records: MutationRecord[]) => {
     for (const record of records) {
@@ -345,7 +348,8 @@ function buildPicture(
     const object = useGameStore.getState().gameState?.objects[id];
     if (!object || object.face_down || growVerdict(id, url) !== "grow") return true;
     const currentArt = artOf(el);
-    if (!currentArt || !sameCardPicture(currentArt.src, artSrc)) return true;
+    artMatches = currentArt !== null && sameCardPicture(currentArt.src, artSrc);
+    if (!artMatches && !printedFaceGone) return true;
     const nowStyle = getComputedStyle(el);
     const w = parseFloat(nowStyle.width) || el.offsetWidth;
     const h = parseFloat(nowStyle.height) || el.offsetHeight;
@@ -435,8 +439,9 @@ function buildPicture(
         setFlightStyle(root, "opacity", String(opacity));
 
         const k = pose.toWidth / W;
-        // Hand over the updated tile once its pictures have decoded.
-        if (done && changed) {
+        // Keep the art already shown through the press if the printing changed.
+        // The live tile takes over at unveil, so there is only one art change.
+        if (done && changed && artMatches) {
           changed = false;
           replaceCopy(copyTile().copy);
         }
@@ -444,6 +449,8 @@ function buildPicture(
         if (done) setFlightStyle(full.holder, "transform", `translate(${(-W * k) / 2}px, ${(-H * k) / 2}px) scale(${k})`);
         for (const node of layers) setFlightStyle(node, "display", done ? "none" : "block");
         if (!done) apply(growFrame(measured, pose, pips));
+        // Both printed layers are hidden from NAME_SWAP on.
+        printedFaceGone ||= t >= NAME_SWAP;
         return "drawn";
       };
     },

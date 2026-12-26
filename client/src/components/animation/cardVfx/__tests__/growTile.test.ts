@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameObject } from "../../../../adapter/types.ts";
+import { NAME_SWAP } from "../../../../animation/growMotion.ts";
 import type { PrintingEntry } from "../../../../services/scryfall.ts";
 import { useGameStore } from "../../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../../stores/preferencesStore.ts";
@@ -807,11 +808,11 @@ describe("createGrowTile", () => {
     },
   );
 
-  it("goes stale when the tile leaves the DOM", async () => {
+  it.each([0.5, NAME_SWAP])("goes stale when the tile leaves the DOM after painting t=%s", async (t) => {
     const { grow, tile } = await readyGrowTile();
-    expect(grow.paint(growPose())).toBe("drawn");
+    expect(grow.paint(growPose({ t, progress: t ** 1.6 }))).toBe("drawn");
     tile.remove();
-    expect(grow.paint(growPose({ t: 0.6, progress: 0.6 ** 1.6 }))).toBe("stale");
+    expect(grow.paint(growPose({ t: 1, progress: 1 }))).toBe("stale");
     expect(overlay()).toBeNull();
   });
 

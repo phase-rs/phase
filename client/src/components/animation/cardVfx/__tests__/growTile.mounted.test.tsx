@@ -1,12 +1,17 @@
-import { cleanup, render } from "@testing-library/react";
+import { act, cleanup, render } from "@testing-library/react";
+import { Scene, Texture } from "three";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { BOARD_LAND_MS, BOARD_LAND_PRESS_MS } from "../../../../animation/boardMotion.ts";
+import { NAME_SWAP } from "../../../../animation/growMotion.ts";
 import type { PrintingEntry } from "../../../../services/scryfall.ts";
 import { useGameStore } from "../../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../../stores/preferencesStore.ts";
 import { PermanentCard } from "../../../board/PermanentCard.tsx";
 import { buildGameObject, buildObjectMap } from "../../../../test/factories/gameObjectFactory.ts";
 import { buildGameState } from "../../../../test/factories/gameStateFactory.ts";
+import { CastArcAnimation } from "../../CastArcAnimation.tsx";
+import { createCardFlight, restingState } from "../cardFlight.ts";
 import { createGrowTile, type GrowPaint } from "../growTile.ts";
 
 const X = 7;
@@ -14,6 +19,9 @@ const ORACLE = "68954295-54e3-4303-a6bc-fc4547a4e3a3";
 const PRINT_ID = "8f7a1b2c-3d4e-4f50-9a6b-7c8d9e0f1a2b";
 const NORMAL_URL = `https://cards.scryfall.io/normal/front/8/f/${PRINT_ID}.jpg?1783905591`;
 const ART_CROP_URL = `https://cards.scryfall.io/art_crop/front/8/f/${PRINT_ID}.jpg?1783905591`;
+const NEW_ART_URL = "https://cards.scryfall.io/art_crop/front/0/5/05c1ce9a-2d66-4815-aead-91257fe1ff74.jpg";
+const FROM = { x: 100, y: 200, w: 63, h: 88, angleDeg: 0 };
+const TO = { x: 500, y: 400, w: 100, h: 80, angleDeg: 0 };
 
 const MODERN_ELVES: PrintingEntry = {
   id: PRINT_ID,
@@ -54,6 +62,10 @@ vi.mock("../../../../hooks/useCardImage.ts", () => ({
   useCardBackImage: () => ({ src: "/card-back.png", isLoading: false, advanceFailedSource: vi.fn() }),
 }));
 
+vi.mock("../../ResolvedAnimationImage.tsx", () => ({
+  ResolvedAnimationImage: () => <img src={NORMAL_URL} alt="" />,
+}));
+
 vi.mock("../../../../hooks/useEngineCardData.ts", () => ({
   useEngineCardData: () => null,
   useLocalizedCardName: (name: string | null) => name,
@@ -80,14 +92,74 @@ function pose(overrides: Partial<GrowPaint> = {}): GrowPaint {
 const originalGetContext = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, "getContext");
 let frames: FrameRequestCallback[] = [];
 
-function flushAnimationFrame(): void {
+function flushAnimationFrame(now = 0): void {
   const pending = frames;
   frames = [];
-  for (const callback of pending) callback(0);
+  for (const callback of pending) callback(now);
 }
 
 async function settle(): Promise<void> {
   for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+}
+
+function markLoaded(img: HTMLImageElement): void {
+  Object.defineProperty(img, "complete", { configurable: true, value: true });
+  Object.defineProperty(img, "naturalWidth", { configurable: true, value: 1000 });
+}
+
+function mountTile() {
+  const { container } = render(<PermanentCard objectId={X} />);
+  const tile = container.querySelector<HTMLElement>(`[data-permanent-card="${X}"]`);
+  if (!tile) throw new Error("expected the mounted permanent's tile");
+  expect(tile.classList.contains("permanent-card-art-crop")).toBe(true);
+  tile.style.width = `${TO.w}px`;
+  tile.style.height = `${TO.h}px`;
+  Object.defineProperty(tile, "offsetWidth", { configurable: true, value: TO.w });
+  Object.defineProperty(tile, "offsetHeight", { configurable: true, value: TO.h });
+  const art = tile.querySelector<HTMLImageElement>("img.object-cover");
+  if (!art) throw new Error("expected the tile's art image");
+  markLoaded(art);
+  return { tile, art };
+}
+
+function mountClassicFlight(complete: () => void) {
+  const { unmount } = render(<CastArcAnimation
+    snapshot={{ objectId: X, cardName: "Llanowar Elves", faceIndex: 0, isToken: false }}
+    mode="resolve-permanent"
+    board={{ objectId: X, ownerId: 0, snapshotSeq: 1, from: FROM, aim: () => TO,
+      accepts: () => true, stillThere: () => true, endFace: null }}
+    onComplete={complete}
+  />);
+  const shell = document.querySelector<HTMLElement>("[data-board-card-flight]")!;
+  markLoaded(shell.querySelector("img")!);
+  return {
+    frame: (ms: number) => act(() => flushAnimationFrame(ms)),
+    fullCardVisible: () => shell.style.visibility === "visible",
+    dispose: unmount,
+  };
+}
+
+function mountWebGlFlight(tile: HTMLElement, complete: () => void) {
+  const face = document.createElement("img");
+  face.src = NORMAL_URL;
+  const scene = new Scene();
+  const flight = createCardFlight({
+    scene, backTexture: new Texture(), placeholderTexture: new Texture(),
+    canvasOrigin: () => new DOMRect(0, 0, 1000, 800),
+  }, {
+    objectId: X, route: { from: "Stack", to: "Battlefield", ownerId: 0 },
+    from: restingState(FROM, "none"), front: new Texture(face), back: null, flip: "none",
+    pace: 1, delayMs: 0, wash: null, rest: null, tier: "reduced",
+    aim: () => ({ kind: "own", el: tile, pose: TO, opacity: 1, faceImagesSettled: true }),
+    committed: () => true,
+    board: { mode: "resolve-permanent", complete, signal: new AbortController().signal },
+    onRelease: (reason) => { if (reason === "land") complete(); },
+  });
+  return {
+    frame: (ms: number) => { flight.update(ms); },
+    fullCardVisible: () => scene.getObjectByName("card-flight")?.visible,
+    dispose: () => flight.dispose(true),
+  };
 }
 
 beforeEach(() => {
@@ -141,18 +213,7 @@ afterEach(() => {
 
 describe("grow tile over a mounted PermanentCard", () => {
   it("grows into the real art tile and hands it over once the tile is visible", async () => {
-    const { container } = render(<PermanentCard objectId={X} />);
-    const tile = container.querySelector<HTMLElement>(`[data-permanent-card="${X}"]`);
-    if (!tile) throw new Error("expected the mounted permanent's tile");
-    expect(tile.classList.contains("permanent-card-art-crop")).toBe(true);
-    tile.style.width = "100px";
-    tile.style.height = "80px";
-    Object.defineProperty(tile, "offsetWidth", { configurable: true, value: 100 });
-    Object.defineProperty(tile, "offsetHeight", { configurable: true, value: 80 });
-    const art = tile.querySelector<HTMLImageElement>("img.object-cover");
-    if (!art) throw new Error("expected the tile's art image");
-    Object.defineProperty(art, "complete", { configurable: true, value: true });
-    Object.defineProperty(art, "naturalWidth", { configurable: true, value: 1000 });
+    const { tile } = mountTile();
 
     const face = document.createElement("img");
     face.src = NORMAL_URL;
@@ -172,5 +233,52 @@ describe("grow tile over a mounted PermanentCard", () => {
     flushAnimationFrame();
     expect(document.querySelector("[data-grow-tile]")).toBeNull();
     expect(tile.isConnected).toBe(true);
+  });
+
+  it.each(["Classic", "WebGL"])("%s keeps the grow picture through a late art change and hands off once", async (renderer) => {
+    const { tile, art } = mountTile();
+    tile.style.visibility = "hidden";
+    const complete = vi.fn();
+    const flight = renderer === "Classic" ? mountClassicFlight(complete) : mountWebGlFlight(tile, complete);
+
+    try {
+      flight.frame(0);
+      await settle();
+      const takeoff = 16;
+      const touchdown = takeoff + BOARD_LAND_MS;
+      const end = touchdown + BOARD_LAND_PRESS_MS;
+      flight.frame(takeoff);
+      flight.frame(takeoff + BOARD_LAND_MS * NAME_SWAP + 1);
+      const picture = document.querySelector<HTMLElement>("[data-grow-tile]")!;
+      const printedFace = picture.firstElementChild as HTMLElement;
+      expect(printedFace.style.opacity).toBe("0");
+      expect(flight.fullCardVisible()).toBe(false);
+
+      art.src = NEW_ART_URL;
+      for (const ms of [touchdown - 1, touchdown, end - 1]) {
+        flight.frame(ms);
+        await settle();
+        expect(flight.fullCardVisible()).toBe(false);
+        expect(document.querySelector("[data-grow-tile]")).toBe(picture);
+      }
+      expect(complete).not.toHaveBeenCalled();
+      flight.frame(end);
+      expect(flight.fullCardVisible()).toBe(false);
+      expect(complete).toHaveBeenCalledTimes(1);
+      expect(picture.lastElementChild?.querySelector("img.object-cover")).toHaveAttribute("src", ART_CROP_URL);
+
+      // The release owner unveils the mounted tile in a later commit.
+      flushAnimationFrame(end + 1);
+      expect(picture.isConnected).toBe(true);
+      tile.style.visibility = "";
+      await settle();
+      flushAnimationFrame(end + 2);
+      expect(picture.isConnected).toBe(false);
+      expect(art).toBeVisible();
+      expect(art.src).toBe(NEW_ART_URL);
+      expect(complete).toHaveBeenCalledTimes(1);
+    } finally {
+      flight.dispose();
+    }
   });
 });
