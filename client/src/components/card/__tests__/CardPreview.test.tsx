@@ -750,6 +750,16 @@ describe("CardPreview chosen attributes", () => {
       const { zoom, nextPaint, showCard } = renderMouseZoomGlide();
       const painted = () => Number.parseFloat(zoom.style.left)
         + Number.parseFloat(/translateX\(([-\d.]+)px\)/.exec(zoom.style.transform)?.[1] ?? "0");
+      const earlySteps = async () => {
+        // Give Motion a frame to resolve the new spring's keyframes.
+        await nextPaint(1);
+        const positions = [painted()];
+        for (let i = 0; i < 3; i++) {
+          await nextPaint(1);
+          positions.push(painted());
+        }
+        return positions.slice(1).map((x, i) => x - positions[i]);
+      };
       await nextPaint();
       await nextPaint();
       await nextPaint(1000);
@@ -770,71 +780,41 @@ describe("CardPreview chosen attributes", () => {
       expect(stepBefore, "the zoom is already moving right").toBeGreaterThan(0.5);
 
       // The third card starts its glide in postRender while its hold is still
-      // queued for the next update. From here, only advance the frame clock.
+      // queued for the next update. Let that update pass before restarting again.
       frame.preRender(() => { act(() => showCard(2)); });
       await nextPaint(1);
       expect(Number.parseFloat(zoom.style.left)).toBeCloseTo(destination, 1);
       expect(painted(), "the switch frame continues along the old glide").toBeCloseTo(beforeSwitch + stepBefore, 0);
 
+      // Over these first milliseconds the new spring still travels close to
+      // the old speed. Starting from rest would barely move in that time.
+      const steps = await earlySteps();
+      expect(Math.min(...steps), "the retarget keeps its horizontal speed").toBeGreaterThan(stepBefore * 0.75);
+      expect(Math.max(...steps)).toBeLessThan(stepBefore * 1.25);
+
+      // Changing speed restarts the spring at the same destination while it is
+      // still moving. This restart takes its speed from the live spring.
+      const offset = visualElementStore.get(zoom)!.getValue("x")!;
+      const retargetSpring = offset.animation;
+      expect(retargetSpring).toBeDefined();
+      const beforeSpeedChange = painted();
+      expect(beforeSpeedChange).toBeLessThan(destination);
+      act(() => usePreferencesStore.getState().setAnimationSpeedMultiplier(2));
       await nextPaint(1);
-      const positions = [painted()];
-      for (let i = 0; i < 3; i++) {
-        await nextPaint(1);
-        positions.push(painted());
-      }
-      await nextPaint(1000);
+      const stepAtSpeedChange = painted() - beforeSpeedChange;
+      expect(stepAtSpeedChange, "the zoom is still moving when the speed changes").toBeGreaterThan(0.5);
+      expect(Number.parseFloat(zoom.style.left)).toBeCloseTo(destination, 1);
+      expect(offset.animation).toBeDefined();
+      expect(offset.animation).not.toBe(retargetSpring);
+
+      const restartedSteps = await earlySteps();
+      expect(Math.min(...restartedSteps), "the speed change keeps its horizontal speed").toBeGreaterThan(stepAtSpeedChange * 0.75);
+      expect(Math.max(...restartedSteps)).toBeLessThan(stepAtSpeedChange * 1.25);
+
+      await nextPaint(2000);
       expect(painted(), "the restarted glide reaches the third card").toBeCloseTo(destination, 1);
       expect(zoom.style.transform).toBe("none");
       expect(zoom.querySelector('[alt="Card 203"]')).not.toBeNull();
-
-      // Over these first milliseconds the new spring still travels close to
-      // the old speed. Starting from rest would barely move in that time.
-      const steps = positions.slice(1).map((x, i) => x - positions[i]);
-      expect(Math.min(...steps), "the retarget keeps its horizontal speed").toBeGreaterThan(stepBefore * 0.75);
-      expect(Math.max(...steps)).toBeLessThan(stepBefore * 1.25);
-    } finally {
-      MotionGlobalConfig.useManualTiming = manualTiming;
-    }
-  });
-
-  it("keeps the hand zoom's horizontal speed when the glide restarts under way", async () => {
-    const manualTiming = MotionGlobalConfig.useManualTiming;
-    MotionGlobalConfig.useManualTiming = true;
-    try {
-      const { zoom, nextPaint, showCard } = renderMouseZoomGlide();
-      const offset = visualElementStore.get(zoom)!.getValue("x")!;
-      await nextPaint();
-      await nextPaint();
-      await nextPaint(1000);
-      expect(offset.get()).toBe(0);
-
-      showCard(1);
-      await nextPaint();
-      await nextPaint(24);
-      await nextPaint(24);
-      expect(offset.get()).toBeLessThan(0);
-      const firstSpring = offset.animation;
-      expect(firstSpring).toBeDefined();
-      const left = zoom.style.left;
-
-      // Restart at the same destination by changing the animation speed.
-      // Sample the old spring in preRender, after its last update and before replacement.
-      let speedBefore = 0;
-      act(() => usePreferencesStore.getState().setAnimationSpeedMultiplier(2));
-      frame.preRender(() => { speedBefore = offset.getVelocity(); });
-      await nextPaint(8);
-      expect(speedBefore).toBeGreaterThan(0);
-      expect(zoom.style.left).toBe(left);
-      expect(offset.animation).toBeDefined();
-      expect(offset.animation).not.toBe(firstSpring);
-
-      // A few milliseconds let the new spring tick while it is still near its initial speed.
-      await nextPaint(1);
-      await nextPaint(1);
-      await nextPaint(1);
-      expect(offset.getVelocity()).toBeGreaterThan(speedBefore * 0.8);
-      expect(offset.getVelocity()).toBeLessThan(speedBefore * 1.2);
-      await nextPaint(1000);
     } finally {
       MotionGlobalConfig.useManualTiming = manualTiming;
     }
