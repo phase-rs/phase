@@ -90,8 +90,8 @@ use super::super::oracle_target::{
     parse_exiled_card_anaphor, parse_fight_target, parse_mass_type_union,
     parse_return_target_with_syntax, parse_target, parse_target_with_ctx, parse_target_with_syntax,
     parse_type_phrase_folding, parse_type_phrase_folding_with_ctx, parse_word_bounded,
-    resolve_pronoun_target, resolve_singular_exiled_card_target, starts_with_type_word,
-    TargetSyntax,
+    parse_your_hand_or_graveyard_origin, resolve_pronoun_target,
+    resolve_singular_exiled_card_target, starts_with_type_word, TargetSyntax,
 };
 use super::super::oracle_util::{
     contains_possessive, contains_self_or_object_pronoun, merge_or_filters,
@@ -5678,8 +5678,14 @@ pub(super) fn parse_hand_reveal_ast(
     }
 
     if nom_primitives::scan_contains(lower, "hand") {
-        let (target, card_filter, cardinality, choice_count) =
-            parse_hand_reveal_target_and_card_filter(after_reveal_lower, ctx);
+        let Some((target, card_filter, cardinality, choice_count)) =
+            parse_hand_reveal_target_and_card_filter(after_reveal_lower, ctx)
+        else {
+            return Some(HandRevealImperativeAst::UnreadableCardFilter {
+                gap: super::sequence::UNREADABLE_REVEAL_CHOICE,
+                fragment: text.to_string(),
+            });
+        };
         // CR 701.20a: a counted reveal ("X cards from their hand", "a card at
         // random from their hand") reveals that many cards, not the whole hand.
         // Only the shape no typed recognizer above claimed reaches the count
@@ -5696,7 +5702,7 @@ pub(super) fn parse_hand_reveal_ast(
         if cardinality == ObjectSelectionCardinality::AnyNumber
             && matches!(card_filter, TargetFilter::None)
         {
-            return Some(HandRevealImperativeAst::Unread {
+            return Some(HandRevealImperativeAst::UnreadableCardFilter {
                 gap: "reveal_any_number_card_filter",
                 fragment: text.to_string(),
             });
@@ -5747,7 +5753,7 @@ fn parse_own_hand_single_reveal(
     ctx: &mut ParseContext,
 ) -> Option<HandRevealImperativeAst> {
     let (rest, descriptor) = parse_own_hand_reveal_head(after_reveal_lower).ok()?;
-    let gap = || HandRevealImperativeAst::Unread {
+    let gap = || HandRevealImperativeAst::UnreadableCardFilter {
         gap: "reveal_own_hand_card",
         fragment: text.to_string(),
     };
@@ -5847,15 +5853,16 @@ fn parse_reveal_hand_owner(input: &str) -> OracleResult<'_, TargetFilter> {
     alt((parse_subject_hand_owner, parse_hand_possessive_target)).parse(input)
 }
 
+/// `None`: a fused "and you choose …" whose restriction is unread.
 fn parse_hand_reveal_target_and_card_filter(
     after_reveal_lower: &str,
     ctx: &mut ParseContext,
-) -> (
+) -> Option<(
     TargetFilter,
     TargetFilter,
     ObjectSelectionCardinality,
     Option<QuantityExpr>,
-) {
+)> {
     // CR 109.5 + CR 701.20a: "your hand" is a whole hand too, the ability
     // controller's.
     if let Ok((_, target)) = all_consuming(terminated(
@@ -5867,12 +5874,12 @@ fn parse_hand_reveal_target_and_card_filter(
     ))
     .parse(after_reveal_lower.trim())
     {
-        return (
+        return Some((
             target,
             TargetFilter::None,
             ObjectSelectionCardinality::SINGLE,
             None,
-        );
+        ));
     }
 
     // CR 701.20a + reflexive choose: "<possessive> hand and you choose a [filter]
@@ -5897,12 +5904,12 @@ fn parse_hand_reveal_target_and_card_filter(
                 // CR 608.2c + CR 608.2d: a trailing "for each <quantity>" sets
                 // how many cards are chosen; the card filter is read without it.
                 let (choose, choice_count) = super::split_reveal_choice_for_each(choose, ctx);
-                return (
+                return Some((
                     target,
-                    super::parse_choose_filter(choose, ctx),
+                    super::parse_choose_filter(choose, ctx)?,
                     ObjectSelectionCardinality::SINGLE,
                     choice_count,
-                );
+                ));
             }
         }
     }
@@ -5946,13 +5953,13 @@ fn parse_hand_reveal_target_and_card_filter(
             alt((tag::<_, _, OracleError<'_>>(noun_in), tag(noun_from))),
         )
         .parse(after_quantifier) else {
-            return (TargetFilter::Any, TargetFilter::None, cardinality, None);
+            return Some((TargetFilter::Any, TargetFilter::None, cardinality, None));
         };
         let target = parse_hand_possessive_target(hand_phrase)
             .map(|(_, target)| resolve_scoped_hand_owner(target, ctx))
             .unwrap_or(TargetFilter::Any);
         if descriptor.trim().is_empty() {
-            return (target, TargetFilter::Any, cardinality, None);
+            return Some((target, TargetFilter::Any, cardinality, None));
         }
         let singular = format!("{} card", descriptor.trim());
         let (filter, rem) =
@@ -5960,9 +5967,9 @@ fn parse_hand_reveal_target_and_card_filter(
         if rem.trim().is_empty()
             && matches!(filter, TargetFilter::Typed(_) | TargetFilter::Or { .. })
         {
-            return (target, filter, cardinality, None);
+            return Some((target, filter, cardinality, None));
         }
-        return (target, TargetFilter::None, cardinality, None);
+        return Some((target, TargetFilter::None, cardinality, None));
     }
 
     // CR 701.20a: "reveal a [type] card from <player>'s hand". The controller's own
@@ -5970,35 +5977,35 @@ fn parse_hand_reveal_target_and_card_filter(
     let Ok((after_article, _)) =
         alt((tag::<_, _, OracleError<'_>>("a "), tag("an "))).parse(after_reveal_lower)
     else {
-        return (
+        return Some((
             TargetFilter::Any,
             TargetFilter::None,
             ObjectSelectionCardinality::SINGLE,
             None,
-        );
+        ));
     };
     if let Ok((hand_phrase, _)) = tag::<_, _, OracleError<'_>>("card from ").parse(after_article) {
         let target = parse_hand_possessive_target(hand_phrase)
             .map(|(_, target)| resolve_scoped_hand_owner(target, ctx))
             .unwrap_or(TargetFilter::Any);
-        return (
+        return Some((
             target,
             TargetFilter::Any,
             ObjectSelectionCardinality::SINGLE,
             None,
-        );
+        ));
     }
     let Ok((hand_phrase, descriptor)) = terminated(
         take_until::<_, _, OracleError<'_>>(" card from "),
         tag(" card from "),
     )
     .parse(after_article) else {
-        return (
+        return Some((
             TargetFilter::Any,
             TargetFilter::None,
             ObjectSelectionCardinality::SINGLE,
             None,
-        );
+        ));
     };
     let target = parse_hand_possessive_target(hand_phrase)
         .map(|(_, target)| resolve_scoped_hand_owner(target, ctx))
@@ -6007,14 +6014,14 @@ fn parse_hand_reveal_target_and_card_filter(
     let (filter, rem) =
         parse_type_phrase_folding_with_ctx(&singular, &mut ctx.clone_player_antecedents());
     if rem.trim().is_empty() && matches!(filter, TargetFilter::Typed(_)) {
-        (target, filter, ObjectSelectionCardinality::SINGLE, None)
+        Some((target, filter, ObjectSelectionCardinality::SINGLE, None))
     } else {
-        (
+        Some((
             target,
             TargetFilter::None,
             ObjectSelectionCardinality::SINGLE,
             None,
-        )
+        ))
     }
 }
 
@@ -6076,7 +6083,9 @@ pub(super) fn lower_hand_reveal_ast(ast: HandRevealImperativeAst) -> Effect {
         },
         // CR 701.20: Reveal a targeted object (Hauntwoods Shrieker).
         HandRevealImperativeAst::RevealObject { target } => Effect::Reveal { target },
-        HandRevealImperativeAst::Unread { gap, fragment } => Effect::unimplemented(gap, fragment),
+        HandRevealImperativeAst::UnreadableCardFilter { gap, fragment } => {
+            Effect::unimplemented(gap, fragment)
+        }
         // A bare `Effect` cannot hold both the pick and the reveal of it, so
         // this entry point fails closed; the chain lowering emits both.
         HandRevealImperativeAst::RevealChosen { filter: _ } => {
@@ -6895,8 +6904,16 @@ pub(super) fn parse_choose_ast(
             value((), tag("you may choose ")).parse(input)
         })
         .is_some();
+        // CR 608.2c + CR 608.2d: a trailing "for each <quantity>" (Last Rites) is the number of
+        // cards chosen, not a restriction; the reveal's continuation carries it.
+        let (choose, _) = super::split_reveal_choice_for_each(lower, ctx);
+        let Some(card_filter) = super::parse_choose_filter(choose, ctx) else {
+            return Some(ChooseImperativeAst::UnreadableRevealHandFilter {
+                clause: text.to_string(),
+            });
+        };
         return Some(ChooseImperativeAst::RevealHandFilter {
-            card_filter: super::parse_choose_filter(lower, ctx),
+            card_filter,
             choice_optional,
         });
     }
@@ -9345,6 +9362,9 @@ pub(super) fn lower_choose_ast(ast: ChooseImperativeAst) -> Effect {
             reveal: true,
             cardinality: ObjectSelectionCardinality::SINGLE,
         },
+        ChooseImperativeAst::UnreadableRevealHandFilter { clause } => {
+            Effect::unimplemented(super::sequence::UNREADABLE_REVEAL_CHOICE, clause)
+        }
         // CR 608.2d: Anaphoric "choose N of them/those" → select from the tracked set
         // populated by the preceding effect (RevealTop, RevealHand, ExileTop, etc.).
         // CR 400.7j: the source-bound "one of the exiled cards" form instead carries
@@ -15188,44 +15208,58 @@ pub(super) fn parse_exile_ast(
         });
     }
 
-    // "exile <filter> from your hand [with <counter suffix>]"
-    // Mirror the original arm's `terminated(take_until, tag)`; the ONLY change
-    // vs. the original is dropping the trailing `eof` from the terminator so a
-    // post-hand tail is allowed. `terminated` returns the `take_until` slice
-    // (the card filter) and consumes " from your hand"; the parser remainder
-    // (`after_hand`) is the post-hand tail.
-    if let Ok((after_hand, (_, filter_text))) = (
-        opt(nom_primitives::parse_article),
-        terminated(take_until(" from your hand"), tag(" from your hand")),
-    )
-        .parse(rest_lower)
+    // "exile <filter> from your hand [or graveyard] [with <counter suffix>]"
+    // `scan_preceded` yields the text before the origin phrase (the card filter),
+    // the two-zone scope if any, and the text after it (`after_origin`). The
+    // two-zone list is tried first, because the bare "from your hand" is a prefix
+    // of it.
+    if let Some((filter_text, two_zone_scope, after_origin)) =
+        nom_primitives::scan_preceded(rest_lower, |input| {
+            alt((
+                map(parse_your_hand_or_graveyard_origin, Some),
+                value(None, tag("from your hand")),
+            ))
+            .parse(input)
+        })
+        .filter(|(filter_text, ..)| !filter_text.trim().is_empty())
     {
+        let filter_text = opt(nom_primitives::parse_article)
+            .parse(filter_text)
+            .map_or(filter_text, |(rest, _)| rest);
         let (mut target, rem) = parse_type_phrase_folding_with_ctx(
             filter_text.trim(),
             &mut ctx.clone_player_antecedents(),
         );
-        // `after_hand` is the parser remainder AFTER "from your hand": empty/"."
-        // (no-tail case) or " with a number of … counters on it equal to …".
-        let enter_with_counters = super::parse_with_counters_suffix(after_hand);
-        let tail_clean = after_hand.trim().trim_start_matches('.').trim();
+        // `after_origin` is the text after the origin phrase: empty/"." (no-tail
+        // case) or " with a number of … counters on it equal to …".
+        let enter_with_counters = super::parse_with_counters_suffix(after_origin);
+        let tail_clean = after_origin.trim().trim_start_matches('.').trim();
         // Guard against silently dropping an unrecognized trailing clause: the
         // arm declines unless the tail is empty or fully consumed as a counter
         // suffix. An unconsumed tail falls through to the generic exile path.
         let tail_is_consumed = tail_clean.is_empty() || !enter_with_counters.is_empty();
         if rem.trim().is_empty() && !matches!(target, TargetFilter::Any) && tail_is_consumed {
-            attach_controller_if_absent(&mut target, ControllerRef::You);
             // CR 608.2c: mirror of the Entry-35 return-verb guard — a "this
             // way" the filter doesn't bind must refuse, not sweep.
             if super::target_span_dropped_this_way_anaphor(rest_lower, &target) {
                 return None;
             }
-            if let TargetFilter::Typed(typed) = &mut target {
-                typed
-                    .properties
-                    .push(FilterProp::InZone { zone: Zone::Hand });
-            }
+            // CR 400.1 + CR 608.2d + CR 701.13a: `origin` holds one zone, so a
+            // two-zone choice carries its zones on the filter instead.
+            let (origin, target) = match two_zone_scope {
+                Some(scope) => (None, super::scope_to_origin(target, scope)),
+                None => {
+                    attach_controller_if_absent(&mut target, ControllerRef::You);
+                    if let TargetFilter::Typed(typed) = &mut target {
+                        typed
+                            .properties
+                            .push(FilterProp::InZone { zone: Zone::Hand });
+                    }
+                    (Some(Zone::Hand), target)
+                }
+            };
             return Some(ZoneCounterImperativeAst::Exile {
-                origin: Some(Zone::Hand),
+                origin,
                 target,
                 all: false,
                 enter_with_counters,
@@ -25803,6 +25837,64 @@ mod tests {
         }));
     }
 
+    /// CR 400.1 + CR 109.5: both zones and the possessor land on every type leg.
+    #[test]
+    fn parse_exile_from_your_hand_or_graveyard_scopes_every_leg() {
+        let hand_first = [Zone::Hand, Zone::Graveyard];
+        let graveyard_first = [Zone::Graveyard, Zone::Hand];
+        let artifact_or_creature = vec![TypeFilter::Artifact, TypeFilter::Creature];
+        for (input, legs, zones) in [
+            // Mairsil, the Pretender.
+            (
+                "exile an artifact or creature card from your hand or graveyard",
+                artifact_or_creature.clone(),
+                hand_first,
+            ),
+            // Werewhat.
+            (
+                "exile a creature card from your graveyard or hand",
+                vec![TypeFilter::Creature],
+                graveyard_first,
+            ),
+            // Synthetic: no printed card pairs exile with "and/or" here.
+            (
+                "exile an artifact or creature card from your hand and/or graveyard",
+                artifact_or_creature,
+                hand_first,
+            ),
+        ] {
+            let result = parse_zone_counter_ast(input, input, &mut ParseContext::default())
+                .map(|result| result.expect("complete zone/counter clause"));
+            let Some(ZoneCounterImperativeAst::Exile {
+                origin: None,
+                target,
+                all: false,
+                ..
+            }) = result
+            else {
+                panic!("{input}: expected a two-zone exile, got {result:?}");
+            };
+            let mut legs: Vec<TargetFilter> = legs
+                .into_iter()
+                .map(|leg| {
+                    TargetFilter::Typed(
+                        TypedFilter::new(leg)
+                            .controller(ControllerRef::You)
+                            .properties(vec![FilterProp::InAnyZone {
+                                zones: zones.to_vec(),
+                            }]),
+                    )
+                })
+                .collect();
+            let expected = if legs.len() == 1 {
+                legs.remove(0)
+            } else {
+                TargetFilter::Or { filters: legs }
+            };
+            assert_eq!(target, expected, "{input}");
+        }
+    }
+
     #[test]
     fn parse_exile_from_your_hand_handles_article_variants() {
         for (input, expected_type) in [
@@ -34502,6 +34594,7 @@ mod tests {
     const LUCK_BOBBLEHEAD: &str = "{T}: Add one mana of any color.\n{1}, {T}: Roll X six-sided dice, where X is the number of Bobbleheads you control. Create a tapped Treasure token for each even result. If you rolled 6 exactly seven times, you win the game.";
     const CLOWN_CAR: &str = "When this Vehicle enters, roll X six-sided dice. For each odd result, create a 1/1 white Clown Robot artifact creature token. For each even result, put a +1/+1 counter on this Vehicle.\nCrew 2";
     const ATTEMPTED_MURDER: &str = "Choose target creature. Roll X six-sided dice. For each even result, put two -1/-1 counters on that creature. For each odd result, create a 1/2 blue Bird creature token with flying named Storm Crow.";
+    const CIRCUITS_ACT: &str = "Roll three six-sided dice. For each different result, create a 1/1 white Clown Robot artifact creature token.";
 
     fn parse_card(
         text: &str,
@@ -34546,7 +34639,10 @@ mod tests {
         filter: crate::types::ability::DieResultFilter,
     ) -> crate::types::ability::QuantityExpr {
         crate::types::ability::QuantityExpr::Ref {
-            qty: crate::types::ability::QuantityRef::DieResultCount { filter },
+            qty: crate::types::ability::QuantityRef::DieResultCount {
+                filter: Some(filter),
+                tally: crate::types::ability::DieResultTally::EveryResult,
+            },
         }
     }
 
@@ -34690,6 +34786,44 @@ mod tests {
             other => panic!("expected Storm Crow Token, got {other:?}"),
         }
         assert_eq!(crows.repeat_for, None);
+    }
+
+    /// SHAPE. CR 706.4 + CR 701.7a: Circuits Act rolls three six-sided dice and
+    /// creates its Clown Robots in one creation, one per different result: no
+    /// per-result loop.
+    #[test]
+    fn circuits_act_parses_one_token_batch_per_different_result() {
+        use crate::types::ability::{DieResultTally, QuantityExpr, QuantityRef};
+        let parsed = parse_card(CIRCUITS_ACT, "Circuits Act", &["Sorcery"], &[]);
+        assert_fully_parsed_without_swallows(&parsed);
+        let roll = &parsed.abilities[0];
+        assert_eq!(
+            *roll.effect,
+            Effect::RollDie {
+                count: QuantityExpr::Fixed { value: 3 },
+                sides: 6,
+                results: vec![],
+                modifier: None,
+            }
+        );
+        let robots = roll.sub_ability.as_deref().expect("robot clause");
+        match &*robots.effect {
+            Effect::Token { name, count, .. } => {
+                assert_eq!(name, "Clown Robot");
+                assert_eq!(
+                    *count,
+                    QuantityExpr::Ref {
+                        qty: QuantityRef::DieResultCount {
+                            filter: None,
+                            tally: DieResultTally::DifferentResults,
+                        },
+                    }
+                );
+            }
+            other => panic!("expected Clown Robot Token, got {other:?}"),
+        }
+        assert_eq!(robots.repeat_for, None);
+        assert!(robots.sub_ability.is_none());
     }
 
     /// CR 706.2: open-ended upper bound "N+" parses to (min=N, max=u8::MAX) so

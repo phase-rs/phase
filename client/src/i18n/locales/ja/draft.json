@@ -85,7 +85,8 @@
   },
   "manaCurve": {
     "title": "マナカーブ",
-    "bucketLabel": "マナ総量{{bucket}}"
+    "bucketLabel": "マナ総量{{bucket}}",
+    "bucketPreviewValue": "{{count}}（プレビュー {{delta}}）"
   },
   "pickTimer": {
     "label": "ピックの制限時間",
@@ -368,7 +369,18 @@
       "view": "デッキを見る",
       "done": "完了"
     },
-    "picks": { "label": "ピックしたカード", "pending": "ピックしたカードを読み込んでいます…", "unavailable": "ピックの統計は利用できません。" },
+    "picks": {
+      "label": "ピックしたカード",
+      "pending": "ピックしたカードを読み込んでいます…",
+      "unavailable": "ピックの統計は利用できません。",
+      "averageManaValue": "平均MV",
+      "averageManaValueLabel": "平均マナ総量: {{value}}",
+      "averageManaValuePreview": "平均マナ総量: {{value}}（プレビュー {{next}}）",
+      "stats": "統計",
+      "statsLabel": "ピックの統計",
+      "previewHeading": "{{names}} を含むプレビュー",
+      "colorPreview": "{{color}}: {{count}}（プレビュー {{delta}}）"
+    },
     "stacks": {
       "rail": "デッキの概要",
       "otherLands": "その他の土地"
@@ -644,7 +656,8 @@
     "addablesCustomOnly": "指定したカードのみ",
     "customAddableCards": "追加を許可するカード",
     "customAddablePlaceholder": "1行に1枚のカード名",
-    "startCubeDraft": "キューブ・ドラフトを開始"
+    "startCubeDraft": "キューブ・ドラフトを開始",
+    "wholeNumbersRequired": "席数・パック数・パック枚数・最小デッキ枚数は整数で入力してください。"
   },
   "formatPicker": {
     "title": "デッキの準備ができました",
@@ -912,6 +925,13 @@
   "lobby": {
     "title": "ドラフト卓のロビー",
     "draftKind": "{{kind}}ドラフト",
+    "chaosSets": "カオス（{{sets}}）",
+    "packCount_one": "{{count, number}}パック",
+    "packCount_few": "{{count, number}}パック",
+    "packCount_many": "{{count, number}}パック",
+    "packCount_other": "{{count, number}}パック",
+    "pickClockTimed": "制限時間あり",
+    "pickClockUntimed": "制限時間なし",
     "botSeat": "ボット",
     "waitingSeat": "待機中…",
     "seatNumber": "席{{number}}",

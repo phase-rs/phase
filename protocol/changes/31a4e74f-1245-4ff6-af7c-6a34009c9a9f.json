@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Stack rows gain is_copy, the only source of the client's Copy badge: a host without it would silently show a copied spell as a cast one."
+}

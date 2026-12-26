@@ -766,8 +766,9 @@ pub(crate) enum ContinuationAst {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         constraint: Option<crate::types::ability::ChooseFromZoneConstraint>,
     },
-    /// A bounded selection filter could not be read completely.
-    DigFromAmongFilterUnreadable { fragment: String },
+    /// A bounded selection filter could not be read completely. `gap` is the coverage category
+    /// of the refused selection.
+    SelectionFilterUnreadable { gap: &'static str, fragment: String },
     /// CR 708.2a + CR 205.1a: "They're N/M [types] [subtypes] creatures." after a
     /// put-face-down clause — refines the preceding face-down move's profile.
     FaceDownProfileSpec { profile: FaceDownProfile },
@@ -2075,17 +2076,20 @@ pub(crate) enum HandRevealImperativeAst {
         /// <quantity>" count; `None` keeps `cardinality`.
         choice_count: Option<crate::types::ability::QuantityExpr>,
     },
-    /// CR 701.20a: a hand reveal the parser cannot read in full — an any-number
-    /// reveal with an unreadable card type (Sacellum Godspeaker's "creature
-    /// cards with power 5 or greater"), which could otherwise reveal nothing, or
-    /// a one-card own-hand reveal with an unread tail (Squirrel Farm). Lowers to
-    /// an explicit unimplemented gap named `gap`.
-    Unread { gap: &'static str, fragment: String },
     /// CR 701.20a + CR 608.2d: "reveal a [type] card from your hand": the
     /// controller chooses one matching card, and only that card is revealed.
     /// `filter` is `None` when the text names no type. Lowers to `ChooseFromZone`
     /// over the hand with a chained `Reveal`.
     RevealChosen { filter: Option<TargetFilter> },
+    /// CR 107.1c + CR 701.20a: "reveal any number of [type] cards" whose card
+    /// type phrase the parser cannot read (Sacellum Godspeaker's "creature cards
+    /// with power 5 or greater", Rosheen's "cards with {X} in their mana cost").
+    /// Without a filter the selection could reveal nothing, so it lowers to an
+    /// explicit unimplemented gap rather than a silently empty reveal. `gap` is the
+    /// coverage category: the same refusal covers a fused "and you choose …" whose
+    /// restriction is unread, and a one-card own-hand reveal with an unread tail
+    /// (Squirrel Farm).
+    UnreadableCardFilter { gap: &'static str, fragment: String },
     /// CR 701.20a: a counted reveal from a hand — "reveals X cards from their
     /// hand, where X is …", "reveals a card at random from their hand". `target`
     /// is the hand's owner; `selection` is `Random` exactly when the text says
@@ -2157,6 +2161,10 @@ pub(crate) enum ChooseImperativeAst {
     RevealHandFilter {
         card_filter: TargetFilter,
         choice_optional: bool,
+    },
+    /// CR 608.2d: "choose a card from it" whose restriction is unread. Lowers to an explicit gap.
+    UnreadableRevealHandFilter {
+        clause: String,
     },
     /// "choose N of them/those [cards]" — anaphoric reference to a previously
     /// revealed/exiled set of cards. Lowered to `Effect::ChooseFromZone`.

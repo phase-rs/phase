@@ -101,7 +101,7 @@ use crate::types::ability::{
     CoinFlipResult, CombatRelation, CombatRelationSubject, Comparator, ControllerRef, CountScope,
     CounterTriggerFilter, DamageAmountScope, DamageAmountThreshold, DamageChannel,
     DamageKindFilter, DamageReceivedGrouping, DelayedTriggerCondition, DestinationConstraint,
-    DieResultFilter, Duration, Effect, EffectScope, FilterProp, GameRestriction,
+    DieResultFilter, Duration, Effect, EffectScope, EventOccurrence, FilterProp, GameRestriction,
     IllegalTargetsDisposition, LibraryInstructionActor, ManaAbilityProducedFilter, ObjectScope,
     OriginConstraint, ParsedCondition, PermissionGrantee, PlayOriginQualifier, PlayerFilter,
     PlayerRelation, PlayerScope, ProhibitedActivity, PropertyAggregate, PtStat, PtValueScope,
@@ -109,7 +109,7 @@ use crate::types::ability::{
     SacrificeAggregateStat, SacrificeCost, SacrificeRequirement, SharedQuality, SourceExclusion,
     SpentColor, StaticCondition, TapCreaturesRequirement, TapStateChange, TargetFilter,
     TriggerCondition, TriggerConstraint, TriggerDefinition, TriggerLimitSpend, TypeFilter,
-    TypedFilter, UnlessPayModifier, ZoneChangeClause, ZoneChangeOccurrence, ZoneRef,
+    TypedFilter, UnlessPayModifier, ZoneChangeClause, ZoneRef,
 };
 use crate::types::card_type::{is_land_subtype, CoreType};
 use crate::types::counter::CounterType;
@@ -3940,6 +3940,12 @@ pub(crate) fn lower_trigger_ir_with_provenance(
 
     def.attack_declaration_ordinal =
         attack_declaration_ordinal(modifiers, &def.mode).or(def.attack_declaration_ordinal);
+    if lower_first_time_event(modifiers.first_time_limit, &mut def).is_err() {
+        return crate::parser::oracle_ir::history_provenance::Lowered {
+            value: unknown_trigger_definition(&ir.source_text).1,
+            history: Vec::new(),
+        };
+    }
     let selected = lowered_trigger_constraint(modifiers, &def);
     if modifiers
         .constraint
@@ -3953,12 +3959,6 @@ pub(crate) fn lower_trigger_ir_with_provenance(
         attach_event_window(&mut def, window);
     }
     def.constraint = selected;
-    if lower_first_time_own_turn(modifiers, &mut def).is_err() {
-        return crate::parser::oracle_ir::history_provenance::Lowered {
-            value: unknown_trigger_definition(&ir.source_text).1,
-            history: Vec::new(),
-        };
-    }
     // CR 603.2h + CR 608.2d: the engine observes the indicated action as the controller
     // accepting the ability's single non-iterated "you may" instruction. Any other body
     // names an action the engine cannot observe — strict failure, not a limit that never
@@ -5588,6 +5588,41 @@ pub fn explicit_trigger_constraint(lower: &str) -> Option<TriggerConstraint> {
     parse_trigger_constraint(&nom_primitives::strip_double_quoted_spans(lower))
 }
 
+/// CR 603.2: older life triggers used a firing limit for a first event.
+/// Only the definition's own head can distinguish it from a printed limit.
+pub fn restore_life_trigger_occurrence(
+    mut def: TriggerDefinition,
+) -> Result<Option<TriggerDefinition>, &'static str> {
+    if def.event_occurrence.is_some()
+        || !matches!(def.mode, TriggerMode::LifeGained | TriggerMode::LifeLost)
+    {
+        return Ok(None);
+    }
+    let expected = match def.constraint {
+        Some(TriggerConstraint::OncePerTurn {
+            spent_by: TriggerLimitSpend::Triggering,
+        }) => FirstTimeLimit::Turn,
+        Some(TriggerConstraint::OncePerOpponentPerTurn) => FirstTimeLimit::OpponentTurn,
+        // Before v0.147.1 "during each of your turns" was dropped without a limit.
+        None => FirstTimeLimit::OwnTurn,
+        _ => return Ok(None),
+    };
+    let lower = match def.description.as_deref().map(str::trim) {
+        Some(text) if !text.is_empty() => text.to_lowercase(),
+        _ if def.constraint.is_none() => return Ok(None),
+        _ => return Err("incompatible life trigger limit: missing trigger description"),
+    };
+    let (head, _) = split_trigger(TextPair::new(&lower, &lower));
+    let (_, limit) = strip_first_time_each_turn_qualifier(&head);
+    if limit != Some(expected) || explicit_trigger_constraint(&lower).is_some() {
+        return Ok(None);
+    }
+    def.constraint = None;
+    lower_first_time_event(limit, &mut def)
+        .map_err(|()| "incompatible life trigger limit: unsupported first event")?;
+    Ok(Some(def))
+}
+
 /// Older saves omitted the Card qualifier. Recognize the saved event head
 /// without parsing the effect or treating a death trigger as a card arrival.
 pub fn has_grouped_graveyard_card_head(lower: &str) -> bool {
@@ -5752,49 +5787,55 @@ fn attack_declaration_ordinal(modifiers: &TriggerModifiers, mode: &TriggerMode) 
     .then_some(1)
 }
 
-/// CR 603.2 + CR 109.5: the single lowering authority for the "for the first time
-/// during each of your turns" trigger-event qualifier. "Your" is the trigger's
-/// controller (CR 603.3a), read when the event happens: an event in another
-/// player's turn does not match and spends nothing (`OnlyDuringYourTurn`).
-///
+/// CR 603.2 + CR 109.5: the single lowering authority for a "for the first time"
+/// trigger-event qualifier whose event has its own history (life changes, taps).
 /// "For the first time" is part of the trigger event, not an intervening "if"
-/// (CR 603.4), so the first-occurrence test is an `EventTime` condition: read
-/// when the event happens and never rechecked on resolution. It reads the
-/// event's own history, not how often this ability fired, so an event that
-/// happened before the ability existed still counts as the first.
+/// (CR 603.4) and not a limit on how often the ability fires, so an event that
+/// happened before the ability existed still counts as the first. Runs before the
+/// constraint is chosen, so a qualified event leaves that slot to a printed limit.
 ///
-/// Only an event mode with a per-object history building block is lowered.
-/// Every other mode is `Err`, and the caller turns the line into a strict
-/// failure: a qualifier the engine cannot honor must never be dropped.
-fn lower_first_time_own_turn(
-    modifiers: &TriggerModifiers,
+/// `Err` when the qualifier can't be honored: the caller turns the line into a
+/// strict failure instead of dropping it. Other "each turn" events keep the
+/// firing-count fallback in [`lowered_trigger_constraint`].
+fn lower_first_time_event(
+    first_time_limit: Option<FirstTimeLimit>,
     def: &mut TriggerDefinition,
 ) -> Result<(), ()> {
-    if modifiers.first_time_limit != Some(FirstTimeLimit::OwnTurn) {
+    let Some(limit) = first_time_limit else {
         return Ok(());
-    }
-    let first_occurrence = match def.mode {
-        // CR 701.26a + CR 603.2e: the tap history counts every time the event's
-        // object became tapped this turn, whatever tapped it.
-        TriggerMode::Taps => TriggerCondition::FirstTimeObjectTappedThisTurn,
-        // Only taps are wired for this own-turn first-time qualifier. Cat Collector's
-        // "gain life" needs player-scoped life-gain history, and a firing-count
-        // limit would read the wrong fact.
-        _ => return Err(()),
     };
-    def.constraint = match def.constraint.take() {
-        None | Some(TriggerConstraint::OnlyDuringYourTurn) => {
-            Some(TriggerConstraint::OnlyDuringYourTurn)
+    match def.mode {
+        TriggerMode::LifeGained | TriggerMode::LifeLost if def.life_amount.is_none() => {
+            def.event_occurrence = Some(EventOccurrence::FirstEachTurn);
+            if limit == FirstTimeLimit::OpponentTurn {
+                attach_event_window(
+                    def,
+                    Some(TriggerCondition::DuringPlayersTurn {
+                        player: PlayerFilter::TriggeringPlayer,
+                    }),
+                );
+            }
         }
-        // A second printed limit would displace the own-turn gate.
-        Some(_) => return Err(()),
-    };
-    def.condition = Some(and_trigger_conditions(
-        def.condition.take(),
-        TriggerCondition::EventTime {
-            condition: Box::new(first_occurrence),
-        },
-    ));
+        // Direction totals cannot identify the first matching amount or combined event.
+        TriggerMode::LifeGained
+        | TriggerMode::LifeLost
+        | TriggerMode::LifeChanged
+        | TriggerMode::LifeLostAll => return Err(()),
+        TriggerMode::Taps if limit == FirstTimeLimit::OwnTurn => {
+            // CR 701.26a + CR 603.2e: count every tap of the event's object.
+            attach_event_window(def, Some(TriggerCondition::FirstTimeObjectTappedThisTurn));
+        }
+        _ if limit != FirstTimeLimit::Turn => return Err(()),
+        _ => return Ok(()),
+    }
+    if limit == FirstTimeLimit::OwnTurn {
+        match def.constraint {
+            None | Some(TriggerConstraint::OnlyDuringYourTurn) => {
+                def.constraint = Some(TriggerConstraint::OnlyDuringYourTurn)
+            }
+            _ => return Err(()),
+        }
+    }
     Ok(())
 }
 
@@ -5810,7 +5851,7 @@ fn lowered_trigger_constraint(
         .or_else(|| def.constraint.clone())
         .or_else(|| {
             if attack_declaration_ordinal(modifiers, &def.mode).is_some()
-                || def.zone_change_occurrence == Some(ZoneChangeOccurrence::FirstEachTurn)
+                || def.event_occurrence == Some(EventOccurrence::FirstEachTurn)
             {
                 return None;
             }
@@ -5821,9 +5862,8 @@ fn lowered_trigger_constraint(
                 FirstTimeLimit::Turn => Some(TriggerConstraint::OncePerTurn {
                     spent_by: TriggerLimitSpend::Triggering,
                 }),
-                FirstTimeLimit::OpponentTurn => Some(TriggerConstraint::OncePerOpponentPerTurn),
-                // Lowered by `lower_first_time_own_turn`, which owns this limit.
-                FirstTimeLimit::OwnTurn => None,
+                // Lowered by `lower_first_time_event`, which owns these limits.
+                FirstTimeLimit::OwnTurn | FirstTimeLimit::OpponentTurn => None,
             })
         })
 }
@@ -15694,13 +15734,13 @@ fn parse_trigger_condition_with_limit(
     if let Some((mode, mut def)) = try_parse_special_trigger_pattern(&lower, constraint) {
         // CR 603.2c: only the grouped arrival grammar supplies this occurrence
         // slot. The turn history matcher supports arrivals from anywhere.
-        if def.zone_change_occurrence == Some(ZoneChangeOccurrence::Any) {
-            def.zone_change_occurrence = match first_time_limit {
+        if def.event_occurrence == Some(EventOccurrence::Any) {
+            def.event_occurrence = match first_time_limit {
                 Some(FirstTimeLimit::Turn) => {
                     if def.origin.is_some() || !def.origin_zones.is_empty() {
                         return unknown_trigger_definition(&lower);
                     }
-                    Some(ZoneChangeOccurrence::FirstEachTurn)
+                    Some(EventOccurrence::FirstEachTurn)
                 }
                 None | Some(FirstTimeLimit::OwnTurn | FirstTimeLimit::OpponentTurn) => None,
             };
@@ -16327,7 +16367,7 @@ fn trigger_condition_objects(
         gotcha_condition,
         attack_target_filter,
         attack_declaration_ordinal: _,
-        zone_change_occurrence: _,
+        event_occurrence: _,
         // CR 115.1: the player leaf of a becomes-target subject — a player,
         // never an object.
         valid_subject_player: _,
@@ -27881,7 +27921,7 @@ fn try_parse_one_or_more_put_into_graveyard(
         def.valid_target = valid_target;
         def.batched = true;
         // The enclosing condition parser binds the stripped qualifier here.
-        def.zone_change_occurrence = Some(ZoneChangeOccurrence::Any);
+        def.event_occurrence = Some(EventOccurrence::Any);
         attach_event_window(&mut def, window);
         // CR 603.2c + CR 603.2d: the explicit limit counts firings, including
         // additional ones. A first-event qualifier alone still allows those.
