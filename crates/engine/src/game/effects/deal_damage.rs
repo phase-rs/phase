@@ -3297,7 +3297,7 @@ fn run_damage_batch(
 ) -> Result<DamageTail, EffectError> {
     // Capture all sources of the opening batch before any leg can pause. A resumed batch
     // uses those same names, including for redirected shares and excess from its original hits.
-    if !matches!(&*ability.effect, Effect::ResumeDamageBatch { .. }) {
+    if !matches!(ability.effect, Effect::ResumeDamageBatch { .. }) {
         for portion in &portions {
             match portion {
                 BatchPortion::Gated {
