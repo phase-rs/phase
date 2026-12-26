@@ -98,7 +98,10 @@ use nom::Parser;
 use std::collections::{HashMap, HashSet};
 
 use super::oracle_nom::bridge::nom_on_lower;
-use super::oracle_nom::condition::{parse_it_is, parse_reflexive_conditional_connector};
+use super::oracle_nom::condition::{
+    parse_it_is, parse_player_or_planeswalker_controller_referent,
+    parse_reflexive_conditional_connector,
+};
 use super::oracle_nom::enters_under::{parse_control_clause, ControlClausePossessor};
 use super::oracle_nom::error::OracleResult;
 use super::oracle_nom::filter as nom_filter;
@@ -32004,12 +32007,23 @@ fn has_anaphoric_reference(lower: &str) -> bool {
 /// CR 608.2c: "that player" / "the player" after an earlier explicit player
 /// target binds to that chosen player, not to the triggering-event player and
 /// not to the controller of an object target.
+///
+/// CR 608.2c + CR 109.4: "that player or that planeswalker's controller"
+/// (Blightning, Rakdos's Return, Nicol Bolas, Planeswalker) is one compound
+/// referent, not a bare "that player": for a planeswalker target it names the
+/// planeswalker's controller, a player the chain never announced. Its subject
+/// already reads `ParentTargetController`, which answers for both kinds of
+/// target, so its "that player" is skipped here. Any other "that player" in the
+/// same text still counts (Quenchable Fire: "to that player or planeswalker").
 fn has_player_anaphoric_reference(lower: &str) -> bool {
     nom_primitives::scan_at_word_boundaries(lower, |input| {
-        alt((
-            tag::<_, _, OracleError<'_>>("that player"),
-            tag("the player"),
-        ))
+        preceded(
+            not(parse_player_or_planeswalker_controller_referent),
+            alt((
+                tag::<_, _, OracleError<'_>>("that player"),
+                tag("the player"),
+            )),
+        )
         .parse(input)
     })
     .is_some()

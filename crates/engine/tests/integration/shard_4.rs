@@ -677,6 +677,7 @@ mod player_cant_follow_up;
 mod player_hexproof_shroud_grants;
 mod player_leaves_game_ltb_triggers;
 mod player_lost_reasons;
+mod player_or_planeswalker_controller_subject;
 mod player_scope_created_token_union;
 mod player_scope_linked_exile_batch;
 mod player_scope_paused_this_way_gate;
