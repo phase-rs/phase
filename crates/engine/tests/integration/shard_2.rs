@@ -151,6 +151,7 @@ mod aurification_gold_counter_defender_cant_attack;
 mod aurora_awakener_reveal_until_n_permanents;
 mod auto_pass_turn_expiry;
 mod avalanche_of_sector_7_activation_trigger;
+mod avatar_roku_combat_mana_retention;
 mod aveline_that_many_counters_705;
 mod awaken_runtime;
 mod azog_morias_ruin_amass_lki;
