@@ -297,9 +297,7 @@ fn advance_to_p0_upkeep(runner: &mut GameRunner, target_turn: u32) -> Vec<GameEv
 /// event reads the final indirect status Imp's cascade gives it.
 #[test]
 fn untap_attachment_entered_before_host_reports_indirect() {
-    let Some(db) = load_db() else {
-        return;
-    };
+    let db = load_db().expect("phasing regression requires the card database");
     let mut scenario = common_scenario();
     let shuko = scenario.add_real_card(P0, "Shuko", Zone::Battlefield, db);
     let imp = scenario.add_real_card(P0, "Teferi's Imp", Zone::Battlefield, db);
@@ -368,9 +366,7 @@ fn untap_attachment_entered_before_host_reports_indirect() {
 /// unchanged by battlefield order.
 #[test]
 fn untap_indirect_flag_is_independent_of_battlefield_order() {
-    let Some(db) = load_db() else {
-        return;
-    };
+    let db = load_db().expect("phasing regression requires the card database");
     let mut scenario = common_scenario();
     let imp = scenario.add_real_card(P0, "Teferi's Imp", Zone::Battlefield, db);
     let shuko = scenario.add_real_card(P0, "Shuko", Zone::Battlefield, db);
@@ -426,9 +422,7 @@ fn untap_indirect_flag_is_independent_of_battlefield_order() {
 /// link: Bears is equipped but has no phasing.
 #[test]
 fn untap_indirectness_follows_the_phasing_set() {
-    let Some(db) = load_db() else {
-        return;
-    };
+    let db = load_db().expect("phasing regression requires the card database");
     let mut scenario = common_scenario();
     let shuko = scenario.add_real_card(P0, "Shuko", Zone::Battlefield, db);
     let curse = scenario.add_real_card(P0, "Teferi's Curse", Zone::Battlefield, db);
@@ -464,9 +458,7 @@ fn untap_indirectness_follows_the_phasing_set() {
 /// on it indirectly.
 #[test]
 fn untap_phasing_equipment_alone_stays_direct() {
-    let Some(db) = load_db() else {
-        return;
-    };
+    let db = load_db().expect("phasing regression requires the card database");
     let mut scenario = common_scenario();
     let shuko = scenario.add_real_card(P0, "Shuko", Zone::Battlefield, db);
     let curse = scenario.add_real_card(P0, "Teferi's Curse", Zone::Battlefield, db);
@@ -496,9 +488,7 @@ fn untap_phasing_equipment_alone_stays_direct() {
 /// attachment precedes it on the battlefield.
 #[test]
 fn mass_phase_out_keeps_host_before_attachment_event_order() {
-    let Some(db) = load_db() else {
-        return;
-    };
+    let db = load_db().expect("phasing regression requires the card database");
     let mut scenario = common_scenario();
     let shuko = scenario.add_real_card(P0, "Shuko", Zone::Battlefield, db);
     let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
@@ -546,9 +536,7 @@ fn mass_phase_out_keeps_host_before_attachment_event_order() {
 /// settle before the Curse's event reports indirect.
 #[test]
 fn mass_phase_out_batch_corrects_gap_chain_attachment() {
-    let Some(db) = load_db() else {
-        return;
-    };
+    let db = load_db().expect("phasing regression requires the card database");
     let mut scenario = common_scenario();
     let shuko = scenario.add_real_card(P1, "Shuko", Zone::Battlefield, db);
     let curse = scenario.add_real_card(P0, "Teferi's Curse", Zone::Battlefield, db);
