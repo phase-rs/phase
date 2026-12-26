@@ -3,7 +3,7 @@ import { reachToward } from "./arrowGeometry.ts";
 import type { ArrowTone } from "./arrowRelations.ts";
 
 const SVG = "http://www.w3.org/2000/svg";
-const COLORS: Record<ArrowTone, string> = { attack: "#fb923c", block: "#38bdf8" };
+const COLORS: Record<ArrowTone, string> = { attack: "#fb923c", block: "#38bdf8", target: "#facc15" };
 const SHADE = "#000";
 
 /** Widths at size 1, in px. */
