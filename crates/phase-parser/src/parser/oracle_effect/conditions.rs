@@ -59,7 +59,7 @@ use crate::types::card_type::{CoreType, Supertype};
 use crate::types::counter::{CounterMatch, CounterType};
 use crate::types::keywords::Keyword;
 use crate::types::mana::{ManaColor, ManaCost};
-use crate::types::phase::Phase;
+use crate::types::phase::{Phase, PhaseGroup};
 use crate::types::zones::Zone;
 
 /// CR 608.2c + CR 400.7 + CR 603.2: THE writer of a referent predicate — the only place in
@@ -7188,7 +7188,7 @@ fn parse_cast_during_phase_condition(
 /// `alt` ordering is load-bearing: the grouped "main phase" (both main phases,
 /// CR 505.1/505.1a) is tried before the "precombat"/"postcombat" refinements,
 /// and "end of combat step" before "end step", so the longest/grouped phrase
-/// wins; likewise "upkeep step" is tried before the bare "upkeep" spelling.
+/// wins; the grouped "combat phase" is all five combat steps (CR 506.1); likewise "upkeep step" is tried before the bare "upkeep" spelling.
 pub(crate) fn parse_phase_name_set(
     input: &str,
 ) -> super::super::oracle_nom::error::OracleResult<'_, Vec<Phase>> {
@@ -7199,6 +7199,8 @@ pub(crate) fn parse_phase_name_set(
         ),
         value(vec![Phase::PreCombatMain], tag("precombat main phase")),
         value(vec![Phase::PostCombatMain], tag("postcombat main phase")),
+        // CR 506.1: the combat phase is all five of its steps.
+        value(PhaseGroup::Combat.steps().to_vec(), tag("combat phase")),
         value(vec![Phase::Untap], tag("untap step")),
         value(
             vec![Phase::Upkeep],
@@ -9535,11 +9537,11 @@ fn try_routed_nom_condition_in_scope(
         return None;
     }
 
-    // CR 505.1 + CR 102.1 + CR 608.2c: resolution-time "it is[n't] your [phase]"
+    // CR 505.1 + CR 102.1 + CR 608.2c: resolution-time "it is[n't] your/a [phase]"
     // current-phase gate (Dose of Dawnglow: "if it isn't your main phase").
     // Placed before every anaphoric arm: the subject "it" here is an expletive
     // (it never anaphors to a target), and the `all_consuming` wrap over the
-    // unique "it … your <phase>" shape forbids any partial / mis-bound match.
+    // unique "it … your/a <phase>" shape forbids any partial / mis-bound match.
     if let Ok((_, condition)) = all_consuming(preceded(
         peek(tag("it")),
         nom_condition::parse_current_phase_condition,
@@ -13057,6 +13059,38 @@ mod tests {
             Some(main()),
             "bare 'your turn' (no phase name) must not match the current-phase arm",
         );
+
+        // CR 506.1: "combat phase" is all five combat steps.
+        let combat = || {
+            vec![
+                Phase::BeginCombat,
+                Phase::DeclareAttackers,
+                Phase::DeclareBlockers,
+                Phase::CombatDamage,
+                Phase::EndCombat,
+            ]
+        };
+        assert_eq!(parse("it's your combat phase"), Some(your_phase(combat())));
+
+        // "a" / "an" names no player, so no turn conjunct is composed.
+        let bare = |phases: Vec<Phase>| AbilityCondition::CurrentPhaseIs { phases };
+        let mains = || bare(vec![Phase::PreCombatMain, Phase::PostCombatMain]);
+        assert_eq!(parse("it's a main phase"), Some(mains()));
+        assert_eq!(parse("it is a main phase"), Some(mains()));
+        assert_eq!(
+            parse("it isn't a main phase"),
+            Some(AbilityCondition::Not {
+                condition: Box::new(mains()),
+            }),
+        );
+        assert_eq!(parse("it's a combat phase"), Some(bare(combat())));
+        assert_eq!(parse("it's an end step"), Some(bare(vec![Phase::End])));
+
+        // Neighbouring "it's a ..." wording is not a phase check.
+        assert!(!matches!(
+            parse("it's a creature card"),
+            Some(AbilityCondition::CurrentPhaseIs { .. })
+        ));
     }
 
     /// CR 120.10: both voices of the excess-damage condition route through the
