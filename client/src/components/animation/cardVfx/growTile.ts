@@ -160,17 +160,21 @@ function queueBuild(build: (now: number) => void): () => void {
   };
 }
 
-function buildNext(now: number) {
+/** A build writes the DOM, so it runs in the frame's write pass. */
+function buildNext(now: number): (() => void) | undefined {
   cancelBuildFrame = undefined;
-  const build = pendingBuilds.values().next().value;
-  if (!build) return;
+  if (pendingBuilds.size === 0) return undefined;
   if (lastBuildFrame === now) {
     cancelBuildFrame = scheduleFlightFrame(buildNext);
-    return;
+    return undefined;
   }
-  pendingBuilds.delete(build);
-  if (pendingBuilds.size > 0) cancelBuildFrame = scheduleFlightFrame(buildNext);
-  build(now);
+  return () => {
+    const build = pendingBuilds.values().next().value;
+    if (!build) return;
+    pendingBuilds.delete(build);
+    if (pendingBuilds.size > 0) cancelBuildFrame ??= scheduleFlightFrame(buildNext);
+    build(now);
+  };
 }
 
 const pendingSetup = new Map<HTMLElement, () => void>();
