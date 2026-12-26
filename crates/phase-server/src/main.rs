@@ -34781,7 +34781,9 @@ mod issue_4548_full_create_tests {
                             your_player: PlayerId(0),
                             ..
                         } => break,
-                        ServerMessage::Error { message, .. } => panic!("AI start failed: {message}"),
+                        ServerMessage::Error { message, .. } => {
+                            panic!("AI start failed: {message}")
+                        }
                         _ => {}
                     }
                 }
