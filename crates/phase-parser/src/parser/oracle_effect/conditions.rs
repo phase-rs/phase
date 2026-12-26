@@ -21710,7 +21710,11 @@ mod referent_owner_tests {
                 Comparator::LE,
                 game(QuantityRef::ObjectCount {
                     filter: TargetFilter::Typed(
-                        TypedFilter::default().subtype("Soldier".to_string()),
+                        TypedFilter::default()
+                            .subtype("Soldier".to_string())
+                            .properties(vec![FilterProp::InZone {
+                                zone: Zone::Battlefield,
+                            }]),
                     ),
                 }),
             ),
