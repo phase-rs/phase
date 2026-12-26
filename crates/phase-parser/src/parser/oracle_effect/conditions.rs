@@ -2687,17 +2687,35 @@ pub(super) fn strip_milled_shared_quality_conditional(
             map(nom_primitives::parse_number, |n| n as i32),
         ))
         .parse(i)?;
-        let (i, _) = tag(" cards that share a ").parse(i)?;
+        // A type word ("nonland") narrows which milled cards are compared.
+        let (i, type_filter) = alt((
+            value(None, tag(" cards that share a ")),
+            map(
+                delimited(
+                    tag(" "),
+                    nom_target::parse_type_phrase,
+                    tag(" cards that share a "),
+                ),
+                Some,
+            ),
+        ))
+        .parse(i)?;
         let (i, quality) = crate::parser::oracle_target::parse_shared_quality(i)?;
         let (i, _) = tag(" were milled this way").parse(i)?;
         let (i, _) = opt(alt((tag(","), tag(", ")))).parse(i)?;
-        Ok((i, (n, quality)))
+        Ok((i, (n, type_filter, quality)))
     }) {
-        Some(((n, quality), remainder)) => {
+        Some(((n, type_filter, quality), remainder)) => {
+            let filter = match type_filter {
+                Some(type_filter) => TargetFilter::And {
+                    filters: vec![TargetFilter::LastZoneChanged, type_filter],
+                },
+                None => TargetFilter::LastZoneChanged,
+            };
             let condition = AbilityCondition::QuantityCheck {
                 lhs: QuantityExpr::Ref {
                     qty: QuantityRef::ObjectCountBySharedQuality {
-                        filter: TargetFilter::LastZoneChanged,
+                        filter,
                         quality,
                         aggregate: AggregateFunction::Max,
                     },
@@ -12700,6 +12718,40 @@ mod tests {
                 })
             ),
             "got {cond:?}"
+        );
+    }
+
+    /// SHAPE: a type word narrows the milled cards that are compared.
+    #[test]
+    fn strip_milled_shared_quality_conditional_keeps_the_type_word() {
+        let (cond, rest) = strip_milled_shared_quality_conditional(
+            "if two nonland cards that share a color were milled this way, repeat this process",
+        );
+        assert_eq!(rest, "repeat this process");
+        let Some(AbilityCondition::QuantityCheck {
+            lhs:
+                QuantityExpr::Ref {
+                    qty:
+                        QuantityRef::ObjectCountBySharedQuality {
+                            filter: TargetFilter::And { filters },
+                            ..
+                        },
+                },
+            ..
+        }) = cond
+        else {
+            panic!("expected a filtered shared-quality check, got {cond:?}");
+        };
+        assert!(
+            matches!(
+                filters.as_slice(),
+                [TargetFilter::LastZoneChanged, TargetFilter::Typed(typed)]
+                    if matches!(
+                        typed.type_filters.as_slice(),
+                        [TypeFilter::Non(inner)] if **inner == TypeFilter::Land
+                    )
+            ),
+            "got {filters:?}"
         );
     }
 
