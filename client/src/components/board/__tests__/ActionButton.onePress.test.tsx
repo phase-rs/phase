@@ -3,9 +3,8 @@ import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameState } from "../../../adapter/types";
-import type { InteractionChoiceId, InteractionId } from "../../../adapter/generated/interaction";
 import { createGameLoopController } from "../../../game/controllers/gameLoopController";
-import { dispatchAction, dispatchResolveAll } from "../../../game/dispatch.ts";
+import { dispatchAction, dispatchResolveAll, isAutomaticPassInFlight } from "../../../game/dispatch.ts";
 import { DOUBLE_PRESS_MS, passWindowKey } from "../../../game/passPress.ts";
 import { forgetPassPresses, publishPassDecision, usePassPress } from "../../../game/passPressState.ts";
 import { useKeyboardShortcuts } from "../../../hooks/useKeyboardShortcuts";
@@ -15,13 +14,19 @@ import { useMultiplayerStore } from "../../../stores/multiplayerStore";
 import { usePreferencesStore } from "../../../stores/preferencesStore";
 import { newCardGestureHoldOwner, useUiStore } from "../../../stores/uiStore";
 import { buildGameObject } from "../../../test/factories/gameObjectFactory.ts";
-import { buildGameState, buildPlayers, buildPriorityWaitingFor, buildStackEntry } from "../../../test/factories/gameStateFactory.ts";
+import { buildGameState, buildPassOffer, buildPlayers, buildPriorityWaitingFor, buildStackEntry, recommendedPassView } from "../../../test/factories/gameStateFactory.ts";
 import { envelopeAutoPass, passTurnEnvelopes } from "../../../test/factories/passTurnEnvelopes";
 import { ActionButton } from "../ActionButton";
 
-vi.mock("../../../game/dispatch.ts", async (importOriginal) => ({
-  ...(await importOriginal<Record<string, unknown>>()), dispatchAction: vi.fn(), dispatchResolveAll: vi.fn(),
-}));
+vi.mock("../../../game/dispatch.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../../game/dispatch.ts")>();
+  return {
+    ...actual,
+    dispatchAction: vi.fn<typeof actual.dispatchAction>(),
+    dispatchResolveAll: vi.fn<typeof actual.dispatchResolveAll>(),
+    isAutomaticPassInFlight: vi.fn<typeof actual.isAutomaticPassInFlight>(),
+  };
+});
 
 /** Answers the pass on its way. */
 let answer: () => void = () => {};
@@ -36,8 +41,15 @@ function board(holder: number, stack = 0): GameState {
     objects: Object.fromEntries([buildGameObject({ id: 1 }), ...spells].map((object) => [object.id, object])),
     stack: spells.map((spell) => buildStackEntry({ id: spell.id, source_id: spell.id, controller: 0 })),
     waiting_for: buildPriorityWaitingFor({ data: { player: holder } }), auto_pass: {},
-    derived: { pass_destination: holder === 0 ? { type: "Step", data: "BeginCombat" } : null },
-  } as Partial<GameState>);
+    derived: { pass_destination: holder === 0 ? (stack ? { type: "Resolve" } : { type: "Step", data: "BeginCombat" }) : null },
+  });
+}
+
+function attack(): GameState {
+  return {
+    ...board(0), phase: "DeclareAttackers",
+    waiting_for: { type: "DeclareAttackers", data: { player: 0, valid_attacker_ids: [1], valid_attack_targets: [{ type: "Player", data: 1 }] } },
+  };
 }
 /** The game commits a new board. */
 const commit = (state: GameState, recommended = false) => act(() => useGameStore.setState({
@@ -71,7 +83,8 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
   vi.setSystemTime?.(0);
   vi.mocked(dispatchAction).mockReset().mockImplementation(() => new Promise<void>((resolve) => { answer = resolve; }));
-  vi.mocked(dispatchResolveAll).mockClear();
+  vi.mocked(dispatchResolveAll).mockReset().mockResolvedValue(undefined);
+  vi.mocked(isAutomaticPassInFlight).mockReset().mockReturnValue(false);
   usePreferencesStore.setState({ priorityPassingMode: "Standard" });
   useMultiplayerStore.setState({ activePlayerId: 0, isSpectator: false, actionPending: false });
   commit(board(0));
@@ -109,20 +122,31 @@ describe("one press passes one window", () => {
     expect(passes()).toBe(1);
   });
 
-  it("keeps Resolve while an opponent's pass is presenting the resolution", async () => {
+  it.each([0, 2])("keeps Resolve while an opponent's pass is presenting the resolution (next seat %i)", async (nextSeat) => {
     commit(board(0, 2));
     press();
     commit(board(1, 2));
     await settle();
     later(750);
-    const resolved = board(0, 1);
+    const resolved = board(nextSeat, 1);
     try {
       act(() => useAnimationStore.getState().setAnimationNewState(resolved));
-      later(1200);
+      later(250);
       expect(main()).toHaveTextContent(/^Resolve$/);
-      expect(off()).toBe(true);
+      expect([off(), dim()]).toEqual([true, true]);
+      later(950);
+      expect(main()).toHaveTextContent(/^Resolve$/);
+      expect(dim()).toBe(true);
       commit(resolved);
-      expect(off()).toBe(false);
+      act(() => useAnimationStore.getState().setAnimationNewState(null));
+      if (nextSeat === 0) {
+        expect(off()).toBe(false);
+      } else {
+        expect(main()).toHaveTextContent(/^Resolve$/);
+        expect(dim()).toBe(true);
+        later(1000);
+        expect(main()).toHaveTextContent(/^Waiting$/);
+      }
     } finally {
       act(() => useAnimationStore.getState().setAnimationNewState(null));
     }
@@ -166,20 +190,15 @@ describe("one press passes one window", () => {
     expect(passes()).toBe(1);
   });
 
-  it("a press that began on one window does not pass the one that took its place under the finger", () => {
-    const resolveOffer = (id: string, stack: number): GameState => {
-      const state = board(0, stack);
-      return { ...state, derived: {
-        ...state.derived,
-        pass_submission: { interactionId: id as InteractionId, response: { type: "choose", data: { choiceId: "pass" as InteractionChoiceId } } },
-      } };
-    };
-    commit(resolveOffer("before", 2));
+  it("drops a press across two Resolve choices of the same interaction", () => {
+    commit(board(0, 2));
+    act(() => useGameStore.setState({ viewerInteraction: recommendedPassView("before") }));
     expect(main()).toHaveTextContent(/^Resolve$/);
     expect(off()).toBe(false);
     down();
     later(20);
-    commit(resolveOffer("after", 1));
+    // The choice is the only part of the offer that changes under the finger.
+    act(() => useGameStore.setState({ viewerInteraction: recommendedPassView("after") }));
     expect(main()).toHaveTextContent(/^Resolve$/);
     expect(off()).toBe(false);
     up();
@@ -195,6 +214,7 @@ describe("one press passes one window", () => {
     try {
       commit(board(0, 1), true);
       act(() => controller.start());
+      expect(usePassPress.getState().automaticWindow).toBe(passWindowKey(useGameStore.getState()));
       expect(off()).toBe(true);
 
       // Only the preference changes. The engine offer has not moved.
@@ -221,15 +241,46 @@ describe("one press passes one window", () => {
     }
   });
 
+  it.each(["card on the table", "card lifted"])("keeps the in-flight automatic pass disabled in Full Control (%s)", async (gesture) => {
+    const controller = createGameLoopController({ mode: "local" });
+    const owner = newCardGestureHoldOwner();
+    const speed = usePreferencesStore.getState().animationSpeedMultiplier;
+    try {
+      act(() => usePreferencesStore.setState({ animationSpeedMultiplier: 0 }));
+      commit({ ...board(0, 1), derived: buildPassOffer({ type: "Resolve" }) }, true);
+      act(() => controller.start());
+      later(1);
+      expect(passes()).toBe(1);
+      expect(dispatchAction).toHaveBeenLastCalledWith({ type: "PassPriority" }, 0, {
+        automated: true, onCardGestureDrop: expect.any(Function),
+      });
+      vi.mocked(isAutomaticPassInFlight).mockReturnValue(true);
+
+      act(() => usePreferencesStore.setState({ priorityPassingMode: "FullControl" }));
+      if (gesture === "card lifted") act(() => useUiStore.getState().acquireCardGestureHold(owner));
+      expect(usePassPress.getState().automatic).toBe(true);
+      expect(off()).toBe(true);
+      press();
+      expect(passes()).toBe(1);
+
+      vi.mocked(isAutomaticPassInFlight).mockReturnValue(false);
+      await settle();
+      expect(usePassPress.getState().automatic).toBe(false);
+      commit(board(0, 1), true);
+      expect(off()).toBe(false);
+      later(250);
+      press();
+      expect(passes()).toBe(2);
+    } finally {
+      act(() => controller.dispose());
+      act(() => useUiStore.getState().releaseCardGestureHold(owner));
+      act(() => usePreferencesStore.setState({ animationSpeedMultiplier: speed }));
+    }
+  });
+
   it("refreshes the automatic pass decision when the multiplayer seat changes", () => {
     const controller = createGameLoopController({ mode: "online" });
-    const state: GameState = { ...board(1), derived: {
-      pass_destination: { type: "Step", data: "BeginCombat" },
-      pass_submission: {
-        interactionId: "seat-one-pass" as InteractionId,
-        response: { type: "choose", data: { choiceId: "pass" as InteractionChoiceId } },
-      },
-    } };
+    const state: GameState = { ...board(1), derived: buildPassOffer() };
     commit(state, true);
     act(() => useGameStore.setState({ gameMode: "online" }));
     try {
@@ -395,13 +446,7 @@ describe("one press passes one window", () => {
     down();
     later(20);
     act(() => useGameStore.setState({
-      viewerInteraction: {
-        ...viewerInteraction,
-        opportunities: viewerInteraction.opportunities.map((opportunity) => ({
-          ...opportunity,
-          interactionId: ("next." + opportunity.interactionId) as typeof opportunity.interactionId,
-        })),
-      },
+      viewerInteraction: recommendedPassView("pass"),
     }));
     up();
     expect(passes()).toBe(1);
@@ -418,11 +463,6 @@ describe("one press passes one window", () => {
 });
 
 describe("a pass and the attack that follows it", () => {
-  /** The same table at this player's attack declaration, with one creature able to attack. */
-  const attack = (): GameState => {
-    const base = board(0);
-    return { ...base, phase: "DeclareAttackers", waiting_for: { type: "DeclareAttackers", data: { player: 0, valid_attacker_ids: [1], valid_attack_targets: [{ type: "Player", data: 1 }] } } } as unknown as GameState;
-  };
   const declared = () => vi.mocked(dispatchAction).mock.calls.filter(([action]) => action.type === "DeclareAttackers").length;
 
   it("quick clicks after a pass neither arm the attack buttons nor stop a later click", async () => {
@@ -602,7 +642,7 @@ describe("one press makes one visible change", () => {
   });
 
   it("takes Stop passing away once there is nothing left to stop", () => {
-    const passing = { ...board(1), auto_pass: { 0: { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } } } as unknown as GameState;
+    const passing: GameState = { ...board(1), auto_pass: { 0: { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } } };
     commit(passing);
     later(3000);
     expect(screen.getByRole("button", { name: "Stop passing" })).toBeEnabled();
@@ -649,7 +689,7 @@ describe("one press makes one visible change", () => {
     expect(sent()).toEqual(["CancelAutoPass"]);
 
     pending(false);
-    commit({ ...board(1, 2), auto_pass: { 0: { type: "UntilStackEmpty", initial_stack_len: 2 } } } as unknown as GameState);
+    commit({ ...board(1, 2), auto_pass: { 0: { type: "UntilStackEmpty", initial_stack_len: 2 } } });
     act(() => useGameStore.setState({ gameMode: "online" }));
     pending(true);
     later(300);
@@ -662,7 +702,7 @@ describe("one press makes one visible change", () => {
   });
 
   it("stopping works while the buttons are held", () => {
-    const run = (holder: number, stack: number) => ({ ...board(holder, stack), auto_pass: { 0: { type: "UntilStackEmpty", initial_stack_len: 2 } } }) as unknown as GameState;
+    const run = (holder: number, stack: number): GameState => ({ ...board(holder, stack), auto_pass: { 0: { type: "UntilStackEmpty", initial_stack_len: 2 } } });
     commit(run(1, 2));
     // The run passes the player's own window by itself: nothing lights up, and it can still be stopped.
     act(() => setAutomaticPass(true));
@@ -778,7 +818,12 @@ describe("a button that stops acting keeps its look for a moment", () => {
   it.each([["game speed 0", 0], ["reduced motion", 1]])("still changes after 250ms at %s", (_, speed) => {
     const before = usePreferencesStore.getState().animationSpeedMultiplier;
     const matchMedia = window.matchMedia;
-    if (speed) window.matchMedia = ((query: string) => ({ matches: query.includes("reduce"), media: query, addEventListener: () => {}, removeEventListener: () => {} })) as unknown as typeof window.matchMedia;
+    if (speed) {
+      window.matchMedia = (query: string): MediaQueryList => Object.assign(new EventTarget(), {
+        matches: query.includes("reduce"), media: query, onchange: null,
+        addListener: () => {}, removeListener: () => {},
+      });
+    }
     try {
       act(() => usePreferencesStore.setState({ animationSpeedMultiplier: speed }));
       press();
@@ -967,7 +1012,7 @@ describe("after a pass press only what stops something acts", () => {
 
   it("End turn, Resolve all and an offer take nothing while the pass plays out", () => {
     commit(board(0, 1));
-    act(() => useGameStore.setState({ legalActions: [{ type: "CompanionToHand" }] as never }));
+    act(() => useGameStore.setState({ legalActions: [{ type: "CompanionToHand" }] }));
     later(1000);
     const offer = () => slot("offer-companion");
     const lit = [look(slot("turn")), look(slot("all")), look(offer())];
@@ -1039,11 +1084,6 @@ describe("after a pass press only what stops something acts", () => {
 });
 
 describe("a window that passes itself with no lit look to keep is never lit", () => {
-  const attack = (): GameState => ({
-    ...board(0), phase: "DeclareAttackers",
-    waiting_for: { type: "DeclareAttackers", data: { player: 0, valid_attacker_ids: [1], valid_attack_targets: [{ type: "Player", data: 1 }] } },
-  }) as unknown as GameState;
-
   it.each([["", false], [" under StrictMode", true]])("after an attack declaration%s", (_, strict) => {
     cleanup();
     render(strict ? <StrictMode><Page /></StrictMode> : <Page />);

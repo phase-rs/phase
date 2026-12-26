@@ -17,12 +17,13 @@ export function passBoardLine({ gameSessionGeneration, rewindCount }: Pick<GameS
 
 /** Names the priority window on screen: the engine's own pass offer, or the committed board it stands on. */
 export function passWindowKey(
-  store: Pick<GameStore, "gameSessionGeneration" | "rewindCount" | "lastCommittedSeq" | "gameState" | "waitingFor" | "legalActions" | "adapter" | "viewerInteraction">,
+  store: Pick<GameStore, "gameSessionGeneration" | "lastCommittedSeq" | "gameState" | "waitingFor" | "legalActions" | "adapter" | "viewerInteraction">,
 ): string {
   const actor = getPlayerId();
   const pass = currentPass(store, actor);
   const choice = pass?.response.type === "choose" ? pass.response.data.choiceId : null;
-  return JSON.stringify([passBoardLine(store), actor, pass?.interactionId ?? null, pass ? choice : store.lastCommittedSeq]);
+  // A takeback confirmation can update the send lock without changing the displayed offer.
+  return JSON.stringify([store.gameSessionGeneration, actor, pass?.interactionId ?? null, pass ? choice : store.lastCommittedSeq]);
 }
 
 /** The main button reports what it draws: a window's key, `null` for none, `undefined` once it is gone. */

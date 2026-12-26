@@ -75,7 +75,7 @@ export function createGameLoopController(config: GameLoopConfig): GameLoopContro
   // `dispatchAction`, and after the last one the player passes by hand.
   let offered: string | null = null;
   let attempts = 0;
-  let submitting = false;
+  let submittingWindow: string | null = null;
   let autoPassTimeout: ReturnType<typeof setTimeout> | null = null;
 
   function clearAutoPassTimeout(): void {
@@ -90,7 +90,7 @@ export function createGameLoopController(config: GameLoopConfig): GameLoopContro
    * automatable. CR 117.4: the offer is the engine's own pass submission when
    * the connection binds passes; the client never derives where a pass leads.
    */
-  function currentOfferKey(store = useGameStore.getState()): string | null {
+  function currentOfferKey(store: ReturnType<typeof useGameStore.getState>): string | null {
     const { waitingFor, gameState } = store;
     if (
       !active ||
@@ -122,21 +122,23 @@ export function createGameLoopController(config: GameLoopConfig): GameLoopContro
     const store = useGameStore.getState();
     const windowKey = passWindowKey(store);
     const next = currentOfferKey(store);
+    const cardHeld = isCardGestureHeld(useUiStore.getState());
+    const willAutoPass = !cardHeld && next !== null
+      && (next !== offered || submittingWindow !== null || attempts < MAX_AUTO_PASS_ATTEMPTS);
+    // The mode or gesture can change while dispatch is still answering this window.
+    publishPassDecision(windowKey, willAutoPass || (submittingWindow === windowKey && isAutomaticPassInFlight()));
     // A held card gesture owns the priority decision until it settles. The offer
     // and its attempt count are left alone, so releasing the card resumes them.
-    // A pass already on its way still answers its window: a press there would be dropped.
-    if (isCardGestureHeld(useUiStore.getState())) {
-      publishPassDecision(windowKey, submitting && isAutomaticPassInFlight() && next === offered);
+    if (cardHeld) {
       clearAutoPassTimeout();
       return;
     }
-    publishPassDecision(windowKey, next !== null && (next !== offered || submitting || attempts < MAX_AUTO_PASS_ATTEMPTS));
     if (next !== offered) {
       clearAutoPassTimeout();
       offered = next;
       attempts = 0;
     }
-    if (next !== null && attempts < MAX_AUTO_PASS_ATTEMPTS && !submitting && autoPassTimeout === null) {
+    if (next !== null && attempts < MAX_AUTO_PASS_ATTEMPTS && submittingWindow === null && autoPassTimeout === null) {
       scheduleAutoPass();
     }
   }
@@ -166,13 +168,15 @@ export function createGameLoopController(config: GameLoopConfig): GameLoopContro
         scheduleAutoPass(AUTO_PASS_BEAT_MS);
         return;
       }
-      const key = currentOfferKey();
+      const store = useGameStore.getState();
+      const key = currentOfferKey(store);
       if (key === null || key !== offered) {
         onWaitingForChanged();
         return;
       }
       attempts += 1;
-      submitting = true;
+      // Capture what dispatch is answering before a mode or gesture change can revoke today's recommendation.
+      submittingWindow = passWindowKey(store);
       // The auto-pass beat has no caller to propagate to, and `dispatchAction`
       // already surfaces the failure itself through `reportActionError`. Every
       // rejecting submission path therefore has to be absorbed here or it
@@ -187,7 +191,7 @@ export function createGameLoopController(config: GameLoopConfig): GameLoopContro
       })
         .catch(() => undefined)
         .finally(() => {
-          submitting = false;
+          submittingWindow = null;
           // Re-read the live engine offer, never resubmit the captured action.
           onWaitingForChanged();
         });

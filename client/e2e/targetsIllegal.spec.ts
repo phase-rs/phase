@@ -319,7 +319,7 @@ async function passPriority(page: Page): Promise<void> {
       if ((await button.count()) === 0 || !await button.isVisible() || !await button.isEnabled()) continue;
       // Space is admitted once the new words reach the midpoint of their fade.
       const wordsShowing = await button.evaluate((element) =>
-        [element, ...element.querySelectorAll("[data-corner-label]")].every((part) =>
+        [element, ...Array.from(element.querySelectorAll("[data-corner-label]"))].every((part) =>
           part.getAnimations().every((animation) => {
             const effect = animation.effect;
             const progress = effect?.getComputedTiming().progress;
