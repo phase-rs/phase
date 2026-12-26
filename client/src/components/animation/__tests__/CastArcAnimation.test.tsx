@@ -11,6 +11,7 @@ import {
 import { GROW_LATE_LOOK_MS, GROW_READY_MAX_MS } from "../../../animation/growMotion.ts";
 import type { BoardArcRequest } from "../../../animation/presenters/types.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
+import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { buildGameState } from "../../../test/factories/gameStateFactory.ts";
 import { CastArcAnimation } from "../CastArcAnimation.tsx";
 import type { GrowPaint, GrowTile } from "../cardVfx/growTile.ts";
@@ -585,6 +586,63 @@ it("holds only GROW_LATE_LOOK_MS more after a late first look", () => {
   advance(late + GROW_LATE_LOOK_MS - 1);
   expect(fake.dispose).not.toHaveBeenCalled();
   advance(late + GROW_LATE_LOOK_MS);
+  expect(fake.dispose).toHaveBeenCalledTimes(1);
+  expect(fake.paint).not.toHaveBeenCalled();
+});
+
+it.each([2, 4])("lands %i Classic cards in a shared slot without making a grow picture", (count) => {
+  growMock.create.mockReturnValue(makeGrowTile("wait").tile);
+  const { advance } = frames();
+  const complete = vi.fn();
+  render(<>
+    {Array.from({ length: count }, (_, index) => (
+      <CastArcAnimation key={index} snapshot={SNAPSHOT} mode="resolve-permanent" onComplete={complete}
+        board={{ ...growBoard({ leaveAtMs: 1000, skipGrow: true }), objectId: 7 + index }} />
+    ))}
+  </>);
+  const flights = document.querySelectorAll("[data-board-card-flight]");
+  expect(flights).toHaveLength(count);
+  flights.forEach(loadedFace);
+  advance(1000);
+  expect(complete).not.toHaveBeenCalled();
+  advance(1000 + BOARD_LAND_MS + BOARD_LAND_PRESS_MS - 1);
+  expect(complete).not.toHaveBeenCalled();
+  advance(1000 + BOARD_LAND_MS + BOARD_LAND_PRESS_MS);
+  expect(growMock.create).not.toHaveBeenCalled();
+  expect(complete).toHaveBeenCalledTimes(count);
+});
+
+it("keeps the ordinary full-card Classic landing when its face loads", () => {
+  const { battlefieldCardDisplay } = usePreferencesStore.getState();
+  usePreferencesStore.setState({ battlefieldCardDisplay: "full_card" });
+  try {
+    growMock.create.mockReturnValue(makeGrowTile("wait").tile);
+    const { advance } = frames();
+    const complete = vi.fn();
+    render(<CastArcAnimation snapshot={SNAPSHOT} mode="resolve-permanent" onComplete={complete}
+      board={growBoard({ leaveAtMs: 1000 })} />);
+    loadedFace();
+    advance(1000);
+    advance(1000 + BOARD_LAND_MS + BOARD_LAND_PRESS_MS);
+    expect(growMock.create).not.toHaveBeenCalled();
+    expect(complete).toHaveBeenCalledTimes(1);
+  } finally {
+    usePreferencesStore.setState({ battlefieldCardDisplay });
+  }
+});
+
+it("uses the WebGL grow deadline when Classic takes over a resting flight", () => {
+  const fake = makeGrowTile("wait");
+  growMock.create.mockReturnValue(fake.tile);
+  const { advance } = frames();
+  const due = 1000;
+  const deadline = due + GROW_READY_MAX_MS;
+  render(<CastArcAnimation snapshot={SNAPSHOT} mode="resolve-permanent" onComplete={vi.fn()}
+    board={growBoard({ leaveAtMs: due, growWaitUntilMs: deadline })} />);
+  loadedFace();
+  advance(deadline - 16);
+  expect(fake.dispose).not.toHaveBeenCalled();
+  advance(deadline);
   expect(fake.dispose).toHaveBeenCalledTimes(1);
   expect(fake.paint).not.toHaveBeenCalled();
 });

@@ -2,7 +2,7 @@ import { Scene, Texture } from "three";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import type { ObjectId } from "../../../../adapter/types.ts";
-import { BOARD_LAND_MS, BOARD_LAND_PRESS_MS } from "../../../../animation/boardMotion.ts";
+import { BOARD_LAND_MS, BOARD_LAND_PRESS_MS, type BoardFlightTiming } from "../../../../animation/boardMotion.ts";
 import { GROW_LATE_LOOK_MS, GROW_READY_MAX_MS, TEXT_GONE_AT } from "../../../../animation/growMotion.ts";
 import { CARD_ASPECT } from "../../../../constants/ui.ts";
 import { useGameStore } from "../../../../stores/gameStore.ts";
@@ -171,6 +171,36 @@ it("waits on wait and leaves once the grow tile says grow", () => {
   expect(fake.paints).toHaveLength(2);
   expect(fake.paints[1].x).toBeGreaterThan(fake.paints[0].x);
   expect(fake.finish).not.toHaveBeenCalled();
+});
+
+it.each([2, 4])("lands %i WebGL cards in a shared slot without making a grow picture", (count) => {
+  setupGrow("wait");
+  const due = 1000;
+  const flights = Array.from({ length: count }, () => {
+    const timing: BoardFlightTiming = { leaveAtMs: due, skipGrow: true };
+    return { ...flyGrow({ board: { ...boardFor("resolve-permanent"), timing } }), timing };
+  });
+  for (const { frame, timing, releases } of flights) {
+    frame(due);
+    expect(timing.startedAtMs).toBe(due);
+    frame(due + PRESS_DONE_MS);
+    expect(releases).toContain("land");
+  }
+  expect(growMock.create).not.toHaveBeenCalled();
+});
+
+it("hands the first grow deadline to Classic on context loss while resting", () => {
+  const fake = setupGrow("wait");
+  const due = 1000;
+  const timing: BoardFlightTiming = { leaveAtMs: due };
+  const onContextLost = vi.fn(() => timing.growWaitUntilMs);
+  const harness = flyGrow({ board: { ...boardFor("resolve-permanent"), timing }, onContextLost });
+  harness.frame(due);
+  harness.frame(due + GROW_READY_MAX_MS - 16);
+  harness.flight.contextLost();
+  expect(onContextLost).toHaveReturnedWith(due + GROW_READY_MAX_MS);
+  expect(timing.startedAtMs).toBeUndefined();
+  expect(fake.paint).not.toHaveBeenCalled();
 });
 
 it("leaves after GROW_READY_MAX_MS, disposes the grow tile and flies visible as before", () => {

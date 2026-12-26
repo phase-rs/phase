@@ -487,8 +487,7 @@ class CardFlightEffect implements CardFlight {
   private firstFrameDrawn = false;
   /** `undefined` until the card is due to leave; `null` when it does not grow. */
   private grow: GrowTile | null | undefined;
-  /** The first frame that found the grow tile still loading. */
-  private growLookedMs: number | undefined;
+  private growWaitUntilMs: number | undefined;
   /** The flight time of the last frame the grow picture drew; negative while it is hidden. */
   private growPaintedT = -1;
   /** The last board frame, for finishing the landing from a lost context. */
@@ -639,7 +638,7 @@ class CardFlightEffect implements CardFlight {
         if (
           nowMs >= this.flightStartMs &&
           (!loadingSleeves || nowMs >= this.flightStartMs + SLEEVE_READY_MAX_MS) &&
-          (this.startGrow()?.poll() !== "wait" || nowMs >= growWaitEndMs(this.flightStartMs, this.growLookedMs ??= nowMs))
+          this.growReadyToLeave(nowMs, this.flightStartMs)
         ) {
           this.leaveRest();
           return this.params.board ? this.flyBoard(nowMs, this.params.board.mode) : this.fly(nowMs, this.flightStartMs);
@@ -666,11 +665,21 @@ class CardFlightEffect implements CardFlight {
   private startGrow(): GrowTile | null {
     if (this.grow === undefined) {
       const face = this.params.front?.image;
-      this.grow = this.params.board?.mode === "resolve-permanent" && face instanceof HTMLImageElement
+      const { board } = this.params;
+      this.grow = board?.mode === "resolve-permanent" && !board.timing?.skipGrow && face instanceof HTMLImageElement
         ? createGrowTile(this.objectId, face)
         : null;
     }
     return this.grow;
+  }
+
+  private growReadyToLeave(nowMs: number, dueMs: number): boolean {
+    if (this.startGrow()?.poll() !== "wait") return true;
+    const timing = this.params.board?.timing;
+    const deadline = timing
+      ? (timing.growWaitUntilMs ??= growWaitEndMs(dueMs, nowMs))
+      : (this.growWaitUntilMs ??= growWaitEndMs(dueMs, nowMs));
+    return nowMs >= deadline;
   }
 
   private dropGrow() {

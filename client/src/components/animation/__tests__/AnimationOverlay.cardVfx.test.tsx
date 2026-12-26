@@ -392,6 +392,46 @@ describe("commit-owned cast and arrival", () => {
     act(() => castArcs().at(-1)?.onComplete());
   });
 
+  it.each([2, 4])("forwards the shared slot for %i landings to WebGL and its Classic fallback", (count) => {
+    layer.supported = true;
+    usePreferencesStore.setState({ battlefieldCardDisplay: "art_crop", cardAnimationStyle: "webgl" });
+    const ids = Array.from({ length: count }, (_, index) => X + index);
+    const before = ids.map((id) => gameObjectFactory.withId(id).named("Forest").inHand()
+      .params({ incarnation: 3, display_visible_to_viewer: true }).build());
+    const after = before.map((card): GameObject => ({ ...card, zone: "Battlefield", incarnation: 4 }));
+    const events = ids.map((id): GameEvent => ({
+      type: "ZoneChanged",
+      data: { object_id: id, from: "Hand", to: "Battlefield", record: { entered_incarnation: 4 } },
+    }));
+    ids.forEach((id) => currentSnapshot.set(id, new DOMRect(40, 600, 63, 88)));
+    act(() => {
+      useGameStore.setState({ gameState: buildGameState({ objects: buildObjectMap(...before) }) });
+      const animation = useAnimationStore.getState();
+      animation.setAnimationNewState(buildGameState({ objects: buildObjectMap(...after), battlefield: ids }));
+      animation.enqueueSteps([{ effects: events.map((event) => ({ event, duration: 0 })), duration: 0 }], 1);
+    });
+    const { container } = render(<div />);
+    renderOverlay();
+    commitPresentedState(events);
+    const generation = useGameStore.getState().gameSessionGeneration;
+    for (const id of ids) {
+      const surface = landingSurface();
+      container.appendChild(surface);
+      act(() => takeCardLanding(id, 4, generation, 1, surface));
+    }
+    expect(growWarm.warm).not.toHaveBeenCalled();
+    const offers = layer.present.mock.calls;
+    expect(offers).toHaveLength(count);
+    for (const [offer, fallback] of offers) {
+      if (offer.kind !== "flight") throw new Error("expected a board flight");
+      const timing = offer.board?.timing;
+      expect(timing?.skipGrow).toBe(true);
+      act(fallback);
+      const arc = castArcs().find(({ board }) => board.objectId === offer.objectId);
+      expect(arc?.board.timing).toBe(timing);
+    }
+  });
+
   it("does not warm a landing object the viewer cannot see", () => {
     usePreferencesStore.setState({ battlefieldCardDisplay: "art_crop", cardAnimationStyle: "classic" });
     const event = { type: "ZoneChanged", data: {

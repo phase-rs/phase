@@ -1024,6 +1024,29 @@ describe("CardVfxLayer present contract", () => {
     expect(gl.constructed).toBe(1);
   });
 
+  it("keeps the normal WebGL face timeout for a full-card battlefield landing", async () => {
+    const { battlefieldCardDisplay } = usePreferencesStore.getState();
+    usePreferencesStore.setState({ battlefieldCardDisplay: "full_card" });
+    try {
+      const { present } = await readyLayer();
+      const image = face(X);
+      const { flight } = committedBoard(spec(X, RESOLVE, { startFace: image, endFace: image }), "resolve-permanent");
+      const timing: BoardFlightTiming = { leaveAtMs: performance.now() };
+      const classic = present({ ...flight, board: { ...flight.board, timing } });
+      const deadline = Math.min(CARD_FLIGHT_FACE_READY_MAX_MS, 0.3 * BOARD_LAND_MS * flight.pace);
+
+      await advance(deadline - 1);
+      expect(faceLoader()).not.toBeNull();
+      expect(classic).not.toHaveBeenCalled();
+      await advance(1);
+      expect(faceLoader()).toBeNull();
+      expect(classic).toHaveBeenCalledTimes(1);
+      expect(timing.growWaitUntilMs).toBeUndefined();
+    } finally {
+      usePreferencesStore.setState({ battlefieldCardDisplay });
+    }
+  });
+
   it("continues an unfinished board flight in Classic on context loss with the same absolute timing", async () => {
     const { present, ref } = await readyLayer();
     const { flight, complete } = committedBoard(spec(X, CAST), "cast");

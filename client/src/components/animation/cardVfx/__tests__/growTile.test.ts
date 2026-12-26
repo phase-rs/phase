@@ -293,6 +293,45 @@ describe("createGrowTile", () => {
     expect(grow.poll()).toBe("grow");
   });
 
+  it.each(["attachment", "badge", "label"] as const)(
+    "rebuilds a grow picture when its %s changes before departure",
+    async (part) => {
+      const { grow, tile } = await readyGrowTile();
+      const original = overlay();
+      const marker = "Updated tile";
+      if (part === "label") {
+        tile.querySelector('[data-card-label="name"]')!.textContent = marker;
+      } else if (part === "badge") {
+        tile.querySelector(".permanent-keyword-trigger")!.textContent = marker;
+      } else {
+        const attachment = document.createElement("div");
+        attachment.textContent = marker;
+        tile.append(attachment);
+      }
+      expect(grow.poll()).toBe("wait");
+      expect(original?.isConnected).toBe(false);
+      await settle();
+      expect(grow.poll()).toBe("grow");
+      expect(overlay()?.textContent).toContain(marker);
+      expect(grow.paint(growPose())).toBe("drawn");
+    },
+  );
+
+  it("can rebuild after the outdated resting picture fails to decode", async () => {
+    placeCard();
+    const { name } = makeTile();
+    decodeMock.mockRejectedValueOnce(new Error("outdated picture"));
+    const grow = createGrowTile(X, makeFace());
+    if (!grow) throw new Error("expected the card to grow into its tile");
+    expect(grow.poll()).toBe("wait");
+    name.textContent = "Updated tile";
+    await settle();
+    expect(grow.poll()).toBe("wait");
+    await settle();
+    expect(grow.poll()).toBe("grow");
+    expect(overlay()?.textContent).toContain("Updated tile");
+  });
+
   it.each([2, 4])("inserts all %i hidden grow copies before measuring the first", async (count) => {
     const objects = Array.from({ length: count }, (_, index) => card({ id: X + index }));
     placeCard();

@@ -102,9 +102,10 @@ export function CastArcAnimation({
     const landing = mode === "resolve-permanent" ? landingSpecFor(board.objectId) : null;
     const startsMidFlight = board.timing?.startedAtMs !== undefined;
     let began = board.timing?.startedAtMs;
-    const mayGrow = usePreferencesStore.getState().battlefieldCardDisplay === "art_crop";
+    const mayGrow = mode === "resolve-permanent" && !board.timing?.skipGrow
+      && usePreferencesStore.getState().battlefieldCardDisplay === "art_crop";
     let dueAt: number | null = null;
-    let holdFrom: number | null = null;
+    let growWaitUntilMs = board.timing?.growWaitUntilMs;
     let heldForGrow = false;
     let lastDestination: CardPose | null = null;
     // Settled at the first paint the grow picture could take: a picture that
@@ -183,7 +184,6 @@ export function CastArcAnimation({
           // Hold at the origin only before the first destination is painted.
           began = undefined;
           dueAt = null;
-          holdFrom = null;
           heldForGrow = false;
           return prepareRest(now);
         }
@@ -197,19 +197,19 @@ export function CastArcAnimation({
           // Still resting at the origin before its leave time.
           return prepareRest(now);
         }
-        if (mode === "resolve-permanent" && !startsMidFlight) {
+        if (mayGrow && !startsMidFlight) {
           const tile = growTileFor();
           // Hold at the origin while a visible face or the grow tile loads.
-          if (mayGrow && (board.endFace !== null || snapshot !== null)
+          if ((board.endFace !== null || snapshot !== null)
             && growRef.current !== null && (tile === null || tile.poll() === "wait")) {
-            holdFrom ??= now;
+            growWaitUntilMs ??= growWaitEndMs(due, now);
             heldForGrow = true;
-            if (now < growWaitEndMs(due, holdFrom)) return prepareRest(now);
+            if (now < growWaitUntilMs) return prepareRest(now);
             discardGrow = true;
           }
         }
         began = heldForGrow ? now : due;
-        if (mode === "resolve-permanent" && !startsMidFlight && !discardGrow) {
+        if (mayGrow && !startsMidFlight && !discardGrow) {
           const tile = growTileFor();
           // Decided at take-off: a tile not ready by now flies as a card.
           if (!tile || tile.poll() !== "grow") discardGrow = true;
@@ -217,7 +217,7 @@ export function CastArcAnimation({
       }
       const elapsed = Math.max(0, now - began);
       const pose = boardFlightFrame(mode, origin, destination, elapsed, duration, pressMs, landing);
-      const grow = mode === "resolve-permanent" && !discardGrow ? growTileFor() : null;
+      const grow = mayGrow && !discardGrow ? growTileFor() : null;
       const growState = grow?.poll();
       if (growState === "today") discardGrow = true;
       // A different departing picture still shows until the flip at the middle.

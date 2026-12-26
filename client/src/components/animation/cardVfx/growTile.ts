@@ -137,6 +137,7 @@ const loaded = (img: HTMLImageElement) => img.complete && img.naturalWidth > 0;
 
 interface Picture {
   preparePaint(pose: GrowPaint): () => GrowPaintResult;
+  changedWhileResting(): boolean;
   remove(): void;
 }
 
@@ -322,6 +323,8 @@ function buildPicture(
         changed = true;
         return;
       }
+      if (record.type === "attributes" && record.target instanceof Element
+        && record.attributeName && record.target.getAttribute(record.attributeName) === record.oldValue) continue;
       dirty = true;
       changed = true;
       return;
@@ -404,6 +407,10 @@ function buildPicture(
   };
   return {
     decoded: Promise.all(Array.from(root.querySelectorAll("img"), async (img) => img.decode())),
+    changedWhileResting() {
+      markDirty(observer.takeRecords());
+      return changed || staleNow();
+    },
     preparePaint(pose) {
       const measured = geometry;
       if (!measured) return () => "card";
@@ -450,7 +457,9 @@ export function createGrowTile(
 
   let picture: Picture | null = null;
   let tile: HTMLElement | null = null;
-  let decoded = false;
+  let decodeState: "pending" | "ready" | "failed" = "pending";
+  let retried = false;
+  let startedPainting = false;
   let refused = false;
   let warming = false;
   let warmSettled = false;
@@ -466,6 +475,7 @@ export function createGrowTile(
     observer = null;
     picture?.remove();
     picture = null;
+    decodeState = "pending";
   };
 
   const refuse = () => {
@@ -476,6 +486,7 @@ export function createGrowTile(
   const preparePaint = (pose: GrowPaint): (() => GrowPaintResult) => {
     const current = picture;
     if (!current) return () => "card";
+    startedPainting = true;
     const paint = current.preparePaint(pose);
     return () => {
       if (picture !== current) return "card";
@@ -491,7 +502,18 @@ export function createGrowTile(
   return {
     poll() {
       if (refused) return "today";
-      if (picture) return decoded ? "grow" : "wait";
+      if (picture && !startedPainting && picture.changedWhileResting()) {
+        remove();
+        if (retried) return refuse();
+        retried = true;
+      }
+      if (picture) {
+        if (decodeState === "failed") {
+          remove();
+          return refuse();
+        }
+        return decodeState === "ready" ? "grow" : "wait";
+      }
       const verdict = growVerdict(id, url);
       if (verdict === "today") return refuse();
       if (verdict === "unknown") {
@@ -514,12 +536,8 @@ export function createGrowTile(
       const built = buildPicture(id, face, el, art, zIndex);
       picture = built;
       void built.decoded.then(
-        () => { decoded = true; },
-        () => {
-          if (picture !== built) return;
-          remove();
-          refuse();
-        },
+        () => { if (picture === built) decodeState = "ready"; },
+        () => { if (picture === built) decodeState = "failed"; },
       );
       return "wait";
     },

@@ -2135,6 +2135,50 @@ describe("resolving permanent arrival cue", () => {
     cancelPresentationTails();
   });
 
+  it.each([
+    { count: 1, stepMs: 0, shared: false },
+    { count: 2, stepMs: 0, shared: true },
+    { count: 4, stepMs: 0, shared: true },
+    { count: 2, stepMs: 500, shared: false },
+  ])("sets grow eligibility for $count board arrivals in a $stepMs ms step", ({ count, stepMs, shared }) => {
+    useGameStore.setState({ lastCommittedSeq: 0 });
+    const ids = Array.from({ length: count }, (_, index) => X + index);
+    const pre = gameState(...ids.map((id) => llanowar(id, "Stack", 1)));
+    const post = gameState(...ids.map((id) => llanowar(id, "Battlefield", 2)));
+    seed(pre, post);
+    const events = ids.map((id): GameEvent => ({
+      type: "ZoneChanged",
+      data: { object_id: id, from: "Stack", to: "Battlefield", record: { entered_incarnation: 2 } },
+    }));
+    const effects = events.map(effectFor);
+    const spawnCastArc = vi.fn<ClassicPresenter["spawnCastArc"]>();
+    const context: ChoreographyContext = {
+      stepEffects: effects, owningStepMs: stepMs, snapshotSeq: 5, pace: 1,
+      vfxQuality: "full", reduceMotion: false,
+      classic: { ...recordingClassic([]), spawnCastArc },
+      cardVfx: createCardVfxPresenter(() => null),
+    };
+    const surfaces = ids.map((id) => {
+      const entry = document.createElement("div");
+      entry.dataset.stackEntry = String(id);
+      entry.getBoundingClientRect = () => new DOMRect(300, 200, 63, 88);
+      const surface = document.createElement("div");
+      surface.getBoundingClientRect = () => new DOMRect(330, 180, 63, 88);
+      Object.defineProperty(surface, "offsetWidth", { value: 63 });
+      Object.defineProperty(surface, "offsetHeight", { value: 88 });
+      document.body.append(entry, surface);
+      onTestFinished(() => { entry.remove(); surface.remove(); });
+      return surface;
+    });
+    for (const effect of effects) presentEffect(effect, context);
+    useGameStore.getState().commitEngineSnapshot({
+      state: post, seq: 5, legalResult: buildLegalActionsResult(),
+    }, { presentedEvents: events });
+    ids.forEach((id, index) => takeCardLanding(id, 2, useGameStore.getState().gameSessionGeneration, 5, surfaces[index]));
+    expect(spawnCastArc.mock.calls.map(([, mode, , board]) => [mode, board.timing?.skipGrow === true]))
+      .toEqual(ids.map(() => ["resolve-permanent", shared]));
+  });
+
   it("gives an arrival past the batch cap a landing press without travel", () => {
     useGameStore.setState({ lastCommittedSeq: 0 });
     const ids = Array.from({ length: FLIGHT_BATCH_MAX + 1 }, (_, index) => 200 + index);
