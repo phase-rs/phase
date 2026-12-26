@@ -23,6 +23,7 @@ import { subscribeDrawMotion } from "../../animation/cardFlightTiming.ts";
 import { dropCardLanding } from "../../animation/cardLanding.ts";
 import {
   animateTileParts,
+  cloneTileCopy,
   detachedTileCopy,
   faceKey,
   findTurnTile,
@@ -144,6 +145,13 @@ interface Move extends TileOwner {
   glow?: HTMLElement;
   frame?: number;
   animations: Animation[];
+}
+
+/** One picture for each side of the host. Reading a tile's styles is what costs, so the second is a copy
+ *  of the first and not a second reading of the tile. */
+function pictureTwice(tile: HTMLElement): [DetachedTileCopy, DetachedTileCopy] {
+  const art = detachedTileCopy(tile);
+  return [art, { ...art, node: cloneTileCopy(art.node) }];
 }
 
 function openMover(): Mover {
@@ -396,7 +404,7 @@ export function AttachLayer() {
       if (!move.full && !move.settled && (painted || (expired && !move.art))) {
         // The copy takes some of its look from the tile's styles, so not while they hide it.
         move.peek?.removeAttribute(ARRIVING_ATTRIBUTE);
-        showArt(move, [detachedTileCopy(tile), detachedTileCopy(tile)]);
+        showArt(move, pictureTwice(tile));
         move.peek?.setAttribute(ARRIVING_ATTRIBUTE, "");
         move.settled = true;
       }
@@ -492,7 +500,7 @@ export function AttachLayer() {
         tile: null, settled: false, placed: false, landed: false, clock: 0, faded: 0, animations: [], end: () => release(move),
       };
       if (tile && (!full || tile === found) && tilePaintsFace(tile, move.face)) {
-        showArt(move, [detachedTileCopy(tile), detachedTileCopy(tile)]);
+        showArt(move, pictureTwice(tile));
       }
       if (snapshot && (full || from)) {
         const hosts = (full ? [move.behind, move.front] : [move.behind]).map((mover) => {
