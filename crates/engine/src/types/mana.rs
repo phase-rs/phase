@@ -1078,7 +1078,8 @@ impl ManaPool {
     /// normal empty-pool pipeline, where another active retention or transformation
     /// effect may still apply.
     ///
-    /// - `EndOfCombat`: marker clears when leaving combat (CR 500.5a).
+    /// - `EndOfCombat`: marker clears when leaving combat, or when another combat
+    ///   phase begins (CR 500.5a, CR 500.8).
     /// - `EndOfPhaseGroup`: marker clears when the turn crosses from one of
     ///   CR 500.1's five phases into another.
     /// - `EndOfTurn`: marker remains until the cleanup action (CR 514.2).
@@ -1090,10 +1091,10 @@ impl ManaPool {
     /// the conservative direction, since the alternative would burn a player
     /// for mana at a boundary the engine cannot confirm they crossed.
     ///
-    /// `EndOfCombat` deliberately still keys off the DESTINATION alone rather
-    /// than the crossing, preserving its existing behavior exactly: a stray
-    /// combat-retained unit drains at the next non-combat step whether or not
-    /// that step is a phase-group boundary.
+    /// `EndOfCombat` deliberately keys off the DESTINATION alone rather than
+    /// the crossing: any non-combat step, whether or not it is a phase-group
+    /// boundary, and any beginning of combat step clear the marker. The mana is
+    /// then eligible for the ordinary empty-pool event.
     pub fn clear_expired_retention_markers(
         &self,
         from: Option<Phase>,
@@ -1102,8 +1103,10 @@ impl ManaPool {
         let leaving_phase_group = from.is_some_and(|from| from.group() != to.group());
         self.reshape_edits(|shape| {
             let expired = match shape.expiry {
-                // CR 500.5a
-                Some(ManaExpiry::EndOfCombat) => !to.is_combat(),
+                // CR 500.5a + CR 500.8 + CR 506.1: a combat phase begins with its
+                // beginning of combat step, so entering that step means any earlier
+                // combat phase is over, even when no non-combat step began in between.
+                Some(ManaExpiry::EndOfCombat) => !to.is_combat() || to == Phase::BeginCombat,
                 // CR 500.1
                 Some(ManaExpiry::EndOfPhaseGroup) => leaving_phase_group,
                 // CR 514.2: cleared by the cleanup action, not here.
@@ -1556,6 +1559,52 @@ mod tests {
         apply_edits(&mut pool, edits);
         assert_eq!(pool.total(), 1);
         assert_eq!(pool.unit_at(0).unwrap().expiry, None);
+    }
+
+    /// CR 500.5a + CR 500.8: another combat phase beginning ends an
+    /// until-end-of-combat retention, whatever step was left. An
+    /// until-end-of-turn unit in the same pool keeps its marker (CR 514.2).
+    #[test]
+    fn mana_pool_clears_end_of_combat_marker_when_another_combat_begins() {
+        let retained_pool = || {
+            let mut pool = ManaPool::default();
+            for (color, expiry) in [
+                (ManaType::Red, ManaExpiry::EndOfCombat),
+                (ManaType::Green, ManaExpiry::EndOfTurn),
+            ] {
+                let mut unit = make_unit(color);
+                unit.expiry = Some(expiry);
+                pool.add(unit);
+            }
+            pool
+        };
+        let expiries_after =
+            |from: Option<Phase>, to: Phase| -> Vec<(ManaType, Option<ManaExpiry>)> {
+                let mut pool = retained_pool();
+                let edits = pool.clear_expired_retention_markers(from, to);
+                apply_edits(&mut pool, edits);
+                pool.units().map(|unit| (unit.color, unit.expiry)).collect()
+            };
+
+        for from in [Some(Phase::EndCombat), Some(Phase::PostCombatMain), None] {
+            assert_eq!(
+                expiries_after(from, Phase::BeginCombat),
+                vec![
+                    (ManaType::Red, None),
+                    (ManaType::Green, Some(ManaExpiry::EndOfTurn)),
+                ],
+                "{from:?} -> BeginCombat starts another combat phase"
+            );
+        }
+
+        assert_eq!(
+            expiries_after(Some(Phase::BeginCombat), Phase::DeclareAttackers),
+            vec![
+                (ManaType::Red, Some(ManaExpiry::EndOfCombat)),
+                (ManaType::Green, Some(ManaExpiry::EndOfTurn)),
+            ],
+            "the steps of one combat phase retain both units"
+        );
     }
 
     /// CR 500.1: the pre-M10 boundary is the PHASE, not the step. A unit must

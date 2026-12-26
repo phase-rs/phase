@@ -6,7 +6,7 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { CombatState, GameEvent, GameObject, GameState, ObjectId, TargetRef } from "../../../adapter/types.ts";
-import { faceKey, LANDING_ATTRIBUTE, LIVE_PARTS, RING_ATTRIBUTE, TURN_OVERHANG_ATTRIBUTE, TURNING_ATTRIBUTE, UNPAINTED_ATTRIBUTE } from "../../../animation/cardTurn.ts";
+import { faceKey, LANDING_ATTRIBUTE, LIVE_PARTS, refitOverhangHits, RING_ATTRIBUTE, TURN_OVERHANG_ATTRIBUTE, TURNING_ATTRIBUTE, UNPAINTED_ATTRIBUTE } from "../../../animation/cardTurn.ts";
 import { flashCardArrival } from "../../../animation/cardLanding.ts";
 import { cancelPresentationTails } from "../../../animation/presentationTail.ts";
 import { dispatchAction } from "../../../game/dispatch.ts";
@@ -17,8 +17,10 @@ import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import {
+  buildPendingCast,
   buildTargetSelectionProgress,
   buildTargetSelectionSlot,
+  buildTargetSelectionWaitingFor,
   buildTriggerTargetSelectionWaitingFor,
   gameStateFactory,
 } from "../../../test/factories/gameStateFactory.ts";
@@ -125,23 +127,59 @@ async function arrive(id: ObjectId) {
   await act(async () => { fireEvent.load(picture); });
 }
 
+const BOOMERANG = 70;
+// Boomerang {U}{U}, Instant. "Return target permanent to its owner's hand."
+const boomerang = gameObjectFactory.instant().inHand().withId(BOOMERANG).named("Boomerang").colored("Blue")
+  .withCost(["Blue", "Blue"]).params({ display_visible_to_viewer: true });
+
 function show(objects: GameObject[], extra: {
-  targets?: ObjectId[]; events?: GameEvent[]; seq?: number; state?: Partial<GameState>;
+  trigger?: ObjectId; cast?: boolean; events?: GameEvent[]; seq?: number; state?: Partial<GameState>;
 } = {}) {
-  const legal: TargetRef[] = (extra.targets ?? []).map((Object) => ({ Object }));
-  const board = gameStateFactory.withPlayers(0, 1).activePlayer(0).withObjects(...objects).build();
-  const waitingFor = legal.length > 0
+  const legal: TargetRef[] = objects.filter((object) => object.zone === "Battlefield").map(({ id }) => ({ Object: id }));
+  const casting = extra.cast === true;
+  const board = gameStateFactory.withPlayers(0, 1).activePlayer(0)
+    .withObjects(...objects, ...(casting ? [boomerang.build()] : [])).build();
+  const players = casting
+    ? board.players.map((player) => (player.id === 0 ? { ...player, hand: [BOOMERANG] } : player))
+    : board.players;
+  const waitingFor = extra.trigger !== undefined
     ? buildTriggerTargetSelectionWaitingFor({
         data: {
           player: 0,
+          trigger_controller: 0,
+          trigger_event: extra.events?.find((event) => event.type === "TurnedFaceUp"),
+          trigger_events: extra.events ?? [],
+          source_id: extra.trigger,
           target_slots: [buildTargetSelectionSlot({ legal_targets: legal })],
           selection: buildTargetSelectionProgress({ current_legal_targets: legal }),
         },
       })
-    : board.waiting_for;
+    : casting
+      ? buildTargetSelectionWaitingFor({
+          data: {
+            player: 0,
+            pending_cast: buildPendingCast({
+              object_id: BOOMERANG,
+              card_id: BOOMERANG,
+              ability: { targets: [], description: "Return target permanent to its owner's hand." },
+              cost: { type: "Cost", shards: ["Blue", "Blue"], generic: 0 },
+            }),
+            target_slots: [buildTargetSelectionSlot({ legal_targets: legal })],
+            selection: buildTargetSelectionProgress({ current_legal_targets: legal }),
+          },
+        })
+      : board.waiting_for;
   act(() => {
     useGameStore.setState({
-      gameState: { ...board, ...extra.state, waiting_for: waitingFor }, waitingFor, legalActions: [], legalActionsByObject: {},
+      gameState: {
+        ...board, players, ...extra.state,
+        stack: casting
+          ? [{ id: BOOMERANG, source_id: BOOMERANG, controller: 0, kind: { type: "Spell", data: { card_id: BOOMERANG } } }]
+          : board.stack,
+        waiting_for: waitingFor,
+        has_pending_cast: casting,
+      },
+      waitingFor, legalActions: [], legalActionsByObject: {},
       viewerInteraction: null, events: extra.events ?? [], eventsPresented: extra.events !== undefined,
       lastCommittedSeq: extra.seq ?? 0,
     });
@@ -219,7 +257,7 @@ describe("a card on the board stays live", () => {
     render(<>{boardView}<CardTurnLayer /></>);
 
     show([trickster.build(), bears.build()], {
-      targets: [TRICKSTER, BEARS],
+      trigger: TRICKSTER,
       events: [{ type: "TurnedFaceUp", data: { object_id: TRICKSTER, incarnation: 1, zone: "Battlefield" } }],
     });
     // Its picture never loads here.
@@ -242,7 +280,7 @@ describe("a card on the board stays live", () => {
     show([faceDown.build(), bears.build()]);
     render(<>{boardView}<CardTurnLayer /></>);
     show([trickster.build(), bears.build()], {
-      targets: [TRICKSTER, BEARS],
+      trigger: TRICKSTER,
       events: [{ type: "TurnedFaceUp", data: { object_id: TRICKSTER, incarnation: 1, zone: "Battlefield" } }],
     });
     await pass(50);
@@ -256,7 +294,7 @@ describe("a card on the board stays live", () => {
   });
 
   it("leaves an outline the card had before out of the copy of its old face", async () => {
-    show([faceDown.build(), bears.build()], { targets: [TRICKSTER, BEARS] });
+    show([faceDown.build(), bears.build()], { cast: true });
     render(<>{boardView}<CardTurnLayer /></>);
     expect(outline(TRICKSTER)).not.toBeNull();
 
@@ -284,11 +322,19 @@ describe("a card on the board stays live", () => {
 
   it("leaves Rancor still, and open to a pick, through both halves of Coral Trickster's turn", async () => {
     const enchanted = { attachments: [RANCOR] };
-    show([faceDown.build({ ...enchanted, power: 4 }), rancorOn(TRICKSTER), bears.build()]);
+    show([faceDown.build({ ...enchanted, power: 4, keywords: ["Trample"] }), rancorOn(TRICKSTER), bears.build()]);
     render(<>{boardView}<CardTurnLayer /></>);
     await arrive(RANCOR);
-    show([trickster.build({ ...enchanted, power: 4 }), rancorOn(TRICKSTER), bears.build()], {
-      targets: [TRICKSTER, RANCOR, BEARS],
+    // Measured as the old face stands, before the update repaints the tile.
+    const rect = (left: number, top: number, right: number, bottom: number) => ({
+      left, top, right, bottom, x: left, y: top, width: right - left, height: bottom - top, toJSON: () => ({}),
+    }) as DOMRect;
+    // The tile is 100×75; the P/T box reaches 3 px past its right and bottom edges.
+    vi.spyOn(tile(TRICKSTER), "getBoundingClientRect").mockReturnValue(rect(100, 100, 200, 175));
+    vi.spyOn(tile(TRICKSTER).querySelector<HTMLElement>("[data-permanent-pt]")!, "getBoundingClientRect")
+      .mockReturnValue(rect(150, 150, 203, 178));
+    show([trickster.build({ ...enchanted, power: 4, keywords: ["Trample"] }), rancorOn(TRICKSTER), bears.build()], {
+      trigger: TRICKSTER,
       events: [{ type: "TurnedFaceUp", data: { object_id: TRICKSTER, incarnation: 1, zone: "Battlefield" } }],
     });
     await pass(50);
@@ -308,14 +354,8 @@ describe("a card on the board stays live", () => {
       expect(tile(TRICKSTER)).toHaveAttribute(TURN_OVERHANG_ATTRIBUTE);
     };
     const grown = (property: string) => tile(TRICKSTER).style.getPropertyValue(property);
-    const rect = (left: number, top: number, right: number, bottom: number) => ({
-      left, top, right, bottom, x: left, y: top, width: right - left, height: bottom - top, toJSON: () => ({}),
-    }) as DOMRect;
-    // The tile is 100×75; the P/T box reaches 3 px past its right and bottom edges.
-    vi.spyOn(tile(TRICKSTER), "getBoundingClientRect").mockReturnValue(rect(100, 100, 200, 175));
-    vi.spyOn(tile(TRICKSTER).querySelector<HTMLElement>("[data-permanent-pt]")!, "getBoundingClientRect")
-      .mockReturnValue(rect(150, 150, 203, 178));
-    expect(tile(TRICKSTER)).not.toHaveAttribute(TURN_OVERHANG_ATTRIBUTE);
+    // The old face's marks keep their click area while the new picture is awaited.
+    expect(tile(TRICKSTER)).toHaveAttribute(TURN_OVERHANG_ATTRIBUTE);
     expect(copy(TRICKSTER)!.textContent).not.toContain("Rancor");
     expect(tile(TRICKSTER)).not.toHaveAttribute(RING_ATTRIBUTE);
     expectStill();
@@ -341,23 +381,53 @@ describe("a card on the board stays live", () => {
     expect(grown("--turn-hit-clip")).toBe("");
   });
 
+  it("carries the old face's click area to the tile its card is rebuilt on while the new picture is awaited", async () => {
+    show([faceDown.build(), bears.build()]);
+    render(<>{boardView}<CardTurnLayer /></>);
+    const old = tile(TRICKSTER);
+    const rect = (left: number, top: number, right: number, bottom: number) => ({
+      left, top, right, bottom, x: left, y: top, width: right - left, height: bottom - top, toJSON: () => ({}),
+    }) as DOMRect;
+    vi.spyOn(old, "getBoundingClientRect").mockReturnValue(rect(100, 100, 200, 175));
+    vi.spyOn(old.querySelector<HTMLElement>("[data-permanent-pt]")!, "getBoundingClientRect")
+      .mockReturnValue(rect(150, 150, 203, 178));
+    show([trickster.build(), bears.build()], {
+      events: [{ type: "TurnedFaceUp", data: { object_id: TRICKSTER, incarnation: 1, zone: "Battlefield" } }],
+    });
+    await pass(50);
+    expect(old).toHaveAttribute(TURN_OVERHANG_ATTRIBUTE);
+
+    // Another player takes control of it, so its tile is rebuilt in their row.
+    show([trickster.build({ controller: 1 }), bears.build()], { seq: 1 });
+    await pass(50);
+    expect(tile(TRICKSTER)).not.toBe(old);
+    expect(tile(TRICKSTER)).toHaveAttribute(TURNING_ATTRIBUTE);
+    expect(tile(TRICKSTER)).toHaveAttribute(TURN_OVERHANG_ATTRIBUTE);
+    expect(old).not.toHaveAttribute(TURN_OVERHANG_ATTRIBUTE);
+  });
+
   it("turns an attached card on its own tile when it turns while its host is still turning", async () => {
     // Neglected Heirloom: "When equipped creature transforms, transform this Equipment." It becomes Ashmouth Blade.
     const DELVER = 43;
     const HEIRLOOM = 44;
-    const delver = gameObjectFactory.creature(2, 2).onBattlefield().withId(DELVER).named("Delver of Secrets").colored("Blue")
+    const delver = gameObjectFactory.creature(1, 1).onBattlefield().withId(DELVER).named("Delver of Secrets").colored("Blue")
       .params({ incarnation: 1, attachments: [HEIRLOOM], display_visible_to_viewer: true, card_types: { subtypes: ["Human", "Wizard"] } });
     const heirloom = gameObjectFactory.artifact().onBattlefield().withId(HEIRLOOM).named("Neglected Heirloom").params({
       incarnation: 1, display_visible_to_viewer: true, attached_to: { type: "Object", data: DELVER }, card_types: { subtypes: ["Equipment"] },
     });
-    show([delver.build(), heirloom.build()]);
+    // Delver of Secrets is 1/1; the Heirloom on it gives +1/+1.
+    show([delver.build({ power: 2, toughness: 2 }), heirloom.build()]);
     render(<>{boardView}<CardTurnLayer /></>);
     await arrive(DELVER);
     await arrive(HEIRLOOM);
 
     // Delver transforms first; the Equipment's own trigger resolves in a later update.
+    // Insectile Aberration is 3/2 with flying, and the still front-face-up Neglected Heirloom gives it +1/+1.
+    const aberration = delver.named("Insectile Aberration").params({
+      card_types: { subtypes: ["Human", "Insect"] }, keywords: ["Flying"], base_keywords: ["Flying"],
+    });
     show([
-      delver.named("Insectile Aberration").build({ power: 6, toughness: 5, transformed: true }),
+      aberration.build({ power: 4, toughness: 3, base_power: 3, base_toughness: 2, transformed: true }),
       heirloom.build(),
     ], {
       seq: 1,
@@ -365,6 +435,9 @@ describe("a card on the board stays live", () => {
     });
     await pass(50);
     const delverCopy = copy(DELVER)!;
+    // The copy of the old face keeps no data attribute, so this is the live tile's box.
+    const stats = () => tile(DELVER).querySelector<HTMLElement>("[data-permanent-pt]")?.textContent;
+    expect(stats()).toBe("4/3");
     // Its new picture arrives, so its closing half runs while the Equipment's trigger is still to resolve.
     await arrive(DELVER);
     await pass(50);
@@ -376,8 +449,9 @@ describe("a card on the board stays live", () => {
     expect(copy(HEIRLOOM)).toBeNull();
 
     // That update arrives while Delver is still closing: its copy and closing half stay the ones already running.
+    // Ashmouth Blade gives the equipped creature +3/+3 and first strike, so the transformed Insectile Aberration is 6/5.
     show([
-      delver.named("Insectile Aberration").build({ power: 6, toughness: 5, transformed: true }),
+      aberration.build({ power: 6, toughness: 5, base_power: 3, base_toughness: 2, transformed: true, keywords: ["Flying", "FirstStrike"] }),
       heirloom.named("Ashmouth Blade").build({ transformed: true }),
     ], {
       seq: 2,
@@ -386,6 +460,7 @@ describe("a card on the board stays live", () => {
     await pass(50);
     expect(copy(DELVER)).toBe(delverCopy);
     expect(delverClosings()).toBe(1);
+    expect(stats()).toBe("6/5");
     expect(copy(HEIRLOOM)?.textContent).toContain("Neglected Heirloom");
 
     // The Equipment's own picture arrives; its own copy then turns, while Delver's is untouched.
@@ -396,22 +471,75 @@ describe("a card on the board stays live", () => {
     expect(delverClosings()).toBe(1);
   });
 
-  const attack = (attacker: ObjectId): CombatState => ({
-    attackers: [{ object_id: attacker, defending_player: 1, attack_target: { type: "Player", data: 1 }, band_id: null, blocked: false }],
+  const attack = (...attackers: ObjectId[]): CombatState => ({
+    attackers: attackers.map((attacker) => ({ object_id: attacker, defending_player: 1, attack_target: { type: "Player", data: 1 }, band_id: null, blocked: false })),
     blocker_assignments: {}, blocker_to_attacker: {}, blockers_declared_by: [], pending_blocker_declaration_events: [],
     damage_assignments: {}, first_strike_done: false, damage_step_index: null, pending_damage: [], regular_damage_done: false,
+  });
+
+  it("rescales the grown click area of a turning tile when its layout size changes, without ending the turn", async () => {
+    const enchanted = { attachments: [RANCOR] };
+    show([faceDown.build({ ...enchanted, power: 4, keywords: ["Trample"] }), rancorOn(TRICKSTER), bears.build()]);
+    render(<>{boardView}<CardTurnLayer /></>);
+    await arrive(RANCOR);
+    const face = tile(TRICKSTER);
+    const rect = (left: number, top: number, right: number, bottom: number) => ({
+      left, top, right, bottom, x: left, y: top, width: right - left, height: bottom - top, toJSON: () => ({}),
+    }) as DOMRect;
+    // The tile is 100×75; the P/T box reaches 3 px past its right and bottom edges.
+    vi.spyOn(face, "getBoundingClientRect").mockReturnValue(rect(100, 100, 200, 175));
+    const mark = face.querySelector<HTMLElement>("[data-permanent-pt]")!;
+    vi.spyOn(mark, "getBoundingClientRect").mockReturnValue(rect(150, 150, 203, 178));
+    let markWidth = 50;
+    let markHeight = 20;
+    Object.defineProperty(mark, "offsetWidth", { configurable: true, get: () => markWidth });
+    Object.defineProperty(mark, "offsetHeight", { configurable: true, get: () => markHeight });
+    let width = 100;
+    let height = 75;
+    Object.defineProperty(face, "offsetWidth", { configurable: true, get: () => width });
+    Object.defineProperty(face, "offsetHeight", { configurable: true, get: () => height });
+    show([trickster.build({ ...enchanted, power: 4, keywords: ["Trample"] }), rancorOn(TRICKSTER), bears.build()], {
+      trigger: TRICKSTER,
+      events: [{ type: "TurnedFaceUp", data: { object_id: TRICKSTER, incarnation: 1, zone: "Battlefield" } }],
+    });
+    await pass(50);
+
+    await arrive(TRICKSTER);
+    await pass(50);
+    expect(face).toHaveAttribute(TURN_OVERHANG_ATTRIBUTE);
+    expect(face.style.getPropertyValue("--turn-hit-outset")).toBe("-3px");
+    expect(face.style.getPropertyValue("--turn-hit-clip")).toContain("M53 53h53v28h-53Z");
+
+    // A row that refits its cards grows the tile while it turns: the click area goes with it, and the turn goes on.
+    width = 200;
+    height = 150;
+    // The box grows by its own layout, not by the card's scale.
+    markWidth = 75;
+    markHeight = 30;
+    refitOverhangHits(face);
+    expect(face).toHaveAttribute(TURN_OVERHANG_ATTRIBUTE);
+    expect(face).toHaveAttribute(RING_ATTRIBUTE);
+    expect(face).toHaveAttribute(TURNING_ATTRIBUTE);
+    expect(copy(TRICKSTER)).not.toBeNull();
+    expect(face.style.getPropertyValue("--turn-hit-outset")).toBe("-3px");
+    expect(face.style.getPropertyValue("--turn-hit-clip")).toContain("M126.5 114h79.5v42h-79.5Z");
   });
 
   it("leaves the attack arrow still while Moonmist turns the attacker over", async () => {
     // Moonmist: "Transform all Humans." Village Ironsmith becomes Ironfang.
     const IRONSMITH = 45;
     const ironsmith = gameObjectFactory.creature(1, 1).onBattlefield().withId(IRONSMITH).named("Village Ironsmith").colored("Red").tapped()
-      .params({ incarnation: 1, display_visible_to_viewer: true, card_types: { subtypes: ["Human", "Werewolf"] } });
+      .params({
+        incarnation: 1, display_visible_to_viewer: true, card_types: { subtypes: ["Human", "Werewolf"] },
+        keywords: ["FirstStrike"], base_keywords: ["FirstStrike"],
+      });
     const state = { combat: attack(IRONSMITH) };
     show([ironsmith.build()], { state });
     render(<>{boardView}<CardTurnLayer /></>);
     await arrive(IRONSMITH);
-    show([ironsmith.named("Ironfang").build({ power: 3, transformed: true })], {
+    // Ironfang is a 3/1 Werewolf with first strike.
+    show([ironsmith.named("Ironfang").params({ card_types: { subtypes: ["Werewolf"] } })
+      .build({ power: 3, toughness: 1, base_power: 3, base_toughness: 1, transformed: true })], {
       state, events: [{ type: "Transformed", data: { object_id: IRONSMITH } }],
     });
     await arrive(IRONSMITH);
@@ -436,7 +564,12 @@ describe("a card on the board stays live", () => {
     show([cathar.build(), exiled], { state });
     render(<>{boardView}<CardTurnLayer /></>);
     await arrive(CATHAR);
-    show([cathar.named("Moonrage Brute").build({ power: 3, toughness: 3, transformed: true }), exiled], {
+    // Moonrage Brute is a red 3/3 Werewolf with first strike and ward—pay 3 life.
+    show([cathar.named("Moonrage Brute").params({
+      card_types: { subtypes: ["Werewolf"] },
+      keywords: ["FirstStrike", { Ward: { type: "PayLife", data: 3 } }],
+      base_keywords: ["FirstStrike", { Ward: { type: "PayLife", data: 3 } }],
+    }).build({ power: 3, toughness: 3, base_power: 3, base_toughness: 3, color: ["Red"], base_color: ["Red"], transformed: true }), exiled], {
       state, events: [{ type: "Transformed", data: { object_id: CATHAR } }],
     });
     await arrive(CATHAR);
@@ -511,7 +644,7 @@ describe("a card on the board stays live", () => {
     renderMeld(BATTLEMENTS, GARRISON, township.build());
     const landTile = tile(BATTLEMENTS);
 
-    show([township.build()], { targets: [BATTLEMENTS], seq: SEQ });
+    show([township.build()], { cast: true, seq: SEQ });
     await pass(50);
     // Another card than the land whose id it keeps, so no layout glide starts at the land's place.
     expect(tile(BATTLEMENTS).dataset.layoutId).not.toBe(landTile.dataset.layoutId);
@@ -552,7 +685,7 @@ describe("a card on the board stays live", () => {
         incarnation: 2, display_visible_to_viewer: true,
         card_types: { core_types: ["Artifact", "Creature"], subtypes: ["Phyrexian", "Artificer"] },
       }).build();
-    show([mishra.build(), engine.build()]);
+    show([mishra.build(), engine.build()], { state: { combat: attack(MISHRA, ENGINE) } });
     renderMeld(MISHRA, ENGINE, lost);
     show([lost], { seq: SEQ, state: { combat: attack(MISHRA) } });
     await pass(50);
@@ -576,21 +709,26 @@ describe("a card on the board stays live", () => {
     await pass(50);
     expect(tile(BATTLEMENTS)).toHaveAttribute(UNPAINTED_ATTRIBUTE);
 
-    await arrive(BATTLEMENTS);
-    await pass(50);
-    expect(tile(BATTLEMENTS)).toHaveAttribute(LANDING_ATTRIBUTE);
-
-    // Rancor is cast on the Township in a later update, while the melded card's picture still slides in to its tile.
+    // Rancor is cast on the Township while its meld picture is still loading, so the Aura is on the live tile
+    // before the slide's copy of the face is taken.
     const enchanted = township.build({ attachments: [RANCOR], power: 9 });
     show([enchanted, rancorOn(BATTLEMENTS)], { seq: SEQ + 1 });
     await pass(50);
+    expect(tile(BATTLEMENTS)).toHaveAttribute(UNPAINTED_ATTRIBUTE);
 
     const peek = () => part(BATTLEMENTS, "[data-attach-peek]");
-    expect(tile(BATTLEMENTS).querySelectorAll(":scope > [data-attach-peek]")).toHaveLength(1);
     expect(peek().contains(tile(RANCOR))).toBe(true);
+    expect(hiddenBy(UNPAINTED_ATTRIBUTE, peek())).toBe(false);
+
+    await arrive(BATTLEMENTS);
+    await pass(50);
     expect(tile(BATTLEMENTS)).toHaveAttribute(LANDING_ATTRIBUTE);
+    // The copier skips live parts: the Aura stays on the tile and appears once across the tile and the slide.
+    expect(tile(BATTLEMENTS).querySelectorAll("[data-attach-peek]")).toHaveLength(1);
+    expect(peek().contains(tile(RANCOR))).toBe(true);
     expect(copy(BATTLEMENTS)!.textContent).toContain("Hanweir, the Writhing Township");
     expect(copy(BATTLEMENTS)!.textContent).not.toContain("Rancor");
+    expect(copy(BATTLEMENTS)!.querySelector("[data-attach-peek]")).toBeNull();
     expect(hiddenBy(LANDING_ATTRIBUTE, peek())).toBe(false);
     expect(movedWith(tile(RANCOR))).toEqual([]);
   });

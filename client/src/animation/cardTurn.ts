@@ -250,26 +250,100 @@ export function mirrorTilePaint(tile: HTMLElement, ring: HTMLElement): void {
 
 /** Forgets the grown click area of a tile. */
 export function dropOverhangHits(tile: HTMLElement): void {
+  for (const { mark } of overhangs.get(tile)?.boxes ?? []) resizes?.unobserve(mark);
+  overhangs.delete(tile);
+  resizes?.unobserve(tile);
   tile.removeAttribute(TURN_OVERHANG_ATTRIBUTE);
   tile.style.removeProperty("--turn-hit-outset");
   tile.style.removeProperty("--turn-hit-clip");
 }
 
-/** Keeps the face's marks that lie past the tile at rest inside its click area:
- *  the area grows by the largest overhang and is clipped to the tile and those
- *  marks, so what peeks out beside them stays free. No node is added, so a press
- *  that outlasts the turn still clicks the tile. */
-function addOverhangHits(tile: HTMLElement): void {
-  dropOverhangHits(tile);
+/** What the grown click area was measured at, to draw it again when the tile's layout changes. */
+export interface Overhang {
+  layoutWidth: number;
+  layoutHeight: number;
+  width: number;
+  height: number;
+  radius: number;
+  out: number;
+  boxes: { left: number; top: number; width: number; height: number; mark: HTMLElement; layout: [number, number] }[];
+}
+const overhangs = new WeakMap<HTMLElement, Overhang>();
+/** Tells of a resize once layout is done, so no frame has to force one to ask. */
+let resizes: ResizeObserver | null = null;
+function watchSize(tile: HTMLElement): void {
+  if (typeof ResizeObserver === "undefined") return;
+  resizes ??= new ResizeObserver((entries) => {
+    for (const { target } of entries) {
+      const tile = target.closest<HTMLElement>("[data-permanent-card]");
+      if (tile) refitOverhangHits(tile);
+    }
+  });
+  resizes.observe(tile);
+}
+
+/** An element's layout size, which its transforms leave alone. Not `offsetWidth`: that is in whole
+ *  pixels, and a click area scaled by it can reach a pixel past its tile, where a touch finds it. */
+function layoutSize(element: HTMLElement): [number, number] {
+  const style = window.getComputedStyle(element);
+  return [Number.parseFloat(style.width) || element.offsetWidth, Number.parseFloat(style.height) || element.offsetHeight];
+}
+
+/** The area grown by the largest overhang and clipped to the tile and the marks, at the scale of its layout. */
+function drawOverhang(tile: HTMLElement, measured: Overhang, sx: number, sy: number): void {
+  const px = (value: number) => Math.round(value * 100) / 100;
+  const width = measured.width * sx;
+  const height = measured.height * sy;
+  const radius = px(measured.radius);
+  const { out } = measured;
+  // The tile's own rounded corners, then each mark, all drawn clockwise so they add up.
+  const near = px(out);
+  const right = px(out + width);
+  const bottom = px(out + height);
+  const corner = (x: number, y: number) => `A${radius} ${radius} 0 0 1 ${px(x)} ${px(y)}`;
+  const face = `M${px(near + radius)} ${near}H${px(right - radius)}${corner(right, near + radius)}`
+    + `V${px(bottom - radius)}${corner(right - radius, bottom)}H${px(near + radius)}${corner(near, bottom - radius)}`
+    + `V${px(near + radius)}${corner(near + radius, near)}Z`;
+  // A mark that sticks out keeps its overhang: it is set a fixed distance past the tile's edge.
+  // Its own size is read from its layout, since its text is clamped and does not scale with the card.
+  const along = (start: number, size: number, drawn: number, from: number, to: number, scale: number) =>
+    start < 0 ? start : start + size > from ? to + (start + size - from) - drawn : start * scale;
+  const rects = measured.boxes.map((box) => {
+    const [markWidth, markHeight] = layoutSize(box.mark);
+    const w = box.width * (markWidth / box.layout[0] || 1);
+    const h = box.height * (markHeight / box.layout[1] || 1);
+    const x = along(box.left, box.width, w, measured.width, width, sx);
+    const y = along(box.top, box.height, h, measured.height, height, sy);
+    return `M${px(out + x)} ${px(out + y)}h${px(w)}v${px(h)}h${px(-w)}Z`;
+  });
+  tile.style.setProperty("--turn-hit-outset", `${px(-out)}px`);
+  tile.style.setProperty("--turn-hit-clip", `path("${face}${rects.join("")}")`);
+}
+
+/** A row may resize its cards during a turn, as when another permanent arrives: the click area goes
+ *  with the tile. */
+export function refitOverhangHits(tile: HTMLElement): void {
+  const measured = overhangs.get(tile);
+  if (!measured || !measured.layoutWidth || !measured.layoutHeight) return;
+  const [layoutWidth, layoutHeight] = layoutSize(tile);
+  drawOverhang(tile, measured, layoutWidth / measured.layoutWidth, layoutHeight / measured.layoutHeight);
+}
+
+/** The face's marks that lie past the tile at rest, measured while nothing of the
+ *  tile is turned. Null when there are none. */
+export function measureOverhang(tile: HTMLElement): Overhang | null {
   const marks = [...tile.querySelectorAll<HTMLElement>(OVERHANG_MARKS)].filter((mark) =>
     mark.closest("[data-permanent-card]") === tile
     && mark.closest(`[data-attach-peek], [data-exile-ghost], .${TURN_COPY_CLASS}`) === null);
-  if (marks.length === 0) return;
-  const zoom = tileZoom(tile);
+  if (marks.length === 0) return null;
   // Their resting layout, without the tile's own tap rotation and under the board's zoom.
   const transform = tile.style.transform;
   tile.style.transform = "none";
   const tileBox = tile.getBoundingClientRect();
+  // The zoom is read off the tile's own fractional layout: a wrapper's `offsetWidth` is in whole
+  // pixels, and in a pile or a creature lane it is as narrow as the tile.
+  const [layoutWidth, layoutHeight] = layoutSize(tile);
+  const zoom = tileBox.width && layoutWidth ? tileBox.width / layoutWidth : tileZoom(tile);
   const width = tileBox.width / zoom;
   const height = tileBox.height / zoom;
   const boxes = marks.map((mark) => {
@@ -279,28 +353,38 @@ function addOverhangHits(tile: HTMLElement): void {
       top: (box.top - tileBox.top) / zoom,
       width: box.width / zoom,
       height: box.height / zoom,
+      mark,
+      layout: layoutSize(mark),
     };
   });
   tile.style.transform = transform;
   const past = (box: (typeof boxes)[number]) =>
     Math.max(-box.left, -box.top, box.left + box.width - width, box.top + box.height - height);
   const over = boxes.filter((box) => box.width > 0 && box.height > 0 && past(box) > 0);
-  if (over.length === 0) return;
-  const out = Math.max(...over.map(past));
-  const px = (value: number) => Math.round(value * 100) / 100;
-  // The tile's own rounded corners, then each mark, all drawn clockwise so they add up.
-  const radius = px(Number.parseFloat(window.getComputedStyle(tile).borderTopLeftRadius) || 0);
-  const near = px(out);
-  const right = px(out + width);
-  const bottom = px(out + height);
-  const corner = (x: number, y: number) => `A${radius} ${radius} 0 0 1 ${px(x)} ${px(y)}`;
-  const face = `M${px(near + radius)} ${near}H${px(right - radius)}${corner(right, near + radius)}`
-    + `V${px(bottom - radius)}${corner(right - radius, bottom)}H${px(near + radius)}${corner(near, bottom - radius)}`
-    + `V${px(near + radius)}${corner(near + radius, near)}Z`;
-  const rects = over.map((box) =>
-    `M${px(out + box.left)} ${px(out + box.top)}h${px(box.width)}v${px(box.height)}h${px(-box.width)}Z`);
-  tile.style.setProperty("--turn-hit-outset", `${px(-out)}px`);
-  tile.style.setProperty("--turn-hit-clip", `path("${face}${rects.join("")}")`);
+  if (over.length === 0) return null;
+  return {
+    layoutWidth,
+    layoutHeight,
+    width,
+    height,
+    radius: Number.parseFloat(window.getComputedStyle(tile).borderTopLeftRadius) || 0,
+    out: Math.max(...over.map(past)),
+    boxes: over,
+  };
+}
+
+/** Keeps those marks inside the tile's click area: the area grows by the largest
+ *  overhang and is clipped to the tile and the marks, so what peeks out beside them
+ *  stays free. No node is added, so a press that outlasts the turn still clicks
+ *  the tile. */
+export function applyOverhang(tile: HTMLElement, measured: Overhang | null): void {
+  dropOverhangHits(tile);
+  if (!measured) return;
+  overhangs.set(tile, measured);
+  drawOverhang(tile, measured, 1, 1);
+  refitOverhangHits(tile);
+  watchSize(tile);
+  for (const { mark } of measured.boxes) watchSize(mark);
   tile.setAttribute(TURN_OVERHANG_ATTRIBUTE, "");
 }
 
@@ -312,7 +396,6 @@ export function ringTile(tile: HTMLElement): HTMLElement {
   ring.setAttribute("inert", "");
   tile.append(ring);
   mirrorTilePaint(tile, ring);
-  addOverhangHits(tile);
   return ring;
 }
 
@@ -362,8 +445,10 @@ export function animateTileParts(
     const [x, y] = ownTranslate(child);
     // Markers undo the board's zoom: their offsets and their origin count in their own pixels.
     const zoom = (child.currentCSSZoom || 1) / (tile.currentCSSZoom || 1);
-    const transformOrigin =
-      `${tile.offsetWidth / 2 / zoom - child.offsetLeft - x}px ${tile.offsetHeight / 2 / zoom - child.offsetTop - y}px`;
+    // In shares of the part's own size where it has one, so the centre holds when a row resizes its cards mid-turn.
+    const along = (length: number, size: number) => (size ? `${Math.round((length / size) * 10_000) / 100}%` : `${length}px`);
+    const transformOrigin = `${along(tile.offsetWidth / 2 / zoom - child.offsetLeft - x, child.offsetWidth)} `
+      + along(tile.offsetHeight / 2 / zoom - child.offsetTop - y, child.offsetHeight);
     return [child.animate(values.map((value) => ({ [property]: value, transformOrigin })), options)];
   });
 }

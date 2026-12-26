@@ -6,7 +6,8 @@
     "mulliganBottom": "La posizione 1 finisce in cima a questa pila. L’ultima carta finisce in fondo al tuo grimorio."
   },
   "animation": {
-    "hiddenCard": "Carta nascosta"
+    "hiddenCard": "Carta nascosta",
+    "regenerated": "Rigenerata"
   },
   "priorZoneChoices": {
     "heading": "Scelte precedenti",
@@ -44,6 +45,10 @@
     "confirm": "Take the shortcut",
     "accept": "Accept",
     "shorten": "Shorten it",
+    "shortenExplain": "Se la accorci, il punto che indichi diventa il nuovo punto finale. Se la scorciatoia termina lì, dovrai fare una scelta di gioco diversa da quella proposta; non devi sceglierla adesso.",
+    "watchSubtitle": "{{proposer}} ha proposto una scorciatoia di ciclo. In attesa che {{responder}} la accetti o la accorci.",
+    "shortenedBy": "Accorciata da {{player}}.",
+    "inFlight": "Aggiornamento della partita…",
     "decline": "Decline the shortcut",
     "withoutEnd": "Repeat without end. If every player accepts, the game is a draw.",
     "fixedCount_one": "Repeat at most once.",
@@ -2727,6 +2732,12 @@
     "keep": "Non scartare una terra"
   },
   "choicePrompt": {
+    "payQuestion": "Pagare {{cost}}?",
+    "payPlayerQuestion": "Far pagare {{cost}} a {{player}}?",
+    "pay": "Paga {{cost}}",
+    "dontPay": "Non pagare",
+    "payPlayer": "Fai pagare {{cost}} a {{player}}",
+    "declinePlayer": "Fai rifiutare il pagamento a {{player}}",
     "step": {
       "lookAtTop_one": "Guarda {{count}} carta",
       "lookAtTop_few": "Guarda {{count}} carte",
@@ -2907,9 +2918,12 @@
     "title": "Cambia bersaglio",
     "scopeSingle": "Scegli un nuovo bersaglio per la magia",
     "scopeMulti": "Scegli nuovi bersagli per la magia",
+    "scopeNamed": "Scegli un bersaglio da cambiare in {{target}}",
     "subtitle": "{{scope}}. Attuale: {{current}}",
     "confirm": "Conferma",
     "badgeNewTarget": "Nuovo bersaglio",
+    "badgeReplaced": "Diventa {{target}}",
+    "positionLabel": "Bersaglio {{index}}",
     "slotLabel": "Bersaglio {{index}}: {{current}} → {{chosen}}",
     "unselected": "invariato",
     "keep": "Mantieni"

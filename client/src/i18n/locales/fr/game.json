@@ -6,7 +6,8 @@
     "mulliganBottom": "La position 1 se retrouve au-dessus de cette pile. La dernière carte se retrouve au-dessous de votre bibliothèque."
   },
   "animation": {
-    "hiddenCard": "Carte cachée"
+    "hiddenCard": "Carte cachée",
+    "regenerated": "Régénéré"
   },
   "priorZoneChoices": {
     "heading": "Choix précédents",
@@ -44,6 +45,10 @@
     "confirm": "Take the shortcut",
     "accept": "Accept",
     "shorten": "Shorten it",
+    "shortenExplain": "Si vous le raccourcissez, l'endroit que vous indiquez devient le nouveau point d'arrivée. Si le raccourci s'arrête là, vous devrez faire un choix de jeu différent de celui proposé ; vous n'avez pas à le choisir maintenant.",
+    "watchSubtitle": "{{proposer}} a proposé un raccourci de boucle. En attente que {{responder}} l'accepte ou le raccourcisse.",
+    "shortenedBy": "Raccourci par {{player}}.",
+    "inFlight": "Mise à jour de la partie…",
     "decline": "Decline the shortcut",
     "withoutEnd": "Repeat without end. If every player accepts, the game is a draw.",
     "fixedCount_one": "Repeat at most once.",
@@ -2727,6 +2732,12 @@
     "keep": "Ne pas se défausser d’un terrain"
   },
   "choicePrompt": {
+    "payQuestion": "Payer {{cost}} ?",
+    "payPlayerQuestion": "Faire payer {{cost}} à {{player}} ?",
+    "pay": "Payer {{cost}}",
+    "dontPay": "Ne pas payer",
+    "payPlayer": "Faire payer {{cost}} à {{player}}",
+    "declinePlayer": "Faire refuser le paiement à {{player}}",
     "step": {
       "lookAtTop_one": "Regarder {{count}} carte",
       "lookAtTop_few": "Regarder {{count}} cartes",
@@ -2907,9 +2918,12 @@
     "title": "Changer de cible",
     "scopeSingle": "Choisissez une nouvelle cible pour le sort",
     "scopeMulti": "Choisissez de nouvelles cibles pour le sort",
+    "scopeNamed": "Choisissez une cible à changer en {{target}}",
     "subtitle": "{{scope}}. Actuelle : {{current}}",
     "confirm": "Confirmer",
     "badgeNewTarget": "Nouvelle cible",
+    "badgeReplaced": "Devient {{target}}",
+    "positionLabel": "Cible {{index}}",
     "slotLabel": "Cible {{index}} : {{current}} → {{chosen}}",
     "unselected": "inchangée",
     "keep": "Conserver"

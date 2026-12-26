@@ -6,7 +6,8 @@
     "mulliganBottom": "Karta na pozycji 1 trafi na wierzch tej sterty. Ostatnia karta trafi na spód twojej biblioteki."
   },
   "animation": {
-    "hiddenCard": "Ukryta karta"
+    "hiddenCard": "Ukryta karta",
+    "regenerated": "Zregenerowana"
   },
   "priorZoneChoices": {
     "heading": "Poprzednie wybory",
@@ -44,6 +45,10 @@
     "confirm": "Take the shortcut",
     "accept": "Accept",
     "shorten": "Shorten it",
+    "shortenExplain": "Jeśli go skrócisz, wskazane przez ciebie miejsce stanie się nowym punktem końcowym. Jeśli skrót tam się zakończy, musisz podjąć inną decyzję w grze niż zaproponowana; nie musisz jej teraz wybierać.",
+    "watchSubtitle": "{{proposer}}: propozycja skrótu pętli. Oczekiwanie, aż {{responder}} go zaakceptuje lub skróci.",
+    "shortenedBy": "Skrócony przez {{player}}.",
+    "inFlight": "Aktualizowanie gry…",
     "decline": "Decline the shortcut",
     "withoutEnd": "Repeat without end. If every player accepts, the game is a draw.",
     "fixedCount_one": "Repeat at most once.",
@@ -2727,6 +2732,12 @@
     "keep": "Nie odrzucaj lądu"
   },
   "choicePrompt": {
+    "payQuestion": "Zapłacić {{cost}}?",
+    "payPlayerQuestion": "Czy {{player}} ma zapłacić {{cost}}?",
+    "pay": "Zapłać {{cost}}",
+    "dontPay": "Nie płać",
+    "payPlayer": "Niech {{player}} zapłaci {{cost}}",
+    "declinePlayer": "Niech {{player}} odmówi",
     "step": {
       "lookAtTop_one": "Spójrz na {{count}} kartę",
       "lookAtTop_few": "Spójrz na {{count}} karty",
@@ -2907,9 +2918,12 @@
     "title": "Zmień cel",
     "scopeSingle": "Wybierz nowy cel dla czaru",
     "scopeMulti": "Wybierz nowe cele dla czaru",
+    "scopeNamed": "Wybierz cel, który zmieni się na {{target}}",
     "subtitle": "{{scope}}. Obecnie: {{current}}",
     "confirm": "Potwierdź",
     "badgeNewTarget": "Nowy cel",
+    "badgeReplaced": "Zmienia się na {{target}}",
+    "positionLabel": "Cel {{index}}",
     "slotLabel": "Cel {{index}}: {{current}} → {{chosen}}",
     "unselected": "bez zmian",
     "keep": "Zachowaj"

@@ -12,6 +12,7 @@ use engine::ai_support::{
 };
 use engine::game::engine::apply_as_current_for_simulation;
 use engine::game::players;
+use engine::game::turn_control;
 use engine::types::actions::GameAction;
 use engine::types::counter::{has_positive_counters, positive_counter_entries};
 use engine::types::display_only::rules_projection;
@@ -250,6 +251,35 @@ fn needs_quiescence(state: &GameState) -> bool {
         || matches!(
             classify_payment_continuation(state),
             PaymentContinuationState::Affiliated(_)
+        )
+}
+
+/// The most issued answers an open prompt may have and still be settled. Covers
+/// every one-card search of a 100-card deck (at most 99 cards plus the empty
+/// find) and every "up to two" search (at most 79 selections).
+const MAX_SETTLED_ANSWERS: usize = 100;
+
+/// Whether `state` waits on an answer that `ai_player` gives for itself, other
+/// than priority, a combat declaration or a payment step: a choice made during
+/// resolution (CR 608.2d), while announcing a spell (CR 601.2b), or at the
+/// cleanup discard (CR 514.1).
+///
+/// Another player's prompt stays a search node, and so does the AI's own while
+/// someone else controls it (CR 723.5): the shared answers stand for what the
+/// AI itself would submit.
+fn awaits_own_answer(state: &GameState, ai_player: PlayerId) -> bool {
+    state.waiting_for.acting_player() == Some(ai_player)
+        && !matches!(
+            state.waiting_for,
+            WaitingFor::Priority { .. }
+                | WaitingFor::DeclareAttackers { .. }
+                | WaitingFor::DeclareBlockers { .. }
+                | WaitingFor::CombatTaxPayment { .. }
+        )
+        && turn_control::authorized_submitter_for_player(state, ai_player) == ai_player
+        && matches!(
+            classify_payment_continuation(state),
+            PaymentContinuationState::NotAffiliated
         )
 }
 
@@ -943,6 +973,9 @@ enum QuiesceStep {
 enum QuiescePolicy {
     ForcedActions,
     PassUntilStackSettles,
+    /// Answer the AI's own open prompts up to the next priority window, or
+    /// change nothing (see [`awaits_own_answer`]).
+    OpenPrompts,
 }
 
 pub struct PlannerServices<'a> {
@@ -1666,7 +1699,8 @@ impl<'a> PlannerServices<'a> {
     /// 1. Forced priority passes (only PassPriority is legal)
     /// 2. Single-action states (only one legal action exists)
     /// 3. Deterministic mechanical choices (scry, surveil, discard-to-hand-size, etc.)
-    ///    resolved via `deterministic_choice`
+    ///    resolved via `deterministic_choice`, and a split search's second question
+    ///    via `search_partition_answer`
     ///
     /// Capped at MAX_QUIESCE_STEPS to prevent runaway loops from cascading triggers.
     ///
@@ -1728,16 +1762,23 @@ impl<'a> PlannerServices<'a> {
         state: &'s GameState,
     ) -> QuiesceCursor<'s> {
         self.quiesce_with_policy(node, state, QuiescePolicy::ForcedActions)
+            .1
     }
 
+    /// Quiescence under `policy`. Returns the position reached with its
+    /// identity while it is tracked: `None` whenever the cursor owns a private
+    /// copy. Under [`QuiescePolicy::OpenPrompts`] that position is either
+    /// finished or exactly the `node` and `state` given.
     fn quiesce_with_policy<'s>(
         &mut self,
         mut node: Option<SearchNodeId>,
         state: &'s GameState,
         policy: QuiescePolicy,
-    ) -> QuiesceCursor<'s> {
+    ) -> (Option<SearchNodeId>, QuiesceCursor<'s>) {
         const MAX_QUIESCE_STEPS: u32 = 20;
 
+        let origin = node;
+        let mut step_failed = false;
         let mut cursor = QuiesceCursor::Borrowed(state);
         for _ in 0..MAX_QUIESCE_STEPS {
             // Search wall-clock bound (CR-agnostic): once the deadline is blown,
@@ -1762,6 +1803,12 @@ impl<'a> PlannerServices<'a> {
                 break;
             }
 
+            if policy == QuiescePolicy::OpenPrompts
+                && !awaits_own_answer(cursor.state(), self.ai_player)
+            {
+                break;
+            }
+
             if policy == QuiescePolicy::PassUntilStackSettles
                 && matches!(cursor.state().waiting_for, WaitingFor::Priority { .. })
             {
@@ -1774,11 +1821,20 @@ impl<'a> PlannerServices<'a> {
                         node = next;
                         continue;
                     }
-                    QuiesceStep::Failed => break,
+                    QuiesceStep::Failed => {
+                        step_failed = true;
+                        break;
+                    }
                 }
             }
 
             let ctx = self.exact_decision_context(node, cursor.state());
+
+            // Ranking a wide search costs one scoring pass per selection, and
+            // that loop does not check the deadline.
+            if policy == QuiescePolicy::OpenPrompts && ctx.candidates.len() > MAX_SETTLED_ANSWERS {
+                break;
+            }
 
             // No candidates: nothing to do
             if ctx.candidates.is_empty() {
@@ -1800,7 +1856,10 @@ impl<'a> PlannerServices<'a> {
                         node = next;
                         continue;
                     }
-                    QuiesceStep::Failed => break,
+                    QuiesceStep::Failed => {
+                        step_failed = true;
+                        break;
+                    }
                 }
             }
 
@@ -1811,7 +1870,10 @@ impl<'a> PlannerServices<'a> {
                         node = next;
                         continue;
                     }
-                    QuiesceStep::Failed => break,
+                    QuiesceStep::Failed => {
+                        step_failed = true;
+                        break;
+                    }
                 }
             }
 
@@ -1835,13 +1897,19 @@ impl<'a> PlannerServices<'a> {
                 &actions,
                 None,
                 self.deadline,
-            ) {
+            )
+            .or_else(|| {
+                crate::search::search_partition_answer(cursor.state(), acting_player, &actions)
+            }) {
                 match self.quiesce_step(node, &mut cursor, action) {
                     QuiesceStep::Advanced(next) => {
                         node = next;
                         continue;
                     }
-                    QuiesceStep::Failed => break,
+                    QuiesceStep::Failed => {
+                        step_failed = true;
+                        break;
+                    }
                 }
             }
 
@@ -1853,20 +1921,39 @@ impl<'a> PlannerServices<'a> {
                         node = next;
                         continue;
                     }
-                    QuiesceStep::Failed => break,
+                    QuiesceStep::Failed => {
+                        step_failed = true;
+                        break;
+                    }
                 }
             }
 
             // Genuine decision point — stop quiescence
             break;
         }
-        cursor
+        // CR 117.3b: only a finished effect may be scored. A chain of answers that
+        // stopped partway would count what was already done and miss the rest.
+        if policy == QuiescePolicy::OpenPrompts
+            && (step_failed
+                || !matches!(
+                    cursor.state().waiting_for,
+                    WaitingFor::Priority { .. } | WaitingFor::GameOver { .. }
+                ))
+        {
+            return (origin, QuiesceCursor::Borrowed(state));
+        }
+        // A failed in-place apply leaves `node` at the position before it.
+        let node = match cursor {
+            QuiesceCursor::Owned(_) => None,
+            QuiesceCursor::Borrowed(_) | QuiesceCursor::Shared(_) => node,
+        };
+        (node, cursor)
     }
 
     /// Score a battlefield-entry successor on a bounded line of priority passes.
     /// A stalled line falls back to ordinary quiescence from the same successor.
     pub(crate) fn evaluate_entry_outcome(&mut self, state: &GameState) -> f64 {
-        let line = self.quiesce_with_policy(None, state, QuiescePolicy::PassUntilStackSettles);
+        let (_, line) = self.quiesce_with_policy(None, state, QuiescePolicy::PassUntilStackSettles);
         let outcome = line.state();
         if matches!(outcome.waiting_for, WaitingFor::GameOver { .. })
             || (outcome.stack.is_empty()
@@ -1877,8 +1964,10 @@ impl<'a> PlannerServices<'a> {
         self.evaluate_state_quiesced(state)
     }
 
-    /// Evaluate a leaf state with quiescence: if the stack is non-empty and only
-    /// forced passes remain, resolve through them before evaluating.
+    /// Evaluate a leaf state with quiescence: answer the AI's own open prompts
+    /// when that finishes the effect asking for them, then, if the stack is
+    /// non-empty and only forced passes remain, resolve through them before
+    /// evaluating.
     /// Once the wall-clock deadline is blown, skip quiescence — the cached
     /// static eval is a good-enough approximation and quiescence can itself
     /// clone + simulate state through the stack.
@@ -1895,6 +1984,8 @@ impl<'a> PlannerServices<'a> {
         node: Option<SearchNodeId>,
         state: &GameState,
     ) -> f64 {
+        let (node, settled) = self.quiesce_with_policy(node, state, QuiescePolicy::OpenPrompts);
+        let state = settled.state();
         if !needs_quiescence(state) || self.deadline.expired() {
             return self.evaluate_state_cached(state);
         }
@@ -1910,6 +2001,8 @@ impl<'a> PlannerServices<'a> {
     /// [`PlannerServices::quiesced_leaf_eval`] for a position that may be
     /// tracked; `node`, when given, must identify `state`.
     fn quiesced_leaf_eval_at(&mut self, node: Option<SearchNodeId>, state: &GameState) -> f64 {
+        let (node, settled) = self.quiesce_with_policy(node, state, QuiescePolicy::OpenPrompts);
+        let state = settled.state();
         if !needs_quiescence(state) || self.deadline.expired() {
             let value = self.evaluate_for_planner(state);
             return self.reduce_utility(state, &value);
@@ -2115,7 +2208,9 @@ impl<'a> PlannerServices<'a> {
     /// Depth-limited rollout value of `state`: sample the best-prior legal
     /// continuations, recurse, count each prior in favour of the player who
     /// chooses, and fall back to the quiesced leaf evaluation at
-    /// depth 0, at game over, or once the wall-clock deadline is blown.
+    /// depth 0, at game over, or once the wall-clock deadline is blown. The AI's
+    /// own open prompts are answered first, at no cost in depth, when that
+    /// finishes the effect asking for them.
     pub fn rollout_estimate(&mut self, state: &GameState, depth: u32) -> f64 {
         self.rollout_estimate_at(None, state, depth)
     }
@@ -2136,6 +2231,11 @@ impl<'a> PlannerServices<'a> {
         if self.deadline.expired() {
             return self.quiesced_leaf_eval_at(node, state);
         }
+        // CR 608.2c + CR 608.2d: a choice offered during resolution is part of
+        // following that effect's instructions, so the position is unfinished
+        // until it is answered. An answer can end the game.
+        let (node, settled) = self.quiesce_with_policy(node, state, QuiescePolicy::OpenPrompts);
+        let state = settled.state();
         if depth == 0 || matches!(state.waiting_for, WaitingFor::GameOver { .. }) {
             return self.quiesced_leaf_eval_at(node, state);
         }
@@ -2597,11 +2697,11 @@ pub fn apply_candidate(state: &GameState, candidate: &CandidateAction) -> Option
 pub(crate) mod tests {
     use super::*;
     use engine::ai_support::{ActionMetadata, TacticalClass};
-    use engine::game::combat::BlockRequirement;
+    use engine::game::combat::{AttackTarget, BlockRequirement};
     use engine::game::engine::EngineError;
     use engine::game::perf_counters;
     use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
-    use engine::game::turn_control;
+    use engine::game::scenario_db::GameScenarioDbExt;
     use engine::game::zones::create_object;
     use engine::types::ability::{
         AbilityCost, AbilityDefinition, AbilityKind, ChoiceType, Comparator, Effect,
@@ -2632,6 +2732,7 @@ pub(crate) mod tests {
     use crate::policies::registry::CRITICAL_MAX;
     use crate::policies::{DecisionKind, PolicyId, PolicyReason, PolicyVerdict, TacticalPolicy};
     use crate::session::AiSession;
+    use crate::test_support::shared_integration_card_db;
 
     #[test]
     fn gollum_lifetime_damage_separates_sibling_cache_keys() {
@@ -8396,14 +8497,18 @@ pub(crate) mod tests {
 
         fn verdict(&self, context: &PolicyContext<'_>) -> PolicyVerdict {
             let reason = PolicyReason::new("land_reply_test");
-            match (self.0, &context.candidate.action) {
-                (
-                    LandReplyVerdict::Scores { land, delta },
-                    GameAction::PlayLand { object_id, .. },
-                ) if *object_id == land => PolicyVerdict::score(delta, reason),
-                (LandReplyVerdict::RejectsLands, GameAction::PlayLand { .. })
-                | (LandReplyVerdict::RejectsEverything, _) => PolicyVerdict::reject(reason),
-                _ => PolicyVerdict::neutral(reason),
+            let action = &context.candidate.action;
+            match self.0 {
+                LandReplyVerdict::Scores { land, delta } if matches!(action, GameAction::PlayLand { object_id, .. } if *object_id == land) => {
+                    PolicyVerdict::score(delta, reason)
+                }
+                LandReplyVerdict::RejectsLands if matches!(action, GameAction::PlayLand { .. }) => {
+                    PolicyVerdict::reject(reason)
+                }
+                LandReplyVerdict::RejectsEverything => PolicyVerdict::reject(reason),
+                LandReplyVerdict::Neutral
+                | LandReplyVerdict::Scores { .. }
+                | LandReplyVerdict::RejectsLands => PolicyVerdict::neutral(reason),
             }
         }
     }
@@ -8841,5 +8946,665 @@ pub(crate) mod tests {
     #[test]
     fn pruning_keeps_the_value_below_an_opponents_node() {
         assert_pruning_keeps_the_value(P1, P0);
+    }
+
+    // ===== Settling the AI's own open prompts =====
+
+    /// One rollout sample and no wall clock.
+    fn settle_config() -> AiConfig {
+        let mut config = create_config(AiDifficulty::Hard, Platform::Native).into_measurement(42);
+        config.search.rollout_samples = 1;
+        config
+    }
+
+    /// The reduced planner value of `state` exactly as it stands: what `rollout_estimate`
+    /// returns for a position it neither settles nor quiesces.
+    fn static_value(services: &PlannerServices<'_>, state: &GameState) -> f64 {
+        services.reduce_utility(state, &services.evaluate_for_planner(state))
+    }
+
+    fn after(state: &GameState, action: GameAction) -> GameState {
+        let mut next = state.clone();
+        apply_as_current_for_simulation(&mut next, action).expect("the action must apply");
+        next
+    }
+
+    fn issued(state: &GameState) -> Vec<GameAction> {
+        build_decision_context(state)
+            .candidates
+            .iter()
+            .map(|candidate| candidate.action.clone())
+            .collect()
+    }
+
+    /// The shared mechanical answer of the player the prompt names.
+    fn shared_answer(state: &GameState, config: &AiConfig) -> Option<GameAction> {
+        crate::search::deterministic_choice_with_deadline(
+            state,
+            state
+                .waiting_for
+                .acting_player()
+                .expect("one player is asked"),
+            config,
+            &issued(state),
+            None,
+            engine::util::Deadline::none(),
+        )
+    }
+
+    fn assert_at_priority(state: &GameState) {
+        assert!(
+            matches!(state.waiting_for, WaitingFor::Priority { .. }),
+            "the effect must be finished, got {:?}",
+            state.waiting_for
+        );
+    }
+
+    /// The player asked and the cards offered at a library search.
+    fn search_prompt(state: &GameState) -> (PlayerId, Vec<ObjectId>) {
+        match &state.waiting_for {
+            WaitingFor::SearchChoice { player, cards, .. } => (*player, cards.clone()),
+            other => panic!("expected a SearchChoice prompt, got {other:?}"),
+        }
+    }
+
+    /// `P0`'s main phase with real cards on the bottom of each library, under a card neither
+    /// library search in these tests can find.
+    fn stocked_scenario(p0_library: &[&str], p1_library: &[&str]) -> GameScenario {
+        let db = shared_integration_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        for (seat, library) in [(P0, p0_library), (P1, p1_library)] {
+            for name in ["Craw Wurm", "Craw Wurm"].iter().chain(library) {
+                scenario.add_real_card(seat, name, Zone::Library, db);
+            }
+        }
+        scenario
+    }
+
+    fn fund(scenario: &mut GameScenario, player: PlayerId, mana: &[ManaType]) {
+        scenario.with_mana_pool(
+            player,
+            mana.iter()
+                .map(|&color| ManaUnit::new(color, ObjectId(0), false, vec![]))
+                .collect(),
+        );
+    }
+
+    /// Evolving Wilds cracked by P0 up to its search, with one basic to find.
+    fn evolving_wilds_prompt() -> (GameState, ObjectId) {
+        let mut scenario = stocked_scenario(&["Forest"], &[]);
+        let wilds = scenario.add_real_card(
+            P0,
+            "Evolving Wilds",
+            Zone::Battlefield,
+            shared_integration_card_db(),
+        );
+        let state = scenario
+            .build()
+            .activate(wilds, 0)
+            .pay_with(&[wilds])
+            .resolve()
+            .state()
+            .clone();
+        let forest = object_named(&state, "Forest");
+        assert_eq!(search_prompt(&state), (P0, vec![forest]));
+        (state, forest)
+    }
+
+    /// Row 5. A rollout reaching the AI's own search values the position as the search finished,
+    /// at the depth it had left. CR 701.23b keeps "find nothing" legal, so it stays issued.
+    #[test]
+    fn rollout_settles_the_ais_own_library_search() {
+        let (prompt, forest) = evolving_wilds_prompt();
+        let config = settle_config();
+        let policies = PolicyRegistry::default();
+        let mut services = hard_services(&config, &policies);
+        let found = after(&prompt, select(&[forest]));
+        let nothing = after(&prompt, select(&[]));
+        assert!(issued(&prompt).contains(&select(&[])));
+        assert!(issued(&prompt).contains(&select(&[forest])));
+        assert!(
+            static_value(&services, &found) > static_value(&services, &nothing),
+            "reach guard: the found basic is worth something"
+        );
+
+        let rows = [0, 1].map(|depth| {
+            let expected = services.rollout_estimate(&found, depth);
+            let actual = services.rollout_estimate(&prompt, depth);
+            println!("depth {depth}: prompt {actual}, basic found {expected}");
+            (actual, expected)
+        });
+        for (actual, expected) in rows {
+            assert_close(actual, expected);
+        }
+    }
+
+    /// Row 6. The leaf evaluation settles the same prompt, unless the deadline has passed.
+    #[test]
+    fn leaf_evaluation_settles_the_ais_own_library_search() {
+        let (prompt, forest) = evolving_wilds_prompt();
+        let policies = PolicyRegistry::default();
+
+        // Already expired, so the result does not depend on machine speed.
+        let live = create_config(AiDifficulty::Hard, Platform::Native);
+        let mut expired = PlannerServices::with_deadline(
+            P0,
+            &live,
+            &policies,
+            crate::context::AiContext::empty(&live.weights),
+            Some(engine::util::Deadline::after(0)),
+        );
+        assert!(expired.deadline.expired());
+        let open = expired.evaluate_state_cached(&prompt);
+        assert_close(expired.evaluate_state_quiesced(&prompt), open);
+
+        let config = settle_config();
+        let mut services = hard_services(&config, &policies);
+        let expected = services.evaluate_state_quiesced(&after(&prompt, select(&[forest])));
+        let actual = services.evaluate_state_quiesced(&prompt);
+        println!("prompt {actual}, basic found {expected}");
+        assert_close(actual, expected);
+    }
+
+    /// The first object `owner` owns by that name, in id order.
+    fn object_named_in(state: &GameState, owner: PlayerId, name: &str) -> ObjectId {
+        state
+            .objects
+            .values()
+            .filter(|object| object.owner == owner && object.name == name)
+            .map(|object| object.id)
+            .min()
+            .unwrap_or_else(|| panic!("{owner:?} owns no {name}"))
+    }
+
+    /// P0's Gifts Ungiven after it found four cards of different value, stopped where its target
+    /// P1 chooses two of them.
+    fn gifts_ungiven_opponent_prompt() -> GameState {
+        let db = shared_integration_card_db();
+        let found = [
+            "Grizzly Bears",
+            "Baneslayer Angel",
+            "Llanowar Elves",
+            "Craw Wurm",
+        ];
+        let mut scenario = stocked_scenario(&found[..3], &[]);
+        let gifts = scenario.add_real_card(P0, "Gifts Ungiven", Zone::Hand, db);
+        fund(&mut scenario, P0, &[ManaType::Blue; 4]);
+        let search = scenario
+            .build()
+            .cast(gifts)
+            .target_player(P1)
+            .resolve()
+            .state()
+            .clone();
+        assert_eq!(search_prompt(&search).0, P0);
+        let cards = found.map(|name| object_named_in(&search, P0, name));
+        after(&search, select(&cards))
+    }
+
+    /// Row 12. Gifts Ungiven asks its target which two cards go to the graveyard. That answer is
+    /// not the AI's to give, so a leaf keeps scoring the open prompt.
+    #[test]
+    fn rollout_leaves_an_opponents_prompt_open() {
+        let prompt = gifts_ungiven_opponent_prompt();
+        assert_eq!(prompt.waiting_for.acting_player(), Some(P1));
+
+        let config = settle_config();
+        let policies = PolicyRegistry::default();
+        let mut services = hard_services(&config, &policies);
+        let open = static_value(&services, &prompt);
+        let answered = after(
+            &prompt,
+            shared_answer(&prompt, &config).expect("the shared chooser answers for P1"),
+        );
+        assert_at_priority(&answered);
+        assert_ne!(static_value(&services, &answered), open, "reach guard");
+
+        assert_close(services.rollout_estimate(&prompt, 0), open);
+    }
+
+    /// `player`'s cleanup discard (CR 514.1) at eight cards in hand. With a `controller`, that
+    /// turn is one the controller took over by activating a real Mindslaver the turn before
+    /// (CR 723.5).
+    fn cleanup_discard(player: PlayerId, controller: Option<PlayerId>) -> GameState {
+        let db = shared_integration_card_db();
+        let mut scenario = stocked_scenario(&[], &[]);
+        // A controlled turn has a draw step still to come.
+        let in_hand = if controller.is_some() { 7 } else { 8 };
+        for _ in 0..in_hand {
+            scenario.add_real_card(player, "Craw Wurm", Zone::Hand, db);
+        }
+        let mindslaver = controller.map(|seat| {
+            fund(&mut scenario, seat, &[ManaType::Colorless; 4]);
+            scenario.add_real_card(seat, "Mindslaver", Zone::Battlefield, db)
+        });
+        let mut runner = scenario.build();
+        let active = controller.unwrap_or(player);
+        let state = runner.state_mut();
+        state.active_player = active;
+        state.priority_player = active;
+        state.waiting_for = WaitingFor::Priority { player: active };
+        if let Some(mindslaver) = mindslaver {
+            runner
+                .activate(mindslaver, 0)
+                .target_player(player)
+                .pay_with(&[mindslaver])
+                .resolve();
+        }
+        for _ in 0..64 {
+            if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+                break;
+            }
+            runner.pass_holding_team().expect("the pass must apply");
+        }
+        let state = runner.state().clone();
+        assert!(
+            matches!(&state.waiting_for, WaitingFor::DiscardToHandSize { player: asked, count: 1, cards }
+                if *asked == player && cards.len() == 8),
+            "the turn must end in one discard, got {:?}",
+            state.waiting_for
+        );
+        assert_eq!(
+            turn_control::authorized_submitter_for_player(&state, player),
+            active
+        );
+        state
+    }
+
+    /// Row 13. Neither half of a controlled decision is settled: not the AI's own discard while
+    /// an opponent chooses it, nor an opponent's discard that the AI chooses.
+    #[test]
+    fn rollout_leaves_a_controlled_players_prompt_open() {
+        for (controller, victim) in [(P1, P0), (P0, P1)] {
+            let prompt = cleanup_discard(victim, Some(controller));
+            let config = settle_config();
+            let policies = PolicyRegistry::default();
+            let mut services = hard_services(&config, &policies);
+            let open = static_value(&services, &prompt);
+            let answer = shared_answer(&prompt, &config).expect("the discard has an answer");
+            assert!(matches!(&answer, GameAction::SelectCards { cards } if cards.len() == 1));
+            let answered = after(&prompt, answer);
+            assert_at_priority(&answered);
+            assert_ne!(static_value(&services, &answered), open, "reach guard");
+
+            let actual = services.rollout_estimate(&prompt, 0);
+            assert!(
+                (actual - open).abs() < 1e-9,
+                "{controller:?} decides for {victim:?}: actual {actual}, open prompt {open}"
+            );
+        }
+    }
+
+    /// Field of Ruin activated by `activator` against the other player's Evolving Wilds, up to
+    /// the first search it asks for.
+    fn field_of_ruin_prompt(
+        activator: PlayerId,
+        p0_library: &[&str],
+        p1_library: &[&str],
+    ) -> GameState {
+        let db = shared_integration_card_db();
+        let opponent = if activator == P0 { P1 } else { P0 };
+        let mut scenario = stocked_scenario(p0_library, p1_library);
+        let field = scenario.add_real_card(activator, "Field of Ruin", Zone::Battlefield, db);
+        let victim = scenario.add_real_card(opponent, "Evolving Wilds", Zone::Battlefield, db);
+        fund(&mut scenario, activator, &[ManaType::Colorless; 2]);
+        let mut runner = scenario.build();
+        let state = runner.state_mut();
+        state.active_player = activator;
+        state.priority_player = activator;
+        state.waiting_for = WaitingFor::Priority { player: activator };
+        runner
+            .activate(field, 1)
+            .target_object(victim)
+            .pay_with(&[field])
+            .resolve()
+            .state()
+            .clone()
+    }
+
+    fn zone_of(state: &GameState, id: ObjectId) -> Zone {
+        state.objects[&id].zone
+    }
+
+    /// Row 16(b), (c). Where the AI's answer finishes an "each player searches" effect, the
+    /// rollout values it finished.
+    #[test]
+    fn rollout_settles_the_last_search_of_an_each_player_effect() {
+        // (b) P1 has no basic to find.
+        let only_p0 = field_of_ruin_prompt(P0, &["Forest"], &[]);
+        // (c) P1 activated it and has already searched.
+        let p1_first = field_of_ruin_prompt(P1, &["Forest"], &["Island"]);
+        let island = object_named(&p1_first, "Island");
+        assert_eq!(search_prompt(&p1_first), (P1, vec![island]));
+        let p0_last = after(&p1_first, select(&[island]));
+        assert_eq!(zone_of(&p0_last, island), Zone::Battlefield);
+
+        let config = settle_config();
+        let policies = PolicyRegistry::default();
+        let rows = [("b", only_p0), ("c", p0_last)].map(|(label, prompt)| {
+            let forest = object_named(&prompt, "Forest");
+            assert_eq!(search_prompt(&prompt), (P0, vec![forest]));
+            let finished = after(&prompt, select(&[forest]));
+            assert_at_priority(&finished);
+            assert_eq!(zone_of(&finished, forest), Zone::Battlefield);
+            let mut services = hard_services(&config, &policies);
+            let expected = static_value(&services, &finished);
+            let actual = services.rollout_estimate(&prompt, 0);
+            println!("({label}) prompt {actual}, finished {expected}");
+            (actual, expected)
+        });
+        for (actual, expected) in rows {
+            assert_close(actual, expected);
+        }
+    }
+
+    /// Row 7. Cultivate's partition is the second question of one search; answered, one land is
+    /// on the battlefield and the other in hand.
+    #[test]
+    fn rollout_settles_cultivates_partition() {
+        let prompt = cultivate_partition_prompt();
+        let answer = crate::search::search_partition_answer(&prompt, P0, &issued(&prompt))
+            .expect("the partition has an answer");
+        let answered = after(&prompt, answer);
+        assert_at_priority(&answered);
+        let mut zones =
+            ["Forest", "Mountain"].map(|name| zone_of(&answered, object_named(&answered, name)));
+        zones.sort();
+        let mut expected_zones = [Zone::Battlefield, Zone::Hand];
+        expected_zones.sort();
+        assert_eq!(zones, expected_zones);
+
+        let config = settle_config();
+        let policies = PolicyRegistry::default();
+        let mut services = hard_services(&config, &policies);
+        let expected = static_value(&services, &answered);
+        let actual = services.rollout_estimate(&prompt, 0);
+        println!("prompt {actual}, both lands delivered {expected}");
+        assert_close(actual, expected);
+    }
+
+    /// The settle must hand back exactly what it was given.
+    fn assert_settle_changes_nothing(
+        services: &mut PlannerServices<'_>,
+        node: SearchNodeId,
+        prompt: &GameState,
+    ) {
+        let (settled_node, cursor) =
+            services.quiesce_with_policy(Some(node), prompt, QuiescePolicy::OpenPrompts);
+        assert_eq!(settled_node, Some(node));
+        match cursor {
+            QuiesceCursor::Borrowed(state) => assert!(std::ptr::eq(state, prompt)),
+            QuiesceCursor::Shared(_) | QuiesceCursor::Owned(_) => {
+                panic!("an unfinished settle must return the original state")
+            }
+        }
+    }
+
+    /// P0's Burst Lightning, stopped at the question whether to pay its kicker (CR 601.2b).
+    fn burst_lightning_kicker_prompt() -> GameState {
+        let db = shared_integration_card_db();
+        let mut scenario = stocked_scenario(&[], &[]);
+        let bolt = scenario.add_real_card(P0, "Burst Lightning", Zone::Hand, db);
+        fund(&mut scenario, P0, &[ManaType::Red; 5]);
+        let mut runner = scenario.build();
+        let card_id = runner.state().objects[&bolt].card_id;
+        runner
+            .act(GameAction::CastSpell {
+                object_id: bolt,
+                card_id,
+                targets: vec![],
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("Burst Lightning can be cast");
+        if matches!(
+            runner.state().waiting_for,
+            WaitingFor::TargetSelection { .. }
+        ) {
+            runner
+                .act(GameAction::ChooseTarget {
+                    target: Some(TargetRef::Player(P1)),
+                })
+                .expect("P1 is a legal target");
+        }
+        runner.state().clone()
+    }
+
+    /// P0's Impulse, stopped at the choice among the four cards it looks at.
+    fn impulse_prompt() -> GameState {
+        let db = shared_integration_card_db();
+        let mut scenario = stocked_scenario(&["Craw Wurm", "Craw Wurm"], &[]);
+        let impulse = scenario.add_real_card(P0, "Impulse", Zone::Hand, db);
+        fund(&mut scenario, P0, &[ManaType::Blue; 2]);
+        scenario.build().cast(impulse).resolve().state().clone()
+    }
+
+    /// `attacker`'s declare-attackers step with a Grizzly Bears on each side and P1's Ghostly
+    /// Prison, and `attacker`'s Bears.
+    fn combat_with_ghostly_prison(attacker: PlayerId) -> (GameRunner, ObjectId) {
+        let db = shared_integration_card_db();
+        let mut scenario = stocked_scenario(&[], &[]);
+        let bears = [P0, P1]
+            .map(|seat| scenario.add_real_card(seat, "Grizzly Bears", Zone::Battlefield, db));
+        scenario.add_real_card(P1, "Ghostly Prison", Zone::Battlefield, db);
+        for _ in 0..2 {
+            scenario.add_real_card(P0, "Forest", Zone::Battlefield, db);
+        }
+        let mut runner = scenario.build();
+        let state = runner.state_mut();
+        state.active_player = attacker;
+        state.priority_player = attacker;
+        state.waiting_for = WaitingFor::Priority { player: attacker };
+        runner.advance_to_combat();
+        (runner, bears[usize::from(attacker.0)])
+    }
+
+    /// Row 9. The predicate reads the seat asked, who decides for that seat, and whether the
+    /// window is one of the four that are not prompts.
+    #[test]
+    fn only_the_ais_own_prompts_await_its_answer() {
+        let own_discard = cleanup_discard(P0, None);
+        let controlled_discard = cleanup_discard(P0, Some(P1));
+        let opponents_discard = cleanup_discard(P1, None);
+        let opponents_controlled_discard = cleanup_discard(P1, Some(P0));
+
+        let priority = after(&evolving_wilds_prompt().0, select(&[]));
+        let mut game_over = priority.clone();
+        game_over.waiting_for = WaitingFor::GameOver { winner: Some(P0) };
+        let (attacking, bears) = combat_with_ghostly_prison(P0);
+        let mut taxed = GameRunner::from_state(attacking.state().clone());
+        taxed
+            .declare_attackers(&[(bears, AttackTarget::Player(P1))])
+            .expect("the attack may be declared if its tax is paid");
+        let (mut attacked, wurm) = combat_with_ghostly_prison(P1);
+        attacked
+            .declare_attackers(&[(wurm, AttackTarget::Player(P0))])
+            .expect("nothing taxes an attack on P0");
+        while matches!(attacked.state().waiting_for, WaitingFor::Priority { .. }) {
+            attacked.pass_holding_team().expect("the pass must apply");
+        }
+
+        let rows = [
+            ("SearchChoice", evolving_wilds_prompt().0, true),
+            ("SearchPartitionChoice", cultivate_partition_prompt(), true),
+            ("DigChoice", impulse_prompt(), true),
+            ("OptionalCostChoice", burst_lightning_kicker_prompt(), true),
+            ("DiscardToHandSize", own_discard, true),
+            ("DiscardToHandSize", controlled_discard, false),
+            ("DiscardToHandSize", opponents_discard, false),
+            ("DiscardToHandSize", opponents_controlled_discard, false),
+            (
+                "ChooseFromZoneChoice",
+                gifts_ungiven_opponent_prompt(),
+                false,
+            ),
+            ("Priority", priority, false),
+            ("GameOver", game_over, false),
+            ("DeclareAttackers", attacking.state().clone(), false),
+            ("DeclareBlockers", attacked.state().clone(), false),
+            ("CombatTaxPayment", taxed.state().clone(), false),
+            ("ManaPayment", equip_paid_by_ogre_mid_payment(), false),
+        ];
+        for (index, (kind, state, expected)) in rows.iter().enumerate() {
+            assert_eq!(
+                GameRunner::from_state(state.clone()).waiting_for_kind(),
+                *kind,
+                "row {index}"
+            );
+            assert_eq!(
+                awaits_own_answer(state, P0),
+                *expected,
+                "row {index}: {kind}"
+            );
+        }
+        // The rows that no seat check excludes ask P0.
+        for kind in [
+            "DeclareAttackers",
+            "DeclareBlockers",
+            "CombatTaxPayment",
+            "ManaPayment",
+        ] {
+            let (_, state, _) = rows.iter().find(|row| row.0 == kind).expect("listed above");
+            assert_eq!(state.waiting_for.acting_player(), Some(P0), "{kind}");
+        }
+    }
+
+    /// Row 15. Mana Severance over seven lands offers every subset, 128 selections: too many to
+    /// rank at a leaf, so the prompt stays open and nothing is scored.
+    #[test]
+    fn rollout_leaves_a_very_wide_search_open() {
+        let scored = || crate::policies::tutor::SEARCH_SELECTIONS_SCORED.with(|c| c.replace(0));
+        let mut scenario = stocked_scenario(&["Forest"; 7], &[]);
+        let mut builder = scenario.add_spell_to_hand_from_oracle(
+            P0,
+            "Mana Severance",
+            false,
+            "Search your library for any number of land cards, exile them, then shuffle.",
+        );
+        builder.with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Blue],
+            generic: 1,
+        });
+        let severance = builder.id();
+        fund(&mut scenario, P0, &[ManaType::Blue; 2]);
+        let prompt = scenario.build().cast(severance).resolve().state().clone();
+        assert_eq!(search_prompt(&prompt).0, P0);
+        assert!(issued(&prompt).len() > MAX_SETTLED_ANSWERS);
+
+        let config = settle_config();
+        let policies = PolicyRegistry::default();
+        let mut services = hard_services(&config, &policies);
+        let open = static_value(&services, &prompt);
+        scored();
+        let actual = services.rollout_estimate(&prompt, 0);
+        assert_eq!(scored(), 0);
+        assert_close(actual, open);
+
+        let (narrow, _) = evolving_wilds_prompt();
+        scored();
+        services.rollout_estimate(&narrow, 0);
+        assert_eq!(scored(), 2, "paired case: both selections are ranked");
+    }
+
+    /// Row 16(a). Field of Ruin has each player search. While the opponent has still to, the AI's
+    /// half alone must not be scored.
+    #[test]
+    fn rollout_never_scores_half_of_an_each_player_effect() {
+        let prompt = field_of_ruin_prompt(P0, &["Forest"], &["Island"]);
+        let forest = object_named(&prompt, "Forest");
+        assert_eq!(search_prompt(&prompt), (P0, vec![forest]));
+        let config = settle_config();
+        let policies = PolicyRegistry::default();
+        let mut services = hard_services(&config, &policies);
+        let open = static_value(&services, &prompt);
+
+        let half = after(&prompt, select(&[forest]));
+        assert_eq!(zone_of(&half, forest), Zone::Battlefield);
+        assert_eq!(search_prompt(&half).0, P1);
+        assert_ne!(static_value(&services, &half), open, "reach guard");
+
+        assert_close(services.rollout_estimate(&prompt, 0), open);
+        let node = services.new_search_root();
+        assert_settle_changes_nothing(&mut services, node, &prompt);
+    }
+
+    /// Row 17(a). Misty Rainforest finds Breeding Pool, whose "you may pay 2 life" has no shared
+    /// answer, so the search cannot be finished and the settle changes nothing.
+    #[test]
+    fn a_settle_that_stops_at_a_later_prompt_changes_nothing() {
+        let db = shared_integration_card_db();
+        let mut scenario = stocked_scenario(&["Breeding Pool"], &[]);
+        let misty = scenario.add_real_card(P0, "Misty Rainforest", Zone::Battlefield, db);
+        let prompt = scenario
+            .build()
+            .activate(misty, 0)
+            .pay_with(&[misty])
+            .resolve()
+            .state()
+            .clone();
+        let pool = object_named(&prompt, "Breeding Pool");
+        assert_eq!(search_prompt(&prompt), (P0, vec![pool]));
+        let config = settle_config();
+        assert_eq!(shared_answer(&prompt, &config), Some(select(&[pool])));
+        let entering = after(&prompt, select(&[pool]));
+        assert!(
+            matches!(
+                entering.waiting_for,
+                WaitingFor::ReplacementChoice {
+                    player: P0,
+                    candidate_count: 2,
+                    ..
+                }
+            ),
+            "Breeding Pool must ask for its payment, got {:?}",
+            entering.waiting_for
+        );
+        assert_eq!(shared_answer(&entering, &config), None);
+        assert_eq!(
+            crate::search::search_partition_answer(&entering, P0, &issued(&entering)),
+            None
+        );
+
+        let policies = PolicyRegistry::default();
+        let mut services = hard_services(&config, &policies);
+        let node = services.new_search_root();
+        assert_settle_changes_nothing(&mut services, node, &prompt);
+    }
+
+    /// Row 17(b). A step the engine refuses leaves the settle with nothing it can vouch for.
+    #[test]
+    fn a_settle_whose_step_fails_changes_nothing() {
+        let (prompt, forest) = evolving_wilds_prompt();
+        let config = settle_config();
+        let policies = PolicyRegistry::default();
+        let mut services = hard_services(&config, &policies);
+
+        let node = services.new_search_root();
+        let (settled_node, settled) =
+            services.quiesce_with_policy(Some(node), &prompt, QuiescePolicy::OpenPrompts);
+        assert!(
+            settled_node.is_some_and(|settled_node| settled_node != node),
+            "a tracked settle keeps the identity of the position it reached"
+        );
+        assert_at_priority(settled.state());
+        assert_eq!(zone_of(settled.state(), forest), Zone::Battlefield);
+
+        assert!(apply_as_current_for_simulation(
+            &mut prompt.clone(),
+            inapplicable_candidate().action
+        )
+        .is_err());
+        let node = services.new_search_root();
+        let mut context = build_decision_context(&prompt);
+        context.candidates = vec![inapplicable_candidate()];
+        services.node_contexts.insert(node, Arc::new(context));
+        assert_settle_changes_nothing(&mut services, node, &prompt);
+
+        // The other policies keep the private copy the failed step may have changed, so it must
+        // not carry the identity of the position before it.
+        let (forced_node, forced) =
+            services.quiesce_with_policy(Some(node), &prompt, QuiescePolicy::ForcedActions);
+        assert!(matches!(forced, QuiesceCursor::Owned(_)));
+        assert_eq!(forced_node, None);
     }
 }

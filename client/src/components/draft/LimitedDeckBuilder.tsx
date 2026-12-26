@@ -33,14 +33,22 @@ import type { CardHoverInfo } from "../card/CardPreview";
 import { HoverCardPreview } from "../card/HoverCardPreview";
 import { ManaCurve } from "./ManaCurve";
 import { AverageManaCost, DeckStatistics } from "./DeckStatistics";
+import { DraftLogModal } from "./DraftLogModal";
 import { DraftWorkspace } from "./workspace/DraftWorkspace";
 import { DeckTextList, type DeckTextListRow, type DeckTextListSection } from "./workspace/DeckTextList";
-import { CardInspector, type InspectedCardInfo } from "./workspace/CardInspector";
+import { CardInspector } from "./workspace/CardInspector";
 import { PreferencesModal } from "../settings/PreferencesModal";
 import type { WorkspaceOrderingSnapshot } from "./workspace/usePoolOrdering";
 import { useDraftWorkspaceDrag } from "./workspace/useDraftWorkspaceDrag";
 import { useWorkspaceDeckAnalysis } from "./workspace/useWorkspaceDeckAnalysis";
-import { workspaceStatesEqual, type DraftCardPlacement, type DraftWorkspaceState, type WorkspaceEditBaseline } from "./workspace/types";
+import {
+  workspaceStatesEqual,
+  type DraftCardPlacement,
+  type DraftWorkspaceState,
+  type WorkspaceArrangement,
+  type WorkspaceCommit,
+  type WorkspaceEditBaseline,
+} from "./workspace/types";
 import {
   activateWorkspaceInstance,
   clearWorkspaceDeck,
@@ -54,6 +62,7 @@ import {
   DRAFT_WORKSPACE_COLLAPSED_SIDEBOARD_CARD_WIDTH_PX,
   resolveDraftBuilderLayout,
   resolveDraftPhoneBuilderLayout,
+  sameBoardArrangement,
   type DraftWorkspacePreferences,
   type ResponsiveDraftLayout,
 } from "./workspace/workspacePreferences";
@@ -91,6 +100,9 @@ const DECK_SECTION_LABEL_KEYS = {
   unresolved: "workspace.headers.unclassified",
 } as const satisfies Record<DraftWorkspaceDeckSectionKind, string>;
 
+const MANA_PIP_SYMBOLS = ["W", "U", "B", "R", "G"] as const;
+const MANA_PIP_COLOR_KEYS = ["white", "blue", "black", "red", "green"] as const;
+
 const DECKBUILDING_INTERACTION = {
   interactionGeneration: 0,
   interactionGenerationCause: "lifecycle",
@@ -100,32 +112,75 @@ const DECKBUILDING_INTERACTION = {
 
 // ── Land row ────────────────────────────────────────────────────────────
 
+interface ManaPip {
+  /** WUBRG index the total belongs to. */
+  index: number;
+  /** The Deck's colored mana produced in that color. */
+  count: number;
+}
+
 interface LandRowProps {
   name: string;
   colorClass: string;
-  count: number;
+  /** `null` while the draft engine has not counted the Deck. */
+  count: number | null;
+  /** Each colored total paired with its WUBRG index and mana symbol. */
+  pips?: readonly ManaPip[] | null;
+  pipsPending?: boolean;
+  showPipsColumn?: boolean;
   onDecrement: () => void;
   onIncrement: () => void;
   incrementDisabled?: boolean;
   locked?: boolean;
 }
 
-function LandRow({ name, colorClass, count, onDecrement, onIncrement, incrementDisabled, locked }: LandRowProps) {
+function LandRow({
+  name,
+  colorClass,
+  count,
+  pips = null,
+  pipsPending = false,
+  showPipsColumn = false,
+  onDecrement,
+  onIncrement,
+  incrementDisabled,
+  locked,
+}: LandRowProps) {
   const { t } = useTranslation("draft");
+  const removable = count !== null && count > 0;
   return (
     <div data-land-row={name} className="flex items-center gap-2">
       <div className={`h-3 w-3 shrink-0 rounded-full ${colorClass}`} />
       <span className="flex-1 text-sm text-white/60">{name}</span>
+      {showPipsColumn && (
+        <span
+          data-land-pips={name}
+          aria-busy={pipsPending || undefined}
+          className="flex w-auto shrink-0 items-center justify-end gap-1 text-right text-xs tabular-nums text-white/50"
+        >
+          {pips === null ? "—" : pips.map(({ index, count }) => (
+            <span
+              key={index}
+              data-land-pip={index}
+              className="inline-flex items-baseline gap-0.5"
+            >
+              <span className="sr-only">{`${t(`pool.groups.${MANA_PIP_COLOR_KEYS[index]}`)} `}</span>
+              <span aria-hidden="true">{MANA_PIP_SYMBOLS[index]}</span>
+              <span>{count}</span>
+            </span>
+          ))}
+        </span>
+      )}
       <button
         type="button"
         onClick={onDecrement}
-        disabled={locked || count <= 0}
+        disabled={locked || !removable}
         aria-label={t("limitedDeck.removeCard", { name })}
-        className={menuButtonClass({ tone: "neutral", size: "icon", disabled: count <= 0, className: "font-bold" })}
+        className={menuButtonClass({ tone: "neutral", size: "icon", disabled: !removable, className: "font-bold" })}
       >
         -
       </button>
-      <span className="w-6 text-center text-sm tabular-nums text-white">{count}</span>
+      <span data-land-count={name} className="w-6 text-center text-sm tabular-nums text-white">{count ?? "—"}</span>
       <button
         type="button"
         onClick={onIncrement}
@@ -729,7 +784,11 @@ export type LocalDeckBuilderController = WorkspaceDeckBuilderControllerBase & {
   /** Add one copy of an authorized name; `false` reports that the store refused it. */
   onAddBasicLand: (name: string, stack?: Pick<DraftCardPlacement, "row" | "column">) => boolean | void;
   onRemoveBasicLand: (name: string) => void;
-  onAutoSuggestDeck?: () => void | Promise<void>;
+  /**
+   * Replace the Deck with the engine's suggestion, seated by `arrange` as it is
+   * installed. Resolves to that commit, or `undefined` when nothing was installed.
+   */
+  onAutoSuggestDeck?: (arrange: WorkspaceArrangement) => Promise<WorkspaceCommit | undefined>;
   onAutoSuggestLands?: () => void | Promise<void>;
 };
 
@@ -797,12 +856,14 @@ function WorkspaceDeckBuilder({
   const [hoveredCard, setHoveredCard] = useState<CardHoverInfo | null>(null);
   // The Inspector keeps the last card hovered or focused, so it never blinks
   // empty while the pointer crosses the gap between two cards.
-  const [inspectedCard, setInspectedCard] = useState<InspectedCardInfo | null>(null);
+  const [inspectedCard, setInspectedCard] = useState<CardHoverInfo | null>(null);
   const [inspectorTab, setInspectorTab] = useState<"deck" | "stats">("deck");
   const inspectorTabsId = useId();
   const [drawerOpen, setDrawerOpen] = useState(false);
   // The Settings popup, opened at its Deck builder section from a layout control.
   const [layoutSettingsOpen, setLayoutSettingsOpen] = useState(false);
+  const [draftLogOpen, setDraftLogOpen] = useState(false);
+  const draftLogOpenerRef = useRef<HTMLButtonElement | null>(null);
   // Whichever Settings button the builder shows: focus returns there when the
   // popup closes, even after a layout chosen in it moved the button.
   const layoutSettingsButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -815,46 +876,43 @@ function WorkspaceDeckBuilder({
   const [localSubmissionError, setLocalSubmissionError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [snowCovered, setSnowCovered] = useState(false);
-  const [requestedLands, setRequestedLands] = useState<Record<string, number>>({});
-  /** Why the picker's queue no longer holds everything the player queued. */
-  const [pickerNotice, setPickerNotice] = useState<"reduced" | "refused" | null>(null);
+  /** Reported when the store refuses a live addition from the Lands dialog. */
+  const [pickerNotice, setPickerNotice] = useState<"refused" | null>(null);
 
-  const [clearEntry, setClearEntry] = useState<{
+  interface WorkspaceUndoEntry {
+    /** What the entry undoes; Clear also reports the copies it moved. */
+    action: { kind: "clear"; returned: number; removed: number } | { kind: "suggest" };
     before: DraftWorkspaceState;
-    /** The workspace the store actually installed for Clear. */
+    /** The workspace the store actually installed. */
     after: DraftWorkspaceState;
     view: DraftPlayerView;
     preferences: DraftWorkspacePreferences;
-    returned: number;
-    removed: number;
-    /** CR 903.3: the ordered designation Clear's deck change pruned. */
+    /** CR 903.3: the ordered designation the deck change pruned. */
     commanders: readonly string[];
     commanderRevision: number;
-  } | null>(null);
-  // Undo stands while the workspace is the one Clear left, for the same drafted
-  // pool -- not the same view object: a pod re-broadcasts fresh views (another
-  // seat reconnecting, say) without touching this deck. Undo itself is checked
-  // against the view the store holds now.
-  const clearAccepted = clearEntry !== null && sameDraftedPool(clearEntry.view.pool, view.pool)
-    && clearEntry.preferences === preferences && workspaceStatesEqual(clearEntry.after, workspace);
+  }
+  const [undoEntry, setUndoEntry] = useState<WorkspaceUndoEntry | null>(null);
+  // Undo stands while the workspace is the one Clear or Suggest Deck left, for
+  // the same drafted pool and board arrangement -- not the same view or
+  // preferences object: a pod re-broadcasts fresh views (another seat
+  // reconnecting, say) and a display choice (hiding the Pool) moves no card.
+  // Undo itself is checked against the view the store holds now.
+  const undoAccepted = undoEntry !== null && sameDraftedPool(undoEntry.view.pool, view.pool)
+    && sameBoardArrangement(undoEntry.preferences, preferences) && workspaceStatesEqual(undoEntry.after, workspace);
   useEffect(() => {
-    if (clearEntry !== null && !clearAccepted) setClearEntry(null);
-  }, [clearAccepted, clearEntry]);
+    if (undoEntry !== null && !undoAccepted) setUndoEntry(null);
+  }, [undoAccepted, undoEntry]);
+  // The boards a suggestion lands on, read when the store installs it rather
+  // than when it was asked for.
+  const latestPreferencesRef = useRef(preferences);
+  latestPreferencesRef.current = preferences;
 
   // A re-sort rebuilt from the store's latest state brings that state's identity.
-  const handleWorkspaceChange = (next: DraftWorkspaceState, baseline?: WorkspaceEditBaseline) => {
+  const handleWorkspaceChange = useCallback((next: DraftWorkspaceState, baseline?: WorkspaceEditBaseline) => {
     const accepted = onWorkspaceChange(next, baseline ?? { view, workspace });
-    if (accepted !== false && next !== workspace) setClearEntry(null);
+    if (accepted !== false && next !== workspace) setUndoEntry(null);
     return accepted;
-  };
-  // A suggestion retires Clear's Undo only by installing a changed workspace;
-  // a refused or no-op suggestion leaves it available.
-  const handleSuggestDeck = () => {
-    void editableController?.onAutoSuggestDeck?.();
-  };
-  const handleSuggestLands = () => {
-    void editableController?.onAutoSuggestLands?.();
-  };
+  }, [onWorkspaceChange, view, workspace]);
 
   const pool = view.pool;
   // Deck status, curve, land controls and validation all read the one
@@ -895,6 +953,37 @@ function WorkspaceDeckBuilder({
     deckEntries: commanderDeckEntries,
     draftSetCodes,
   });
+  // Undo comes from the commit the store reports, never from watching the
+  // workspace: only the suggestion itself can be undone as one. A refused or
+  // no-op suggestion reports none and leaves any prior Undo available.
+  const handleSuggestDeck = async () => {
+    if (!editableController?.onAutoSuggestDeck || interactionLocked) return;
+    const designation = { commanders: [...commanders], commanderRevision: commanderUserRevision() };
+    let arrangedFor = preferences;
+    let commit: WorkspaceCommit | undefined;
+    try {
+      commit = await editableController.onAutoSuggestDeck((next, { pool: drafted, pool_groups: groups }) => {
+        arrangedFor = latestPreferencesRef.current;
+        return normalizeWorkspaceForBoardGeometry(next, drafted, groups, arrangedFor);
+      });
+    } catch {
+      return;
+    }
+    if (commit === undefined) return;
+    setUndoEntry({
+      action: { kind: "suggest" },
+      before: commit.before,
+      after: commit.installed,
+      view,
+      preferences: arrangedFor,
+      ...designation,
+    });
+  };
+  // A land suggestion retires Undo only by installing a changed workspace;
+  // a refused or no-op suggestion leaves it available.
+  const handleSuggestLands = () => {
+    void editableController?.onAutoSuggestLands?.();
+  };
   const handleCompanionSelectInWorkspace = useCallback((cardName: string) => {
     // CR 100.4b: the designation is a pool card outside the main deck. Move a
     // deck copy to the sideboard only when no copy is already outside the deck.
@@ -906,7 +995,7 @@ function WorkspaceDeckBuilder({
       (card) => card.name === cardName && workspace.placements[card.instance_id]?.zone === "deck",
     );
     if (deckInstance) {
-      onWorkspaceChange({
+      const accepted = onWorkspaceChange({
         ...workspace,
         placements: {
           ...workspace.placements,
@@ -916,6 +1005,7 @@ function WorkspaceDeckBuilder({
           },
         },
       });
+      if (accepted !== false) setUndoEntry(null);
     }
   }, [pool, workspace, onWorkspaceChange]);
 
@@ -1064,7 +1154,7 @@ function WorkspaceDeckBuilder({
     setLocalSubmissionError(null);
   }, [workspace]);
 
-  const handleHover = (info: InspectedCardInfo | null) => {
+  const handleHover = (info: CardHoverInfo | null) => {
     setHoveredCard(info);
     if (info !== null) setInspectedCard(info);
     onCardHover?.(info);
@@ -1089,63 +1179,72 @@ function WorkspaceDeckBuilder({
     }
   };
 
-  // Every name the event authorizes, classified by the engine. A basic land
-  // sits in the snow or the ordinary partition by its Snow supertype; any
-  // other addition (a custom spell, a nonbasic land, an unknown name) is
-  // listed under both.
+  // The picker's rows: every name the event authorizes, then the Deck's other
+  // basics (CR 205.4c), which can be returned to the Pool but not added to. A
+  // basic land sits in the snow or the ordinary partition by its Snow
+  // supertype; any other addition (a custom spell, a nonbasic land, an unknown
+  // name) is listed under both.
   const additionsByName = new Map((displayedAnalysis?.additions ?? []).map((addition) => [addition.name, addition]));
-  const pickerNames = [...new Set(view.addable_cards)];
+  const landRows = displayedAnalysis?.sections.find((section) => section.kind === "lands")?.rows ?? [];
+  const phoneBasicCounts = new Map(landRows.filter((row) => row.land_kind === "basic").map((row) => [row.name, row.count]));
+  // The live counts are the policy's, so they never wait on card data. It reads
+  // each drafted copy's engine-owned `land_kind` (CR 205.4c), the installed card
+  // database when loaded, and the printed-name fallback.
+  const deckCounts = new Map((workspacePolicy?.deck_counts ?? []).map((entry) => [entry.name, entry]));
+  const addableNames = [...new Set(view.addable_cards)];
+  const pickerNames = [...new Set([
+    ...addableNames,
+    ...[...deckCounts.values()]
+      .filter(({ name, land_kind }) => land_kind === "basic" || phoneBasicCounts.has(name))
+      .map(({ name }) => name),
+  ])];
+  const pickerCount = (name: string) => workspacePolicy === null ? null : deckCounts.get(name)?.count ?? 0;
   // Authorization and capacity come from the stateless policy, so the picker
   // adds with or without card data. Only its presentation needs the engine's
   // classification: until it arrives (or if card data fails to load) the snow
   // partition is not drawn and every authorized name is listed together.
   const classified = displayedAnalysis !== null;
-  const hasSnow = pickerNames.some((name) => {
+  const hasSnow = addableNames.some((name) => {
     const addition = additionsByName.get(name);
     return addition?.basic_land === true && addition.snow === true;
   });
   const showSnow = hasSnow && snowCovered;
-  // A row with copies queued stays listed whatever the partition, so nothing
-  // queued is ever out of sight (or out of the batch).
+  // A row with copies already in the Deck stays listed across the snow filter,
+  // so existing Deck copies are always visible and decrementable.
   const visiblePickerNames = pickerNames.filter((name) => {
     const addition = additionsByName.get(name);
-    return (requestedLands[name] ?? 0) > 0
+    return deckCounts.has(name)
       || addition?.basic_land !== true || (addition.snow === true) === showSnow;
   });
   // "Add Lands" only once the engine has confirmed every authorized choice is a
   // land; while classification is pending, failed or unresolved for any name,
   // the picker may be adding a spell, so it says "Add Cards".
-  const offersNonlands = pickerNames.some((name) => additionsByName.get(name)?.land !== true);
+  const offersNonlands = addableNames.some((name) => additionsByName.get(name)?.land !== true);
   const pickerLabel = offersNonlands ? t("limitedDeck.addCards") : t("limitedDeck.addLands");
-  // The engine's capacity admits the queue in picker order: each name up to
-  // its own capacity, the whole batch up to the shared remaining capacity.
-  const remainingMaterialization = workspacePolicy?.remaining_materialization ?? 0;
-  const admittedQueue = (() => {
-    let shared = remainingMaterialization;
-    const admitted: Record<string, number> = {};
-    for (const name of pickerNames) {
-      const take = Math.min(requestedLands[name] ?? 0, additionCapacity(name), shared);
-      if (take > 0) admitted[name] = take;
-      shared -= take;
-    }
-    return admitted;
-  })();
-  const queueExceedsCapacity = pickerNames.some((name) => (requestedLands[name] ?? 0) > (admittedQueue[name] ?? 0));
-  const requestedLandTotal = pickerNames.reduce((sum, name) => sum + (requestedLands[name] ?? 0), 0);
-  // Capacity can shrink while the picker is open (Auto Lands, another seat's
-  // edit arriving, a repair): the queue is cut back to what is still admitted,
-  // visibly, rather than left to be refused on confirmation.
-  const admittedQueueKey = JSON.stringify(admittedQueue);
-  useEffect(() => {
-    if (!queueExceedsCapacity) return;
-    setRequestedLands(JSON.parse(admittedQueueKey) as Record<string, number>);
-    setPickerNotice("reduced");
-  }, [queueExceedsCapacity, admittedQueueKey]);
-  const pickerIncrementDisabled = (name: string) => requestedLandTotal >= remainingMaterialization
-    || (requestedLands[name] ?? 0) >= additionCapacity(name);
   const landColor = (name: string) => LAND_COLOR_CLASSES[name.replace(/^Snow-Covered /, "")] ?? "bg-neutral-300";
-  // The picker and the commander filler controls add through the same
-  // store operation. Only board geometry can clamp the engine's destination.
+  const rowManaColorIndices = (name: string): number[] => {
+    const manaColors = additionsByName.get(name)?.mana_colors
+      ?? landRows.find((row) => row.name === name)?.mana_colors;
+    if (!manaColors) return [];
+    return manaColors.flatMap((produces, index) => (produces ? [index] : []));
+  };
+  // Colored mana pip totals sit beside live Deck counts, so they read only the
+  // current workspace's analysis (`currentStatistics`), never a stale snapshot
+  // while the next answer is loading.
+  const rowPips = (name: string): ManaPip[] | null => {
+    if (currentStatistics === null) return null;
+    const indices = rowManaColorIndices(name);
+    if (indices.length === 0) return null;
+    return indices.map((index) => ({
+      index,
+      count: currentStatistics.color_pips[index] ?? 0,
+    }));
+  };
+  const hasColoredManaRows = visiblePickerNames.some((name) => rowManaColorIndices(name).length > 0);
+  const pipsPending = classified && deckAnalysisState.status === "pending" && hasColoredManaRows;
+  const showDialogPips = hasColoredManaRows && (currentStatistics !== null || pipsPending);
+  // The picker, rail steppers and commander filler controls add through the
+  // same store operation. Only board geometry can clamp the engine's destination.
   const addCard = (controller: LocalDeckBuilderController, name: string) => {
     const stack = preferences.deck.sort === "cmc"
       ? additionsByName.get(name)?.spell_stack : null;
@@ -1155,40 +1254,21 @@ function WorkspaceDeckBuilder({
       column: manaValueColumn(stack.column, preferences.deck.columnCount),
     });
   };
-  const handleAddLands = (close: () => void) => {
-    if (interactionLocked || editableController === null || requestedLandTotal === 0) return;
-    // Re-validated at confirmation: a queue the engine no longer admits in
-    // full is cut back and shown, not partly refused out of sight.
-    if (queueExceedsCapacity) {
-      setRequestedLands(admittedQueue);
-      setPickerNotice("reduced");
+  // Removes a virtual addition in the Deck before returning a drafted physical
+  // copy to the Pool.
+  const removeCard = (controller: LocalDeckBuilderController, name: string) => {
+    if (deckVirtualBasics.some((card) => card.name === name)) {
+      controller.onRemoveBasicLand(name);
       return;
     }
-    // Each addition re-reads the store's latest workspace and the engine's
-    // capacity on it. A refused copy stops the batch: what was not added stays
-    // queued and the picker stays open to say so.
-    const remaining: Record<string, number> = { ...requestedLands };
-    for (const name of pickerNames) {
-      while ((remaining[name] ?? 0) > 0) {
-        if (addCard(editableController, name) === false) {
-          setRequestedLands(remaining);
-          setPickerNotice("refused");
-          return;
-        }
-        remaining[name] -= 1;
-      }
-    }
-    setRequestedLands({});
-    setPickerNotice(null);
-    close();
+    const physical = deckCards.find((card) => card.name === name);
+    if (physical) handleWorkspaceChange(activateWorkspaceInstance(
+      workspace, pool, view.pool_groups, preferences, physical.instance_id,
+    ));
   };
 
   const basicLandIds = new Set(displayedAnalysis?.basic_land_ids ?? []);
-  const physicalBasics = deckCards.filter(({ instance_id }) => basicLandIds.has(instance_id));
-  const virtualBasics = deckVirtualBasics.filter(({ instanceId }) => basicLandIds.has(instanceId));
   const basicLandCount = displayedAnalysis?.basic_land_count ?? 0;
-  const landRows = displayedAnalysis?.sections.find((section) => section.kind === "lands")?.rows ?? [];
-  const phoneBasicCounts = new Map(landRows.filter((row) => row.land_kind === "basic").map((row) => [row.name, row.count]));
   // One stepper per basic: adds an authorized copy, and removes an added copy
   // before returning a drafted one to the Pool.
   const basicLandRow = (name: string, controller: LocalDeckBuilderController) => (
@@ -1196,16 +1276,7 @@ function WorkspaceDeckBuilder({
       locked={interactionLocked}
       incrementDisabled={additionCapacity(name) <= 0}
       onIncrement={() => addCard(controller, name)}
-      onDecrement={() => {
-        if (virtualBasics.some((card) => card.name === name)) {
-          controller.onRemoveBasicLand(name);
-          return;
-        }
-        const physical = physicalBasics.find((card) => card.name === name);
-        if (physical) handleWorkspaceChange(activateWorkspaceInstance(
-          workspace, pool, view.pool_groups, preferences, physical.instance_id,
-        ));
-      }}
+      onDecrement={() => removeCard(controller, name)}
     />
   );
   const phoneDeckSection = editableController && phoneBasicCounts.size > 0 && (
@@ -1220,7 +1291,7 @@ function WorkspaceDeckBuilder({
   // The engine's authorized basics, so each has a stepper even at zero copies;
   // snow basics join once the Deck holds one (the Add Lands picker offers them).
   const stepperBasicNames = [...new Set([
-    ...pickerNames.filter((name) => {
+    ...addableNames.filter((name) => {
       const addition = additionsByName.get(name);
       return addition?.basic_land === true && addition.snow !== true;
     }),
@@ -1319,37 +1390,42 @@ function WorkspaceDeckBuilder({
         const after = normalizeWorkspaceForBoardGeometry(next, pool, view.pool_groups, preferences);
         const installed = editableController.onWorkspaceTransaction(after, { view, workspace });
         if (installed === null) return;
-        setClearEntry({
+        setUndoEntry({
+          action: { kind: "clear", returned, removed },
           before: workspace,
           after: installed,
           view,
           preferences,
-          returned,
-          removed,
           commanders: [...commanders],
           commanderRevision: commanderUserRevision(),
         });
       }}
     >{t("limitedDeck.clearDeck")}</button>
   );
-  const clearFeedback = clearAccepted && (
+  const undoFeedback = undoAccepted && (
     <div role="status" className="flex flex-wrap items-center gap-2 text-xs text-fg-muted">
-      {clearEntry.returned > 0 && t("limitedDeck.returnedToPool", { count: clearEntry.returned })}
-      {clearEntry.removed > 0 && t("limitedDeck.removedAdditions", { count: clearEntry.removed })}
+      {undoEntry.action.kind === "clear" ? (
+        <>
+          {undoEntry.action.returned > 0 && t("limitedDeck.returnedToPool", { count: undoEntry.action.returned })}
+          {undoEntry.action.removed > 0 && t("limitedDeck.removedAdditions", { count: undoEntry.action.removed })}
+        </>
+      ) : (
+        t("limitedDeck.deckSuggested")
+      )}
       <button type="button" disabled={interactionLocked || editableController === null}
         className={menuButtonClass({ tone: "neutral", size: "xs" })}
         onClick={() => {
           if (editableController === null) return;
-          const entry = clearEntry;
+          const entry = undoEntry;
           const installed = editableController.onWorkspaceTransaction(entry.before, { view, workspace });
           // A refused Undo keeps its entry and the current designation.
           if (installed === null) return;
-          // CR 903.3: the designation Clear pruned comes back with the deck it
-          // designated -- unless the player has edited it since Clear.
+          // CR 903.3: the designation Clear or Suggest Deck pruned comes back
+          // with the deck it designated -- unless the player has edited it since.
           if (entry.commanderRevision === commanderUserRevision()) {
             restoreDesignation(entry.commanders, projectDeckNames(installed, pool));
           }
-          setClearEntry(null);
+          setUndoEntry(null);
         }}
       >{t("limitedDeck.undoClear")}</button>
     </div>
@@ -1359,7 +1435,7 @@ function WorkspaceDeckBuilder({
     <PopoverMenu
       ariaLabel={pickerLabel}
       variant="dialog"
-      menuWidthPx={288}
+      menuWidthPx={showDialogPips ? 320 : 288}
       renderTrigger={({ ref, open, toggle }) => (
         <button
           ref={ref}
@@ -1367,7 +1443,10 @@ function WorkspaceDeckBuilder({
           aria-expanded={open}
           disabled={interactionLocked}
           aria-haspopup="dialog"
-          onClick={toggle}
+          onClick={(event) => {
+            setPickerNotice(null);
+            toggle(event);
+          }}
           className={menuButtonClass({
             tone: "neutral",
             size: "xs",
@@ -1382,7 +1461,7 @@ function WorkspaceDeckBuilder({
         <div className="p-4">
           {pickerNotice !== null && (
             <p role="status" data-picker-queue-notice className="mb-3 text-xs text-amber-300/80">
-              {t(pickerNotice === "reduced" ? "limitedDeck.queueReduced" : "limitedDeck.queueRefused")}
+              {t("limitedDeck.addCardRefused")}
             </p>
           )}
           {!classified && !cardDataFailed && (
@@ -1390,66 +1469,75 @@ function WorkspaceDeckBuilder({
               {t("limitedDeck.cardDetailsPending")}
             </p>
           )}
+          {pipsPending && (
+            <p role="status" data-picker-pips-pending className="mb-3 text-xs text-white/55">
+              {t("limitedDeck.statisticsPending")}
+            </p>
+          )}
           {cardDataNotice && <div className="mb-3">{cardDataNotice}</div>}
+          {showDialogPips && (
+            <div className="mb-1.5 flex items-center gap-2 border-b border-white/10 pb-1 text-[0.68rem] font-semibold uppercase tracking-[0.12em] text-slate-500">
+              <span className="flex-1" />
+              <span className="w-10 shrink-0 text-right">{t("limitedDeck.pips")}</span>
+              <span className="w-[74px] shrink-0 text-center">{t("limitedDeck.inDeck")}</span>
+            </div>
+          )}
           <div className="flex flex-col gap-2">
             {visiblePickerNames.map((name) => (
               <LandRow
                 key={name}
                 name={name}
                 colorClass={landColor(name)}
-                count={requestedLands[name] ?? 0}
+                count={pickerCount(name)}
+                pips={rowPips(name)}
+                pipsPending={pipsPending}
+                showPipsColumn={showDialogPips}
                 locked={interactionLocked}
-                incrementDisabled={pickerIncrementDisabled(name)}
-                onDecrement={() => setRequestedLands((counts) => ({
-                  ...counts,
-                  [name]: Math.max(0, (counts[name] ?? 0) - 1),
-                }))}
-                onIncrement={() => setRequestedLands((counts) => ({
-                  ...counts,
-                  [name]: (counts[name] ?? 0) + 1,
-                }))}
+                incrementDisabled={additionCapacity(name) <= 0}
+                onDecrement={() => {
+                  if (editableController === null) return;
+                  setPickerNotice(null);
+                  removeCard(editableController, name);
+                }}
+                onIncrement={() => {
+                  if (editableController === null) return;
+                  if (addCard(editableController, name) === false) {
+                    setPickerNotice("refused");
+                  } else {
+                    setPickerNotice(null);
+                  }
+                }}
               />
             ))}
           </div>
-          <div className="mt-4 flex items-center justify-between gap-3">
-            {hasSnow && <label className="flex min-h-9 items-center gap-2 text-sm text-white/70">
-              <input
-                type="checkbox"
-                checked={showSnow}
-                // A display filter only: queued copies and notices stay as they are
-                // (a queued row stays listed in either partition).
-                onChange={(event) => setSnowCovered(event.target.checked)}
-                className="accent-jade"
-              />
-              {t("limitedDeck.snowCovered")}
-            </label>}
-            {suggestionsEnabled && editableController?.onAutoSuggestLands && (
-              <button
-                type="button"
-                onClick={handleSuggestLands}
-                disabled={interactionLocked}
-                className={menuButtonClass({
-                  tone: "neutral",
-                  size: "xs",
-                  className: compactTouchTarget ? "min-h-11" : undefined,
-                })}
-              >
-                {t("limitedDeck.autoLands")}
-              </button>
-            )}
-          </div>
+          {hasSnow && (
+            <div className="mt-4 flex items-center justify-between gap-3">
+              <label className="flex min-h-9 items-center gap-2 text-sm text-white/70">
+                <input
+                  type="checkbox"
+                  checked={showSnow}
+                  // A display filter only: cards already in the Deck stay listed
+                  // under either partition so they can always be decremented.
+                  onChange={(event) => setSnowCovered(event.target.checked)}
+                  className="accent-jade"
+                />
+                {t("limitedDeck.snowCovered")}
+              </label>
+            </div>
+          )}
           <button
             type="button"
-            disabled={interactionLocked || requestedLandTotal === 0}
-            onClick={() => handleAddLands(close)}
+            onClick={() => {
+              setPickerNotice(null);
+              close();
+            }}
             className={menuButtonClass({
-              tone: "emerald",
+              tone: "neutral",
               size: "sm",
-              disabled: requestedLandTotal === 0,
               className: "mt-3 w-full",
             })}
           >
-            {pickerLabel}
+            {t("limitedDeck.done")}
           </button>
         </div>
       )}
@@ -1459,12 +1547,27 @@ function WorkspaceDeckBuilder({
   const landControls = poolChangesEnabled ? (
     landPicker(pickerLabel, tabletLayout)
   ) : null;
+  const autoLandsVisible = suggestionsEnabled && editableController?.onAutoSuggestLands !== undefined;
+  const autoLandsControl = autoLandsVisible ? (
+    <button
+      type="button"
+      onClick={handleSuggestLands}
+      disabled={interactionLocked}
+      className={menuButtonClass({
+        tone: "neutral",
+        size: "xs",
+        className: (phoneLayout || tabletLayout) ? "min-h-11" : undefined,
+      })}
+    >
+      {t("limitedDeck.autoLands")}
+    </button>
+  ) : null;
   const suggestDeckVisible = editableController?.onAutoSuggestDeck !== undefined;
   const suggestDeckEnabled = suggestDeckVisible && !interactionLocked;
   const suggestDeckControl = suggestDeckVisible ? (
     <button
       type="button"
-      onClick={handleSuggestDeck}
+      onClick={() => void handleSuggestDeck()}
       disabled={!suggestDeckEnabled}
       className={menuButtonClass({
         tone: "emerald",
@@ -1502,6 +1605,23 @@ function WorkspaceDeckBuilder({
       )}
     </PopoverMenu>
   ) : null;
+  const hasDraftLog = (view.draft_log?.seats.length ?? 0) > 0;
+  const draftLogControl = hasDraftLog ? (
+    <button
+      type="button"
+      onClick={(event) => {
+        draftLogOpenerRef.current = event.currentTarget;
+        setDraftLogOpen(true);
+      }}
+      className={menuButtonClass({
+        tone: "neutral",
+        size: "xs",
+        className: responsiveLayout === "desktop" ? undefined : "min-h-11",
+      })}
+    >
+      {t("draftLog.openButton")}
+    </button>
+  ) : null;
   const exportControl = (
     <ExportDeckControl
       deck={exportableDeck}
@@ -1516,13 +1636,15 @@ function WorkspaceDeckBuilder({
   const desktopDeckControls = responsiveLayout === "desktop" ? (
     <div data-desktop-deck-controls className="flex flex-wrap items-center gap-1">
       {landControls}
+      {autoLandsControl}
       {deckStatsControl}
+      {draftLogControl}
       {exportControl}
       {suggestDeckControl}
       {clearControl}
       {cardDataNotice}
     </div>
-  ) : <>{landControls}{exportControl}{clearControl}{cardDataNotice}</>;
+  ) : <>{landControls}{autoLandsControl}{draftLogControl}{exportControl}{clearControl}{cardDataNotice}</>;
 
   const compactLandControls = landPicker(
     (phoneLayout || tabletLayout) ? pickerLabel : offersNonlands ? t("limitedDeck.cards") : t("limitedDeck.lands"),
@@ -1551,7 +1673,7 @@ function WorkspaceDeckBuilder({
   // curve and Submit in its dock.
   const listRailFooter = editableController && (
     <div data-list-rail-summary className="flex flex-col gap-2">
-      {tabletLayout && clearFeedback}
+      {tabletLandscapeLayout && undoFeedback}
       {!tabletLayout && (
         <ManaCurve curve={deckStatistics?.curve ?? null} unavailableLabel={statisticsLabel} colorDistribution={colorDistribution} presentation="compact" />
       )}
@@ -1612,7 +1734,7 @@ function WorkspaceDeckBuilder({
   // Tablet keeps its curve and Submit in its dock.
   const inspectorRailFooter = editableController && (
     <div data-inspector-rail-summary className="flex flex-col gap-2">
-      {tabletLayout && clearFeedback}
+      {tabletLandscapeLayout && undoFeedback}
       <span className="text-sm">
         <DeckStatus total={deckNames.length} breakdown={deckBreakdown} min={minDeckSize} readiness={readiness} compact />
       </span>
@@ -1636,8 +1758,8 @@ function WorkspaceDeckBuilder({
           <DeckTextList sections={[otherLandsSection]} disabled={interactionLocked} onCardHover={handleHover} />
         </div>
       )}
-      {/* Desktop shows the Clear feedback with the Deck board's controls. */}
-      {tabletLayout && clearFeedback}
+      {/* Desktop shows Undo feedback with the Deck board's controls; tablet-portrait keeps it in its dock. */}
+      {tabletLandscapeLayout && undoFeedback}
     </>
   );
   const submissionAlert = displayedSubmissionError && (
@@ -1664,14 +1786,14 @@ function WorkspaceDeckBuilder({
       interactionLocked={interactionLocked}
       dragController={dragController}
       deckControls={desktopDeckRail
-        ? <>{desktopDeckControls}{clearFeedback}{emptyDeckHint}</>
+        ? <>{desktopDeckControls}{undoFeedback}{emptyDeckHint}</>
         : desktopDeckControls}
-      compactDeckControls={<>{compactLandControls}{exportControl}</>}
+      compactDeckControls={<>{compactLandControls}{autoLandsControl}{draftLogControl}{exportControl}</>}
       responsiveLayout={responsiveLayout}
       responsiveContext="builder"
       fixedPool={!poolChangesEnabled}
       deckOnlyIds={deckOnlyIds}
-      phoneActions={<div className="flex flex-wrap gap-1 p-2">{suggestDeckControl}{compactLandControls}{clearControl}{exportControl}{clearFeedback}{cardDataNotice}</div>}
+      phoneActions={<div className="flex flex-wrap gap-1 p-2">{suggestDeckControl}{compactLandControls}{autoLandsControl}{draftLogControl}{clearControl}{exportControl}{undoFeedback}{cardDataNotice}</div>}
       phoneDeckBasicIds={basicLandIds}
       phoneDeckSection={phoneDeckSection}
       phoneAnalysis={(
@@ -1692,8 +1814,8 @@ function WorkspaceDeckBuilder({
       deckLandIdsPending={deckAnalysisState.status === "pending"}
       onDeckFocusFallback={requestDeckFocus}
       deckBoardStatus={<>
-        {/* Tablet keeps Submit in its dock; its Clear feedback has no rail to sit in. */}
-        {tabletLayout && clearFeedback}
+        {/* Tablet-landscape keeps Submit in its dock; its Undo feedback has no rail to sit in. */}
+        {tabletLandscapeLayout && undoFeedback}
         <span className="text-sm">
           <DeckStatus total={deckNames.length} breakdown={deckBreakdown} min={minDeckSize} readiness={readiness} compact />
         </span>
@@ -1704,7 +1826,7 @@ function WorkspaceDeckBuilder({
       )}
       deckSummary={<>
         {!desktopDeckRail && emptyDeckHint}
-        {!desktopDeckRail && clearFeedback}
+        {!desktopDeckRail && !tabletPortraitDeckBar && undoFeedback}
         {!tabletLayout && <ManaCurve curve={deckStatistics?.curve ?? null} unavailableLabel={statisticsLabel} colorDistribution={colorDistribution} presentation="compact" />}
         {!tabletPortraitDeckBar && <DeckStatus total={deckNames.length} breakdown={deckBreakdown} min={minDeckSize} readiness={readiness} />}
         {!tabletLayout && desktopSubmitControl}
@@ -1859,6 +1981,13 @@ function WorkspaceDeckBuilder({
           returnFocusRef={layoutSettingsButtonRef}
         />
       )}
+      {draftLogOpen && hasDraftLog && (
+        <DraftLogModal
+          view={view}
+          onClose={() => setDraftLogOpen(false)}
+          returnFocusRef={draftLogOpenerRef}
+        />
+      )}
       <HoverCardPreview
         // The Inspector shows the card in its panel instead of a floating preview.
         card={inspectorLayout ? null : hoveredCard}
@@ -1935,7 +2064,7 @@ function WorkspaceDeckBuilder({
                     <div data-tablet-landscape-builder-slot="suggest" className="min-w-0">
                       <button
                         type="button"
-                        onClick={handleSuggestDeck}
+                        onClick={() => void handleSuggestDeck()}
                         disabled={!suggestDeckEnabled}
                         className={menuButtonClass({
                           tone: "emerald",
@@ -1976,12 +2105,13 @@ function WorkspaceDeckBuilder({
                     <AverageManaCost mean={deckStatistics?.mean_mana_value ?? null} />
                   </section>
                 </div>
+                {undoFeedback && <div className="mt-2">{undoFeedback}</div>}
                 {submissionAlert && <div className="mt-2">{submissionAlert}</div>}
                 <div data-tablet-builder-actions className={`mt-2 grid ${suggestDeckVisible ? "grid-cols-2" : "grid-cols-1"} gap-2`}>
                   {suggestDeckVisible && (
                     <button
                       type="button"
-                      onClick={handleSuggestDeck}
+                      onClick={() => void handleSuggestDeck()}
                       disabled={!suggestDeckEnabled}
                       className={menuButtonClass({
                         tone: "emerald",
@@ -2084,7 +2214,7 @@ function WorkspaceDeckBuilder({
                   </section>
                 )}
                 <div className="flex flex-wrap gap-1">
-                  {suggestDeckControl}{compactLandControls}{clearControl}{exportControl}{clearFeedback}{cardDataNotice}
+                  {suggestDeckControl}{compactLandControls}{autoLandsControl}{draftLogControl}{clearControl}{exportControl}{undoFeedback}{cardDataNotice}
                 </div>
               </div>
             </section>
