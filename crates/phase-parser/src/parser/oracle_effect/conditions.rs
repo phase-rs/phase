@@ -50,10 +50,10 @@ use crate::types::ability::{
     AbilityDefinition, AbilityKind, AbilityUseTally, AdditionalCostOrigin, AttachCardinality,
     AttachSelection, CastManaObjectScope, CastManaSpentMetric, CastVariantPaid, CoinFlipFilter,
     CoinFlipResult, Comparator, ControllerRef, CostCategory, CountScope, DamageChannel,
-    DieResultFilter, DigSource, Duration, Effect, EffectOutcomeSignal, FilterProp, GuessOutcome,
-    LibraryPosition, ObjectScope, ParsedCondition, PlayerScope, PtStat, PtValueScope, QuantityExpr,
-    QuantityRef, SharedQuality, SpentColor, StaticCondition, TargetChoiceTiming, TargetFilter,
-    TargetSelectionMode, TypeFilter, TypedFilter,
+    DieResultFilter, DieResultTally, DigSource, Duration, Effect, EffectOutcomeSignal, FilterProp,
+    GuessOutcome, LibraryPosition, ObjectScope, ParsedCondition, PlayerScope, PtStat, PtValueScope,
+    QuantityExpr, QuantityRef, SharedQuality, SpentColor, StaticCondition, TargetChoiceTiming,
+    TargetFilter, TargetSelectionMode, TypeFilter, TypedFilter,
 };
 use crate::types::card_type::{CoreType, Supertype};
 use crate::types::counter::{CounterMatch, CounterType};
@@ -11174,7 +11174,8 @@ fn parse_die_result_condition(lower: &str) -> Option<AbilityCondition> {
         return Some(AbilityCondition::QuantityCheck {
             lhs: QuantityExpr::Ref {
                 qty: QuantityRef::DieResultCount {
-                    filter: DieResultFilter::Exact(vec![face]),
+                    filter: Some(DieResultFilter::Exact(vec![face])),
+                    tally: DieResultTally::EveryResult,
                 },
             },
             comparator: Comparator::EQ,
@@ -20845,7 +20846,8 @@ mod tests {
         let six_exactly_seven = Some(AbilityCondition::QuantityCheck {
             lhs: QuantityExpr::Ref {
                 qty: QuantityRef::DieResultCount {
-                    filter: crate::types::ability::DieResultFilter::Exact(vec![6]),
+                    filter: Some(DieResultFilter::Exact(vec![6])),
+                    tally: DieResultTally::EveryResult,
                 },
             },
             comparator: Comparator::EQ,
