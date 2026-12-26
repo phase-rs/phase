@@ -883,7 +883,6 @@ per-player target announcement.
 - Cryptolith Fragment
 - Curator's Ward
 - Curse of Shaken Faith
-- Cursed Scroll
 - Daredevil, Man Without Fear
 - Dawn Evangel
 - Dead Ringers
@@ -904,7 +903,6 @@ per-player target announcement.
 - Dimir Strandcatcher
 - Dire Tactics
 - District Mascot
-- Diviner's Lockbox
 - Domri, Chaos Bringer
 - Doom Foretold
 - Dose of Dawnglow
@@ -1085,7 +1083,6 @@ per-player target announcement.
 - Mad Dog
 - Maddening Hex
 - Magmatic Scorchwing
-- Magus of the Scroll
 - Malamet Battle Glyph
 - Malicious Invader
 - Manor Gargoyle
@@ -1103,7 +1100,6 @@ per-player target announcement.
 - Mighty Servant of Leuk-o
 - Mindstorm Crown
 - Minion of the Mighty
-- Mise
 - Mogg Salvage
 - Monk Class
 - Moria Scavenger
@@ -1590,7 +1586,6 @@ per-player target announcement.
 - Pact Weapon
 - Panther Habit
 - Pay Tribute to Me
-- Petra Sphinx
 - Petty Larceny
 - Phila, Unsealed
 - Pinchy McStingbutt
