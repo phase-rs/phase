@@ -24158,17 +24158,31 @@ fn try_parse_player_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefiniti
         return Some((TriggerMode::Drawn, def));
     }
 
-    // CR 701.26: "you tap an untapped creature an opponent controls"
-    for prefix in [
-        "whenever you tap an untapped creature an opponent controls",
-        "when you tap an untapped creature an opponent controls",
-    ] {
-        if lower == prefix {
+    // CR 701.26a + CR 603.2c: "whenever you tap an untapped <permanent>" and the
+    // batched "... one or more untapped <permanents>". `true` is the batched form.
+    fn parse_you_tap_trigger_line(i: &str) -> OracleResult<'_, (bool, &str)> {
+        preceded(
+            pair(alt((tag("whenever "), tag("when "))), tag("you tap ")),
+            pair(
+                alt((
+                    value(true, tag("one or more untapped ")),
+                    value(false, tag("an untapped ")),
+                )),
+                rest,
+            ),
+        )
+        .parse(i)
+    }
+    if let Ok((_, (batched, subject_text))) = parse_you_tap_trigger_line(lower) {
+        let (filter, remainder) = super::oracle_target::parse_target(subject_text);
+        // Only an untapped permanent can be tapped, so "untapped" adds nothing to
+        // the filter, which is read after the tap.
+        if remainder.trim().is_empty() && !matches!(filter, TargetFilter::Any) {
             let mut def = make_base();
             def.mode = TriggerMode::Taps;
-            def.valid_card = Some(TargetFilter::Typed(
-                TypedFilter::creature().controller(ControllerRef::Opponent),
-            ));
+            def.valid_card = Some(filter);
+            def.valid_target = Some(TargetFilter::Controller);
+            def.batched = batched;
             return Some((TriggerMode::Taps, def));
         }
     }

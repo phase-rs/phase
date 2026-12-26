@@ -5006,6 +5006,7 @@ mod tests {
 
         let tapped = || GameEvent::PermanentTapped {
             object_id: card,
+            player: None,
             caused_by: None,
             incarnation: None,
         };

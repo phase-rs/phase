@@ -1222,7 +1222,7 @@ pub(crate) fn energy_available_for_payment(
         .map_or(0, |payer| payer.energy.saturating_sub(held))
 }
 
-/// CR 701.26a: Tap `id` to pay a cost, honoring any `StaticMode::CantTap`
+/// CR 701.26a + CR 118.3: `payer` taps `id` to pay a cost, honoring any `StaticMode::CantTap`
 /// ("can't become tapped") restriction. Single authority for every cost-driven
 /// creature/permanent tap ({T} activation costs, convoke, crew, station, saddle,
 /// harmonize, tap-N additional costs, {T} mana abilities) so the restriction is
@@ -1237,6 +1237,7 @@ pub(crate) fn energy_available_for_payment(
 /// commit.
 pub(crate) fn tap_permanent_for_cost(
     state: &mut crate::types::game_state::GameState,
+    payer: PlayerId,
     id: ObjectId,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EngineError> {
@@ -1253,7 +1254,7 @@ pub(crate) fn tap_permanent_for_cost(
     )
     .map_err(|error| EngineError::InvalidAction(error.to_string()))?
     {
-        events.push(GameEvent::permanent_tapped(state, id, None));
+        events.push(GameEvent::permanent_tapped(state, id, Some(payer), None));
     }
     Ok(())
 }
@@ -6035,7 +6036,7 @@ mod tests {
         let mut state = crate::types::game_state::GameState::new_two_player(42);
         let restricted = creature_with_cant_tap(&mut state);
         let mut events = Vec::new();
-        let result = tap_permanent_for_cost(&mut state, restricted, &mut events);
+        let result = tap_permanent_for_cost(&mut state, PlayerId(0), restricted, &mut events);
         assert!(
             result.is_err(),
             "a can't-become-tapped creature can't pay a tap cost"
@@ -6068,7 +6069,7 @@ mod tests {
             .core_types
             .push(CoreType::Creature);
         let mut events = Vec::new();
-        assert!(tap_permanent_for_cost(&mut state, plain, &mut events).is_ok());
+        assert!(tap_permanent_for_cost(&mut state, PlayerId(0), plain, &mut events).is_ok());
         assert!(state.objects.get(&plain).unwrap().tapped);
         assert_eq!(events.len(), 1, "unrestricted tap emits PermanentTapped");
     }
@@ -6081,6 +6082,7 @@ mod tests {
         // CR 701.26a: an effect can't tap the creature — process_one_tap no-ops.
         crate::game::effects::tap_untap::process_one_tap(
             &mut state,
+            PlayerId(0),
             restricted,
             restricted,
             &mut events,

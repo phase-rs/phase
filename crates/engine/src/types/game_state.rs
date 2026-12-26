@@ -73836,6 +73836,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                     condition: None,
                     trigger_event: Some(GameEvent::PermanentTapped {
                         object_id: pyromancer,
+                        player: None,
                         caused_by: None,
                         incarnation: Some(incarnation),
                     }),
@@ -77485,6 +77486,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 draw_one(x),
                 Some(GameEvent::PermanentTapped {
                     object_id: x,
+                    player: None,
                     caused_by: None,
                     incarnation: Some(named),
                 }),
@@ -78471,6 +78473,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             let mut state = GameState::new_two_player(7);
             let tapped = GameEvent::PermanentTapped {
                 object_id: pyromancer,
+                player: None,
                 caused_by: None,
                 incarnation: Some(incarnation),
             };
@@ -78774,6 +78777,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                     ),
                     trigger_event: Some(GameEvent::PermanentTapped {
                         object_id: pyromancer,
+                        player: None,
                         caused_by: None,
                         incarnation: Some(incarnation),
                     }),
@@ -78848,6 +78852,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         unsettled.deferred_entry_events.push(ParkedEntry::pending(
             GameEvent::PermanentTapped {
                 object_id: ObjectId(50),
+                player: None,
                 caused_by: None,
                 incarnation: Some(3),
             },

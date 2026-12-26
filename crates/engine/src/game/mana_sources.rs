@@ -1408,7 +1408,12 @@ pub(crate) fn activate_mana_source_option_with_output(
         )
         .map_err(|error| EngineError::InvalidAction(error.to_string()))?;
         debug_assert!(tapped, "preflighted land tap must transition status");
-        events.push(GameEvent::permanent_tapped(state, option.object_id, None));
+        events.push(GameEvent::permanent_tapped(
+            state,
+            option.object_id,
+            Some(player),
+            None,
+        ));
         // CR 305.6 + CR 605.3: tapping a basic land for mana activates its
         // intrinsic mana ability; observe its triggers at that boundary. Its
         // activation cost is the intrinsic "{T}" (CR 305.6).

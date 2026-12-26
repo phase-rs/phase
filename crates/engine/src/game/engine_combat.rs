@@ -427,6 +427,11 @@ pub(super) fn apply_attack_enlist(
         return Ok(());
     };
     let snapshot = CostPaidObjectSnapshot::capture(obj, obj.snapshot_public_characteristics());
+    // CR 508.1g: the attacking creature's controller pays its optional costs.
+    let payer = state
+        .objects
+        .get(&attacker)
+        .map_or(obj.controller, |attacker| attacker.controller);
 
     // CR 508.1g + CR 702.154b + CR 701.26a: the enlisted creature is tapped to
     // pay an optional attack cost, so route it through the single tap-cost
@@ -435,7 +440,7 @@ pub(super) fn apply_attack_enlist(
     // which already excludes such creatures at the offer layer. Unlike the
     // attacker-declaration tap (CR 508.1f), this tap IS a cost and is not exempt.
     let tap_event_start = events.len();
-    crate::game::restrictions::tap_permanent_for_cost(state, tapped, events)?;
+    crate::game::restrictions::tap_permanent_for_cost(state, payer, tapped, events)?;
 
     let enlisted = GameEvent::CreatureEnlisted {
         attacker,

@@ -5932,6 +5932,7 @@ mod tests {
             } else {
                 GameEvent::PermanentTapped {
                     object_id: id,
+                    player: None,
                     caused_by: None,
                     incarnation: Some(state.objects[&id].incarnation),
                 }
@@ -6067,6 +6068,7 @@ mod tests {
             },
             GameEvent::PermanentTapped {
                 object_id: named,
+                player: None,
                 caused_by: None,
                 incarnation: Some(3),
             },
@@ -6387,6 +6389,7 @@ mod tests {
         // An event none of these functions has an object/amount arm for.
         let tapped = GameEvent::PermanentTapped {
             object_id: ObjectId(9),
+            player: None,
             caused_by: None,
             incarnation: None,
         };
@@ -6448,6 +6451,7 @@ mod tests {
         assert_eq!(
             resolve(&GameEvent::PermanentTapped {
                 object_id: ObjectId(9),
+                player: None,
                 caused_by: None,
                 incarnation: None,
             }),
