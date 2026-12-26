@@ -485,7 +485,9 @@ pub(super) fn try_parse_subject_predicate_ast(
         // permanent; see `SubjectPhraseAst::affected`. This is the arm that
         // matters — `ImperativeFallback` is the only predicate kind that applies
         // the subject filter, so it is the one that fails closed on `None`.
-        let mut application = parse_subject_application(&subject_text, ctx);
+        let mut application =
+            parse_attachment_host_possessor_sacrifice(&subject_text, &stripped, ctx)
+                .or_else(|| parse_subject_application(&subject_text, ctx));
         // CR 608.2d + CR 115.1: "target opponent may <action>" and the causative
         // "target opponent may have <you | ~> …" both make this clause optional
         // for the announced target opponent (CR 608.2d). The subject text alone
@@ -518,6 +520,52 @@ pub(super) fn try_parse_subject_predicate_ast(
     }
 
     None
+}
+
+/// CR 303.4b + CR 301.5f: "enchanted/equipped <type>'s controller sacrifices
+/// it". The host is the attached permanent, which is no target (CR 115.10a);
+/// its controller acts on it. Every other predicate declines.
+fn parse_attachment_host_possessor_sacrifice(
+    subject: &str,
+    predicate: &str,
+    ctx: &ParseContext,
+) -> Option<SubjectApplication> {
+    let predicate_lower = predicate.to_lowercase();
+    all_consuming((
+        alt((tag::<_, _, OracleError<'_>>("sacrifices"), tag("sacrifice"))),
+        tag(" "),
+        nom_primitives::parse_object_recipient_pronoun,
+        opt(tag(".")),
+    ))
+    .parse(predicate_lower.as_str())
+    .ok()?;
+    // The noun is split off first: `parse_target` reads "enchanted permanent's
+    // controller" whole, as a player.
+    let lower = subject.to_lowercase();
+    let (_, noun) = all_consuming(alt((
+        terminated(
+            take_until::<_, _, OracleError<'_>>("'s controller"),
+            tag("'s controller"),
+        ),
+        terminated(
+            take_until("\u{2019}s controller"),
+            tag("\u{2019}s controller"),
+        ),
+    )))
+    .parse(lower.as_str())
+    .ok()?;
+    let (host, remainder) =
+        parse_target_with_ctx(subject.get(..noun.len())?, &mut ctx.clone_throwaway());
+    (remainder.trim().is_empty() && host.contains_source_attachment_host()).then_some(
+        SubjectApplication {
+            affected: TargetFilter::ParentTargetController,
+            target: Some(host),
+            multi_target: None,
+            inherits_parent: false,
+            is_optional: false,
+            player_anaphor: None,
+        },
+    )
 }
 
 fn subject_predicate_ast_from_clause<F>(
@@ -3375,15 +3423,10 @@ pub(super) fn subject_player_antecedent(subject: &SubjectPhraseAst) -> Option<Co
 /// self-reference currency check the `SelfRef` arm of that same function
 /// applies. Pinning a possessive subject whose runtime referent degrades to
 /// that rung therefore converts a CR 400.7-correct no-op into an action on a
-/// source that left and returned under the same storage id. Measured: Reality
-/// Acid's "enchanted permanent's controller sacrifices it" reaches
-/// `ParentTargetController` through `parse_target`'s verbatim attached-host
-/// recognizer and the generic `subject_filter_application`, which stamp no
-/// discriminant, and its leaves-the-battlefield trigger pins nothing — so
-/// pinning it made an Aura blinked back in response get sacrificed, where the
-/// printed `SelfRef` subject had correctly found nothing. It is left on that
-/// guarded referent (an unchanged, pre-existing misparse) rather than moved
-/// onto an unguarded one. Basalt Golem is unaffected either way: its DELAYED
+/// source that left and returned under the same storage id. An attachment-host
+/// possessor ("enchanted permanent's controller sacrifices it") carries the host
+/// filter as its `target` instead of the discriminant; the host is bound and
+/// pinned at resolution, so it is admitted. Basalt Golem's DELAYED
 /// ability snapshots the blocker into `ability.targets`, so its referent is
 /// pin-checked against `ResolvedAbility::target_incarnations` — for a
 /// single-object pin the early return at `effects/sacrifice.rs`'s
@@ -3425,7 +3468,7 @@ pub(super) fn subject_player_antecedent(subject: &SubjectPhraseAst) -> Option<Co
 ///   predicate reads one variant instead of enumerating the rest.
 /// * Three routes print a possessor, or none, while stamping no discriminant,
 ///   and are excluded with it: the generic `subject_filter_application` route a
-///   `parse_target`-recognized possessor takes (Reality Acid, above), the
+///   `parse_target`-recognized possessor takes, the
 ///   "`<noun>'s controller or that player`" disjunct (Acorn Catapult), and the
 ///   attacking-player anaphor, which prints no possessor and reaches
 ///   `ParentTargetController` whenever no nearer player scope is live. The one
@@ -3464,6 +3507,15 @@ pub(super) fn subject_possessive_object_antecedent(
     }
     if subject.multi_target.is_some() {
         return None;
+    }
+    // CR 303.4b: a host possessor names the attached permanent itself.
+    if subject.affected == Some(TargetFilter::ParentTargetController)
+        && subject
+            .target
+            .as_ref()
+            .is_some_and(TargetFilter::contains_source_attachment_host)
+    {
+        return Some(TargetFilter::ParentTarget);
     }
     if !matches!(subject.player_anaphor, Some(PlayerAnaphor::ItsController)) {
         return None;
@@ -11139,7 +11191,7 @@ mod tests {
             ("their controller", true),
             ("that creature's controller", true),
             ("the permanent's controller", true),
-            // Reality Acid: prints a possessor, but its referent is UNPINNED.
+            // Prints a possessor, but this route carries no host to pin.
             ("enchanted permanent's controller", false),
             // Bare player anaphors: print no possessor at all.
             ("that player", false),
@@ -11177,6 +11229,17 @@ mod tests {
                 assert_eq!(antecedent, Some(TargetFilter::ParentTarget));
             }
         }
+        // With the host carried as the subject's object, the possessor is pinnable.
+        let host = parse_attachment_host_possessor_sacrifice(
+            "enchanted permanent's controller",
+            "sacrifice it",
+            &ParseContext::default(),
+        )
+        .expect("an attachment-host possessor");
+        assert_eq!(
+            subject_possessive_object_antecedent(&subject_phrase_ast(Some(host))),
+            Some(TargetFilter::ParentTarget)
+        );
     }
 
     /// CR 608.2c + CR 608.2k: the possessor of a PRINTED-possessive

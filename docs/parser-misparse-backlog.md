@@ -1554,7 +1554,6 @@ per-player target announcement.
 - Maze of Ith
 - Maze of Shadows
 - Memory Worm
-- Mercy Killing
 - Mind Carver
 - Mind Spiral
 - Mindshrieker
@@ -3530,7 +3529,6 @@ Crackling Emergence and Harmonious Emergence still need the destruction replacem
 - Protection of the Hekma
 - Protective Sphere
 - Pulmonic Sliver
-- Reality Acid
 - Reality Twist
 - Recommission
 - Reed Richards, Smartest Man
