@@ -11389,8 +11389,8 @@ fn carry_nested_clause_history(
 ///   * `linked_exile_return` (CR 607.2a) — CARRIED onto the identically-named field, so
 ///     `oracle::bind_linked_exile_returns` decides the return's binding wherever the branch
 ///     definition lands.
-///   * `head_text` — DROPPED: parser bookkeeping for the block-history guard, which
-///     has already run on the clause; it lowers to nothing.
+///   * `head_text` — DROPPED: parser bookkeeping for the recipient rewrites and the
+///     block-history guard, which have already run on the clause; it lowers to nothing.
 ///   * `unlowered_guard` — DELIBERATELY DROPPED. This is the SECOND fail-open path for a
 ///     deferred guard verdict, alongside the `parse_effect_chain` one named in
 ///     [`UnloweredGuard`]'s own doc. A clause whose leading guard did not lower arrives here
@@ -61721,10 +61721,33 @@ fn parse_effect_chain_ir_body(
         // coverage does not claim the ruling's timing.
         let where_x_referent_was_the_only_anaphor =
             has_anaphoric_reference(&text_lower) && !has_anaphoric_reference(&where_x_lower);
+        // CR 115.1 + CR 608.2c: a compound split's head owns only the text before " and "
+        // (`ParsedEffectClause::head_text`). When that text announces its own typed target,
+        // a pronoun in the continuation names THAT target ("tap target creature an opponent
+        // controls and put a stun counter on it": Snaremaster Sprite, Stunning Shot), so the
+        // rewrites below, which retarget the head, read the head's own text. A head that
+        // announces no target keeps the whole clause: a delayed trigger records empty head
+        // words, and its body's pronoun is still the announced creature ("Whenever you attack
+        // this turn, Jaya deals damage equal to the number of attacking creatures to that
+        // creature": Jaya, Fiery Negotiator).
+        // CR 601.2c + CR 702.174m: so does a head done only if an additional cost was paid
+        // ("If the gift was promised, tap target creature an opponent controls and put a
+        // stun counter on it": Mind Spiral). The spell needs that target only then, but the
+        // engine asks for it either way, so a typed head would ask a cast without the gift
+        // for a creature.
+        let gate = condition.as_ref().or(clause.condition.as_ref());
+        let recipient_text = clause
+            .head_text
+            .as_deref()
+            .filter(|head| {
+                explicit_typed_target_clause(&clause.effect, head)
+                    && !matches!(gate, Some(AbilityCondition::AdditionalCostPaid { .. }))
+            })
+            .unwrap_or(where_x_lower.as_str());
         // CR 608.2c: a block-history clause's partner belongs to a population. It never
         // names this clause's recipient, or Ride Down's grant would bind to the creature it
         // just destroyed instead of the attackers.
-        let recipient_anaphor_lower = strip_block_history_clauses(&where_x_lower);
+        let recipient_anaphor_lower = strip_block_history_clauses(recipient_text);
         let normalized_lower = normalized_text.to_lowercase();
         let reflexive_when_head = tag::<_, _, OracleError<'_>>("when ")
             .parse(normalized_lower.as_str())

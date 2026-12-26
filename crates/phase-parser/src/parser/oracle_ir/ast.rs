@@ -95,7 +95,8 @@ pub(crate) struct ParsedEffectClause {
     /// from its "and" continuation (`try_split_targeted_compound`), which is then its own
     /// `sub_ability` checked against its own text there. `None` when the clause's text is
     /// the head's alone. Parser bookkeeping for the block-history guard
-    /// (`instruction_drops_block_partner`); never lowered.
+    /// (`instruction_drops_block_partner`) and for the chunk loop's recipient rewrites,
+    /// which must not retarget a head by its continuation's pronoun; never lowered.
     #[serde(skip)]
     pub(crate) head_text: Option<String>,
     /// CR 611.2e + CR 608.2c: when this clause's continuous effect begins to apply to a
