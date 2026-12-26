@@ -33,9 +33,10 @@ import type { CardHoverInfo } from "../card/CardPreview";
 import { HoverCardPreview } from "../card/HoverCardPreview";
 import { ManaCurve } from "./ManaCurve";
 import { AverageManaCost, DeckStatistics } from "./DeckStatistics";
+import { DraftLogModal } from "./DraftLogModal";
 import { DraftWorkspace } from "./workspace/DraftWorkspace";
 import { DeckTextList, type DeckTextListRow, type DeckTextListSection } from "./workspace/DeckTextList";
-import { CardInspector, type InspectedCardInfo } from "./workspace/CardInspector";
+import { CardInspector } from "./workspace/CardInspector";
 import { PreferencesModal } from "../settings/PreferencesModal";
 import type { WorkspaceOrderingSnapshot } from "./workspace/usePoolOrdering";
 import { useDraftWorkspaceDrag } from "./workspace/useDraftWorkspaceDrag";
@@ -797,12 +798,14 @@ function WorkspaceDeckBuilder({
   const [hoveredCard, setHoveredCard] = useState<CardHoverInfo | null>(null);
   // The Inspector keeps the last card hovered or focused, so it never blinks
   // empty while the pointer crosses the gap between two cards.
-  const [inspectedCard, setInspectedCard] = useState<InspectedCardInfo | null>(null);
+  const [inspectedCard, setInspectedCard] = useState<CardHoverInfo | null>(null);
   const [inspectorTab, setInspectorTab] = useState<"deck" | "stats">("deck");
   const inspectorTabsId = useId();
   const [drawerOpen, setDrawerOpen] = useState(false);
   // The Settings popup, opened at its Deck builder section from a layout control.
   const [layoutSettingsOpen, setLayoutSettingsOpen] = useState(false);
+  const [draftLogOpen, setDraftLogOpen] = useState(false);
+  const draftLogOpenerRef = useRef<HTMLButtonElement | null>(null);
   // Whichever Settings button the builder shows: focus returns there when the
   // popup closes, even after a layout chosen in it moved the button.
   const layoutSettingsButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -1064,7 +1067,7 @@ function WorkspaceDeckBuilder({
     setLocalSubmissionError(null);
   }, [workspace]);
 
-  const handleHover = (info: InspectedCardInfo | null) => {
+  const handleHover = (info: CardHoverInfo | null) => {
     setHoveredCard(info);
     if (info !== null) setInspectedCard(info);
     onCardHover?.(info);
@@ -1502,6 +1505,23 @@ function WorkspaceDeckBuilder({
       )}
     </PopoverMenu>
   ) : null;
+  const hasDraftLog = (view.draft_log?.seats.length ?? 0) > 0;
+  const draftLogControl = hasDraftLog ? (
+    <button
+      type="button"
+      onClick={(event) => {
+        draftLogOpenerRef.current = event.currentTarget;
+        setDraftLogOpen(true);
+      }}
+      className={menuButtonClass({
+        tone: "neutral",
+        size: "xs",
+        className: responsiveLayout === "desktop" ? undefined : "min-h-11",
+      })}
+    >
+      {t("draftLog.openButton")}
+    </button>
+  ) : null;
   const exportControl = (
     <ExportDeckControl
       deck={exportableDeck}
@@ -1517,12 +1537,13 @@ function WorkspaceDeckBuilder({
     <div data-desktop-deck-controls className="flex flex-wrap items-center gap-1">
       {landControls}
       {deckStatsControl}
+      {draftLogControl}
       {exportControl}
       {suggestDeckControl}
       {clearControl}
       {cardDataNotice}
     </div>
-  ) : <>{landControls}{exportControl}{clearControl}{cardDataNotice}</>;
+  ) : <>{landControls}{draftLogControl}{exportControl}{clearControl}{cardDataNotice}</>;
 
   const compactLandControls = landPicker(
     (phoneLayout || tabletLayout) ? pickerLabel : offersNonlands ? t("limitedDeck.cards") : t("limitedDeck.lands"),
@@ -1666,12 +1687,12 @@ function WorkspaceDeckBuilder({
       deckControls={desktopDeckRail
         ? <>{desktopDeckControls}{clearFeedback}{emptyDeckHint}</>
         : desktopDeckControls}
-      compactDeckControls={<>{compactLandControls}{exportControl}</>}
+      compactDeckControls={<>{compactLandControls}{draftLogControl}{exportControl}</>}
       responsiveLayout={responsiveLayout}
       responsiveContext="builder"
       fixedPool={!poolChangesEnabled}
       deckOnlyIds={deckOnlyIds}
-      phoneActions={<div className="flex flex-wrap gap-1 p-2">{suggestDeckControl}{compactLandControls}{clearControl}{exportControl}{clearFeedback}{cardDataNotice}</div>}
+      phoneActions={<div className="flex flex-wrap gap-1 p-2">{suggestDeckControl}{compactLandControls}{draftLogControl}{clearControl}{exportControl}{clearFeedback}{cardDataNotice}</div>}
       phoneDeckBasicIds={basicLandIds}
       phoneDeckSection={phoneDeckSection}
       phoneAnalysis={(
@@ -1857,6 +1878,13 @@ function WorkspaceDeckBuilder({
           highlight="deck-builder"
           onClose={() => setLayoutSettingsOpen(false)}
           returnFocusRef={layoutSettingsButtonRef}
+        />
+      )}
+      {draftLogOpen && hasDraftLog && (
+        <DraftLogModal
+          view={view}
+          onClose={() => setDraftLogOpen(false)}
+          returnFocusRef={draftLogOpenerRef}
         />
       )}
       <HoverCardPreview
@@ -2084,7 +2112,7 @@ function WorkspaceDeckBuilder({
                   </section>
                 )}
                 <div className="flex flex-wrap gap-1">
-                  {suggestDeckControl}{compactLandControls}{clearControl}{exportControl}{clearFeedback}{cardDataNotice}
+                  {suggestDeckControl}{compactLandControls}{draftLogControl}{clearControl}{exportControl}{clearFeedback}{cardDataNotice}
                 </div>
               </div>
             </section>

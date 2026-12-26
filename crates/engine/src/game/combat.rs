@@ -12648,7 +12648,7 @@ fn ring_bearer_unblockable_by_greater_power(
 /// block-choice enumerator read it through `block_draft_slots`,
 /// `extra_block_limit` is its numeric form, and `block_capacities` publishes
 /// it as the prompt rows the published block-draft rooms are built from.
-fn block_capacity(state: &GameState, blocker: &GameObject) -> Option<u32> {
+pub fn block_capacity(state: &GameState, blocker: &GameObject) -> Option<u32> {
     let mut total: u32 = 1;
     // CR 702.26b + CR 604.1: `active_static_definitions` owns the gating.
     for sd in super::functioning_abilities::active_static_definitions(state, blocker) {

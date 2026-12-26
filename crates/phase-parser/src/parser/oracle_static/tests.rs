@@ -11278,9 +11278,71 @@ fn static_enchanted_creature_doesnt_untap_if_sleep_counter() {
     )
     .unwrap();
     assert_eq!(def.mode, StaticMode::CantUntap);
-    assert!(
-        def.condition.is_some(),
-        "if-clause must become a static condition"
+    // CR 502.3 + CR 611.3a: "it" is the enchanted creature (Venarian Gold).
+    assert_eq!(
+        def.condition,
+        Some(StaticCondition::RecipientHasCounters {
+            counters: CounterMatch::OfType(CounterType::Generic("sleep".to_string())),
+            minimum: 1,
+            maximum: None,
+        }),
+        "{def:?}"
+    );
+}
+
+/// CR 700.7 + CR 611.3a: "this Equipment" / "this Aura" (`~`) holds the counters
+/// itself, on the grant route (Gavel of the Righteous) and the untap route
+/// (Merseine, Cocoon).
+#[test]
+fn attached_static_counter_condition_on_self_reference_stays_on_source() {
+    for (line, kind, minimum) in [
+        (
+            "As long as ~ has four or more counters on it, equipped creature has double strike.",
+            CounterMatch::Any,
+            4,
+        ),
+        (
+            "Enchanted creature doesn't untap during its controller's untap step if ~ has a net counter on it.",
+            CounterMatch::OfType(CounterType::Generic("net".to_string())),
+            1,
+        ),
+        (
+            "Enchanted creature doesn't untap during your untap step if ~ has a pupa counter on it.",
+            CounterMatch::OfType(CounterType::Generic("pupa".to_string())),
+            1,
+        ),
+    ] {
+        let def = parse_static_line(line).expect(line);
+        assert_eq!(
+            def.condition,
+            Some(StaticCondition::HasCounters {
+                counters: kind,
+                minimum,
+                maximum: None,
+            }),
+            "{line}: {def:?}"
+        );
+    }
+}
+
+/// CR 700.7: the holder decision also reaches the `unless` split, under `Not`.
+/// Synthetic: no printed card has an attached "unless ~ has ... counter" rider;
+/// Gavel of the Righteous is the nearest.
+#[test]
+fn attached_unless_counter_condition_on_self_reference_stays_on_source() {
+    let def =
+        parse_static_line("Equipped creature gets +1/+1 unless ~ has a charge counter on it.")
+            .expect("unless form");
+    assert_eq!(
+        def.condition,
+        Some(StaticCondition::Not {
+            condition: Box::new(StaticCondition::HasCounters {
+                counters: CounterMatch::OfType(CounterType::Generic("charge".to_string())),
+                minimum: 1,
+                maximum: None,
+            }),
+        }),
+        "{def:?}"
     );
 }
 
@@ -25849,6 +25911,44 @@ fn creatures_you_control_that_are_enchanted() {
         }
         _ => panic!("expected Typed filter with enchanted property"),
     }
+}
+
+#[test]
+fn creatures_you_control_that_are_zombies_and_or_tokens() {
+    // CR 111.1 + CR 205.3m: On Wings of Gold restricts the anthem to creatures
+    // that are Zombies, tokens, or both.
+    let def = parse_static_line(
+        "Creatures you control that are Zombies and/or tokens get +1/+1 and have flying.",
+    )
+    .unwrap();
+    assert_eq!(def.mode, StaticMode::Continuous);
+    assert_eq!(
+        def.affected,
+        Some(TargetFilter::Or {
+            filters: vec![
+                TargetFilter::Typed(
+                    TypedFilter::creature()
+                        .subtype("Zombie".to_string())
+                        .controller(ControllerRef::You),
+                ),
+                TargetFilter::Typed(
+                    TypedFilter::creature()
+                        .controller(ControllerRef::You)
+                        .properties(vec![FilterProp::Token]),
+                ),
+            ],
+        })
+    );
+    assert_eq!(
+        def.modifications,
+        vec![
+            ContinuousModification::AddPower { value: 1 },
+            ContinuousModification::AddToughness { value: 1 },
+            ContinuousModification::AddKeyword {
+                keyword: Keyword::Flying,
+            },
+        ]
+    );
 }
 
 #[test]

@@ -20,7 +20,18 @@ const forest = {
 
 const LIBRARY = 10;
 
-function drawState(handSize: number, active: number, seats: number) {
+interface Box { left: number; top: number; width: number; height: number }
+interface TrailPoint extends Box { at: number }
+interface Flight {
+  /** The last place the flight painted before it handed over to the hand card. */
+  parked: Box;
+  /** The slot the flight was last aiming at before the hand committed the card. */
+  aimed: Box;
+  /** Whether the hand's row was still gliding sideways when that slot was first predicted. */
+  gliding: boolean;
+}
+
+function drawState(handSize: number, active: number, seats: number, inGraveyard = 0, phase = "Upkeep") {
   const objects: Record<number, unknown> = {};
   let next = 1;
   const add = (owner: number, zone: string) => {
@@ -40,10 +51,10 @@ function drawState(handSize: number, active: number, seats: number) {
     ...native.players[0], id,
     hand: Array.from({ length: id === active ? handSize : 2 }, () => add(id, "Hand")),
     library: Array.from({ length: LIBRARY }, () => add(id, "Library")),
-    graveyard: [],
+    graveyard: Array.from({ length: inGraveyard }, () => add(id, "Graveyard")),
   }));
   return {
-    ...native, rng_seed: 1, turn_number: 3 + active, active_player: active, phase: "Upkeep",
+    ...native, rng_seed: 1, turn_number: 3 + active, active_player: active, phase,
     players, seat_order: players.map(({ id }) => id), objects, battlefield: [], stack: [], exile: [], command_zone: [],
     ...(seats > 2 && {
       format_config: {
@@ -52,17 +63,6 @@ function drawState(handSize: number, active: number, seats: number) {
     }),
     next_object_id: next, priority_player: 0, waiting_for: { type: "Priority", data: { player: 0 } },
   };
-}
-
-interface Box { left: number; top: number; width: number; height: number }
-interface TrailPoint extends Box { at: number }
-interface Flight {
-  /** The last place the flight painted before it handed over to the hand card. */
-  parked: Box;
-  /** The slot the flight was last aiming at before the hand committed the card. */
-  aimed: Box;
-  /** Whether the hand's row was still gliding sideways when that slot was first predicted. */
-  gliding: boolean;
 }
 
 /** Records every flight from inside the page's own frames. */
@@ -108,7 +108,8 @@ function flightSteps(trail: readonly TrailPoint[], toggleAt: number) {
 }
 
 async function load(
-  page: Page, handSize: number, active: number, preferences: Record<string, unknown> = {}, seats = 2,
+  page: Page, handSize: number, active: number, preferences: Record<string, unknown> = {}, seats = 2, inGraveyard = 0,
+  phase = "Upkeep",
 ) {
   await page.route("**/card-data.json", (route) => route.fulfill({ json: { forest } }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
@@ -129,7 +130,7 @@ async function load(
   }, preferences);
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-  await page.getByRole("textbox").fill(JSON.stringify(drawState(handSize, active, seats)));
+  await page.getByRole("textbox").fill(JSON.stringify(drawState(handSize, active, seats, inGraveyard, phase)));
   await page.getByRole("button", { name: "Load", exact: true }).click();
   await page.mouse.move(10, 10);
 }
@@ -363,6 +364,566 @@ test("an opponent's draw flies nothing under reduced motion", async ({ page }) =
   const seen = await page.evaluate(() => (window as Window & { opponentDraw?: { flight: boolean } }).opponentDraw?.flight);
   expect(seen, "reduced motion shows no flight").toBe(false);
 });
+
+// The board column clips what reaches past it and must never scroll: once something has scrolled it, a player has no
+// way to scroll it back.
+/** The column and everything above it that is scrolled, as "tag left,top". */
+function scrolledBoxes(page: Page) {
+  return page.locator("[data-game-board-column]").evaluate((board) => {
+    const found: string[] = [];
+    for (let element: Element | null = board; element; element = element.parentElement) {
+      if (element.scrollLeft || element.scrollTop) found.push(`${element.tagName} ${element.scrollLeft},${element.scrollTop}`);
+    }
+    return found;
+  });
+}
+
+for (const [width, height] of [[1920, 1080], [1366, 768]] as const) {
+  for (const log of ["closed", "open"] as const) test(`the board never scrolls at ${width}x${height} with the log ${log}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await load(page, 7, 0, { logPanelLastChoice: log }, 3);
+    await expect(page.locator("[data-hand-card]")).toHaveCount(7);
+    const offenders: string[] = [];
+    const check = async (after: string) => {
+      const found = await scrolledBoxes(page);
+      if (found.length) offenders.push(`${after}: ${found.join("; ")}`);
+    };
+    const focusable = "button, [tabindex], a[href], input, select, [role=button]";
+    // By script, as a component that returns focus does.
+    offenders.push(...await page.evaluate((selector) => {
+      const column = document.querySelector<HTMLElement>("[data-game-board-column]")!;
+      const found: string[] = [];
+      for (const element of Array.from(document.querySelectorAll<HTMLElement>(selector))) {
+        element.focus();
+        for (let box: HTMLElement | null = column; box; box = box.parentElement) {
+          if (box.scrollLeft || box.scrollTop) found.push(`focus() ${element.getAttribute("data-testid") ?? element.textContent?.slice(0, 30)}: ${box.scrollLeft},${box.scrollTop}`);
+          box.scrollLeft = 0;
+          box.scrollTop = 0;
+        }
+      }
+      return found;
+    }, focusable));
+    // By keyboard, noting where the priority buttons' focus rings are drawn: all of each has to be on screen.
+    // Every visit is kept: a later, whole ring must not hide an earlier one that was cut off or could not be seen.
+    const rings: Record<string, { style: string; wide: boolean; colored: boolean; button: string; inside: boolean }[]> = {};
+    for (let press = 0; press < 60; press++) {
+      await page.keyboard.press("Tab");
+      await check(`Tab ${press + 1}`);
+      const ring = await page.evaluate(async () => {
+        const chip = document.activeElement;
+        const id = chip?.getAttribute("data-testid");
+        if (id !== "bar-mode-chip" && id !== "bar-manual") return null;
+        const face = chip!.querySelector("span[aria-hidden]")!;
+        // The ring fades in: it is read where it comes to rest.
+        await Promise.all(face.getAnimations().map((animation) => animation.finished));
+        const style = getComputedStyle(face);
+        const box = face.getBoundingClientRect();
+        const paint = document.createElement("canvas").getContext("2d")!;
+        paint.fillStyle = style.outlineColor;
+        paint.fillRect(0, 0, 1, 1);
+        // The row is zoomed, so the ring's reach is too.
+        const reach = (parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset)) * (box.height / (face as HTMLElement).offsetHeight);
+        const column = document.querySelector("[data-game-board-column]")!.getBoundingClientRect();
+        // The bar's row clips sideways.
+        const bar = chip!.closest("[data-hud-bar-content]")!;
+        const row = bar.getBoundingClientRect();
+        const inside = (clip: DOMRect, sideways: boolean, upright: boolean) =>
+          (!sideways || (box.left - reach >= clip.left && box.right + reach <= clip.right))
+          && (!upright || (box.top - reach >= clip.top && box.bottom + reach <= clip.bottom));
+        return {
+          id, style: style.outlineStyle, wide: parseFloat(style.outlineWidth) > 0, colored: paint.getImageData(0, 0, 1, 1).data[3] > 0,
+          button: getComputedStyle(chip!).outlineStyle,
+          inside: inside(column, true, true) && inside(row, true, getComputedStyle(bar).overflowY !== "visible"),
+        };
+      });
+      if (!ring) continue;
+      const { id, ...drawn } = ring;
+      (rings[id] ??= []).push(drawn);
+      await page.screenshot({ path: test.info().outputPath(id === "bar-mode-chip" ? "mode-ring.png" : "manual-ring.png") });
+    }
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    // Before any prompt covers it: is the button's icon all on screen, and does it take the pointer?
+    const iconUsable = await page.getByTestId("bar-mode-chip").evaluate((chip) => {
+      const box = chip.querySelector("span[aria-hidden]")!.getBoundingClientRect();
+      const column = document.querySelector("[data-game-board-column]")!.getBoundingClientRect();
+      const takes = (y: number) => chip.contains(document.elementFromPoint(box.left + box.width / 2, y));
+      return box.bottom <= column.bottom && takes(box.top + 2) && takes(box.bottom - 2);
+    });
+    await drawForTurn(page, "[data-hand-card]", 7);
+    await check("the drawn card");
+    // Passing on to cleanup with eight cards asks for a discard.
+    const prompt = page.getByRole("dialog", { name: /^Discard/ });
+    for (let pass = 0; pass < 20 && !(await prompt.isVisible()); pass++) {
+      await page.keyboard.press("Space");
+      await page.waitForTimeout(500);
+    }
+    // Soft, so that a turn that does not get there still reports what scrolled.
+    await expect.soft(prompt).toBeVisible();
+    await check("the discard prompt");
+    // Whatever else brings something into view, looked at after each call: a later one could scroll back.
+    offenders.push(...await page.locator("[data-game-board-column]").evaluate((board) => {
+      const found: string[] = [];
+      for (const element of Array.from(board.querySelectorAll("*"))) {
+        element.scrollIntoView({ block: "nearest", inline: "nearest" });
+        for (let box: Element | null = board; box; box = box.parentElement) {
+          if (box.scrollLeft || box.scrollTop) found.push(`scrollIntoView ${element.tagName}: ${box.scrollLeft},${box.scrollTop}`);
+          box.scrollLeft = 0;
+          box.scrollTop = 0;
+        }
+      }
+      return found;
+    }));
+    await page.locator("[data-game-board-column]").evaluate((board) => {
+      for (let element: Element | null = board; element; element = element.parentElement) element.scrollTo(9999, 9999);
+    });
+    await check("scrollTo");
+    expect(offenders.slice(0, 12)).toEqual([]);
+    await expect(page.locator("[data-game-board-column]")).toHaveCSS("overflow", "clip");
+    // Clipping must not cost the controls whose focus used to move the board: their icons' focus rings are on screen,
+    // and the mode button's icon takes the pointer. Only unseen margin reaches below the screen.
+    const drawn = { style: "solid", wide: true, colored: true, button: "none", inside: true };
+    expect(Object.keys(rings).sort()).toEqual(["bar-manual", "bar-mode-chip"]);
+    for (const visits of Object.values(rings)) expect(visits).toEqual(visits.map(() => drawn));
+    expect(iconUsable).toBe(true);
+  });
+}
+
+/** Tabs to "End turn" and reports whether all of it is inside the board column and takes the pointer. */
+async function tabToEndTurn(page: Page) {
+  const endTurn = page.getByRole("button", { name: /^End turn/ });
+  await expect(endTurn).toBeEnabled();
+  for (let press = 0; press < 80 && !(await endTurn.evaluate((element) => element === document.activeElement)); press++) {
+    await page.keyboard.press("Tab");
+  }
+  await expect(endTurn).toBeFocused();
+  return endTurn.evaluate((button) => {
+    const box = button.getBoundingClientRect();
+    const column = document.querySelector("[data-game-board-column]")!.getBoundingClientRect();
+    return {
+      inside: box.left >= column.left - 0.5 && box.right <= column.right + 0.5 && box.top >= column.top - 0.5 && box.bottom <= column.bottom + 0.5,
+      takesPointer: button.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)),
+    };
+  });
+}
+
+/** How far the widget in `zone` is drawn from its dock. */
+function offsetOf(page: Page, zone: string) {
+  return page.locator(`[data-flex-zone='${zone}']`).evaluate((widget) => {
+    const { transform } = getComputedStyle(widget);
+    const matrix = new DOMMatrixReadOnly(transform === "none" ? undefined : transform);
+    return { dx: Math.round(matrix.e), dy: Math.round(matrix.f) };
+  });
+}
+
+/** The widget's controls drawn outside the board column, by name. */
+function controlsOutside(page: Page, zone: string) {
+  return page.locator(`[data-flex-zone='${zone}']`).evaluate((widget) => {
+    const column = document.querySelector("[data-game-board-column]")!.getBoundingClientRect();
+    return Array.from(widget.querySelectorAll<HTMLElement>("button, a[href], input, select, [tabindex]:not([tabindex='-1']), [data-hud-plate]"))
+      .filter((control) => {
+        const box = control.getBoundingClientRect();
+        if (!box.width || !box.height || getComputedStyle(control).visibility === "hidden") return false;
+        return box.left < column.left - 0.5 || box.right > column.right + 0.5
+          || box.top < column.top - 0.5 || box.bottom > column.bottom + 0.5;
+      })
+      .map((control) => control.getAttribute("aria-label") ?? control.textContent?.trim().slice(0, 30) ?? control.tagName);
+  });
+}
+
+/** How far the widget's rightmost control stands from the board column's right edge. */
+function rightGap(page: Page, zone: string) {
+  return page.locator(`[data-flex-zone='${zone}']`).evaluate((widget) => {
+    const column = document.querySelector("[data-game-board-column]")!.getBoundingClientRect();
+    const controls = widget.querySelectorAll<HTMLElement>("button, a[href], input, select, [tabindex]:not([tabindex='-1']), [data-hud-plate]");
+    return column.right - Math.max(...Array.from(controls, (control) => control.getBoundingClientRect())
+      .filter((box) => box.width && box.height).map((box) => box.right));
+  });
+}
+
+/** The zoom an element is drawn at: the product of CSS `zoom` over it and its ancestors. */
+function drawnZoom(page: Page, selector: string) {
+  return page.locator(selector).evaluate((node) => {
+    let zoom = 1;
+    for (let at: Element | null = node; at; at = at.parentElement) zoom *= Number(getComputedStyle(at).zoom) || 1;
+    return zoom;
+  });
+}
+
+/** The rail's phone controls by accessible name: each inside the board column, taking the pointer at its centre, and reached by Tab. */
+async function expectRailControlsUsable(page: Page, covered?: string) {
+  for (const [name, label] of [
+    ["Priority mode", "Priority control: Full control"],
+    ["Manual mana", "Manual"],
+    ["End turn", /^End turn/],
+  ] as const) {
+    const control = typeof label === "string"
+      ? page.getByRole("button", { name: label, exact: true })
+      : page.getByRole("button", { name: label });
+    await expect(control, `${name} is enabled`).toBeEnabled();
+    for (let press = 0; press < 100 && !(await control.evaluate((element) => element === document.activeElement)); press++) {
+      await page.keyboard.press("Tab");
+    }
+    await expect(control, `${name} is reached by Tab`).toBeFocused();
+    expect(await control.evaluate((button) => {
+      const box = button.getBoundingClientRect();
+      const column = document.querySelector("[data-game-board-column]")!.getBoundingClientRect();
+      return {
+        inside: box.left >= column.left - 0.5 && box.right <= column.right + 0.5
+          && box.top >= column.top - 0.5 && box.bottom <= column.bottom + 0.5,
+        takesPointer: button.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)),
+      };
+    }), `${name} is inside the board and takes the pointer`).toEqual({ inside: true, takesPointer: name !== covered });
+  }
+}
+
+const seen = { inside: true, takesPointer: true };
+
+test("a rail dragged to the bottom edge and saved keeps End turn on the board", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await load(page, 7, 0);
+  await page.getByRole("button", { name: "Game menu", exact: true }).click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+  await settings.getByRole("button", { name: "Visual", exact: true }).click();
+  await settings.getByRole("button", { name: "Customize layout…", exact: true }).click();
+  await expect(settings).toHaveCount(0);
+
+  // Grabbed near its top and let go at the bottom edge, which would leave only a strip of it on screen.
+  const controls = (await page.locator("[data-mobile-action-right]").boundingBox())!;
+  const start = { x: controls.x + controls.width / 2, y: controls.y + 8 };
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move(start.x, (start.y + 1079) / 2, { steps: 6 });
+  await page.mouse.move(start.x, 1079, { steps: 6 });
+  await page.mouse.up();
+  await page.getByRole("button", { name: "Done", exact: true }).click();
+  // The drag happened, and what was saved is where the rail stands.
+  const saved = await page.evaluate(() => JSON.parse(localStorage.getItem("phase-preferences")!).state.flexLayout.widgets.actionRail);
+  expect(saved.dy).toBeGreaterThan(0);
+  await expect.poll(() => offsetOf(page, "actionRail")).toEqual(saved);
+
+  expect(await tabToEndTurn(page)).toEqual(seen);
+  expect(await scrolledBoxes(page)).toEqual([]);
+});
+
+// A place saved on another screen: far below, far above, and one that fits, which must not be moved.
+for (const [name, width, height, seats, touch] of [
+  ["a split table", 1920, 1080, 3, false],
+  ["a smaller window", 1366, 768, 2, false],
+  ["a narrow window", 900, 700, 2, false],
+  ["a phone held upright", 390, 844, 2, true],
+  ["a phone held sideways", 844, 390, 2, true],
+] as const) {
+  test.describe(name, () => {
+    test.use({ hasTouch: touch, isMobile: touch });
+    for (const dy of [900, -2000]) test(`a rail saved ${dy} px from its dock keeps End turn on the board`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      await load(page, 7, 0, { flexLayout: { widgets: { actionRail: { dx: 0, dy } } } }, seats);
+      expect(await tabToEndTurn(page)).toEqual(seen);
+      expect(await scrolledBoxes(page)).toEqual([]);
+    });
+  });
+}
+
+test("a rail saved inside the board stays where it was saved", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await load(page, 7, 0, { flexLayout: { widgets: { actionRail: { dx: -300, dy: -200 } } } });
+  await expect(page.getByRole("button", { name: /^End turn/ })).toBeEnabled();
+  await expect.poll(() => offsetOf(page, "actionRail")).toEqual({ dx: -300, dy: -200 });
+});
+
+/** Each mobile action cluster's visible buttons, and any that are off the board or miss the pointer. */
+function railButtonFaults(page: Page) {
+  return page.evaluate(() => {
+    const column = document.querySelector("[data-game-board-column]")!.getBoundingClientRect();
+    return ["[data-mobile-action-left]", "[data-mobile-action-right]"].map((selector) => {
+      const group = document.querySelector(selector);
+      const visible = (group ? Array.from(group.querySelectorAll<HTMLElement>("button")) : []).filter((button) => {
+        const box = button.getBoundingClientRect();
+        return box.width > 0 && box.height > 0 && getComputedStyle(button).visibility !== "hidden";
+      });
+      const faults = visible.flatMap((button) => {
+        const box = button.getBoundingClientRect();
+        const name = (button.getAttribute("aria-label") ?? button.textContent ?? "").trim().replace(/\s+/g, " ").slice(0, 40);
+        const inside = box.left >= column.left - 0.5 && box.right <= column.right + 0.5
+          && box.top >= column.top - 0.5 && box.bottom <= column.bottom + 0.5;
+        if (!inside) return [`${name}: off the board`];
+        const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+        return hit && button.contains(hit) ? [] : [`${name}: misses the pointer`];
+      });
+      return { selector, count: visible.length, faults };
+    });
+  });
+}
+
+async function expectRailButtonsOnBoard(
+  page: Page, needed = ["[data-mobile-action-left]", "[data-mobile-action-right]"], known: string[] = [],
+) {
+  // The board appears some time after the load; the check below reads it.
+  await expect(page.getByRole("button", { name: /^End turn/ })).toBeEnabled();
+  await expect.poll(async () => {
+    const groups = await railButtonFaults(page);
+    return {
+      missing: groups.filter((group) => needed.includes(group.selector) && group.count === 0).map((group) => group.selector),
+      faults: groups.flatMap((group) => group.faults.map((fault) => `${group.selector} ${fault}`)),
+    };
+  }).toEqual({ missing: [], faults: known });
+}
+
+test.describe("an enlarged rail on a phone", () => {
+  test.use({ hasTouch: true, isMobile: true });
+  const steps = [["default step", "Upkeep"], ["End Combat step", "EndCombat"]] as const;
+  for (const [width, height] of [[390, 844], [320, 700]] as const) {
+    for (const [step, phase] of steps) test(`scale 2 at ${width}x${height} in the ${step} keeps the rail on the board`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      await load(page, 7, 0, { flexLayout: { scales: { actionRail: 2 } } }, 2, 0, phase);
+      // One known case, the same as at 1x on main: 320 px wide in End Combat, the action panel covers
+      // Manual mana's centre. It is asserted as covered, so this fails once that is fixed.
+      const covered = width === 320 && phase === "EndCombat";
+      const usable = async () => {
+        await expectRailButtonsOnBoard(page, undefined, covered ? ["[data-mobile-action-left] Manual: misses the pointer"] : []);
+        await expectRailControlsUsable(page, covered ? "Manual mana" : undefined);
+      };
+      await usable();
+      expect(await scrolledBoxes(page)).toEqual([]);
+
+      await page.getByRole("button", { name: "Game menu", exact: true }).click();
+      await page.getByRole("button", { name: "Settings", exact: true }).click();
+      const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+      await settings.getByRole("button", { name: "Visual", exact: true }).click();
+      await settings.getByRole("button", { name: "Customize layout…", exact: true }).click();
+      await expect(settings).toHaveCount(0);
+      // The rail's own left padding is clear of both groups; +300px stays inside even 320px wide.
+      const rail = (await page.locator("[data-flex-zone='actionRail']").boundingBox())!;
+      const start = { x: rail.x + 8, y: rail.y + rail.height / 2 };
+      await page.mouse.move(start.x, start.y);
+      await page.mouse.down();
+      await page.mouse.move(start.x + 150, start.y, { steps: 6 });
+      await page.mouse.move(start.x + 300, start.y, { steps: 6 });
+      // The drag followed the pointer; a release snaps home (dx 0) and clears the saved offset.
+      await expect.poll(async () => (await offsetOf(page, "actionRail")).dx, { message: "the drag moved the rail" }).not.toBe(0);
+      await page.mouse.up();
+      await page.getByRole("button", { name: "Done", exact: true }).click();
+      await expect(page.getByRole("button", { name: "Done", exact: true })).toHaveCount(0);
+
+      await usable();
+      expect(await scrolledBoxes(page)).toEqual([]);
+      const saved = await page.evaluate(() =>
+        JSON.parse(localStorage.getItem("phase-preferences")!).state.flexLayout.scales.actionRail);
+      expect(saved).toBe(2);
+    });
+  }
+
+  for (const [step, phase] of steps) test(`scale 2 at 568x320 sideways in the ${step} keeps the rail buttons on the board`, async ({ page }) => {
+    await page.setViewportSize({ width: 568, height: 320 });
+    await load(page, 7, 0, { flexLayout: { scales: { actionRail: 2 } } }, 2, 0, phase);
+    await expectRailButtonsOnBoard(page, ["[data-mobile-action-right]"]);
+    expect(await scrolledBoxes(page)).toEqual([]);
+  });
+
+  test("scale 2 at 390x844 keeps its enlarged rail when the phone turns to a wider portrait", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await load(page, 7, 0, { flexLayout: { scales: { actionRail: 2 } } }, 2);
+    await expect(page.getByRole("button", { name: /^End turn/ })).toBeEnabled();
+    await page.setViewportSize({ width: 768, height: 1024 });
+    await expect.poll(() => page.locator("[data-flex-zone='actionRail']").evaluate((rail) => {
+      const { transform } = getComputedStyle(rail);
+      return new DOMMatrixReadOnly(transform === "none" ? undefined : transform).a;
+    })).toBeGreaterThan(1.05);
+    await expectRailButtonsOnBoard(page);
+    expect(await scrolledBoxes(page)).toEqual([]);
+    const saved = await page.evaluate(() =>
+      JSON.parse(localStorage.getItem("phase-preferences")!).state.flexLayout.scales.actionRail);
+    expect(saved).toBe(2);
+  });
+});
+
+test("a player's piles dragged past the bottom-left corner saves where it stands", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await load(page, 7, 0, {}, 2, 1);
+  await page.getByRole("button", { name: "Game menu", exact: true }).click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+  await settings.getByRole("button", { name: "Visual", exact: true }).click();
+  await settings.getByRole("button", { name: "Customize layout…", exact: true }).click();
+  await expect(settings).toHaveCount(0);
+
+  const piles = page.locator("[data-flex-zone='playerPiles']");
+  const button = (await piles.locator("button:enabled").first().boundingBox())!;
+  const from = { x: button.x + button.width / 2, y: button.y + button.height / 2 };
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(from.x / 2, (from.y + 1079) / 2, { steps: 6 });
+  await page.mouse.move(0, 1079, { steps: 6 });
+  await page.mouse.up();
+  await page.getByRole("button", { name: "Done", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Done", exact: true })).toHaveCount(0);
+
+  await expect.poll(async () => {
+    const stored = await page.evaluate(() =>
+      JSON.parse(localStorage.getItem("phase-preferences")!).state.flexLayout.widgets.playerPiles as { dx: number; dy: number } | undefined);
+    if (!stored) return false;
+    const drawn = await offsetOf(page, "playerPiles");
+    return stored.dx === drawn.dx && stored.dy === drawn.dy;
+  }).toBe(true);
+  await expect.poll(() => piles.locator("button").evaluateAll((buttons) => {
+    const column = document.querySelector("[data-game-board-column]")!.getBoundingClientRect();
+    return buttons.every((button) => {
+      const box = button.getBoundingClientRect();
+      if (!box.width || !box.height || getComputedStyle(button).visibility === "hidden") return true;
+      return box.left >= column.left - 0.5 && box.right <= column.right + 0.5
+        && box.top >= column.top - 0.5 && box.bottom <= column.bottom + 0.5;
+    });
+  })).toBe(true);
+});
+
+// The viewer's seat in a split layout is drawn below 1x when its cards do not fit. No board holds that zoom
+// still, so these set the same CSS zoom on the same element themselves.
+const SEAT = '[data-testid="player-area-0"] > div:has([data-flex-zone="playerHud"])';
+const split = (dx: number) => ({
+  multiplayerBoardLayout: "split", multiplayerSplitLayoutNudgeDismissed: true,
+  flexLayout: { widgets: { playerHud: { dx, dy: 0 } } },
+});
+
+async function expectHudAtRightEdge(page: Page) {
+  // At the edge, neither short of it nor past it: limits worked out in screen pixels, or left over from 1x, leave a gap.
+  // The zoom is read in the same frame as the gap, so a zoom lost in between cannot pass.
+  await expect.poll(async () => {
+    const zoom = await drawnZoom(page, "[data-flex-zone='playerHud']");
+    const gap = await rightGap(page, "playerHud");
+    const outside = await controlsOutside(page, "playerHud");
+    return { zoomed: zoom < 0.95, atEdge: Math.abs(gap) <= 2, outside };
+  }).toEqual({ zoomed: true, atEdge: true, outside: [] });
+}
+
+async function zoomSeatFromTheStart(page: Page) {
+  await page.addInitScript((selector) => {
+    addEventListener("DOMContentLoaded", () => {
+      const style = document.createElement("style");
+      style.textContent = `${selector} { zoom: 0.6 !important; }`;
+      document.head.append(style);
+    });
+  }, SEAT);
+}
+
+test("a HUD saved far off a seat drawn below 1x is restored at the board's edge", async ({ page }) => {
+  await zoomSeatFromTheStart(page);
+  await page.setViewportSize({ width: 768, height: 1024 });
+  await load(page, 7, 0, split(2500), 4);
+  await expect(page.locator("[data-flex-zone='playerHud'] [data-hud-plate]")).toBeVisible();
+  await expectHudAtRightEdge(page);
+});
+
+test("a HUD dropped past the edge of a seat drawn below 1x saves where it then stands", async ({ page }) => {
+  await zoomSeatFromTheStart(page);
+  await page.setViewportSize({ width: 768, height: 1024 });
+  await load(page, 7, 0, split(0), 4);
+  const plate = page.locator("[data-flex-zone='playerHud'] [data-hud-plate]");
+  await expect(plate).toBeVisible();
+  await expect.poll(() => drawnZoom(page, "[data-flex-zone='playerHud']")).toBeLessThan(0.95);
+  await page.getByRole("button", { name: "Game menu", exact: true }).click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+  await settings.getByRole("button", { name: "Visual", exact: true }).click();
+  await settings.getByRole("button", { name: "Customize layout…", exact: true }).click();
+  await expect(settings).toHaveCount(0);
+  // A drag below 1x travels less than the pointer, so it takes several to pass the edge.
+  for (let drag = 0; drag < 3; drag++) {
+    const box = (await plate.boundingBox())!;
+    const start = { x: box.x + 10, y: box.y + box.height / 2 };
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    await page.mouse.move((start.x + 767) / 2, start.y, { steps: 6 });
+    await page.mouse.move(767, start.y, { steps: 6 });
+    await page.mouse.up();
+  }
+  await page.getByRole("button", { name: "Done", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Done", exact: true })).toHaveCount(0);
+  await expectHudAtRightEdge(page);
+  await expect.poll(async () => {
+    const stored = await page.evaluate(() =>
+      JSON.parse(localStorage.getItem("phase-preferences")!).state.flexLayout.widgets.playerHud as { dx: number; dy: number });
+    const drawn = await offsetOf(page, "playerHud");
+    return stored.dx === drawn.dx && stored.dy === drawn.dy;
+  }).toBe(true);
+});
+
+test("a HUD at the edge is fitted again when its seat's zoom changes", async ({ page }) => {
+  await page.setViewportSize({ width: 768, height: 1024 });
+  await load(page, 7, 0, split(2500), 4);
+  await expect(page.locator("[data-flex-zone='playerHud'] [data-hud-plate]")).toBeVisible();
+  await expect.poll(() => rightGap(page, "playerHud")).toBeLessThanOrEqual(2);
+  // Held by a stylesheet the seat's own fitting cannot override; the inline write is the one the app makes.
+  await page.addStyleTag({ content: `${SEAT} { zoom: 0.6 !important; }` });
+  await page.locator(SEAT).evaluate((seat) => { seat.style.zoom = "0.6"; });
+  await expectHudAtRightEdge(page);
+});
+
+// The other widgets that can be moved and hold buttons. (The stack panel has limits of its own.)
+const hudAt = (table: "oneVsOne" | "multiplayer", offset: object) => ({ opponentHudByTableSize: { [table]: offset } });
+for (const widget of [
+  { name: "the player's piles", zone: "playerPiles", width: 1920, seats: 2, at: (offset: object) => ({ widgets: { playerPiles: offset } }), off: { dx: -900, dy: -2000 }, within: { dx: 60, dy: -60 }, dockMoves: "[data-flex-zone='playerPiles']" },
+  { name: "the opponent's piles", zone: "opponentPiles", width: 1920, seats: 2, at: (offset: object) => ({ widgets: { opponentPiles: offset } }), off: { dx: 900, dy: 2000 }, within: { dx: -60, dy: 60 } },
+  { name: "the opponent's HUD", zone: "opponentHud", width: 1920, seats: 2, at: (offset: object) => hudAt("oneVsOne", offset), off: { dx: 2500, dy: 0 }, within: { dx: 60, dy: 40 }, plate: true },
+  { name: "the opponents' tabs", zone: "opponentHud", width: 1920, seats: 3, at: (offset: object) => hudAt("multiplayer", offset), off: { dx: 2500, dy: 1500 }, within: { dx: 0, dy: 40 } },
+  { name: "the stacked player HUD", zone: "playerHud", width: 900, seats: 2, at: (offset: object) => ({ widgets: { playerHud: offset } }), off: { dx: 2500, dy: 900 }, within: { dx: 0, dy: -40 }, plate: true },
+]) {
+  test.describe(widget.name, () => {
+    const open = async (page: Page, preferences: Record<string, unknown>) => {
+      await page.setViewportSize({ width: widget.width, height: widget.width === 900 ? 700 : 1080 });
+      await load(page, 7, 0, { multiplayerBoardLayout: "focused", ...preferences }, widget.seats, 1);
+      await expect(page.locator("[data-hand-card]")).toHaveCount(7);
+    };
+
+    // An idle plate is no button yet (it is one when its player can be targeted): it is checked itself.
+    if (widget.plate) test("saved off the screen, has its plate on the board", async ({ page }) => {
+      await open(page, { flexLayout: widget.at(widget.off) });
+      const plate = page.locator(`[data-flex-zone='${widget.zone}'] [data-hud-plate]`);
+      await expect.poll(() => plate.evaluate((element) => {
+        const box = element.getBoundingClientRect();
+        const column = document.querySelector("[data-game-board-column]")!.getBoundingClientRect();
+        return box.left >= column.left - 1 && box.right <= column.right + 1 && box.top >= column.top - 1 && box.bottom <= column.bottom + 1;
+      })).toBe(true);
+    });
+    else test("saved off the screen, has the button Tab reaches on the board", async ({ page }) => {
+      await open(page, { flexLayout: widget.at(widget.off) });
+      const inZone = () => page.evaluate((zone) => {
+        const focused = document.activeElement;
+        if (!focused?.closest(`[data-flex-zone='${zone}']`)) return null;
+        const box = focused.getBoundingClientRect();
+        const column = document.querySelector("[data-game-board-column]")!.getBoundingClientRect();
+        return box.left >= column.left - 1 && box.right <= column.right + 1 && box.top >= column.top - 1 && box.bottom <= column.bottom + 1;
+      }, widget.zone);
+      let reached: boolean | null = null;
+      for (let press = 0; press < 80 && reached === null; press++) {
+        await page.keyboard.press("Tab");
+        reached = await inZone();
+      }
+      expect(reached).toBe(true);
+      expect(await scrolledBoxes(page)).toEqual([]);
+      if (!widget.dockMoves) return;
+      // A widget's dock can move during play with nothing resizing (a HUD's row): focus entering it fits it again.
+      await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+      await page.addStyleTag({ content: `${widget.dockMoves} { translate: 0 -200px; }` });
+      reached = null;
+      for (let press = 0; press < 80 && reached === null; press++) {
+        await page.keyboard.press("Tab");
+        reached = await inZone() === null ? null : true;
+      }
+      await expect.poll(inZone).toBe(true);
+    });
+
+    test("saved on the board, stays exactly there", async ({ page }) => {
+      await open(page, { flexLayout: widget.at(widget.within) });
+      await expect.poll(() => offsetOf(page, widget.zone)).toEqual(widget.within);
+    });
+
+    test("never moved, stays docked", async ({ page }) => {
+      await open(page, {});
+      await expect.poll(() => offsetOf(page, widget.zone)).toEqual({ dx: 0, dy: 0 });
+    });
+  });
+}
 
 // The WebGL effects layer prepares itself while the board rests, so it is there before the first effect.
 test("the effects layer is ready before anything has moved", async ({ page }) => {

@@ -1,4 +1,5 @@
 use super::resolve_player_for_context_ref;
+use crate::game::filter::target_player_from_ability_or_root;
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::targeting::{
     resolve_live_declared_player, resolve_live_parent_slot_from_root,
@@ -11,6 +12,7 @@ use crate::types::ability::{
 use crate::types::events::GameEvent;
 use crate::types::game_state::GameState;
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
+use crate::types::phase::Phase;
 use crate::types::player::PlayerId;
 use crate::types::statics::{RequiredDefender, StaticMode};
 
@@ -187,30 +189,48 @@ fn lower_dynamic_affected(
     SubjectLowering::Population(TargetFilter::Typed(typed))
 }
 
-/// CR 611.2 + CR 514.2: Lower a target-scoped duration to a resolution-time
+/// CR 611.2 + CR 514.2 + CR 502.3: Lower a target-scoped duration to a resolution-time
 /// snapshot, so the installed continuous effect's expiry still names a concrete
 /// player after the resolving ability (and its `targets`) is gone.
 ///
 /// `PlayerScope::Target` is the only scope needing this: `Controller` is already
 /// carried by the continuous effect's own `controller` field, which
-/// `layers.rs::prune_until_next_turn_effects` reads directly. A duration whose
+/// the prunes in `layers.rs` read directly. A duration whose
 /// target cannot be resolved is left untouched rather than guessed at — an
 /// unarmable expiry is a visible bug, a silently wrong player is not.
-fn lower_target_scoped_duration(ability: &ResolvedAbility, duration: Duration) -> Duration {
-    let Duration::UntilEndOfNextTurnOf {
-        player: PlayerScope::Target,
-    } = duration
-    else {
-        return duration;
-    };
-    let Some(id) = ability.targets.iter().find_map(|t| match t {
-        TargetRef::Player(pid) => Some(*pid),
-        TargetRef::Object(_) => None,
-    }) else {
-        return duration;
-    };
-    Duration::UntilEndOfNextTurnOf {
-        player: PlayerScope::SpecificPlayer { id },
+pub(crate) fn lower_target_scoped_duration(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    duration: Duration,
+) -> Duration {
+    let target = || target_player_from_ability_or_root(state, Some(ability));
+    match duration {
+        Duration::UntilEndOfNextTurnOf {
+            player: PlayerScope::Target,
+        } => target().map_or(duration, |id| Duration::UntilEndOfNextTurnOf {
+            player: PlayerScope::SpecificPlayer { id },
+        }),
+        Duration::UntilNextStepOf {
+            step: Phase::Untap,
+            player: PlayerScope::Target,
+        } => target().map_or(duration, |id| Duration::UntilNextStepOf {
+            step: Phase::Untap,
+            player: PlayerScope::SpecificPlayer { id },
+        }),
+        Duration::UntilEndOfTurn
+        | Duration::UntilEndOfCombat
+        | Duration::UntilNextTurnOf { .. }
+        | Duration::UntilEndOfNextTurnOf { .. }
+        | Duration::UntilEndOfGrantedTurn { .. }
+        | Duration::UntilHostLeavesPlay
+        | Duration::WhileHostOnBattlefield
+        | Duration::WhileControllingHost
+        | Duration::UntilNextStepOf { .. }
+        | Duration::ForAsLongAs { .. }
+        | Duration::UntilSourceExilesAnotherCard
+        | Duration::UntilOpponentBecomesMonarch
+        | Duration::UntilEvent { .. }
+        | Duration::Permanent => duration,
     }
 }
 
@@ -260,7 +280,7 @@ pub fn resolve(
             );
         }
         let duration = ability.duration.clone().unwrap_or_else(|| duration.clone());
-        let duration = lower_target_scoped_duration(ability, duration);
+        let duration = lower_target_scoped_duration(state, ability, duration);
         for obj_id in members {
             let Some(obj) = state.objects.get(&obj_id) else {
                 continue;
@@ -301,7 +321,7 @@ pub fn resolve(
     // `ability.targets`, which no longer exists once the continuous effect is
     // installed and the ability is gone — so snapshot it now, exactly as the
     // affected filter's controller ref is snapshotted below.
-    let duration = lower_target_scoped_duration(ability, duration);
+    let duration = lower_target_scoped_duration(state, ability, duration);
 
     let resolved = snapshot_required_defender(state, ability, required_defender);
 

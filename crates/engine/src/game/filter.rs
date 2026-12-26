@@ -905,7 +905,7 @@ fn filter_prop_characteristic_reads_at(
         FilterProp::HasColor { .. }
         | FilterProp::NotColor { .. }
         | FilterProp::IsChosenColor {
-            chosen_by: ChosenColorBy::Source,
+            chosen_by: ChosenColorBy::Source | ChosenColorBy::SourceLinked,
         }
         | FilterProp::ColorCount { .. } => CharacteristicKinds::COLOR,
         // CR 110.2 + CR 608.2c: the answer read is the candidate's current
@@ -8096,6 +8096,15 @@ pub fn matches_target_filter_on_counter_added_record(
     filter: &TargetFilter,
     ctx: &FilterContext<'_>,
 ) -> bool {
+    // CR 122.6: the record keeps no power, toughness or counters, so a filter reading them fails closed.
+    // CR 122.1: a counter count reads the object's counters; "modified" also reads its Equipment and Auras (CR 700.9).
+    if target_filter_characteristic_reads(filter).intersects(CharacteristicKinds::POWER_TOUGHNESS)
+        || crate::types::ability::filter_contains_filter_prop(filter, &|prop| {
+            matches!(prop, FilterProp::Counters { .. } | FilterProp::Modified)
+        })
+    {
+        return false;
+    }
     let mut obj = GameObject::new(
         record.object_id,
         CardId(0),
@@ -8104,15 +8113,12 @@ pub fn matches_target_filter_on_counter_added_record(
         Zone::Battlefield,
     );
     obj.controller = record.controller;
-    obj.set_power(record.power.read(Reader::Bookkeeping));
-    obj.set_toughness(record.toughness.read(Reader::Bookkeeping));
     obj.card_types.core_types = record.core_types.clone();
     obj.card_types.subtypes = record.subtypes.clone();
     obj.card_types.supertypes = record.supertypes.clone();
     obj.mana_cost = crate::types::mana::ManaCost::generic(record.mana_value);
     obj.keywords = record.keywords.clone();
     obj.color = record.colors.clone();
-    *obj.counters_mut(Reader::Bookkeeping) = record.counters.read(Reader::Bookkeeping).clone();
 
     filter_inner_for_object(
         state,
@@ -10541,6 +10547,12 @@ pub(crate) fn feasible_behold_creature_types(
         .collect()
 }
 
+/// CR 406.3a: a card exiled face down has no characteristics, so the type and
+/// keyword filters can't read its stored ones.
+fn is_exiled_face_down(obj: &GameObject) -> bool {
+    obj.zone == Zone::Exile && obj.face_down
+}
+
 /// Check if an object matches a TypeFilter variant.
 /// Check if an object's card types match a `TypeFilter`.
 /// CR 205.2a: Each card type has its own rules for how it behaves.
@@ -10559,7 +10571,7 @@ pub fn type_filter_matches(
     // Negation and disjunction keep their ordinary truth tables over that
     // characteristic-free reading: "noncreature" matches, and a characteristic-
     // free disjunct can still match.
-    if obj.zone == Zone::Exile && obj.face_down {
+    if is_exiled_face_down(obj) {
         return match tf {
             TypeFilter::Card | TypeFilter::Any => true,
             TypeFilter::Non(inner) => !type_filter_matches(inner, obj, all_creature_types),
@@ -11584,7 +11596,7 @@ fn spell_object_matches_property(
             chosen_by: ChosenCreatureTypeBy::AnyPlayer,
         }
         | FilterProp::IsChosenColor {
-            chosen_by: ChosenColorBy::ObjectController,
+            chosen_by: ChosenColorBy::ObjectController | ChosenColorBy::SourceLinked,
         } => false,
         FilterProp::IsChosenCardType => context.is_some_and(|context| {
             // CR 205.2a: `chosen_card_type()` resolves both the `CardType`
@@ -13488,7 +13500,9 @@ fn matches_filter_prop(
             obj.card_types.core_types.contains(&CoreType::Creature)
                 && !combat::has_summoning_sickness(obj)
         }
-        FilterProp::WithKeyword { value } => obj.has_keyword(value),
+        // CR 406.3a: a card exiled face down has no keywords, here and in the
+        // three sibling arms below.
+        FilterProp::WithKeyword { value } => !is_exiled_face_down(obj) && obj.has_keyword(value),
         // CR 115.1 + CR 707.10: Zada — "creature you control that the spell could target".
         FilterProp::CouldBeTargetedByTriggeringSpell => {
             crate::game::targeting::object_could_be_targeted_by_triggering_spell(state, object_id)
@@ -13514,12 +13528,14 @@ fn matches_filter_prop(
         // holds, the same object WithKeyword reads; a Live door adds the live
         // object's off-zone grants.
         FilterProp::HasKeywordKind { value } => {
-            crate::game::keywords::effective_keyword_kind_of(state, obj, held, *value)
+            !is_exiled_face_down(obj)
+                && crate::game::keywords::effective_keyword_kind_of(state, obj, held, *value)
         }
         // CR 702: "without [keyword]" — negated keyword filter.
-        FilterProp::WithoutKeyword { value } => !obj.has_keyword(value),
+        FilterProp::WithoutKeyword { value } => is_exiled_face_down(obj) || !obj.has_keyword(value),
         FilterProp::WithoutKeywordKind { value } => {
-            !crate::game::keywords::effective_keyword_kind_of(state, obj, held, *value)
+            is_exiled_face_down(obj)
+                || !crate::game::keywords::effective_keyword_kind_of(state, obj, held, *value)
         }
         // CR 122.1: Counter count threshold over `counters` (a specific type or
         // any type, summed). Dynamic thresholds (`QuantityRef::Variable { "X" }`)
@@ -14018,6 +14034,22 @@ fn matches_filter_prop(
             })
             // CR 709.4b: combined colors off the stack for a split card.
             .is_some_and(|chosen| obj.effective_colors().contains(chosen)),
+        // CR 607.2d: the linked choice. `triggers::match_linked_color_cast`
+        // replaces the context's colors with `GameObject::linked_color`, the
+        // answer given as the source entered, so the one color here is that
+        // answer. The source's own list is not a safe place to read it: a mana
+        // ability replaces its colors (`mana_abilities.rs`).
+        FilterProp::IsChosenColor {
+            chosen_by: ChosenColorBy::SourceLinked,
+        } => source
+            .chosen_attributes
+            .iter()
+            .find_map(|a| match a {
+                crate::types::ability::ChosenAttribute::Color(c) => Some(c),
+                _ => None,
+            })
+            // CR 709.4b: combined colors off the stack for a split card.
+            .is_some_and(|chosen| obj.with_effective_colors(|colors| colors.contains(chosen))),
         // CR 205 + CR 205.2a: Match objects whose core type includes the
         // source's chosen card type. Used for "spells of the chosen type"
         // (Archon of Valor's Reach) and "all cards of the chosen type revealed
@@ -14280,8 +14312,10 @@ fn matches_filter_prop(
             };
             let total: u32 = state
                 .counter_added_this_turn
+                .entries()
                 .iter()
-                .filter(|record| {
+                .filter(|entry| {
+                    let record = &entry.record;
                     record.object_id == object_id
                         // `None` is a legacy record with no provable stamp: object-id-only.
                         && record
@@ -14290,7 +14324,9 @@ fn matches_filter_prop(
                         && counters.matches(&record.counter_type)
                         && filter_count_scope_actor_matches(actor, controller, record.actor)
                 })
-                .fold(0, |sum: u32, record| sum.saturating_add(record.count));
+                .fold(0, |sum: u32, entry| {
+                    sum.saturating_add(entry.counters_placed())
+                });
             comparator.evaluate(i32::try_from(total).unwrap_or(i32::MAX), *count as i32)
         }
         FilterProp::HasSingleTarget => true,
@@ -18850,6 +18886,65 @@ mod tests {
         // Face-up control.
         state.objects.get_mut(&hidden).unwrap().face_down = false;
         assert!(matches_target_filter(&state, hidden, &creature, source));
+    }
+
+    /// CR 406.3a: a card exiled face down has no keywords, so "with" filters
+    /// miss it and "without" filters match it.
+    #[test]
+    fn face_down_exile_has_no_keywords_for_keyword_filters() {
+        use crate::types::keywords::KeywordKind;
+
+        let mut state = setup();
+        let source = add_creature(&mut state, PlayerId(0), "Source");
+        let hidden = create_object(
+            &mut state,
+            CardId(100),
+            PlayerId(0),
+            "Ornithopter".to_string(),
+            Zone::Exile,
+        );
+        {
+            let obj = state.objects.get_mut(&hidden).unwrap();
+            obj.keywords.push(Keyword::Flying);
+            obj.base_keywords.push(Keyword::Flying);
+        }
+
+        for face_down in [true, false] {
+            state.objects.get_mut(&hidden).unwrap().face_down = face_down;
+            for (prop, matches_face_up) in [
+                (
+                    FilterProp::WithKeyword {
+                        value: Keyword::Flying,
+                    },
+                    true,
+                ),
+                (
+                    FilterProp::HasKeywordKind {
+                        value: KeywordKind::Flying,
+                    },
+                    true,
+                ),
+                (
+                    FilterProp::WithoutKeyword {
+                        value: Keyword::Flying,
+                    },
+                    false,
+                ),
+                (
+                    FilterProp::WithoutKeywordKind {
+                        value: KeywordKind::Flying,
+                    },
+                    false,
+                ),
+            ] {
+                let filter = TargetFilter::Typed(TypedFilter::card().properties(vec![prop]));
+                assert_eq!(
+                    matches_target_filter(&state, hidden, &filter, source),
+                    matches_face_up != face_down,
+                    "{filter:?}, face down: {face_down}"
+                );
+            }
+        }
     }
 
     /// CR 205.1: the `type_filters` conjunction, pinned at all three arities

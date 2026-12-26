@@ -1326,6 +1326,10 @@
     "respondSubtitle": "对手提议使用循环捷径。你可以接受，或指定该序列停止的位置。",
     "respondTitle": "有人提议循环捷径",
     "shorten": "缩短循环",
+    "shortenExplain": "如果你缩短循环，你指定的位置将成为新的终点。若捷径在该处结束，你必须做出与提议不同的游戏选择；现在无需决定是什么选择。",
+    "watchSubtitle": "{{proposer}} 提议了循环捷径。正在等待 {{responder}} 接受或缩短。",
+    "shortenedBy": "已由 {{player}} 缩短。",
+    "inFlight": "正在更新游戏…",
     "withoutEnd": "无限重复。若所有玩家都接受，本局游戏为平局。",
     "winKind": {
       "Advantage": "此循环能产生无限的优势。",

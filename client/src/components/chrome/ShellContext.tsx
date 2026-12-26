@@ -18,7 +18,8 @@ export type DraftShellChromeMode =
   | "phone-deckbuilding"
   | "tablet-drafting"
   | "tablet-deckbuilding"
-  | "desktop-deckbuilding";
+  | "desktop-deckbuilding"
+  | "sealed-opening";
 
 export type DraftShellPhoneAction = {
   icon: ReactNode;

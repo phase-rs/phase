@@ -6280,10 +6280,10 @@ fn scan_trigger_condition(x: &TriggerCondition, mode: ScanMode) -> Axes<'_> {
             history: HistoryReads::NONE,
             that_player: false,
         },
-        // CR 603.3b: Mirrors `CounterAddedThisTurn` (same `counter_added_this_turn`
-        // board ledger) — `projected: true`. NOT the tapped sibling's `Axes::NONE`;
-        // this condition reads the counter journal, so the coverability/ordering
-        // detector must see the projected read (fail-open otherwise).
+        // CR 603.3b: Mirrors `CounterAddedThisTurn` — `projected: true`. NOT the
+        // tapped sibling's `Axes::NONE`; this condition reads the per-object counter
+        // placement tally, so the coverability/ordering detector must see the
+        // projected read (fail-open otherwise).
         TriggerCondition::FirstTimeObjectCountersAddedThisTurn => Axes {
             event: false,
             sibling: SiblingReads::None,
@@ -7004,7 +7004,7 @@ fn scan_filter_prop(x: &FilterProp, mode: ScanMode) -> Axes<'_> {
         | FilterProp::ManaSymbolCount { .. }
         | FilterProp::HasSupertype { .. }
         | FilterProp::IsChosenCreatureType { chosen_by: crate::types::ability::ChosenCreatureTypeBy::Source }
-        | FilterProp::IsChosenColor { chosen_by: crate::types::ability::ChosenColorBy::Source }
+        | FilterProp::IsChosenColor { chosen_by: crate::types::ability::ChosenColorBy::Source | crate::types::ability::ChosenColorBy::SourceLinked }
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -15886,9 +15886,10 @@ mod tests {
     /// `BecomeCopy` as Census for these reads. Signal (a) catches `become_copy.rs`
     /// through its separate linked-exile donor lookup.
     /// Bounded raw-iter / O(1) reads stay out of `CLASSIFIED` to keep set equality
-    /// over the idiom-matched files: `vote.rs` (`votes_per_session_for` is snapshotted
-    /// at session start) and `switch_pt.rs` (O(1) `state.battlefield.contains()` over
-    /// the effect's own `ids`). Their variants correctly RELAX in the oracle.
+    /// over the idiom-matched files: `vote.rs` (`votes_per_session_for` is read
+    /// when the round opens and when a player leaves) and `switch_pt.rs` (O(1)
+    /// `state.battlefield.contains()` over the effect's own `ids`). Their variants
+    /// correctly RELAX in the oracle.
     ///
     /// NON-VACUITY: (i) deleting/adding any file in `CLASSIFIED` makes
     /// `matched != curated`; (ii) reverting a census-tag drops the variant from the
