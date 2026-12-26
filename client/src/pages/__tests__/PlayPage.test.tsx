@@ -38,13 +38,26 @@ vi.mock("../../stores/queueStore", () => ({
   ),
 }));
 
+const mpState = vi.hoisted(() => ({
+  queueEnabled: false,
+  ensureSocket: vi.fn(async () => null),
+}));
+
 vi.mock("../../stores/multiplayerStore", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../stores/multiplayerStore")>();
+  const state = () => ({
+    hostingServer: "http://game.test",
+    sourceStatus: new Map([
+      ["http://game.test", { serverInfo: { queueEnabled: mpState.queueEnabled } }],
+    ]),
+    ensureSubscriptionSocket: mpState.ensureSocket,
+  });
   return {
     ...actual,
-    useMultiplayerStore: Object.assign(() => undefined, {
-      getState: () => ({ hostingServer: "http://game.test" }),
-    }),
+    useMultiplayerStore: Object.assign(
+      (selector: (s: ReturnType<typeof state>) => unknown) => selector(state()),
+      { getState: state },
+    ),
   };
 });
 
@@ -236,6 +249,9 @@ beforeEach(() => {
   queueState.leave.mockReset();
   queueState.join.mockReset();
   queueState.join.mockResolvedValue(true);
+  mpState.queueEnabled = false;
+  mpState.ensureSocket.mockReset();
+  mpState.ensureSocket.mockResolvedValue(null);
   launchAiGame.mockReset();
   localStorage.clear();
   usePreferencesStore.setState({ universesBeyondBanned: true });
@@ -382,6 +398,56 @@ describe("PlayPage", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("offers Play online and joins the game-server queue when the server advertises a queue", async () => {
+    mpState.queueEnabled = true;
+    renderPage();
+    await screen.findAllByText(/House favourite/);
+    fireEvent.change(screen.getByLabelText("Format"), { target: { value: "pauper" } });
+    const online = await screen.findByRole("button", {
+      name: /Play online — free loaner deck/i,
+    });
+    expect(screen.getByRole("button", { name: /Practice vs AI/i })).toBeTruthy();
+    fireEvent.click(online);
+    await waitFor(() =>
+      expect(queueState.join).toHaveBeenCalledWith("Pauper", "http://game.test", {
+        onlyFaceNoUb: true,
+        deckHasUb: false,
+      }),
+    );
+    expect(mpState.ensureSocket).toHaveBeenCalledWith("http://game.test");
+    expect(launchAiGame).not.toHaveBeenCalled();
+    expect((await screen.findByTestId("action-note")).textContent).toMatch(
+      /Searching for a Pauper opponent/,
+    );
+  });
+
+  it("Quick Match queues an engine-supported format and excludes Heirloom online", async () => {
+    mpState.queueEnabled = true;
+    apiMock.quickMatch.mockResolvedValue({
+      recommended: {
+        format_id: "pauper",
+        name: "Pauper",
+        waiting: 1,
+        curated_count: 4,
+        reason: "1 player(s) already waiting",
+      },
+      excluded: ["heirloom", "classic-heirloom"],
+      ready_formats: 3,
+    });
+    renderPage();
+    await screen.findAllByText(/House favourite/);
+    fireEvent.click(screen.getByRole("button", { name: /Quick Match/i }));
+    await waitFor(() =>
+      expect(apiMock.quickMatch).toHaveBeenCalledWith(["heirloom", "classic-heirloom"]),
+    );
+    await waitFor(() => expect(queueState.join).toHaveBeenCalledTimes(1));
+    expect(queueState.join.mock.calls[0][0]).toBe("Pauper");
+    expect(launchAiGame).not.toHaveBeenCalled();
+    expect((await screen.findByTestId("action-note")).textContent).toMatch(
+      /Joining the Pauper queue/,
+    );
   });
 
   it("library-only formats cannot start play and never get a placeholder deck", async () => {

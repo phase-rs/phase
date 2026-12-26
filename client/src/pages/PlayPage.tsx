@@ -137,6 +137,28 @@ export function PlayPage() {
   const queueLeave = useQueueStore((s) => s.leave);
   const ubBanned = usePreferencesStore((s) => s.universesBeyondBanned);
   const setUbBanned = usePreferencesStore((s) => s.setUniversesBeyondBanned);
+  const hostingServer = useMultiplayerStore((s) => s.hostingServer);
+  const queueEnabled = useMultiplayerStore(
+    (s) =>
+      s.sourceStatus.get(s.hostingServer ?? DEFAULT_MULTIPLAYER_SERVER_URL)?.serverInfo
+        ?.queueEnabled === true,
+  );
+  const queueOrigin = hostingServer ?? DEFAULT_MULTIPLAYER_SERVER_URL;
+
+  // Ask the configured multiplayer server for its handshake so the page knows
+  // whether it advertises a queue; tests and lobby-only servers simply skip it.
+  useEffect(() => {
+    if (!queueOrigin) return;
+    const ensure = useMultiplayerStore.getState().ensureSubscriptionSocket;
+    if (typeof ensure !== "function") return;
+    let cancelled = false;
+    void ensure(queueOrigin)?.catch(() => {
+      if (!cancelled) return;
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [queueOrigin]);
 
   // If nobody joins within ~45 seconds, offer a practice game while keeping
   // the queue entry open. The offer never auto-cancels the queue.
@@ -243,11 +265,11 @@ export function PlayPage() {
         setActionError(
           "Online play for this format is not wired to the game engine yet. Practice vs AI is available.",
         );
-        return;
+        return false;
       }
       if (!deck) {
         setActionError("No curated loaner deck loaded for this format.");
-        return;
+        return false;
       }
       setJoining(true);
       setActionError(null);
@@ -257,7 +279,7 @@ export function PlayPage() {
         const origin = store.hostingServer ?? DEFAULT_MULTIPLAYER_SERVER_URL;
         if (!origin) {
           setActionError("No multiplayer server is configured for this build.");
-          return;
+          return false;
         }
         const ubNames = await loadUniversesBeyondCards();
         const deckHasUb = deckHasUniversesBeyond(deck, ubNames);
@@ -268,7 +290,7 @@ export function PlayPage() {
           setActionError(
             `${deck.name} contains a Universes Beyond card. Pick a UB-free loaner or tick "Allow Universes Beyond cards".`,
           );
-          return;
+          return false;
         }
         const onlyFaceNoUb = wantsClean && !deckHasUb;
         saveLoanerAsActiveDeck(deck);
@@ -282,11 +304,13 @@ export function PlayPage() {
               ? `Searching for a ${online} opponent whose deck has no Universes Beyond cards, with ${deck.name}. Tick "Allow Universes Beyond cards" to meet any opponent.`
               : `Searching for a ${online} opponent with ${deck.name}. A Play button appears the moment a match is ready; you can practice vs AI while waiting.`,
           );
-        } else {
-          setActionError("Could not join the online queue. Check your connection and try again.");
+          return true;
         }
+        setActionError("Could not join the online queue. Check your connection and try again.");
+        return false;
       } catch (error) {
         setActionError(error instanceof Error ? error.message : "Could not join the queue.");
+        return false;
       } finally {
         setJoining(false);
       }
@@ -299,13 +323,27 @@ export function PlayPage() {
     setActionNote(null);
     setBusyFormat("quick");
     try {
-      const quick = await siteApi.quickMatch([]);
+      const excluded = queueEnabled
+        ? (catalog?.formats ?? [])
+            .filter((format) => onlineGameFormat(format.id) === null)
+            .map((format) => format.id)
+        : [];
+      const quick = await siteApi.quickMatch(excluded);
       const rec = quick.recommended;
       setSelectedFormat(rec.format_id);
       const pre = await siteApi.premadeDecks(rec.format_id);
       setPremades(pre);
       const deck = pre.decks[0] ?? null;
-      if (deck) {
+      if (!deck) return;
+      const online = onlineGameFormat(rec.format_id);
+      if (queueEnabled && online) {
+        const started = await launchOnline(rec.format_id, deck);
+        if (started) {
+          setActionNote(
+            `Quick Match picked ${rec.name}: ${rec.reason}. Joining the ${online} queue with ${deck.name}.`,
+          );
+        }
+      } else {
         const started = await launchPractice(rec.format_id, deck);
         if (started) {
           setActionNote(`Quick Match picked ${rec.name}: ${rec.reason}. Starting a practice game vs AI.`);
@@ -316,7 +354,7 @@ export function PlayPage() {
     } finally {
       setBusyFormat(null);
     }
-  }, [launchPractice]);
+  }, [catalog, launchOnline, launchPractice, queueEnabled]);
 
   const vote = async (formatId: string) => {
     setBusyFormat(formatId);
@@ -343,6 +381,10 @@ export function PlayPage() {
   const selectedReady = selected?.ready === true;
   const minDecks = catalog?.min_curated_decks ?? 4;
   const firstDeck = startingDeck(selectedFormat, premades);
+  const onlineReady = queueEnabled && selectedReady && selectedOnline !== null && firstDeck !== null;
+  const queueSummary = queueEnabled
+    ? "Quick Match picks a ready format and joins the online queue with a free loaner; Practice vs AI starts instantly."
+    : "Quick Match picks a ready format and starts a practice game vs AI on this server.";
   const visibleFormats = useMemo(() => {
     if (!catalog) return [];
     const needle = search.trim().toLowerCase();
@@ -367,8 +409,8 @@ export function PlayPage() {
       title="Heirloom is the house format. No deck building required."
       description={
         catalog
-          ? `Every ready format has at least ${minDecks} curated loaner decks. Quick Match picks a ready format and starts a practice game vs AI on this server. ${catalog.formats.length} formats in the library, including ${catalog.gatherling_count} Gatherling community formats.`
-          : "Every ready format has curated loaner decks, free cards and no deck building. Quick Match picks a ready format and starts a practice game vs AI on this server."
+          ? `Every ready format has at least ${minDecks} curated loaner decks. ${queueSummary} ${catalog.formats.length} formats in the library, including ${catalog.gatherling_count} Gatherling community formats.`
+          : `Every ready format has curated loaner decks, free cards and no deck building. ${queueSummary}`
       }
       layout="stacked"
       compactTopPadding
@@ -416,14 +458,30 @@ export function PlayPage() {
                   {busyFormat === "quick" ? "Finding a format…" : "Quick Match"}
                 </button>
                 {selectedReady && firstDeck && (
-                  <button
-                    type="button"
-                    onClick={() => launchPractice(selectedFormat, firstDeck)}
-                    disabled={joining}
-                    className="inline-flex min-h-11 items-center justify-center rounded-[9px] border border-amber-300/30 bg-amber-400 px-4 py-2 text-sm font-bold text-slate-950 transition-colors hover:bg-amber-300 disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    Play now — free loaner deck (vs AI)
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {onlineReady && (
+                      <button
+                        type="button"
+                        onClick={() => void launchOnline(selectedFormat, firstDeck)}
+                        disabled={joining}
+                        className="inline-flex min-h-11 items-center justify-center rounded-[9px] border border-amber-300/30 bg-amber-400 px-4 py-2 text-sm font-bold text-slate-950 transition-colors hover:bg-amber-300 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        {joining ? "Joining queue…" : "Play online — free loaner deck"}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void launchPractice(selectedFormat, firstDeck)}
+                      disabled={joining}
+                      className={
+                        onlineReady
+                          ? menuButtonClass({ tone: "neutral", size: "md" })
+                          : "inline-flex min-h-11 items-center justify-center rounded-[9px] border border-amber-300/30 bg-amber-400 px-4 py-2 text-sm font-bold text-slate-950 transition-colors hover:bg-amber-300 disabled:cursor-not-allowed disabled:opacity-50"
+                      }
+                    >
+                      {onlineReady ? "Practice vs AI" : "Play now — free loaner deck (vs AI)"}
+                    </button>
+                  </div>
                 )}
               </div>
               <div className="mt-3 flex flex-wrap items-start gap-3">
@@ -449,7 +507,9 @@ export function PlayPage() {
                   ? ""
                   : !selectedReady
                     ? `${selected.name} is in the library with ${selected.curated_decks ?? 0}/${minDecks} curated decks. It is not featured or Play-now enabled until it has ${minDecks} real decks.`
-                    : `${selected.name}: ${selected.curated_decks} curated loaners. Play now starts a practice game vs AI on this server.`}
+                    : onlineReady
+                      ? `${selected.name}: ${selected.curated_decks} curated loaners. Play online joins the public queue with a free loaner; Practice vs AI starts immediately.`
+                      : `${selected.name}: ${selected.curated_decks} curated loaners. Play now starts a practice game vs AI${selectedOnline ? "; online matchmaking is unavailable right now" : selected.id === "heirloom" ? " (online Heirloom is not enabled yet)" : ""}.`}
               </p>
               {actionError && (
                 <p role="alert" className="mt-2 text-sm text-red-300">
@@ -681,8 +741,18 @@ export function PlayPage() {
                 <h2 className="text-sm font-semibold text-fg">New here?</h2>
                 <ol className="mt-2 list-decimal space-y-1.5 pl-4 text-xs leading-5 text-fg-muted">
                   <li>Pick a ready format, or press Quick Match (Heirloom is the house favourite).</li>
-                  <li>Play now starts a real practice game vs AI with a free, curated loaner deck.</li>
-                  <li>Online matchmaking is not connected on this server yet; Quick Match is practice-only here.</li>
+                  {queueEnabled ? (
+                    <>
+                      <li>Play online joins the public queue with a free, curated loaner deck in formats the engine supports.</li>
+                      <li>Practice vs AI starts a real game immediately — no wait, no deck building.</li>
+                      <li>Heirloom online is not enabled yet; Heirloom practice uses Legacy rules until the engine enforces the price cap.</li>
+                    </>
+                  ) : (
+                    <>
+                      <li>Play now starts a real practice game vs AI with a free, curated loaner deck.</li>
+                      <li>Online matchmaking is not connected on this server yet; Quick Match is practice-only here.</li>
+                    </>
+                  )}
                   <li>Every card is free — no packs, wildcards, crafting or quests — and accounts are optional.</li>
                   <li>In a draft the pick guide is on by default and always off in ranked.</li>
                 </ol>

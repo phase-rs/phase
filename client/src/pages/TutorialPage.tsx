@@ -29,15 +29,16 @@ export function TutorialPage() {
         <div className="flex min-w-0 flex-col gap-3">
           <GuideSection title="1. Press Play">
             <p>
-              Open <Link to="/play" className="font-medium text-ember-text underline decoration-ember/35 underline-offset-2 hover:text-amber-200">Play</Link>, pick a ready format (Heirloom is the house favourite), and press{" "}
-              <strong className="text-fg">Play now — free loaner deck (vs AI)</strong>, or press{" "}
-              <strong className="text-fg">Quick Match</strong> to let the site choose a ready format for you.
+              Open <Link to="/play" className="font-medium text-ember-text underline decoration-ember/35 underline-offset-2 hover:text-amber-200">Play</Link>, pick a ready format (Heirloom is the house favourite), and choose{" "}
+              <strong className="text-fg">Play online — free loaner deck</strong> to join the public queue with a curated loaner, or{" "}
+              <strong className="text-fg">Practice vs AI</strong> to start a full game immediately.{" "}
+              <strong className="text-fg">Quick Match</strong> picks a ready format for you: it joins the queue when an engine-supported online format is available, and otherwise starts a practice game.
             </p>
             <ul className="list-disc space-y-1 pl-4">
               <li>Only formats with at least 4 real, curated loaner decks are marked ready. No basic-land placeholder decks exist.</li>
-              <li>Play now starts a full practice game against the AI with the chosen loaner deck. Quick Match also starts practice here.</li>
-              <li>Online matchmaking is not connected on this server yet — it needs a lobby broker. The queue controls exist for when that is deployed.</li>
-              <li>Heirloom practice uses Legacy rules until the engine can enforce the $1.00 price cap, and the Play page says so.</li>
+              <li>Online matchmaking is live for engine-supported formats through the public queue. Wait as long as you like; after 45 seconds a practice game is offered while your queue entry stays open.</li>
+              <li>Online Heirloom is not enabled yet because the engine does not enforce the $1.00 price cap. Heirloom practice uses Legacy rules, and the Play page says so.</li>
+              <li>Decks with Universes Beyond cards are rejected in practice and excluded from online play unless you tick <strong className="text-fg">Allow Universes Beyond cards</strong>.</li>
             </ul>
           </GuideSection>
 
