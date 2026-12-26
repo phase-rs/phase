@@ -11,6 +11,9 @@
 //! `EXILE_CARD_COPY_FORMAT_VERSION`, the same number, refuses an older recording at the step
 //! that makes it.
 //!
+//! And it went on casting copies of cards for a player who had left the game. The same number
+//! refuses an older recording at that concession.
+//!
 //! Tests built on `recorded_from` record their own boards with printed cards, for steps that no
 //! file covers. What they say about earlier formats comes from reading the v0.149.0 source.
 //!
@@ -47,6 +50,9 @@ const RESOLVE_ALL: &str = include_str!("../fixtures/second_rite_v0_149_v13_resol
 const SPELLBINDER: &str = include_str!("../fixtures/card_copy_v0_149_v13_spellbinder.json");
 const ISOCHRON_SCEPTER: &str =
     include_str!("../fixtures/card_copy_v0_149_v13_isochron_scepter.json");
+const WILDFIRE_DEVILS: &str = include_str!("../fixtures/card_copy_v0_149_v13_wildfire_devils.json");
+const WILDFIRE_DEVILS_AGAIN: &str =
+    include_str!("../fixtures/card_copy_v0_149_v13_wildfire_devils_again.json");
 
 const SECOND_RITE: &str = "Hidetsugu's Second Rite";
 
@@ -66,7 +72,7 @@ fn released(recording: &str) -> (ReplayLog, u32) {
 /// Aegis of the Gods, Spellbinder and Isochron Scepter are not legal in Standard. The released
 /// initializer admitted every deck here in Modern (see the provenance).
 #[test]
-fn every_released_recording_is_a_modern_game() {
+fn every_released_two_player_recording_is_a_modern_game() {
     for recording in [
         CAST,
         HEXPROOF_OPPONENT,
@@ -896,6 +902,60 @@ fn leaving_with_a_repeated_copy_to_cast_is_refused_at_the_concession() {
         let cards = vec![shock];
         actions.push((P0, GameAction::SelectCards { cards }));
         assert_concession_is_refused_unless_it_ends_the_game(player_count, runner.state(), actions);
+    }
+}
+
+/// CR 800.4a: P0 leaves while choosing the card that Wildfire Devils exiles ("That player exiles
+/// an instant or sorcery card from their graveyard. Copy that card. You may cast the copy without
+/// paying its mana cost."). P1 is the chosen player, but the engine asks P0, in v0.149.0 as well.
+/// So the choice ended with P0 there too: nobody was offered a copy, not even of the Shock that
+/// an earlier trigger had exiled. These released recordings replay to their end.
+#[test]
+fn leaving_at_the_choice_of_the_card_to_copy_replays() {
+    for (recording, exiled_before) in [(WILDFIRE_DEVILS, 0), (WILDFIRE_DEVILS_AGAIN, 1)] {
+        let log: ReplayLog = serde_json::from_str(recording).expect("decode the recording");
+        assert_eq!(log.format_version, Some(13), "the released writer's format");
+        assert_eq!(log.header.format_config.format, GameFormat::FreeForAll);
+        let leaves = GameAction::Concede { player_id: P0 };
+        let concession = log
+            .actions
+            .iter()
+            .position(|recorded| recorded.action == leaves)
+            .expect("P0 leaves") as u32;
+        let last = log.actions.len() as u32;
+        let mut current = log.clone();
+        current.format_version = Some(REPLAY_FORMAT_VERSION);
+
+        for log in [log, current] {
+            let mut player = play(log);
+            let choice = player.seek(concession).expect("the prefix replays");
+            let WaitingFor::EffectZoneChoice {
+                player: P0, cards, ..
+            } = &choice.waiting_for
+            else {
+                panic!("{:?}", choice.waiting_for);
+            };
+            assert_eq!(cards.len(), 2);
+            for card in cards {
+                assert_eq!(choice.objects[card].name, "Shock");
+                assert_eq!(choice.objects[card].owner, P1);
+            }
+            let turn = choice.turn_number;
+            for step in concession + 1..=last {
+                let state = player.seek(step).expect("the recording replays");
+                assert!(
+                    matches!(state.waiting_for, WaitingFor::Priority { player } if player != P0),
+                    "{:?}",
+                    state.waiting_for
+                );
+                assert!(state.stack.is_empty(), "no copy is cast");
+                let exiled = state.exile.iter().map(|id| &state.objects[id]);
+                let shocks = exiled.filter(|card| card.owner == P1);
+                assert_eq!(shocks.count(), exiled_before, "the choice was dropped");
+            }
+            let end = player.seek(last).expect("the last frame");
+            assert_eq!(end.turn_number, turn + 1, "the game goes on");
+        }
     }
 }
 

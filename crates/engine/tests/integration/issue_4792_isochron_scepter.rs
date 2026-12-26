@@ -3,11 +3,12 @@
 use engine::game::rehydrate_game_from_card_db;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::Effect;
+use engine::types::ability::{Effect, TargetRef};
 use engine::types::actions::GameAction;
+use engine::types::events::GameEvent;
 use engine::types::game_state::CastPaymentMode;
-use engine::types::game_state::{ExileLink, ExileLinkKind, StackEntryKind, WaitingFor};
-use engine::types::identifiers::TrackedSetId;
+use engine::types::game_state::{ExileLink, ExileLinkKind, GameState, StackEntryKind, WaitingFor};
+use engine::types::identifiers::{ObjectId, TrackedSetId};
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
@@ -522,48 +523,145 @@ fn a_card_that_cannot_be_copied_as_a_spell_is_copied_from_exile() {
     assert_eq!(state.objects[&sparks].zone, Zone::Exile);
 }
 
-/// CR 608.2g: casting the copy is the last instruction, and a game saved while that cast asks for
-/// a target, or for the half of a split card, loads again. The exile link is set by hand: the
-/// Scepter itself can't imprint Fire // Ice.
-#[test]
-fn a_game_saved_while_the_copy_is_being_cast_loads() {
-    let db = load_db().expect("the integration card database");
-    for (card, prompt) in [("Shock", "TargetSelection"), ("Fire", "ModalFaceChoice")] {
-        let mut scenario = GameScenario::new();
-        scenario.at_phase(Phase::PreCombatMain);
-        for _ in 0..2 {
-            scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db);
-        }
-        let scepter = scenario.add_real_card(P0, "Isochron Scepter", Zone::Battlefield, db);
-        let exiled = scenario.add_real_card(P0, card, Zone::Exile, db);
-        let mut runner = scenario.build();
+/// Accepts "you may copy the exiled card" and "you may cast the copy".
+fn copy_and_cast(runner: &mut GameRunner) {
+    runner.advance_until_stack_empty();
+    for step in ["copy the card", "cast the copy"] {
         runner
-            .state_mut()
-            .exile_links
-            .push(engine::types::game_state::ExileLink {
-                source_id: scepter,
-                exiled_id: exiled,
-                kind: engine::types::game_state::ExileLinkKind::TrackedBySource,
-                supplier: None,
-            });
-        runner
-            .act(GameAction::ActivateAbility {
-                source_id: scepter,
-                ability_index: 0,
-                payment_mode: CastPaymentMode::Auto,
-            })
-            .expect("activate Isochron Scepter");
-        runner.advance_until_stack_empty();
-        for step in ["copy the card", "cast the copy"] {
-            runner
-                .act(GameAction::DecideOptionalEffect { accept: true })
-                .expect(step);
-        }
-        assert_eq!(runner.state().waiting_for.variant_name(), prompt);
-
-        let saved = serde_json::to_string(runner.state()).expect("save");
-        let loaded: engine::types::game_state::GameState =
-            serde_json::from_str(&saved).expect("load");
-        assert_eq!(loaded.waiting_for, runner.state().waiting_for);
+            .act(GameAction::DecideOptionalEffect { accept: true })
+            .expect(step);
     }
+}
+
+fn activate(runner: &mut GameRunner, source_id: ObjectId) {
+    let activated = runner.act(GameAction::ActivateAbility {
+        source_id,
+        ability_index: 0,
+        payment_mode: CastPaymentMode::Auto,
+    });
+    activated.expect("activate the artifact");
+}
+
+/// Answers each prompt with the next of `answers`, resolves the stack, and returns every event.
+fn answer_and_resolve(runner: &mut GameRunner, answers: &[GameAction]) -> Vec<GameEvent> {
+    let mut events = Vec::new();
+    for answer in answers {
+        events.extend(runner.act(answer.clone()).expect("the answer").events);
+    }
+    while !runner.state().stack.is_empty() {
+        let passed = runner.act(GameAction::PassPriority);
+        events.extend(passed.expect("pass priority").events);
+    }
+    events
+}
+
+/// CR 608.2g: casting the copy is the last instruction. A game saved while that cast asks for
+/// a target or a half loads again, and ends like the game that wasn't saved. Returns the latter.
+fn finish_saved_and_unsaved(mut runner: GameRunner, answers: &[GameAction]) -> GameRunner {
+    let db = load_db().expect("the integration card database");
+    let saved = serde_json::to_string(runner.state()).expect("save");
+    let mut loaded: GameState = serde_json::from_str(&saved).expect("load");
+    rehydrate_game_from_card_db(&mut loaded, db);
+    assert_eq!(loaded.waiting_for, runner.state().waiting_for);
+    let mut loaded = GameRunner::from_state(loaded);
+
+    let events = answer_and_resolve(&mut runner, answers);
+    assert_eq!(answer_and_resolve(&mut loaded, answers), events);
+    let casts = events
+        .iter()
+        .filter(|event| matches!(event, GameEvent::SpellCast { .. }));
+    assert_eq!(casts.count(), 1, "the copy is cast");
+    // A loaded game works out its continuous effects once more, and the journal notes when.
+    let shown = |runner: &GameRunner| {
+        let mut state = serde_json::to_value(runner.state()).expect("save");
+        let journal = state["resolved_rules_journal"].as_object_mut();
+        journal.expect("the journal").remove("settles");
+        state
+    };
+    assert_eq!(shown(&loaded), shown(&runner));
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    runner
+}
+
+/// Isochron Scepter exiles Shock as it enters, and is activated at once.
+#[test]
+fn a_game_saved_at_the_target_of_the_copy_ends_like_the_unsaved_one() {
+    let db = load_db().expect("the integration card database");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for _ in 0..4 {
+        scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db);
+    }
+    let scepter = scenario.add_real_card(P0, "Isochron Scepter", Zone::Hand, db);
+    let shock = scenario.add_real_card(P0, "Shock", Zone::Hand, db);
+    let mut runner = scenario.build();
+    runner.cast(scepter).commit();
+    runner.advance_until_stack_empty();
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("imprint Shock");
+    activate(&mut runner, scepter);
+    copy_and_cast(&mut runner);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::TargetSelection { player: P0, .. }
+    ));
+
+    let target = Some(TargetRef::Player(P1));
+    let end = finish_saved_and_unsaved(runner, &[GameAction::ChooseTarget { target }]);
+    assert_eq!(end.life(P1), 18, "one Shock");
+    assert_eq!(end.state().objects[&shock].zone, Zone::Exile);
+}
+
+/// Panoptic Mirror ("{X}, {T}: You may exile an instant or sorcery card with mana value X from your
+/// hand.") exiles Fire // Ice, whose mana value in hand is 4 (CR 709.4b). Its copy asks for a half
+/// first, in P0's next upkeep. Ice: "Tap target permanent. Draw a card."
+#[test]
+fn a_game_saved_at_the_half_of_a_split_copy_ends_like_the_unsaved_one() {
+    let db = load_db().expect("the integration card database");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for _ in 0..9 {
+        scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db);
+    }
+    let island = scenario.add_real_card(P1, "Island", Zone::Battlefield, db);
+    for player in [P0, P1] {
+        scenario.add_real_card(player, "Mountain", Zone::Library, db);
+    }
+    let mirror = scenario.add_real_card(P0, "Panoptic Mirror", Zone::Hand, db);
+    let fire = scenario.add_real_card(P0, "Fire", Zone::Hand, db);
+    let mut runner = scenario.build();
+    runner.cast(mirror).commit();
+    runner.advance_until_stack_empty();
+    activate(&mut runner, mirror);
+    runner
+        .act(GameAction::ChooseX { value: 4 })
+        .expect("X is 4");
+    runner.advance_until_stack_empty();
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("imprint Fire // Ice");
+    assert_eq!(runner.state().objects[&fire].zone, Zone::Exile);
+
+    runner.advance_to_upkeep();
+    assert_eq!(runner.state().active_player, P1);
+    runner.advance_to_end_step();
+    runner.advance_to_upkeep();
+    assert_eq!(runner.state().active_player, P0);
+    copy_and_cast(&mut runner);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ModalFaceChoice { player: P0, .. }
+    ));
+
+    let target = Some(TargetRef::Object(island));
+    let ice = GameAction::ChooseModalFace { back_face: true };
+    let hand = runner.state().players[0].hand.len();
+    let end = finish_saved_and_unsaved(runner, &[ice, GameAction::ChooseTarget { target }]);
+    assert!(end.state().objects[&island].tapped, "Ice taps the Island");
+    assert_eq!(end.state().players[0].hand.len(), hand + 1);
+    assert_eq!(end.state().objects[&fire].zone, Zone::Exile);
 }

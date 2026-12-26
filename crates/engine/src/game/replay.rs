@@ -666,6 +666,9 @@ fn reject_pre_exile_card_copy_recording(
 /// CR 800.4a: whether `action` is the concession of a player who has further copies of cards to
 /// cast in the current resolution: chosen ones that wait their turn (an overloaded Mizzix's
 /// Mastery, Spelltwine), or more repetitions of "copy that card three times" (Mnemonic Deluge).
+/// An instruction that holds no card yet does not count. Its player also chooses the card
+/// (Wildfire Devils), so the choice and the instruction ended with them in v0.149.0 too, and that
+/// recording replays.
 fn concedes_with_card_copies_to_cast(state: &GameState, action: &GameAction) -> bool {
     let GameAction::Concede { player_id } = action else {
         return false;
