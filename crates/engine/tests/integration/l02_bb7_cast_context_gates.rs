@@ -36,7 +36,6 @@ use engine::types::ability::{
     StaticCondition, TargetFilter, TypeFilter,
 };
 use engine::types::actions::GameAction;
-use engine::types::card_type::CoreType;
 use engine::types::game_state::{CastPaymentMode, CastingVariant, StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
@@ -488,6 +487,12 @@ fn assert_trigger_window(runner: &GameRunner, expected_source: Option<ObjectId>)
 }
 
 #[derive(Clone, Copy)]
+enum SweepKind {
+    Land,
+    Creature,
+}
+
+#[derive(Clone, Copy)]
 enum Response {
     None,
     BounceCounted,
@@ -496,21 +501,20 @@ enum Response {
 
 /// CR 603.4: count all qualifying permanents when upkeep begins.
 /// CR 608.2a: recheck the live count before resolving the trigger.
-fn run_upkeep_sweep(kind: CoreType, count: usize, response: Response) {
+fn run_upkeep_sweep(kind: SweepKind, count: usize, response: Response) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::Untap);
     let (name, text, threshold, survivor) = match kind {
-        CoreType::Land => {
+        SweepKind::Land => {
             scenario.add_land_to_graveyard(P0, "Forest");
             ("Impending Disaster", "At the beginning of your upkeep, if there are seven or more lands on the battlefield, sacrifice this enchantment and destroy all lands.", 7, scenario.add_creature(P0, "Grizzly Bears", 2, 2).id())
         }
-        CoreType::Creature => (
+        SweepKind::Creature => (
             "Planar Collapse",
             PLANAR_COLLAPSE,
             4,
             scenario.add_land(P0, "Forest").id(),
         ),
-        _ => unreachable!(),
     };
     let source = scenario
         .add_creature(P0, name, 0, 0)
@@ -520,10 +524,9 @@ fn run_upkeep_sweep(kind: CoreType, count: usize, response: Response) {
     let counted: Vec<_> = (0..count)
         .map(|i| {
             let owner = if i % 2 == 0 { P0 } else { P1 };
-            if kind == CoreType::Land {
-                scenario.add_land(owner, "Forest").id()
-            } else {
-                scenario.add_creature(owner, "Grizzly Bears", 2, 2).id()
+            match kind {
+                SweepKind::Land => scenario.add_land(owner, "Forest").id(),
+                SweepKind::Creature => scenario.add_creature(owner, "Grizzly Bears", 2, 2).id(),
             }
         })
         .collect();
@@ -583,19 +586,19 @@ fn run_upkeep_sweep(kind: CoreType, count: usize, response: Response) {
 #[test]
 fn impending_disaster_upkeep_trigger_gates_on_land_count() {
     for count in [6, 7, 8] {
-        run_upkeep_sweep(CoreType::Land, count, Response::None);
+        run_upkeep_sweep(SweepKind::Land, count, Response::None);
     }
-    run_upkeep_sweep(CoreType::Land, 7, Response::BounceCounted);
-    run_upkeep_sweep(CoreType::Land, 7, Response::BounceSource);
+    run_upkeep_sweep(SweepKind::Land, 7, Response::BounceCounted);
+    run_upkeep_sweep(SweepKind::Land, 7, Response::BounceSource);
 }
 
 #[test]
 fn planar_collapse_upkeep_trigger_gates_on_creature_count() {
     for count in [3, 4] {
-        run_upkeep_sweep(CoreType::Creature, count, Response::None);
+        run_upkeep_sweep(SweepKind::Creature, count, Response::None);
     }
-    run_upkeep_sweep(CoreType::Creature, 4, Response::BounceCounted);
-    run_upkeep_sweep(CoreType::Creature, 4, Response::BounceSource);
+    run_upkeep_sweep(SweepKind::Creature, 4, Response::BounceCounted);
+    run_upkeep_sweep(SweepKind::Creature, 4, Response::BounceSource);
 }
 
 /// CR 603.4: exclude the entrant when checking the trigger. This does not
