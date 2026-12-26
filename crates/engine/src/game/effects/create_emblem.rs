@@ -1,12 +1,14 @@
 use crate::game::game_object::{EmblemSource, LinkedAbilitySource};
+use crate::game::game_record;
 use crate::game::zones::create_object;
 use crate::types::ability::{
     AbilityDefinition, AbilityProvenance, Effect, EffectError, EffectKind, ResolvedAbility,
     StaticDefinition, TriggerDefinition,
 };
+use crate::types::display_only::DisplayOnly;
 use crate::types::events::GameEvent;
 use crate::types::game_state::GameState;
-use crate::types::identifiers::{CardId, ObjectId};
+use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef};
 use crate::types::player::PlayerId;
 use crate::types::zones::Zone;
 use std::sync::Arc;
@@ -95,6 +97,45 @@ fn emblem_link_binding(
     })
 }
 
+/// CR 113.7a + CR 400.7 + CR 608.2h: `maker` as it last was. Once it has left the battlefield,
+/// that is its last known information: in the graveyard a copy has its printed name back, and a
+/// token is gone. `None` when nothing is known of it any more.
+fn emblem_maker(state: &GameState, maker: ObjectIncarnationRef) -> Option<EmblemSource> {
+    let object = state.objects.get(&maker.object_id);
+    let (name, printed_ref, printing, is_a_card) =
+        match object.filter(|object| object.incarnation == maker.incarnation) {
+            Some(live) => (
+                &live.name,
+                &live.printed_ref,
+                &live.printing,
+                live.is_represented_by_a_card(),
+            ),
+            None => {
+                let (_, context) = game_record::departure_of(state, maker)?;
+                (
+                    &context.lki.name,
+                    &context.printed_ref,
+                    &context.printing,
+                    !context.is_token,
+                )
+            }
+        };
+    // The printing is the physical card's, so under a copied name it would show that card. The
+    // token that a copied spell becomes carries the original's, but is no card (CR 707.10f).
+    let own_card = object.and_then(|object| object.base_printed_ref.as_ref());
+    let shows_its_own_card =
+        own_card.map(|card| &card.oracle_id) == printed_ref.as_ref().map(|shown| &shown.oracle_id);
+    Some(EmblemSource {
+        name: name.clone(),
+        printed_ref: printed_ref.clone(),
+        printing: if is_a_card && shows_its_own_card {
+            printing.clone()
+        } else {
+            DisplayOnly::default()
+        },
+    })
+}
+
 /// CR 114.1 + CR 114.4: Create an emblem in the command zone with the given
 /// abilities (statics and triggers). Emblems are not permanents — they cannot
 /// be destroyed, exiled, bounced, or sacrificed. Per CR 114.4, both static
@@ -112,16 +153,10 @@ pub fn resolve(
     // CR 114: Capture display-only provenance from the ability's source (the
     // planeswalker/spell that created the emblem) BEFORE borrowing the emblem
     // mutably. The client renders the emblem as a chip bearing the source's art
-    // crop + name; an emblem has no art of its own (CR 114.5). Read here while
-    // the source still exists on the stack/battlefield — it may leave later.
-    let emblem_source = state
-        .objects
-        .get(&ability.source_id)
-        .map(|src| EmblemSource {
-            name: src.name.clone(),
-            printed_ref: src.printed_ref.clone(),
-            printing: src.printing.clone(),
-        });
+    // crop + name; an emblem has no art of its own (CR 114.5).
+    let emblem_source = ability
+        .source_ref(state)
+        .and_then(|maker| emblem_maker(state, maker));
 
     // CR 607.1d + CR 607.5 + CR 400.7: latch the creating object's exact
     // incarnation and the copiable set of the ability creating the emblem.
@@ -159,7 +194,6 @@ mod tests {
         BounceSelection, CharacteristicSetRef, ContinuousModification, ControllerRef,
         StaticDefinition, TargetFilter, TypedFilter,
     };
-    use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
     use crate::types::player::PlayerId;
     use crate::types::statics::{CastFreeOrigin, CastFrequency, StaticMode};
 
