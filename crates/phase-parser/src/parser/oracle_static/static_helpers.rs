@@ -572,6 +572,12 @@ pub(crate) fn try_parse_cost_modification(
     let text = cost_text.original;
     let lower = cost_text.lower;
 
+    // CR 601.2f: two conjoined modifiers are two statics, which
+    // `parse_static_line_multi` returns. One static would drop the second.
+    if parse_conjoined_self_spell_cost_clauses(lower).is_ok() {
+        return None;
+    }
+
     let is_raise = nom_primitives::scan_contains(lower, "more to cast")
         || nom_primitives::scan_contains(lower, "more to activate");
     let is_reduce = nom_primitives::scan_contains(lower, "less to cast")
@@ -1186,13 +1192,16 @@ fn parse_cost_modifier_verb(input: &str) -> OracleResult<'_, ()> {
     value(
         (),
         alt((
-            tag("less to cast"),
-            tag("more to cast"),
-            tag("less to activate"),
-            tag("more to activate"),
+            parse_cast_cost_modifier_verb,
+            value((), alt((tag("less to activate"), tag("more to activate")))),
         )),
     )
     .parse(input)
+}
+
+/// The cost verb of a spell's cost modifier.
+pub(crate) fn parse_cast_cost_modifier_verb(input: &str) -> OracleResult<'_, ()> {
+    value((), alt((tag("less to cast"), tag("more to cast")))).parse(input)
 }
 
 /// CR 601.2f: Find the gate after the FIRST cost verb ("less/more to

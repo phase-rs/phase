@@ -107,6 +107,7 @@ mod issue_6769_serras_emissary_reanimation;
 mod issue_6770_manabond_lands_from_revealed_hand;
 mod issue_680_shalai_and_hallar_forgotten_ancient;
 mod issue_680_shalai_upkeep_move;
+mod issue_6860_dargo_conjoined_cost_reductions;
 mod issue_688_mind_into_matter;
 mod issue_689_resonating_lute_hand_size;
 mod issue_6908_kozilek_discard_mana_value;

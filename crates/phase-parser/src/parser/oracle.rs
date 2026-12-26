@@ -154,7 +154,7 @@ use super::oracle_static::{
     is_speed_unlock_sentence, lower_static_ir, parse_alternative_keyword_cost,
     parse_cast_spells_alternative_cost_multi, parse_collect_evidence_alt_cost,
     parse_flashback_trailing_self_spell_cost_reduction, parse_spells_alternative_cost,
-    parse_static_line, parse_static_line_multi, try_parse_exclusive_own_cast_permission,
+    parse_static_line_multi, try_parse_exclusive_own_cast_permission,
     try_parse_graveyard_keyword_grant_clause, try_parse_graveyard_keyword_grant_static,
     try_parse_parenthesized_own_cast_zone_rule, try_parse_top_of_library_cast_permission,
     GrantedCastKeywordKind,
@@ -1385,6 +1385,30 @@ fn try_parse_graveyard_keyword_static_with_continuation(line: &str) -> Option<St
         def = def.condition(condition);
     }
     Some(def)
+}
+
+/// CR 601.2f: whether a self-spell cost modifier printed after an additional
+/// cost reads that cost: it counts what was done "this way", or its gate names
+/// the cost.
+fn reduction_reads_additional_cost(def: &StaticDefinition) -> bool {
+    fn names_additional_cost(condition: &StaticCondition) -> bool {
+        match condition {
+            StaticCondition::AdditionalCostPaid => true,
+            StaticCondition::And { conditions } | StaticCondition::Or { conditions } => {
+                conditions.iter().any(names_additional_cost)
+            }
+            _ => false,
+        }
+    }
+    matches!(
+        &def.mode,
+        StaticMode::ModifyCost {
+            dynamic_count: Some(
+                QuantityRef::TrackedSetSize | QuantityRef::FilteredTrackedSetSize { .. }
+            ),
+            ..
+        }
+    ) || def.condition.as_ref().is_some_and(names_additional_cost)
 }
 
 /// Returns every `StaticDefinition` produced by `line`, with the
@@ -7582,43 +7606,52 @@ fn parse_normalized_oracle_ir(
                 additional_cost_line.get_or_insert(item_line);
             }
             if let Some(reduction_text) = trailing_reduction {
-                if let Some(mut def) = parse_static_line(reduction_text) {
-                    // CR 601.2f + CR 608.2c: a reduction linked to this spell's additional cost
-                    // counts what that cost did "this way". `PreviousEffectAmount` is the
-                    // look-back at the preceding instruction of a resolving ability; while the
-                    // spell is being cast no instruction has been followed, so it cannot be the
-                    // count of counters removed to pay the cost (Hierophant Bio-Titan). Surface
-                    // the reduction instead of lowering a static that reads the wrong authority.
-                    if matches!(
-                        &def.mode,
-                        StaticMode::ModifyCost {
-                            dynamic_count: Some(QuantityRef::PreviousEffectAmount { .. }),
-                            ..
-                        }
-                    ) {
-                        emitter.unsupported_ir_at(
-                            item_line,
-                            UnsupportedAbilityIr::new(
-                                UnsupportedAbilityCategory::StaticStructure,
-                                reduction_text,
-                                reduction_text,
-                            ),
-                            min_x_value,
-                        );
-                    } else {
-                        // CR 702.166a analogue: reduction only applies when the optional
-                        // additional cost is declared, not when the player declines it.
-                        def.condition = Some(match def.condition {
-                            // CR 701.59c + CR 702.166a: the reduction's own gate already names
-                            // the linked optional additional cost ("if evidence was collected");
-                            // wrapping it again would only duplicate the same conjunct.
-                            None | Some(StaticCondition::AdditionalCostPaid) => {
-                                StaticCondition::AdditionalCostPaid
+                let defs = parse_static_line_multi(reduction_text);
+                // CR 601.2f + CR 608.2c: a reduction linked to this spell's additional cost
+                // counts what that cost did "this way". `PreviousEffectAmount` is the
+                // look-back at the preceding instruction of a resolving ability; while the
+                // spell is being cast no instruction has been followed, so it cannot be the
+                // count of counters removed to pay the cost (Hierophant Bio-Titan). Surface
+                // the reduction instead of lowering a static that reads the wrong authority.
+                if defs.is_empty()
+                    || defs.iter().any(|def| {
+                        matches!(
+                            &def.mode,
+                            StaticMode::ModifyCost {
+                                dynamic_count: Some(QuantityRef::PreviousEffectAmount { .. }),
+                                ..
                             }
-                            Some(existing) => StaticCondition::And {
-                                conditions: vec![existing, StaticCondition::AdditionalCostPaid],
-                            },
-                        });
+                        )
+                    })
+                {
+                    emitter.unsupported_ir_at(
+                        item_line,
+                        UnsupportedAbilityIr::new(
+                            UnsupportedAbilityCategory::StaticStructure,
+                            reduction_text,
+                            reduction_text,
+                        ),
+                        min_x_value,
+                    );
+                } else {
+                    for mut def in defs {
+                        // CR 601.2b + CR 601.2f: a reduction that reads the optional
+                        // additional cost applies only when that cost is declared. One that
+                        // doesn't (Dargo's "sacrificed this turn" half) applies either way.
+                        if reduction_reads_additional_cost(&def) {
+                            def.condition = Some(match def.condition {
+                                // CR 701.59c + CR 702.166a: the reduction's own gate already
+                                // names the linked optional additional cost ("if evidence was
+                                // collected"); wrapping it again would only duplicate the
+                                // same conjunct.
+                                None | Some(StaticCondition::AdditionalCostPaid) => {
+                                    StaticCondition::AdditionalCostPaid
+                                }
+                                Some(existing) => StaticCondition::And {
+                                    conditions: vec![existing, StaticCondition::AdditionalCostPaid],
+                                },
+                            });
+                        }
                         emitter.static_ir_at(
                             item_line,
                             StaticIr::from_definition(reduction_text, def),

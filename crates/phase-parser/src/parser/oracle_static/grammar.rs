@@ -2804,10 +2804,12 @@ pub(crate) fn nth_qualified_spell_condition(
 /// is emitted with `affected = SelfRef` and `active_zones = self_spell_cost_mod_active_zones()`
 /// instead of the default battlefield scope.
 pub(crate) fn parse_self_spell_cost_subject(lower: &str) -> Option<()> {
-    nom_on_lower(lower, lower, |i| {
-        value((), alt((tag("this spell "), tag("this card "), tag("~ ")))).parse(i)
-    })
-    .map(|_| ())
+    nom_on_lower(lower, lower, self_spell_cost_subject).map(|_| ())
+}
+
+/// The subject [`parse_self_spell_cost_subject`] detects, as a combinator.
+pub(crate) fn self_spell_cost_subject(input: &str) -> OracleResult<'_, ()> {
+    value((), alt((tag("this spell "), tag("this card "), tag("~ ")))).parse(input)
 }
 
 pub(crate) fn parse_self_spell_target_cost_filter(lower: &str) -> Option<TargetFilter> {
