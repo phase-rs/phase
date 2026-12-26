@@ -10241,6 +10241,7 @@ fn resolve_optional_effect_decision_step(
         }
         AutoMayChoice::Decline => {
             publish_unperformed_instruction_tracked_set(state, &ability);
+            cast_from_zone::cease_declined_stack_copy(state, &ability);
             // CR 107.1c + CR 608.2c: a declined player-scoped "may reveal any
             // number" contributes an explicit empty reveal set. Without this
             // marker, the co-scoped quantity reader would fall back to the

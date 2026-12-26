@@ -89,7 +89,7 @@ fn assert_refused(player: &mut ReplayPlayer, step: u32) {
     assert_refused_for(player, step, "needed no target");
 }
 
-/// The two changes of version 19 are told apart by `reason`.
+/// The changes of version 19 are told apart by `reason`.
 fn assert_refused_for(player: &mut ReplayPlayer, step: u32, reason: &str) {
     let error = player
         .seek(step + 1)
@@ -638,10 +638,10 @@ fn only_an_accepted_isochron_scepter_copy_is_refused() {
 
 /// Arcane Bombardment ("… exile an instant or sorcery card at random from your graveyard. Then
 /// copy each card exiled with this enchantment. You may cast any number of the copies without
-/// paying their mana costs.") still puts the copy onto the stack, in every format. That copy of
-/// Second Rite already has the ability that needs a target, so it is refused there.
+/// paying their mana costs.") put its copy onto the stack too. Now the copy is made in exile and
+/// offered there, so an older recording is refused at that step.
 #[test]
-fn an_uncast_copy_on_the_stack_is_refused() {
+fn an_arcane_bombardment_copy_is_refused_where_it_is_made() {
     let db = shared_card_db().expect("the integration card database");
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
@@ -655,13 +655,136 @@ fn an_uncast_copy_on_the_stack_is_refused() {
     let [mut older, mut current] = recorded_from(runner.state(), &[(P0, PASS), (P1, PASS)]);
     let after = current.seek(2).expect("the current format replays");
     assert_eq!(after.objects[&rite].zone, Zone::Exile);
-    let copies = after.stack.iter().filter(|entry| {
-        let object = after.objects.get(&entry.id);
-        object.is_some_and(|object| object.name == SECOND_RITE)
-    });
-    assert_eq!(copies.count(), 1, "reach: the copy is on the stack");
+    assert!(
+        matches!(
+            &after.waiting_for,
+            WaitingFor::ChooseFromZoneChoice { player: P0, cards, .. }
+                if cards.iter().all(|id| after.objects[id].is_copy)
+        ),
+        "{:?}",
+        after.waiting_for
+    );
+    assert_eq!(after.stack.len(), 1, "only Lightning Bolt");
     older.seek(1).expect("the first pass replays");
-    assert_refused(&mut older, 1);
+    assert_refused_for(&mut older, 1, "the copy of an exiled card");
+}
+
+/// CR 608.2g + CR 601.2d: Mizzix's Mastery casts a copy of Forked Bolt, which divides its damage.
+/// Earlier formats gave priority after the division, before Mizzix's Mastery had exiled itself.
+#[test]
+fn a_division_during_a_resolution_is_refused_where_the_resolution_now_ends() {
+    let db = shared_card_db().expect("the integration card database");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for _ in 0..4 {
+        scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db);
+    }
+    let bolt = scenario.add_real_card(P0, "Forked Bolt", Zone::Graveyard, db);
+    let mastery = scenario.add_real_card(P0, "Mizzix's Mastery", Zone::Hand, db);
+    let mut runner = scenario.build();
+    runner.cast(mastery).target_object(bolt).commit();
+
+    let both = [P0, P1].map(TargetRef::Player);
+    let [first, second] = both.clone().map(|target| GameAction::ChooseTarget {
+        target: Some(target),
+    });
+    let distribution = both.map(|target| (target, 1)).to_vec();
+    let actions = [
+        (P0, PASS),
+        (P1, PASS),
+        (P0, GameAction::SelectCards { cards: vec![bolt] }),
+        (P0, first),
+        (P0, second),
+        (P0, GameAction::DistributeAmong { distribution }),
+    ];
+    let [mut older, mut current] = recorded_from(runner.state(), &actions);
+    let divides = current.seek(5).expect("the current format replays");
+    assert!(matches!(
+        divides.waiting_for,
+        WaitingFor::DistributeAmong { player: P0, .. }
+    ));
+    let after = current.seek(6).expect("the current format replays");
+    assert!(
+        after.resolving_stack_entry.is_none(),
+        "the resolution ended"
+    );
+    assert_eq!(after.objects[&mastery].zone, Zone::Exile);
+    assert_eq!(after.stack.len(), 1, "the copy of Forked Bolt");
+    older.seek(5).expect("the prefix replays");
+    assert_refused_for(&mut older, 5, "in the middle of a resolution");
+}
+
+/// CR 608.2g: Invoke Calamity goes back to its own window after the first cast, in every format,
+/// so an older recording of a division there replays.
+#[test]
+fn a_division_that_returns_to_the_free_cast_window_replays() {
+    let db = shared_card_db().expect("the integration card database");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for _ in 0..5 {
+        scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db);
+    }
+    let bolt = scenario.add_real_card(P0, "Forked Bolt", Zone::Hand, db);
+    let mists = scenario.add_real_card(P0, "Reach Through Mists", Zone::Hand, db);
+    let calamity = scenario.add_real_card(P0, "Invoke Calamity", Zone::Hand, db);
+    let mut runner = scenario.build();
+    runner.cast(calamity).commit();
+
+    let both = [P0, P1].map(TargetRef::Player);
+    let [first, second] = both.clone().map(|target| GameAction::ChooseTarget {
+        target: Some(target),
+    });
+    let distribution = both.map(|target| (target, 1)).to_vec();
+    let selection = Some(bolt);
+    let actions = [
+        (P0, PASS),
+        (P1, PASS),
+        (P0, GameAction::FreeCastWindowChoice { selection }),
+        (P0, first),
+        (P0, second),
+        (P0, GameAction::DistributeAmong { distribution }),
+    ];
+    for mut player in recorded_from(runner.state(), &actions) {
+        let divides = player.seek(5).expect("the prefix replays");
+        assert!(matches!(
+            divides.waiting_for,
+            WaitingFor::DistributeAmong { player: P0, .. }
+        ));
+        let after = player.seek(6).expect("the division replays");
+        let WaitingFor::CastOffer {
+            kind: CastOfferKind::FreeCastWindow { candidates, .. },
+            ..
+        } = &after.waiting_for
+        else {
+            panic!("the window opens again: {:?}", after.waiting_for);
+        };
+        assert_eq!(candidates, &[mists]);
+        assert_eq!(after.objects[&bolt].zone, Zone::Stack);
+    }
+}
+
+/// With no card to exile there is no copy either. v0.149.0 still asked whether to cast "the
+/// copies", so its recording has an answer that the current engine never asks for.
+#[test]
+fn an_arcane_bombardment_without_a_card_is_refused_where_it_resolves() {
+    let db = shared_card_db().expect("the integration card database");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Arcane Bombardment", Zone::Battlefield, db);
+    let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Hand, db);
+    let mut runner = scenario.build();
+    runner.cast(bolt).target_player(P1).commit();
+
+    let [mut older, mut current] = recorded_from(runner.state(), &[(P0, PASS), (P1, PASS)]);
+    let after = current.seek(2).expect("the current format replays");
+    assert!(matches!(
+        after.waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    assert_eq!(after.stack.len(), 1, "only Lightning Bolt");
+    older.seek(1).expect("the first pass replays");
+    assert_refused_for(&mut older, 1, "no card was exiled");
 }
 
 /// A recording made now holds the target and replays to the end.

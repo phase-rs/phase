@@ -28,8 +28,8 @@ use crate::types::ability::{
 use crate::types::actions::GameAction;
 use crate::types::events::{CoinFlipReading, EventObjectSnapshot, GameEvent};
 use crate::types::game_state::{
-    ActionResult, CardIdentityRules, CopiedCardData, GameState, PendingCounterPostAction,
-    PriorityPassingMode, WaitingFor,
+    ActionResult, CardIdentityRules, CastOfferKind, CopiedCardData, GameState,
+    PendingCounterPostAction, PriorityPassingMode, WaitingFor,
 };
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef, LEGACY_INCARNATION};
 use crate::types::player::PlayerId;
@@ -54,14 +54,14 @@ use super::casting::activated_ability_definitions;
 use super::deck_loading::{
     load_and_hydrate_decks, resolve_deck_list, resolve_deck_list_with_accepted_registrations,
 };
-use super::effects::copy_spell::exiled_card_copies;
+use super::effects::copy_spell::{copied_no_linked_card, exiled_card_copies};
 use super::effects::flip_coin::pays_wins_together;
 use super::effects::token::is_intrinsic_equip_grant;
 use super::engine::{
-    apply, apply_interaction, apply_verified_ai_priority_pass, pre_owned_pass_reads_differently,
-    priority_window_holder, resolve_all_ready_access, resolve_all_ready_prefix, start_game,
-    start_game_winner_plays_first, start_game_with_starting_player, EngineError,
-    ResolveAllReadyAccess,
+    apply, apply_interaction, apply_verified_ai_priority_pass, divides_among_cast_targets,
+    pre_owned_pass_reads_differently, priority_window_holder, resolve_all_ready_access,
+    resolve_all_ready_prefix, start_game, start_game_winner_plays_first,
+    start_game_with_starting_player, EngineError, ResolveAllReadyAccess,
 };
 use super::game_object::GameObject;
 use super::match_flow::game_on_board;
@@ -444,6 +444,11 @@ impl ReplayPlayer {
             let choice_in_surviving_work_before =
                 concedes_inside_surviving_work(&state, &recorded.action);
             let targetless_rerun = TargetlessRerun::capture(self.log.format_version, &state);
+            let divides_during_resolution = state
+                .resolving_stack_entry
+                .as_ref()
+                .filter(|_| divides_among_cast_targets(&state))
+                .map(|entry| entry.id);
             let applied =
                 apply_recorded(&mut state, recorded).map_err(|e| ReplayError::Desync {
                     index: recorded.seq,
@@ -468,6 +473,13 @@ impl ReplayPlayer {
             reject_legacy_unrevealed_sheets(self.log.format_version, &state, recorded.seq)?;
             reject_pre_exile_card_copy_recording(
                 self.log.format_version,
+                &applied.events,
+                recorded.seq,
+            )?;
+            reject_pre_settled_division_recording(
+                self.log.format_version,
+                divides_during_resolution,
+                &state,
                 &applied.events,
                 recorded.seq,
             )?;
@@ -615,23 +627,71 @@ fn apply_recorded(
 }
 
 /// CR 707.12: a recording made before `EXILE_CARD_COPY_FORMAT_VERSION` put the copy of an
-/// exiled card (Spellbinder, Isochron Scepter) onto the stack before it was cast, and left it
-/// there if it wasn't. The current engine creates it in exile. The step that makes the copy
-/// already ends differently, so it is refused even if the copy is never cast, or the
-/// recording ends there. A declined copy, and a game that never makes one, replay.
+/// exiled card (Spellbinder, Isochron Scepter, Arcane Bombardment) onto the stack before it
+/// was cast, and left it there if it wasn't. The current engine creates it in exile. The step
+/// that makes the copy already ends differently, so it is refused even if the copy is never
+/// cast, or the recording ends there. So is a step in which "copy each card exiled with …" found no card
+/// (Arcane Bombardment): earlier formats still asked whether to cast "the copies". A declined
+/// copy, and a game that never reaches such an instruction, replay.
 fn reject_pre_exile_card_copy_recording(
     format_version: Option<u32>,
     events: &[GameEvent],
     index: u32,
 ) -> Result<(), ReplayError> {
+    if format_version.is_none_or(|version| version >= EXILE_CARD_COPY_FORMAT_VERSION) {
+        return Ok(());
+    }
+    let changed = if exiled_card_copies(events).next().is_some() {
+        "the copy of an exiled card was put onto the stack before it was cast (CR 707.12)"
+    } else if copied_no_linked_card(events) {
+        "the player was asked to cast copies of exiled cards when no card was exiled (CR 707.12a)"
+    } else {
+        return Ok(());
+    };
+    Err(ReplayError::Desync {
+        index,
+        message: format!(
+            "recording predates replay format version {EXILE_CARD_COPY_FORMAT_VERSION}: {changed}"
+        ),
+    })
+}
+
+/// CR 608.2g + CR 601.2d: when a spell that divides an effect was cast during a resolution
+/// (Mizzix's Mastery copying Forked Bolt), formats before `EXILE_CARD_COPY_FORMAT_VERSION` gave
+/// priority after the division, with the rest of the resolution still to come. The current engine
+/// finishes the resolution first, so the division that completes such a cast ends elsewhere.
+/// Where the cast itself goes back to the offer it came from (Invoke Calamity, ripple), both
+/// stop at that offer, and the recording replays. A resolution with nothing left to do after
+/// the cast (cascade) is refused too, although the game may have gone on in the same way.
+fn reject_pre_settled_division_recording(
+    format_version: Option<u32>,
+    divides_during_resolution: Option<ObjectId>,
+    after: &GameState,
+    events: &[GameEvent],
+    index: u32,
+) -> Result<(), ReplayError> {
+    let completes_the_cast = divides_during_resolution.is_some()
+        && events
+            .iter()
+            .any(|event| matches!(event, GameEvent::SpellCast { .. }));
+    let returns_to_its_offer = matches!(
+        after.waiting_for,
+        WaitingFor::CastOffer {
+            kind: CastOfferKind::FreeCastWindow { .. } | CastOfferKind::Ripple { .. },
+            ..
+        }
+    ) && after.resolving_stack_entry.as_ref().map(|entry| entry.id)
+        == divides_during_resolution;
     if format_version.is_some_and(|version| version < EXILE_CARD_COPY_FORMAT_VERSION)
-        && exiled_card_copies(events).next().is_some()
+        && completes_the_cast
+        && !returns_to_its_offer
     {
         return Err(ReplayError::Desync {
             index,
             message: format!(
                 "recording predates replay format version {EXILE_CARD_COPY_FORMAT_VERSION}: \
-                 the copy of an exiled card was put onto the stack before it was cast (CR 707.12)"
+                 priority was given in the middle of a resolution, after a spell cast during it \
+                 divided its effect (CR 608.2g)"
             ),
         });
     }
@@ -716,28 +776,21 @@ impl TargetlessRerun {
     }
 
     /// Runs the step again and refuses the recording if that run fails, casts the spell, or
-    /// stops elsewhere than `after`, the state the real step reached. A copy of the
-    /// spell that is put onto the stack without being cast (Arcane Bombardment) is refused
-    /// there too: it already has the ability that needs a target. A declined cascade and a cast
-    /// that another rule prevents are the same in both runs, and replay.
+    /// stops elsewhere than `after`, the state the real step reached. A declined cascade and a
+    /// cast that another rule prevents are the same in both runs, and replay.
     fn reject_changed_step(
         mut self,
         after: &GameState,
         index: u32,
         step: impl FnOnce(&mut GameState) -> Option<Vec<GameEvent>>,
     ) -> Result<(), ReplayError> {
-        let on_stack = after
-            .stack
-            .iter()
-            .filter_map(|entry| entry.ability())
-            .any(|ability| checks_exact_target_life(ability.condition.as_ref()));
-        let changed = on_stack
-            || step(&mut self.before).is_none_or(|events| {
-                let cast = events.iter().any(|event| {
-                    matches!(event, GameEvent::SpellCast { card_id, .. } if self.spells.contains(card_id))
-                });
-                cast || Self::stop(&self.before) != Self::stop(after)
+        let changed = step(&mut self.before).is_none_or(|events| {
+            let cast = events.iter().any(|event| match event {
+                GameEvent::SpellCast { card_id, .. } => self.spells.contains(card_id),
+                _ => false,
             });
+            cast || Self::stop(&self.before) != Self::stop(after)
+        });
         if changed {
             return Err(ReplayError::Desync {
                 index,

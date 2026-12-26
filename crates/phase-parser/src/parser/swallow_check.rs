@@ -1292,13 +1292,15 @@ fn effect_has_internal_optionality(effect: &Effect) -> bool {
         // without paying its mana cost" — CR 118.9b makes the alternative cost
         // optional; the resolver presents a TrackedSet
         // `ChooseFromZoneChoice { up_to: true }` — choosing 0 is the decline
-        // path. Restricted to TrackedSet-target forms (what
-        // `fold_cast_copy_of_card_defs` actually produces); `TrackedSetFiltered`
+        // path. Restricted to the forms that `fold_cast_copy_of_card_defs`
+        // actually produces, a tracked set or the source's exile; `TrackedSetFiltered`
         // is included as defensive forward coverage for any future parser path.
         // The Cipher runtime path uses a pre-resolved target with no optional
         // gate and is correctly excluded.
         | Effect::CastCopyOfCard {
-            target: TargetFilter::TrackedSet { .. } | TargetFilter::TrackedSetFiltered { .. },
+            target: TargetFilter::TrackedSet { .. }
+            | TargetFilter::TrackedSetFiltered { .. }
+            | TargetFilter::ExiledBySource,
             ..
         }
         | Effect::PayCost { .. }

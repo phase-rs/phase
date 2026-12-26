@@ -91,13 +91,13 @@ pub fn resolve(
     ability: &ResolvedAbility,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
-    let (target_filter, cost, count, constraint) = match &ability.effect {
+    let (target_filter, cost, constraint) = match &ability.effect {
         Effect::CastCopyOfCard {
             target,
             cost,
-            count,
             constraint,
-        } => (target, cost, count, constraint),
+            ..
+        } => (target, cost, constraint),
         _ => return Err(EffectError::MissingParam("CastCopyOfCard".to_string())),
     };
 
@@ -119,7 +119,20 @@ pub fn resolve(
         .map(|(position, _)| position)
         .collect();
 
-    if source_ids.is_empty() && references_tracked_set(target_filter) {
+    if target_filter.references_exiled_by_source() {
+        // CR 707.12: "copy each card exiled with …" makes every copy now, in exile. The player
+        // then casts any number of them in any order (CR 707.12a), and each that isn't cast
+        // ceases to exist (CR 704.5e). A card that an earlier instruction exiled (Arcane
+        // Bombardment) is one of the linked cards, not the only one to copy.
+        source_positions.clear();
+        source_ids =
+            super::copy_spell::copy_linked_exiled_cards(state, ability, target_filter, events)?;
+        source_ids.retain(|id| copy_castable_from_original_zone(state, *id, ability.controller));
+        if !source_ids.is_empty() {
+            offer_copies(state, ability, source_ids);
+            return Ok(());
+        }
+    } else if source_ids.is_empty() && references_tracked_set(target_filter) {
         source_positions.clear();
         let ctx = FilterContext::from_ability(ability);
         // CR 608.2c: Resolve the tracked-set sentinel from the resolving effect's
@@ -145,46 +158,7 @@ pub fn resolve(
             .collect();
 
         if !source_ids.is_empty() {
-            // CR 707.12a: "you may cast UP TO N of the copies" caps how many of
-            // the copies may be cast. `count: None` (the 13 existing cards) means
-            // every copy may be cast. The choice is always `up_to` (the player
-            // chooses individually whether to cast each copy), so the cap is the
-            // upper bound `min(N, available)`.
-            let cap = count
-                .as_ref()
-                .map(|expr| {
-                    crate::game::quantity::resolve_quantity_with_targets(state, expr, ability)
-                        .max(0) as usize
-                })
-                .unwrap_or(source_ids.len());
-            let choose = cap.min(source_ids.len());
-            let mut resume = ability.clone();
-            resume.effect = Effect::CastCopyOfCard {
-                target: TargetFilter::None,
-                cost: cost.clone(),
-                // The count cap is consumed by this choice, while an active
-                // `TotalManaValue` budget stays threaded into the resumed cast
-                // loop to bound split-card face election and deduct per commit
-                // (CR 202.3d + CR 709.3c).
-                count: None,
-                constraint: constraint.clone(),
-            };
-            resume.sub_ability = None;
-            // CR 707.12a: under a "copy that card N times" loop the
-            // `repeat_for` driver owns the iterations; this resume is the rest
-            // of the CURRENT iteration and must not re-enter the loop.
-            resume.repeat_for = None;
-            super::append_to_pending_continuation(state, Some(Box::new(resume)));
-            state.set_waiting_for(WaitingFor::ChooseFromZoneChoice {
-                prior_choices: Default::default(),
-                player: ability.controller,
-                cards: source_ids,
-                count: choose,
-                up_to: true,
-                constraint: constraint.clone(),
-                source_id: ability.source_id,
-                reciprocal_role: None,
-            });
+            offer_copies(state, ability, source_ids);
             return Ok(());
         }
     }
@@ -203,8 +177,12 @@ pub fn resolve(
         if !copy_castable_from_original_zone(state, source_id, ability.controller) {
             continue;
         }
-        let copy_id = synthesize_card_copy_for_cast(state, source_id, ability.controller)
-            .map_err(EffectError::InvalidParam)?;
+        let copy_id = if is_uncast_card_copy(state, source_id) {
+            source_id
+        } else {
+            synthesize_card_copy_for_cast(state, source_id, ability.controller)
+                .map_err(EffectError::InvalidParam)?
+        };
 
         let face_constraint = face_constraint_from_budget(current_constraint.as_ref());
         let face_policy = ResolutionCastFacePolicy::new(
@@ -352,6 +330,72 @@ pub fn resolve(
     Ok(())
 }
 
+/// CR 707.12a: ask which of the `copies` to cast, in the order in which the player names them.
+/// The rest of the instruction, casting the chosen ones, waits for the answer.
+fn offer_copies(state: &mut GameState, ability: &ResolvedAbility, copies: Vec<ObjectId>) {
+    let Effect::CastCopyOfCard {
+        cost,
+        count,
+        constraint,
+        ..
+    } = &ability.effect
+    else {
+        return;
+    };
+    // CR 707.12a: "you may cast UP TO N of the copies" caps how many of
+    // the copies may be cast. `count: None` (the 13 existing cards) means
+    // every copy may be cast. The choice is always `up_to` (the player
+    // chooses individually whether to cast each copy), so the cap is the
+    // upper bound `min(N, available)`.
+    let cap = count
+        .as_ref()
+        .map(|expr| {
+            crate::game::quantity::resolve_quantity_with_targets(state, expr, ability).max(0)
+                as usize
+        })
+        .unwrap_or(copies.len());
+    let choose = cap.min(copies.len());
+    let mut resume = ability.clone();
+    resume.effect = Effect::CastCopyOfCard {
+        target: TargetFilter::None,
+        cost: cost.clone(),
+        // The count cap is consumed by this choice, while an active
+        // `TotalManaValue` budget stays threaded into the resumed cast
+        // loop to bound split-card face election and deduct per commit
+        // (CR 202.3d + CR 709.3c).
+        count: None,
+        constraint: constraint.clone(),
+    };
+    resume.sub_ability = None;
+    // CR 707.12a: under a "copy that card N times" loop the
+    // `repeat_for` driver owns the iterations; this resume is the rest
+    // of the CURRENT iteration and must not re-enter the loop.
+    resume.repeat_for = None;
+    super::append_to_pending_continuation(state, Some(Box::new(resume)));
+    state.set_waiting_for(WaitingFor::ChooseFromZoneChoice {
+        prior_choices: Default::default(),
+        player: ability.controller,
+        cards: copies,
+        count: choose,
+        up_to: true,
+        constraint: constraint.clone(),
+        source_id: ability.source_id,
+        reciprocal_role: None,
+    });
+}
+
+/// CR 707.12: whether `id` is a copy of a card that waits in exile to be cast, rather than a
+/// card to copy. The copy of a prepared permanent's spell (CR 722.3c) stays in exile and is cast
+/// by its own action.
+fn is_uncast_card_copy(state: &GameState, id: ObjectId) -> bool {
+    state.objects.get(&id).is_some_and(|object| {
+        object.is_copy
+            && object.zone == Zone::Exile
+            && object.copied_from_zone.is_some()
+            && object.prepared_copy_source.is_none()
+    })
+}
+
 /// CR 707.12 + CR 601.3 + CR 113.6f + CR 202.3d + CR 709.3a: Initial offer
 /// admission for `CastCopyOfCard`. Checks only the original zone's cast-origin
 /// restrictions (Haakon, Stromgald Scourge) and that at least one castable
@@ -368,7 +412,7 @@ fn copy_castable_from_original_zone(
     let Some(source) = state.objects.get(&source_id) else {
         return true;
     };
-    let origin = crate::game::game_object::CastOrigin::of(source);
+    let origin = crate::game::game_object::CastOrigin::effective(source);
     if !crate::game::restrictions::restrictions_permit_cast_origin(
         &source.casting_restrictions,
         caster,

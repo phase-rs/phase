@@ -464,6 +464,64 @@ fn copying_the_exiled_card_is_not_copying_a_spell() {
     assert_eq!(runner.state().objects[&shock].zone, Zone::Exile);
 }
 
+/// CR 113.6g: "This spell can't be copied" (Choreographed Sparks) functions on the stack, so the
+/// imprinted card is copied from exile, and the copy is cast.
+#[test]
+fn a_card_that_cannot_be_copied_as_a_spell_is_copied_from_exile() {
+    let db = load_db().expect("the integration card database");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for _ in 0..5 {
+        scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db);
+    }
+    let scepter = scenario.add_real_card(P0, "Isochron Scepter", Zone::Hand, db);
+    let sparks = scenario.add_real_card(P0, "Choreographed Sparks", Zone::Hand, db);
+    let shock = scenario.add_real_card(P0, "Shock", Zone::Hand, db);
+    let mut runner = scenario.build();
+    runner.cast(scepter).commit();
+    runner.advance_until_stack_empty();
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("imprint Choreographed Sparks");
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![sparks],
+        })
+        .expect("choose Choreographed Sparks over Shock");
+    assert_eq!(runner.state().objects[&sparks].zone, Zone::Exile);
+
+    runner.cast(shock).target_player(P1).commit();
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: scepter,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate Isochron Scepter in response");
+    for _ in [P0, P1] {
+        runner.act(GameAction::PassPriority).expect("pass priority");
+    }
+    for step in ["copy the card", "cast the copy"] {
+        runner
+            .act(GameAction::DecideOptionalEffect { accept: true })
+            .expect(step);
+    }
+    runner
+        .act(GameAction::SelectModes { indices: vec![0] })
+        .expect("choose the first mode");
+    if let WaitingFor::TargetSelection { .. } = runner.state().waiting_for {
+        let target = Some(engine::types::ability::TargetRef::Object(shock));
+        let targeted = runner.act(GameAction::ChooseTarget { target });
+        targeted.expect("target Shock");
+    }
+    let state = runner.state();
+    let [shock_entry, copy_entry] = [0, 1].map(|index| state.stack[index].id);
+    assert_eq!(shock_entry, shock);
+    let copy = &state.objects[&copy_entry];
+    assert!(copy.is_copy && copy.name == "Choreographed Sparks");
+    assert_eq!(state.objects[&sparks].zone, Zone::Exile);
+}
+
 /// CR 608.2g: casting the copy is the last instruction, and a game saved while that cast asks for
 /// a target, or for the half of a split card, loads again. The exile link is set by hand: the
 /// Scepter itself can't imprint Fire // Ice.

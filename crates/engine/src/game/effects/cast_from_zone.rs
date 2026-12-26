@@ -2738,6 +2738,46 @@ fn is_stack_spell_copy(state: &GameState, object_id: ObjectId) -> bool {
     })
 }
 
+/// CR 707.12 + CR 704.5e: an earlier version put the copy of an exiled card onto the stack
+/// before asking whether to cast it. In a game saved at that question, a declined copy was
+/// never cast, and ceases to exist. The question names the copy (Isochron Scepter), or was
+/// asked for "any number of the copies" without naming one (Arcane Bombardment, saved with
+/// `target: Any`); those copies are the ones of the cards exiled with the source. A copy of a spell (CR 707.10) comes from the stack, not from exile, and stays.
+pub(super) fn cease_declined_stack_copy(state: &mut GameState, ability: &ResolvedAbility) {
+    let Effect::CastFromZone {
+        target: target @ (TargetFilter::ParentTarget | TargetFilter::Any),
+        ..
+    } = &ability.effect
+    else {
+        return;
+    };
+    let linked: Vec<&str> =
+        crate::game::players::linked_exile_cards_for_source(state, ability.source_id)
+            .iter()
+            .filter_map(|link| state.objects.get(&link.exiled_id))
+            .map(|card| card.name.as_str())
+            .collect();
+    let copies_a_linked_card = |id: &ObjectId| {
+        matches!(target, TargetFilter::Any) && linked.contains(&state.objects[id].name.as_str())
+    };
+    let uncast = state.stack.iter().map(|entry| entry.id).filter(|id| {
+        state.objects.get(id).is_some_and(|object| {
+            object.zone == Zone::Stack
+                && object.controller == ability.controller
+                && object.cast_occurrence.is_none()
+                && object
+                    .copied_from_zone
+                    .is_some_and(|origin| origin.zone == Zone::Exile)
+        })
+    });
+    let declined: Vec<ObjectId> = uncast
+        .filter(|id| copies_a_linked_card(id) || ability.targets.contains(&TargetRef::Object(*id)))
+        .collect();
+    for copy in declined {
+        crate::game::effects::prepare::cleanup_failed_prepared_copy_cast(state, copy);
+    }
+}
+
 /// CR 707.12 + CR 118.9: Finish casting a copy that an earlier version already
 /// placed on the stack (see `is_stack_spell_copy`) — emit `SpellCast`, open the
 /// target selection when needed, and do not route through
@@ -5221,6 +5261,55 @@ mod tests {
             }),
             "copy spell must remain on the stack after targeting"
         );
+    }
+
+    /// CR 704.5e: in a game saved at "you may cast the copy", with the copy already on the stack,
+    /// a declined copy is not left there to resolve uncast. An older Arcane Bombardment asked with
+    /// `target: Any` and the default driver, and named no copy.
+    #[test]
+    fn declined_stack_spell_copy_ceases_to_exist() {
+        // The copy is named, or it is the copy of a card exiled with the source. A copy that
+        // another source made is neither, and stays.
+        for (names_the_copy, linked) in [(true, false), (false, true), (false, false)] {
+            let mut state = make_test_state();
+            let (imprint_id, copy_id, mut cast_ability) =
+                exiled_card_with_a_copy_on_the_stack(&mut state, TargetFilter::Any);
+            cast_ability.optional = true;
+            if !names_the_copy {
+                cast_ability.effect = serde_json::from_str(
+                    r#"{"type":"CastFromZone","target":{"type":"Any"},"without_paying_mana_cost":true,"mode":"Cast"}"#,
+                )
+                .expect("the older card data");
+                cast_ability.clear_targets();
+            }
+            if linked {
+                state.exile_links.push(crate::types::game_state::ExileLink {
+                    exiled_id: imprint_id,
+                    source_id: cast_ability.source_id,
+                    kind: crate::types::game_state::ExileLinkKind::TrackedBySource,
+                    supplier: None,
+                });
+            }
+            let mut events = Vec::new();
+            crate::game::effects::resolve_ability_chain(&mut state, &cast_ability, &mut events, 0)
+                .unwrap();
+            assert!(
+                matches!(state.waiting_for, WaitingFor::OptionalEffectChoice { .. }),
+                "{:?}",
+                state.waiting_for
+            );
+            assert_eq!(state.stack.back().map(|entry| entry.id), Some(copy_id));
+
+            apply_as_current(
+                &mut state,
+                GameAction::DecideOptionalEffect { accept: false },
+            )
+            .expect("decline to cast the copy");
+            let removed = names_the_copy || linked;
+            assert_eq!(state.stack.is_empty(), removed, "{:?}", state.stack);
+            assert_eq!(state.objects.contains_key(&copy_id), !removed);
+            assert_eq!(state.objects[&imprint_id].zone, Zone::Exile);
+        }
     }
 
     /// CR 601.2c + CR 608.2d + CR 704.5e: such a copy without a legal target can't be cast, so an
