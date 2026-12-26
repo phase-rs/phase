@@ -49,8 +49,10 @@ import { usePresentationPace } from "../../hooks/usePresentationPace.ts";
 import { getPerspectivePlayerId } from "../../hooks/usePlayerId.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
+import { libraryRiffleDuration, startLibraryRiffle } from "../../stores/libraryRiffleStore.ts";
 import { useMultiplayerStore } from "../../stores/multiplayerStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
+import { resolvePileSeat } from "../../viewmodel/gameStateView.ts";
 import { cancelCardSlams } from "./CardSlamAnimation.tsx";
 import { CardRevealBurst } from "./CardRevealBurst.tsx";
 import { BoardFlightStill, CastArcAnimation } from "./CastArcAnimation.tsx";
@@ -639,6 +641,15 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
         ]
       : activeStep.effects;
     for (const effect of presentOrder) {
+      const { event } = effect;
+      if (event.type === "PlayerPerformedAction" && event.data.action === "ShuffledLibrary"
+        && !context.reduceMotion && context.pace > 0) {
+        const duration = libraryRiffleDuration(usePreferencesStore.getState());
+        if (duration > 0) {
+          const state = useAnimationStore.getState().animationNewState ?? useGameStore.getState().gameState;
+          startLibraryRiffle(resolvePileSeat(state, "library", event.data.player_id), duration);
+        }
+      }
       const shown = presentEffect(effect, capturedContext);
       if (isDrawEffect(effect)) {
         offered++;

@@ -1,0 +1,145 @@
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import type * as FramerMotion from "framer-motion";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+import type { GameEvent } from "../../../adapter/types.ts";
+import { normalizeEvents } from "../../../animation/eventNormalizer.ts";
+import { useAnimationStore } from "../../../stores/animationStore.ts";
+import { useGameStore } from "../../../stores/gameStore.ts";
+import { useLibraryRiffleStore } from "../../../stores/libraryRiffleStore.ts";
+import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
+import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
+import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
+import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
+import { AnimationOverlay } from "../../animation/AnimationOverlay.tsx";
+import { LibraryPile } from "../LibraryPile.tsx";
+
+const motion = vi.hoisted(() => ({ reduced: false }));
+vi.mock("framer-motion", async (importOriginal) => ({
+  ...(await importOriginal<typeof FramerMotion>()),
+  useReducedMotion: () => motion.reduced,
+}));
+vi.mock("../../animation/ParticleCanvas.tsx", () => ({ ParticleCanvas: () => null }));
+vi.mock("../../../hooks/useCardImage.ts", () => ({
+  useCardImage: () => ({ src: null, isLoading: false }),
+  useCardBackImage: () => ({ src: "back.png", isLoading: false }),
+}));
+
+const TOP = 11;
+const RIFFLE = '[data-library-pile="0"] > [data-library-riffle]';
+const containerRef = { current: null };
+const riffle = () => document.querySelector<HTMLElement>(RIFFLE);
+let now: number;
+let seq: number;
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  now = 1000;
+  seq = 0;
+  motion.reduced = false;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  usePreferencesStore.setState({
+    animationSpeedMultiplier: 1, cardAnimationStyle: "classic",
+    pacingMultipliers: { effects: 1, combat: 1, banners: 1 },
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  useAnimationStore.getState().clearQueue();
+  useLibraryRiffleStore.setState({ bySeat: new Map() });
+  useGameStore.getState().reset();
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
+
+function tree(key = "focused") {
+  return <><LibraryPile key={key} playerId={0} /><AnimationOverlay containerRef={containerRef} /></>;
+}
+
+function reportShuffle(playerId = 0) {
+  act(() => {
+    const animation = useAnimationStore.getState();
+    animation.clearQueue();
+    const event: GameEvent = { type: "PlayerPerformedAction", data: { player_id: playerId, action: "ShuffledLibrary" } };
+    animation.enqueueSteps(normalizeEvents([event]), ++seq);
+  });
+}
+
+function start({ faceUp = false, count = 3, reportSeat = 0 } = {}) {
+  const top = gameObjectFactory.withId(TOP).named("Forest").ownedBy(0).inLibrary()
+    .params({ display_visible_to_viewer: faceUp }).build();
+  const board = gameStateFactory.withPlayers({ id: 0, library: [TOP, 12, 13].slice(0, count) }, 1)
+    .withObjects(top).priority(0);
+  setGameStoreForTest({ gameMode: "local", gameState: board.build() });
+  const rendered = render(tree());
+  reportShuffle(reportSeat);
+  return rendered;
+}
+
+it("renders eight inert shuffle backs on top of the resting back and removes them at animation end", () => {
+  start();
+  const backs = riffle()!;
+  expect(backs).toHaveAttribute("inert");
+  expect(backs).toHaveAttribute("aria-hidden", "true");
+  expect(backs).toHaveClass("pointer-events-none");
+  expect(backs.querySelectorAll("img")).toHaveLength(8);
+  expect(backs.parentElement?.querySelector("button img")).toBeInTheDocument();
+  expect(backs.style.getPropertyValue("--riffle-length")).toBe("600ms");
+  fireEvent(backs, Object.assign(new Event("animationend", { bubbles: true }), { animationName: "library-riffle-bump" }));
+  expect(riffle()).toBeNull();
+  expect(useLibraryRiffleStore.getState().bySeat.has(0)).toBe(false);
+});
+
+it("leaves this pile alone when a different seat shuffles", () => {
+  start({ reportSeat: 1 });
+  expect(riffle()).toBeNull();
+});
+
+it("does not put riffle backs on a one-card pile", () => {
+  start({ count: 1 });
+  expect(riffle()).toBeNull();
+});
+
+it("does not cover the face-up top card", () => {
+  start({ faceUp: true });
+  expect(screen.getByRole("img", { name: "Forest" })).toBeInTheDocument();
+  expect(riffle()).toBeNull();
+});
+
+it("keeps the running DOM and start time on an overlapping report, but replaces an expired entry", () => {
+  start();
+  const first = riffle();
+  const entry = useLibraryRiffleStore.getState().bySeat.get(0);
+  now += 250;
+  reportShuffle();
+  expect(riffle()).toBe(first);
+  expect(useLibraryRiffleStore.getState().bySeat.get(0)).toBe(entry);
+  now += 350;
+  reportShuffle();
+  expect(riffle()).not.toBe(first);
+  expect(riffle()).toBeInTheDocument();
+  expect(riffle()?.style.animationDelay).toBe("0ms");
+});
+
+it("resumes a rebuilt pile at the original age and leaves an expired pile alone without animationend", () => {
+  usePreferencesStore.setState({ animationSpeedMultiplier: 2 });
+  const { rerender } = start();
+  now += 700;
+  rerender(tree("split"));
+  expect(riffle()?.style.animationDelay).toBe("-700ms");
+  expect(riffle()?.style.getPropertyValue("--riffle-length")).toBe("1200ms");
+  now += 500;
+  rerender(tree("split"));
+  expect(riffle()).toBeNull();
+});
+
+it.each(["reduced motion", "zero effects pace", "zero speed"])("does not record a shuffle at %s", (mode) => {
+  motion.reduced = mode === "reduced motion";
+  if (mode === "zero effects pace") {
+    usePreferencesStore.setState({ pacingMultipliers: { effects: 0, combat: 1, banners: 1 } });
+  }
+  if (mode === "zero speed") usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
+  start();
+  expect(useLibraryRiffleStore.getState().bySeat.has(0)).toBe(false);
+});
