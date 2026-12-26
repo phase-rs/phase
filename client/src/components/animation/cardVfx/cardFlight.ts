@@ -415,8 +415,8 @@ export interface CardFlightParams {
   aim: (origin: DOMRectReadOnly) => Aim;
   /** Whether the engine has committed the state this flight moves to. */
   committed: () => boolean;
-  onRelease: (reason: FlightRelease) => void;
-  /** A permanent's board flight reached the end of its travel; called once. */
+  onRelease: (reason: FlightRelease, growLanding?: LandingSpec | null) => void;
+  /** A growing permanent reached the end of its travel; called once. */
   onTouchdown?: (landing: LandingSpec) => void;
   /** Draws wait at the projected fan for commit; disposal settles their tail. */
   draw?: { cancelled: () => boolean; faceWithdrawn?: () => boolean; dispose: (cancelled: boolean) => void };
@@ -697,11 +697,11 @@ class CardFlightEffect implements CardFlight {
     if (aim.kind === "hold") return false;
     if (this.boardStartMs === undefined) {
       this.boardStartMs = nowMs;
-      if (mode === "resolve-permanent" && !this.params.board?.timing?.skipGrow) {
-        this.landing = landingSpecFor(this.objectId);
-      }
       // Decided at take-off: a tile not ready by now flies as a card.
-      if (this.grow && !this.grow.startTravel()) this.dropGrow();
+      if (this.grow) {
+        if (this.grow.startTravel()) this.landing = landingSpecFor(this.objectId);
+        else this.dropGrow();
+      }
     }
     if (this.params.board?.timing) this.params.board.timing.startedAtMs ??= this.boardStartMs;
     const elapsed = nowMs - this.boardStartMs;
@@ -968,7 +968,7 @@ class CardFlightEffect implements CardFlight {
   private release(reason: FlightRelease, next: FlightPhase) {
     this.phase = next;
     if (reason === "land" && this.params.board) this.boardReleased = true;
-    this.params.onRelease(reason);
+    this.params.onRelease(reason, this.landing);
   }
 
   private draw(pose: FlightFrame, squash: number, alpha: number, squashY = squash) {

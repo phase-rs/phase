@@ -11,7 +11,11 @@ import { CARD_BACK_URL } from "../../../../services/scryfall.ts";
 import { assetKey, catalogRoot, packId } from "../../../../services/visualPacks/types.ts";
 import { DAMAGE_CAUSE_IMPACT_MS } from "../../../../animation/types.ts";
 import { resetDrawApproachEstimate } from "../../../../animation/drawApproach.ts";
-import { BOARD_CAST_MS, BOARD_LAND_MS, BOARD_LAND_PRESS_MS, type BoardFlightTiming } from "../../../../animation/boardMotion.ts";
+import {
+  BOARD_CAST_MS, BOARD_LAND_MS, BOARD_LAND_PRESS_MS,
+  BOARD_LAND_PRESS_SCALE_X, BOARD_LAND_PRESS_SCALE_Y, type BoardFlightTiming,
+} from "../../../../animation/boardMotion.ts";
+import { GROW_READY_MAX_MS } from "../../../../animation/growMotion.ts";
 import { cancelPresentationTails, discardPresentationTail, presentationCancelEpoch } from "../../../../animation/presentationTail.ts";
 import { flightVeilCovers, useAnimationStore } from "../../../../stores/animationStore.ts";
 import { useGameStore } from "../../../../stores/gameStore.ts";
@@ -54,6 +58,7 @@ import type {
 import { cardVfxSpecFor } from "../cardVfxSpecs.ts";
 import { HIT_S } from "../damageStrike.ts";
 import * as damageStrike from "../damageStrike.ts";
+import * as growTile from "../growTile.ts";
 import { applyCardSlam, cancelCardSlams } from "../../CardSlamAnimation.tsx";
 import { COMBAT_STRIKE_BANDS } from "../../../../animation/combatStrike.ts";
 import { DISSOLVE_CROSS_S, DISSOLVE_LIFT_S, DISSOLVE_TRAVEL_S } from "../exileDissolve.ts";
@@ -239,6 +244,16 @@ function committedBoard(
   const to = { ...(destination ?? { x: 270, y: 360, w: 98, h: 63, angleDeg: 90 }) };
   const board = { mode, from, aim: () => to, signal: controller.signal, complete };
   return { flight: { ...specification, board }, to, controller, complete };
+}
+
+// Stand in for the DOM grow picture while the real flight and scene draw.
+function stubGrowPicture(readiness: "grow" | "wait") {
+  const startTravel = vi.fn(() => readiness === "grow");
+  vi.spyOn(growTile, "createGrowTile").mockReturnValue({
+    poll: () => readiness, startTravel, paint: () => "card",
+    preparePaint: () => () => "card", finish: vi.fn(), dispose: vi.fn(),
+  });
+  return startTravel;
 }
 
 /** Adds a laid-out anchor node: happy-dom reports zero size for every node. */
@@ -674,6 +689,7 @@ describe("CardVfxLayer present contract", () => {
   ] as const)(
     "renders a committed %s landing from its captured source without an outgoing DOM node",
     async (_weight, name, manaValue, pressX, pressY) => {
+      stubGrowPicture("grow");
       const { present } = await readyLayer();
       useGameStore.setState({ gameState: buildGameState({ derived: { mana_values: { [X]: manaValue } } }) });
       // Llanowar Elves — 1/1 for {G}; Colossal Dreadmaw — 6/6 Dinosaur with trample for {4}{G}{G}.
@@ -1897,9 +1913,10 @@ describe("CardVfxLayer landing dust", () => {
   /** Presents a committed board landing and waits for its first drawn frame (elapsed 0). */
   async function boardLanding(
     present: Present,
-    { id = X, name, manaValue, controller = 0, players = [0, 1] as number[], destination }:
-      { id?: number; name: string; manaValue: number; controller?: number; players?: number[]; destination?: CardPose },
+    { id = X, name, manaValue, controller = 0, players = [0, 1] as number[], destination, grow = true }:
+      { id?: number; name: string; manaValue: number; controller?: number; players?: number[]; destination?: CardPose; grow?: boolean },
   ) {
+    if (grow) stubGrowPicture("grow");
     seedTable(id, { manaValue, controller, players });
     const { flight, controller: abort, complete, to } = committedBoard(
       spec(id, RESOLVE, { startFace: face(id, name), endFace: face(id, name) }, 0),
@@ -1940,6 +1957,51 @@ describe("CardVfxLayer landing dust", () => {
     expect(hasVisible(last(calls("render")) as RendererCall, "landing-dust")).toBe(false);
     expect(canvas().style.visibility).toBe("hidden");
   });
+
+  it.each(["full_card", "art_crop"] as const)(
+    "uses the ordinary WebGL arc, press and release dust for %s when Grow declines",
+    async (display) => {
+      const { battlefieldCardDisplay } = usePreferencesStore.getState();
+      usePreferencesStore.setState({ battlefieldCardDisplay: display });
+      try {
+        const startTravel = display === "art_crop" ? stubGrowPicture("wait") : undefined;
+        const { present } = await readyLayer();
+        const { complete, to } = await boardLanding(present, {
+          name: "Colossal Dreadmaw", manaValue: 6, grow: false,
+        });
+        if (startTravel) {
+          for (let i = 0; i <= Math.ceil(GROW_READY_MAX_MS / FRAME_MS) && !startTravel.mock.calls.length; i += 1) {
+            await frames(1);
+          }
+          expect(startTravel).toHaveReturnedWith(false);
+        }
+
+        const card = () => last(flightRenders())?.children?.find((child) => child.name === "card-flight");
+        const sample = 9;
+        const t = sample * FRAME_MS / BOARD_LAND_MS;
+        await frames(sample);
+        expect(card()?.position[0]).toBeCloseTo(60 + (to.x - 70) * t * t * (3 - 2 * t), 2);
+
+        await frames(TOUCHDOWN_FRAME - sample);
+        expect(noDustSeen()).toBe(true);
+        const pressFrame = TOUCHDOWN_FRAME + 3;
+        await frames(pressFrame - TOUCHDOWN_FRAME);
+        const press = 1 - Math.abs(2 * (pressFrame * FRAME_MS - BOARD_LAND_MS) / BOARD_LAND_PRESS_MS - 1);
+        expect(card()?.object.scale.x).toBeCloseTo(to.w * (1 + press * (BOARD_LAND_PRESS_SCALE_X - 1)), 4);
+        expect(card()?.object.scale.y).toBeCloseTo(to.h * (1 + press * (BOARD_LAND_PRESS_SCALE_Y - 1)), 4);
+
+        await frames(RELEASE_FRAME - pressFrame - 1);
+        expect(noDustSeen()).toBe(true);
+        expect(complete).not.toHaveBeenCalled();
+        await frames(1);
+        expect(complete).toHaveBeenCalledTimes(1);
+        expect(dustSpecks()).toBe(110);
+        expect(dustClouds()).toBe(1);
+      } finally {
+        usePreferencesStore.setState({ battlefieldCardDisplay });
+      }
+    },
+  );
 
   it.each([2, 3, 4])("raises one ordinary dust cloud per landing at release for a batch of %i", async (count) => {
     const { present } = await readyLayer();

@@ -36,11 +36,13 @@ import {
 } from "../cardFlight.ts";
 import type { CardFlightRoute } from "../cardFlightSpecs.ts";
 import { type EffectHost, fitPixelCamera } from "../cardVfxScene.ts";
+import * as growTile from "../growTile.ts";
 
 const X = 7;
 const FRAME_MS = 16;
 beforeEach(() => resetDrawApproachEstimate());
 afterEach(() => {
+  vi.restoreAllMocks();
   document.body.replaceChildren();
   useGameStore.getState().reset();
 });
@@ -165,6 +167,14 @@ function card(effectHost: EffectHost) {
   return effectHost.scene.getObjectByName("card-flight") as Mesh<never, ShaderMaterial>;
 }
 
+function readyGrowFront(): Texture {
+  vi.spyOn(growTile, "createGrowTile").mockReturnValue({
+    poll: () => "grow", startTravel: () => true, paint: () => "card",
+    preparePaint: () => () => "card", finish: vi.fn(), dispose: vi.fn(),
+  });
+  return new Texture(document.createElement("img"));
+}
+
 it("drains and lifts on the stagger, then lands on the graveyard stand-in before commit", () => {
   const delayMs = 90;
   const departure = delayMs + QUIET_REMOVAL_LEAD_MS;
@@ -279,11 +289,13 @@ it("flies a committed cast board flight on the smoothstep with its swell, no tou
   expect(harness.touchdowns).toEqual([]);
 });
 
-it("calls onTouchdown once at a resolve-permanent touchdown, never for a cast, and not on an abort", () => {
+it("calls onTouchdown once for a growing permanent, never for a cast, and not on an abort", () => {
   useGameStore.setState({ gameState: buildGameState({ derived: { mana_values: { [X]: 6 } } }) });
+  const front = readyGrowFront();
   const resolve = fly(
     { from: "Stack", to: "Battlefield", ownerId: 0 },
     {
+      front,
       aim: () => own(TO),
       board: { mode: "resolve-permanent", complete: vi.fn(), signal: new AbortController().signal },
     },
@@ -312,6 +324,7 @@ it("calls onTouchdown once at a resolve-permanent touchdown, never for a cast, a
   const aborted = fly(
     { from: "Stack", to: "Battlefield", ownerId: 0 },
     {
+      front,
       aim: () => own(TO),
       board: { mode: "resolve-permanent", complete: vi.fn(), signal: abort.signal },
     },
@@ -328,6 +341,7 @@ it("touches down once before releasing when a board flight's next frame skips th
   const harness = fly(
     { from: "Stack", to: "Battlefield", ownerId: 0 },
     {
+      front: readyGrowFront(),
       aim: () => own(TO),
       board: { mode: "resolve-permanent", complete: vi.fn(), signal: new AbortController().signal },
       onTouchdown: () => order.push("touchdown"),
@@ -351,6 +365,7 @@ it("paces a board landing's touchdown, press and release by the flight's pace", 
   const harness = fly(
     { from: "Stack", to: "Battlefield", ownerId: 0 },
     {
+      front: readyGrowFront(),
       aim: () => own(TO),
       pace: 2,
       board: { mode: "resolve-permanent", complete, signal: new AbortController().signal },

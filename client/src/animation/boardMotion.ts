@@ -135,7 +135,7 @@ export interface BoardFlightFrame {
 /** Viewport-space pose and independent set-down scale for both renderers. */
 export function boardFlightFrame(
   mode: BoardFlightMode, from: CardPose, to: CardPose, elapsed: number, duration: number, pressMs: number,
-  /** `landingSpecFor` the card for a `resolve-permanent` flight, else null. */
+  /** The landing spec from Grow takeoff, when the picture travels. */
   landing: LandingSpec | null,
 ): BoardFlightFrame {
   const t = Math.min(1, elapsed / duration);

@@ -7,7 +7,7 @@ import {
 import { sameCardPicture } from "../../animation/growEligibility.ts";
 import { growWaitEndMs } from "../../animation/growMotion.ts";
 import type { BoardArcRequest } from "../../animation/presenters/types.ts";
-import { landingSpecFor } from "../../animation/landingSpec.ts";
+import { landingSpecFor, type LandingSpec } from "../../animation/landingSpec.ts";
 import type { BackPresentation } from "../../services/sleeves.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { GAME_Z } from "../../constants/ui.ts";
@@ -115,7 +115,7 @@ export function CastArcAnimation({
     const origin = board.from;
     const duration = boardFlightMs(mode) * timeScale;
     const pressMs = mode === "resolve-permanent" ? BOARD_LAND_PRESS_MS * timeScale : 0;
-    const landing = mode === "resolve-permanent" && !board.timing?.skipGrow ? landingSpecFor(board.objectId) : null;
+    let landing: LandingSpec | null = null;
     let began = board.timing?.startedAtMs;
     // A renderer taking over in flight has no grow picture ready at takeoff.
     const mayGrow = began === undefined && mode === "resolve-permanent" && !board.timing?.skipGrow
@@ -168,7 +168,7 @@ export function CastArcAnimation({
       if (!departure || !arrival) return departure !== arrival;
       return departure.src !== arrival.src && !sameCardPicture(departure.src, arrival.src);
     };
-    const resting = () => boardFlightFrame(mode, origin, origin, 0, duration, pressMs, landing);
+    const resting = () => boardFlightFrame(mode, origin, origin, 0, duration, pressMs, null);
     const paintArrival = (t: number, now: number, picture: HTMLImageElement | { label: string } | null) => {
       const ownArrival = ownArrivalRef.current;
       const ownImage = ownArrival?.querySelector("img");
@@ -285,13 +285,16 @@ export function CastArcAnimation({
           }
           // Make the choice while resting, even when the arriving face is still turned away.
           discardGrow = tile?.startTravel() !== true;
-          if (!discardGrow) differ = facesDiffer();
+          if (!discardGrow) {
+            landing = landingSpecFor(board.objectId);
+            differ = facesDiffer();
+          }
         }
         began = heldForGrow ? now : due;
       }
       const elapsed = Math.max(0, now - began);
       const pose = boardFlightFrame(mode, origin, destination, elapsed, duration, pressMs, landing);
-      const grow = mayGrow && !discardGrow ? growRef.current : null;
+      const grow = landing ? growRef.current : null;
       // A different departing picture still shows until the flip at the middle.
       const paintGrow = !(pose.t < 0.5 && differ)
         ? grow?.preparePaint({

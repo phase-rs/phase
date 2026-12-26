@@ -7,6 +7,8 @@ import {
   BOARD_LAND_MS,
   BOARD_LAND_PRESS_MS,
   BOARD_LAND_PRESS_PEAK_MS,
+  BOARD_LAND_PRESS_SCALE_X,
+  BOARD_LAND_PRESS_SCALE_Y,
   boardFlightMs,
 } from "../../../animation/boardMotion.ts";
 import { GROW_LATE_LOOK_MS, GROW_READY_MAX_MS } from "../../../animation/growMotion.ts";
@@ -333,6 +335,7 @@ it("leaves a bottom-hand return unturned and unclipped", () => {
 });
 
 it("lands a permanent on t^1.6 with its mana value's press; a cast and a spell fade stay on the smoothstep", () => {
+  growMock.create.mockReturnValue(makeGrowTile().tile);
   useGameStore.setState({ gameState: buildGameState({ derived: { mana_values: { 7: 6 } } }) });
   const from = { x: 100, y: 200, w: 63, h: 88, angleDeg: 0 };
   const to = { ...from, x: 300, y: 200 };
@@ -345,7 +348,8 @@ it("lands a permanent on t^1.6 with its mana value's press; a cast and a spell f
   const translateX = (el: HTMLElement) => Number(/translate\(([-\d.]+)px/.exec(el.style.transform)?.[1]);
   const scale = (el: HTMLElement) => (/scale\(([^)]+)\)/.exec(el.style.transform)?.[1] ?? "").split(", ").map(Number);
 
-  render(<CastArcAnimation snapshot={null} mode="resolve-permanent" board={request()} onComplete={vi.fn()} />);
+  render(<CastArcAnimation snapshot={SNAPSHOT} mode="resolve-permanent" board={request()} onComplete={vi.fn()} />);
+  loadedFace();
   advance(0);
   advance(BOARD_LAND_MS / 2);
   expect(translateX(shell("resolve-permanent"))).toBeCloseTo(100 + 200 * 0.5 ** 1.6 - 63 / 2, 3);
@@ -370,16 +374,18 @@ it("lands a permanent on t^1.6 with its mana value's press; a cast and a spell f
 });
 
 it("presses a 4:3 art-crop resolve-permanent tile at its own size and place, completing once after the press", () => {
+  growMock.create.mockReturnValue(makeGrowTile().tile);
   // Serra Angel — {3}{W}{W}.
   useGameStore.setState({ gameState: buildGameState({ derived: { mana_values: { 7: 5 } } }) });
   const from = { x: 100, y: 200, w: 63, h: 88, angleDeg: 0 };
   const to = { x: 360, y: 445, w: 120, h: 90, angleDeg: 0 };
   const onComplete = vi.fn();
   const { advance } = frames();
-  render(<CastArcAnimation snapshot={null} mode="resolve-permanent" onComplete={onComplete} board={{
+  render(<CastArcAnimation snapshot={SNAPSHOT} mode="resolve-permanent" onComplete={onComplete} board={{
     objectId: 7, ownerId: 0, snapshotSeq: 1, from, aim: () => to,
     accepts: () => true, stillThere: () => true, endFace: null,
   }} />);
+  loadedFace();
   advance(0);
   advance(BOARD_LAND_MS + BOARD_LAND_PRESS_PEAK_MS);
   const shell = document.querySelector<HTMLElement>('[data-board-card-flight="resolve-permanent"]')!;
@@ -399,16 +405,18 @@ it("presses a 4:3 art-crop resolve-permanent tile at its own size and place, com
 });
 
 it("paces a permanent landing's touchdown, press and completion by timeScale", () => {
+  growMock.create.mockReturnValue(makeGrowTile().tile);
   // Colossal Dreadmaw — {4}{G}{G}: press 1.04 / 0.93.
   useGameStore.setState({ gameState: buildGameState({ derived: { mana_values: { 7: 6 } } }) });
   const from = { x: 100, y: 200, w: 63, h: 88, angleDeg: 0 };
   const to = { ...from, x: 300, y: 200 };
   const onComplete = vi.fn();
   const { advance } = frames();
-  render(<CastArcAnimation snapshot={null} mode="resolve-permanent" timeScale={2} onComplete={onComplete} board={{
+  render(<CastArcAnimation snapshot={SNAPSHOT} mode="resolve-permanent" timeScale={2} onComplete={onComplete} board={{
     objectId: 7, ownerId: 0, snapshotSeq: 1, from, aim: () => to,
     accepts: () => true, stillThere: () => true, endFace: null,
   }} />);
+  loadedFace();
   advance(0);
   const shell = document.querySelector<HTMLElement>('[data-board-card-flight="resolve-permanent"]')!;
   const transform = () => {
@@ -616,19 +624,35 @@ it.each([2, 3, 4])("flies %i Classic arrivals on main's path and release clock",
   expect(complete).toHaveBeenCalledTimes(count);
 });
 
-it("keeps the ordinary full-card Classic landing when its face loads", () => {
+it.each([
+  ["full_card", 0],
+  ["art_crop", GROW_READY_MAX_MS],
+] as const)("uses the ordinary Classic arc and press for %s when Grow declines", (display, wait) => {
   const { battlefieldCardDisplay } = usePreferencesStore.getState();
-  usePreferencesStore.setState({ battlefieldCardDisplay: "full_card" });
+  usePreferencesStore.setState({ battlefieldCardDisplay: display });
   try {
-    growMock.create.mockReturnValue(makeGrowTile("wait").tile);
+    const grow = makeGrowTile("wait");
+    growMock.create.mockReturnValue(grow.tile);
     const { advance } = frames();
     const complete = vi.fn();
     render(<CastArcAnimation snapshot={SNAPSHOT} mode="resolve-permanent" onComplete={complete}
       board={growBoard({ leaveAtMs: 1000 })} />);
-    loadedFace();
+    const shell = loadedFace().closest<HTMLElement>("[data-board-card-flight]")!;
     advance(1000);
-    advance(1000 + BOARD_LAND_MS + BOARD_LAND_PRESS_MS);
-    expect(growMock.create).not.toHaveBeenCalled();
+    const takeoff = 1000 + wait;
+    if (wait > 0) advance(takeoff);
+    advance(takeoff + BOARD_LAND_MS / 2);
+    const x = Number(/translate\(([-\d.]+)px/.exec(shell.style.transform)?.[1]);
+    expect(x + (FROM.w + TO.w) / 4).toBeCloseTo((FROM.x + TO.x) / 2, 6);
+
+    advance(takeoff + BOARD_LAND_MS + BOARD_LAND_PRESS_MS / 2);
+    const [scaleX, scaleY] = (/scale\(([^)]+)\)/.exec(shell.style.transform)?.[1] ?? "").split(", ").map(Number);
+    expect(scaleX).toBeCloseTo(BOARD_LAND_PRESS_SCALE_X, 6);
+    expect(scaleY).toBeCloseTo(BOARD_LAND_PRESS_SCALE_Y, 6);
+    expect(complete).not.toHaveBeenCalled();
+    advance(takeoff + BOARD_LAND_MS + BOARD_LAND_PRESS_MS);
+    expect(growMock.create).toHaveBeenCalledTimes(wait > 0 ? 1 : 0);
+    expect(grow.paint).not.toHaveBeenCalled();
     expect(complete).toHaveBeenCalledTimes(1);
   } finally {
     usePreferencesStore.setState({ battlefieldCardDisplay });

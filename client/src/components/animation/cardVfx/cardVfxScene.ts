@@ -526,7 +526,6 @@ class CardVfxSceneRuntime implements CardVfxScene, EffectHost {
       previous.dispose(true);
     }
     const dusty = request.route.to === "Battlefield" && request.tier === "full";
-    const dustAtTouchdown = request.board?.mode === "resolve-permanent" && !request.board.timing?.skipGrow;
     const kickUpDust = (specks?: number) => this.add(
       createLandingDust(this, flight.currentState(), landingColors, request.pace, this.pixelRatio, specks),
     );
@@ -536,12 +535,12 @@ class CardVfxSceneRuntime implements CardVfxScene, EffectHost {
       back: this.backTexture,
       startBack,
       endBack,
-      // A solo board landing raises weighted dust at touchdown. Other flights raise ordinary dust at release.
+      // Grow raises weighted dust at touchdown. Ordinary flights raise dust at release.
       onTouchdown: (landing) => {
         if (dusty && landing.dust) kickUpDust(landing.specks);
       },
-      onRelease: (reason) => {
-        if (reason === "land" && dusty && !dustAtTouchdown) kickUpDust();
+      onRelease: (reason, growLanding) => {
+        if (reason === "land" && dusty && !growLanding) kickUpDust();
         request.onRelease(reason);
       },
     });
