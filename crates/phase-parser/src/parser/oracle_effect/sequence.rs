@@ -9581,7 +9581,8 @@ pub(super) fn parse_dig_from_among(
                 for text in texts {
                     let (slot, rest) = parse_dig_from_among_filter(text, ctx);
                     if !rest.trim().is_empty() || matches!(slot, TargetFilter::Any) {
-                        return Some(ContinuationAst::DigFromAmongFilterUnreadable {
+                        return Some(ContinuationAst::SelectionFilterUnreadable {
+                            gap: UNREADABLE_DIG_FILTER,
                             fragment: original.to_owned(),
                         });
                     }
