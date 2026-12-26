@@ -304,6 +304,24 @@ describe("useRailFootprintReserve", () => {
     }
   });
 
+  it("leaves a row in room that moves mid-swing, and measures it once the swing is over", async () => {
+    render(<Seat permanents="1" redraws />);
+    look();
+    const card = element("card");
+    card.setAttribute("data-slamming", "");
+    await askedFor();
+    board = { ...board, row: rect(0, 340, 1000, 250) };
+    look();
+    rest();
+    expect(sized).toEqual([false, true]);
+    expect(element("card")).toBe(card);
+
+    card.removeAttribute("data-slamming");
+    await askedFor();
+    expect(sized).toEqual([false, true, false, true]);
+    expect(padding()).toBe("208px");
+  });
+
   it("looks again when the last card flight ends, without a resize", async () => {
     const view = render(<Seat permanents="1" />);
     look();

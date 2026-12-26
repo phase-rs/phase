@@ -361,7 +361,8 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       ]));
       // While a swing or a flight runs, or a card is being chosen on the board, a measure that can wait does.
       const blocked = moving || area.dataset.railWait !== undefined;
-      if (due && (!ready || blocked)) {
+      // Mid swing or flight no row in room is measured, moved or not, as that can draw the moving card anew.
+      if ((held && moving) || (due && (!ready || blocked))) {
         // It cannot wait when a card would reach under more of the rail.
         const reached = [...(standing?.cards ?? []), ...paintedAtRest(row, cards())];
         const room = roomNeeded(row, box, reached, footprints);
