@@ -186,6 +186,7 @@ mod etching_of_kumano_die_exile;
 mod eternal_wanderer_attacker_limit_7153;
 mod eternal_wanderer_delayed_return_7153;
 mod eternal_wanderer_sacrifice_choice_7153;
+mod etrata_silencer_hit_counter_loss;
 mod eureka_moment_draw_trigger_strands_optional_frame;
 mod evelyn_regression;
 mod event_controller_last_known;
