@@ -57,7 +57,6 @@ import {
   type TilePart,
 } from "../../animation/tileShape.ts";
 import { PT_GLOW_STEP_MS, type StepEffect } from "../../animation/types.ts";
-import { GAME_Z } from "../../constants/ui.ts";
 import { useAnimationStore, type HeldPT } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
@@ -74,7 +73,9 @@ import {
 
 /** Cards the copy passes behind, whatever they do to each other. */
 const OTHER_CARDS = "[data-permanent-card], [data-hand-card], [data-library-pile], [data-stack-entry]";
-const HAND_CARDS = "[data-hand-card]";
+const OPPONENT_HAND_CARDS = "[data-opponent-hand-card]";
+const HAND_CARDS = `[data-hand-card], ${OPPONENT_HAND_CARDS}`;
+const STACK_SINK_CARDS = `${OTHER_CARDS}, ${OPPONENT_HAND_CARDS}`;
 /** How far a card's badges may reach past it. */
 const BADGE_REACH_PX = 24;
 const CARD_RADIUS_SHARE = 0.047;
@@ -165,7 +166,7 @@ function pictureTwice(tile: HTMLElement): [DetachedTileCopy, DetachedTileCopy] {
   return [art, { ...art, node: cloneTileCopy(art.node) }];
 }
 
-function openMover(board?: HTMLElement): Mover {
+function openMover(): Mover {
   const root = document.createElement("div");
   root.className = "card-attach-layer";
   root.setAttribute("aria-hidden", "true");
@@ -175,17 +176,7 @@ function openMover(board?: HTMLElement): Mover {
   content.className = "card-attach-content";
   card.append(content);
   root.append(card);
-  if (board) {
-    root.style.zIndex = String(GAME_Z.boardOverlay);
-    // The board column contains fixed descendants. Keep the clip and the card
-    // in viewport coordinates even when the column starts away from (0, 0).
-    const column = board.closest("[data-game-board-column]")?.getBoundingClientRect();
-    if (column) {
-      root.style.left = `${-column.left}px`;
-      root.style.top = `${-column.top}px`;
-    }
-  }
-  (board ?? document.body).append(root);
+  document.body.append(root);
   return { root, card, content };
 }
 
@@ -496,11 +487,12 @@ export function AttachLayer() {
       // The untransformed compositor layer covers the larger endpoint at native
       // resolution. Grow it only if live board geometry needs a larger backing.
       const rasterWidth = Math.max(move.rasterWidth ?? 0, width, move.from?.w ?? 0, end.w);
-      // The resting fan can paint below the battlefield row. Keep its cut, but
-      // only mask board cards on the copy sinking into the attachment strip.
+      // Both hands can paint below the body-mounted flight. Mask board cards
+      // only on the copy sinking into the attachment strip.
       const approaches = move.fromStack && !front;
+      const sinkCover = move.fromStack ? STACK_SINK_CARDS : OTHER_CARDS;
       const behindClip = behind ? clipFor(move, outer, behind.pose, width, height,
-        approaches ? undefined : outerBox, approaches ? HAND_CARDS : OTHER_CARDS) : "";
+        approaches ? undefined : outerBox, approaches ? HAND_CARDS : sinkCover) : "";
       const frontClip = front ? clipFor(move, outer, front.pose, width, height,
         undefined, move.fromStack ? HAND_CARDS : OTHER_CARDS) : "";
       // The attached tile is part of its host, and as pale.
@@ -580,12 +572,11 @@ export function AttachLayer() {
       const snapshot = full ? paintedPermanentSnapshot(object) : entering;
       const from = tile ? tileBox(tile) : old && snapshot && entryPose(old, news);
       const fromStack = from !== null && old?.zone === "Stack";
-      const board = fromStack ? document.querySelector<HTMLElement>('[data-flex-zone="battlefield"]') ?? document.body : undefined;
       const move: Move = {
         id, incarnation: object.incarnation ?? 0,
         host: { id: hostId, incarnation: after.objects[hostId].incarnation ?? 0 },
         from, fromStack, full, face: faceKey(object), pace, deadline: performance.now() + TURN_PICTURE_WAIT_MS,
-        behind: openMover(board), front: openMover(board), parts: new WeakMap(),
+        behind: openMover(), front: openMover(), parts: new WeakMap(),
         tile: null, settled: false, placed: false, landed: false, clock: 0, faded: 0, animations: [], end: () => release(move),
       };
       if (tile && (!full || tile === found) && tilePaintsFace(tile, move.face)) {

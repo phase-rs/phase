@@ -281,7 +281,7 @@ async function board(before: GameState, shown = 1, layout: Layout = {}, attachFi
   act(() => { useGameStore.setState({ gameState: before, events: [], eventsPresented: false }); });
   const view = render(
     <>
-      <div data-flex-zone="battlefield"><Board shown={shown} {...layout} /></div>
+      <Board shown={shown} {...layout} />
       {attachFirst ? <><AttachLayer /><CardTurnLayer /></> : <><CardTurnLayer /><AttachLayer /></>}
     </>,
   );
@@ -487,18 +487,32 @@ describe("AttachLayer", () => {
     expect(copy().querySelector<HTMLElement>(".card-attach-face")?.style.opacity).toBe("1");
   });
 
-  it("flies from the stack above Hill Giant and sinks behind the host on the same layer", async () => {
-    await board(casting());
+  it("flies above Hill Giant on the body flight layer and cuts both hands", async () => {
+    const view = await board(casting());
+    const css = readFileSync(`${process.cwd()}/src/index.css`, "utf8");
+    hidingRule.textContent += /\.card-attach-layer\s*\{[^}]*\}/.exec(css)![0];
+    const opponentHand = document.createElement("div");
+    opponentHand.setAttribute("data-opponent-hand-card", "99");
+    opponentHand.title = "box:330,230,100,80";
+    const ownHand = document.createElement("div");
+    ownHand.setAttribute("data-hand-card", "");
+    ownHand.title = "box:255,355,70,100";
+    view.container.append(opponentHand, ownHand);
     stackEntry("box:310,275,100,140");
     commit(enchanted(), RESOLVES);
     await loadImages();
     await pass(16);
 
     const layer = drawn()[0];
-    expect(clips(layer)).toBe("");
-    expect(layer.parentElement).toBe(tile(GIANT).parentElement);
-    expect(layer.style.zIndex).toBe(String(GAME_Z.boardOverlay));
+    expect(layer.parentElement).toBe(document.body);
+    expect(getComputedStyle(layer).zIndex).toBe("46");
+    expect(Number(getComputedStyle(layer).zIndex)).toBeLessThan(GAME_Z.modal);
+    expect(clips(layer)).toContain("M 334.7 230");
+    expect(clips(layer)).toContain("M 258.29 355");
+    expect(clips(layer)).not.toContain("M 306 300");
 
+    opponentHand.remove();
+    ownHand.remove();
     await pass(192);
     expect(drawn()).toEqual([layer]);
     expect(clips(layer)).toBe("");
@@ -506,7 +520,7 @@ describe("AttachLayer", () => {
 
     await pass(512);
     expect(drawn()).toContain(layer);
-    expect(layer.style.zIndex).toBe(String(GAME_Z.boardOverlay));
+    expect(getComputedStyle(layer).zIndex).toBe("46");
     expect(clips(layer)).toContain("M 106 300");
     expect(seen()).toBe(false);
 
@@ -743,7 +757,7 @@ describe("AttachLayer", () => {
     expect(glows()).toHaveLength(1);
   });
 
-  it("clips around a sibling's badge once the sibling lands", async () => {
+  it("refreshes the cached sink clip when a sibling's badge lands", async () => {
     await board(table(card(CARD, STRENGTH, { zone: "Stack" }), card(SECOND, SPLITTER)), 2);
     stackEntry();
     commit(table(card(CARD, STRENGTH, on(BEARS)), card(SECOND, SPLITTER, on(BEARS))),
@@ -754,20 +768,19 @@ describe("AttachLayer", () => {
     badge.style.backgroundColor = "gold";
     tile(SECOND).parentElement!.append(badge);
     const auraLayer = whole()!.closest<HTMLElement>(".card-attach-layer")!;
-    await loadImages(auraLayer);
     await loadImages(tile(SECOND));
-    await pass(16);
-    expect(auraLayer.style.visibility).toBe("visible");
-    expect(clips(auraLayer)).toBe("");
+    await loadImages(tile());
+    // Delay the Aura's launch so it is still sinking after Bonesplitter lands.
+    await pass(128);
+    await loadImages(auraLayer);
+    await pass(656);
+    expect(seen(SECOND)).toBe(false);
+    expect(clips(auraLayer)).toContain("M 106 300");
+    expect(clips(auraLayer)).not.toContain("M 230 365");
 
-    await pass(900);
+    await pass(64);
     expect(seen(SECOND)).toBe(true);
     expect(seen()).toBe(false);
-    expect(auraLayer.style.visibility).toBe("visible");
-    expect(clips(auraLayer)).toBe("");
-
-    await loadImages(tile());
-    await pass(352);
     expect(auraLayer.style.visibility).toBe("visible");
     expect(clips(auraLayer)).toContain("M 230 365");
   });
