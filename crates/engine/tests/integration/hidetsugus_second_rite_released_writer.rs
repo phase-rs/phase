@@ -23,7 +23,7 @@ use engine::game::replay::{ReplayError, ReplayPlayer};
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
-use engine::types::actions::{CastChoice, GameAction};
+use engine::types::actions::{AlternativeCastDecision, CastChoice, GameAction};
 use engine::types::format::GameFormat;
 use engine::types::game_state::{
     AutoPassRequest, CastOfferKind, CastPaymentMode, GameState, PriorityPassingMode, WaitingFor,
@@ -785,6 +785,115 @@ fn an_arcane_bombardment_without_a_card_is_refused_where_it_resolves() {
     assert_eq!(after.stack.len(), 1, "only Lightning Bolt");
     older.seek(1).expect("the first pass replays");
     assert_refused_for(&mut older, 1, "no card was exiled");
+}
+
+/// Whether P0's `player_count`-player recording of `actions` is refused at its last step, P0's
+/// concession with copies still to cast. The current format always replays, and then goes on to
+/// the next player without casting a copy.
+fn assert_concession_is_refused_unless_it_ends_the_game(
+    player_count: u8,
+    board: &GameState,
+    mut actions: Vec<(PlayerId, GameAction)>,
+) {
+    let concession = actions.len() as u32;
+    actions.push((P0, GameAction::Concede { player_id: P0 }));
+    let [mut older, mut current] = recorded_from(board, &actions);
+    let casting = current
+        .seek(concession)
+        .expect("the current format replays");
+    assert!(
+        matches!(
+            casting.waiting_for,
+            WaitingFor::TargetSelection { player: P0, .. }
+        ),
+        "{:?}",
+        casting.waiting_for
+    );
+    let after = current
+        .seek(concession + 1)
+        .expect("the current format replays")
+        .clone();
+    if player_count == 2 {
+        assert!(after.game_end.is_some());
+        older
+            .seek(concession + 1)
+            .expect("the game ends in both formats");
+        return;
+    }
+    let WaitingFor::Priority { player } = after.waiting_for else {
+        panic!("{:?}", after.waiting_for);
+    };
+    let mut state = after;
+    apply(&mut state, player, PASS).expect("the next player passes");
+    assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+    assert!(state.stack.is_empty(), "no copy is cast for P0");
+
+    older.seek(concession).expect("the prefix replays");
+    assert_refused_for(&mut older, concession, "copies of cards still to cast");
+}
+
+/// CR 800.4a: P0 leaves while casting the first of two copies of an overloaded Mizzix's Mastery.
+/// Earlier formats went on to the second one for P0.
+#[test]
+fn leaving_with_a_chosen_copy_to_cast_is_refused_at_the_concession() {
+    let db = shared_card_db().expect("the integration card database");
+    for player_count in [3, 2] {
+        let mut scenario = GameScenario::new_n_player(player_count, 5);
+        scenario.at_phase(Phase::PreCombatMain);
+        for _ in 0..8 {
+            scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db);
+        }
+        let shocks = [(); 2].map(|()| scenario.add_real_card(P0, "Shock", Zone::Graveyard, db));
+        let mastery = scenario.add_real_card(P0, "Mizzix's Mastery", Zone::Hand, db);
+        let runner = scenario.build();
+
+        let mut actions = vec![
+            (
+                P0,
+                GameAction::CastSpell {
+                    object_id: mastery,
+                    card_id: runner.state().objects[&mastery].card_id,
+                    targets: vec![],
+                    payment_mode: CastPaymentMode::Auto,
+                },
+            ),
+            (
+                P0,
+                GameAction::ChooseAlternativeCast {
+                    choice: AlternativeCastDecision::Alternative,
+                },
+            ),
+        ];
+        actions.extend((0..player_count).map(|seat| (PlayerId(seat), PASS)));
+        let cards = shocks.to_vec();
+        actions.push((P0, GameAction::SelectCards { cards }));
+        assert_concession_is_refused_unless_it_ends_the_game(player_count, runner.state(), actions);
+    }
+}
+
+/// CR 800.4a: P0 leaves while casting the first of Mnemonic Deluge's three copies ("Copy that card
+/// three times."). Earlier formats went on to offer P0 the second one.
+#[test]
+fn leaving_with_a_repeated_copy_to_cast_is_refused_at_the_concession() {
+    let db = shared_card_db().expect("the integration card database");
+    for player_count in [3, 2] {
+        let mut scenario = GameScenario::new_n_player(player_count, 5);
+        scenario.at_phase(Phase::PreCombatMain);
+        for _ in 0..9 {
+            scenario.add_real_card(P0, "Island", Zone::Battlefield, db);
+        }
+        let shock = scenario.add_real_card(P0, "Shock", Zone::Graveyard, db);
+        let deluge = scenario.add_real_card(P0, "Mnemonic Deluge", Zone::Hand, db);
+        let mut runner = scenario.build();
+        runner.cast(deluge).target_object(shock).commit();
+
+        let mut actions: Vec<_> = (0..player_count)
+            .map(|seat| (PlayerId(seat), PASS))
+            .collect();
+        let cards = vec![shock];
+        actions.push((P0, GameAction::SelectCards { cards }));
+        assert_concession_is_refused_unless_it_ends_the_game(player_count, runner.state(), actions);
+    }
 }
 
 /// A recording made now holds the target and replays to the end.
