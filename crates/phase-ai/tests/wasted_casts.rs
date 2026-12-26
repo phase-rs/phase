@@ -31,6 +31,9 @@ const RIVER_BOA: &str = "Islandwalk (This creature can't be blocked as long as d
 const GOBLIN_TURNCOAT: &str = "Sacrifice a Goblin: Regenerate this creature.";
 const TYPHOID_RATS: &str =
     "Deathtouch (Any amount of damage this deals to a creature is enough to destroy it.)";
+const EVERLASTING_TORMENT: &str = "Players can't gain life.\nDamage can't be prevented.\nAll damage is dealt as though its source had wither. (A source with wither deals damage to creatures in the form of -1/-1 counters.)";
+const REANIMATE: &str = "Put target creature card from a graveyard onto the battlefield under your control. You lose life equal to that card's mana value.";
+const FRACTALIZE: &str = "Until end of turn, target creature becomes a green and blue Fractal with base power and toughness each equal to X plus 1. (It loses all other colors and creature types.)";
 const MURDER: &str = "Destroy target creature.";
 const SHOCK: &str = "Shock deals 2 damage to any target.";
 const TERMINATE: &str = "Destroy target creature. It can't be regenerated.";
@@ -326,6 +329,7 @@ enum Combat {
     AttackBlockedBy(&'static str, i32, i32),
     /// Giant Growth on the Ghoul, so only the deathtouch is lethal.
     AttackGrownBlockedByRats,
+    AttackGrownBlockedByRatsWithWither,
     BlockHillGiant,
 }
 
@@ -338,7 +342,7 @@ fn ghoul_in(combat: Combat) -> (GameState, ObjectId) {
         Combat::AttackBlockedBy(name, power, toughness) => {
             Some(scenario.add_creature(P1, name, power, toughness).id())
         }
-        Combat::AttackGrownBlockedByRats => Some(
+        Combat::AttackGrownBlockedByRats | Combat::AttackGrownBlockedByRatsWithWither => Some(
             scenario
                 .add_creature(P1, "Typhoid Rats", 1, 1)
                 .from_oracle_text_with_keywords(&["Deathtouch"], TYPHOID_RATS)
@@ -346,6 +350,9 @@ fn ghoul_in(combat: Combat) -> (GameState, ObjectId) {
         ),
         Combat::BlockHillGiant => Some(scenario.add_creature(P1, "Hill Giant", 3, 3).id()),
     };
+    if matches!(combat, Combat::AttackGrownBlockedByRatsWithWither) {
+        scenario.add_enchantment_from_oracle(P1, "Everlasting Torment", EVERLASTING_TORMENT);
+    }
     let growth = scenario
         .add_spell_to_hand_from_oracle(P0, "Giant Growth", true, GIANT_GROWTH)
         .with_mana_cost(cost(0, &[ManaCostShard::Green]))
@@ -366,7 +373,10 @@ fn ghoul_in(combat: Combat) -> (GameState, ObjectId) {
     } else {
         (ghoul, P1)
     };
-    if matches!(combat, Combat::AttackGrownBlockedByRats) {
+    if matches!(
+        combat,
+        Combat::AttackGrownBlockedByRats | Combat::AttackGrownBlockedByRatsWithWither
+    ) {
         cast(&mut runner, growth);
         target_if_asked(&mut runner, ghoul);
         runner.resolve_top();
@@ -429,6 +439,12 @@ fn a_creature_dying_in_combat_may_be_regenerated() {
             "{row}: {regenerated:?}"
         );
     }
+}
+
+#[test]
+fn wither_does_not_hide_combat_deathtouch_from_regeneration() {
+    let (state, ghoul) = ghoul_in(Combat::AttackGrownBlockedByRatsWithWither);
+    assert!(verdict(&state, ghoul).is_some());
 }
 
 #[test]
@@ -627,6 +643,42 @@ fn a_filled_graveyard_is_exiled() {
     assert_eq!(turns_that_use(row, &state, crypt), ALWAYS);
 }
 
+#[test]
+fn graveyard_exile_can_answer_reanimate_targeting_our_graveyard() {
+    let (mut scenario, crypt) = graveyard_exile("Tormod's Crypt", TORMODS_CRYPT, [1, 0]);
+    scenario.add_basic_land(P1, ManaColor::Black);
+    let reanimate = scenario
+        .add_spell_to_hand_from_oracle(P1, "Reanimate", false, REANIMATE)
+        .with_mana_cost(black())
+        .id();
+    let mut runner = scenario.build();
+    for _ in 0..32 {
+        if runner.state().active_player == P1 && runner.state().phase == Phase::PreCombatMain {
+            break;
+        }
+        if matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareAttackers { .. }
+        ) {
+            runner.declare_attackers(&[]).expect("no attack");
+        } else {
+            act(&mut runner, GameAction::PassPriority);
+        }
+    }
+    assert_eq!(runner.state().active_player, P1);
+    assert_eq!(runner.state().phase, Phase::PreCombatMain);
+    let target = runner.state().graveyard_of(P0)[0];
+    cast(&mut runner, reanimate);
+    target_if_asked(&mut runner, target);
+    act(&mut runner, GameAction::PassPriority);
+    assert_eq!(runner.state().stack.len(), 1);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    assert!(verdict(runner.state(), crypt).is_some());
+}
+
 /// Nihil Spellbomb draws a card and Mayhem Devil deals damage, whatever is exiled.
 #[test]
 fn a_sacrifice_that_triggers_something_is_not_rejected() {
@@ -702,6 +754,31 @@ fn x_burn_is_rarely_announced_for_zero() {
     }
 }
 
+#[test]
+fn an_x_spell_that_changes_a_creature_at_zero_keeps_its_normal_score() {
+    let mut scenario = board(&[ManaColor::Blue; 2]);
+    scenario.add_creature(P1, "Pillarfield Ox", 2, 4);
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Fractalize", true, FRACTALIZE)
+        .with_mana_cost(cost(0, &[ManaCostShard::X, ManaCostShard::Blue]))
+        .id();
+    let mut runner = scenario.build();
+    cast(&mut runner, spell);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ChooseXValue { max: 1.., .. }
+    ));
+    let scores = score_candidates(runner.state(), P0, &config(AiDifficulty::VeryEasy));
+    let score = |value| {
+        scores
+            .iter()
+            .find(|(action, _)| *action == GameAction::ChooseX { value })
+            .expect("the engine offers this X")
+            .1
+    };
+    assert!(score(0) > score(1) - 8.0, "{scores:?}");
+}
+
 /// CR 704.5a: Earthquake deals X to the AI as well, so at 1 life every larger X loses.
 #[test]
 fn earthquake_at_one_life_does_not_kill_the_ai() {
@@ -745,6 +822,16 @@ fn burn_that_kills_nothing_is_not_cast() {
     let state = scenario.build().state().clone();
     assert_eq!(turns_that_use("Unholy Heat, a 2/4", &state, spell), NEVER);
     assert_eq!(verdict(&state, spell), None);
+}
+
+#[test]
+fn nonlethal_wither_damage_can_still_weaken_a_creature() {
+    let Heat {
+        mut scenario,
+        spell,
+    } = unholy_heat(&[OX]);
+    scenario.add_enchantment_from_oracle(P1, "Everlasting Torment", EVERLASTING_TORMENT);
+    assert!(verdict(scenario.build().state(), spell).is_some());
 }
 
 #[test]

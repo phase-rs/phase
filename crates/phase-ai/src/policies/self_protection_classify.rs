@@ -93,9 +93,10 @@ pub(crate) fn combat_step_allows_protection(state: &GameState) -> bool {
 /// "save yourself / your permanents."
 pub(crate) fn is_self_protection_effect(effect: &Effect) -> bool {
     match effect {
-        Effect::PhaseOut { target } | Effect::Regenerate { target } => {
-            target_filter_self_scoped(target)
-        }
+        Effect::PhaseOut { target } => target_filter_self_scoped(target),
+        Effect::Regenerate { .. } => effect
+            .target_filter()
+            .is_some_and(target_filter_self_scoped),
         Effect::PreventDamage { .. } => true,
         Effect::GenericEffect {
             static_abilities,
@@ -727,7 +728,8 @@ fn defensive_opportunities(
     source_id: ObjectId,
     effect: &Effect,
 ) -> Option<Vec<DefensiveOpportunity>> {
-    if let Effect::Regenerate { target } = effect {
+    if matches!(effect, Effect::Regenerate { .. }) {
+        let target = effect.target_filter()?;
         return Some(vec![DefensiveOpportunity {
             grant: DefensiveGrant::Regeneration,
             recipients: generic_effect_object_recipients(
@@ -1299,30 +1301,46 @@ fn combat_pair_ids(
         .collect()
 }
 
-/// CR 704.5g + CR 704.5h: whether the combat damage of the `paired` creatures destroys
-/// `recipient`. Damage from wither or infect lowers toughness instead, and regeneration
-/// does not replace dying to that (CR 704.5f).
-fn combat_damage_destroys(
+/// CR 704.5g + CR 704.5h: whether the combat damage of the paired creatures
+/// could destroy the recipient. Counter damage can make marked damage lethal,
+/// or carry deathtouch, even though regeneration can't save zero toughness
+/// (CR 704.5f).
+fn combat_damage_may_destroy(
     stack: &mut StackForecast<'_>,
     paired: &[ObjectId],
     recipient: ObjectId,
-) -> bool {
+) -> Option<bool> {
     let state = stack.state();
-    let Some(object) = state.objects.get(&recipient) else {
-        return false;
-    };
-    let mut total = object.damage_marked(Reader::Outside);
+    let object = state.objects.get(&recipient)?;
+    let mut marked = object.damage_marked(Reader::Outside);
+    let mut counters = 0_u32;
+    let mut deathtouch = false;
     for source in paired.iter().filter_map(|id| state.objects.get(id)) {
         let amount = combat_damage_amount(source);
-        if amount == 0 || damage_becomes_marked(stack, Some(source), recipient) == Some(false) {
+        if amount == 0 {
             continue;
         }
-        if source_has_effective_deathtouch(state, Some(source)) {
-            return true;
+        if damage_becomes_marked(stack, Some(source), recipient)? {
+            marked = marked.saturating_add(amount);
+        } else {
+            if stack
+                .damage
+                .counter_placement_can_change(source.controller, recipient, amount)?
+            {
+                return None;
+            }
+            counters = counters.saturating_add(amount);
         }
-        total = total.saturating_add(amount);
+        deathtouch |= source_has_effective_deathtouch(state, Some(source));
     }
-    is_lethal_damage(state, object, total)
+    let toughness = object.toughness(Reader::Outside).unwrap_or(0);
+    if toughness <= 0 || counters >= toughness as u32 {
+        return Some(false);
+    }
+    Some(
+        deathtouch
+            || (marked > 0 && is_lethal_damage(state, object, marked.saturating_add(counters))),
+    )
 }
 
 fn combat_payoff_for_opportunity(
@@ -1372,7 +1390,7 @@ fn combat_payoff_for_opportunity(
         // pairs can create a combat payoff. Indestructible lethality is not
         // derivable from pairing alone, so that case deliberately fails open.
         Phase::DeclareBlockers => {
-            let mut saw_indestructible_pair = false;
+            let mut ambiguous = false;
             for recipient_id in &opportunity.recipients {
                 if grant_already_effective(state, *recipient_id, &opportunity.grant, None) {
                     continue;
@@ -1397,12 +1415,14 @@ fn combat_payoff_for_opportunity(
                         }
                     }
                     DefensiveGrant::Regeneration => {
-                        if combat_damage_destroys(stack, &paired_ids, *recipient_id) {
-                            return Some(true);
+                        match combat_damage_may_destroy(stack, &paired_ids, *recipient_id) {
+                            Some(true) => return Some(true),
+                            None => ambiguous = true,
+                            Some(false) => {}
                         }
                     }
                     DefensiveGrant::Indestructible => {
-                        saw_indestructible_pair |= paired_ids.iter().any(|paired_id| {
+                        ambiguous |= paired_ids.iter().any(|paired_id| {
                             damage_may_make_indestructible_relevant(
                                 stack,
                                 state.objects.get(paired_id),
@@ -1415,7 +1435,7 @@ fn combat_payoff_for_opportunity(
                     | DefensiveGrant::PreventDamage => {}
                 }
             }
-            if saw_indestructible_pair {
+            if ambiguous {
                 None
             } else {
                 Some(false)
@@ -1455,8 +1475,10 @@ fn combat_payoff_for_opportunity(
                         }
                     }
                     DefensiveGrant::Regeneration => {
-                        if combat_damage_destroys(stack, &paired_ids, *recipient_id) {
-                            return Some(true);
+                        match combat_damage_may_destroy(stack, &paired_ids, *recipient_id) {
+                            Some(true) => return Some(true),
+                            None => ambiguous = true,
+                            Some(false) => {}
                         }
                     }
                     DefensiveGrant::Indestructible => {

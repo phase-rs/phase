@@ -39,7 +39,6 @@ use engine::ai_support::CandidateAction;
 use engine::game::combat::{unblocked_attackers, AttackTarget};
 use engine::game::effects::deal_damage::CreatureDamageForecast;
 use engine::game::filter::{matches_target_filter, FilterContext};
-use engine::game::keywords::object_has_effective_keyword_kind;
 use engine::game::object_reads::Reader;
 use engine::game::players::{is_opponent, opponents, team_life_total, teammates};
 use engine::game::sba::player_has_cant_lose;
@@ -54,13 +53,13 @@ use engine::types::game_state::{
     CastPaymentMode, DistributionUnit, GameState, PendingCast, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
-use engine::types::keywords::{Keyword, KeywordKind};
+use engine::types::keywords::Keyword;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 
 use crate::eval::evaluate_creature;
 use crate::features::DeckFeatures;
-use crate::tactical_gate::cast_may_fire_trigger;
+use crate::tactical_gate::cast_may_pay_off_elsewhere;
 
 use super::activation::turn_only;
 use super::context::{PolicyContext, PolicySweep};
@@ -141,8 +140,7 @@ impl TacticalPolicy for XValuePolicy {
 /// The verdict on announcing X=0 for a spell that then does nothing, when more could be
 /// paid. `None` for every other X.
 ///
-/// A payoff for casting the spell at all leaves X=0 to the generic preference: a
-/// trigger, or a flashback to stock the graveyard for (CR 702.34a, Conflagrate).
+/// A payoff for casting the spell at all leaves X=0 to the generic preference.
 fn cast_for_nothing(ctx: &PolicyContext<'_>, sweep: &mut PolicySweep<'_>) -> Option<PolicyVerdict> {
     let (
         WaitingFor::ChooseXValue {
@@ -158,8 +156,7 @@ fn cast_for_nothing(ctx: &PolicyContext<'_>, sweep: &mut PolicySweep<'_>) -> Opt
     let (state, spell) = (ctx.state, pending_cast.object_id);
     (pending_cast.activation_ability_index.is_none()
         && x_payment(pending_cast) == XPayment::Mana
-        && !object_has_effective_keyword_kind(state, spell, KeywordKind::Flashback)
-        && !cast_may_fire_trigger(state, spell)
+        && !cast_may_pay_off_elsewhere(state, spell)
         && spell_does_nothing_at_x_zero(ctx, &mut sweep.stack, state.objects.get(&spell)?))
     .then(|| {
         PolicyVerdict::critical(

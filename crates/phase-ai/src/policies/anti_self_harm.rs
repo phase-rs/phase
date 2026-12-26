@@ -217,7 +217,8 @@ fn reject_reason(ctx: &PolicyContext<'_>) -> Option<PolicyReason> {
 }
 
 /// An activation that only exiles a player's graveyard (Tormod's Crypt), when no opponent
-/// has one. A trigger on sacrificing `source_id` is a payoff of its own (Nihil Spellbomb).
+/// has one. A pending stack item can make exiling our own graveyard useful, and
+/// sacrificing `source_id` can itself trigger a payoff (Nihil Spellbomb).
 fn graveyard_exile_finds_nothing(ctx: &PolicyContext<'_>, source_id: ObjectId) -> bool {
     let effects = ctx.effects();
     !effects.is_empty()
@@ -225,6 +226,7 @@ fn graveyard_exile_finds_nothing(ctx: &PolicyContext<'_>, source_id: ObjectId) -
         && players::opponents(ctx.state, ctx.ai_player)
             .into_iter()
             .all(|opponent| ctx.state.graveyard_of(opponent).is_empty())
+        && (ctx.state.stack.is_empty() || ctx.state.graveyard_of(ctx.ai_player).is_empty())
         && !sacrifice_fires_extra_trigger(ctx.state, ctx.ai_player, &[source_id], &[])
 }
 
@@ -252,7 +254,7 @@ fn burn_whiff(ctx: &PolicyContext<'_>) -> Option<BurnWhiff> {
             && removal_lethality::harms_only_creatures_here(ctx, effect)
     };
     if !effects.iter().any(|effect| is_creature_burn(effect))
-        || removal_lethality::can_kill_any_legal_target(ctx)
+        || removal_lethality::may_have_useful_creature_damage(ctx)
     {
         return None;
     }
@@ -9331,7 +9333,7 @@ mod tests {
     // a literal constant). `lethal_to_creature` returns `None` for a non-Fixed
     // amount, so `is_useful_removal_target` fails open as "useful" and the
     // sibling no-targetable-opponent-creature branch never fires. The
-    // `removal_lethality::can_kill_any_legal_target` gate must penalise
+    // `removal_lethality::may_have_useful_creature_damage` gate must penalise
     // committing this when 1 damage is non-lethal to every legal opponent
     // creature.
     #[test]

@@ -49,7 +49,7 @@ use engine::game::max_x_value;
 use engine::game::object_reads::Reader;
 use engine::types::ability::{
     AbilityCost, AbilityDefinition, AbilityKind, ContinuousModification, Effect, QuantityExpr,
-    QuantityRef, ReplacementDefinition, ReplacementMode, TargetFilter,
+    QuantityRef, ReplacementDefinition, ReplacementMode, TargetChoiceTiming, TargetFilter,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
@@ -349,7 +349,7 @@ fn modal_spell_no_op_at_x_zero(
     object.abilities.iter().all(|root| {
         root.kind == AbilityKind::Spell
             && matches!(
-                prove_modal_root_at_x_zero(stack, ai_player, source_id, root),
+                prove_spell_root_at_x_zero(stack, ai_player, source_id, root),
                 (XDependency::XDependent, ZeroProof::ProvenZero)
             )
     })
@@ -358,7 +358,7 @@ fn modal_spell_no_op_at_x_zero(
 /// Prove one selectable modal root without crossing an effect-branch boundary.
 /// A previous-effect amount inherits zero only from the immediately preceding,
 /// mandatory, unconditional definition in this exact `sub_ability` chain.
-fn prove_modal_root_at_x_zero(
+fn prove_spell_root_at_x_zero(
     stack: &mut StackForecast<'_>,
     ai_player: PlayerId,
     source_id: ObjectId,
@@ -387,7 +387,12 @@ fn prove_modal_root_at_x_zero(
             && ability.condition.is_none();
         let effect = ability.effect.as_ref();
 
-        let effect_proof = if x_reference::effect_references_previous_amount(effect) {
+        let effect_proof = if matches!(effect, Effect::ChangeZone { up_to: true, .. })
+            && ability.target_choice_timing == TargetChoiceTiming::Resolution
+            && x_reference::chooses_nothing_at_x_zero(ability)
+        {
+            Some((XDependency::XDependent, ZeroProof::ProvenZero))
+        } else if x_reference::effect_references_previous_amount(effect) {
             // `PreviousEffectAmount` is zero only as the exact quantity leaf.
             // A wrapper such as `that much plus one` has its own zero result and
             // must not inherit the predecessor proof wholesale.
@@ -463,7 +468,7 @@ fn combine_zero_proofs(left: ZeroProof, right: ZeroProof) -> ZeroProof {
 
 /// True when `effect` contains an announced-X reference in either its scalar
 /// payload or its primary target filter. The latter has no structural zero
-/// proof, so [`prove_modal_root_at_x_zero`] treats it as unknown.
+/// proof, so [`prove_spell_root_at_x_zero`] treats it as unknown.
 fn effect_has_any_x_reference(effect: &Effect) -> bool {
     x_reference::effect_references_x(effect)
         || effect
@@ -530,7 +535,30 @@ pub(super) fn spell_does_nothing_at_x_zero(
     stack: &mut StackForecast<'_>,
     object: &GameObject,
 ) -> bool {
-    spell_at_x_zero(ctx, stack, object, Some(cast_facts_for_object(object))).is_some()
+    if object.modal.is_some() {
+        return modal_spell_no_op_at_x_zero(stack, ctx.ai_player, object, object.id);
+    }
+    if !object.parse_warnings.is_empty()
+        || !object
+            .card_types
+            .core_types
+            .iter()
+            .any(|ty| matches!(ty, CoreType::Instant | CoreType::Sorcery))
+    {
+        return false;
+    }
+    let mut spells = object
+        .abilities
+        .iter()
+        .filter(|root| root.kind == AbilityKind::Spell);
+    let Some(root) = spells.next() else {
+        return false;
+    };
+    spells.next().is_none()
+        && matches!(
+            prove_spell_root_at_x_zero(stack, ctx.ai_player, object.id, root),
+            (XDependency::XDependent, ZeroProof::ProvenZero)
+        )
 }
 
 /// CR 704.3 + CR 704.5f: a creature that is only its X counters is put into the
@@ -1635,7 +1663,7 @@ mod tests {
         })));
 
         assert_eq!(
-            prove_modal_root_at_x_zero(&mut StackForecast::new(&state), AI, ObjectId(0), &root),
+            prove_spell_root_at_x_zero(&mut StackForecast::new(&state), AI, ObjectId(0), &root),
             (XDependency::XDependent, ZeroProof::Unknown),
             "an X reference outside the scalar payload must prevent a modal veto"
         );
