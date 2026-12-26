@@ -438,6 +438,23 @@ describe("one press passes one window", () => {
     expect(passes()).toBe(1);
   });
 
+  it.each([
+    { began: "before the lock on the same offer", during: false, replaced: false, sends: 1 },
+    { began: "during the lock", during: true, replaced: false, sends: 0 },
+    { began: "before the lock on a replaced offer", during: false, replaced: true, sends: 0 },
+  ])("handles a main button press that began $began", ({ during, replaced, sends }) => {
+    if (!during) down();
+    later(20);
+    act(() => useMultiplayerStore.setState({ actionPending: true }));
+    expect(off()).toBe(true);
+    if (during) down();
+    if (replaced) commit(board(0));
+    later(20);
+    act(() => useMultiplayerStore.setState({ actionPending: false }));
+    up();
+    expect(passes()).toBe(sends);
+  });
+
   function mountPassAll(priorityPassingMode: "SkipLowUseWindows" | "FullControl" = "SkipLowUseWindows") {
     const submission = {
       interactionId: "pass-turn.0.1" as InteractionId,

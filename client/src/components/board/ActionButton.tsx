@@ -12,7 +12,7 @@ import {
   useBlockDraft,
 } from "../../game/choiceDraft.ts";
 import { drawPassWindow, passBoardLine, passOnce, passTurnWindowKey, passWindowKey, pressAnswersWindow, pressTime, showPassWindow } from "../../game/passPress.ts";
-import { type DrawnPassWindow, usePassPress } from "../../game/passPressState.ts";
+import { type DrawnPassWindow, passPresses, usePassPress } from "../../game/passPressState.ts";
 import { dispatchPassTurn } from "../../game/passTurnRequest.ts";
 import { effectivePriorityPassingMode, useEffectivePriorityPassingMode } from "../../stores/effectivePriorityPassingMode.ts";
 import { isPassWithheld } from "../../viewmodel/passAdmission.ts";
@@ -939,14 +939,15 @@ export function ActionButton() {
   if (!showPriorityPanel) lastMain.current = null;
   else if (!pending || !held.settledShown) lastMain.current = mainFace;
   const acts = (target: EventTarget) => open((target as Element).closest<HTMLElement>("button[data-corner-press]")?.dataset.cornerPress);
-  // The pass keys and this button answer the window that is drawn, from the moment it is.
-  const offered = !pending && !mainOff && (mode === "priority-empty" || mode === "priority-stack") && !passWithheld ? windowKey : null;
+  // The lock disables presses without redrawing the same offer.
+  const offered = !sending && !mainOff && (mode === "priority-empty" || mode === "priority-stack") && !passWithheld ? windowKey : null;
   useLayoutEffect(() => {
-    showPassWindow(offered, () => {
+    if (actionBlocked && offered !== null && passPresses.shown?.key === offered) return;
+    showPassWindow(actionBlocked ? null : offered, () => {
       const button = panelRef.current?.querySelector<HTMLButtonElement>(PASS_BUTTON_SELECTOR);
       return button != null && canPressMain(button);
     });
-  }, [offered]);
+  }, [offered, actionBlocked]);
   useEffect(() => () => showPassWindow(undefined), []);
   // The offer or mode can change while the same button stays on screen. A lock
   // disables clicks without changing when the offer was drawn.
