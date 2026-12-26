@@ -54,10 +54,17 @@ vi.mock("../../../stores/uiStore", () => ({
 // renders — its `PlayerSelect`/`ObjectSelect` reach for it. The gated branch
 // never does, which is itself evidence the two branches render different
 // subtrees rather than the same one with different copy.
-vi.mock("../../../hooks/usePlayerId", () => ({
-  usePlayerId: () => 0,
-  usePerspectivePlayerId: () => 0,
-}));
+vi.mock("../../../hooks/usePlayerId", async (importOriginal) => {
+  // Spread the real module so pure helpers added later (e.g.
+  // resolveDeclareAttackersOwner, consumed by the attacker controls) keep
+  // working; only the seat reads stay mocked.
+  const actual = await importOriginal<typeof import("../../../hooks/usePlayerId")>();
+  return {
+    ...actual,
+    usePlayerId: () => 0,
+    usePerspectivePlayerId: () => 0,
+  };
+});
 vi.mock("../../../hooks/useGameDispatch", () => ({ useGameDispatch: () => debugDispatch }));
 vi.mock("../../../game/dispatch", () => ({ restoreGameState: vi.fn() }));
 vi.mock("../../../audio/AudioManager", () => ({
