@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type {
@@ -10,7 +10,7 @@ import type {
   SharedStackView,
 } from "../../../adapter/draft-adapter";
 import type { DeckCompatibilityResult, UnsupportedCard } from "../../../services/deckCompatibility";
-import { LONG_PRESS_DELAY_MS } from "../../../hooks/useLongPress";
+import { LONG_PRESS_DELAY_MS, OWNS_TAP_ATTRIBUTE } from "../../../hooks/useLongPress";
 import { resetCardSupportCache } from "../../../services/cardSupport";
 import { usePreferencesStore } from "../../../stores/preferencesStore";
 import { useDraftStore } from "../../../stores/draftStore";
@@ -164,7 +164,10 @@ function makePoolGroups(cards: readonly DraftCardInstance[]): DraftPoolGroups {
 
 let focusVisible = false;
 
-function touchTap(element: HTMLElement) {
+async function touchTap(element: HTMLElement) {
+  // The tooltip sets this in the effect that adds its tap listener, which can
+  // run after the badge is already in the page.
+  await waitFor(() => expect(element).toHaveAttribute(OWNS_TAP_ATTRIBUTE));
   fireEvent.pointerEnter(element, { pointerType: "touch" });
   fireEvent.pointerDown(element, { pointerType: "touch" });
   fireEvent.pointerUp(element, { pointerType: "touch" });
@@ -259,7 +262,7 @@ describe("draft card support surfaces (real lookup -> compatibility path)", () =
     expect(badge.closest("[data-pack-card-activation]")).toBeNull();
     expect(libSlot.querySelector("[data-card-support]")).toBeNull();
 
-    touchTap(badge);
+    await touchTap(badge);
     expect(screen.getByRole("tooltip")).toBeVisible();
     expect(screen.getByRole("tooltip")).toHaveTextContent(AGENT_CLAUSE);
     expect(selectCard).not.toHaveBeenCalled();
@@ -365,7 +368,7 @@ describe("draft card support surfaces (real lookup -> compatibility path)", () =
 
     // Touch user taps the badge -> tooltip opens without needing hover.
     focusVisible = false;
-    touchTap(badge);
+    await touchTap(badge);
     expect(screen.getByRole("tooltip")).toBeVisible();
     expect(screen.getByRole("tooltip")).toHaveTextContent(AGENT_CLAUSE);
   });
@@ -431,7 +434,7 @@ describe("draft card support surfaces (real lookup -> compatibility path)", () =
     expect(badge.closest("[data-winston-card-lift]")).toBeNull();
     expect(container.querySelector("[data-winston-revealed-card='w-shock'] [data-card-support]")).toBeNull();
 
-    touchTap(badge);
+    await touchTap(badge);
     expect(screen.getByRole("tooltip")).toBeVisible();
     expect(screen.getByRole("tooltip")).toHaveTextContent(AGENT_CLAUSE);
     expect(revealed).not.toHaveClass("z-10");
@@ -487,7 +490,7 @@ describe("draft card support surfaces (real lookup -> compatibility path)", () =
     });
     expect(shockWrapper.querySelector("[data-card-support]")).toBeNull();
 
-    touchTap(badge);
+    await touchTap(badge);
     expect(screen.getByRole("tooltip")).toBeVisible();
     expect(screen.getByRole("tooltip")).toHaveTextContent(AGENT_CLAUSE);
     expect(onActivate).not.toHaveBeenCalled();
@@ -538,7 +541,7 @@ describe("draft card support surfaces (real lookup -> compatibility path)", () =
     const poolBadge = await screen.findByRole("button", {
       name: /Immediately after the draft, you may reveal a card in your card pool/,
     });
-    touchTap(poolBadge);
+    await touchTap(poolBadge);
     expect(screen.getByRole("tooltip")).toBeVisible();
     expect(screen.getByRole("tooltip")).toHaveTextContent(DEAL_BROKER_CLAUSE);
 
@@ -551,7 +554,7 @@ describe("draft card support surfaces (real lookup -> compatibility path)", () =
     expect(
       container.querySelector("[data-instance-id='deck-shock'] [data-card-support]"),
     ).toBeNull();
-    touchTap(deckBadge);
+    await touchTap(deckBadge);
     expect(screen.getByRole("tooltip")).toBeVisible();
     expect(screen.getByRole("tooltip")).toHaveTextContent(AGENT_CLAUSE);
   });
@@ -649,7 +652,7 @@ describe("draft card support surfaces (real lookup -> compatibility path)", () =
       expect(
         container.querySelector('[data-deck-text-row="Shock"] [data-card-support]'),
       ).toBeNull();
-      touchTap(deckListBadge);
+      await touchTap(deckListBadge);
       expect(screen.getByRole("tooltip")).toBeVisible();
       expect(screen.getByRole("tooltip")).toHaveTextContent(DEAL_BROKER_CLAUSE);
       expect(onRowActivate).not.toHaveBeenCalled();
@@ -746,7 +749,7 @@ describe("draft card support surfaces (real lookup -> compatibility path)", () =
     });
     expect(shockRow.querySelector("[data-card-support]")).toBeNull();
 
-    touchTap(badge);
+    await touchTap(badge);
     expect(screen.getByRole("tooltip")).toBeVisible();
     expect(screen.getByRole("tooltip")).toHaveTextContent(AGENT_CLAUSE);
     expect(onWorkspaceChange).not.toHaveBeenCalled();
