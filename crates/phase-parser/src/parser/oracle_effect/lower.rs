@@ -3434,7 +3434,12 @@ pub(super) fn target_choice_timing_for_parsed(
 /// `Pump{Any|ParentTarget}` (Tail Swipe / Joust), and a SelfRef-affected
 /// `GenericEffect{target:None}` (Blizzard's "gets +N/+M and gains <keyword>").
 /// Longstalk's `AdditionalCostPaid` and Duel's count gate are not
-/// `TargetMatchesFilter`, so their conditions stay node-local. The reciprocal
+/// `TargetMatchesFilter`, so their conditions stay node-local. A counter whose
+/// recipient is the definite reference itself (Hog-Monkey Rampage: "Put a +1/+1
+/// counter on the creature you control if it has power 4 or greater") arrives
+/// already bound to its declared slot; its recipient is kept, and its condition
+/// still has to test that same slot (CR 608.2c), which yields no information when
+/// that target is illegal (CR 608.2b). The reciprocal
 /// "those creatures fight each other" object is `ParentTarget` by design
 /// (`parse_fight_target`), so the fight itself needs no rekey.
 pub(super) fn rewrite_two_target_counter_chain(def: &mut AbilityDefinition) {
@@ -3446,9 +3451,9 @@ pub(super) fn rewrite_two_target_counter_chain(def: &mut AbilityDefinition) {
     // buff here. Requiring the `Fight` node makes the guard encode the two-target
     // FIGHT class the function is named for, so the rekey is safe by construction
     // rather than by the current pool happening not to trip it (matthewevans
-    // review, #4751). All six class cards (Malamet Battle Glyph, Longstalk Brawl,
-    // Duel for Dominance, Tail Swipe, Joust, Blizzard Brawl) carry "those
-    // creatures fight each other" as a later node in the same chain.
+    // review, #4751). Every card in the class (for example Malamet Battle Glyph,
+    // Duel for Dominance, Hog-Monkey Rampage) carries its "fight each other"
+    // instruction as a later node in the same chain.
     if count_typed_target_only_slots(def) >= 2 && chain_contains_fight(def) {
         rekey_counter_slot_in_chain(def);
     }
@@ -3485,14 +3490,21 @@ fn count_typed_target_only_slots(def: &AbilityDefinition) -> usize {
 }
 
 fn rekey_counter_slot_in_chain(def: &mut AbilityDefinition) {
-    let rekeyed = match &mut *def.effect {
+    let recipient_slot = match &mut *def.effect {
         // CR 608.2c: "put a +1/+1 counter on [the you-control creature]" — the
-        // `ParentTarget`/"it" anaphor must bind slot 0 (Malamet / Longstalk /
-        // Duel), not the most-recent opponent target.
+        // `ParentTarget`/"it" anaphor must bind slot 0 (Malamet), not the
+        // most-recent opponent target.
         Effect::PutCounter { target, .. } if matches!(target, TargetFilter::ParentTarget) => {
             *target = TargetFilter::ParentTargetSlot { index: 0 };
-            true
+            Some(0)
         }
+        // CR 608.2c: "put a +1/+1 counter on the creature you control" — the
+        // definite reference already names its declared slot, so the recipient
+        // stands and only the condition below follows it (Hog-Monkey Rampage).
+        Effect::PutCounter {
+            target: TargetFilter::ParentTargetSlot { index },
+            ..
+        } => Some(*index),
         // CR 611.2c + CR 608.2c: "the creature you control gets +N/+N" — the
         // definite back-reference (Tail Swipe / Joust / Blizzard Brawl, #4751)
         // resolves to slot 0 (the first-declared you-control creature), not the
@@ -3503,7 +3515,7 @@ fn rekey_counter_slot_in_chain(def: &mut AbilityDefinition) {
             if matches!(target, TargetFilter::Any | TargetFilter::ParentTarget) =>
         {
             *target = TargetFilter::ParentTargetSlot { index: 0 };
-            true
+            Some(0)
         }
         // CR 611.2c + CR 613: "the creature you control gets +N/+M and gains
         // <keyword>" lowers to a `GenericEffect` whose per-target static applies
@@ -3522,18 +3534,18 @@ fn rekey_counter_slot_in_chain(def: &mut AbilityDefinition) {
                 .any(|s| matches!(s.affected, Some(TargetFilter::SelfRef))) =>
         {
             *target = Some(TargetFilter::ParentTargetSlot { index: 0 });
-            true
+            Some(0)
         }
-        _ => false,
+        _ => None,
     };
-    if rekeyed {
-        // CR 608.2c: the counter node's own condition ("if the creature you
-        // control entered this turn") must test slot 0, not this node's
-        // most-recent (opponent) local target.
+    if let Some(slot) = recipient_slot {
+        // CR 608.2c: the node's own condition ("if the creature you control
+        // entered this turn", "if it has power 4 or greater") must test the
+        // recipient's slot, not this node's most-recent (opponent) local target.
         if let Some(AbilityCondition::TargetMatchesFilter { subject_slot, .. }) =
             def.condition.as_mut()
         {
-            *subject_slot = Some(0);
+            *subject_slot = Some(slot);
         }
     }
     if let Some(sub) = def.sub_ability.as_mut() {

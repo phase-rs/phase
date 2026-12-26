@@ -684,6 +684,22 @@ describe("groupByName", () => {
     ];
     expect(groupByName(zeroVsAbsent, undefined, undefined, {}, false)).toHaveLength(1);
   });
+
+  it("separates phased-out copies from phased-in ones, but not by the phase-out cause", () => {
+    const objects = [
+      makeGameObject({ id: 1, name: "Grizzly Bears" }),
+      makeGameObject({ id: 2, name: "Grizzly Bears", phase_status: { status: "PhasedIn" } }),
+      makeGameObject({ id: 3, name: "Grizzly Bears", phase_status: { status: "PhasedOut", cause: "Directly" } }),
+      makeGameObject({ id: 4, name: "Grizzly Bears", phase_status: { status: "PhasedOut", cause: "Indirectly" } }),
+    ];
+
+    const groups = groupByName(objects, undefined, undefined, undefined, false);
+
+    // Absent and PhasedIn look the same; both PhasedOut causes look the same; the two looks split.
+    expect(groups).toHaveLength(2);
+    expect(groups.find((g) => g.count === 2)?.ids).toEqual([1, 2]);
+    expect(groups.find((g) => g.ids.includes(3))?.ids).toEqual([3, 4]);
+  });
 });
 
 describe("owner-printing battlefield identity", () => {

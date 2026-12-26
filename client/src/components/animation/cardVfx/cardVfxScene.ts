@@ -56,6 +56,7 @@ import {
 import { type CounterRippleParams, counterRippleKind, createCounterRipple } from "./counterRipple.ts";
 import { createExileDissolve, type ExileDissolveParams, exileDissolveKind } from "./exileDissolve.ts";
 import { createLandingDust, landingDustKind } from "./landingDust.ts";
+import { landingSpecFor } from "../../../animation/landingSpec.ts";
 import { createQuietTurns, type QuietTurns } from "./quietTurns.ts";
 
 /** One running effect. `update` draws a frame and returns whether it is still
@@ -400,7 +401,8 @@ class CardVfxSceneRuntime implements CardVfxScene, EffectHost {
     // Render only while something runs: an idle overlay requests no frame.
     const running = this.active.size > 0;
     this.canvas.style.visibility = running ? "visible" : "hidden";
-    if (running) this.raf = requestAnimationFrame(this.frame);
+    // An effect added during this frame has already asked for the next one.
+    if (running && !this.raf) this.raf = requestAnimationFrame(this.frame);
   };
 
   private applySize() {
@@ -524,17 +526,26 @@ class CardVfxSceneRuntime implements CardVfxScene, EffectHost {
       this.active.delete(previous);
       previous.dispose(true);
     }
+    const dusty = request.route.to === "Battlefield" && request.tier === "full";
+    const landsOnBoard = request.board?.mode === "resolve-permanent";
+    const kickUpDust = (specks: number) => this.add(
+      createLandingDust(this, flight.currentState(), landingColors, request.pace, this.pixelRatio, specks),
+    );
     const flight = createCardFlight(this, {
       ...params,
       from,
       back: this.backTexture,
       startBack,
       endBack,
+      // A board flight raises its dust as it touches down, any other as it is released.
+      onTouchdown: (landing) => {
+        if (dusty && landing.dust) kickUpDust(landing.specks);
+      },
       onRelease: (reason) => {
-        if (reason === "land" && request.route.to === "Battlefield" && request.tier === "full") {
-          this.add(
-            createLandingDust(this, flight.currentState(), landingColors, request.pace, this.pixelRatio),
-          );
+        // Tokens and cards an effect puts onto the battlefield land here.
+        if (reason === "land" && dusty && !landsOnBoard) {
+          const landing = landingSpecFor(objectId);
+          if (landing.dust) kickUpDust(landing.specks);
         }
         request.onRelease(reason);
       },

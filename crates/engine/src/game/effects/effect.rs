@@ -1789,6 +1789,31 @@ fn latch_chosen_text_words(
         .collect()
 }
 
+/// CR 113.7 + CR 400.7 + CR 608.2h: binds "this creature" in a resolving
+/// "can't block this creature" to the exact object whose ability resolved.
+/// The restriction is carried by the blocker, where `SelfRef` would name the
+/// blocker, and a source that leaves and returns is a new object. `None` when
+/// the mode names no source.
+pub fn bind_block_restriction_source(
+    mode: &StaticMode,
+    source: ObjectIncarnationRef,
+) -> Option<StaticMode> {
+    match mode {
+        StaticMode::BlockRestriction {
+            filter: TargetFilter::Not { filter: object },
+        } if matches!(object.as_ref(), TargetFilter::SelfRef) => {
+            Some(StaticMode::BlockRestriction {
+                filter: TargetFilter::Not {
+                    filter: Box::new(TargetFilter::GrantingObject {
+                        bound: Some(source),
+                    }),
+                },
+            })
+        }
+        _ => None,
+    }
+}
+
 /// CR 608.2h + CR 611.2d: the modifications a resolution-created transient effect
 /// installs, with resolution-time values fixed. The single authority shared by
 /// `register_transient_effect` and the CR 611.2e with-entry carrier
@@ -2037,6 +2062,16 @@ pub(crate) fn snapshot_transient_modifications(
                 // Symmetric with the Protection arm above: CR 609.3 + F1.
                 None => modification.clone(),
             },
+            // CR 113.7 + CR 608.2h: "can't block this creature" names this ability's
+            // source, fixed before the mode is grafted onto the blocker. The
+            // incarnation captured at activation answers for a source that has left.
+            ContinuousModification::AddStaticMode { mode } => ability
+                .effect_source_ref(state)
+                .and_then(|source| bind_block_restriction_source(mode, source))
+                .map_or_else(
+                    || modification.clone(),
+                    |mode| ContinuousModification::AddStaticMode { mode },
+                ),
             // CR 608.2d + CR 608.2h: "becomes the creature type / basic land type of
             // your choice" announces its answer while the effect is applied
             // (`persist: false`, so it lives only in `last_named_choice`), and CR 608.2h
@@ -2365,6 +2400,36 @@ mod tests {
         assert!(!defended_scope_uses_source_controller_anchor(
             &AttackTargetFilter::Owner
         ));
+    }
+
+    /// CR 113.7 + CR 400.7: only a restriction that names the ability's source is
+    /// bound to it; every other mode is left for its own reader.
+    #[test]
+    fn bind_block_restriction_source_binds_only_the_self_reference() {
+        let source = ObjectIncarnationRef::of(ObjectId(7), 3);
+        let restriction = |object: TargetFilter| StaticMode::BlockRestriction {
+            filter: TargetFilter::Not {
+                filter: Box::new(object),
+            },
+        };
+        assert_eq!(
+            bind_block_restriction_source(&restriction(TargetFilter::SelfRef), source),
+            Some(restriction(TargetFilter::GrantingObject {
+                bound: Some(source)
+            }))
+        );
+        for mode in [
+            StaticMode::CantBlock,
+            // Immortal Obligation: "can't block creatures you control".
+            restriction(TargetFilter::Typed(
+                TypedFilter::creature().controller(ControllerRef::You),
+            )),
+            StaticMode::CantBeBlockedBy {
+                filter: TargetFilter::Typed(TypedFilter::creature()),
+            },
+        ] {
+            assert_eq!(bind_block_restriction_source(&mode, source), None);
+        }
     }
 
     /// CR 702.16k + CR 608.2c + CR 608.2h: "you gain protection from that

@@ -1602,8 +1602,10 @@ pub(crate) fn undoable_mana_taps(state: &GameState, player: PlayerId) -> Vec<Obj
 /// their observers are collected only once the choice is answered.
 /// CR 605.4a: nor is a tap recorded when a triggered mana ability it sets off
 /// does more than add mana (Overabundance's damage, Winter's Night's "doesn't
-/// untap" effect); that ability resolves with the tap, and undo reverses only
-/// the mana and the tap ([`tap_sets_off_non_mana_triggered_mana`]).
+/// untap" effect) or is a plane's own (Eloren Wilds, CR 901.7); that ability
+/// resolves with the tap, and undo reverses neither ([`tap_sets_off_irreversible_triggered_mana`]).
+/// A tap that asks for a color first is recorded before it produces mana; the inline
+/// pass withdraws that record once a plane's trigger is set off.
 /// Callers decide the penalty axis (`ManaSourcePenalty::is_undoable`) first.
 pub(crate) fn record_undoable_mana_tap(
     state: &mut GameState,
@@ -1631,7 +1633,7 @@ pub(crate) fn record_undoable_mana_tap(
             .deferred_triggers
             .iter()
             .any(|context| context.observes_mana_production())
-        || tap_sets_off_non_mana_triggered_mana(state, player, source_id, events)
+        || tap_sets_off_irreversible_triggered_mana(state, player, source_id, events)
     {
         return;
     }
@@ -1643,14 +1645,15 @@ pub(crate) fn record_undoable_mana_tap(
 }
 
 /// CR 605.4a + CR 605.3b: whether a triggered mana ability that `player`'s
-/// tap of `source_id` sets off does more than add mana. It resolves with the
+/// tap of `source_id` sets off can't be undone with the tap: it does more than
+/// add mana, or it is a plane's own trigger. It resolves with the
 /// tap (CR 605.4a): after this record on the `ability_index: None` fallback
 /// route, before it on the printed-ability and `ActivateAbility` routes.
-/// Either way an undo returns only the mana and the tap, never the ability's
-/// damage or "doesn't untap" effect. The abilities asked about come from the
+/// Either way an undo never returns a plane's mana or the ability's damage or
+/// "doesn't untap" effect. The abilities asked about come from the
 /// inline pass's own coupling builder, its condition gate included, so the
 /// record and the resolution agree on which abilities fire.
-fn tap_sets_off_non_mana_triggered_mana(
+fn tap_sets_off_irreversible_triggered_mana(
     state: &mut GameState,
     player: PlayerId,
     source_id: ObjectId,
@@ -1670,10 +1673,13 @@ fn tap_sets_off_non_mana_triggered_mana(
             )
         })
         .any(|event| {
-            let candidates = super::trigger_index::candidates_for_event(state, event);
+            let candidates = super::triggers::mana_trigger_candidates(state, event);
             super::triggers::inline_tap_mana_trigger_abilities(state, event, candidates)
                 .iter()
-                .any(|(_, ability)| !mana_abilities::chain_is_all_mana(ability))
+                .any(|(definition, ability)| {
+                    !mana_abilities::chain_is_all_mana(ability)
+                        || state.command_zone.contains(&definition.source.object_id)
+                })
         })
 }
 
@@ -3207,15 +3213,15 @@ pub(super) fn reserved_offer_coverage(
     cost: &ManaCost,
     held: &[(ObjectId, super::casting::ReservedUse)],
 ) -> ManaCoverage {
-    if has_uncounted_mana_effect(state) {
-        return ManaCoverage::MayFallShort;
-    }
     let mut sources = super::casting::witness_mana_ability_candidates(state, player);
     // A tapped permanent's {T} ability adds nothing more: no counted ability
     // untaps anything.
     sources.retain(|(id, _, ability)| {
         *id != spell && !(has_tap_component(&ability.cost) && state.objects[id].tapped)
     });
+    if has_uncounted_mana_effect(state, player, &sources) {
+        return ManaCoverage::MayFallShort;
+    }
     // CR 702.51a + CR 702.126a + CR 702.66a + CR 702.132a: convoke, improvise,
     // delve and assist are counted in full on their own, and for a generic cost
     // beside sources like an Island. Skirk Prospector makes {R} and is then a
@@ -3259,27 +3265,230 @@ pub(super) fn reserved_offer_coverage(
     }
 }
 
-/// Mana that no count of a permanent's own abilities includes: triggered mana
-/// (CR 605.4a) and changed production (CR 106.12b).
-fn has_uncounted_mana_effect(state: &GameState) -> bool {
+/// CR 601.2g + CR 605.3a: whether the payment planner counts all the mana `player` could
+/// make for `spell`. It may not beside an ability the Auto payer leaves to the player
+/// (Ashnod's Altar) or may not use in full ([`auto_tap_may_underuse_mana_ability`]),
+/// triggered mana (Badgermole Cub's {G} for a creature whose own mana can't pay for
+/// `spell`), a source outside the battlefield (Simian Spirit Guide), a permanent that
+/// convoke or improvise can tap instead or whose sacrifice gives delve a card, or abilities
+/// that change what another adds or make it usable (Lotus Petal's sacrifice).
+pub(super) fn usable_mana_coverage(
+    state: &GameState,
+    player: PlayerId,
+    spell: ObjectId,
+) -> ManaCoverage {
+    // No payment context: Grand Architect's mana can't pay for a sorcery, but it can for
+    // an artifact's mana ability.
+    if has_activatable_player_choice_mana_ability_for_payment(
+        state,
+        player,
+        Some(spell),
+        None,
+        ManualManaAbilityScope::AnyManual,
+    ) {
+        return ManaCoverage::MayFallShort;
+    }
+    let mut abilities = super::casting::witness_mana_ability_candidates(state, player);
+    // A tapped permanent's {T} ability adds nothing more.
+    abilities.retain(|(id, _, ability)| {
+        *id != spell && !(has_tap_component(&ability.cost) && state.objects[id].tapped)
+    });
+    if has_uncounted_mana_effect(state, player, &abilities) {
+        return ManaCoverage::MayFallShort;
+    }
+    // For Chalice of the Void the Auto payer plans two Islands and Celestial Prism ("{2},
+    // {T}: Add one mana of any color."), without the {2}.
+    if abilities
+        .iter()
+        .any(|(_, _, ability)| mana_abilities::mana_sub_cost_of(&ability.cost).is_some())
+    {
+        return ManaCoverage::MayFallShort;
+    }
+    // CR 702.66a: a sacrificed Jeweled Lotus is a card for delve to exile, though its mana
+    // can't pay for `spell`.
+    if super::casting::spell_has_delve_payment_for(state, player, spell, false)
+        && abilities
+            .iter()
+            .any(|(_, _, ability)| cost_includes_sacrifice(&ability.cost))
+    {
+        return ManaCoverage::MayFallShort;
+    }
+    let only_taps = |ability: &AbilityDefinition| {
+        matches!(ability.cost, Some(AbilityCost::Tap)) && ability.sub_ability.is_none()
+    };
+    let spell_meta = super::casting::build_spell_meta(state, player, spell);
+    let payment_context = spell_meta.as_ref().map(PaymentContext::Spell);
+    let (abilities, unusable): (Vec<_>, Vec<_>) =
+        abilities.into_iter().partition(|(id, index, ability)| {
+            mana_ability_usable_for_payment(
+                state,
+                player,
+                *id,
+                *index,
+                ability,
+                payment_context.as_ref(),
+            )
+        });
+    // A sacrificed Lotus Petal is a card for Molt Tender ("{T}, Exile a card from your
+    // graveyard: Add one mana of any color.") to exile.
+    if unusable.iter().any(|(id, ..)| {
+        abilities
+            .iter()
+            .chain(&unusable)
+            .any(|(other, _, second)| other != id && !only_taps(second))
+    }) {
+        return ManaCoverage::MayFallShort;
+    }
+    let tap_payment = super::casting::spell_tap_payment_mode(state, player, spell);
+    let planned_for_less = |(id, index, ability): &(ObjectId, usize, AbilityDefinition)| {
+        let object = &state.objects[id];
+        // The Auto payer can sacrifice Blood Pet before Gaea's Cradle or Leafkin Druid ("If
+        // you control four or more creatures, add {G}{G} instead.") counts creatures, or tap
+        // Peat Bog for its last counter before Reflecting Pool reads it.
+        let amount_can_change = !ability.activation_restrictions.is_empty()
+            || ability
+                .sub_ability
+                .as_ref()
+                .is_some_and(|part| part.condition.is_some())
+            || matches!(
+                &*ability.effect,
+                Effect::Mana { produced, .. } if !adds_fixed_amount(produced)
+            );
+        let is_misplanned_beside_another = amount_can_change
+            && abilities
+                .iter()
+                .any(|(other, _, second)| other != id && !only_taps(second));
+        // For Blaze's {R} it can plan Nyx Lotus at a devotion to red of one, whatever the
+        // devotion to other colors, and leave Mana Confluence for the rest.
+        let amount_reads_color = matches!(
+            &*ability.effect,
+            Effect::Mana { produced, .. }
+                if super::effects::mana::any_one_color_count_reads_choice(produced)
+        );
+        // Crystal Vein's second ability, or Mage-Ring Network's "Remove any number of storage
+        // counters from this land".
+        let is_underused = auto_tap_may_underuse_mana_ability(
+            state,
+            player,
+            *id,
+            *index,
+            ability,
+            payment_context.as_ref(),
+        );
+        // Boreal Druid can add {C} or pay {G} by convoke (CR 702.51a).
+        let is_tap_payment = tap_payment
+            .is_some_and(|mode| super::casting::tap_payment_eligible(state, object, player, mode));
+        object.zone != Zone::Battlefield
+            || is_tap_payment
+            || is_underused
+            || is_misplanned_beside_another
+            || amount_reads_color
+    };
+    if abilities.iter().any(planned_for_less) {
+        ManaCoverage::MayFallShort
+    } else {
+        ManaCoverage::Complete
+    }
+}
+
+/// Mana that no count of `sources`' own abilities includes, `sources` being the mana
+/// abilities of `player`'s permanents and cards: a mana trigger one of them fires (CR 605.4a),
+/// or a replacement that applies to what one of them produces (CR 106.12b). An opponent's
+/// Badgermole Cub ("Whenever you tap a creature for mana, add an additional {G}.") does
+/// neither. An untapped Barbflare Gremlin ("Whenever a player taps a land for mana, if this
+/// creature is tapped, [...]") can start adding mana during payment if a mana ability taps
+/// it first, including as part of Springleaf Drum's activation cost (CR 605.3a + CR 106.12).
+fn has_uncounted_mana_effect(
+    state: &GameState,
+    player: PlayerId,
+    sources: &[(ObjectId, usize, AbilityDefinition)],
+) -> bool {
     use crate::types::ability::DelayedTriggerCondition;
+    use crate::types::events::{ManaAbilityTriggerState, ManaResolutionShare};
     use crate::types::triggers::trigger_mode_observes_mana_event;
 
-    super::replacement::produced_mana_may_be_replaced(state)
-        || state
-            .battlefield
-            .iter()
-            .chain(state.command_zone.iter())
-            .filter_map(|id| state.objects.get(id))
-            .flat_map(|object| object.trigger_definitions.iter_all())
-            .any(|entry| trigger_mode_observes_mana_event(&entry.definition.mode))
-        || state.delayed_triggers.iter().any(|delayed| {
-            matches!(
-                &delayed.condition,
-                DelayedTriggerCondition::WheneverEvent { trigger, .. }
-                    if trigger_mode_observes_mana_event(&trigger.mode)
-            )
+    // CR 901.7: a plane's mana trigger functions in the command zone.
+    let observers: Vec<ObjectId> = state
+        .battlefield
+        .iter()
+        .chain(&state.command_zone)
+        .copied()
+        .filter(|id| {
+            state.objects.get(id).is_some_and(|object| {
+                object
+                    .trigger_definitions
+                    .iter_all()
+                    .any(|entry| trigger_mode_observes_mana_event(&entry.definition().mode))
+            })
         })
+        .collect();
+    // A trigger's condition can become true during the payment, as sources are tapped.
+    let all_tapped = (!observers.is_empty()).then(|| {
+        let mut board = state.clone();
+        for (id, _, ability) in sources {
+            if has_tap_component(&ability.cost) {
+                if let Some(object) = board.objects.get_mut(id) {
+                    object.tapped = true;
+                }
+            }
+        }
+        board
+    });
+    let delayed_trigger_may_fire = |event: &GameEvent| {
+        state.delayed_triggers.iter().any(|delayed| {
+            let DelayedTriggerCondition::WheneverEvent { trigger, .. } = &delayed.condition else {
+                return false;
+            };
+            if !trigger_mode_observes_mana_event(&trigger.mode) {
+                return false;
+            }
+            let Some(matcher) = super::trigger_matchers::trigger_matcher(trigger.mode.clone())
+            else {
+                return true;
+            };
+            delayed
+                .ability
+                .trigger_source
+                .as_ref()
+                .is_none_or(|context| matcher(event, trigger, context, state))
+        })
+    };
+    sources.iter().any(|(id, _, ability)| {
+        let produced = match &*ability.effect {
+            Effect::Mana { produced, .. }
+                if ability.sub_ability.is_none() && adds_fixed_amount(produced) =>
+            {
+                mana_options_from_production(state, player, *id, produced)
+            }
+            _ => ManaType::ALL.to_vec(),
+        };
+        // CR 106.12: only an activation cost with {T} taps a permanent for mana.
+        let taps = has_tap_component(&ability.cost);
+        let tapped = taps.then(|| GameEvent::TappedForMana {
+            player_id: player,
+            source_id: *id,
+            produced: produced.clone(),
+            tap_state: ManaTapState::FromTap,
+        });
+        let resolved = GameEvent::ManaAbilityProduced {
+            player_id: player,
+            source_id: *id,
+            produced: produced.clone(),
+            resolution: ManaResolutionShare::WholeResolution { total: 1 },
+            trigger_state: ManaAbilityTriggerState::Pending,
+        };
+        super::replacement::mana_from_source_may_be_replaced(state, *id, player, &produced, taps)
+            || tapped.iter().chain([&resolved]).any(|event| {
+                [state].into_iter().chain(&all_tapped).any(|board| {
+                    !super::triggers::inline_tap_mana_trigger_abilities(
+                        board,
+                        event,
+                        observers.iter().copied(),
+                    )
+                    .is_empty()
+                }) || delayed_trigger_may_fire(event)
+            })
+    })
 }
 
 /// CR 604.1: sacrificing a permanent can end or start its static ability and so
