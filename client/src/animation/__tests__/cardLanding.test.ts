@@ -39,7 +39,7 @@ describe("playCardLanding", () => {
     useGameStore.setState({
       gameState: buildGameState({
         objects: buildObjectMap(card),
-        // A token has no published mana value; it lands at 0's weight.
+        // Raise the Alarm's Soldier token has mana value 0, so the engine omits it from mana_values.
         ...(isToken ? {} : { derived: { mana_values: { [X]: manaValue } } }),
       }),
     });
