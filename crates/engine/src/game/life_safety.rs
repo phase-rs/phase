@@ -13,7 +13,7 @@ use crate::game::engine;
 use crate::game::mana_abilities::is_mana_ability;
 use crate::game::mana_sources::object_mana_ability_penalty;
 use crate::game::players::{opponents, team_life_total};
-use crate::game::sba::player_has_cant_lose;
+use crate::game::sba::player_survives_zero_life;
 use crate::game::turn_control::authorized_submitter_for_player;
 use crate::game::x_funding::life_paid_for;
 use crate::types::ability::{
@@ -369,9 +369,10 @@ pub fn preview_commit_life_safety(
     // CR 104.4a: an opponent who loses at the same time can make the game a draw,
     // which can be worth taking.
     if after > 0
-        || player_has_cant_lose(&preview, payer)
+        || player_survives_zero_life(&preview, payer)
         || opponents(state, payer).into_iter().any(|opponent| {
-            team_life_total(&preview, opponent) <= 0 && !player_has_cant_lose(&preview, opponent)
+            team_life_total(&preview, opponent) <= 0
+                && !player_survives_zero_life(&preview, opponent)
         })
     {
         return CandidateLifeSafety::NotUnsafe;
