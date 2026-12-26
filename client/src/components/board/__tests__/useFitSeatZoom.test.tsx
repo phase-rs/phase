@@ -90,6 +90,15 @@ describe("useFitSeatZoom", () => {
     expect(copy?.hasAttribute("data-permanent-card")).toBe(false);
   });
 
+  it("keeps a crossing card unpainted in the still copy", async () => {
+    const { container } = render(<Seat strayLand />);
+    await pass(5000);
+    container.querySelector('[data-permanent-card="1"]')!.setAttribute("data-control-crossing", "42");
+    container.querySelector('[data-battlefield-row="lands"]')!.setAttribute("data-expanded-groups", "1");
+    await pass(910);
+    expect(container.querySelector("[data-seat-hold] [data-control-crossing]")).toHaveAttribute("data-control-crossing", "42");
+  });
+
   it("keeps a held press when fitting is switched off and back on", async () => {
     const { getByTestId, rerender } = render(<Seat strayLand={false} enabled />);
     await pass(5000);

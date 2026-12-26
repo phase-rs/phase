@@ -497,9 +497,6 @@ function combatCardCopy(source: HTMLElement): HTMLElement {
   const copy = source.cloneNode(true) as HTMLElement;
   const originals = [source, ...source.querySelectorAll<HTMLElement>("*")];
   const copies = [copy, ...copy.querySelectorAll<HTMLElement>("*")];
-  const prefix = `combat-copy-${++combatCopySequence}-`;
-  const ids = new Map<string, string>();
-  for (const node of originals) if (node.id) ids.set(node.id, prefix + node.id);
   originals.forEach((node, index) => {
     const clone = copies[index];
     const style = getComputedStyle(node);
@@ -510,13 +507,27 @@ function combatCardCopy(source: HTMLElement): HTMLElement {
     for (const attribute of [...clone.attributes]) {
       if (attribute.name.startsWith("data-")) clone.removeAttribute(attribute.name);
     }
-    if (node.id) clone.id = ids.get(node.id)!;
     clone.style.animation = "none";
     clone.style.transition = "none";
     clone.style.pointerEvents = "none";
   });
+  rekeyCardPicture(copy);
+  return copy;
+}
+
+/** Give each picture its own SVG gradients and clips. */
+export function rekeyCardPicture(copy: HTMLElement): void {
+  const nodes = [copy, ...copy.querySelectorAll<HTMLElement>("*")];
+  const prefix = `combat-copy-${++combatCopySequence}-`;
+  const ids = new Map<string, string>();
+  for (const node of nodes) {
+    if (!node.id) continue;
+    const id = prefix + node.id;
+    ids.set(node.id, id);
+    node.id = id;
+  }
   // Preserve SVG gradients and clips locally, including references in inline CSS.
-  for (const clone of copies) for (const attribute of [...clone.attributes]) {
+  for (const clone of nodes) for (const attribute of [...clone.attributes]) {
     if ((attribute.name === "href" || attribute.name === "xlink:href") && attribute.value.startsWith("#")) {
       const id = ids.get(attribute.value.slice(1));
       if (id) clone.setAttribute(attribute.name, `#${id}`);
@@ -527,7 +538,6 @@ function combatCardCopy(source: HTMLElement): HTMLElement {
       }));
     }
   }
-  return copy;
 }
 
 /** The card in `launcher`'s row that stands for `objectId`, if any. A
