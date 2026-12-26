@@ -55,16 +55,19 @@ use super::effect_classify::{
     aggregate_player_impact, aura_polarity, effect_polarity, effect_targets_object,
     exact_pending_player_impact, extract_target_filter, filter_admits_creature,
     is_spell_beneficial, lethal_to_creature, targeted_object_impact, targeted_player_impact,
-    targets_creatures, targets_creatures_only, EffectPolarity, PLAYER_IMPACT_PREFERENCE_BAND,
+    targets_creatures, EffectPolarity, PLAYER_IMPACT_PREFERENCE_BAND,
 };
-use super::effect_legs::{slot_reading, slot_targets, untaps_one, SlotReading, StealRider};
+use super::effect_legs::{
+    is_player_graveyard_exile, slot_reading, slot_targets, untaps_one, SlotReading, StealRider,
+};
 use super::registry::{
     DecisionKind, PolicyId, PolicyReason, PolicySweep, PolicyVerdict, TacticalPolicy, CRITICAL_MAX,
 };
 use super::removal_lethality;
-use super::self_cost::count_death_triggers_on_board;
+use super::self_cost::{count_death_triggers_on_board, sacrifice_fires_extra_trigger};
 use super::strategy_helpers::{can_pay_ward_cost, ward_cost_against_ai};
 use crate::features::DeckFeatures;
+use crate::tactical_gate::cast_may_pay_off_elsewhere;
 #[cfg(test)]
 use engine::types::game_state::CastPaymentMode;
 use engine::types::game_state::GameState;
@@ -77,10 +80,15 @@ pub struct AntiSelfHarmPolicy;
 const ANTI_SELF_HARM_RAW_CRITICAL_CEILING: f64 = CRITICAL_MAX / 1.3;
 
 impl AntiSelfHarmPolicy {
+    #[cfg(test)]
     pub fn score(&self, ctx: &PolicyContext<'_>) -> f64 {
+        self.score_given(ctx, burn_whiff(ctx))
+    }
+
+    fn score_given(&self, ctx: &PolicyContext<'_>, whiff: Option<BurnWhiff>) -> f64 {
         match &ctx.candidate.action {
             GameAction::CastSpell { .. } | GameAction::ActivateAbility { .. } => {
-                score_pre_cast(ctx)
+                score_pre_cast(ctx, whiff)
             }
             GameAction::ChooseTarget { target } => target
                 .as_ref()
@@ -147,9 +155,13 @@ impl TacticalPolicy for AntiSelfHarmPolicy {
         if let Some(reason) = reject_reason(ctx).or_else(|| extra_target_unpayable(ctx, sweep)) {
             return PolicyVerdict::reject(reason);
         }
+        let whiff = burn_whiff(ctx);
+        if whiff == Some(BurnWhiff::Refuse) {
+            return PolicyVerdict::reject(PolicyReason::new("burn_kills_nothing"));
+        }
 
         PolicyVerdict::score(
-            self.score(ctx).clamp(
+            self.score_given(ctx, whiff).clamp(
                 -ANTI_SELF_HARM_RAW_CRITICAL_CEILING,
                 ANTI_SELF_HARM_RAW_CRITICAL_CEILING,
             ),
@@ -181,6 +193,11 @@ fn reject_reason(ctx: &PolicyContext<'_>) -> Option<PolicyReason> {
         {
             Some(PolicyReason::new("anti_self_harm_extra_turn_self_loss"))
         }
+        GameAction::ActivateAbility { source_id, .. }
+            if graveyard_exile_finds_nothing(ctx, *source_id) =>
+        {
+            Some(PolicyReason::new("graveyard_exile_finds_nothing"))
+        }
         GameAction::ActivateAbility { .. } => harmful_activation_reaches_only_own_board(ctx),
         GameAction::DecideOptionalEffect { accept: true }
             if optional_effect_life_cost_is_lethal(ctx) =>
@@ -197,6 +214,97 @@ fn reject_reason(ctx: &PolicyContext<'_>) -> Option<PolicyReason> {
         }
         _ => None,
     }
+}
+
+/// An activation that only exiles a player's graveyard (Tormod's Crypt), when no opponent
+/// has one. A trigger on sacrificing `source_id` is a payoff of its own (Nihil Spellbomb).
+fn graveyard_exile_finds_nothing(ctx: &PolicyContext<'_>, source_id: ObjectId) -> bool {
+    let effects = ctx.effects();
+    !effects.is_empty()
+        && effects.into_iter().all(is_player_graveyard_exile)
+        && players::opponents(ctx.state, ctx.ai_player)
+            .into_iter()
+            .all(|opponent| ctx.state.graveyard_of(opponent).is_empty())
+        && !sacrifice_fires_extra_trigger(ctx.state, ctx.ai_player, &[source_id], &[])
+}
+
+/// What burn that kills none of its legal targets deserves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BurnWhiff {
+    /// The damage does nothing: the card is spent for no effect.
+    Refuse,
+    /// Something else may still make the damage or the cast count.
+    Discourage,
+}
+
+/// Judges the burn being cast or activated, once per candidate: the damage forecast behind
+/// it is the expensive part. `None` when it isn't burn or may kill something.
+fn burn_whiff(ctx: &PolicyContext<'_>) -> Option<BurnWhiff> {
+    if !matches!(
+        ctx.candidate.action,
+        GameAction::CastSpell { .. } | GameAction::ActivateAbility { .. }
+    ) {
+        return None;
+    }
+    let effects = ctx.effects();
+    let is_creature_burn = |effect: &Effect| {
+        matches!(effect, Effect::DealDamage { .. })
+            && removal_lethality::harms_only_creatures_here(ctx, effect)
+    };
+    if !effects.iter().any(|effect| is_creature_burn(effect))
+        || removal_lethality::can_kill_any_legal_target(ctx)
+    {
+        return None;
+    }
+    let GameAction::CastSpell { object_id, .. } = ctx.candidate.action else {
+        return Some(BurnWhiff::Discourage);
+    };
+    // CR 120.6: damage stays marked for the turn, so combat, another spell on the stack
+    // or a second burn spell in hand can finish what this one starts.
+    let stands_alone = ctx.state.stack.is_empty()
+        && ctx
+            .state
+            .combat
+            .as_ref()
+            .is_none_or(|combat| combat.blocker_to_attacker.is_empty())
+        && !holds_other_burn(ctx, object_id);
+    // "And 2 damage to that creature's controller" (Chandra's Outrage) is never a waste.
+    let only_creatures_are_hit = effects.iter().all(|effect| {
+        is_creature_burn(effect)
+            || matches!(
+                effect,
+                Effect::DealDamage {
+                    target: TargetFilter::ParentTarget,
+                    ..
+                }
+            )
+    });
+    let refuse = stands_alone
+        && only_creatures_are_hit
+        && removal_lethality::cast_damage_is_settled(ctx)
+        && !cast_may_pay_off_elsewhere(ctx.state, object_id);
+    Some(if refuse {
+        BurnWhiff::Refuse
+    } else {
+        BurnWhiff::Discourage
+    })
+}
+
+/// Whether the AI holds an instant or sorcery other than `spell` that deals damage.
+fn holds_other_burn(ctx: &PolicyContext<'_>, spell: ObjectId) -> bool {
+    ctx.state.players[ctx.ai_player.0 as usize]
+        .hand
+        .iter()
+        .filter(|&&id| id != spell)
+        .filter_map(|id| ctx.state.objects.get(id))
+        .filter(|card| {
+            card.card_types
+                .core_types
+                .iter()
+                .any(|core| matches!(core, CoreType::Instant | CoreType::Sorcery))
+        })
+        .flat_map(|card| card.abilities.iter())
+        .any(|ability| ability_tree_any(ability, |e| matches!(e, Effect::DealDamage { .. })))
 }
 
 /// CR 601.2f + CR 601.2h: a further target of a spell that costs more for each one
@@ -431,7 +539,7 @@ fn effect_loses_game_for_controller(effect: &Effect) -> bool {
 /// would hurt the AI.  Two cases:
 /// - Beneficial spell (pump/aura buff) but AI has no creatures → would buff opponents.
 /// - Harmful spell (destroy) but opponents have no creatures → would kill own.
-fn score_pre_cast(ctx: &PolicyContext<'_>) -> f64 {
+fn score_pre_cast(ctx: &PolicyContext<'_>, whiff: Option<BurnWhiff>) -> f64 {
     // CR 704.5j: Penalise casting a legendary permanent when we already control one
     // with the same name — the legend rule SBA will force us to put one into the
     // graveyard. Skip same-name copies that the engine's legend-rule SBA would
@@ -465,7 +573,7 @@ fn score_pre_cast(ctx: &PolicyContext<'_>) -> f64 {
     let mut has_harmful_creature_only_target = effects.iter().any(|effect| {
         !matches!(effect, Effect::Bounce { .. })
             && matches!(effect_polarity(effect), EffectPolarity::Harmful)
-            && targets_creatures_only(effect)
+            && removal_lethality::harms_only_creatures_here(ctx, effect)
     });
     let has_harmful_bounce = effects.iter().any(is_hostile_or_neutral_bounce);
 
@@ -519,7 +627,7 @@ fn score_pre_cast(ctx: &PolicyContext<'_>) -> f64 {
             .filter(|effect| {
                 !matches!(effect, Effect::Bounce { .. })
                     && matches!(effect_polarity(effect), EffectPolarity::Harmful)
-                    && targets_creatures_only(effect)
+                    && removal_lethality::harms_only_creatures_here(ctx, effect)
             })
             .any(|effect| harmful_effect_has_opponent_creature_target(ctx, effect))
     };
@@ -550,15 +658,12 @@ fn score_pre_cast(ctx: &PolicyContext<'_>) -> f64 {
     // only detects provable non-lethality for FIXED damage amounts; for a
     // dynamic amount (Slash of Light's "number of creatures you control +
     // number of Equipment you control") it fails open as `None` -> "useful",
-    // so it never fires. `can_kill_any_legal_target` resolves the amount live
-    // (CR 120.3 / CR 701) via the `removal_lethality` damage model and vetoes
-    // (soft) only the total whiff. Soft penalty (NOT a hard reject): it mirrors
-    // the sibling whiff branches, and synergy / prowess / storm-type
-    // spellslinger policies may still prefer to cast for cast-triggers.
-    if has_harmful_creature_only_target
-        && has_targetable_opponent_creature
-        && !removal_lethality::can_kill_any_legal_target(ctx)
-    {
+    // so it never fires. `burn_whiff` resolves the amount live
+    // (CR 120.3 / CR 701) via the `removal_lethality` damage model. This soft
+    // penalty is for the whiff it doesn't refuse outright: synergy / prowess /
+    // storm-type spellslinger policies may still prefer to cast for
+    // cast-triggers.
+    if has_harmful_creature_only_target && has_targetable_opponent_creature && whiff.is_some() {
         penalty += ctx.penalties().wasted_cast_penalty;
     }
 

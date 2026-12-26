@@ -22,10 +22,13 @@ use engine::types::statics::{ProhibitionScope, StaticMode};
 
 use engine::game::ability_utils::declared_targets_in_chain;
 use engine::game::combat::get_valid_block_targets_for_player;
-use engine::game::combat_damage::participates_in_pending_combat_damage_substep;
+use engine::game::combat_damage::{
+    combat_damage_amount, participates_in_pending_combat_damage_substep,
+};
 use engine::game::effects::effect::generic_effect_application_filter;
 use engine::game::filter::{matches_target_filter, FilterContext};
 use engine::game::keywords::{object_has_effective_keyword_kind, source_matches_protection_target};
+use engine::game::lethal_damage::is_lethal_damage;
 use engine::game::static_abilities::prohibition_scope_matches_player_anchored;
 use engine::game::targeting::find_legal_targets;
 use engine::types::ability::TargetRef;
@@ -38,6 +41,7 @@ use crate::features::mana_ramp::target_filter_references_land;
 use crate::policies::effect_classify::{
     effect_polarity, extract_target_filter, lethal_to_creature, EffectPolarity,
 };
+use crate::policies::redundancy_avoidance::object_has_live_regen_shield;
 use crate::policies::stack_awareness::{
     damage_kills, is_creature_permanent_controlled_by, is_damage, is_harmful, nodes_acting_on,
     stack_damage,
@@ -89,7 +93,9 @@ pub(crate) fn combat_step_allows_protection(state: &GameState) -> bool {
 /// "save yourself / your permanents."
 pub(crate) fn is_self_protection_effect(effect: &Effect) -> bool {
     match effect {
-        Effect::PhaseOut { target } => target_filter_self_scoped(target),
+        Effect::PhaseOut { target } | Effect::Regenerate { target } => {
+            target_filter_self_scoped(target)
+        }
         Effect::PreventDamage { .. } => true,
         Effect::GenericEffect {
             static_abilities,
@@ -316,6 +322,8 @@ enum DefensiveGrant {
     Protection(ProtectionTarget),
     /// CR 702.12a: indestructible.
     Indestructible,
+    /// CR 701.19a: a regeneration shield replaces the next destruction this turn.
+    Regeneration,
     /// CR 615.1a: Effects that use "prevent" are prevention effects.
     PreventDamage,
 }
@@ -557,6 +565,14 @@ fn grant_answers_harmful_effect(
                 && protection_stops(effect, targeted)
         }
         DefensiveGrant::Indestructible => matches!(effect, Effect::Destroy { .. }),
+        // CR 701.19c: a creature that can't be regenerated is destroyed anyway.
+        DefensiveGrant::Regeneration => matches!(
+            effect,
+            Effect::Destroy {
+                cant_regenerate: false,
+                ..
+            }
+        ),
         DefensiveGrant::PreventDamage => matches!(effect, Effect::DealDamage { .. }),
     }
 }
@@ -711,6 +727,18 @@ fn defensive_opportunities(
     source_id: ObjectId,
     effect: &Effect,
 ) -> Option<Vec<DefensiveOpportunity>> {
+    if let Effect::Regenerate { target } = effect {
+        return Some(vec![DefensiveOpportunity {
+            grant: DefensiveGrant::Regeneration,
+            recipients: generic_effect_object_recipients(
+                state,
+                ai_player,
+                source_id,
+                Some(target),
+                Some(target),
+            )?,
+        }]);
+    }
     let Effect::GenericEffect {
         static_abilities,
         target,
@@ -828,7 +856,8 @@ fn stack_payoff_for_opportunity(
     let state = stack.state();
     let mut ambiguous = false;
     for entry in &state.stack {
-        if entry.controller == ai_player {
+        // The AI's own sweeper destroys its creatures too, and a shield saves them.
+        if entry.controller == ai_player && opportunity.grant != DefensiveGrant::Regeneration {
             continue;
         }
         let Some(root) = entry.ability() else {
@@ -962,7 +991,9 @@ fn grant_answers_targeted_effect(
                 DefensiveGrant::Protection(protection) => Some(
                     aimed && source_matches_protection_target(state, protection, protected, source),
                 ),
-                DefensiveGrant::Indestructible | DefensiveGrant::PreventDamage => None,
+                DefensiveGrant::Indestructible
+                | DefensiveGrant::Regeneration
+                | DefensiveGrant::PreventDamage => None,
             };
         }
         EffectPolarity::Harmful => {}
@@ -1003,8 +1034,12 @@ fn grant_answers_targeted_effect(
                 Some(false)
             }
         }
-        DefensiveGrant::Indestructible => match effect {
-            Effect::Destroy { .. } => Some(true),
+        // CR 701.19a + CR 704.5g: regeneration answers what indestructible answers, lethal
+        // damage included, except where the effect rules it out (CR 701.19c).
+        DefensiveGrant::Indestructible | DefensiveGrant::Regeneration => match effect {
+            Effect::Destroy {
+                cant_regenerate, ..
+            } => Some(*grant != DefensiveGrant::Regeneration || !cant_regenerate),
             Effect::DealDamage {
                 damage_source: Some(_),
                 ..
@@ -1142,14 +1177,24 @@ fn grant_answers_mass_effect(
     let protected = state.objects.get(&recipient_id)?;
     match (grant, effect) {
         (DefensiveGrant::Indestructible, Effect::DestroyAll { .. }) => Some(true),
+        // CR 701.19c: "They can't be regenerated" (Wrath of God).
         (
-            DefensiveGrant::Indestructible,
+            DefensiveGrant::Regeneration,
+            Effect::DestroyAll {
+                cant_regenerate, ..
+            },
+        ) => Some(!cant_regenerate),
+        (
+            DefensiveGrant::Indestructible | DefensiveGrant::Regeneration,
             Effect::DamageAll {
                 damage_source: Some(_),
                 ..
             },
         ) => None,
-        (DefensiveGrant::Indestructible, Effect::DamageAll { .. }) => {
+        (
+            DefensiveGrant::Indestructible | DefensiveGrant::Regeneration,
+            Effect::DamageAll { .. },
+        ) => {
             let marked = damage_becomes_marked(stack, source, recipient_id);
             if marked == Some(false) {
                 return (!counter_damage_may_destroy(state, source, recipient_id)).then_some(false);
@@ -1213,6 +1258,10 @@ fn grant_already_effective(
             )
         }),
         DefensiveGrant::Indestructible => object.has_keyword(&Keyword::Indestructible),
+        // One shield is enough: priority returns before a second threat resolves.
+        DefensiveGrant::Regeneration => {
+            object.has_keyword(&Keyword::Indestructible) || object_has_live_regen_shield(object)
+        }
         DefensiveGrant::PreventDamage => false,
     }
 }
@@ -1248,6 +1297,32 @@ fn combat_pair_ids(
         )
         .copied()
         .collect()
+}
+
+/// CR 704.5g + CR 704.5h: whether the combat damage of the `paired` creatures destroys
+/// `recipient`. Damage from wither or infect lowers toughness instead, and regeneration
+/// does not replace dying to that (CR 704.5f).
+fn combat_damage_destroys(
+    stack: &mut StackForecast<'_>,
+    paired: &[ObjectId],
+    recipient: ObjectId,
+) -> bool {
+    let state = stack.state();
+    let Some(object) = state.objects.get(&recipient) else {
+        return false;
+    };
+    let mut total = object.damage_marked(Reader::Outside);
+    for source in paired.iter().filter_map(|id| state.objects.get(id)) {
+        let amount = combat_damage_amount(source);
+        if amount == 0 || damage_becomes_marked(stack, Some(source), recipient) == Some(false) {
+            continue;
+        }
+        if source_has_effective_deathtouch(state, Some(source)) {
+            return true;
+        }
+        total = total.saturating_add(amount);
+    }
+    is_lethal_damage(state, object, total)
 }
 
 fn combat_payoff_for_opportunity(
@@ -1321,6 +1396,11 @@ fn combat_payoff_for_opportunity(
                             return Some(true);
                         }
                     }
+                    DefensiveGrant::Regeneration => {
+                        if combat_damage_destroys(stack, &paired_ids, *recipient_id) {
+                            return Some(true);
+                        }
+                    }
                     DefensiveGrant::Indestructible => {
                         saw_indestructible_pair |= paired_ids.iter().any(|paired_id| {
                             damage_may_make_indestructible_relevant(
@@ -1371,6 +1451,11 @@ fn combat_payoff_for_opportunity(
                                 )
                             })
                         }) {
+                            return Some(true);
+                        }
+                    }
+                    DefensiveGrant::Regeneration => {
+                        if combat_damage_destroys(stack, &paired_ids, *recipient_id) {
                             return Some(true);
                         }
                     }

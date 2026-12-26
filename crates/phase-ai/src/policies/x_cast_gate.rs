@@ -523,6 +523,16 @@ fn spell_at_x_zero(
     )
 }
 
+/// Whether `object`, a spell with an {X} already being announced, would do nothing itself
+/// at X=0, whatever the chance that something else pays for the cast.
+pub(super) fn spell_does_nothing_at_x_zero(
+    ctx: &PolicyContext<'_>,
+    stack: &mut StackForecast<'_>,
+    object: &GameObject,
+) -> bool {
+    spell_at_x_zero(ctx, stack, object, Some(cast_facts_for_object(object))).is_some()
+}
+
 /// CR 704.3 + CR 704.5f: a creature that is only its X counters is put into the
 /// graveyard before any player gets priority, unless something changes how it
 /// enters.

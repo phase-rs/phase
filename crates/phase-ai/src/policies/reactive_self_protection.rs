@@ -18,6 +18,7 @@
 //! protection in hand for the moment a threat arrives is strictly better
 //! than burning it pre-emptively.
 
+use engine::types::ability::{CostCategory, Effect};
 use engine::types::actions::GameAction;
 use engine::types::game_state::GameState;
 use engine::types::player::PlayerId;
@@ -68,10 +69,22 @@ impl TacticalPolicy for ReactiveSelfProtectionPolicy {
             let Some(ability) = ctx.effective_activated_ability() else {
                 return PolicyVerdict::neutral(PolicyReason::new("reactive_self_protection_na"));
             };
-            if !collect_definition_effects(&ability)
+            let protections: Vec<_> = collect_definition_effects(&ability)
                 .into_iter()
-                .any(is_self_protection_effect)
-            {
+                .filter(|effect| is_self_protection_effect(effect))
+                .collect();
+            // Paying for regeneration with a sacrifice or a discard may be the point
+            // (Goblin Turncoat), so only a cost that buys nothing else is judged.
+            let cost_may_be_the_point = protections
+                .iter()
+                .all(|effect| matches!(effect, Effect::Regenerate { .. }))
+                && ability.cost_categories().iter().any(|category| {
+                    matches!(
+                        category,
+                        CostCategory::SacrificesPermanent | CostCategory::Discards
+                    )
+                });
+            if protections.is_empty() || cost_may_be_the_point {
                 return PolicyVerdict::neutral(PolicyReason::new("reactive_self_protection_na"));
             }
             return match self_protection_activation_payoff(
@@ -240,6 +253,80 @@ mod tests {
             search_depth: crate::policies::context::SearchDepth::Root,
         };
         ReactiveSelfProtectionPolicy.verdict(&ctx)
+    }
+
+    /// A sacrifice or a discard paid for regeneration may be the point of paying it, so this
+    /// policy has no opinion there. Any other cost buys only the shield.
+    #[test]
+    fn regeneration_is_judged_unless_its_cost_may_be_the_point() {
+        for (name, oracle, expected) in [
+            (
+                "Deepwood Ghoul",
+                "Pay 2 life: Regenerate this creature.",
+                "reactive_self_protection_no_payoff",
+            ),
+            (
+                "Goblin Turncoat",
+                "Sacrifice a Goblin: Regenerate this creature.",
+                "reactive_self_protection_na",
+            ),
+        ] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            let source = scenario
+                .add_creature_from_oracle(AI, name, 2, 1, oracle)
+                .id();
+            let verdict = activate_verdict(scenario.build().state(), source);
+            let (PolicyVerdict::Reject { reason } | PolicyVerdict::Score { reason, .. }) = verdict;
+            assert_eq!(reason.kind, expected, "{name}");
+        }
+    }
+
+    /// The AI's own sweeper on the stack is a threat to its creature like any other, unless
+    /// it rules regeneration out (CR 701.19c).
+    #[test]
+    fn regeneration_answers_the_ais_own_sweeper() {
+        for (name, oracle, expected) in [
+            (
+                "Day of Judgment",
+                "Destroy all creatures.",
+                "reactive_self_protection_exact_payoff",
+            ),
+            (
+                "Wrath of God",
+                "Destroy all creatures. They can't be regenerated.",
+                "reactive_self_protection_no_payoff",
+            ),
+        ] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            let ghoul = scenario
+                .add_creature_from_oracle(
+                    AI,
+                    "Deepwood Ghoul",
+                    2,
+                    1,
+                    "Pay 2 life: Regenerate this creature.",
+                )
+                .id();
+            let sweeper = scenario
+                .add_spell_to_hand_from_oracle(AI, name, false, oracle)
+                .id();
+            let mut runner = scenario.build();
+            let card_id = runner.state().objects[&sweeper].card_id;
+            runner
+                .act(GameAction::CastSpell {
+                    object_id: sweeper,
+                    card_id,
+                    targets: vec![],
+                    payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+                })
+                .expect("cast the sweeper");
+            assert_eq!(runner.state().stack.len(), 1, "reach guard: {name}");
+            let verdict = activate_verdict(runner.state(), ghoul);
+            let (PolicyVerdict::Reject { reason } | PolicyVerdict::Score { reason, .. }) = verdict;
+            assert_eq!(reason.kind, expected, "{name}");
+        }
     }
 
     #[test]
