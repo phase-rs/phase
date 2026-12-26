@@ -261,22 +261,25 @@ const rancor = permanent(RANCOR, "Rancor", "Enchantment", ["Aura"], null, {
 
 interface Hits { face: number | null; peek: number | null; at: { face: [number, number]; peek: [number, number] } }
 
-/** The cards a pointer meets at the middle of the host and where Rancor peeks out, as soon as the host's tile matches `state`. */
-async function hitsWhile(page: Page, state: string): Promise<Hits> {
-  const found = await page.waitForFunction(({ host, aura }) => {
+/** The cards a pointer meets over the host and Rancor's strip, as soon as the host's tile matches `state`. */
+async function hitsWhile(page: Page, state: string, fixedPoints?: Hits["at"]): Promise<Hits> {
+  const found = await page.waitForFunction(({ host, aura, fixedPoints }) => {
     const face = document.querySelector(host)?.getBoundingClientRect();
     const behind = document.querySelector(aura)?.getBoundingClientRect();
     if (!face || !behind) return null;
     const y = face.top + face.height / 2;
     // Right of centre, over the Aura behind: the centre line is the turn's axis, which the face covers even edge-on.
-    const at = { face: [face.left + face.width * 0.8, y], peek: [(face.right + behind.right) / 2, y] } as Hits["at"];
+    const at: Hits["at"] = fixedPoints ?? {
+      face: [face.left + face.width * 0.8, y],
+      peek: [(face.right + behind.right) / 2, y],
+    };
     const cardAt = ([x, top]: [number, number]) => {
       const card = document.elementFromPoint(x, top)?.closest<HTMLElement>("[data-permanent-card]");
       return card ? Number(card.dataset.permanentCard) : null;
     };
     return { face: cardAt(at.face), peek: cardAt(at.peek), at };
   }, {
-    host: `[data-permanent-card="${CARD}"]${state}`, aura: `[data-permanent-card="${RANCOR}"]`,
+    host: `[data-permanent-card="${CARD}"]${state}`, aura: `[data-permanent-card="${RANCOR}"]`, fixedPoints,
   }, { polling: "raf", timeout: 30_000 });
   return (await found.jsonValue())!;
 }
@@ -389,10 +392,11 @@ test("a melded permanent and the Rancor on it are hit at the same points while i
     power: 9, attachments: [RANCOR],
   }), rancor], true), [{ type: "Melded", data: { object_id: CARD, partner_id: PARTNER, controller: 0 } }]);
 
-  expect(await hitsWhile(page, "[data-tile-unpainted]"), "waiting").toMatchObject({ face: CARD, peek: RANCOR });
-  expect(await hitsWhile(page, "[data-tile-landing]"), "sliding").toMatchObject({ face: CARD, peek: RANCOR });
+  const waiting = await hitsWhile(page, "[data-tile-unpainted]");
+  expect(waiting, "waiting").toMatchObject({ face: CARD, peek: RANCOR });
+  expect(await hitsWhile(page, "[data-tile-landing]", waiting.at), "sliding").toMatchObject({ face: CARD, peek: RANCOR });
   await page.locator(`[data-permanent-card="${CARD}"] > .card-turn-copy`)
     .evaluate((copy) => { for (const animation of copy.getAnimations()) animation.play(); });
   await expect(page.locator("[data-tile-landing]")).toHaveCount(0);
-  expect(await hitsWhile(page, ""), "at rest").toMatchObject({ face: CARD, peek: RANCOR });
+  expect(await hitsWhile(page, "", waiting.at), "at rest").toMatchObject({ face: CARD, peek: RANCOR });
 });

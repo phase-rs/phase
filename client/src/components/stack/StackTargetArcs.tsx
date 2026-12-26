@@ -8,6 +8,7 @@ import { objectAnchorSelector } from "../../utils/objectAnchorSelector.ts";
 import { visibleRect } from "../../utils/visibleRect.ts";
 import { getArcPath } from "../targeting/arcPath.ts";
 import { drawnPendingCastHold } from "../../animation/stackAnchor.ts";
+import { attachedHosts } from "../../animation/cardAttach.ts";
 import { StackPanelLeavingContext } from "./stackPanelLeaving.ts";
 import type { ObjectId, StackEntry, StackEntryDisplay } from "../../adapter/types.ts";
 
@@ -144,13 +145,14 @@ export function StackTargetArcs({
     }
   }, [arcData, flightVeilScopes, panelLeaving, veiledIds]);
 
-  // An Aura or Equipment on its way to its target has done what its arrow says.
-  const attachedKeys = useGameStore((s) => panelLeaving
-    ? arcData.filter(({ sourceObjectId, targetObjectId }) => {
-      const host = s.gameState?.objects[sourceObjectId]?.attached_to;
-      return host?.type === "Object" && host.data === targetObjectId;
-    }).map(({ key }) => key).join(" ")
-    : "");
+  // Only a presented attachment change takes the arrow with it.
+  const attachedKeys = useGameStore((s) => {
+    if (!panelLeaving || !s.gameState || !s.presentedEvents) return "";
+    const hosts = attachedHosts(s.presentedEvents, s.gameState);
+    return arcData.filter(({ sourceObjectId, targetObjectId }) =>
+      targetObjectId !== undefined && hosts.get(sourceObjectId) === targetObjectId,
+    ).map(({ key }) => key).join(" ");
+  });
 
   // Carry target suppression from the last live render into the exit, then
   // latch it until the retained rows are gone, even after the flight releases.

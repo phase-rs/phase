@@ -35,7 +35,7 @@ export interface AttachFrame {
 }
 
 /** The hosts that this update's attach events put cards on, as the board now has them. */
-export function attachedHosts(events: readonly GameEvent[], after: GameState): Map<ObjectId, ObjectId> {
+export function attachedHosts(events: Iterable<GameEvent>, after: GameState): Map<ObjectId, ObjectId> {
   const hosts = new Map<ObjectId, ObjectId>();
   for (const event of events) {
     if (event.type !== "Attached" || !("Object" in event.data.target)) continue;

@@ -36,6 +36,7 @@ const CARD = 2;
 const GIANT = 3;
 const SECOND = 4;
 const STRENGTH = "Holy Strength";
+const PRODUCTION = "Mechanized Production";
 const SPLITTER = "Bonesplitter";
 const HEIRLOOM = "Neglected Heirloom";
 const BLADE = "Ashmouth Blade";
@@ -49,8 +50,9 @@ const LOOSE_BOX = [600, 500, 60, 45];
 /** The viewer's library pile, on screen. */
 const LIBRARY_BOX = [700, 100, 100, 140];
 /** An attached tile shows 22px past its host's right edge. */
-const boxFor = (object: GameObject) => {
-  const host = object.attached_to?.type === "Object" ? HOST_BOXES[object.attached_to.data] : undefined;
+const boxFor = (object: GameObject, objects: GameState["objects"]): number[] => {
+  const parent = object.attached_to?.type === "Object" ? objects[object.attached_to.data] : undefined;
+  const host = parent && boxFor(parent, objects);
   if (!host) return HOST_BOXES[object.id] ?? LOOSE_BOX;
   // Among full cards main squeezes an attached one to a line past its host's right edge.
   if (usePreferencesStore.getState().battlefieldCardDisplay === "full_card") {
@@ -98,6 +100,11 @@ const PRINTED: Record<string, Printed> = {
     cost: { type: "Cost", shards: ["White"], generic: 0 },
     types: { supertypes: [], core_types: ["Enchantment"], subtypes: ["Aura"] },
     power: null, toughness: null, bonus: [1, 2],
+  },
+  "Mechanized Production": {
+    cost: { type: "Cost", shards: ["Blue", "Blue"], generic: 2 },
+    types: { supertypes: [], core_types: ["Enchantment"], subtypes: ["Aura"] },
+    power: null, toughness: null,
   },
   Bonesplitter: {
     cost: { type: "Cost", shards: [], generic: 1 },
@@ -211,7 +218,7 @@ function Board({ shown, hidden, glide }: { shown: number } & Layout) {
         data-object-incarnation={object.incarnation ?? 0}
         data-tap-angle={object.tapped ? 90 : undefined}
         className={hidden && object.id === CARD ? "invisible" : undefined}
-        title={`box:${boxFor(object)}`}
+        title={`box:${boxFor(object, objects)}`}
       >
         {attachments.slice(0, shown).map((one) => <div key={one.id} data-attach-peek="22">{tileFor(one)}</div>)}
         <div className="z-10"><ArtCropCard objectId={object.id} keepsFace /></div>
@@ -432,6 +439,10 @@ describe("AttachLayer", () => {
     expectCentre([850, 170]);
     expect(copy().style.width).toBe("160px");
     expect(copy().style.transform).toContain("scale(1)");
+    const content = copy().querySelector<HTMLElement>(".card-attach-content")!;
+    const pictureScale = Number(content.style.scale);
+    expect(Number.parseFloat(content.style.width) * pictureScale).toBeCloseTo(160);
+    expect(Number.parseFloat(content.style.height) * pictureScale).toBeCloseTo(120);
     expect(whole()!.querySelector("img")).toHaveAttribute("src", `/${STRENGTH}.png`);
     expect(whole()!.style.opacity).toBe("1");
     // Neither the spell on the stack nor the board's own arrival shows it a second time.
@@ -481,6 +492,23 @@ describe("AttachLayer", () => {
     expectCentre(middle([x + 22, ...rest]));
     await pass(1000);
     expect(tile(BEARS).contains(glows()[0])).toBe(true);
+  });
+
+  it("shows an Aura in front of its immediate host and travels behind the outer tile", async () => {
+    const equipment = card(SECOND, SPLITTER, on(BEARS));
+    await board(table(equipment, card(CARD, PRODUCTION, { zone: "Stack" })));
+    stackEntry();
+    commit(table(
+      { ...equipment, attachments: [CARD] },
+      card(CARD, PRODUCTION, on(SECOND)),
+    ), [entered("Stack"), attached(SECOND)]);
+    await loadImages();
+    await pass(16);
+    expect(clips(drawn()[0])).toContain("M 106 300");
+
+    await pass(500);
+    const { left, top, width, height } = tile(SECOND).getBoundingClientRect();
+    expectCentre([left + width / 2, top + height / 2]);
   });
 
   it("leaves the real tile in its place on each new host", async () => {
@@ -666,6 +694,31 @@ describe("AttachLayer", () => {
 
     expect(seen(CARD) && seen(SECOND)).toBe(true);
     expect(glows()).toHaveLength(1);
+  });
+
+  it("clips around a sibling's badge once the sibling lands", async () => {
+    await board(table(card(CARD, STRENGTH, { zone: "Stack" }), card(SECOND, SPLITTER)), 2);
+    stackEntry();
+    commit(table(card(CARD, STRENGTH, on(BEARS)), card(SECOND, SPLITTER, on(BEARS))),
+      [...RESOLVES, attached(BEARS, SECOND)]);
+    const badge = document.createElement("div");
+    badge.setAttribute("data-attachment-type-badge", "");
+    badge.title = "box:230,365,12,20";
+    badge.style.backgroundColor = "gold";
+    tile(SECOND).parentElement!.append(badge);
+    const auraLayer = whole()!.closest<HTMLElement>(".card-attach-layer")!;
+    await loadImages(auraLayer);
+    await loadImages(tile(SECOND));
+    await pass(16);
+    expect(auraLayer.style.visibility).toBe("visible");
+    expect(clips(auraLayer)).toContain("M 106 300");
+    expect(clips(auraLayer)).not.toContain("M 230 365");
+
+    await pass(900);
+    expect(seen(SECOND)).toBe(true);
+    expect(seen()).toBe(false);
+    expect(auraLayer.style.visibility).toBe("visible");
+    expect(clips(auraLayer)).toContain("M 230 365");
   });
 
   it.each(interruptions)("ends at once on %s", async (_name, interrupt) => {

@@ -256,11 +256,21 @@ export function AttachLayer() {
       if (!payoff?.waits.delete(move)) return;
       if (payoff.waits.size === 0 || !timely) pay(payoff, timely);
     };
+    /** An arriving wrapper changes which parts its ancestor tiles paint. */
+    const setArriving = (peek: HTMLElement | undefined, arriving: boolean) => {
+      if (!peek || peek.hasAttribute(ARRIVING_ATTRIBUTE) === arriving) return;
+      peek.toggleAttribute(ARRIVING_ATTRIBUTE, arriving);
+      let card = peek.closest<HTMLElement>("[data-permanent-card]");
+      while (card) {
+        for (const move of moves.values()) move.parts.delete(card);
+        card = card.parentElement?.closest<HTMLElement>("[data-permanent-card]") ?? null;
+      }
+    };
     /** Takes the copy off the page and shows the real tile. */
     const reveal = (move: Move) => {
       move.behind.root.remove();
       move.front.root.remove();
-      move.peek?.removeAttribute(ARRIVING_ATTRIBUTE);
+      setArriving(move.peek, false);
       move.peek = undefined;
       move.releaseStack?.();
       move.releaseStack = undefined;
@@ -330,9 +340,9 @@ export function AttachLayer() {
         return null;
       }
       const peek = tile.closest<HTMLElement>("[data-attach-peek]") ?? tile;
-      if (peek !== move.peek) move.peek?.removeAttribute(ARRIVING_ATTRIBUTE);
+      if (peek !== move.peek) setArriving(move.peek, false);
       move.peek = peek;
-      if (!peek.hasAttribute(ARRIVING_ATTRIBUTE)) peek.setAttribute(ARRIVING_ATTRIBUTE, "");
+      setArriving(peek, true);
       return hostTile;
     };
     verify.current = () => {
@@ -458,7 +468,8 @@ export function AttachLayer() {
       advance(move, now);
 
       const outer = outermostTile(hostTile);
-      const host = tileBox(outer);
+      const outerBox = tileBox(outer);
+      const host = move.full || hostTile === outer ? outerBox : tileBox(hostTile);
       const end = move.full ? { ...host, w: host.w * HIDDEN_SCALE, h: host.h * HIDDEN_SCALE } : tileBox(tile);
       const { behind, front } = attachFrame(move.from, host, end, move.clock);
       const width = move.full ? outer.offsetWidth : move.art?.[0].width ?? tile.offsetWidth;
@@ -466,7 +477,7 @@ export function AttachLayer() {
       // The untransformed compositor layer covers the larger endpoint at native
       // resolution. Grow it only if live board geometry needs a larger backing.
       const rasterWidth = Math.max(move.rasterWidth ?? 0, width, move.from?.w ?? 0, end.w);
-      const behindClip = behind ? clipFor(move, outer, behind.pose, width, height, host) : "";
+      const behindClip = behind ? clipFor(move, outer, behind.pose, width, height, outerBox) : "";
       const frontClip = front ? clipFor(move, outer, front.pose, width, height) : "";
       // The attached tile is part of its host, and as pale.
       const opacity = behind && front ? Number(window.getComputedStyle(outer).opacity || 1) : 1;

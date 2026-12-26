@@ -2,7 +2,7 @@ import { useState } from "react";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { GameObject, StackEntryDisplay } from "../../../adapter/types.ts";
+import type { GameEvent, GameObject, StackEntryDisplay } from "../../../adapter/types.ts";
 import { PendingCastHoldCard } from "../../animation/PendingCastHoldCard.tsx";
 import { holdFlightVeil } from "../../../animation/presenters/flightVeilHold.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
@@ -176,19 +176,24 @@ describe("StackTargetArcs", () => {
     });
 
     it.each([
-      ["leaves with the Equipment that is now on its target", 42, false],
-      ["stays with the panel when the Equipment went nowhere", null, true],
-    ])("the arrow %s", (_name, host, drawn) => {
+      ["leaves with the Equipment that moved onto its target", null, 42, false],
+      ["stays with the panel when the Equipment went nowhere", null, null, true],
+      ["stays with the panel when Equip targets its current host", 42, 42, true],
+    ])("the arrow %s", (_name, before, after, drawn) => {
       anchor("data-stack-entry", "9", 500);
       anchor("data-object-id", "42", 100);
-      setGameStoreForTest({ gameState: board(null) });
+      setGameStoreForTest({ gameState: board(before) });
       const view = render(arcs(false, slots, equipping));
       act(() => { vi.advanceTimersByTime(400); });
       expect(path()).toBeTruthy();
 
-      setGameStoreForTest({ gameState: board(host) });
+      const events: GameEvent[] = before !== after && after !== null
+        ? [{ type: "Attached", data: { attachment_id: 8, target: { Object: after } } }] : [];
+      const gameState = board(after);
+      setGameStoreForTest({ gameState, presentedEvents: new Set(events) });
       view.rerender(arcs(true, slots, equipping));
       expect(path() !== undefined).toBe(drawn);
+      setGameStoreForTest({ gameState, presentedEvents: null });
       act(() => { vi.advanceTimersByTime(200); });
       expect(path() !== undefined).toBe(drawn);
     });
