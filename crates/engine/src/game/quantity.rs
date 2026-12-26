@@ -8584,13 +8584,12 @@ fn count_scope_owner_matches(
         }
         // CR 800.4a: "all objects owned by that player leave the game" — so a
         // departed player's cards are not part of the exile population these
-        // two scopes range over, even though this engine models leaving the
-        // game by moving those cards INTO `state.exile` (see
-        // `elimination::eliminate_player`, whose own test asserts the departed
-        // player's graveyard and library cards land there). Keying on the
-        // OWNER is what makes this precise: a card owned by a surviving player
-        // but exiled by the departed one stays counted, because CR 800.4a only
-        // removes objects the departed player OWNED.
+        // two scopes range over. The departure removes them from `state.exile`;
+        // a game saved before it did still lists them there, so the owner is
+        // checked too. Keying on the OWNER is what makes this precise: a card
+        // owned by a surviving player but exiled by the departed one stays
+        // counted, because CR 800.4a only removes objects the departed player
+        // OWNED.
         //
         // Single-player scopes above keep no filter, for the same reason as in
         // `scoped_players`: they name one player rather than a population.
@@ -11754,7 +11753,7 @@ pub(crate) fn possessed_tracked_set_member(
                 }
             }
             // CR 108.3: owner is stable across zone changes.
-            PossessionAxis::Owner => state.objects.get(&oid).map(|o| o.owner),
+            PossessionAxis::Owner => state.last_known_owner(oid),
         };
         holder == Some(player)
     })
@@ -16088,8 +16087,8 @@ mod tests {
         );
     }
 
-    /// CR 102.3 + CR 800.4a: global exile counts use the owner's team and
-    /// exclude departed owners even when their cards remain in engine exile.
+    /// CR 102.3 + CR 800.4a: global exile counts use the owner's team, and a
+    /// departed owner's cards are no longer in exile.
     #[test]
     fn exile_zone_count_opponents_scope_excludes_two_headed_giant_teammate() {
         let mut state =
@@ -16137,11 +16136,7 @@ mod tests {
         );
         assert!(state.players[2].is_eliminated && state.players[3].is_eliminated);
         for card in opponent_cards {
-            assert!(state.exile.contains(&card));
-            assert!(matches!(
-                state.objects.get(&card).map(|object| object.owner),
-                Some(PlayerId(2) | PlayerId(3))
-            ));
+            assert!(!state.exile.contains(&card));
         }
         assert_eq!(
             resolve_quantity(&state, &expr, PlayerId(0), ObjectId(0)),
@@ -16154,25 +16149,15 @@ mod tests {
     /// `count_scope_owner_matches` rather than `scoped_players` (exile is a
     /// global zone, so membership is predicated per object on `obj.owner`).
     ///
-    /// This engine models "leaves the game" by moving the departed player's
-    /// cards into `state.exile` — measured here by the mid-test assertions:
-    /// after a real `eliminate_player`, the card IS in exile and IS still
-    /// owned by P2. So without the owner-axis filter an "each opponent" exile
-    /// count reports a card that CR 800.4a says left the game.
+    /// A departure takes the player's cards out of exile. A game saved before it
+    /// did still lists them there with their departed owner, so the card is put
+    /// back as such a save holds it.
     ///
     /// REVERT-FAIL: drop `!player_has_left(..)` from either arm of
     /// `count_scope_owner_matches` and both counts read 1 instead of 0.
     #[test]
     fn exile_zone_count_excludes_cards_owned_by_a_departed_player() {
         let mut state = GameState::new(crate::types::format::FormatConfig::free_for_all(), 3, 0);
-        let card = create_object(
-            &mut state,
-            crate::types::identifiers::CardId(1),
-            PlayerId(2),
-            "Departed Bear".to_string(),
-            crate::types::zones::Zone::Graveyard,
-        );
-
         let mut events = Vec::new();
         crate::game::elimination::eliminate_player(
             &mut state,
@@ -16180,16 +16165,17 @@ mod tests {
             crate::types::events::LossReason::Conceded,
             &mut events,
         );
+        assert!(state.players[2].is_eliminated, "reach: P2 left the game");
+        let card = create_object(
+            &mut state,
+            crate::types::identifiers::CardId(1),
+            PlayerId(2),
+            "Departed Bear".to_string(),
+            crate::types::zones::Zone::Exile,
+        );
         assert!(
             state.exile.contains(&card),
-            "non-vacuity: this engine routes a departed player's cards INTO exile, so the \
-             card must be sitting there for the filter to have anything to exclude"
-        );
-        assert_eq!(
-            state.objects.get(&card).map(|o| o.owner),
-            Some(PlayerId(2)),
-            "non-vacuity: ownership must survive the sweep, so exclusion is the filter's \
-             doing and not a re-owning side effect"
+            "non-vacuity: the card must be in exile for the filter to have anything to exclude"
         );
 
         for scope in [CountScope::Opponents, CountScope::All] {

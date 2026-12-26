@@ -1817,6 +1817,14 @@ impl ResolutionStack {
         self.frames.last()
     }
 
+    /// CR 614.6: whether what a replacement effect does is not finished, on top of the stack or
+    /// beneath what it raised.
+    pub(crate) fn holds_replacement_work(&self) -> bool {
+        self.frames
+            .iter()
+            .any(|frame| matches!(frame, ResolutionFrame::PostReplacement(_)))
+    }
+
     pub(crate) fn ability_continuations(&self) -> impl Iterator<Item = &PendingContinuation> {
         self.frames.iter().filter_map(|frame| match frame {
             ResolutionFrame::AbilityContinuation(frame) => Some(&frame.pending),

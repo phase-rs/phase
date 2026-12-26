@@ -15,7 +15,7 @@ use engine::types::phase::{Phase, TurnDirection};
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
-use crate::support::shared_card_db;
+use crate::support::{left_the_game, shared_card_db};
 
 const P2: PlayerId = PlayerId(2);
 const NILS: &str = "Nils, Discipline Enforcer";
@@ -394,8 +394,8 @@ fn nils_keeps_other_targets_after_a_player_concedes() {
         .events
         .iter()
         .any(|event| matches!(event, GameEvent::PlayerEliminated { player_id: P1, .. })));
-    // CR 800.4a: this engine represents the departed owner's cards in exile.
-    assert_eq!(runner.state().objects[&ids[1]].zone, Zone::Exile);
+    // CR 800.4a: the departed owner's cards leave the game.
+    assert!(left_the_game(runner.state(), ids[1]));
     complete(&mut runner);
     assert_eq!(
         [counters(&runner, ids[0]), counters(&runner, ids[2])],
@@ -419,7 +419,7 @@ fn nils_keeps_announcing_after_the_middle_player_concedes() {
         .events
         .iter()
         .any(|event| matches!(event, GameEvent::PlayerEliminated { player_id: P1, .. })));
-    assert_eq!(runner.state().objects[&ids[1]].zone, Zone::Exile);
+    assert!(left_the_game(runner.state(), ids[1]));
     assert_slots(&runner, &[(P0, &[nils, ids[0]]), (P2, &[ids[2]])]);
     choose_seats(&mut runner, &[(P2, Some(ids[2]))]);
 
@@ -474,7 +474,7 @@ fn stolen_vronos_activation_reverses_when_its_owner_concedes() {
     // CR 800.4a: the departure and the removal of P1's objects are committed.
     assert!(runner.state().players[1].is_eliminated);
     for object in [vronos, bears] {
-        assert_eq!(runner.state().objects[&object].zone, Zone::Exile);
+        assert!(left_the_game(runner.state(), object));
     }
     // CR 606.4 + CR 733.1: the incomplete activation pays no loyalty and
     // leaves no ability on the stack.
@@ -591,7 +591,7 @@ fn stolen_vronos_activation_reverses_with_an_unanswered_surviving_target() {
         .expect("P1 concedes during target announcement");
     // CR 800.4a: the departure removes P1's objects and leaves P2's Spirit.
     assert!(runner.state().players[1].is_eliminated);
-    assert_eq!(runner.state().objects[&vronos].zone, Zone::Exile);
+    assert!(left_the_game(runner.state(), vronos));
     // CR 704.5d + CR 117.5: the exiled Spirit ceases to exist when state-based
     // actions are checked before P0 regains priority.
     assert!(
@@ -1154,10 +1154,12 @@ fn absence_finishes_casting_when_the_last_unanswered_seat_concedes() {
         } else {
             Zone::Battlefield
         };
+        let [first, middle, last] = creatures;
         assert_eq!(
-            zones(&runner, creatures),
-            [Zone::Battlefield, middle_zone, Zone::Exile]
+            zones(&runner, [first, middle]),
+            [Zone::Battlefield, middle_zone]
         );
+        assert!(left_the_game(runner.state(), last));
     }
 }
 

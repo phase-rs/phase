@@ -76,6 +76,8 @@ use engine::types::mana::{ManaCost, ManaCostShard};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 
+use crate::support::left_the_game;
+
 const P2: PlayerId = PlayerId(2);
 const P3: PlayerId = PlayerId(3);
 
@@ -687,12 +689,8 @@ fn bow_end_step_conceding_current_hero_passes_payment_to_survivors() {
     );
     for id in p1_creatures {
         assert!(
-            !runner.state().battlefield.contains(id),
+            left_the_game(runner.state(), *id),
             "the conceder's creature must have left the game"
-        );
-        assert!(
-            !runner.state().objects[id].tapped,
-            "the conceder's creature must tap nothing"
         );
     }
     for id in p2_creatures.iter().chain(p3_creatures.iter()) {

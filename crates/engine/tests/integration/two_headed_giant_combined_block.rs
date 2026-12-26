@@ -6,7 +6,7 @@
 //! 2HG seating (`FormatConfig::two_headed_giant()`, 4 players): P0+P1 are team
 //! A, P2+P3 team B (see `game::topology::teammates`).
 
-use crate::support::shared_card_db;
+use crate::support::{left_the_game, shared_card_db};
 use engine::game::combat::{
     complete_blocker_proposal, find_blocker_proposal, AttackTarget, CombatTaxPosture,
 };
@@ -5531,14 +5531,12 @@ fn concession_mid_split_voids_and_converges() {
                     && runner.state().players[P3.0 as usize].is_eliminated,
                 "CR 810.8b: the conceder's team leaves together"
             );
-            assert_ne!(
-                runner.state().objects[&p2_bear].zone,
-                Zone::Battlefield,
+            assert!(
+                left_the_game(runner.state(), p2_bear),
                 "the departed Bear stays gone"
             );
-            assert_ne!(
-                runner.state().objects[&p3_bear].zone,
-                Zone::Battlefield,
+            assert!(
+                left_the_game(runner.state(), p3_bear),
                 "the teammate's Bear leaves with the team"
             );
             match &runner.state().waiting_for {

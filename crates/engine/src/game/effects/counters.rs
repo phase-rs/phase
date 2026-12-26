@@ -2128,8 +2128,7 @@ fn counter_move_commit_is_valid(state: &GameState, counter_move: &PendingCounter
         && counter_move.add_count > 0
         && counter_move.source_id != counter_move.destination_id
         // CR 122.5: no counter is removed or put if either object is no longer
-        // in the correct zone. A departed player's permanents stay in
-        // `state.objects` after CR 800.4a exiles them.
+        // in the correct zone.
         && [counter_move.source_id, counter_move.destination_id]
             .iter()
             .all(|id| {

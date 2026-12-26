@@ -50,6 +50,8 @@ use engine::types::resolved_commands::ResolvedRulesCommand;
 use engine::types::zones::Zone;
 use engine::types::ObjectId;
 
+use crate::support::left_the_game;
+
 // ---------------------------------------------------------------------------
 // Verbatim Oracle text (Scryfall).
 // ---------------------------------------------------------------------------
@@ -2401,17 +2403,9 @@ fn a_model_that_leaves_during_the_rediscovery_prompt_does_not_change_the_selecte
     runner
         .act(GameAction::Concede { player_id: P1 })
         .expect("the chosen model's owner concedes during rediscovery ordering");
-    // Negative-control witness: a live re-read now sees a plain, noncreature Steel,
-    // not Triskelion. An ordinary printed Triskelion model would not discriminate.
-    let departed_model = &runner.state().objects[&model];
-    assert!(!runner.state().battlefield.contains(&model));
-    assert_eq!(departed_model.zone, Zone::Exile);
-    assert_eq!(departed_model.name, "Sculpting Steel");
-    assert!(!departed_model
-        .card_types
-        .core_types
-        .contains(&CoreType::Creature));
-    assert!(departed_model.layer1_copy_effect.is_none());
+    // Negative-control witness: a live re-read of the model finds nothing, for it
+    // left the game with P1 (CR 800.4a).
+    assert!(left_the_game(runner.state(), model));
     assert!(
         !runner
             .state()

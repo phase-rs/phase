@@ -1878,6 +1878,7 @@ mod tests {
 
     /// CR 800.4a: a player who has left the game takes their cards with them,
     /// so neither their commanders nor commander damage dealt to them is listed.
+    /// A game saved before departures did that still holds the commander in exile.
     #[test]
     fn a_seat_that_left_the_game_is_not_listed() {
         use engine::game::elimination::eliminate_player;
@@ -1897,7 +1898,7 @@ mod tests {
             id
         };
         let kiki = commander(PlayerId(0), "Kiki-Jiki, Mirror Breaker");
-        let giada = commander(PlayerId(2), "Giada, Font of Hope");
+        commander(PlayerId(2), "Giada, Font of Hope");
         state.commander_damage.push(CommanderDamageEntry {
             player: PlayerId(2),
             commander: kiki,
@@ -1927,11 +1928,15 @@ mod tests {
             &mut Vec::new(),
         );
         assert!(!players::is_alive(&state, PlayerId(2)));
-        // Reach: its commander leaves the game with it (CR 800.4a), which the
-        // engine models as a move to exile. It stays a commander in a public
-        // zone there, so only the seat's departure keeps it off the list.
-        let departed = &state.objects[&giada];
-        assert!(departed.is_commander && departed.zone == Zone::Exile);
+        // As such a save holds it.
+        let giada = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(2),
+            "Giada, Font of Hope".to_string(),
+            Zone::Exile,
+        );
+        state.objects.get_mut(&giada).unwrap().is_commander = true;
         let left = section(&rendered(&state, PlayerId(1)));
         assert!(left.contains("Kiki-Jiki, Mirror Breaker"), "{left}");
         assert!(!left.contains("Giada"), "{left}");

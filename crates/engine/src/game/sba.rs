@@ -7085,7 +7085,7 @@ mod tests {
             state.waiting_for
         );
 
-        assert_eq!(state.objects[&gallery].zone, Zone::Exile);
+        assert!(!state.objects.contains_key(&gallery));
         let gallery_departures = battlefield_departures(&events, gallery);
         assert_eq!(gallery_departures.len(), 1);
         let (gallery_index, gallery_to, gallery_departure, gallery_co) = &gallery_departures[0];

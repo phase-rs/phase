@@ -25,6 +25,8 @@ use engine::types::player::PlayerId;
 use engine::types::replacements::ReplacementEvent;
 use engine::types::zones::{EtbTapState, Zone};
 
+use crate::support::left_the_game;
+
 fn sacrifice(filter: TargetFilter, count: u32) -> AbilityCost {
     AbilityCost::Sacrifice(SacrificeCost::count(filter, count))
 }
@@ -182,7 +184,7 @@ fn public_concession_refuses_stale_sacrifice_before_any_payment() {
                     GameAction::Concede { player_id: P1 },
                 )
                 .unwrap();
-                assert_ne!(runner.state().objects[&aura].zone, Zone::Battlefield);
+                assert!(left_the_game(runner.state(), aura));
                 assert_eq!(runner.state().objects[&fodder].controller, p2);
                 assert!(prompt(&runner, (1, 1)).contains(&fodder));
                 assert!(!find_eligible_sacrifice_targets(

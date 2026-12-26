@@ -46,6 +46,8 @@ use engine::types::player::PlayerId;
 use engine::types::resolution::ResolutionFrame;
 use engine::types::zones::Zone;
 
+use crate::support::left_the_game;
+
 const P2: PlayerId = PlayerId(2);
 const P3: PlayerId = PlayerId(3);
 
@@ -607,7 +609,7 @@ fn friend_or_foe_goes_on_under_a_substitute_when_the_labeling_controller_leaves(
         vec![(P0, FRIEND), (P1, FOE), (P3, FRIEND)]
     );
     assert_eq!(counters(&runner, p3_bear), 1, "the friend's creature grows");
-    assert_eq!(counters(&runner, p2_bear), 0);
+    assert!(left_the_game(runner.state(), p2_bear));
     assert_eq!(stack_resolved_count(&log, spell), 1);
     assert_vote_finished(&runner);
 }
@@ -795,7 +797,7 @@ fn a_substitute_makes_the_money_choice_of_a_departed_caster() {
     // election: nothing is left to choose, so nobody is asked.
     assert_eq!(substitute_election(&runner), (P1, vec![P1, P2, P3]));
     concede(&mut runner, P2, &mut log);
-    assert_eq!(runner.state().objects[&bird].zone, Zone::Exile);
+    assert!(left_the_game(runner.state(), bird));
     assert_eq!(stack_resolved_count(&log, spell), 1);
     assert_vote_finished(&runner);
 }
@@ -1791,7 +1793,7 @@ fn a_cast_ballot_of_a_voter_who_left_still_counts_and_asks_nobody() {
     }
 
     concede(&mut runner, P2, &mut log);
-    assert_eq!(runner.state().objects[&p2_giant].zone, Zone::Exile);
+    assert!(left_the_game(runner.state(), p2_giant));
     let waiting_ballots: Vec<PlayerId> = runner
         .state()
         .resolution_stack

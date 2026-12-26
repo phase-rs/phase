@@ -21,6 +21,8 @@ use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
+use crate::support::left_the_game;
+
 const HALLOWED_BURIAL_ORACLE: &str = "Put all creatures on the bottom of their owners' libraries.";
 
 const EXTRACTOR_DEMON_ORACLE: &str = "Flying\n\
@@ -428,8 +430,15 @@ fn add_component_pair(
 // Infrastructure exception: this direct merge stands in for the printed creature's
 // public Mutate cast so these rows isolate owner arrangement and component delivery.
 fn merge_pair(runner: &mut GameRunner, host: ObjectId, rider: ObjectId) {
+    let state = runner.state_mut();
+    // Casting the rider took it out of its owner's hand (CR 601.2a), and a component is in no
+    // zone list while it is merged.
+    let owner = state.objects[&rider].owner;
+    let hand = &mut state.players[usize::from(owner.0)].hand;
+    assert!(hand.contains(&rider), "the rider is cast from hand");
+    hand.retain(|id| *id != rider);
     engine::game::merge::merge_object_onto(
-        runner.state_mut(),
+        state,
         rider,
         host,
         engine::game::merge::MergeSide::Bottom,
@@ -1167,7 +1176,7 @@ fn unexpectedly_absent_fixed_depth_component_arrangement_survives_reopen() {
         })
         .id();
     let host = scenario.add_creature(P1, "Merged host", 3, 3).id();
-    let rider = scenario.add_creature(P1, "Merged rider", 2, 2).id();
+    let rider = scenario.add_creature_to_hand(P1, "Merged rider", 2, 2).id();
     scenario.with_library_top(P1, &["Sentinel"]);
     let mut runner = scenario.build();
     merge_pair(&mut runner, host, rider);
@@ -1409,7 +1418,7 @@ fn hallowed_burial_owner_concedes_during_approved_arrangement() {
     );
     let departure = runner.act(GameAction::Concede { player_id: P1 }).unwrap();
     for card in [host, rider, commander] {
-        assert_eq!(zone(&runner, card), Zone::Exile);
+        assert!(left_the_game(runner.state(), card));
         assert!(
             !departure.events.iter().any(|event| matches!(
                 event,
@@ -1473,7 +1482,7 @@ fn hallowed_burial_survivor_commander_choice_skips_a_departed_later_member() {
         .unwrap();
     assert_eq!(library(&runner, P0), vec![l0, commander]);
     assert_eq!(library(&runner, P2), vec![l2, survivor]);
-    assert_eq!(zone(&runner, departed), Zone::Exile);
+    assert!(left_the_game(runner.state(), departed));
     assert_eq!(zone(&runner, burial), Zone::Graveyard);
     assert_arrangement_finished(&runner);
 }

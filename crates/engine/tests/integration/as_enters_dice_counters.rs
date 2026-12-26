@@ -50,6 +50,8 @@ use engine::types::replacements::ReplacementEvent;
 use engine::types::resolution::{FrameKind, ResolutionFrame};
 use engine::types::zones::Zone;
 
+use crate::support::left_the_game;
+
 const NEVERWINTER_HYDRA: &str = "As this creature enters, roll X d6. It enters with a number of +1/+1 counters on it equal to the total of those results.\nTrample\nWard {4} (Whenever this creature becomes the target of a spell or ability an opponent controls, counter it unless that player pays {4}.)";
 const HYDRADOODLE: &str = "As this creature enters, roll X six-sided dice. This creature enters with a number of +1/+1 counters on it equal to the total of those results.\nReach, trample";
 const HAMMER_JAMMER: &str = "As this creature enters, roll a six-sided die. This creature enters with a number of +1/+1 counters on it equal to the result.\nWhenever you roll a die, remove all +1/+1 counters from this creature, then put a number of +1/+1 counters on it equal to the result.";
@@ -1574,10 +1576,7 @@ fn a_completed_entry_survives_its_owners_departure() {
 
         assert_eq!(life(runner.state(), P2), before + 1, "Soul Warden once");
         assert_eq!(take_triggers_seen_from(warden), 1);
-        assert_eq!(
-            zone(runner.state(), imp) == Zone::Battlefield,
-            !owner_leaves
-        );
+        assert_eq!(left_the_game(runner.state(), imp), owner_leaves);
         assert_eq!(runner.state().players[0].is_eliminated, owner_leaves);
     }
 }
@@ -1752,7 +1751,7 @@ fn conceding_at_a_chain_ending_as_enters_choice_abandons_the_entry() {
     assert!(runner.state().resolution_stack.is_empty());
     assert!(runner.state().deferred_entry_events.is_empty());
     assert!(runner.state().players[0].is_eliminated);
-    assert_ne!(zone(runner.state(), peacekeeper), Zone::Battlefield);
+    assert!(left_the_game(runner.state(), peacekeeper));
 }
 
 /// V20's paired positive and bystander. Both choices made: the entry completed
@@ -1871,7 +1870,7 @@ fn a_completed_entry_survives_a_later_seats_carrier_abandonment() {
     assert_eq!(zone(runner.state(), imp), Zone::Battlefield);
     assert_eq!(plus_counters(runner.state(), imp), counters);
     assert!(!runner.state().players[0].is_eliminated);
-    assert_ne!(zone(runner.state(), peacekeeper), Zone::Battlefield);
+    assert!(left_the_game(runner.state(), peacekeeper));
     assert!(runner.state().deferred_entry_events.is_empty());
     assert!(runner.state().resolution_stack.is_empty());
 }
@@ -2011,10 +2010,7 @@ fn a_copied_choice_survives_a_previous_entrants_controller_leaving() {
             .subtypes
             .contains(&chosen));
         assert_eq!(runner.state().players[1].is_eliminated, p1_concedes);
-        assert_eq!(
-            zone(runner.state(), peacekeeper) == Zone::Battlefield,
-            !p1_concedes
-        );
+        assert_eq!(left_the_game(runner.state(), peacekeeper), p1_concedes);
         assert_finished(
             runner.state(),
             &[],

@@ -493,7 +493,9 @@ pub fn commander_damage_received(
         // Look up the commander's controller (the attacking opponent).
         // A commander that has left the battlefield still exists in
         // state.objects — the Command zone sticks it back there — so the
-        // lookup is stable across zone changes.
+        // lookup is stable across zone changes. One that left the game with
+        // its owner (CR 800.4a) does not, and can deal no more damage, so it
+        // has no badge.
         let Some(commander_obj) = state.objects.get(&entry.commander) else {
             continue;
         };

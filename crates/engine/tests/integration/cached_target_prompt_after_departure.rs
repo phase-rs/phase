@@ -22,7 +22,7 @@ use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
-use crate::support::shared_card_db;
+use crate::support::{left_the_game, shared_card_db};
 
 const P2: PlayerId = PlayerId(2);
 const P3: PlayerId = PlayerId(3);
@@ -180,7 +180,7 @@ fn pacifism_attaches_after_departure(grizzly_owner: PlayerId) {
 
     let events = concede_during_announcement(&mut runner, P1);
     let live_hosts = if grizzly_owner == P1 {
-        assert_ne!(runner.state().objects[&grizzly].zone, Zone::Battlefield);
+        assert!(left_the_game(runner.state(), grizzly));
         &hosts[1..]
     } else {
         &hosts[..]
@@ -193,7 +193,10 @@ fn pacifism_attaches_after_departure(grizzly_owner: PlayerId) {
     let state = runner.state();
     assert_eq!(state.objects[&spell].zone, Zone::Battlefield);
     assert_eq!(state.objects[&spell].attached_to, Some(runeclaw.into()));
-    assert!(!state.objects[&grizzly].attachments.contains(&spell));
+    assert!(state
+        .objects
+        .get(&grizzly)
+        .is_none_or(|grizzly| !grizzly.attachments.contains(&spell)));
     assert!(state.stack.is_empty());
     assert!(matches!(
         state.waiting_for,
@@ -221,7 +224,7 @@ fn pacifism_cancels_when_both_hosts_leave() {
 
     let events = concede_during_announcement(&mut runner, P1);
     for host in hosts {
-        assert_ne!(runner.state().objects[&host].zone, Zone::Battlefield);
+        assert!(left_the_game(runner.state(), host));
     }
     assert_cast_cancelled(&runner, spell, plains);
     assert_spell_not_declared(spell, &events);
@@ -234,13 +237,13 @@ fn pacifism_cancels_when_its_last_host_leaves() {
     assert_keyword_target_prompt(&runner, spell, EffectKind::Attach, &hosts);
 
     let events = concede_during_announcement(&mut runner, P3);
-    assert_ne!(runner.state().objects[&grizzly].zone, Zone::Battlefield);
+    assert!(left_the_game(runner.state(), grizzly));
     assert!(!runner.state().players[P1.0 as usize].is_eliminated);
     assert_keyword_target_prompt(&runner, spell, EffectKind::Attach, &[runeclaw]);
     assert_spell_not_declared(spell, &events);
 
     let events = concede_during_announcement(&mut runner, P1);
-    assert_ne!(runner.state().objects[&runeclaw].zone, Zone::Battlefield);
+    assert!(left_the_game(runner.state(), runeclaw));
     assert_cast_cancelled(&runner, spell, plains);
     assert_spell_not_declared(spell, &events);
 }
@@ -531,9 +534,8 @@ fn a_conceding_optional_only_target_completes_the_spell() {
         .act(GameAction::Concede { player_id: P1 })
         .expect("P1 concedes while the optional target's prompt is open");
 
-    assert_ne!(
-        runner.state().objects[&doomed].zone,
-        Zone::Battlefield,
+    assert!(
+        left_the_game(runner.state(), doomed),
         "CR 800.4a: the target left the game with its owner"
     );
     assert!(

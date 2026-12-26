@@ -1119,7 +1119,8 @@ pub enum ResolvedObjectProvenanceReplayInvariantError {
     PreconditionMismatch(ObjectIncarnationRef),
 }
 
-/// One exact CR 704.5d / CR 704.5e cease-to-exist removal.
+/// One exact CR 704.5d / CR 704.5e cease-to-exist removal, or CR 800.4a removal of an object
+/// that left the game with its owner.
 ///
 /// Ceasing to exist is NOT a zone change (CR 400.7) — no event is emitted and no
 /// "whenever exiled" trigger fires — so it cannot ride the zone-change family. It
@@ -4282,7 +4283,7 @@ impl ResolvedRulesJournal {
         self.append_command(command.cause, ResolvedRulesCommand::ManaPoolEdit(command))
     }
 
-    /// Records one exact CR 704.5d cease-to-exist removal under its causal node.
+    /// Records one exact CR 704.5d or CR 800.4a removal of an object under its causal node.
     pub fn record_object_cease(
         &mut self,
         command: ResolvedObjectCeaseCommand,
@@ -5414,10 +5415,13 @@ impl ResolvedRulesJournal {
                 }
             }
             ResolvedRulesCommand::ObjectCease(command) => {
-                // CR 704.5d/e: only a token or a copy of a card ceases to exist,
-                // and never from the battlefield or the stack.
+                // CR 704.5d/e: the state-based action removes tokens outside
+                // the battlefield and spell copies outside the stack.
+                // CR 800.4a: a departure also removes objects from the
+                // battlefield or stack, including a spell copy still on the stack.
                 if entry.node != command.cause
-                    || matches!(command.expected_zone, Zone::Battlefield | Zone::Stack)
+                    || (matches!(command.expected_zone, Zone::Battlefield | Zone::Stack)
+                        && !matches!(command.cause, RulesExecutionNodeRef::PlayerLeave(_)))
                 {
                     return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
                         "cease command names a zone objects never cease from, or has an \

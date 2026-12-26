@@ -26,6 +26,8 @@ use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
+use crate::support::left_the_game;
+
 const P2: PlayerId = PlayerId(2);
 
 /// Rise of the Dark Realms {7}{B}{B} Sorcery (Scryfall Oracle text).
@@ -193,9 +195,8 @@ fn elite_scaleguard_gets_its_bolster_when_the_tied_bears_leave_with_their_owner(
     concede(&mut runner, P1);
 
     for bear in &bears {
-        assert_ne!(
-            runner.state().objects[bear].zone,
-            Zone::Battlefield,
+        assert!(
+            left_the_game(runner.state(), *bear),
             "CR 800.4a: the Bears left the game with P1"
         );
     }

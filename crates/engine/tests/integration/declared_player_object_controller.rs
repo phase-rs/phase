@@ -21,6 +21,8 @@ use engine::types::statics::StaticMode;
 use engine::types::zones::Zone;
 use engine::types::ObjectId;
 
+use crate::support::left_the_game;
+
 const P2: PlayerId = PlayerId(2);
 
 const KROOG: &str = "Choose target opponent. Destroy target land that player controls. The Fall of Kroog deals 3 damage to that player and 1 damage to each creature they control.";
@@ -693,8 +695,8 @@ fn yosei_skips_the_untap_step_when_only_the_permanents_are_illegal() {
 fn yosei_does_nothing_once_the_declared_player_has_been_eliminated() {
     let (r, b) = yosei_row(&[Invalidate::Eliminate(P1)]);
     assert!(r.state().players[1].is_eliminated, "reach guard");
-    assert_eq!(zone_of(&r, b.creatures[1]), Zone::Exile);
-    assert_eq!(zone_of(&r, b.lands[1]), Zone::Exile);
+    assert!(left_the_game(r.state(), b.creatures[1]));
+    assert!(left_the_game(r.state(), b.lands[1]));
     assert_eq!(untap_skips(&r, P1), None);
 }
 

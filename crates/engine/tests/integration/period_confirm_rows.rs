@@ -67,7 +67,7 @@ use crate::loop_period_remade_token_source::{markers, take_recorded};
 use crate::play_trace::{
     ability, activate, altar_board, answer, cast, chooses_color, is_offer, names, place, settle,
 };
-use crate::support::shared_card_db;
+use crate::support::{left_the_game, shared_card_db};
 
 fn act(runner: &mut GameRunner, action: GameAction) {
     act_events(runner, action);
@@ -19183,7 +19183,7 @@ fn a_concession_while_the_offer_stands_withdraws_it_and_the_loop_is_offered_agai
         std::collections::BTreeMap::from([((CounterClass::Plus1Plus1, ObjectClass::Creature), 1)]);
     let no_counter = std::collections::BTreeMap::new();
     // (leg, P0's extra cards, board, lay, controller, the counter the offer made again states,
-    // unconceded take, exiled)
+    // unconceded take, whether it takes the laid card off the board)
     let legs: Vec<(&str, &[&str], _, Lay, _, _, _, bool)> = vec![
         (
             "(i) P2's",
@@ -19286,7 +19286,7 @@ fn a_concession_while_the_offer_stands_withdraws_it_and_the_loop_is_offered_agai
             false,
         ),
     ];
-    for (leg, p0, board, lay, controller, stated_again, unconceded, exiled) in legs {
+    for (leg, p0, board, lay, controller, stated_again, unconceded, laid_removed) in legs {
         let (mut runner, pair, laid) = konrad_three_seat_offer(db, p0, board, lay, controller);
         let (count, _, certificate) = offered_parts(&runner);
         assert_eq!(
@@ -19306,12 +19306,15 @@ fn a_concession_while_the_offer_stands_withdraws_it_and_the_loop_is_offered_agai
             (unconceded.0, unconceded.1.to_vec(), Some(P0)),
             "{leg}: unconceded"
         );
-        if exiled {
-            assert_eq!(
-                state.objects[&laid.expect("laid")].zone,
-                Zone::Exile,
-                "{leg}"
-            );
+        if laid_removed {
+            let laid = laid.expect("laid");
+            // CR 800.4a: the defeated players' own cards leave the game with them; what one of
+            // them only controlled is exiled.
+            if runner.state().objects[&laid].owner == P0 {
+                assert_eq!(state.objects[&laid].zone, Zone::Exile, "{leg}");
+            } else {
+                assert!(left_the_game(&state, laid), "{leg}");
+            }
         }
         let Some(stated_again) = stated_again else {
             continue;

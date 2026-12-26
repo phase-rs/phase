@@ -19019,6 +19019,11 @@ pub(crate) fn resolution_completion_can_settle(state: &GameState) -> bool {
     if state.pending_cost_move_resume.is_some() {
         return false;
     }
+    // CR 608.2g + CR 117.3c: so does a cast whose card left the game, until what it
+    // owes is settled.
+    if state.abandoned_cast.is_some() {
+        return false;
+    }
     // CR 118.3b + CR 119.4: Deferred life payment likewise retains its cast,
     // mana-root, or pay-amount owner across replacement interaction.
     if state.pending_deferred_life_cost_resume.is_some() {
@@ -26908,14 +26913,14 @@ fn evaluate_trigger_condition_with_source(
                 source_id: dmg_src,
                 target: TargetRef::Player(pid),
                 ..
-            }) => state.objects.get(dmg_src).map(|o| o.owner) == Some(*pid),
+            }) => state.last_known_owner(*dmg_src) == Some(*pid),
             Some(GameEvent::CombatDamageDealtToPlayer {
                 player_id,
                 source_amounts,
                 ..
-            }) => source_amounts.iter().any(|(dmg_src, _)| {
-                state.objects.get(dmg_src).map(|o| o.owner) == Some(*player_id)
-            }),
+            }) => source_amounts
+                .iter()
+                .any(|(dmg_src, _)| state.last_known_owner(*dmg_src) == Some(*player_id)),
             _ => false,
         },
         // CR 614.12c + CR 607.2d + CR 603.4: True iff the trigger source's

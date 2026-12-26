@@ -33,6 +33,8 @@ use engine::types::zones::Zone;
 
 use super::support::{advance_until_stack_empty_and_collect_events, assert_damage_dealt};
 
+use crate::support::left_the_game;
+
 const VOLCANIC_OFFERING: &str = "Destroy target nonbasic land you don't control \
      and target nonbasic land of an opponent's choice you don't control. Volcanic \
      Offering deals 7 damage to target creature you don't control and 7 damage to \
@@ -650,9 +652,8 @@ fn a_conceding_announced_land_rebuilds_the_prompt_to_the_controllers_slot() {
         .expect("P1 concedes while the target prompt is open");
 
     assert!(runner.state().players[P1.0 as usize].is_eliminated);
-    assert_ne!(
-        runner.state().objects[&doomed].zone,
-        Zone::Battlefield,
+    assert!(
+        left_the_game(runner.state(), doomed),
         "CR 800.4a: P1's land left the game with P1"
     );
 

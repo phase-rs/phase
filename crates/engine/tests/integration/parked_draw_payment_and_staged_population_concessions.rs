@@ -27,6 +27,8 @@ use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
+use crate::support::left_the_game;
+
 const PSYCHIC_VORTEX: &str = "Cumulative upkeep\u{2014}Draw a card. (At the beginning of your upkeep, put an age counter on this permanent, then sacrifice it unless you pay its upkeep cost for each age counter on it.)\nAt the beginning of your end step, sacrifice a land and discard your hand.";
 const NOTION_THIEF: &str = "Flash\nIf an opponent would draw a card except the first one they draw in each of their draw steps, instead that player skips that draw and you draw a card.";
 const OBSTINATE_FAMILIAR: &str = "If you would draw a card, you may skip that draw instead.";
@@ -280,9 +282,8 @@ fn a_concession_inside_a_parked_draw_payment_then_one_inside_a_population_each_s
         runner.state().stack,
         runner.state().waiting_for
     );
-    assert_ne!(
-        zone(&runner, p2_creature),
-        Zone::Battlefield,
+    assert!(
+        left_the_game(runner.state(), p2_creature),
         "the leaver's creature left with them"
     );
     assert!(runner.state().pending_replacement.is_none());

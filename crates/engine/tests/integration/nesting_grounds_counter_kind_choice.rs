@@ -18,7 +18,7 @@ use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
-use crate::support::shared_card_db;
+use crate::support::{left_the_game, shared_card_db};
 
 const NESTING_GROUNDS: &str = "{T}: Add {C}.\n{1}, {T}: Move a counter from target permanent you control onto a second target permanent. Activate only as a sorcery.";
 const LEECH_BONDER: &str = "This creature enters with two -1/-1 counters on it.\n{U}, {Q}: Move a counter from target creature onto a second target creature. ({Q} is the untap symbol.)";
@@ -438,7 +438,7 @@ fn leech_bonder_moves_nothing_onto_a_departed_players_creature() {
     runner
         .act(GameAction::Concede { player_id: P2 })
         .expect("P2 concedes while the prompt is open");
-    assert_eq!(runner.state().objects[&onto].zone, Zone::Exile);
+    assert!(left_the_game(runner.state(), onto));
     assert_eq!(kind_options(&runner, P0).len(), 2);
 
     choose(&mut runner, MOVE_LORE);
@@ -446,8 +446,6 @@ fn leech_bonder_moves_nothing_onto_a_departed_players_creature() {
     assert_settled(&runner);
     assert_eq!(count(&runner, from, &PLUS), 1);
     assert_eq!(count(&runner, from, &LORE), 1);
-    assert_eq!(count(&runner, onto, &PLUS), 0);
-    assert_eq!(count(&runner, onto, &LORE), 0);
 }
 
 /// Rikku's controller, with a `support` permanent of theirs, moves a counter

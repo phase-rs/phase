@@ -48,6 +48,8 @@ use engine::types::player::PlayerId;
 use engine::types::statics::CastFrequency;
 use engine::types::zones::{EtbTapState, Zone};
 
+use crate::support::left_the_game;
+
 const CONJURERS_BAUBLE_ORACLE: &str = "{T}, Sacrifice this artifact: Put up to one target card \
      from your graveyard on the bottom of your library. Draw a card.";
 
@@ -1418,9 +1420,8 @@ fn riptide_owner_departure_at_their_prompt_delivers_the_collected_arrangement() 
         .expect("P3 concedes");
 
     assert_eq!(library(&board.runner, P1), p1_library_after_both(&board));
-    assert_eq!(
-        zone(&board.runner, board.p3_bear()),
-        Zone::Exile,
+    assert!(
+        left_the_game(board.runner.state(), board.p3_bear()),
         "CR 800.4a: P3's bear leaves the game with P3"
     );
     assert!(!owner_arrangement_carrier_is_open(&board.runner));
@@ -1482,9 +1483,8 @@ fn riptide_owner_departure_settled_move_puts_its_triggers_on_the_stack() {
         .runner
         .act(GameAction::Concede { player_id: P3 })
         .expect("P3 concedes");
-    assert_eq!(
-        zone(&board.runner, board.p3_trinket),
-        Zone::Exile,
+    assert!(
+        left_the_game(board.runner.state(), board.p3_trinket),
         "CR 800.4a: P3's artifact leaves the game with P3"
     );
     assert_eq!(library(&board.runner, P1), p1_library_after_both(&board));
@@ -1528,7 +1528,7 @@ fn riptide_queued_owner_departure_drops_their_batch() {
         LibraryPosition::NthFromTop { n: 3 },
     );
     assert!(owner_arrangement_carrier_is_open(&board.runner));
-    assert_eq!(zone(&board.runner, board.p3_bear()), Zone::Exile);
+    assert!(left_the_game(board.runner.state(), board.p3_bear()));
 
     board
         .runner
@@ -1643,14 +1643,12 @@ fn riptide_current_owner_departure_prompts_the_next_owner() {
         .runner
         .act(GameAction::Concede { player_id: P1 })
         .expect("P1 concedes");
-    assert_eq!(
-        zone(&board.runner, board.demon),
-        Zone::Exile,
+    assert!(
+        left_the_game(board.runner.state(), board.demon),
         "CR 800.4a: the Demon P1 owned leaves the game with P1"
     );
-    assert_eq!(
-        zone(&board.runner, board.borrowed),
-        Zone::Exile,
+    assert!(
+        left_the_game(board.runner.state(), board.borrowed),
         "CR 800.4a: the bear P1 owned leaves the game with P1"
     );
     assert_owner_arrangement_prompt(
@@ -2145,8 +2143,8 @@ fn lodestone_bauble_owner_concession_at_the_controllers_arrangement_completes_th
         .expect("P1 concedes");
 
     // (a) CR 800.4a: P1's lands leave the game with P1.
-    assert_eq!(zone(&runner, l1), Zone::Exile);
-    assert_eq!(zone(&runner, l2), Zone::Exile);
+    assert!(left_the_game(runner.state(), l1));
+    assert!(left_the_game(runner.state(), l2));
     // (b) The surviving instruction completes once, with nothing moved.
     assert_eq!(
         put_at_library_position_resolutions(&conceded.events, bauble),
@@ -2275,9 +2273,8 @@ fn lodestone_bauble_controller_concession_at_own_arrangement_completes_before_pr
     // (a) CR 800.4a.
     assert!(runner.state().players[P0.0 as usize].is_eliminated);
     for id in [l1, l2, bauble] {
-        assert_eq!(
-            zone(&runner, id),
-            Zone::Exile,
+        assert!(
+            left_the_game(runner.state(), id),
             "CR 800.4a: P0's cards leave the game with P0"
         );
     }
@@ -2486,9 +2483,8 @@ fn gravepurge_controller_concession_at_own_arrangement_finishes_the_spell_before
     // (a) CR 800.4a.
     assert!(runner.state().players[P0.0 as usize].is_eliminated);
     for id in [c1, c2, gravepurge] {
-        assert_eq!(
-            zone(&runner, id),
-            Zone::Exile,
+        assert!(
+            left_the_game(runner.state(), id),
             "CR 800.4a: P0's cards leave the game with P0"
         );
     }
@@ -2587,8 +2583,8 @@ fn plow_under_last_owner_concession_completes_the_spell_before_priority() {
         .expect("P1 concedes");
 
     // CR 800.4a: P1's lands leave the game with P1.
-    assert_eq!(zone(&runner, land_a), Zone::Exile);
-    assert_eq!(zone(&runner, land_b), Zone::Exile);
+    assert!(left_the_game(runner.state(), land_a));
+    assert!(left_the_game(runner.state(), land_b));
     assert_eq!(
         put_at_library_position_resolutions(&conceded.events, plow_under),
         1,
@@ -2845,9 +2841,8 @@ fn misinformation_controller_concession_has_the_next_player_elect_the_arranger()
     // (b) REVERT-FAILING: CR 800.4a — P0 and the spell leave; P2's cards stay.
     // CR 800.4g + CR 800.4h — P1 elects the player who arranges them.
     assert!(runner.state().players[P0.0 as usize].is_eliminated);
-    assert_eq!(
-        zone(&runner, misinformation),
-        Zone::Exile,
+    assert!(
+        left_the_game(runner.state(), misinformation),
         "CR 800.4a: P0's spell leaves the game with P0"
     );
     for card in cards {
@@ -3164,9 +3159,8 @@ fn misinformation_owner_departure_during_the_election_completes_empty() {
         .act(GameAction::Concede { player_id: P3 })
         .expect("P3 concedes");
     for card in cards {
-        assert_eq!(
-            zone(&runner, card),
-            Zone::Exile,
+        assert!(
+            left_the_game(runner.state(), card),
             "CR 800.4a: P3's cards leave the game with P3"
         );
     }
@@ -3281,7 +3275,7 @@ fn misinformation_cast_from_its_owners_exile_is_reelected_by_its_departed_caster
         .act(GameAction::Concede { player_id: P2 })
         .expect("P2 concedes");
     assert!(runner.state().players[P2.0 as usize].is_eliminated);
-    assert_eq!(zone(&runner, misinformation), Zone::Exile);
+    assert!(left_the_game(runner.state(), misinformation));
     assert_eq!(
         runner.state().lki_cache[&misinformation].controller,
         P2,
@@ -3364,7 +3358,7 @@ fn misinformation_cast_from_its_owners_exile_is_reelected_by_its_departed_caster
             .all(|object| object.zone != Zone::Stack),
         "no object is left on the stack"
     );
-    assert_eq!(zone(&runner, misinformation), Zone::Exile);
+    assert!(left_the_game(runner.state(), misinformation));
     // CR 117.3b + CR 800.4j.
     assert_eq!(state.waiting_for, WaitingFor::Priority { player: P1 });
 }
@@ -3736,9 +3730,8 @@ fn commandeered_misinformation_departed_nominee_is_reelected_by_the_last_known_c
         .act(GameAction::Concede { player_id: P0 })
         .expect("P0 concedes");
     assert!(runner.state().players[P0.0 as usize].is_eliminated);
-    assert_eq!(
-        zone(&runner, misinformation),
-        Zone::Exile,
+    assert!(
+        left_the_game(runner.state(), misinformation),
         "CR 800.4a: P0's spell leaves the game with P0"
     );
     for card in cards {

@@ -42,7 +42,7 @@ use engine::types::statics::{ProhibitionScope, StaticMode};
 use engine::types::zones::Zone;
 use engine::types::TriggerMode;
 
-use crate::support::shared_card_db;
+use crate::support::{left_the_game, shared_card_db};
 
 /// Verbatim Oracle text of Codie, Ravenous Codex (FRA).
 const CODIE_ORACLE: &str = "Whenever you cast a prepared spell, copy it. You may choose new targets for the copy.\n{W}{U}{B}{R}{G}, {T}: Each creature you control becomes prepared. (Only creatures with prepare spells can become prepared.)";
@@ -2538,9 +2538,8 @@ fn exile_card_population_object_level_cast_is_preserved() {
 
 /// CR 800.4a consumer-contract regression (not revert-discriminating: the copy
 /// would also cease once its permanent left). The leave-the-game sweep reads
-/// every object a departing player owns: P0's real card stays in exile owned
-/// by P0, P0's prepared permanent leaves the battlefield, the CR 722.3c
-/// retention lapses, and the copy ceases to exist (CR 704.5e).
+/// every object a departing player owns: P0's real card in exile, P0's prepared
+/// permanent and the copy it retains there (CR 722.3c) leave the game with P0.
 #[test]
 fn exile_card_population_leave_the_game_sweep_still_reaches_objects() {
     let db = db();
@@ -2565,16 +2564,13 @@ fn exile_card_population_leave_the_game_sweep_still_reaches_objects() {
     );
     engine::game::sba::check_state_based_actions(state, &mut Vec::new());
 
-    assert!(state.exile.contains(&bolt));
-    assert_eq!(state.objects[&bolt].owner, P0);
-    assert!(!state.battlefield.contains(&emeritus));
+    assert!(left_the_game(state, bolt));
+    assert!(left_the_game(state, emeritus));
     assert!(
-        !state.exile.contains(&copy),
+        left_the_game(state, copy),
         "the copy left exile with its departed owner's other objects"
     );
-    assert!(linked_copies(state, emeritus)
-        .iter()
-        .all(|id| state.objects[id].zone != Zone::Exile));
+    assert!(linked_copies(state, emeritus).is_empty());
 }
 
 // ---------------------------------------------------------------------------

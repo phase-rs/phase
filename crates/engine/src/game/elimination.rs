@@ -6,8 +6,9 @@ use crate::types::ability::{Effect, EventOutcomes, ResolvedAbility, TargetFilter
 use crate::types::counter::CounterType;
 use crate::types::events::{GameEvent, LossReason};
 use crate::types::game_state::{
-    ActiveSearchDecisionAuthority, CostResume, EventLosses, GameEnd, GameState,
-    LeavingGameDeparture, PayCostKind, PayableResource, PendingCast, PendingCostMoveResume,
+    AbandonedCast, AbandonedCastDebt, ActiveSearchDecisionAuthority, CastingVariant, CostResume,
+    EventLosses, GameEnd, GameState, LeavingGameDeparture, PayCostKind, PayableResource,
+    PendingCast, PendingCastOwner, PendingCostMoveResume, PendingDiscardForCostResume,
     PendingSacrificeCostCompletion, SpellAlternativeCostElection, StackEntryKind, WaitingFor,
     ZoneDeparture,
 };
@@ -151,7 +152,9 @@ fn restore_rebuilt_fanout_mode_labels(state: &mut GameState, old: FanoutModeLabe
 /// CR 800.4a: A spell that has been announced but not yet cast can be parked in
 /// several replacement-aware cost continuations. Once its controller leaves,
 /// none may resume into finalization after the announcement stack entry has
-/// been removed.
+/// been removed. Asked after the leavers' owned objects have left the game, so
+/// a spell whose card is no longer an object left with its owner, whoever was
+/// casting it.
 fn is_abandoned_spell(
     state: &GameState,
     departing_player: PlayerId,
@@ -163,7 +166,93 @@ fn is_abandoned_spell(
             || state
                 .objects
                 .get(&pending.object_id)
-                .is_some_and(|object| object.controller == departing_player))
+                .is_none_or(|object| object.controller == departing_player))
+}
+
+/// CR 601.2h + CR 616.1: whether the parked replacement choice is about an
+/// event that pays the cost of the cast `pending`, held by `owner`: the counters
+/// of its Blight, or the move of an object chosen for it. A choice inside a
+/// replacement's own effect is not: what it belongs to was already paid.
+fn replacement_choice_holds_payment(
+    state: &GameState,
+    owner: PendingCastOwner,
+    pending: &PendingCast,
+) -> bool {
+    let Some(event) = state
+        .pending_replacement
+        .as_ref()
+        .map(|replacement| replacement.delivery_boundary_event())
+    else {
+        return false;
+    };
+    let moves_one_of = |chosen: &[ObjectId]| {
+        matches!(
+            event,
+            ProposedEvent::Sacrifice { object_id, .. }
+            | ProposedEvent::Discard { object_id, .. }
+            | ProposedEvent::ZoneChange { object_id, .. } if chosen.contains(object_id)
+        )
+    };
+    match owner {
+        // CR 701.68a: the payer puts the counters on the one creature chosen.
+        PendingCastOwner::External => matches!(
+            (pending.blight_in_flight, event),
+            (
+                Some(recipient),
+                ProposedEvent::AddCounter {
+                    placement: CounterPlacement::Object {
+                        actor,
+                        object_id,
+                        counter_type: CounterType::Minus1Minus1,
+                        cause: CounterCause::Other,
+                        ability_tag: _,
+                    },
+                    ..
+                },
+            ) if *actor == pending.ability.controller && *object_id == recipient.object_id
+        ),
+        PendingCastOwner::CostMove => match state.pending_cost_move_resume.as_ref() {
+            Some(
+                PendingCostMoveResume::Cast { chosen, .. }
+                | PendingCostMoveResume::SacrificeForCost { chosen, .. }
+                | PendingCostMoveResume::CollectEvidencePayment { chosen, .. },
+            ) => moves_one_of(chosen),
+            Some(PendingCostMoveResume::CounterCostRemovalPayment { removal, .. }) => matches!(
+                event,
+                ProposedEvent::RemoveCounter { object_id, .. }
+                    if *object_id == removal.in_flight.removal.object_id
+            ),
+            Some(PendingCostMoveResume::ActivationMillPayment { player, .. }) => matches!(
+                event,
+                ProposedEvent::Mill { player_id, .. } if player_id == player
+            ),
+            Some(
+                PendingCostMoveResume::WardSacrificePayment { .. }
+                | PendingCostMoveResume::ReplacementMayCost { .. }
+                | PendingCostMoveResume::ReplacementMayCostInnerChoice { .. }
+                | PendingCostMoveResume::Foretell { .. }
+                | PendingCostMoveResume::UnlessBouncePayment { .. }
+                | PendingCostMoveResume::ManaAbilityPayment { .. }
+                | PendingCostMoveResume::LoyaltyActivation { .. }
+                | PendingCostMoveResume::CounterAdditionUnlessPayment { .. }
+                | PendingCostMoveResume::ChosenDiscardUnlessPayment(..)
+                | PendingCostMoveResume::RandomDiscardUnlessPayment(..)
+                | PendingCostMoveResume::PlayerScopeUnlessSettlement(..)
+                | PendingCostMoveResume::TurnFaceUpCostMove { .. },
+            )
+            | None => false,
+        },
+        PendingCastOwner::DiscardForCost => match state.pending_discard_for_cost.as_deref() {
+            Some(PendingDiscardForCostResume::Chosen { chosen, .. }) => moves_one_of(chosen),
+            Some(PendingDiscardForCostResume::Random { paused_pick, .. }) => {
+                moves_one_of(&[paused_pick.occurrence.object_id])
+            }
+            None => false,
+        },
+        // The life payment is made before this owner parks, and a prompt that
+        // embeds the cast is no replacement choice.
+        PendingCastOwner::DeferredLifeCost | PendingCastOwner::Prompt => false,
+    }
 }
 
 /// CR 800.4a: an announced spell or activated ability whose controller leaves
@@ -173,11 +262,21 @@ fn is_abandoned_spell(
 /// produced still occurred, so its staged triggers are published before the
 /// departure's own trigger settlement (CR 800.4d retires the departed
 /// controllers' contexts).
+///
+/// The caster may still be in the game: the spell's card left with its owner.
+/// Whichever step of the announcement was open then ends, and the caster is
+/// back at priority. CR 800.4a passes priority on only from a player who left,
+/// and nobody else was given it meanwhile (CR 117.3c). `announcer` is that seat,
+/// read before the departure; `None` for a spell cast while another resolves
+/// (CR 608.2g), which the caller settles. Returns whether a caster who stays
+/// was put back at priority.
 fn abandon_pending_casts(
     state: &mut GameState,
     departing_player: PlayerId,
     spell_ids: &[crate::types::identifiers::ObjectId],
-) {
+    announcer: Option<PlayerId>,
+) -> bool {
+    let mut caster_returned = false;
     // The mode chooser latched by the abandoned announcement. Several owners
     // can name the one announcement, so the history is written once, after the
     // loop.
@@ -194,29 +293,16 @@ fn abandon_pending_casts(
         }
         let object_id = pending.object_id;
         dilemma_chooser = dilemma_chooser.or(pending.ability.context.mode_chooser);
-        // CR 800.4a + CR 701.68a: retire this cast's parked Blight placement
-        // with the cast, even if the borrowed recipient survives the caster.
-        let boundary = state
-            .pending_replacement
-            .as_ref()
-            .map(|replacement| replacement.delivery_boundary_event());
-        if matches!(
-            (pending.blight_in_flight, boundary),
-            (
-                Some(recipient),
-                Some(ProposedEvent::AddCounter {
-                    placement: CounterPlacement::Object {
-                        actor,
-                        object_id,
-                        counter_type: CounterType::Minus1Minus1,
-                        cause: CounterCause::Other,
-                        ability_tag: _,
-                    },
-                    ..
-                }),
-            ) if *actor == departing_player && *object_id == recipient.object_id
-        ) {
+        // CR 800.4a + CR 601.2h: a payment of this cast's cost that is still
+        // waiting on a replacement choice goes with the cast. What it would use
+        // may survive a caster who left, and both may survive the owner of the
+        // spell's card.
+        let cancels_payment = replacement_choice_holds_payment(state, owner, pending);
+        caster_returned |= players::is_alive(state, pending.ability.controller)
+            && (cancels_payment || state.prompt_is_announcement_step(owner));
+        if cancels_payment {
             state.pending_replacement = None;
+            state.pending_single_discard = None;
             state.replacement_may_cost_paused = false;
             super::engine_payment_choices::set_active_priority(state);
         }
@@ -235,6 +321,34 @@ fn abandon_pending_casts(
     // modes for the abandoned announcement (CR 700.2e); placement never records it.
     if let Some(chooser) = dilemma_chooser {
         super::ability_utils::record_face_dilemma_history(state, chooser);
+    }
+    // CR 800.4a: nor can a card that left be announced any more.
+    caster_returned |= state
+        .waiting_for
+        .unannounced_play()
+        .is_some_and(|(player, card)| {
+            players::is_alive(state, player) && !state.objects.contains_key(&card)
+        });
+    if caster_returned {
+        let player = announcer.unwrap_or_else(|| super::engine::living_priority_seat(state));
+        state.set_waiting_for(WaitingFor::Priority { player });
+    }
+    caster_returned
+}
+
+/// CR 800.4a: `cast` was under way before the departure. If its card left with its owner and its
+/// caster plays on, what the cast owes is parked until every question that outlived it is
+/// answered (`engine::settle_abandoned_cast_if_due`). A caster who is back at priority already
+/// (`caster_returned`) is owed nothing more, unless the card was offered (CR 608.2g).
+///
+/// A caster who left is owed nothing, also when their card left first.
+fn park_abandoned_cast(state: &mut GameState, cast: AbandonedCast, caster_returned: bool) {
+    let owed = match cast.owed {
+        AbandonedCastDebt::Priority => !caster_returned,
+        AbandonedCastDebt::Offer(_) => true,
+    };
+    if owed && !state.objects.contains_key(&cast.card) {
+        state.abandoned_cast = Some(Box::new(cast));
     }
 }
 
@@ -601,7 +715,8 @@ pub enum DepartureResume {
     /// changed) and the remaining choices were walked without a prompt (CR 608.2d).
     ResolutionTail,
     /// CR 117.5 + CR 704.3 + CR 603.3b: the departure completed (or reversed)
-    /// a cast/activation announcement, so the wait is a `Priority` whose
+    /// a cast/activation announcement, or took the announced spell out of the
+    /// game (CR 800.4a), so the wait is a `Priority` whose
     /// boundary is unperformed: the state-based actions, then the triggered
     /// abilities. `events_from` is the first event no collector has claimed: the
     /// departure collected everything before it once (CR 603.10a, CR 603.2c).
@@ -840,6 +955,13 @@ pub(crate) fn eliminate_players(
     // `remove_stack_objects_controlled_by_leaving_players` to re-install around
     // that player's own sweep.
     let mut leave_nodes: Vec<(PlayerId, RulesExecutionNodeRef)> = Vec::new();
+    // CR 117.3c + CR 608.2g: who has priority again if this departure ends the
+    // play under way, and what a cast that ends owes. Read while the spell's
+    // card, whose permission tells a cast from priority from one a resolving
+    // effect offered, is still in the game.
+    let announcer = super::casting::interrupted_play_recipient(state);
+    let cast_under_way = super::casting::cast_under_way(state);
+    let mut abandoned_announcement = DepartureResume::Settled;
     // Departure order: each listed living player in seat order, then the
     // teammates it folds in.
     let mut leaving: Vec<(PlayerId, BTreeSet<LossReason>)> = Vec::new();
@@ -1055,7 +1177,7 @@ pub(crate) fn eliminate_players(
 
     match object_departure {
         ObjectDeparture::LeaveTheGame => {
-            // CR 800.4a: after ALL owned-exiles, end control effects the leaving
+            // CR 800.4a: after ALL owned objects have left, end control effects the leaving
             // players control and exile anything still under a leaver's control.
             // Runs ONCE over the full `leaving_set` — the retain+sweep scope is
             // what makes a co-leaver's steal of a survivor's object revert
@@ -1074,7 +1196,29 @@ pub(crate) fn eliminate_players(
             // Both run AFTER the first two steps — the owned-object exiles inside
             // `do_eliminate` and the control-effect end directly above — which is
             // why this cannot live in `do_eliminate`.
-            remove_stack_objects_controlled_by_leaving_players(state, &leave_nodes, events);
+            let caster_returned = remove_stack_objects_controlled_by_leaving_players(
+                state,
+                &leave_nodes,
+                announcer,
+                events,
+            );
+            if let Some(cast) = cast_under_way {
+                park_abandoned_cast(state, cast, caster_returned);
+            }
+            if caster_returned && announcer.is_some() {
+                // CR 117.5 + CR 704.3: a player receives priority again, so state-based
+                // actions and waiting triggers are owed first.
+                abandoned_announcement = DepartureResume::AnnouncementTail {
+                    events_from: events.len(),
+                };
+            }
+            if state
+                .abandoned_cast
+                .as_ref()
+                .is_some_and(|cast| !players::is_alive(state, cast.caster))
+            {
+                state.abandoned_cast = None;
+            }
             retire_suppressors_of_controlled_sources_that_left(state, &leaving_set);
         }
         // CR 800.1 + CR 104.1: the departure ended a two-player game. No control
@@ -1878,6 +2022,14 @@ pub(crate) fn eliminate_players(
             }
         }
 
+        // CR 608.2g: the caller settles the offer the abandoned cast owes, unless a question
+        // outlived the cast.
+        if state.abandoned_cast.is_some()
+            && matches!(state.waiting_for, WaitingFor::Priority { .. })
+        {
+            resume = DepartureResume::ResolutionTail;
+        }
+
         // CR 805.10b + CR 800.4a: staged shares die with their owners, and
         // surviving shares must still be valid on the post-departure board (a
         // stolen creature leaves with its departed owner per CR 800.4a, and
@@ -2239,7 +2391,7 @@ pub(crate) fn eliminate_players(
         if departure_triggers == DepartureTriggers::CollectedByDeparture {
             resume = resume.merge(announcement_resume);
             if matches!(state.waiting_for, WaitingFor::Priority { .. }) {
-                resume = resume.merge(retired_turn_up);
+                resume = resume.merge(retired_turn_up).merge(abandoned_announcement);
             }
         }
 
@@ -3394,12 +3546,19 @@ fn stays_hidden_when_leaving_game(object: &GameObject) -> bool {
     }
 }
 
-/// CR 800.4a: Exile every object `player` owns, regardless of zone.
+/// CR 800.4a: every object `player` owns leaves the game, regardless of zone.
+///
+/// Each object's departure runs through the shared zone-move delivery, which records and
+/// journals the event the abilities that see it read (CR 603.6c, CR 603.10a). That move names
+/// exile, but outside the game is not a zone (CR 400.11), so the object is then removed from
+/// the game's zones and from `state.objects` by [`remove_departed_objects_from_game`].
+/// Its event records and last-known information still describe it. It is absent from queries
+/// over the game's zones (CR 400.11).
 ///
 /// `audiences` names the seats that knew each hidden card before the departure
 /// ([`super::visibility::departing_card_audiences`]). A hidden card whose departure does not
 /// reveal it ([`stays_hidden_when_leaving_game`]) is marked, and those seats keep knowing it.
-fn exile_owned_objects_on_player_left_game(
+fn remove_owned_objects_on_player_left_game(
     state: &mut GameState,
     player: PlayerId,
     audiences: &HashMap<ObjectId, Vec<PlayerId>>,
@@ -3477,7 +3636,7 @@ fn exile_owned_objects_on_player_left_game(
                 })
                 .map(|object| object.id)
         });
-    let mut to_exile: Vec<_> = state
+    let mut departing: Vec<_> = state
         .battlefield
         .iter()
         .copied()
@@ -3492,8 +3651,8 @@ fn exile_owned_objects_on_player_left_game(
         .chain(held_components.iter().copied())
         .filter(|id| state.objects.get(id).is_some_and(|obj| obj.owner == player))
         .collect();
-    to_exile.sort_by_key(|id| id.0);
-    to_exile.dedup();
+    departing.sort_by_key(|id| id.0);
+    departing.dedup();
     // CR 730.3: the still-merged permanent's exit routes its absorbed
     // cards. Retire their pending moves, but don't deliver them a second time
     // or count them as independent battlefield departures.
@@ -3506,7 +3665,7 @@ fn exile_owned_objects_on_player_left_game(
         })
         .collect();
 
-    for id in to_exile {
+    for id in departing {
         if absorbed.iter().any(|component| component.object_id == id) {
             continue;
         }
@@ -3518,7 +3677,8 @@ fn exile_owned_objects_on_player_left_game(
         move_owned_object_leaving_game(state, id, player, events);
         if let Some((before, seats)) = hidden_departure {
             // An unmarked departure is a public one, so the mark is written whatever the move
-            // did. Facts name the zone and the occurrence, so they are written after it.
+            // did. Facts name the occurrence, so they are written after it, and before the card
+            // is removed below. Its owner is a seat that knows it, like the others.
             let mark = state
                 .objects
                 .get(&id)
@@ -3527,7 +3687,7 @@ fn exile_owned_objects_on_player_left_game(
                 .product_knowledge_state
                 .departed_hidden_cards
                 .push(mark);
-            state.remember_card_identities(seats.iter().copied(), &[id]);
+            state.remember_card_identities(seats.iter().copied().chain([player]), &[id]);
         }
     }
     for component in absorbed {
@@ -3546,6 +3706,101 @@ fn exile_owned_objects_on_player_left_game(
             );
         }
     }
+    remove_departed_objects_from_game(state, player);
+}
+
+/// CR 800.4a + CR 400.11: the last step of [`remove_owned_objects_on_player_left_game`]. Its
+/// moves have recorded how each object `player` owns left, so none of them is in any of the
+/// game's zones any longer. The object map is the population read here, because it also holds
+/// the cards no zone sweep lists: the cards a merged permanent split into (CR 730.3), and
+/// those of an Attraction (CR 717.2) or Contraption deck.
+///
+/// The planar and scheme decks are not touched. The planar deck has already passed to the next
+/// planar controller, who is considered its owner (CR 108.3a, CR 800.4p); without one, and when
+/// an archenemy leaves, the game is over.
+fn remove_departed_objects_from_game(state: &mut GameState, player: PlayerId) {
+    let mut departed: Vec<_> = state
+        .objects
+        .values()
+        .filter(|object| object.owner == player)
+        .filter(|object| {
+            !state.planar_deck.contains(&object.id) && !state.scheme_deck.contains(&object.id)
+        })
+        .map(|object| (object.id, object.zone))
+        .collect();
+    // The journal records each removal, so their order must not depend on the map's.
+    departed.sort_by_key(|(id, _)| id.0);
+    for (id, zone) in departed {
+        // CR 601.2a: an announced spell is on the stack, though its object keeps its old zone
+        // until the cast is paid for. Its entry leaves with the card, whoever was casting it.
+        // allow-raw-zone: the move out of the game was already delivered and recorded; no replacement effect applies to a player leaving (CR 800.4a).
+        super::zones::remove_from_zone(state, id, Zone::Stack, player);
+        super::zones::cease_object(state, id, zone, player);
+    }
+}
+
+/// CR 708.4: whether the object is a spell that was cast face down. Its stack entry says so from
+/// the announcement on (CR 601.2a), when the object still has its old zone. The object's own flag
+/// does not: a card exiled face down keeps it while it is cast face up (CR 406.3a).
+fn is_spell_cast_face_down(state: &GameState, id: ObjectId) -> bool {
+    state
+        .stack
+        .iter()
+        .chain(&state.resolving_stack_entry)
+        .any(|entry| {
+            entry.id == id
+                && matches!(
+                    entry.kind,
+                    StackEntryKind::Spell {
+                        casting_variant: CastingVariant::FaceDown,
+                        ..
+                    }
+                )
+        })
+}
+
+/// CR 708.9: if a player leaves the game, every face-down permanent, face-down component of a
+/// merged permanent and face-down spell they own is revealed to all players. Once those left,
+/// nothing in the game shows what they were, so this event tells the table. A foretold card
+/// (CR 702.143f) and a card from a public zone are named by the record of their departure, and
+/// face-down conspiracies are revealed by [`super::conspiracy::reveal_face_down_conspiracies`].
+fn reveal_face_down_objects_leaving_game(
+    state: &GameState,
+    player: PlayerId,
+    events: &mut Vec<GameEvent>,
+) {
+    let mut revealed: Vec<(ObjectId, String)> = state
+        .objects
+        .values()
+        .filter(|object| {
+            object.owner == player
+                && match object.zone {
+                    Zone::Battlefield => object.face_down || object.is_face_down_component(),
+                    _ => is_spell_cast_face_down(state, object.id),
+                }
+        })
+        .map(|object| {
+            // A card that lies face down keeps its printed face aside, and zone exit restores
+            // it. Beneath a face-up card, `name` is that of the whole merged permanent
+            // (CR 730.2a), so the fallback is the name of the card itself.
+            let name = object
+                .back_face
+                .as_ref()
+                .map_or(&object.base_name, |printed| &printed.name);
+            (object.id, name.clone())
+        })
+        .collect();
+    if revealed.is_empty() {
+        return;
+    }
+    revealed.sort_by_key(|(id, _)| id.0);
+    let (card_ids, card_names): (Vec<ObjectId>, Vec<String>) = revealed.into_iter().unzip();
+    events.push(GameEvent::CardsRevealed {
+        player,
+        occurrences: state.disclosed_occurrences(&card_ids),
+        card_ids,
+        card_names,
+    });
 }
 
 /// CR 800.4a: an object `owner` owns leaves the game with them. The move's record
@@ -3628,7 +3883,7 @@ fn mark_left_game_departures_simultaneous(
 
 /// CR 800.4a: End every control effect that gives a LEAVING player control of an
 /// object, then exile anything still controlled by a leaver. Runs ONCE after all
-/// per-player owned-exiles, over the full `leaving_set`, so a co-leaver's steal of
+/// per-player owned departures, over the full `leaving_set`, so a co-leaver's steal of
 /// a survivor's object reverts symmetrically rather than being over-exiled by the
 /// per-player pass.
 fn end_control_effects_for_leaving_players(
@@ -3694,9 +3949,9 @@ fn end_control_effects_for_leaving_players(
     // phased-out while stolen by a leaver still reads obj.controller == leaver
     // after the re-derive. Such a permanent must stay frozen (CR 702.26b) and
     // revert to its owner when it phases back in — it must NOT be exiled here. A
-    // leaver-OWNED phased-out permanent is already exiled by step 1 (the CR
-    // 702.26k unfiltered owned-exile leg), so restricting to phased-in objects
-    // loses no required exile. (step-1-exiled objects are already gone, so no
+    // leaver-OWNED phased-out permanent already left the game in step 1 (the CR
+    // 702.26k unfiltered owned leg), so restricting to phased-in objects
+    // loses no required exile. (step-1 objects are already gone, so no
     // already-exiled id reaches move_object.)
     let mut to_exile: Vec<ObjectId> = state
         .battlefield_phased_in_ids()
@@ -3849,7 +4104,7 @@ fn abandon_pending_zone_change_member_for_player_left(
 /// ORDER IS THE WHOLE POINT. CR 800.4a is written as four sequential steps and
 /// the engine now maps 1:1 onto them:
 ///   1. objects OWNED by a leaver leave the game  →
-///      `exile_owned_objects_on_player_left_game`, inside `do_eliminate`.
+///      `remove_owned_objects_on_player_left_game`, inside `do_eliminate`.
 ///   2. effects giving a leaver control of anything END  →
 ///      `end_control_effects_for_leaving_players`, immediately above this call.
 ///   3. objects on the stack NOT represented by cards, controlled by a leaver,
@@ -3877,11 +4132,15 @@ fn abandon_pending_zone_change_member_for_player_left(
 /// out of `do_eliminate` does not re-attribute the removals to whatever rules
 /// work happens to be live. Iterated in elimination order over `leave_nodes`
 /// (never over the `HashSet`) so the journal is replay-deterministic.
+///
+/// `announcer` and the result are those of [`abandon_pending_casts`].
 fn remove_stack_objects_controlled_by_leaving_players(
     state: &mut GameState,
     leave_nodes: &[(PlayerId, RulesExecutionNodeRef)],
+    announcer: Option<PlayerId>,
     events: &mut Vec<GameEvent>,
-) {
+) -> bool {
+    let mut caster_returned = false;
     for (player, leave_node) in leave_nodes.iter().copied() {
         let enclosing_node = state.active_rules_execution_node.replace(leave_node);
 
@@ -3909,7 +4168,7 @@ fn remove_stack_objects_controlled_by_leaving_players(
                 abandoned_spell_ids.push(removed.entry.id);
             }
         }
-        abandon_pending_casts(state, player, &abandoned_spell_ids);
+        caster_returned |= abandon_pending_casts(state, player, &abandoned_spell_ids, announcer);
 
         // CR 800.4a fourth step: a CARD-represented stack object is EXILED, not
         // merely un-stacked. A leaver-OWNED spell already left in step 1 (which
@@ -3972,6 +4231,7 @@ fn remove_stack_objects_controlled_by_leaving_players(
         // terminal priority.
         state.pending_trigger_construction_priority_recipient = None;
     }
+    caster_returned
 }
 
 /// Perform the actual elimination of a single player (CR 800.4).
@@ -4366,13 +4626,14 @@ fn do_eliminate(
             // conspiracies to all players, while they are still in the command
             // zone.
             super::conspiracy::reveal_face_down_conspiracies(state, player, events);
-            // CR 800.4a: All objects the player owns leave the game (exiled).
+            reveal_face_down_objects_leaving_game(state, player, events);
+            // CR 800.4a: All objects the player owns leave the game.
             // Route each through the zone pipeline under the `PlayerLeftGame`
             // exempt cause — "This is not a state-based action", and no
             // replacement effect applies to a player leaving the game, so the
             // consult is skipped while the unconditional primitive guards still
             // run (PLAN §3).
-            exile_owned_objects_on_player_left_game(state, player, audiences, events);
+            remove_owned_objects_on_player_left_game(state, player, audiences, events);
             crate::game::planechase::finish_player_left_game_handoff(state, planar_handoff, events);
         }
         // CR 800.1 + CR 104.1: the departure ends a two-player game, so the
@@ -5279,6 +5540,7 @@ pub(super) fn retire_game_resolution(state: &mut GameState) {
     state.pending_paradigm_remaining_offers = None;
     state.un_actions.pending_offers.clear();
     state.un_actions.gotcha_offers.clear();
+    state.abandoned_cast = None;
     let resolution_live =
         state.resolving_stack_entry.is_some() || !state.resolution_stack.is_empty();
     if !resolution_live {
@@ -5386,6 +5648,30 @@ mod tests {
         CounterCause, CounterPlacement, DrawEventStage, ProposedEvent,
     };
     use crate::types::replacements::ReplacementEvent;
+
+    /// CR 800.4a + CR 400.11: `id` left the game: it is no object of it and in none of its zones.
+    fn assert_left_the_game(state: &GameState, id: ObjectId) {
+        assert!(
+            !state.objects.contains_key(&id),
+            "{id:?} is still an object of the game"
+        );
+        for zone in [
+            Zone::Battlefield,
+            Zone::Graveyard,
+            Zone::Hand,
+            Zone::Library,
+            Zone::Exile,
+            Zone::Command,
+            Zone::Stack,
+        ] {
+            assert!(
+                !super::super::targeting::zone_object_ids(state, zone).contains(&id),
+                "{id:?} is still in {zone:?}"
+            );
+        }
+        // `zone_object_ids` leaves out a phased-out permanent.
+        assert!(!state.battlefield.contains(&id));
+    }
 
     fn setup_two_player() -> GameState {
         let mut state = GameState::new_two_player(42);
@@ -5813,7 +6099,7 @@ mod tests {
 
         crate::game::zone_pipeline::drain_pending_batch_deliveries(&mut state, &mut events);
         assert!(state.active_batch_delivery().is_none());
-        assert_eq!(state.objects[&leaving].zone, Zone::Exile);
+        assert_left_the_game(&state, leaving);
         assert_eq!(state.objects[&surviving].zone, Zone::Graveyard);
         assert_eq!(
             events
@@ -5830,7 +6116,7 @@ mod tests {
                 })
                 .count(),
             1,
-            "the player-leaves-game exile is the leaving member's only move"
+            "the departure is the leaving member's only move"
         );
         assert!(!events.iter().any(|event| {
             matches!(
@@ -5918,7 +6204,7 @@ mod tests {
 
         crate::game::zone_pipeline::drain_pending_batch_deliveries(&mut state, &mut events);
         assert!(state.active_batch_delivery().is_none());
-        assert_eq!(state.objects[&leaving].zone, Zone::Exile);
+        assert_left_the_game(&state, leaving);
         assert_eq!(state.objects[&surviving].zone, Zone::Graveyard);
     }
 
@@ -6219,8 +6505,8 @@ mod tests {
             state.resolution_stack.is_empty(),
             "the settled child resumes its owner's surviving tail in the same drain"
         );
-        assert_eq!(state.objects[&leaving].zone, Zone::Exile);
-        assert_eq!(state.objects[&leaving_tail].zone, Zone::Exile);
+        assert_left_the_game(&state, leaving);
+        assert_left_the_game(&state, leaving_tail);
         assert_eq!(state.objects[&surviving].zone, Zone::Graveyard);
     }
 
@@ -6278,7 +6564,7 @@ mod tests {
         assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
 
         assert!(state.active_change_zone_frame().is_none());
-        assert_eq!(state.objects[&leaving].zone, Zone::Exile);
+        assert_left_the_game(&state, leaving);
         assert_eq!(state.objects[&surviving].zone, Zone::Graveyard);
     }
     #[test]
@@ -7364,7 +7650,7 @@ mod tests {
     }
 
     #[test]
-    fn elimination_exiles_owned_permanents() {
+    fn elimination_removes_owned_permanents_from_the_game() {
         let mut state = setup_three_player();
         let id = create_object(
             &mut state,
@@ -7377,9 +7663,7 @@ mod tests {
         let mut events = Vec::new();
         eliminate_player(&mut state, PlayerId(1), LossReason::Conceded, &mut events);
 
-        // Permanent should be exiled, not on battlefield
-        assert!(!state.battlefield.contains(&id));
-        assert!(state.exile.contains(&id));
+        assert_left_the_game(&state, id);
     }
 
     /// CR 800.1 + CR 104.2a + CR 104.1 (issue #11477): in a game that began with
@@ -7624,12 +7908,11 @@ mod tests {
                 winner: Some(PlayerId(0))
             }
         ));
-        assert!(!state.battlefield.contains(&bear));
-        assert!(state.exile.contains(&bear));
+        assert_left_the_game(&state, bear);
     }
 
     #[test]
-    fn elimination_exiles_owned_graveyard_and_library_cards() {
+    fn elimination_removes_owned_graveyard_and_library_cards_from_the_game() {
         let mut state = setup_three_player();
         let graveyard_id = create_object(
             &mut state,
@@ -7657,8 +7940,8 @@ mod tests {
             !state.players[1].library.contains(&library_id),
             "eliminated player's library cards must leave the game (CR 800.4a)"
         );
-        assert!(state.exile.contains(&graveyard_id));
-        assert!(state.exile.contains(&library_id));
+        assert_left_the_game(&state, graveyard_id);
+        assert_left_the_game(&state, library_id);
     }
 
     /// Build a mid-cast spell (on the stack, awaiting payment) controlled by
@@ -8865,9 +9148,9 @@ mod tests {
         );
     }
 
-    /// (a2) Aura/Mind-Control-style control reverts via owned-exile: P1 owns a
+    /// (a2) Aura/Mind-Control-style control reverts with its source: P1 owns a
     /// control-granting permanent (Aura) that gives P1 control of survivor P0's
-    /// creature C. Eliminating P1 exiles the Aura (step 1, owner=P1) which removes
+    /// creature C. Eliminating P1 takes the Aura out of the game (step 1, owner=P1) which removes
     /// its TCE source; the retain sweep drops the TCE and C reverts to P0.
     #[test]
     fn control_aura_reverts_when_owner_leaves() {
@@ -8904,7 +9187,7 @@ mod tests {
         let mut events = Vec::new();
         eliminate_player(&mut state, PlayerId(1), LossReason::Conceded, &mut events);
 
-        assert!(state.exile.contains(&aura), "P1's Aura is owned-exiled");
+        assert_left_the_game(&state, aura);
         assert!(
             state.battlefield.contains(&c),
             "survivor's creature stays in play"
@@ -8912,12 +9195,12 @@ mod tests {
         assert_eq!(controller_of(&state, c), PlayerId(0));
     }
 
-    /// (b) Step-1 owned-exile + hostile negative. O is owned by the LEAVER P1 but
-    /// controlled by survivor P0 via a TCE → O is exiled by step-1 owned-exile.
+    /// (b) Step 1 + hostile negative. O is owned by the LEAVER P1 but controlled by
+    /// survivor P0 via a TCE → O leaves the game in step 1.
     /// Hostile: O2 owned by a LIVING third player P2, controlled by survivor P0 →
-    /// eliminating P1 must NOT exile O2 and must NOT disturb its controller.
+    /// eliminating P1 must NOT move O2 and must NOT disturb its controller.
     #[test]
-    fn leaver_owned_but_survivor_controlled_is_exiled_living_owned_is_not() {
+    fn leaver_owned_but_survivor_controlled_leaves_the_game_living_owned_does_not() {
         let mut state = setup_three_player();
         // O: owned by leaver P1, controlled by survivor P0.
         let o = create_controlled_object(&mut state, PlayerId(1), PlayerId(0));
@@ -8929,11 +9212,7 @@ mod tests {
         let mut events = Vec::new();
         eliminate_player(&mut state, PlayerId(1), LossReason::Conceded, &mut events);
 
-        assert!(
-            state.exile.contains(&o),
-            "object owned by the leaver leaves the game (step 1)"
-        );
-        assert!(!state.battlefield.contains(&o));
+        assert_left_the_game(&state, o);
         assert!(
             state.battlefield.contains(&o2),
             "object owned by a LIVING player must not leave the game"
@@ -8943,6 +9222,88 @@ mod tests {
             PlayerId(0),
             "a living player's control effect is untouched by an unrelated departure"
         );
+    }
+
+    /// CR 800.4a + CR 717.2: the cards of a supplementary Attraction deck lie in the command
+    /// zone but on no list a zone query reads. They leave with their owner too, and a surviving
+    /// player's Attraction deck is untouched.
+    #[test]
+    fn a_leavers_attraction_deck_leaves_the_game() {
+        let mut state = setup_three_player();
+        let [leaving, staying] = [PlayerId(1), PlayerId(0)].map(|owner| {
+            crate::game::deck_loading::create_attraction_deck_card(
+                &mut state,
+                &crate::types::card::CardFace {
+                    name: "Bumper Cars".to_string(),
+                    ..Default::default()
+                },
+                owner,
+            )
+        });
+        assert!(state.players[1].attraction_deck.contains(&leaving));
+
+        let mut events = Vec::new();
+        eliminate_player(&mut state, PlayerId(1), LossReason::Conceded, &mut events);
+
+        assert_left_the_game(&state, leaving);
+        assert!(state.players[1].attraction_deck.is_empty());
+        assert!(state.objects.contains_key(&staying));
+        assert!(state.players[0].attraction_deck.contains(&staying));
+    }
+
+    /// CR 108.3 + CR 608.2h + CR 800.4i: "its owner" still names the player who left, whichever
+    /// zone the object left from, once the step's last known information is gone and across a
+    /// save. A surviving player's object, and an object nothing is known about, are unaffected.
+    #[test]
+    fn a_departed_objects_owner_stays_known() {
+        let mut state = setup_three_player();
+        let owned = [
+            Zone::Battlefield,
+            Zone::Graveyard,
+            Zone::Library,
+            Zone::Exile,
+        ]
+        .map(|zone| {
+            create_object(
+                &mut state,
+                CardId(1),
+                PlayerId(1),
+                "P1 Card".to_string(),
+                zone,
+            )
+        });
+        let survivors = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(2),
+            "P2 Card".to_string(),
+            Zone::Battlefield,
+        );
+        eliminate_player(
+            &mut state,
+            PlayerId(1),
+            LossReason::Conceded,
+            &mut Vec::new(),
+        );
+        // A step change clears it (`turns::advance_phase`).
+        state.lki_cache.clear();
+
+        let restored: GameState =
+            serde_json::from_value(serde_json::to_value(&state).expect("the state serializes"))
+                .expect("the state deserializes");
+        for state in [&state, &restored] {
+            for id in owned {
+                assert_left_the_game(state, id);
+                assert_eq!(state.last_known_owner(id), Some(PlayerId(1)));
+                assert_eq!(
+                    crate::game::ability_utils::last_known_permanent_controller(state, id),
+                    Some(PlayerId(1))
+                );
+            }
+            assert_eq!(state.last_known_owner(survivors), Some(PlayerId(2)));
+            assert_eq!(state.departed_object_owner(survivors), None);
+            assert_eq!(state.last_known_owner(ObjectId(9_999)), None);
+        }
     }
 
     /// (g) Step-4 controller-leg — the reachable CR-800.4a step-3 exile. A
@@ -8985,7 +9346,7 @@ mod tests {
 
     /// (c) CR 702.26k: a phased-OUT permanent owned by the leaver leaves the game.
     /// Pre-fix the battlefield leg used zone_object_ids which filters is_phased_in,
-    /// so this object was skipped; the unfiltered iteration exiles it.
+    /// so this object was skipped; the unfiltered iteration takes it out of the game.
     #[test]
     fn phased_out_owned_permanent_leaves_the_game() {
         use crate::game::game_object::{PhaseOutCause, PhaseStatus};
@@ -9005,11 +9366,7 @@ mod tests {
         let mut events = Vec::new();
         eliminate_player(&mut state, PlayerId(1), LossReason::Conceded, &mut events);
 
-        assert!(
-            !state.battlefield.contains(&id),
-            "phased-out permanent owned by the leaver must leave the battlefield (CR 702.26k)"
-        );
-        assert!(state.exile.contains(&id));
+        assert_left_the_game(&state, id);
     }
 
     /// (d) An unrelated survivor's own creature and control effects are untouched
@@ -9068,11 +9425,17 @@ mod tests {
             &mut events,
         );
 
-        assert!(state.exile.contains(&o0));
-        assert!(state.exile.contains(&o1));
-        // Exiled exactly once each (no duplicate ids in exile).
-        assert_eq!(state.exile.iter().filter(|&&x| x == o0).count(), 1);
-        assert_eq!(state.exile.iter().filter(|&&x| x == o1).count(), 1);
+        assert_left_the_game(&state, o0);
+        assert_left_the_game(&state, o1);
+        // Each departure is recorded exactly once.
+        for id in [o0, o1] {
+            let departures = state
+                .zone_changes_this_turn
+                .iter()
+                .filter(|record| record.object_id == id && record.departure.left_game())
+                .count();
+            assert_eq!(departures, 1);
+        }
         assert!(matches!(state.waiting_for, WaitingFor::GameOver { .. }));
     }
 
@@ -10058,11 +10421,9 @@ mod r4b_staged_elimination_tests {
             "the batch-owned prompt arm settles the abandoned staged batch"
         );
         assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
-        assert_eq!(
-            state.objects[&a].zone,
-            Zone::Exile,
+        assert!(
+            !state.objects.contains_key(&a) && !state.objects.contains_key(&b),
             "the departed owner's objects leave the game"
         );
-        assert_eq!(state.objects[&b].zone, Zone::Exile);
     }
 }

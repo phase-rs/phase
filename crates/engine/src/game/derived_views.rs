@@ -96,7 +96,7 @@ fn default_true() -> bool {
 
 /// A single commander-damage badge the HUD renders: which victim received
 /// `damage` from `commander` (the ObjectId is stable across zone changes
-/// because commanders live in `state.objects` for the life of the game).
+/// because commanders live in `state.objects` until their owner leaves the game).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommanderDamageView {
     pub victim: PlayerId,

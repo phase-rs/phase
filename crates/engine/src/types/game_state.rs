@@ -539,9 +539,9 @@ pub(crate) struct ProductKnowledgeState {
     /// not durable ProductKnowledge authority and is redacted from viewers.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) zone_change_library_knowledge_stamps: Vec<ZoneChangeLibraryKnowledgeStamp>,
-    /// CR 400.2 + CR 406.3 + CR 800.4a: the exile occurrences of cards that left the game with
+    /// CR 400.2 + CR 406.3 + CR 800.4a: the last occurrences of cards that left the game with
     /// their owner from a hand, a library or face down in exile. Who may identify one is in
-    /// `facts`. Projection authority only.
+    /// `facts`; the cards themselves are no longer in `objects`. Projection authority only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) departed_hidden_cards: Vec<ObjectIncarnationRef>,
 }
@@ -2994,8 +2994,8 @@ pub struct ZoneChangeRecord {
 
 /// CR 800.4a + CR 603.6c: how an object left the zone a [`ZoneChangeRecord`]
 /// names. When a player leaves the game, every object they own leaves the game;
-/// the engine keeps such an object in exile, but it was not exiled, so only a
-/// leaves-the-battlefield ability sees it go.
+/// its record names exile as `to_zone`, but it was not exiled and is in no zone (CR 400.11), so
+/// only a leaves-the-battlefield ability sees it go.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ZoneDeparture {
     /// The object moved from `from_zone` to `to_zone`.
@@ -13934,6 +13934,27 @@ pub struct PendingResolutionCompletion {
     pub final_cast: Option<ObjectId>,
 }
 
+/// CR 800.4a: a cast whose card left the game with its owner, while its caster plays on. If a
+/// question outlives the cast (the mana ability being activated for it, CR 605.3b, or what a
+/// replacement effect does with an object that paid for it), this waits until that is done.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AbandonedCast {
+    pub caster: PlayerId,
+    pub card: ObjectId,
+    pub owed: AbandonedCastDebt,
+}
+
+/// What happens where an [`AbandonedCast`] would have ended.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data")]
+pub enum AbandonedCastDebt {
+    /// CR 117.3c: the caster had priority when they began the cast, and has it again.
+    Priority,
+    /// CR 608.2g: a resolving effect offered the card. The offer is settled as one that was not
+    /// taken up, and the resolution goes on.
+    Offer(Box<crate::types::ability::ResolutionCastCleanup>),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum LibrarySearchDeliveryResume {
@@ -17298,6 +17319,46 @@ impl GameState {
         })
     }
 
+    /// CR 108.3 + CR 608.2h: the owner of `id`, which never changes: read from the object
+    /// itself, else from its last known information, else, once it left the game with its owner
+    /// (CR 800.4a), from that player. `None` for an object nothing is known about.
+    pub(crate) fn last_known_owner(&self, id: ObjectId) -> Option<PlayerId> {
+        self.objects
+            .get(&id)
+            .map(|object| object.owner)
+            .or_else(|| self.lki_cache.get(&id).map(|lki| lki.owner))
+            .or_else(|| self.departed_object_owner(id))
+    }
+
+    /// CR 800.4a: the player who took the object `id` they owned out of the game, if any did.
+    pub(crate) fn departed_object_owner(&self, id: ObjectId) -> Option<PlayerId> {
+        self.players
+            .iter()
+            .find(|player| player.departed_objects.contains(&id))
+            .map(|player| player.id)
+    }
+
+    /// CR 800.4a: Whether the object `id` left the game with its owner this turn.
+    pub(crate) fn left_the_game_this_turn(&self, id: ObjectId) -> bool {
+        self.zone_changes_this_turn
+            .iter()
+            .any(|record| record.object_id == id && record.departure.left_game())
+    }
+
+    /// CR 800.4a: Whether `viewer` could identify the card `card` when it left the game hidden
+    /// with its owner. `card` is a mark in `departed_hidden_cards`: the occurrence the departure
+    /// ended with. The card is no longer an object of the game, so the fact alone answers.
+    pub(crate) fn viewer_knows_departed_card(
+        &self,
+        viewer: PlayerId,
+        card: ObjectIncarnationRef,
+    ) -> bool {
+        self.product_knowledge_state
+            .facts
+            .iter()
+            .any(|fact| fact.viewer == viewer && fact.identity == card)
+    }
+
     pub(crate) fn advance_library_knowledge_epoch(&mut self, owner: PlayerId) {
         // CR 400.1: knowledge is keyed by the library's storage seat, so a
         // shared pile has one epoch whichever seat reorders it.
@@ -17595,8 +17656,9 @@ impl GameState {
 
     /// Retires `owner`'s [`PendingCast`] — and the prompt it parked behind —
     /// without finalizing or cancelling it, because `departing_player` left
-    /// (CR 800.4a). A spell's prompt hands priority to the active player. An
-    /// activation's prompt, an external payment prompt left without its
+    /// (CR 800.4a). A spell's prompt hands priority to the active player; the
+    /// departure gives it back to a caster still in the game (CR 117.3c). An
+    /// activation's prompt, an external prompt left without its
     /// `PendingCast`, and a typed cost root's orphaned child prompt become a
     /// priority wait for the same player, which the departure sweep re-points
     /// past a player who has left exactly as it would have re-pointed the
@@ -17609,13 +17671,18 @@ impl GameState {
     ) {
         match owner {
             PendingCastOwner::External => {
-                self.pending_cast = None;
-                if self.waiting_for.has_pending_cast()
-                    && self.waiting_for.pending_cast_ref().is_none()
-                {
-                    if let Some(player) = self.waiting_for.acting_player() {
-                        self.set_waiting_for(WaitingFor::Priority { player });
-                    }
+                let ends_prompt = self.prompt_is_announcement_step(owner)
+                    && self.waiting_for.pending_cast_ref().is_none();
+                let Some(pending) = self.pending_cast.take() else {
+                    return;
+                };
+                self.detach_mana_abilities_from_payment();
+                if ends_prompt {
+                    // The announcer, not whoever is asked: another player
+                    // answers an assist prompt (CR 702.132a).
+                    self.set_waiting_for(WaitingFor::Priority {
+                        player: pending.ability.controller,
+                    });
                 }
             }
             PendingCastOwner::Prompt => {
@@ -17643,6 +17710,72 @@ impl GameState {
             PendingCastOwner::DiscardForCost => {
                 self.pending_discard_for_cost = None;
                 self.retire_orphaned_cost_child_prompt(departing_player);
+            }
+        }
+    }
+
+    /// CR 601.2g + CR 800.4a: a mana ability activated while paying for the
+    /// external `pending_cast` is an ability of its own, so it is finished even
+    /// though that announcement was retired. No payment is left to return to,
+    /// so wherever the activation is parked, it now returns to priority.
+    fn detach_mana_abilities_from_payment(&mut self) {
+        if self
+            .waiting_for
+            .continued_mana_ability()
+            .is_some_and(PendingManaAbility::resumes_pending_cast)
+        {
+            self.edit_waiting_for(|prompt| {
+                if let Some(pending) = prompt.continued_mana_ability_mut() {
+                    pending.detach_from_payment();
+                }
+            });
+        }
+        match self.pending_cost_move_resume.as_mut() {
+            Some(PendingCostMoveResume::ManaAbilityPayment { pending, cursor }) => {
+                pending.detach_from_payment();
+                let mut parent = cursor.parent.as_deref_mut();
+                while let Some(suspended) = parent {
+                    suspended.pending.detach_from_payment();
+                    parent = suspended.cursor.parent.as_deref_mut();
+                }
+            }
+            Some(PendingCostMoveResume::CollectEvidencePayment { resume, .. }) => {
+                if let CollectEvidenceResume::ManaAbility {
+                    pending_mana_ability,
+                } = resume.as_mut()
+                {
+                    pending_mana_ability.detach_from_payment();
+                }
+            }
+            _ => {}
+        }
+        if let Some(DeferredLifeCostResume::ManaRoot { resume, .. }) =
+            self.pending_deferred_life_cost_resume.as_mut()
+        {
+            resume.detach_from_payment();
+        }
+        // These two classify every carrier; the matches above edit only those that can hold one.
+        debug_assert!(
+            !self.parked_mana_cost_resumes_pending_cast()
+                && !self
+                    .waiting_for
+                    .continued_mana_ability()
+                    .is_some_and(PendingManaAbility::resumes_pending_cast),
+            "a mana ability still returns to a payment that is gone, at {}",
+            self.waiting_for.variant_name()
+        );
+        if let Some(triggered) = self.pending_triggered_mana_resume.as_deref_mut() {
+            match &mut triggered.outer_resume {
+                ManaTriggerFixedPointResume::Root { resume, .. } => resume.detach_from_payment(),
+                ManaTriggerFixedPointResume::ColorChoice(choice) => {
+                    if let ManaChoiceContext::ManaAbility(pending) = &mut choice.context {
+                        pending.detach_from_payment();
+                    }
+                }
+                ManaTriggerFixedPointResume::RecipientChoice(choice) => {
+                    choice.pending.detach_from_payment();
+                }
+                ManaTriggerFixedPointResume::Parent => {}
             }
         }
     }
@@ -18601,6 +18734,18 @@ impl ManaAbilityResume {
         }
     }
 
+    /// Returns to priority where [`Self::resumes_pending_cast`] holds. An
+    /// enclosing mana ability keeps its own payment, and is detached in turn.
+    fn detach_from_payment(&mut self) {
+        match self {
+            ManaAbilityResume::ManaAbilityManaPayment {
+                pending_mana_ability,
+            } => pending_mana_ability.detach_from_payment(),
+            root if root.resumes_pending_cast() => *root = ManaAbilityResume::Priority,
+            _ => {}
+        }
+    }
+
     /// CR 601.2g + CR 605.3b: Whether resuming this root continues an automatic
     /// payment that suspended while auto-tap was paying it, rather than opening
     /// a prompt or starting a fresh payment. Exhaustive so a new root has to be
@@ -19081,6 +19226,14 @@ impl PendingManaAbility {
                 .cost_move_resume
                 .as_ref()
                 .is_some_and(ManaAbilityResume::resumes_pending_cast)
+    }
+
+    /// [`ManaAbilityResume::detach_from_payment`] for each root this activation holds.
+    fn detach_from_payment(&mut self) {
+        self.resume.detach_from_payment();
+        if let Some(resume) = self.cost_move_resume.as_mut() {
+            resume.detach_from_payment();
+        }
     }
 
     /// How many activations are suspended beneath this one. With its source this identifies the
@@ -25105,7 +25258,9 @@ fn validate_final_part_at_boundary(
     if !names_installed_spell {
         return Err("an owed spell final part must name the installed spell carrier".to_string());
     }
-    if !state.objects.contains_key(&owed.spell) {
+    // CR 608.2m + CR 800.4a: a spell goes on resolving after its card left the game with its
+    // owner. It is then no object of the game, and the record of its departure accounts for it.
+    if !state.objects.contains_key(&owed.spell) && !state.left_the_game_this_turn(owed.spell) {
         return Err("an owed spell final part must name an existing spell object".to_string());
     }
     if crate::game::stack::is_permanent_spell(state, owed.spell) {
@@ -35267,6 +35422,28 @@ impl WaitingFor {
             )
     }
 
+    /// CR 601.2: the player and the card of a play that has not been announced
+    /// yet: the prompt asks which face or which cost they want, before the card
+    /// moves to the stack (CR 601.2a). No `PendingCast` exists.
+    pub(crate) fn unannounced_play(&self) -> Option<(PlayerId, ObjectId)> {
+        match self {
+            WaitingFor::ModalFaceChoice {
+                player, object_id, ..
+            }
+            | WaitingFor::AlternativeCastChoice {
+                player, object_id, ..
+            }
+            | WaitingFor::CastingVariantChoice {
+                player, object_id, ..
+            }
+            | WaitingFor::CastOffer {
+                player,
+                kind: CastOfferKind::Adventure { object_id, .. },
+            } => Some((*player, *object_id)),
+            _ => None,
+        }
+    }
+
     /// Phase's withdrawal policy: whether the current prompt permits
     /// withdrawing the pending spell-cast, a pre-cost keyword-activation
     /// announcement, or a mana ability at its own payment window. Withdrawal
@@ -35521,6 +35698,52 @@ impl WaitingFor {
     /// (`ManaChoiceContext::ResolvingEffect`) is not a mana ability.
     pub fn is_mana_ability_continuation(&self) -> bool {
         self.continued_mana_ability().is_some()
+    }
+
+    /// Mutable counterpart of [`Self::continued_mana_ability`], which lists
+    /// every prompt.
+    fn continued_mana_ability_mut(&mut self) -> Option<&mut PendingManaAbility> {
+        match self {
+            WaitingFor::NamedChoice {
+                source:
+                    Some(NamedChoiceSource {
+                        pending_mana_ability,
+                        ..
+                    }),
+                ..
+            } => pending_mana_ability.as_deref_mut(),
+            WaitingFor::ChooseManaColor {
+                context: ManaChoiceContext::ManaAbility(pending),
+                ..
+            } => Some(pending),
+            WaitingFor::PayCost {
+                resume: CostResume::ManaAbility { mana_ability },
+                ..
+            } => Some(mana_ability),
+            WaitingFor::CollectEvidenceChoice { resume, .. } => match resume.as_mut() {
+                CollectEvidenceResume::ManaAbility {
+                    pending_mana_ability,
+                } => Some(pending_mana_ability),
+                _ => None,
+            },
+            WaitingFor::PayAmountChoice {
+                pending_mana_ability,
+                ..
+            }
+            | WaitingFor::RevealChoice {
+                pending_mana_ability,
+                ..
+            } => pending_mana_ability.as_deref_mut(),
+            WaitingFor::PayManaAbilityMana {
+                pending_mana_ability,
+                ..
+            }
+            | WaitingFor::ManaAbilityManaPayment {
+                pending_mana_ability,
+                ..
+            } => Some(pending_mana_ability),
+            _ => None,
+        }
     }
 
     /// CR 602.2: the begun mana-ability activation this prompt belongs to.
@@ -41803,6 +42026,10 @@ declare_game_state! {
     /// that spell's cast triggers into the same deferred ordering batch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_resolution_completion: Option<PendingResolutionCompletion>,
+    /// CR 800.4a: the cast that ended because its card left with its owner, until what
+    /// outlived it is done (`engine::settle_abandoned_cast_if_due`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) abandoned_cast: Option<Box<AbandonedCast>>,
     /// CR 107.3i: the X announced for an in-flight COST, keyed by the object whose cost
     /// it is. CR 107.3i: "Normally, all instances of X on an object have the same value
     /// at any given time" — so a triggered ability of that SAME object which fires
@@ -47826,6 +48053,18 @@ impl GameState {
         self.pending_combat_lifelink.is_some()
     }
 
+    /// CR 800.4a: whether everything that outlived an [`AbandonedCast`] is done: no mana ability
+    /// is being activated (CR 605.3b), and the replacement effects of the cast's costs have done
+    /// all they do. What the cast owes then comes before the rest of the resolution the cast was
+    /// part of.
+    pub(crate) fn abandoned_cast_is_due(&self) -> bool {
+        self.abandoned_cast.is_some()
+            && matches!(self.waiting_for, WaitingFor::Priority { .. })
+            && !self.withholds_priority()
+            && self.pending_replacement.is_none()
+            && !self.resolution_stack.holds_replacement_work()
+    }
+
     /// CR 601.2: The cast or activation announcement currently in flight, if
     /// any, read from whichever typed [`PendingCastOwner`] holds it, provided
     /// that owner is eligible at the current prompt (see
@@ -47905,12 +48144,38 @@ impl GameState {
         }
     }
 
+    /// Whether the current prompt asks for a step of the announcement `owner`
+    /// holds, so it goes when that announcement does. A prompt opened
+    /// meanwhile is not one: a mana ability being activated for its payment
+    /// (CR 601.2g), or a replacement choice (CR 616.1), which the caller
+    /// judges by the event it is about.
+    pub(crate) fn prompt_is_announcement_step(&self, owner: PendingCastOwner) -> bool {
+        match owner {
+            PendingCastOwner::Prompt => self.waiting_for.pending_cast_ref().is_some(),
+            PendingCastOwner::External => {
+                self.waiting_for.has_pending_cast()
+                    || matches!(
+                        self.waiting_for,
+                        WaitingFor::DistributeAmong {
+                            scope: DistributionScope::AnnouncedTargets,
+                            ..
+                        } | WaitingFor::AssistChoosePlayer { .. }
+                            | WaitingFor::AssistPayment { .. }
+                    )
+            }
+            PendingCastOwner::DeferredLifeCost
+            | PendingCastOwner::CostMove
+            | PendingCastOwner::DiscardForCost => false,
+        }
+    }
+
     /// Whether the current prompt continues the announcement carried in the
     /// external `GameState::pending_cast`: the `ManaPayment` family, Assist
     /// (CR 702.132a), `DistributeAmong` (CR 601.2d), a nested mana ability's
     /// continuation prompt whose activation returns to the cast's payment
-    /// (CR 601.2g + CR 605.3b), or a mana ability's paused cost parked in a
-    /// typed root whose activation chain returns to that payment.
+    /// (CR 601.2g + CR 605.3b), a mana ability's paused cost parked in a
+    /// typed root whose activation chain returns to that payment, or the
+    /// replacement choice for a blight cost's counters (CR 701.68a + CR 616.1).
     fn prompt_continues_external_pending_cast(&self) -> bool {
         self.waiting_for.has_pending_cast()
             || matches!(
@@ -47923,7 +48188,12 @@ impl GameState {
                 .waiting_for
                 .continued_mana_ability()
                 .is_some_and(PendingManaAbility::resumes_pending_cast)
-            || (self.cost_root_child_prompt_open() && self.parked_mana_cost_resumes_pending_cast())
+            || (self.cost_root_child_prompt_open()
+                && (self.parked_mana_cost_resumes_pending_cast()
+                    || self
+                        .pending_cast
+                        .as_ref()
+                        .is_some_and(|pending| pending.blight_in_flight.is_some())))
     }
 
     /// A typed cost root parks behind the prompt its paused cost opened; once
@@ -51546,8 +51816,8 @@ impl GameState {
     /// other destination is a public zone whose identity is already visible.
     /// A card that leaves the game hidden with its owner (CR 800.4a), from a hand,
     /// a library or face down in exile, is the exception:
-    /// `exile_owned_objects_on_player_left_game` writes the facts again for its
-    /// exile occurrence and marks it in `departed_hidden_cards`.
+    /// `elimination::remove_owned_objects_on_player_left_game` writes the facts again for
+    /// the occurrence the departure ends with and marks it in `departed_hidden_cards`.
     pub(crate) fn clear_revealed_information_on_zone_exit(
         &mut self,
         occurrence: ObjectIncarnationRef,
@@ -53280,6 +53550,7 @@ impl GameState {
             resolving_stack_object: None,
             resolving_stack_metadata: None,
             pending_resolution_completion: None,
+            abandoned_cast: None,
             resolution_source_relatch: None,
             current_trigger_events: Vec::new(),
             last_discover_value: None,
@@ -58153,6 +58424,7 @@ impl GameState {
             resolving_stack_object: _,
             resolving_stack_metadata: _,
             pending_resolution_completion: _,
+            abandoned_cast: _,
             lki_copiable_values: _,
             linked_exile_lki: _,
             cost_payment_failed_flag: _,
@@ -59704,6 +59976,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         // — a companion to the live carrier, cleared whenever it settles.
         resolving_stack_metadata: _,
         pending_resolution_completion: _,
+        abandoned_cast: _,
         current_trigger_events: _,
         stack_trigger_event_batches: _,
         stack_trigger_firings: _,
@@ -60355,6 +60628,7 @@ impl PartialEq for GameState {
             && self.spell_cast_reversal == other.spell_cast_reversal
             && self.activation_reversal == other.activation_reversal
             && self.pending_resolution_completion == other.pending_resolution_completion
+            && self.abandoned_cast == other.abandoned_cast
             && self.resolving_spell_final_part == other.resolving_spell_final_part
             && self.resolving_stack_outcome == other.resolving_stack_outcome
             && self.resolution_coin_flip == other.resolution_coin_flip

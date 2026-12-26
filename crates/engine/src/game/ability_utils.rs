@@ -1217,6 +1217,9 @@ pub(crate) fn last_known_permanent_controller(state: &GameState, id: ObjectId) -
         .get(&id)
         .map(|lki| lki.controller)
         .or_else(|| obj_opt.map(|obj| obj.controller))
+        // CR 800.4a: an object that left the game with its owner has no row; as for
+        // the live (post-reset) row, its owner answers.
+        .or_else(|| state.departed_object_owner(id))
 }
 
 /// CR 400.7 + CR 608.2h: the controller of one specific incarnation of `id`:
@@ -1303,11 +1306,8 @@ pub fn parent_target_owner(ability: &ResolvedAbility, state: &GameState) -> Opti
         // CR 608.2h (issue #1582): Mirror the controller lookup — fall back to
         // last-known information so "its owner" still resolves after the
         // referenced object (e.g. a bounced token) has ceased to exist.
-        TargetRef::Object(id) => state
-            .objects
-            .get(id)
-            .map(|obj| obj.owner)
-            .or_else(|| state.lki_cache.get(id).map(|lki| lki.owner)),
+        // A referent that left the game with its owner names that player (CR 800.4i).
+        TargetRef::Object(id) => state.last_known_owner(*id),
         TargetRef::Player(_) => None,
     }) {
         return Some(player);

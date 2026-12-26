@@ -21,8 +21,8 @@ use crate::types::actions::{
 use crate::types::events::ManaTapState;
 use crate::types::events::{BendingType, ContestRound, GameEvent};
 use crate::types::game_state::{
-    ActionResult, AssistState, AutoMayChoice, AutoPassMode, AutoPassRequest, BatchCompletion,
-    CastOfferKind, CastPaymentMode, CastingVariant, ConvokeMode, CostResume,
+    AbandonedCastDebt, ActionResult, AssistState, AutoMayChoice, AutoPassMode, AutoPassRequest,
+    BatchCompletion, CastOfferKind, CastPaymentMode, CastingVariant, ConvokeMode, CostResume,
     CounterCostRootSubtree, DistributionScope, DistributionUnit, FirstPass, GameState,
     LandPlayRecord, ManaAbilityResume, MayTriggerAutoChoiceKey, PassTurnShortcut, PayCostKind,
     PendingCostMoveCompletion, PendingCostMoveResume, PendingCounterPostAction,
@@ -2256,6 +2256,10 @@ fn owed_spell_final_part_is_due(state: &mut GameState, result: &ActionResult) ->
 /// the action returns. `Some` only when that made progress — the wait changed or
 /// the root left its slot — so a subtree the loop cannot advance (residual 3)
 /// runs no convergence pass. Inert with no cost-move root parked.
+///
+/// The debt of an abandoned cast (CR 800.4a) is settled here in the same way: it
+/// takes the place of the payment that what outlived the cast would have
+/// returned to.
 fn resume_parked_cost_move_root_at_action_boundary(
     state: &mut GameState,
     waiting_for: &WaitingFor,
@@ -2273,8 +2277,11 @@ fn resume_parked_cost_move_root_at_action_boundary(
             ..
         })
     );
+    let owes_abandoned_cast = state.abandoned_cast.is_some();
     if !matches!(waiting_for, WaitingFor::Priority { .. })
-        || (state.counter_cost_root_subtree() == CounterCostRootSubtree::Absent && !merged_split)
+        || (state.counter_cost_root_subtree() == CounterCostRootSubtree::Absent
+            && !merged_split
+            && !owes_abandoned_cast)
     {
         return Ok(None);
     }
@@ -2283,7 +2290,12 @@ fn resume_parked_cost_move_root_at_action_boundary(
     resume_pending_continuation_if_priority(state, events)?;
     // A counter-cost root and the merged-split cost move both signal progress the
     // same way: the root left its slot, or the answer raised a new wait.
-    let progressed = state.waiting_for != *waiting_for || state.pending_cost_move_resume.is_none();
+    let progressed = state.waiting_for != *waiting_for
+        || if owes_abandoned_cast {
+            state.abandoned_cast.is_none()
+        } else {
+            state.pending_cost_move_resume.is_none()
+        };
     if !progressed {
         // CR 603.2 + CR 603.3: the loop advanced part of the subtree and stopped
         // short of the root. Whatever it emitted waits in the still-live
@@ -10429,7 +10441,10 @@ pub(super) fn resume_pending_continuation_if_priority(
         // resolving work on top has exposed it: no player may receive priority, so
         // pass again. The repeat follows the whole pass, so that pass's entry
         // commits land first (CR 614.12a).
-        let exposes_resolving_owner = top_frame_owes_resolving_work(state);
+        // What outlived an abandoned cast is likewise finished frame by frame
+        // before the cast's debt is due.
+        let exposes_resolving_owner =
+            top_frame_owes_resolving_work(state) || state.abandoned_cast.is_some();
         if !matches!(state.waiting_for, WaitingFor::Priority { .. })
             || (state.counter_cost_root_subtree() != CounterCostRootSubtree::Unfinished
                 && !exposes_resolving_owner)
@@ -10547,6 +10562,37 @@ fn resume_due_cost_move_root(
         let _ =
             drain_pending_cost_move_resume(state, events, CostMoveDrainBoundary::PriorityBoundary)?;
     }
+    Ok(())
+}
+
+/// CR 800.4a: settle what a cast owes whose card left the game with its owner, once everything
+/// that outlived the cast is done: the caster has priority again (CR 117.3c), or the offer the
+/// card was part of goes on without it (CR 608.2g).
+fn settle_abandoned_cast_if_due(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+) -> Result<(), EngineError> {
+    if !state.abandoned_cast_is_due() {
+        return Ok(());
+    }
+    let Some(cast) = state.abandoned_cast.take() else {
+        return Ok(());
+    };
+    let next = match cast.owed {
+        AbandonedCastDebt::Priority => WaitingFor::Priority {
+            player: cast.caster,
+        },
+        AbandonedCastDebt::Offer(cleanup) => {
+            super::engine_resolution_choices::abort_resolution_cast(
+                state,
+                cast.caster,
+                cast.card,
+                *cleanup,
+                events,
+            )?
+        }
+    };
+    state.set_waiting_for(next);
     Ok(())
 }
 
@@ -10683,6 +10729,7 @@ fn resume_pending_continuation_pass(
                 CostMoveDrainBoundary::PriorityBoundary,
             )?;
         }
+        settle_abandoned_cast_if_due(state, events)?;
         // CR 117.3a: LAST, once every continuation above has drained back to an ordinary
         // priority boundary. A phase entry that completed while a paused prompt owned the beat
         // still owes the entered phase's turn-based actions and its beginning-of-phase
@@ -15187,7 +15234,7 @@ fn apply_action(
         // CR 117.3c + CR 608.2g: the announcement seat this departure owes,
         // captured before the departure mutates any carrier. A resolution-time
         // cast never owed it in the first place.
-        let departure_owed = casting::priority_announcement_in_flight_recipient(state).or(state
+        let departure_owed = casting::interrupted_play_recipient(state).or(state
             .waiting_for
             .is_turn_face_up_announcement()
             .then(|| state.waiting_for.acting_player())

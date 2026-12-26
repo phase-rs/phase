@@ -74,7 +74,7 @@ use engine::types::player::PlayerId;
 use engine::types::replacements::ReplacementEvent;
 use engine::types::zones::{EtbTapState, Zone};
 
-use crate::support::shared_card_db;
+use crate::support::{left_the_game, shared_card_db};
 
 const P2: PlayerId = PlayerId(2);
 
@@ -649,9 +649,8 @@ fn rebuking_ceremony_concession_during_the_prompt_places_the_surviving_artifact_
             "{label}: the ceremony's own placement moved it in the concession"
         );
         assert_eq!(runner.state().objects[&ceremony].zone, Zone::Graveyard);
-        assert_eq!(
-            runner.state().objects[&pile.brokkos].zone,
-            Zone::Exile,
+        assert!(
+            left_the_game(runner.state(), pile.brokkos),
             "{label}: CR 800.4a: the parked component leaves the game with its owner"
         );
         assert_eq!(
@@ -727,7 +726,7 @@ fn concession_resume_that_parks_again_opens_the_next_commander_prompt() {
         conceded.waiting_for
     );
     assert_commander_prompt(runner.state(), P2, traxos);
-    assert_eq!(runner.state().objects[&karn].zone, Zone::Exile);
+    assert!(left_the_game(runner.state(), karn));
     assert!(
         conceded.events.iter().any(|event| matches!(
             *event,
@@ -919,7 +918,7 @@ fn concession_resume_that_ends_the_game_leaves_nothing_owed() {
         "{:?}",
         conceded.waiting_for
     );
-    assert_eq!(runner.state().objects[&angel].zone, Zone::Exile);
+    assert!(left_the_game(runner.state(), angel));
     assert!(runner.state().deferred_triggers.is_empty());
     assert!(runner.state().stack.is_empty());
     assert!(runner.state().resolution_stack.is_empty());
@@ -1004,7 +1003,7 @@ fn player_loss_during_the_prompt_finishes_the_resolution_before_priority() {
     );
     resolution_finished(runner.state());
     assert_eq!(runner.state().objects[&ceremony].zone, Zone::Graveyard);
-    assert_eq!(runner.state().objects[&pile.brokkos].zone, Zone::Exile);
+    assert!(left_the_game(runner.state(), pile.brokkos));
     assert_eq!(
         runner.state().objects[&lord].zone,
         Zone::Battlefield,
@@ -1014,7 +1013,7 @@ fn player_loss_during_the_prompt_finishes_the_resolution_before_priority() {
         runner.state().objects[&lord].toughness(Reader::Outside),
         Some(1)
     );
-    assert_eq!(runner.state().objects[&patrol].zone, Zone::Exile);
+    assert!(left_the_game(runner.state(), patrol));
     assert_eq!(
         runner.state().objects[&stolen_demon].controller,
         P0,
@@ -1080,7 +1079,7 @@ fn player_loss_after_a_completed_choice_puts_the_departure_triggers_on_the_stack
         .expect("P1 arranges the two cards");
 
     assert!(runner.state().players[1].is_eliminated);
-    assert_eq!(runner.state().objects[&patrol].zone, Zone::Exile);
+    assert!(left_the_game(runner.state(), patrol));
     assert!(
         runner.state().deferred_triggers.is_empty(),
         "the departure's triggers are not left waiting"
@@ -1136,9 +1135,8 @@ fn unsummon_concession_during_the_prompt_exiles_the_held_component() {
             "{label}"
         );
         for component in [pile.mender, pile.brokkos] {
-            assert_eq!(
-                runner.state().objects[&component].zone,
-                Zone::Exile,
+            assert!(
+                left_the_game(runner.state(), component),
                 "{label}: CR 800.4a: {component:?} leaves the game with its owner"
             );
         }
@@ -1288,9 +1286,8 @@ fn chaos_warp_owner_concession_during_the_prompt_finishes_before_priority() {
             "{label}: nothing of the departed owner's is put onto the battlefield"
         );
         for component in [pile.mender, pile.brokkos] {
-            assert_eq!(
-                runner.state().objects[&component].zone,
-                Zone::Exile,
+            assert!(
+                left_the_game(runner.state(), component),
                 "{label}: CR 800.4a: {component:?} leaves the game with its owner"
             );
         }
@@ -1327,11 +1324,7 @@ fn another_seat_concession_leaves_the_commander_prompt_and_its_owner_intact() {
         concede(&mut runner, P2);
         assert_commander_prompt(runner.state(), P1, pile.brokkos);
         assert_eq!(runner.state().objects[&stolen_demon].controller, P0);
-        assert_eq!(
-            runner.state().objects[&surviving].zone,
-            Zone::Exile,
-            "{label}"
-        );
+        assert!(left_the_game(runner.state(), surviving), "{label}");
 
         // The parked replacement and its surviving owner survive a save.
         save_and_restore(&mut runner);
@@ -1485,7 +1478,7 @@ fn a_survivors_trigger_survives_its_source_leaving_with_another_seat() {
         assert_commander_prompt(runner.state(), P1, pile.brokkos);
         assert_eq!(runner.state().objects[&mender].zone, Zone::Library);
         concede(&mut runner, P2);
-        assert_eq!(runner.state().objects[&demon].zone, Zone::Exile, "{label}");
+        assert!(left_the_game(runner.state(), demon), "{label}");
         assert_commander_prompt(runner.state(), P1, pile.brokkos);
 
         answer(&mut runner, answer_index);
@@ -1562,7 +1555,7 @@ fn a_survivors_batched_trigger_survives_its_source_leaving_with_another_seat() {
         assert_eq!(runner.state().objects[&mender].zone, Zone::Hand);
         assert_eq!(runner.state().objects[&imp].zone, Zone::Battlefield);
         concede(&mut runner, P2);
-        assert_eq!(runner.state().objects[&imp].zone, Zone::Exile, "{label}");
+        assert!(left_the_game(runner.state(), imp), "{label}");
         assert_commander_prompt(runner.state(), P1, pile.brokkos);
 
         answer(&mut runner, answer_index);
@@ -1759,7 +1752,7 @@ fn a_departed_batched_observer_does_not_trigger_for_a_later_departure() {
             "{label}: reach guard: nothing has left yet"
         );
         concede(&mut runner, P2);
-        assert_eq!(runner.state().objects[&imp].zone, Zone::Exile, "{label}");
+        assert!(left_the_game(runner.state(), imp), "{label}");
         assert_commander_prompt(runner.state(), P1, karn);
 
         answer(&mut runner, answer_index);
@@ -1872,7 +1865,7 @@ fn another_seat_concession_leaves_a_parked_owner_iteration_intact() {
             conceded.waiting_for
         );
         assert_commander_prompt(runner.state(), P1, pile.brokkos);
-        assert_eq!(runner.state().objects[&bystander].zone, Zone::Exile);
+        assert!(left_the_game(runner.state(), bystander));
 
         // The owner's record of what it collected before P2 left survives a save.
         save_and_restore(&mut runner);
@@ -2158,9 +2151,8 @@ fn concession_during_a_merged_permanents_owner_pass_goes_on_with_the_next_pass()
             "{label}: P2's pass still shuffles P2's creature"
         );
         for component in [pile.mender, pile.brokkos] {
-            assert_eq!(
-                runner.state().objects[&component].zone,
-                Zone::Exile,
+            assert!(
+                left_the_game(runner.state(), component),
                 "{label}: CR 800.4a: {component:?} leaves the game with its owner"
             );
         }

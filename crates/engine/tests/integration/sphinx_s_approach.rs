@@ -35,6 +35,8 @@ use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
+use crate::support::left_the_game;
+
 /// Verbatim MTGJSON Oracle text (FRA #41 / #442; the same card as STX).
 const SPHINX_APPROACH: &str = "Draw two cards. Then you may exile this spell and four cards named \
 Sphinx's Approach from your graveyard. If you do, search your library for a Sphinx creature card, \
@@ -809,9 +811,8 @@ fn owner_conceding_at_the_optional_offer_declines_the_whole_payment() {
         );
     }
     assert!(!shuffled(&events), "no search means no library shuffle");
-    assert_eq!(
-        runner.state().objects[&borrowed].zone,
-        Zone::Exile,
+    assert!(
+        left_the_game(runner.state(), borrowed),
         "the leaver-owned spell left the game (its departure record is exile)"
     );
 }

@@ -40,6 +40,8 @@ use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
+use crate::support::left_the_game;
+
 const P2: PlayerId = PlayerId(2);
 
 /// Sail into the West {2}{G}{U} Instant (Scryfall Oracle text).
@@ -250,11 +252,10 @@ fn assert_no_object_on_stack(runner: &GameRunner) {
     );
 }
 
-fn assert_all_in_exile(runner: &GameRunner, ids: &[ObjectId], what: &str) {
+fn assert_all_left_the_game(runner: &GameRunner, ids: &[ObjectId], what: &str) {
     for id in ids {
-        assert_eq!(
-            runner.state().objects[id].zone,
-            Zone::Exile,
+        assert!(
+            left_the_game(runner.state(), *id),
             "CR 800.4a: {what} left the game with its owner"
         );
     }
@@ -707,7 +708,7 @@ fn sail_into_the_west_a_conceding_embark_chooser_passes_the_choice_on() {
         .chain(&before_library[1])
         .copied()
         .collect();
-    assert_all_in_exile(&runner, &p1_objects, "P1's hand and library");
+    assert_all_left_the_game(&runner, &p1_objects, "P1's hand and library");
     // CR 101.4 + CR 117.2e: P2 is asked immediately; no priority in between.
     assert_embark_prompt(&runner, P2);
     answer_embark(&mut runner, P2, true);
@@ -751,7 +752,7 @@ fn sail_into_the_west_a_seat_that_left_before_its_turn_is_never_asked() {
     );
     assert_embark_prompt(&runner, P0);
     concede(&mut runner, P2);
-    assert_all_in_exile(&runner, &p2_objects, "P2's hand and library");
+    assert_all_left_the_game(&runner, &p2_objects, "P2's hand and library");
     // The current chooser is still in the game, so their offer stands.
     assert_embark_prompt(&runner, P0);
 
@@ -787,9 +788,8 @@ fn sail_into_the_west_its_conceding_caster_leaves_the_embark_to_the_others() {
     assert_embark_prompt(&runner, P1);
 
     concede(&mut runner, P1);
-    assert_eq!(
-        runner.state().objects[&sail].zone,
-        Zone::Exile,
+    assert!(
+        left_the_game(runner.state(), sail),
         "CR 800.4a: Sail left the game with its owner"
     );
     assert_embark_prompt(&runner, P2);
@@ -818,7 +818,7 @@ fn sail_into_the_west_a_conceding_return_chooser_passes_the_choice_on() {
     assert_zone_prompt(&runner, P1);
 
     concede(&mut runner, P1);
-    assert_all_in_exile(&runner, &yards[1], "P1's graveyard");
+    assert_all_left_the_game(&runner, &yards[1], "P1's graveyard");
     assert_zone_prompt(&runner, P2);
     answer_zone_choice(&mut runner, P2, yards[2][..1].to_vec());
 
@@ -857,7 +857,7 @@ fn tyrants_choice_a_conceding_sacrifice_chooser_passes_the_choice_on() {
     );
     assert_zone_prompt(&runner, P1);
     concede(&mut runner, P1);
-    assert_all_in_exile(&runner, &p1_creatures, "P1's creatures");
+    assert_all_left_the_game(&runner, &p1_creatures, "P1's creatures");
     assert_zone_prompt(&runner, P2);
     answer_zone_choice(&mut runner, P2, vec![p2_creatures[0]]);
 
@@ -891,7 +891,7 @@ fn sail_into_the_west_the_last_embark_chooser_conceding_finishes_the_spell() {
     assert_embark_prompt(&runner, P2);
 
     concede(&mut runner, P2);
-    assert_all_in_exile(&runner, &p2_objects, "P2's hand and library");
+    assert_all_left_the_game(&runner, &p2_objects, "P2's hand and library");
     assert_eq!(
         runner.state().waiting_for,
         WaitingFor::Priority { player: P0 },
@@ -923,9 +923,8 @@ fn sail_into_the_west_its_caster_conceding_as_the_last_embark_chooser_finishes_t
     assert_embark_prompt(&runner, P2);
 
     let events = concede(&mut runner, P2);
-    assert_eq!(
-        runner.state().objects[&sail].zone,
-        Zone::Exile,
+    assert!(
+        left_the_game(runner.state(), sail),
         "CR 800.4a: Sail left the game with its owner"
     );
     // CR 608.2m: the departure finished Sail's instruction for the players still
@@ -961,7 +960,7 @@ fn sail_into_the_west_the_last_return_chooser_conceding_finishes_the_spell() {
     assert_zone_prompt(&runner, P2);
 
     concede(&mut runner, P2);
-    assert_all_in_exile(&runner, &yards[2], "P2's graveyard");
+    assert_all_left_the_game(&runner, &yards[2], "P2's graveyard");
     assert_eq!(
         runner.state().waiting_for,
         WaitingFor::Priority { player: P0 },
@@ -991,10 +990,9 @@ fn sail_into_the_west_its_caster_conceding_as_the_last_return_chooser_finishes_t
     answer_zone_choice(&mut runner, P1, yards[1][..1].to_vec());
     assert_zone_prompt(&runner, P2);
     let events = concede(&mut runner, P2);
-    assert_all_in_exile(&runner, &yards[2], "P2's graveyard");
-    assert_eq!(
-        runner.state().objects[&sail].zone,
-        Zone::Exile,
+    assert_all_left_the_game(&runner, &yards[2], "P2's graveyard");
+    assert!(
+        left_the_game(runner.state(), sail),
         "CR 800.4a: Sail left the game with its owner"
     );
     // CR 608.2m: reported resolved once, not retired unresolved with its departed controller.
@@ -1047,7 +1045,7 @@ fn braids_conjurer_adept_upkeep_player_conceding_at_their_offer_finishes_the_tri
     }
 
     concede(&mut runner, P1);
-    assert_all_in_exile(&runner, &[bear], "P1's hand");
+    assert_all_left_the_game(&runner, &[bear], "P1's hand");
     let state = runner.state();
     assert_eq!(
         state.waiting_for,
@@ -1275,7 +1273,7 @@ fn expropriate_voter_conceding_at_their_money_prompt_settles_that_ballot_and_con
     // P1 concedes at that prompt: their permanent leaves the game, so their
     // ballot has no permanent left to choose.
     concede(&mut runner, P1);
-    assert_all_in_exile(&runner, &[p1_perm], "P1's permanent");
+    assert_all_left_the_game(&runner, &[p1_perm], "P1's permanent");
 
     // Second money ballot (P2): P0 is asked next, with no priority in between.
     match &runner.state().waiting_for {

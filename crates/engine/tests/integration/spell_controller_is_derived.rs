@@ -53,6 +53,8 @@ use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
+use crate::support::left_the_game;
+
 // ---------------------------------------------------------------------------
 // Shared helpers
 // ---------------------------------------------------------------------------
@@ -1551,14 +1553,9 @@ fn cr800_4a_thief_leaving_reverts_the_stolen_spell_and_leaves_it_on_the_stack() 
     );
 }
 
-/// V3b — CR 800.4a step 4: the spell reaches `Zone::Exile`, not merely off
-/// the stack. Previously this row (under its same name) pinned a
-/// reviewer-adjudicated DOWNGRADE, where the spell left the stack but was
-/// stranded (`obj.zone` stayed `Stack`, never exiled) because the sweep ran
-/// INSIDE `do_eliminate`, before `end_control_effects_for_leaving_players`.
-/// Relocating the sweep past that step (U1/U1b) closes the downgrade: the
-/// spell is now correctly exiled per CR 800.4a's own fourth step, so this
-/// row asserts the CORRECT disposition rather than pinning the prior gap.
+/// V3b — CR 800.4a step 1: the caster owns the spell, so it leaves the game
+/// with them although another player had stolen it. It is not merely off the
+/// stack: it is in no zone and no longer an object of the game.
 #[test]
 fn cr800_4a_caster_leaving_removes_the_stolen_spell() {
     let mut state = new_multiplayer_state();
@@ -1591,15 +1588,9 @@ fn cr800_4a_caster_leaving_removes_the_stolen_spell() {
         !state.stack.iter().any(|e| e.id == spell),
         "the spell must leave the stack when its CR 112.2 by-default caster leaves"
     );
-    assert_eq!(
-        state.objects[&spell].zone,
-        Zone::Exile,
-        "CR 800.4a step 4: a card-represented stack object still controlled by a leaver \
-         is exiled, not merely un-stacked"
-    );
     assert!(
-        state.exile.contains(&spell),
-        "the exiled spell must also be present in state.exile"
+        left_the_game(&state, spell),
+        "CR 800.4a: the spell leaves the game with its owner"
     );
 }
 

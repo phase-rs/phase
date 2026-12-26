@@ -3298,7 +3298,7 @@ mod tests {
             state.players[0].life, 23,
             "the surviving root controller keeps the unconditional continuation"
         );
-        assert_eq!(state.objects[&payer_card].zone, Zone::Exile);
+        assert!(!state.objects.contains_key(&payer_card));
         assert!(!result.events.iter().any(|event| matches!(
             event,
             GameEvent::LifeChanged {

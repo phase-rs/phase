@@ -80,6 +80,8 @@ use engine::types::zones::Zone;
 
 use crate::support::shared_card_db as load_db;
 
+use crate::support::left_the_game;
+
 const SHOCK: &str = "Shock deals 2 damage to any target.";
 
 fn db() -> &'static engine::database::card_db::CardDatabase {
@@ -744,9 +746,8 @@ fn a_paused_spell_leaves_the_game_with_its_departing_owner() {
         state.players[P0.0 as usize].hand.is_empty(),
         "reach guard: the departed player's cards left the game"
     );
-    assert_eq!(
-        state.objects[&looting].zone,
-        Zone::Exile,
+    assert!(
+        left_the_game(state, looting),
         "CR 800.4a: the departed player's spell leaves the game with their other cards"
     );
     assert!(graveyard(state, P0).is_empty());
@@ -810,9 +811,8 @@ fn a_paused_spell_whose_owner_leaves_still_finishes_for_its_controller() {
     let (mut runner, looting) = stolen_looting_paused_on_its_controllers_discard();
 
     let mut events = concede(&mut runner, P0);
-    assert_eq!(
-        runner.state().objects[&looting].zone,
-        Zone::Exile,
+    assert!(
+        left_the_game(runner.state(), looting),
         "CR 800.4a: the spell leaves the game with its departing owner"
     );
     assert!(
@@ -832,7 +832,7 @@ fn a_paused_spell_whose_owner_leaves_still_finishes_for_its_controller() {
         "Commandeer and the two cards its controller discarded"
     );
     assert!(!graveyard(state, P1).contains(&looting));
-    assert_eq!(state.objects[&looting].zone, Zone::Exile);
+    assert!(left_the_game(state, looting));
     assert_eq!(stack_resolved_count(&events, looting), 1);
     assert_settled(state);
 }
@@ -1835,9 +1835,8 @@ fn a_spell_whose_controller_leaves_while_another_player_answers_is_reported_reso
         "reach guard: CR 608.2m: P1 still answers the Edict, got {:?}",
         runner.state().waiting_for
     );
-    assert_eq!(
-        runner.state().objects[&edict].zone,
-        Zone::Exile,
+    assert!(
+        left_the_game(runner.state(), edict),
         "reach guard: CR 800.4a: the Edict left the game with its departing controller"
     );
 
@@ -1854,7 +1853,7 @@ fn a_spell_whose_controller_leaves_while_another_player_answers_is_reported_reso
     events.extend(run_until_settled(&mut runner, |_| None));
     let state = runner.state();
     assert_eq!(state.objects[&first].zone, Zone::Graveyard);
-    assert_eq!(state.objects[&edict].zone, Zone::Exile);
+    assert!(left_the_game(state, edict));
     assert_eq!(stack_resolved_count(&events, edict), 1);
     assert_settled(state);
 }
@@ -2947,9 +2946,8 @@ fn a_spell_whose_final_part_parked_its_own_question_leaves_the_game_with_its_own
 
     events.extend(concede(&mut runner, P0));
     let state = runner.state();
-    assert_eq!(
-        state.objects[&spell].zone,
-        Zone::Exile,
+    assert!(
+        left_the_game(state, spell),
         "CR 800.4a: the departed owner's spell leaves the game"
     );
     assert!(state.resolving_stack_entry.is_none());
@@ -4038,9 +4036,8 @@ fn a_spell_whose_controller_owns_the_prompt_and_leaves_goes_with_them() {
     events.extend(run_until_settled(&mut runner, |_| None));
 
     let state = runner.state();
-    assert_eq!(
-        state.objects[&mercy].zone,
-        Zone::Exile,
+    assert!(
+        left_the_game(state, mercy),
         "CR 800.4a: the departed player's spell leaves the game with them"
     );
     assert!(graveyard(state, P0).is_empty());

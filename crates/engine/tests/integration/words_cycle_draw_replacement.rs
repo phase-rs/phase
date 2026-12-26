@@ -100,7 +100,11 @@ fn draw_one(runner: &mut GameRunner, drawer: ObjectId) {
 }
 
 fn in_hand(runner: &GameRunner, object: ObjectId) -> bool {
-    runner.state().objects[&object].zone == Zone::Hand
+    runner
+        .state()
+        .objects
+        .get(&object)
+        .is_some_and(|object| object.zone == Zone::Hand)
 }
 
 /// CR 115.1c + CR 602.2b + CR 614.6: Words of War's target is chosen as the
@@ -419,7 +423,11 @@ fn words_of_wind_each_player_bounces_a_permanent_instead_of_drawing() {
 }
 
 fn on_battlefield(runner: &GameRunner, object: ObjectId) -> bool {
-    runner.state().objects[&object].zone == Zone::Battlefield
+    runner
+        .state()
+        .objects
+        .get(&object)
+        .is_some_and(|object| object.zone == Zone::Battlefield)
 }
 
 fn pending_return_choice(runner: &GameRunner) -> (engine::types::player::PlayerId, Vec<ObjectId>) {

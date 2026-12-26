@@ -329,7 +329,7 @@ pub fn is_face_down_conspiracy_candidate(obj: &GameObject, player: PlayerId) -> 
 /// names are not turned into chosen names (`chosen_attributes` / `CardNamed`).
 /// The revealed identity is the printed face kept as the reveal snapshot
 /// (`back_face`). A conspiracy already turned face up has nothing left to
-/// disclose, and the CR 800.4a exile removes a departed player's cards from the
+/// disclose, and the CR 800.4a departure takes a player's cards out of the
 /// command zone, so each card is revealed at most once.
 pub fn reveal_face_down_conspiracies(
     state: &GameState,

@@ -23,6 +23,8 @@ use engine::types::player::PlayerId;
 use engine::types::statics::{ActivationExemption, CastFrequency, CostModifyMode, StaticMode};
 use engine::types::zones::Zone;
 
+use crate::support::left_the_game;
+
 const HOJO: &str = "The first activated ability you activate during your turn that targets a creature you control costs {2} less to activate.\nWhenever one or more creatures you control become the target of an activated ability, draw a card. This ability triggers only once each turn.";
 const KOPALA: &str = "Spells your opponents cast that target a Merfolk you control cost {2} more to cast.\nAbilities your opponents activate that target a Merfolk you control cost {2} more to activate.";
 const GROUNDS_FLOORED: &str = "Activated abilities of creatures you control cost {2} less to activate. This effect can't reduce the mana in that cost to less than one mana.";
@@ -3648,8 +3650,8 @@ fn a_reversed_activation_returns_its_answered_tally_and_journal() {
 }
 
 /// CR 104.3a + CR 800.4a + CR 733.1: a player who concedes while another player's activation
-/// is open stays out of the game when that activation is reversed, and their Hill Giant stays
-/// in exile.
+/// is open stays out of the game when that activation is reversed, and their Hill Giant does
+/// not come back.
 #[test]
 fn a_concession_during_an_open_activation_survives_its_reversal() {
     let p2 = PlayerId(2);
@@ -3659,7 +3661,7 @@ fn a_concession_during_an_open_activation_survives_its_reversal() {
     activate(&mut r, icy);
     act(&mut r, GameAction::Concede { player_id: p2 }).expect("the concession");
     assert!(!engine::game::players::is_alive(r.state(), p2));
-    assert_eq!(r.state().objects[&giant].zone, Zone::Exile);
+    assert!(left_the_game(r.state(), giant));
     assert!(
         holds_activation_reversal(&r),
         "reach guard: the activation is still open"
@@ -3676,7 +3678,7 @@ fn a_concession_during_an_open_activation_survives_its_reversal() {
         !engine::game::players::is_alive(r.state(), p2),
         "P2 stays out"
     );
-    assert_eq!(r.state().objects[&giant].zone, Zone::Exile);
+    assert!(left_the_game(r.state(), giant));
 }
 
 /// A submitter's own preference is no part of an open activation, so reversing the activation

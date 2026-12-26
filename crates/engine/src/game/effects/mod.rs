@@ -2138,7 +2138,10 @@ pub(crate) fn drain_pending_continuation(state: &mut GameState, events: &mut Vec
     // CR 601.2h + CR 605.3b + CR 608.2c: a parked counter-cost root whose
     // replacement subtree has retired resumes before any further resolution
     // work; every frame left on top of it is outer work.
-    if state.counter_cost_root_is_due() || state.outside_game_entry_resume_is_due() {
+    if state.counter_cost_root_is_due()
+        || state.outside_game_entry_resume_is_due()
+        || state.abandoned_cast_is_due()
+    {
         return;
     }
     counters::drain_pending_counter_moves(state, events);
@@ -2559,7 +2562,7 @@ pub(crate) fn drain_pending_continuation(state: &mut GameState, events: &mut Vec
     // CR 601.2h + CR 605.3b + CR 608.2c: a parked counter-cost root whose
     // replacement subtree has retired resumes before any further resolution
     // work; every frame left on top of it is outer work.
-    if state.counter_cost_root_is_due() {
+    if state.counter_cost_root_is_due() || state.abandoned_cast_is_due() {
         return;
     }
     // CR 701.38d: Resume per-ballot vote iteration after an interactive
@@ -2965,7 +2968,10 @@ pub(crate) fn resume_resolution_frames(state: &mut GameState, events: &mut Vec<G
     // CR 601.2h + CR 605.3b + CR 608.2c: a parked counter-cost root whose
     // replacement subtree has retired resumes before any further resolution
     // work; every frame left on top of it is outer work.
-    if state.counter_cost_root_is_due() || state.outside_game_entry_resume_is_due() {
+    if state.counter_cost_root_is_due()
+        || state.outside_game_entry_resume_is_due()
+        || state.abandoned_cast_is_due()
+    {
         return;
     }
 
@@ -10816,13 +10822,9 @@ fn declined_search_parent_owner_available(state: &GameState, ability: &ResolvedA
         .into_iter()
         .enumerate()
         .find_map(|(position, (target, _))| match target {
-            TargetRef::Object(id)
-                if state.objects.contains_key(&id) || state.lki_cache.contains_key(&id) =>
-            {
-                Some(declined_search_selected_object(
-                    state, ability, position, id,
-                ))
-            }
+            TargetRef::Object(id) if state.last_known_owner(id).is_some() => Some(
+                declined_search_selected_object(state, ability, position, id),
+            ),
             TargetRef::Object(_) | TargetRef::Player(_) => None,
         })
         .unwrap_or_else(|| ability.effect_context_object.is_some())
@@ -22299,7 +22301,7 @@ pub(crate) fn prospective_subject_participants(
 ) -> Vec<PlayerId> {
     let mut participants: Vec<PlayerId> = objects
         .iter()
-        .filter_map(|id| state.objects.get(id).map(|object| object.owner))
+        .filter_map(|id| state.last_known_owner(*id))
         .collect();
     participants.extend(ability.targets.iter().filter_map(|target| match target {
         TargetRef::Player(player) => Some(*player),
@@ -22371,7 +22373,7 @@ pub(crate) fn publish_selected_owner_library_subjects(
 ) {
     let mut participants: Vec<_> = objects
         .iter()
-        .filter_map(|id| state.objects.get(id).map(|object| object.owner))
+        .filter_map(|id| state.last_known_owner(*id))
         .collect();
     participants.sort_unstable();
     participants.dedup();
@@ -23995,9 +23997,9 @@ fn conjunct_obstacle(
             } => {
                 // CR 800.4a + CR 118.12: the committed self-exile of a spell
                 // ("exile this spell") names the resolving spell itself. Once
-                // its owner leaves the game, the departure sweep keeps the card
-                // only as an exile record — no longer the resolving spell — so
-                // the payment can't be made in full and the option is impossible.
+                // its owner leaves the game, the card leaves with them and is no
+                // longer the resolving spell, so the payment can't be made in
+                // full and the option is impossible.
                 if matches!(target, TargetFilter::SelfRef)
                     && change_zone::is_committed_source_exile_continuation(step)
                     && !crate::game::stack::resolving_spell_is_still_on_the_stack(
@@ -25669,11 +25671,7 @@ pub(crate) fn controller_for_relative_filter(
 /// Reads the live object first, then its LKI snapshot. Used by the source-owner
 /// shuffle and the third-person reveal/owner anaphors that follow it.
 pub(crate) fn source_owner(state: &GameState, ability: &ResolvedAbility) -> Option<PlayerId> {
-    state
-        .objects
-        .get(&ability.source_id)
-        .map(|object| object.owner)
-        .or_else(|| state.lki_cache.get(&ability.source_id).map(|lki| lki.owner))
+    state.last_known_owner(ability.source_id)
 }
 
 /// CR 508.5 + CR 508.7a: whether `filter` is a `DefendingPlayer { reading }`

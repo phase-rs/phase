@@ -61,6 +61,7 @@ mod delayed_zone_change_this_turn_expiry;
 mod demilich_helbrute_graveyard_exile_cost;
 mod demon_of_fates_design;
 mod departed_active_player_priority;
+mod departed_owned_objects_leave_the_game;
 mod departed_recipient_control_exchange;
 mod departure_completed_announcement_settlement;
 mod departure_pin_narrowed;

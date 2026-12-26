@@ -359,6 +359,15 @@ fn authority_matrix() -> Value {
             "rebuild_entry": "crate::game::combat::build_declare_attackers_waiting_for_cached",
             "derivability": "Pure derived cache of the unstaged attacker-target support for the live DeclareAttackers prompt. Never serialized, cleared by any non-DeclareAttackers/SetAutoPass action, departure, refresh, tax decline, empty attackers, or combat commit, and recomputed on demand."
         }));
+    // The compressed P0 snapshot also predates the cast whose card left the game with its owner.
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "abandoned_cast",
+            "classification": "out_of_reachable_closure",
+            "reason": "Written by a departure (park_abandoned_cast, and eliminate_players when the caster leaves too), taken by settle_abandoned_cast_if_due once what outlived the cast is done, and cleared by a finished game and the viewer projection. No ability-cost, mana-ability or replacement-resolution writer: what its settlement does is journaled by the offer and priority authorities it calls."
+        }));
     // The resolution_stack row owns the rules operands of frame transitions.
     // The nested pending_look, predecessor_look and completed_look are derived
     // DisplayOnly values. record_frame_transition omits them from the journal

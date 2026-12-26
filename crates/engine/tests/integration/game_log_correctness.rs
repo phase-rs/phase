@@ -1,6 +1,6 @@
 //! Game log privacy, naming and dedupe across the cast, activation and elimination pipelines.
 
-use crate::support::shared_card_db;
+use crate::support::{left_the_game, shared_card_db};
 use engine::game::casting::spell_objects_available_to_cast;
 use engine::game::combat::AttackTarget;
 use engine::game::engine::{apply_with_rejection, select_priority_passing_mode};
@@ -399,7 +399,7 @@ fn eliminated_players_hidden_cards_stay_unnamed() {
     let result = runner.act(GameAction::Concede { player_id: P2 }).unwrap();
 
     for id in [hand, library] {
-        assert_eq!(runner.state().objects[&id].zone, Zone::Exile);
+        assert!(left_the_game(runner.state(), id));
     }
     let entries = &result.log_entries;
     assert!(entries.iter().any(|entry| is_move_line(

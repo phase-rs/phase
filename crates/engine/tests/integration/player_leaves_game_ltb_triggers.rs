@@ -6,10 +6,10 @@
 
 use engine::game::combat::AttackTarget;
 use engine::game::game_object::{AttachTarget, PhaseOutCause, PhaseStatus};
+use engine::game::period_batch::apply_command;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::triggers::drain_order_triggers_with_identity;
-use engine::game::zones::apply_resolved_zone_change;
 use engine::types::ability::{
     DelayedTriggerCondition, DelayedTriggerLifetime, Effect, QuantityExpr, ResolvedAbility,
     TargetFilter,
@@ -20,10 +20,10 @@ use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
-use engine::types::resolved_commands::{ResolvedRulesCommand, ResolvedZoneChangeCommand};
+use engine::types::resolved_commands::ResolvedRulesCommand;
 use engine::types::zones::Zone;
 
-use crate::support::shared_card_db;
+use crate::support::{left_the_game, shared_card_db};
 
 const P2: PlayerId = PlayerId(2);
 
@@ -237,7 +237,7 @@ fn concession_triggers_leaves_the_battlefield_but_not_exile_for_owned_permanents
         .runner
         .act(GameAction::Concede { player_id: P2 })
         .expect("P2 concedes");
-    assert_eq!(zone(&board.runner, board.owned_bear), Zone::Exile);
+    assert!(left_the_game(board.runner.state(), board.owned_bear));
     assert_eq!(zone(&board.runner, board.borrowed_bear), Zone::Exile);
 
     drive_trigger_prompts(&mut board.runner);
@@ -314,7 +314,7 @@ fn concession_that_ends_the_game_puts_no_trigger_on_the_stack() {
         WaitingFor::GameOver { winner: Some(P0) }
     );
     // Reach guard: the bear left the battlefield with its owner.
-    assert_eq!(zone(&runner, bear), Zone::Exile);
+    assert!(left_the_game(runner.state(), bear));
     assert!(runner.state().stack.is_empty());
     assert!(runner.state().deferred_triggers.is_empty());
     assert_eq!(
@@ -368,7 +368,7 @@ fn concession_with_a_phased_out_permanent_triggers_nothing_for_it() {
     runner
         .act(GameAction::Concede { player_id: P2 })
         .expect("P2 concedes");
-    assert_eq!(zone(&runner, owned_bear), Zone::Exile);
+    assert!(left_the_game(runner.state(), owned_bear));
 
     drive_trigger_prompts(&mut runner);
     assert_eq!(
@@ -422,7 +422,7 @@ fn assert_departing_observer_sees_the_others(departure: Departure) {
     };
     runner.act(action).expect("P2 leaves the game");
     assert!(runner.state().players[2].is_eliminated);
-    assert_eq!(zone(&runner, borrowed_demon), Zone::Exile);
+    assert!(left_the_game(runner.state(), borrowed_demon));
     assert_ne!(
         runner.state().waiting_for.acting_player(),
         Some(P2),
@@ -531,6 +531,7 @@ fn losing_to_zero_life_delayed_abilities_read_the_departure_as_leaving_the_game(
 /// replay of the concession installs the same records as live play: `LeftGame`
 /// for a phased-in permanent, `LeftGamePhasedOut` for a phased-out one, and
 /// `Moved` for the permanent the leaver controlled but didn't own (it is exiled).
+/// It also records that the owned ones are then no longer in the game (CR 400.11).
 ///
 /// REVERT-FAILING: stamping the departure after the move journals it leaves the
 /// recorded commands, and so the replayed records, at `Moved`.
@@ -560,23 +561,31 @@ fn concession_journal_records_and_replays_the_departure() {
         .act(GameAction::Concede { player_id: P2 })
         .expect("P2 concedes");
 
-    let commands: Vec<ResolvedZoneChangeCommand> = runner
+    let commands: Vec<ResolvedRulesCommand> = runner
         .state()
         .resolved_rules_journal
         .entries_since(journal_start)
         .into_iter()
         .map(std::sync::Arc::unwrap_or_clone)
         .filter_map(|entry| match entry.command {
-            Some(ResolvedRulesCommand::ZoneChange(command)) => Some(*command),
+            Some(
+                command @ (ResolvedRulesCommand::ZoneChange(_)
+                | ResolvedRulesCommand::ObjectCease(_)),
+            ) => Some(command),
             _ => None,
         })
         .collect();
     let mut replayed = before.clone();
     for command in &commands {
         let wire = serde_json::to_string(command).expect("the command serializes");
-        let decoded: ResolvedZoneChangeCommand =
+        let command: ResolvedRulesCommand =
             serde_json::from_str(&wire).expect("the command deserializes");
-        apply_resolved_zone_change(&mut replayed, &decoded).expect("the command replays");
+        apply_command(&mut replayed, &command).expect("the command replays");
+    }
+    for state in [runner.state(), &replayed] {
+        assert!(left_the_game(state, phased_in));
+        assert!(left_the_game(state, phased_out));
+        assert_eq!(state.objects[&borrowed].zone, Zone::Exile);
     }
 
     for (id, expected) in [
@@ -658,7 +667,7 @@ fn concession_after_stealing_an_observer_retires_the_stolen_observers_trigger() 
     runner
         .act(GameAction::Concede { player_id: P2 })
         .expect("P2 concedes");
-    assert_eq!(zone(&runner, bear), Zone::Exile);
+    assert!(left_the_game(runner.state(), bear));
     assert_eq!(
         runner.state().objects[&stolen_demon].controller,
         P0,
@@ -708,7 +717,7 @@ fn concession_monarch_observer_that_left_with_its_owner_does_not_trigger() {
         .expect("P2 concedes");
     // Reach guard: the monarchy passed to P0 and the watcher left the game.
     assert_eq!(runner.state().monarch, Some(P0));
-    assert_eq!(zone(&runner, watcher), Zone::Exile);
+    assert!(left_the_game(runner.state(), watcher));
 
     drive_trigger_prompts(&mut runner);
     assert_eq!(
@@ -809,7 +818,7 @@ fn concession_with_a_paused_spell_does_not_exile_it() {
     runner
         .act(GameAction::Concede { player_id: P0 })
         .expect("P0 concedes");
-    assert_eq!(zone(&runner, mercy), Zone::Exile);
+    assert!(left_the_game(runner.state(), mercy));
     assert_eq!(zone(&runner, borrowed), Zone::Exile);
 
     // CR 608.2m + CR 800.4g + CR 800.4h: the started resolution finishes. The
@@ -899,7 +908,7 @@ fn assert_stolen_equipment_unattach_retired(loss: Loss) {
     assert!(runner.state().stack.is_empty());
 
     lose_the_game(&mut runner, &[P2], loss);
-    assert_eq!(zone(&runner, bear), Zone::Exile);
+    assert!(left_the_game(runner.state(), bear));
     assert_eq!(
         runner.state().objects[&wargear].attached_to,
         None,
@@ -1045,7 +1054,7 @@ fn assert_stolen_observer_retired(loss: Loss) {
     lose_the_game(&mut board.runner, &[P2], loss);
     let runner = &mut board.runner;
     assert!(runner.state().players[2].is_eliminated, "{loss:?}");
-    assert_eq!(zone(runner, board.bears[0]), Zone::Exile, "{loss:?}");
+    assert!(left_the_game(runner.state(), board.bears[0]), "{loss:?}");
     assert_eq!(
         runner.state().objects[&board.stolen_demon].controller,
         P0,
@@ -1167,7 +1176,7 @@ fn combat_damage_loss_after_stealing_an_observer_retires_the_stolen_observers_tr
         }
     }
     assert!(runner.state().players[1].is_eliminated);
-    assert_eq!(zone(&runner, bear), Zone::Exile);
+    assert!(left_the_game(runner.state(), bear));
     assert_eq!(runner.state().objects[&stolen_demon].controller, P0);
     drive_trigger_prompts(&mut runner);
     assert_eq!(
@@ -1225,7 +1234,7 @@ fn losing_at_a_prompt_with_nothing_to_resume_puts_the_departure_triggers_on_the_
         "#962 safety net: P1's CR 704.5a loss applied at Ad Nauseam's repeat prompt: {:?}",
         runner.state().waiting_for
     );
-    assert_eq!(zone(&runner, bears), Zone::Exile);
+    assert!(left_the_game(runner.state(), bears));
     assert!(
         runner.state().deferred_triggers.is_empty(),
         "the departure's triggers are not left waiting"
@@ -1259,7 +1268,7 @@ fn debug_state_based_actions_collect_a_departure_once_and_retire_the_stolen_obse
         ))
         .expect("the debug state-based-action check runs");
     assert!(runner.state().players[2].is_eliminated);
-    assert_eq!(zone(runner, board.bears[0]), Zone::Exile);
+    assert!(left_the_game(runner.state(), board.bears[0]));
     drive_trigger_prompts(runner);
     assert_eq!(
         triggers_from(runner, board.unstolen_demon),
@@ -1310,7 +1319,7 @@ fn a_loss_and_a_death_in_one_state_based_action_event_trigger_one_or_more_once()
             .expect("priority passes while Earthquake resolves");
     }
     assert!(runner.state().players[1].is_eliminated);
-    assert_eq!(zone(&runner, dreadmaw), Zone::Exile);
+    assert!(left_the_game(runner.state(), dreadmaw));
     assert_eq!(zone(&runner, bears), Zone::Graveyard);
     assert_eq!(zone(&runner, imp), Zone::Battlefield);
     let imp_triggers = |runner: &GameRunner| {
@@ -1604,14 +1613,11 @@ fn diviner_triggers_after_a_concession_mid_rise(
         Zone::Graveyard,
     );
     assert_eq!(zone(&runner, rise), Zone::Graveyard);
-    assert_eq!(
-        zone(&runner, diviner),
-        if diviner_owner == P2 {
-            Zone::Exile
-        } else {
-            Zone::Battlefield
-        }
-    );
+    if diviner_owner == P2 {
+        assert!(left_the_game(runner.state(), diviner));
+    } else {
+        assert_eq!(zone(&runner, diviner), Zone::Battlefield);
+    }
     // CR 800.4a: P2's own Hushbringer leaves; the borrowed one returns to
     // P0's control without leaving the battlefield.
     if let Some(hushbringer) = hushbringer {
@@ -1619,7 +1625,7 @@ fn diviner_triggers_after_a_concession_mid_rise(
             assert_eq!(zone(&runner, hushbringer), Zone::Battlefield);
             assert_eq!(runner.state().objects[&hushbringer].controller, P0);
         } else {
-            assert_eq!(zone(&runner, hushbringer), Zone::Exile);
+            assert!(left_the_game(runner.state(), hushbringer));
         }
     }
 
@@ -2482,23 +2488,24 @@ fn vampire_triggers_after_a_concession_mid_tooth_and_nail(
         "the Metamorph enters as a noncreature artifact"
     );
     assert_eq!(zone(&runner, tooth_and_nail), Zone::Graveyard);
-    // CR 800.4a: P2's cards leave the game, and the Hushbringer they
-    // reanimated, if any, is exiled because they still control it.
+    // CR 800.4a: P2's cards leave the game, and the Hushbringer P0 owns and
+    // they reanimated, if any, is exiled because they still control it.
     if let Some(hushbringer) = suppressor {
-        assert_eq!(zone(&runner, hushbringer), Zone::Exile);
-        assert_eq!(
-            runner.state().objects[&hushbringer].owner,
-            suppressor_owner.unwrap()
-        );
-    }
-    assert_eq!(
-        zone(&runner, vampire),
-        if vampire_owner == P2 {
-            Zone::Exile
+        if suppressor_owner == Some(P2) {
+            assert!(left_the_game(runner.state(), hushbringer));
         } else {
-            Zone::Battlefield
+            assert_eq!(zone(&runner, hushbringer), Zone::Exile);
+            assert_eq!(
+                runner.state().objects[&hushbringer].owner,
+                suppressor_owner.unwrap()
+            );
         }
-    );
+    }
+    if vampire_owner == P2 {
+        assert!(left_the_game(runner.state(), vampire));
+    } else {
+        assert_eq!(zone(&runner, vampire), Zone::Battlefield);
+    }
     let hand_before = runner.state().players[0].hand.len();
     let count = count_and_resolve_entry_triggers(&mut runner, vampire);
     assert_eq!(runner.state().players[0].hand.len(), hand_before + count);

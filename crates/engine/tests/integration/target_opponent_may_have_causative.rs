@@ -52,7 +52,7 @@ use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
-use crate::support::shared_card_db;
+use crate::support::{left_the_game, shared_card_db};
 
 const P2: PlayerId = PlayerId(2);
 
@@ -1527,7 +1527,7 @@ fn rakdos_end_step_stale_acceptance_after_a_concession_sacrifices_nothing_and_dr
         "two players remain, so the game is not over"
     );
     assert!(
-        !state.battlefield.contains(&audience) && state.exile.contains(&audience),
+        left_the_game(state, audience),
         "CR 800.4a: P2's Captive Audience leaves the game even though P1 controlled it"
     );
     assert!(
@@ -1841,8 +1841,7 @@ fn sacrifice_picker_concession(
     assert!(state.game_end.is_none(), "P0 and P1 are still in the game");
     for id in departing_objects {
         // CR 800.4a: these leave the game with their owner, not by sacrifice.
-        // The engine models that removal using its exile zone.
-        assert!(!state.battlefield.contains(id) && state.exile.contains(id));
+        assert!(left_the_game(state, *id));
     }
     assert!(!result.events.iter().any(|event| matches!(
         event, GameEvent::PermanentSacrificed { object_id, .. } if candidates.contains(object_id)

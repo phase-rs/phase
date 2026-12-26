@@ -27,8 +27,9 @@ use crate::types::casting_costs::{
 use crate::types::counter::CounterType;
 use crate::types::events::{ActivatedAbilityKind, BoundActivationCost, GameEvent};
 use crate::types::game_state::{
-    AbilityActivationRecord, ActivationPhyrexianIntent, ActivationShardChoice,
-    ActivationTargetFact, LKISnapshot, ShardChoice, TransientContinuousEffect,
+    AbandonedCast, AbandonedCastDebt, AbilityActivationRecord, ActivationPhyrexianIntent,
+    ActivationShardChoice, ActivationTargetFact, LKISnapshot, ShardChoice,
+    TransientContinuousEffect,
 };
 use crate::types::game_state::{
     ActivationResidual, ActivationTargetSelection, AlternativeAdditionalCostDescription,
@@ -20387,6 +20388,62 @@ pub(crate) fn priority_announcement_in_flight_recipient(state: &GameState) -> Op
     state
         .announcement_in_flight_recipient()
         .filter(|_| !announcement_resolution_live(state, &state.waiting_for))
+}
+
+/// CR 601.2 + CR 608.2g: the cast under way, wherever its [`PendingCast`] is parked, or whose
+/// face its caster is still choosing, with what it owes if its card leaves the game before it is
+/// made. Taken by value, because the receipt of an offered card lies on the card itself.
+pub(crate) fn cast_under_way(state: &GameState) -> Option<AbandonedCast> {
+    let pending = state
+        .live_pending_cast_owners()
+        .into_iter()
+        .find_map(|owner| state.pending_cast_at(owner));
+    let (caster, card, offer) = match pending {
+        Some(pending) => {
+            if pending.activation_ability_index.is_some() {
+                return None;
+            }
+            let caster = pending.ability.controller;
+            let offer = pending.casting_permission_index.and_then(|index| {
+                resolution_cast_cleanup(state, caster, pending.object_id, pending.card_id, index)
+                    .ok()
+                    .flatten()
+            });
+            (caster, pending.object_id, offer)
+        }
+        None => {
+            let (caster, card) = state.waiting_for.unannounced_play()?;
+            let card_id = state.objects.get(&card)?.card_id;
+            let offer = current_resolution_cast_permission_index(state, caster, card, card_id)
+                .and_then(|index| {
+                    resolution_cast_cleanup(state, caster, card, card_id, index)
+                        .ok()
+                        .flatten()
+                });
+            (caster, card, offer)
+        }
+    };
+    Some(AbandonedCast {
+        caster,
+        card,
+        owed: offer.map_or(AbandonedCastDebt::Priority, |cleanup| {
+            AbandonedCastDebt::Offer(Box::new(cleanup.clone()))
+        }),
+    })
+}
+
+/// CR 117.3c: who has priority again if a departure ends the play under way:
+/// the announcer of an in-flight announcement, or the player still choosing how
+/// to play a card from priority ([`WaitingFor::unannounced_play`]). `None` for a
+/// play a resolving effect told them to make (CR 608.2g).
+pub(crate) fn interrupted_play_recipient(state: &GameState) -> Option<PlayerId> {
+    priority_announcement_in_flight_recipient(state).or_else(|| {
+        state
+            .waiting_for
+            .unannounced_play()
+            .filter(|_| !announcement_resolution_live(state, &state.waiting_for))
+            .map(|(player, _)| player)
+    })
 }
 
 /// Consume exactly the resolution-owned permission that authenticated a

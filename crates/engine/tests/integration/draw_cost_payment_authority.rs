@@ -37,6 +37,8 @@ use engine::types::replacements::ReplacementEvent;
 use engine::types::resolved_commands::{ResolvedPromptTransition, ResolvedRulesCommand};
 use engine::types::zones::Zone;
 
+use crate::support::left_the_game;
+
 /// Alms Collector, verbatim Oracle text: an instruction-level CR 121.2a
 /// replacement that applies only to an instruction to draw two or more cards.
 const ALMS_COLLECTOR_ORACLE: &str = "Flash\nIf an opponent would draw two or more cards, \
@@ -3719,7 +3721,7 @@ fn assert_tap_prompt_was_rederived(runner: &GameRunner, lent: ObjectId, own: Obj
         panic!("leg 2 still asks: {:?}", state.waiting_for);
     };
     assert_eq!(choices, &vec![own], "only P0's own creature is listed");
-    assert_ne!(state.objects[&lent].zone, Zone::Battlefield);
+    assert!(left_the_game(state, lent));
     let mut restored = checked_round_trip(state).expect("the re-derived prompt restores");
     apply(
         &mut restored,
