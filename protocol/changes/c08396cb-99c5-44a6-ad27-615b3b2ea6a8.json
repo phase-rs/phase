@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "draft",
+    "full"
+  ],
+  "reason": "DraftCardInstance carries engine-owned land_kind (CR 205.4c) so P2P guests and offline workspaces classify drafted basic lands before loading card data"
+}
