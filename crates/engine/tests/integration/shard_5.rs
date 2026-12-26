@@ -7,6 +7,10 @@
 // The auto-trait (`Send`) proof for the im-backed `GameState` exceeds the default
 // recursion limit of 128 (a future-incompatibility error on newer toolchains).
 #![recursion_limit = "512"]
+// Debug builds of these tests allocate stack frames above clippy's 512 KB
+// `large_unopt_stack_frames` default. Test threads run with RUST_MIN_STACK = 16 MiB
+// (.cargo/config.toml).
+#![allow(clippy::large_unopt_stack_frames)]
 
 pub mod support;
 
@@ -178,6 +182,7 @@ mod shiko_reflexive_copy_draw_1370;
 mod shilgengar_return_each_to_battlefield;
 mod shinryu_chosen_player_loses_game_9768;
 mod shirei_still_source_delayed_return;
+mod short_graveyard_exile_option;
 mod showdown_of_the_skalds_chapter_spell_watch;
 mod shuffle_that_pile_manifest;
 mod shuffle_them_into_libraries;
@@ -225,6 +230,7 @@ mod speed_maxspeed_recursion;
 mod spell_being_cast_cost_fodder;
 mod spell_controller_is_derived;
 mod spell_copula_gate;
+mod spell_cost_and_cant_be_countered;
 mod spell_entry_triggers;
 mod spell_queller_ltb_owner_cast;
 mod spell_resolution_child_boundary;
@@ -259,6 +265,7 @@ mod stack_object_keyword_grants;
 mod stack_run_pause_projection;
 mod stack_session_batch_authority;
 mod stack_target_display_current;
+mod staged_attack_concession_auto_pass;
 mod staged_replacement_scheduler;
 mod stargaze_dynamic_keep;
 mod starting_intensity_keyword;
@@ -281,6 +288,7 @@ mod steadfast_armasaur_lki_toughness;
 mod steelform_sliver_toughness_anthem;
 mod steward_of_the_harvest;
 mod stolen_goodies_zero_targets;
+mod stored_face_cleanup_replay;
 mod strago_cast_this_way_rider;
 mod strefan_maurer_progenitor;
 mod strider_ranger_of_the_north;
@@ -433,6 +441,7 @@ mod toy_boat_say_quickly;
 mod tracked_set_anaphor_quantity_binds;
 mod tracked_set_anaphor_source;
 mod tracked_set_member_resolution_pick;
+mod tracked_set_nested_consumers;
 mod tracked_set_zone_scan_merged;
 mod trample_lethal_assigned_this_step;
 mod traveling_chocobo_entrant_scope_doubling;
@@ -468,6 +477,7 @@ mod two_headed_giant_ally_declare_attackers;
 mod two_headed_giant_ally_sickness;
 mod two_headed_giant_combined_block;
 mod two_headed_giant_teammate_priority;
+mod two_headed_giant_your_turn;
 mod type_phrase_union_rows;
 mod typed_graveyard_exile_x_cost;
 mod typed_per_player_zone_choice;
@@ -482,12 +492,14 @@ mod ulalek_bulk_copy;
 mod uldaros_theorix;
 mod ultimate_magic_meteor_per_opponent_destroy;
 mod ultimate_nullification;
+mod ultimecia_transform_extra_turn;
 mod umbra_mystic_grants_umbra_armor;
 mod umbra_stalker_graveyard_chroma_4066;
 mod umbris_fear_manifest;
 mod un_card_actions;
 mod unbound_flourishing;
 mod undead_alchemist_combat_damage_to_mill;
+mod undurated_characteristic_change_persists;
 mod undying_malice_edict_sacrifice_5942;
 mod unexpected_request_delayed_unattach;
 mod unfinished_business_attach_host;
@@ -495,6 +507,7 @@ mod unholy_citadel_legendary_color_banding_grant;
 mod unique_player_property_leader_condition;
 mod unless_cost_zero_is_acknowledged;
 mod unless_pay_routes_through_authority;
+mod unless_payer_is_ability_controller;
 mod unless_payment_kind;
 mod unlicensed_hearse_linked_exile;
 mod unmaterialized_lki_serialization;
@@ -540,6 +553,7 @@ mod vohar_discard_drain;
 mod voice_of_many_comparative_for_each;
 mod volatile_fault_that_player_search;
 mod vorinclex_loyalty_actor_scope;
+mod vote_departure_reconciliation;
 mod vote_outcome_prompt_suspension;
 mod vraska_betrayals_sting;
 mod waiting_for_actor_authority_census;

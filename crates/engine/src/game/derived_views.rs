@@ -5668,7 +5668,7 @@ struct StackRowSource {
 /// Mirrors image identity precedence without looking up the creator. Emblems without their
 /// own printed identity use captured provenance, including authoritative absence. Ordinary
 /// nameless sources (face-down objects and uncast Rooms) disclose no printing.
-fn live_source_printing(object: &GameObject) -> DisplayOnly<Option<SharedPrinting>> {
+pub(super) fn live_source_printing(object: &GameObject) -> DisplayOnly<Option<SharedPrinting>> {
     if object.name.is_empty() {
         DisplayOnly::default()
     } else if object.printed_ref.is_none() && object.is_emblem {
@@ -5683,7 +5683,7 @@ fn live_source_printing(object: &GameObject) -> DisplayOnly<Option<SharedPrintin
 }
 
 /// Uses the same own-card / captured-emblem authority as `live_source_printing`.
-fn live_source_printed_ref(object: &GameObject) -> Option<&PrintedCardRef> {
+pub(super) fn live_source_printed_ref(object: &GameObject) -> Option<&PrintedCardRef> {
     if object.printed_ref.is_none() && object.is_emblem {
         object.emblem_source.as_ref()?.printed_ref.as_ref()
     } else {
@@ -13494,6 +13494,9 @@ mod tests {
         let declare_window = || WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: Vec::new(),
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: Vec::new(),
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),

@@ -362,7 +362,8 @@ fn damage_route_evidence() {
                 filter: TargetFilter::Any,
                 instance: None,
                 payment_start: None,
-                origin: Origin::Other
+                origin: Origin::Other,
+                completed_action: None,
             })
     );
     veto!(p, p.unpaid_replicate_energy = 1);

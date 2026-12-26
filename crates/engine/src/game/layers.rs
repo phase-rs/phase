@@ -60,8 +60,8 @@ use crate::types::card_type::{
 use crate::types::counter::{has_positive_counters, CounterType};
 use crate::types::events::ActivatedAbilityKind;
 use crate::types::game_state::{
-    CopiedCardData, DayNight, GameState, LayersDirty, StaticGateKey, TransientContinuousEffect,
-    TransientContinuousEffectBindings,
+    CopiedCardData, DayNight, GameState, LayersDirty, StaticGateKey, StoredFaceCleanupRules,
+    TransientContinuousEffect, TransientContinuousEffectBindings,
 };
 use crate::types::identifiers::{ExtraTurnId, ObjectId, ObjectIncarnationRef};
 use crate::types::keywords::{Keyword, ProtectionTarget};
@@ -698,8 +698,9 @@ impl PermissionSeam {
 /// `Controller` and `AnyTurn` are the two
 /// `oracle_nom::duration::step_deadline_scope` emits from Oracle text.
 /// `SpecificPlayer` names its player outright and so needs no keying; its only
-/// producer is `effects::force_attack`, which builds no permissions, so that
-/// arm is written for the shape rather than for a card. The rest are
+/// producer is `effects::force_attack::lower_target_scoped_duration`, whose
+/// callers install continuous effects and no permissions, so that arm is
+/// written for the shape rather than for a card. The rest are
 /// target/recipient-relative, resolved where the effect is installed and never
 /// at a turn boundary.
 fn permission_scope_is_keyable(scope: &PlayerScope) -> bool {
@@ -1096,35 +1097,39 @@ pub fn prune_until_next_turn_effects(state: &mut GameState, active_player: Playe
 /// `prune_until_next_end_step_effects` / `prune_until_next_upkeep_effects`.
 pub fn prune_controller_untap_step_effects(state: &mut GameState, active_player: PlayerId) {
     state.retire_and_journal_continuous_effects(|state, e| {
-        if matches!(
-            e.duration,
-            Duration::UntilNextStepOf {
-                step: Phase::Untap,
-                player: PlayerScope::AnyTurn
-            }
-        ) {
-            return true;
-        }
-        if !matches!(
-            e.duration,
-            Duration::UntilNextStepOf {
-                step: Phase::Untap,
-                player: PlayerScope::Controller
-            }
-        ) {
+        let Duration::UntilNextStepOf {
+            step: Phase::Untap,
+            player,
+        } = &e.duration
+        else {
             return false;
-        }
-        // The effect applies to specific objects — it ends when the affected
-        // object is controlled by the active player (whose untap step is happening).
-        match &e.affected {
-            TargetFilter::SpecificObject { id } => state
-                .objects
-                .get(id)
-                .is_some_and(|obj| obj.controller == active_player),
-            // CR 109.5 + CR 611.2a: A filter-scoped restriction such as
-            // "Lands you control don't untap during your next untap step"
-            // expires after the resolving spell controller's next untap.
-            _ => e.controller == active_player,
+        };
+        match player {
+            PlayerScope::AnyTurn => true,
+            // CR 611.2a: a declared player's untap step ("creatures and lands
+            // target opponent controls don't untap during their next untap
+            // step"), bound to that player as the effect was installed.
+            PlayerScope::SpecificPlayer { id } => *id == active_player,
+            // The effect applies to specific objects — it ends when the affected
+            // object is controlled by the active player (whose untap step is happening).
+            PlayerScope::Controller => match &e.affected {
+                TargetFilter::SpecificObject { id } => state
+                    .objects
+                    .get(id)
+                    .is_some_and(|obj| obj.controller == active_player),
+                // CR 109.5 + CR 611.2a: A filter-scoped restriction such as
+                // "Lands you control don't untap during your next untap step"
+                // expires after the resolving spell controller's next untap.
+                _ => e.controller == active_player,
+            },
+            PlayerScope::ScopedPlayer
+            | PlayerScope::Target
+            | PlayerScope::Opponent { .. }
+            | PlayerScope::AllPlayers { .. }
+            | PlayerScope::RecipientController
+            | PlayerScope::DefendingPlayer { .. }
+            | PlayerScope::ParentObjectTarget { .. }
+            | PlayerScope::SourceChosenPlayer => false,
         }
     });
 }
@@ -1382,7 +1387,11 @@ pub fn prune_affected_object_left_effects(state: &mut GameState, departed_id: Ob
 
 /// CR 611.2b + CR 613.1b: a control swap of the captured source ends the
 /// can't-untap continuous effect permanently; remove the gated def from
-/// base+live so a later swap-back cannot revive it. Runs inside
+/// base+live and from the stored face so a later swap-back cannot revive it
+/// (CR 611.2a; a transformed permanent is the same object, CR 712.18, so its
+/// lock can be in the face that is not up). A replay whose
+/// `StoredFaceCleanupRules` predates the stored-face format keeps the stored
+/// face as it was. Runs inside
 /// `evaluate_layers` after the Layer-2 control board is finalized.
 ///
 /// Read/mutate split: the read pass borrows `&state` to consult the shared gate
@@ -1395,6 +1404,7 @@ pub(crate) fn prune_lapsed_controller_controls_source(state: &mut GameState) {
 
     let mut lapsed: HashSet<(ObjectId, PlayerId)> = HashSet::new();
     let mut hosts: Vec<ObjectId> = Vec::new();
+    let stored_face_cleanup = state.stored_face_cleanup_rules;
 
     // READ pass.
     for (host_id, obj) in state.objects.iter() {
@@ -1413,6 +1423,13 @@ pub(crate) fn prune_lapsed_controller_controls_source(state: &mut GameState) {
         };
         obj.replacement_definitions.iter_all().for_each(&mut scan);
         obj.base_replacement_definitions.iter().for_each(&mut scan);
+        match (stored_face_cleanup, obj.back_face.as_ref()) {
+            (StoredFaceCleanupRules::EndsWithObject, Some(face)) => {
+                face.replacement_definitions.iter_all().for_each(&mut scan);
+            }
+            (StoredFaceCleanupRules::EndsWithObject, None)
+            | (StoredFaceCleanupRules::StaysInStoredFace, _) => {}
+        }
         if host_has_lapsed {
             hosts.push(*host_id);
         }
@@ -1435,14 +1452,23 @@ pub(crate) fn prune_lapsed_controller_controls_source(state: &mut GameState) {
             obj.replacement_definitions.retain(|d| !is_lapsed(d));
             std::sync::Arc::make_mut(&mut obj.base_replacement_definitions)
                 .retain(|d| !is_lapsed(d));
+            match stored_face_cleanup {
+                StoredFaceCleanupRules::EndsWithObject => {
+                    if let Some(face) = obj.back_face.as_mut() {
+                        face.replacement_definitions.retain(|d| !is_lapsed(d));
+                    }
+                }
+                StoredFaceCleanupRules::StaysInStoredFace => {}
+            }
         }
     }
 }
 
 /// CR 611.2b + CR 400.7: the captured source leaving play, OR the host leaving
 /// and re-entering as a new object (same storage ObjectId), ends the can't-untap
-/// continuous effect permanently — drop the gated def from base+live so it
-/// cannot revive on a same-ObjectId re-entry. The same host-left arm also drops
+/// continuous effect permanently — drop the gated def from base+live and from
+/// the stored face so it cannot revive on a same-ObjectId re-entry. The same
+/// host-left arm also drops
 /// the turn-bound die-exile rider and the host-lifetime exile rider
 /// (`UntilHostLeavesPlay`, CR 702.84a): a base-installed rider must NOT revive
 /// when the object re-enters as a new CR 400.7 object reusing the same storage
@@ -1455,6 +1481,12 @@ pub(crate) fn prune_lapsed_controller_controls_source(state: &mut GameState) {
 /// `source == departed_id`, OR case (c) the holding object's own id ==
 /// `departed_id` (host left and may re-enter as a new CR 400.7 object reusing the
 /// same storage key).
+///
+/// `back_face` is swept too, unless the replay's `StoredFaceCleanupRules` predates the
+/// stored-face clean-up format. The engine restores the destination-zone characteristics
+/// before this sweep, which can move the old battlefield face into storage, so an effect
+/// installed on it is in the stored face by now and would come back when the new object
+/// turns over. CR 712.8a and CR 710.4 describe the card after departure.
 pub(crate) fn prune_controller_controls_source_on_leave(
     state: &mut GameState,
     departed_id: ObjectId,
@@ -1485,6 +1517,7 @@ pub(crate) fn prune_controller_controls_source_on_leave(
             || (host_left && is_runtime_target_die_exile_replacement(def))
             || (host_left && is_runtime_host_lifetime_replacement(def))
     };
+    let stored_face_cleanup = state.stored_face_cleanup_rules;
     state.objects.update_where(
         |host_id, obj| {
             let host_left = *host_id == departed_id;
@@ -1495,6 +1528,16 @@ pub(crate) fn prune_controller_controls_source_on_leave(
                     .base_replacement_definitions
                     .iter()
                     .any(|d| drop(host_left, d))
+                || (match stored_face_cleanup {
+                    StoredFaceCleanupRules::EndsWithObject => {
+                        obj.back_face.as_ref().is_some_and(|face| {
+                            face.replacement_definitions
+                                .iter_all()
+                                .any(|d| drop(host_left, d))
+                        })
+                    }
+                    StoredFaceCleanupRules::StaysInStoredFace => false,
+                })
         },
         |host_id, obj| {
             let host_left = *host_id == departed_id;
@@ -1505,6 +1548,16 @@ pub(crate) fn prune_controller_controls_source_on_leave(
             if obj.base_replacement_definitions.iter().any(drop) {
                 std::sync::Arc::make_mut(&mut obj.base_replacement_definitions)
                     .retain(|d| !drop(d));
+            }
+            match stored_face_cleanup {
+                StoredFaceCleanupRules::EndsWithObject => {
+                    if let Some(face) = obj.back_face.as_mut() {
+                        let before_stored = face.replacement_definitions.len();
+                        face.replacement_definitions.retain(|d| !drop(d));
+                        changed |= face.replacement_definitions.len() != before_stored;
+                    }
+                }
+                StoredFaceCleanupRules::StaysInStoredFace => {}
             }
             if obj.replacement_definitions.len() != before_live
                 || obj.base_replacement_definitions.len() != before_base
@@ -42600,6 +42653,7 @@ mod object_sweep_sharing_tests {
         departed_id: ObjectId,
     ) {
         let mut changed = false;
+        let stored_face_cleanup = state.stored_face_cleanup_rules;
         for (host_id, obj) in state.objects.iter_mut() {
             let host_left = *host_id == departed_id;
             let is_lapsed = |def: &ReplacementDefinition| {
@@ -42623,6 +42677,16 @@ mod object_sweep_sharing_tests {
             let before_base = obj.base_replacement_definitions.len();
             if obj.base_replacement_definitions.iter().any(drop) {
                 Arc::make_mut(&mut obj.base_replacement_definitions).retain(|d| !drop(d));
+            }
+            match stored_face_cleanup {
+                StoredFaceCleanupRules::EndsWithObject => {
+                    if let Some(face) = obj.back_face.as_mut() {
+                        let before_stored = face.replacement_definitions.len();
+                        face.replacement_definitions.retain(|d| !drop(d));
+                        changed |= face.replacement_definitions.len() != before_stored;
+                    }
+                }
+                StoredFaceCleanupRules::StaysInStoredFace => {}
             }
             if obj.replacement_definitions.len() != before_live
                 || obj.base_replacement_definitions.len() != before_base
@@ -42691,8 +42755,70 @@ mod object_sweep_sharing_tests {
         assert_eq!(after.layers_dirty, LayersDirty::Full);
     }
 
+    /// The object's own face as its stored face, with one more replacement in it.
+    fn store_face_with(object: &mut GameObject, def: ReplacementDefinition) {
+        let mut face = crate::game::printed_cards::snapshot_object_base_face(object);
+        face.replacement_definitions.push(def);
+        object.back_face = Some(face);
+    }
+
+    fn stored_replacements(state: &GameState, id: ObjectId) -> Vec<ReplacementDefinition> {
+        let face = state.objects[&id]
+            .back_face
+            .as_ref()
+            .expect("a stored face");
+        face.replacement_definitions.iter_all().cloned().collect()
+    }
+
+    /// CR 400.7: what an effect put on the face that is now stored ends when the host
+    /// leaves: the lock, and the exile clause of CR 702.84a. A replacement without either
+    /// mark, as a printed one is, stays with its face.
+    #[test]
+    fn controls_source_prune_cleans_the_stored_face_of_the_departed_host() {
+        for rider in [
+            controls_source(ObjectId(999)),
+            ReplacementDefinition::new(ReplacementEvent::Moved)
+                .expiry(RestrictionExpiry::UntilHostLeavesPlay),
+        ] {
+            let (mut state, ids) = controls_source_fixture();
+            let departed = ids[4];
+            let printed = ReplacementDefinition::new(ReplacementEvent::Moved);
+            let host = object_mut(&mut state, departed);
+            store_face_with(host, printed.clone());
+            let face = host.back_face.as_mut().unwrap();
+            face.replacement_definitions.push(rider.clone());
+            store_face_with(object_mut(&mut state, ids[1]), rider.clone());
+
+            let (_, after) = run_sweep_targeting(state, departed, |state| {
+                prune_controller_controls_source_on_leave(state, departed)
+            });
+            assert_eq!(stored_replacements(&after, departed), [printed]);
+            assert_eq!(stored_replacements(&after, ids[1]), [rider]);
+            assert_eq!(after.layers_dirty, LayersDirty::Full);
+        }
+    }
+
+    /// CR 611.2b: a lock in the stored face of a permanent that stays ends when its source
+    /// leaves; a lock with another source stays.
+    #[test]
+    fn controls_source_prune_cleans_a_stored_face_when_the_source_leaves() {
+        let (mut state, ids) = controls_source_fixture();
+        let departed = ids[4];
+        store_face_with(object_mut(&mut state, ids[0]), controls_source(departed));
+        store_face_with(object_mut(&mut state, ids[2]), controls_source(ids[3]));
+        let (_, after) = run_sweep_targeting(state, ids[0], |state| {
+            prune_controller_controls_source_on_leave(state, departed)
+        });
+        assert_eq!(stored_replacements(&after, ids[0]), []);
+        assert_eq!(
+            stored_replacements(&after, ids[2]),
+            [controls_source(ids[3])]
+        );
+    }
+
     /// Reference equality, with one object per disjunct of the guard (lapsed
-    /// definition only in the live list; only in the base list), the
+    /// definition only in the live list; only in the base list; only in the
+    /// stored face), the
     /// departing host's own host-lifetime rider, and an unrelated holder.
     /// `layers_dirty` is `serde(skip)`, so it is compared separately, for a
     /// changed and a no-op fixture.
@@ -42715,9 +42841,10 @@ mod object_sweep_sharing_tests {
             .push(host_rider.clone());
         Arc::make_mut(&mut object_mut(&mut state, departed).base_replacement_definitions)
             .push(host_rider);
+        store_face_with(object_mut(&mut state, ids[3]), controls_source(departed));
         let (actual, reference) = assert_sweep_matches_reference(
             &state,
-            &[ids[0], ids[1], departed],
+            &[ids[0], ids[1], ids[3], departed],
             |state| prune_controller_controls_source_on_leave(state, departed),
             |state| reference_prune_controller_controls_source_on_leave(state, departed),
         );

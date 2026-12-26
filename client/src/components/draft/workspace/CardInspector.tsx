@@ -1,22 +1,20 @@
-import type { CardPrinting } from "../../../adapter/types";
+import { useTranslation } from "react-i18next";
+
+import { useCardSupport } from "../../../hooks/useCardSupport";
 import { useEngineCardData } from "../../../hooks/useEngineCardData";
 import { formatTypeLine } from "../../../viewmodel/cardProps";
 import type { CardHoverInfo } from "../../card/CardPreview";
 import { getCardImageSrcSetProps } from "../../card/cardImageSrcSet";
+import { UnsupportedGapList } from "../../deck-builder/UnsupportedGapList";
 import { RichLabel } from "../../mana/RichLabel";
 import { useDraftCardFace } from "../DraftCardFace";
-
-/** A card to inspect: its hover identity, and the owner's opened printing when the card shows one. */
-export interface InspectedCardInfo extends CardHoverInfo {
-  printing?: CardPrinting;
-}
 
 /**
  * A docked card inspector: the hovered or focused card at a large size, with
  * its name, type line and rules text from the engine's card data. The art comes
  * from the same card face the boards show, so the exact printing matches.
  */
-export function CardInspector({ card, emptyLabel }: { card: InspectedCardInfo | null; emptyLabel: string }) {
+export function CardInspector({ card, emptyLabel }: { card: CardHoverInfo | null; emptyLabel: string }) {
   if (card === null) {
     return (
       <div
@@ -36,10 +34,12 @@ export function CardInspector({ card, emptyLabel }: { card: InspectedCardInfo | 
   );
 }
 
-function InspectedCard({ card }: { card: InspectedCardInfo }) {
+function InspectedCard({ card }: { card: CardHoverInfo }) {
   // The owner's opened printing, as the board card it came from shows it.
   const { src, rungs, displayName } = useDraftCardFace(card.name, card.sourcePrinting, card.printing);
   const face = useEngineCardData(card.name);
+  const support = useCardSupport(card.name);
+  const { t } = useTranslation("draft");
   const faces = face ? [face, ...(face.other_faces ?? [])] : [];
   return (
     <figure data-card-inspector={card.name} className="flex gap-3">
@@ -64,6 +64,14 @@ function InspectedCard({ card }: { card: InspectedCardInfo }) {
       </div>
       <figcaption className="flex min-w-0 flex-1 flex-col gap-1 text-xs">
         {!face && <h3 className="font-display text-sm font-semibold text-fg">{displayName}</h3>}
+        {support !== null && support.status !== "supported" && (
+          <div data-card-inspector-support={support.status} className="rounded border border-amber-400/30 bg-amber-500/10 p-1.5">
+            <p className="mb-1 text-amber-200">
+              {t(support.status === "unknown" ? "cardSupport.unknown" : "cardSupport.unsupported")}
+            </p>
+            {support.status === "unsupported" && <UnsupportedGapList card={support.card} />}
+          </div>
+        )}
         {faces.map((part) => (
           <section key={part.name} className="flex flex-col gap-1 [&+section]:mt-2">
             <h3 className="font-display text-sm font-semibold text-fg">{part.name}</h3>

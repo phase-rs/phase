@@ -5,9 +5,10 @@
 //! sweeps, or mana display sweeps per AI decision produces the identical game
 //! outcome and therefore passes the paired-seed comparison. This module closes
 //! that gap by running a fixed, seeded, action-capped prefix of the three
-//! quick-gate mirror matchups, field-wise summing the engine's
-//! [`PerfCounterSnapshot`] across the three scenarios, and comparing the integer
-//! counter payload against a committed baseline.
+//! quick-gate mirror matchups (and of one of them again under interactive loop
+//! detection), field-wise summing the engine's [`PerfCounterSnapshot`] across the
+//! four scenarios, and comparing the integer counter payload against a committed
+//! baseline.
 //!
 //! **Guarantee.** The gate compares the **per-counter median over K independent
 //! cold-process trajectories** for a fixed `(binary, card-data, seed, action_cap,
@@ -71,6 +72,7 @@ use std::time::Instant;
 use engine::database::CardDatabase;
 use engine::game::deck_loading::DeckPayload;
 use engine::game::perf_counters::{self, PerfCounterSnapshot};
+use engine::types::game_state::LoopDetectionMode;
 use serde::{Deserialize, Serialize};
 
 use crate::config::AiDifficulty;
@@ -83,7 +85,7 @@ use super::run::{drive_game, resolve_matchup};
 /// the report shape or the counter field set changes (a changed field set is
 /// self-flagged by [`PerfCounters::from_snapshot`]'s struct destructure — the
 /// `Removed`/`New` classifications also warn to bump this).
-pub const PERF_SCHEMA_VERSION: u32 = 8; // was 7: added the block team-maximum-unproven and last-resort-offer counters
+pub const PERF_SCHEMA_VERSION: u32 = 9; // was 8: added the Interactive scenario and its play-trace and confirm-replay counters
 
 /// Number of INDEPENDENT cold-process trajectory samples the gate aggregates by
 /// per-counter median. Independence is why each sample must be its own process
@@ -132,11 +134,40 @@ const PERF_TOLERANCE_RATIO: f64 = 1.05;
 /// pure noise; negligible against the large clone/sweep counters.
 const PERF_ABSOLUTE_FLOOR: u64 = 64;
 
-/// The three quick-gate mirror matchups. Duplicated from
-/// `bin/ai_gate.rs::DEFAULT_QUICK_FILTER` by necessity — no shared const exists,
-/// and each id is verified to resolve via [`find_matchup`] at suite run time.
-pub fn default_scenarios() -> Vec<&'static str> {
-    vec!["red-mirror", "affinity-mirror", "enchantress-mirror"]
+/// The three quick-gate mirror matchups under `Off`, plus affinity-mirror under
+/// `Interactive` to meter CR 732.2a loop recording and confirmation. The matchup
+/// ids are duplicated from `bin/ai_gate.rs::DEFAULT_QUICK_FILTER` by necessity —
+/// no shared const exists, and each id is verified to resolve via
+/// [`find_matchup`] at suite run time.
+pub fn default_scenarios() -> Vec<PerfScenario> {
+    vec![
+        PerfScenario::new("red-mirror", LoopDetectionMode::Off),
+        PerfScenario::new("affinity-mirror", LoopDetectionMode::Off),
+        PerfScenario::new("enchantress-mirror", LoopDetectionMode::Off),
+        PerfScenario::new("affinity-mirror", LoopDetectionMode::Interactive),
+    ]
+}
+
+/// One perf workload: a matchup driven under one loop-detection mode.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct PerfScenario {
+    pub matchup: String,
+    pub loop_detection: LoopDetectionMode,
+}
+
+impl PerfScenario {
+    fn new(matchup: &str, loop_detection: LoopDetectionMode) -> Self {
+        Self {
+            matchup: matchup.to_string(),
+            loop_detection,
+        }
+    }
+}
+
+impl std::fmt::Display for PerfScenario {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} ({:?})", self.matchup, self.loop_detection)
+    }
 }
 
 /// Field-wise integer counter payload, keyed by counter name. A `BTreeMap` for
@@ -199,6 +230,8 @@ impl PerfCounters {
             block_completion_search_exhaustions,
             block_team_maximum_unproven,
             block_last_resort_offer_accepted,
+            play_trace_actions_recorded,
+            period_confirm_replays,
             activation_verdict_passes,
             activation_block_display_abilities_examined,
             activation_verdict_flush_clones,
@@ -378,6 +411,11 @@ impl PerfCounters {
             "activation_verdict_flush_clones".to_string(),
             activation_verdict_flush_clones,
         );
+        map.insert(
+            "play_trace_actions_recorded".to_string(),
+            play_trace_actions_recorded,
+        );
+        map.insert("period_confirm_replays".to_string(), period_confirm_replays);
         Self(map)
     }
 
@@ -408,7 +446,7 @@ pub struct PerfReport {
     /// Part of the estimator contract — the compare workload guard rejects a
     /// baseline/current pair produced with different K.
     pub sample_count: usize,
-    pub scenarios: Vec<String>,
+    pub scenarios: Vec<PerfScenario>,
     pub counters: PerfCounters,
     /// Human triage only — NEVER compared.
     pub wall_clock_ms: u128,
@@ -422,9 +460,17 @@ pub fn run_perf_scenario(
     payload: &DeckPayload,
     seed: u64,
     action_cap: usize,
+    loop_detection: LoopDetectionMode,
 ) -> PerfCounterSnapshot {
     perf_counters::reset();
-    let _ = drive_game(Some(db), payload, seed, AiDifficulty::Medium, action_cap);
+    let _ = drive_game(
+        Some(db),
+        payload,
+        seed,
+        AiDifficulty::Medium,
+        action_cap,
+        loop_detection,
+    );
     perf_counters::snapshot()
 }
 
@@ -437,12 +483,12 @@ pub fn run_perf_suite(
     db: &CardDatabase,
     seed: u64,
     action_cap: usize,
-    scenarios: &[&str],
+    scenarios: &[PerfScenario],
 ) -> PerfReport {
     let start = Instant::now();
     let mut counters = PerfCounters::default();
     for (n, id) in scenarios.iter().enumerate() {
-        let spec = find_matchup(id)
+        let spec = find_matchup(&id.matchup)
             .unwrap_or_else(|| panic!("perf scenario id '{id}' does not resolve via find_matchup"));
         let (payload, _p0, _p1) = resolve_matchup(db, spec)
             .unwrap_or_else(|err| panic!("perf scenario '{id}' failed to resolve decks: {err}"));
@@ -457,7 +503,7 @@ pub fn run_perf_suite(
             n = n + 1,
             total = scenarios.len(),
         );
-        let snapshot = run_perf_scenario(db, &payload, seed, action_cap);
+        let snapshot = run_perf_scenario(db, &payload, seed, action_cap, id.loop_detection);
         let scenario_counters = PerfCounters::from_snapshot(&snapshot);
         // One JSON line per scenario: a killed child still leaves a machine-readable
         // partial payload for every scenario that did finish.
@@ -480,7 +526,7 @@ pub fn run_perf_suite(
         base_seed: seed,
         action_cap,
         sample_count: 1,
-        scenarios: scenarios.iter().map(|s| s.to_string()).collect(),
+        scenarios: scenarios.to_vec(),
         counters,
         wall_clock_ms,
     }
@@ -662,10 +708,18 @@ pub fn load_report(path: &Path) -> Result<PerfReport, PerfCompareError> {
 }
 
 /// The scenario list as a sorted multiset, for comparison.
-fn sorted_scenarios(scenarios: &[String]) -> Vec<&str> {
-    let mut sorted: Vec<&str> = scenarios.iter().map(String::as_str).collect();
+fn sorted_scenarios(scenarios: &[PerfScenario]) -> Vec<&PerfScenario> {
+    let mut sorted: Vec<&PerfScenario> = scenarios.iter().collect();
     sorted.sort_unstable();
     sorted
+}
+
+fn render_scenarios(scenarios: &[&PerfScenario]) -> String {
+    scenarios
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// FAIL threshold for a counter: `baseline * ratio + floor`, rounded via f64
@@ -726,8 +780,8 @@ pub fn compare(
     if baseline_scenarios != current_scenarios {
         return Err(PerfCompareError::WorkloadMismatch {
             field: "scenarios",
-            baseline: baseline_scenarios.join(", "),
-            current: current_scenarios.join(", "),
+            baseline: render_scenarios(&baseline_scenarios),
+            current: render_scenarios(&current_scenarios),
         });
     }
 
@@ -960,6 +1014,10 @@ mod tests {
     use crate::duel_suite::DeckRef;
     use std::collections::BTreeSet;
 
+    fn sc(matchup: &str) -> PerfScenario {
+        PerfScenario::new(matchup, LoopDetectionMode::Off)
+    }
+
     /// The narrowed `card_data_hash` (`ai_perf_gate::gate_card_data_hash`) is only
     /// meaningful because every gate scenario draws from a deck fixed at compile
     /// time — an inline builder or a pinned snapshot. A scenario whose deck were
@@ -972,7 +1030,8 @@ mod tests {
     #[test]
     fn gate_scenarios_draw_only_from_decks_fixed_at_compile_time() {
         let mut names = BTreeSet::new();
-        for id in default_scenarios() {
+        for scenario in default_scenarios() {
+            let id = &scenario.matchup;
             let matchup = crate::duel_suite::find_matchup(id)
                 .unwrap_or_else(|| panic!("gate scenario {id:?} must resolve to a matchup"));
             for deck in [&matchup.p0, &matchup.p1] {
@@ -1027,7 +1086,7 @@ mod tests {
             base_seed: PERF_BASE_SEED,
             action_cap: PERF_ACTION_CAP,
             sample_count: PERF_SAMPLE_COUNT,
-            scenarios: default_scenarios().iter().map(|s| s.to_string()).collect(),
+            scenarios: default_scenarios(),
             counters: PerfCounters(counters.iter().map(|(k, v)| (k.to_string(), *v)).collect()),
             wall_clock_ms: 0,
         }
@@ -1254,6 +1313,8 @@ mod tests {
             block_completion_search_exhaustions: 48,
             block_team_maximum_unproven: 49,
             block_last_resort_offer_accepted: 50,
+            play_trace_actions_recorded: 51,
+            period_confirm_replays: 52,
         };
         let counters = PerfCounters::from_snapshot(&snapshot);
 
@@ -1303,11 +1364,49 @@ mod tests {
     // loudly on a matchup-id rename).
     #[test]
     fn default_scenarios_all_resolve() {
-        for id in default_scenarios() {
+        for scenario in default_scenarios() {
+            let id = &scenario.matchup;
             assert!(
                 find_matchup(id).is_some(),
                 "perf scenario id '{id}' no longer resolves via find_matchup"
             );
+        }
+    }
+
+    /// CR 732.2a: the suite drives each configured affinity-mirror mode, and only Interactive
+    /// records play and confirms spans.
+    #[test]
+    fn the_suite_records_play_and_confirmations_only_in_its_interactive_scenario() {
+        let db = crate::test_support::shared_integration_card_db();
+        let scenarios: Vec<PerfScenario> = default_scenarios()
+            .into_iter()
+            .filter(|s| s.matchup == "affinity-mirror")
+            .collect();
+        assert_eq!(
+            scenarios
+                .iter()
+                .map(|s| s.loop_detection)
+                .collect::<Vec<_>>(),
+            [LoopDetectionMode::Off, LoopDetectionMode::Interactive]
+        );
+        for scenario in &scenarios {
+            let report = run_perf_suite(db, PERF_BASE_SEED, 20, std::slice::from_ref(scenario));
+            let counter = |key: &str| report.counters.0.get(key).copied().unwrap_or(0);
+            assert!(
+                counter("state_clone_for_legality") > 0,
+                "reach: {scenario} must run"
+            );
+            let recorded = [
+                counter("play_trace_actions_recorded"),
+                counter("period_confirm_replays"),
+            ];
+            match scenario.loop_detection {
+                LoopDetectionMode::Off => assert_eq!(recorded, [0, 0], "{scenario}"),
+                LoopDetectionMode::Interactive => {
+                    assert!(recorded.iter().all(|&n| n > 0), "{scenario}: {recorded:?}")
+                }
+                LoopDetectionMode::Tournament => panic!("{scenario} is not a perf gate mode"),
+            }
         }
     }
 
@@ -1345,6 +1444,7 @@ mod tests {
             PERF_BASE_SEED,
             AiDifficulty::Medium,
             PERF_ACTION_CAP,
+            LoopDetectionMode::Off,
         );
         let snap_1 = perf_counters::snapshot();
 
@@ -1355,6 +1455,7 @@ mod tests {
             PERF_BASE_SEED,
             AiDifficulty::Medium,
             PERF_ACTION_CAP,
+            LoopDetectionMode::Off,
         );
         let snap_2 = perf_counters::snapshot();
 
@@ -1444,13 +1545,7 @@ mod tests {
         assert_eq!(median.base_seed, PERF_BASE_SEED);
         assert_eq!(median.action_cap, PERF_ACTION_CAP);
         assert_eq!(median.schema_version, PERF_SCHEMA_VERSION);
-        assert_eq!(
-            median.scenarios,
-            default_scenarios()
-                .iter()
-                .map(|s| s.to_string())
-                .collect::<Vec<_>>()
-        );
+        assert_eq!(median.scenarios, default_scenarios());
         assert_eq!(median.sample_count, 3);
     }
 
@@ -1488,9 +1583,9 @@ mod tests {
     #[test]
     fn a_different_scenario_list_is_refused_rather_than_compared() {
         let mut baseline = mk_report(&[("c", 1)]);
-        baseline.scenarios = vec!["a".to_string(), "b".to_string()];
+        baseline.scenarios = vec![sc("a"), sc("b")];
         let mut current = mk_report(&[("c", 1)]);
-        current.scenarios = vec!["a".to_string(), "b".to_string(), "c".to_string()];
+        current.scenarios = vec![sc("a"), sc("b"), sc("c")];
 
         let err = compare(&baseline, &current).unwrap_err();
         assert!(
@@ -1508,9 +1603,9 @@ mod tests {
     #[test]
     fn a_reordered_scenario_list_still_compares() {
         let mut baseline = mk_report(&[("c", 1)]);
-        baseline.scenarios = vec!["a".to_string(), "b".to_string()];
+        baseline.scenarios = vec![sc("a"), sc("b")];
         let mut current = mk_report(&[("c", 1)]);
-        current.scenarios = vec!["b".to_string(), "a".to_string()];
+        current.scenarios = vec![sc("b"), sc("a")];
 
         compare(&baseline, &current).expect("a field-wise sum is order-invariant");
     }
@@ -1518,9 +1613,29 @@ mod tests {
     #[test]
     fn a_repeated_scenario_is_refused() {
         let mut baseline = mk_report(&[("c", 1)]);
-        baseline.scenarios = vec!["a".to_string(), "a".to_string(), "b".to_string()];
+        baseline.scenarios = vec![sc("a"), sc("a"), sc("b")];
         let mut current = mk_report(&[("c", 1)]);
-        current.scenarios = vec!["a".to_string(), "b".to_string()];
+        current.scenarios = vec![sc("a"), sc("b")];
+
+        let err = compare(&baseline, &current).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                PerfCompareError::WorkloadMismatch {
+                    field: "scenarios",
+                    ..
+                }
+            ),
+            "unexpected error: {err:?}"
+        );
+    }
+
+    #[test]
+    fn a_scenario_list_differing_only_in_detection_mode_is_refused() {
+        let mut baseline = mk_report(&[("c", 1)]);
+        baseline.scenarios = vec![PerfScenario::new("a", LoopDetectionMode::Off)];
+        let mut current = mk_report(&[("c", 1)]);
+        current.scenarios = vec![PerfScenario::new("a", LoopDetectionMode::Interactive)];
 
         let err = compare(&baseline, &current).unwrap_err();
         assert!(
@@ -1541,7 +1656,7 @@ mod tests {
     #[should_panic(expected = "sample scenario mismatch")]
     fn median_report_rejects_samples_that_disagree_on_scenarios() {
         let mut odd = mk_report(&[("c", 1)]);
-        odd.scenarios = vec!["a-scenario-the-other-sample-did-not-run".to_string()];
+        odd.scenarios = vec![sc("a-scenario-the-other-sample-did-not-run")];
         let samples = [mk_report(&[("c", 1)]), odd];
         let _ = median_report(&samples);
     }

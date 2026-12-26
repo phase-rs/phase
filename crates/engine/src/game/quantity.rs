@@ -7781,6 +7781,23 @@ fn resolve_ref_exact(
             *channel,
             *window,
         ),
+        // CR 500.1 + CR 805.4: a shared team turn is taken by the whole team but counted on the one
+        // seat that held it, so the seats' counts add up to the team's turns. A departed member's
+        // turns still count.
+        QuantityRef::TurnsTaken if super::topology::side_takes_shared_turn(state, controller) => {
+            let seats = super::topology::team_members_admitting(
+                state,
+                controller,
+                super::topology::SeatAdmission::IncludingDeparted,
+            );
+            u32_to_i32_saturating(
+                state
+                    .players
+                    .iter()
+                    .filter(|p| seats.contains(&p.id))
+                    .fold(0u32, |turns, p| turns.saturating_add(p.turns_taken)),
+            )
+        }
         // CR 500: Cumulative turns taken by this player.
         QuantityRef::TurnsTaken => player.map_or(0, |p| u32_to_i32_saturating(p.turns_taken)),
         // Chosen number stored on the source object via ChosenAttribute::Number.
@@ -7974,8 +7991,10 @@ fn resolve_ref_exact(
             u32_to_i32_saturating(
                 state
                     .counter_added_this_turn
+                    .entries()
                     .iter()
-                    .filter(|record| {
+                    .filter(|entry| {
+                        let record = &entry.record;
                         let recipient = match self_identity {
                             Some((id, incarnation)) => {
                                 record.object_id == id
@@ -8000,7 +8019,9 @@ fn resolve_ref_exact(
                             )
                             && counters.matches(&record.counter_type)
                     })
-                    .fold(0, |total: u32, record| total.saturating_add(record.count)),
+                    .fold(0, |total: u32, entry| {
+                        total.saturating_add(entry.counters_placed())
+                    }),
             )
         }
         // CR 701.9 + CR 603.4: Cards discarded this turn, scoped via PlayerScope.
@@ -31656,6 +31677,7 @@ mod tests {
 
         state.push_vote_ballot(crate::types::game_state::PendingVoteBallotIteration {
             ability_template: Box::new(ballot_template),
+            current_voter: Some(root.controller),
             remaining_voters: vec![root.controller],
             source_id: spell,
             controller: root.controller,

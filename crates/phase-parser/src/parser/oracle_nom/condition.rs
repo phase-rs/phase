@@ -38,9 +38,9 @@ use crate::types::ability::{
     AttackedYouScope, CardTypeSetSource, CastManaObjectScope, CastManaSpentMetric,
     CommanderOwnership, Comparator, ControllerRef, CountScope, DamageChannel, DamageGroupKey,
     DamageKindFilter, EffectOutcomeSignal, FilterProp, NumberQuality, ObjectProperty, ObjectScope,
-    Parity, PlayerFilter, PlayerRelation, PlayerScope, PropertyAggregate, PtStat, PtValueScope,
-    QuantityExpr, QuantityRef, SharedQuality, SharedQualityRelation, StaticCondition, TargetFilter,
-    TrackedAnaphorSource, TypeFilter, TypedFilter, ZoneRef,
+    Parity, PlayerFilter, PlayerRelation, PlayerScope, PossessionAxis, PropertyAggregate, PtStat,
+    PtValueScope, QuantityExpr, QuantityRef, SharedQuality, SharedQualityRelation, StaticCondition,
+    TargetFilter, TrackedAnaphorSource, TypeFilter, TypedFilter, ZoneRef,
 };
 use crate::types::card_type::CoreType;
 use crate::types::counter::CounterMatch;
@@ -366,27 +366,31 @@ fn parse_single_inner_condition(input: &str) -> OracleResult<'_, StaticCondition
     .parse(input)
 }
 
-/// CR 500.1 + CR 109.5 + CR 102.1: "your" step or phase requires both
-/// live phase membership and the controller's turn. In "it isn't your
-/// <phase>", negation applies to the entire conjunction.
+/// CR 500.1 + CR 109.5 + CR 102.1: a named step or phase is live phase
+/// membership. "your" also requires the controller's turn; "a" / "an" names no
+/// player, so any player's turn qualifies. In "it isn't your <phase>",
+/// negation applies to the entire conjunction.
 pub(crate) fn parse_current_phase_condition(input: &str) -> OracleResult<'_, StaticCondition> {
     let (rest, copula_negated) = alt((
         value(None, tag("during ")),
         map(preceded(tag("it"), parse_it_copula), Some),
     ))
     .parse(input)?;
-    let (rest, phases) = preceded(
-        tag("your "),
-        crate::parser::oracle_effect::parse_phase_name_set,
-    )
+    let (rest, turn) = alt((
+        value(Some(StaticCondition::DuringYourTurn), tag("your ")),
+        value(None, parse_article),
+    ))
     .parse(rest)?;
+    let (rest, phases) = crate::parser::oracle_effect::parse_phase_name_set(rest)?;
     let phase = StaticCondition::CurrentPhaseIs { phases };
-    let turn = StaticCondition::DuringYourTurn;
-    // Preserve the serialized operand order of both existing forms.
-    let condition = StaticCondition::And {
-        conditions: match copula_negated {
-            None => vec![turn, phase],
-            Some(_) => vec![phase, turn],
+    // Preserve the serialized operand order of both existing "your" forms.
+    let condition = match (turn, copula_negated) {
+        (None, _) => phase,
+        (Some(turn), None) => StaticCondition::And {
+            conditions: vec![turn, phase],
+        },
+        (Some(turn), Some(_)) => StaticCondition::And {
+            conditions: vec![phase, turn],
         },
     };
     let condition = if copula_negated == Some(true) {
@@ -3310,6 +3314,24 @@ pub(crate) fn parse_recipient_has_counters(input: &str) -> OracleResult<'_, Stat
     Ok((rest, condition))
 }
 
+/// CR 700.7 + CR 611.3a: the object an attached static's condition names as the
+/// counter holder. "This Equipment" / "this Aura" (normalized to `~`) is the
+/// source (Gavel of the Righteous, Merseine); every other subject names the
+/// attached host ("it", Venarian Gold). `condition` is lowercase.
+pub(crate) fn attached_counter_holder(condition: &str) -> ObjectScope {
+    let names_source = scan_at_word_boundaries(condition, |input| {
+        preceded(
+            peek(parse_explicit_self_source_subject),
+            parse_has_counters_axes,
+        )
+        .parse(input)
+    });
+    match names_source {
+        Some(_) => ObjectScope::Source,
+        None => ObjectScope::Recipient,
+    }
+}
+
 /// CR 122.1: Counter-noun axis shared by the counter-has condition family — a
 /// typed `<type> counter[s]` (→ `CounterMatch::OfType`) or a bare `counter[s]`
 /// (→ `CounterMatch::Any`). Single authority for both the possessive
@@ -4933,15 +4955,15 @@ pub(crate) fn parse_anaphoric_player_counter_absence(
 }
 
 /// Parse "they have exactly N [or exactly M ...] cards in hand" and
-/// "they control N or more [type]" for scoped-player unless/if gates
-/// (Skullcage, Furnace Punisher class). "They" binds to
+/// "they control/own N or more [type]" for scoped-player unless/if gates
+/// (Skullcage, Furnace Punisher, Etrata, the Silencer class). "They" binds to
 /// `PlayerScope::ScopedPlayer` — the relative-player slot established by
 /// trigger `relative_player_scope` / event-player context for per-player
 /// damage and punishment riders.
 fn parse_they_scoped_player_conditions(input: &str) -> OracleResult<'_, StaticCondition> {
     alt((
         parse_they_hand_size_exact_disjunction,
-        parse_they_control_count_ge,
+        parse_they_possess_count_ge,
     ))
     .parse(input)
 }
@@ -4977,9 +4999,15 @@ fn parse_they_hand_size_exact_disjunction(input: &str) -> OracleResult<'_, Stati
     Ok((rest, condition))
 }
 
-fn parse_they_control_count_ge(input: &str) -> OracleResult<'_, StaticCondition> {
-    let (rest, _) = terminated(
-        controller_phrase_among(&[ControllerPhrase::THEY_CONTROL]),
+fn parse_they_possess_count_ge(input: &str) -> OracleResult<'_, StaticCondition> {
+    let (rest, possession) = terminated(
+        alt((
+            value(
+                PossessionAxis::Controller,
+                controller_phrase_among(&[ControllerPhrase::THEY_CONTROL]),
+            ),
+            value(PossessionAxis::Owner, tag("they own")),
+        )),
         tag(" "),
     )
     .parse(input)?;
@@ -4992,7 +5020,22 @@ fn parse_they_control_count_ge(input: &str) -> OracleResult<'_, StaticCondition>
             nom::error::ErrorKind::Fail,
         )));
     }
-    let filter = inject_controller(filter, ControllerRef::ScopedPlayer);
+    let filter = match possession {
+        PossessionAxis::Controller => inject_controller(filter, ControllerRef::ScopedPlayer),
+        // CR 108.3 + CR 109.4: a card neither on the battlefield nor on the
+        // stack has an owner but no controller. CR 108.2b: a token isn't a
+        // card. Battlefield and compound populations are declined.
+        PossessionAxis::Owner => match filter {
+            TargetFilter::Typed(_)
+                if filter
+                    .extract_in_zone()
+                    .is_some_and(|zone| zone != Zone::Battlefield) =>
+            {
+                add_owned_with_props(filter, ControllerRef::ScopedPlayer, &[FilterProp::NonToken])
+            }
+            _ => return Err(oracle_err(input)),
+        },
+    };
     let consumed = remainder.as_ptr() as usize - input.as_ptr() as usize;
     Ok((
         &input[consumed..],
@@ -14094,7 +14137,7 @@ mod tests {
     #[test]
     fn they_control_count_ge_marker() {
         let (rest, condition) =
-            parse_they_control_count_ge("they control three or more creatures").unwrap();
+            parse_they_possess_count_ge("they control three or more creatures").unwrap();
         assert_eq!(rest, "");
         assert_eq!(
             condition,
@@ -14116,8 +14159,54 @@ mod tests {
         );
         for declined in NOT_THEY_CONTROL {
             assert!(
-                parse_they_control_count_ge(&format!("{declined} three or more creatures"))
+                parse_they_possess_count_ge(&format!("{declined} three or more creatures"))
                     .is_err(),
+                "{declined:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn they_own_count_ge() {
+        const TAIL: &str = "exiled cards with hit counters on them";
+        for (threshold, n) in [("three or more", 3), ("at least two", 2)] {
+            let text = format!("they own {threshold} {TAIL}");
+            let (rest, condition) = parse_inner_condition(&text).unwrap();
+            assert_eq!(rest, "");
+            assert_eq!(
+                condition,
+                StaticCondition::QuantityComparison {
+                    lhs: QuantityExpr::Ref {
+                        qty: QuantityRef::ObjectCount {
+                            filter: TargetFilter::Typed(TypedFilter::card().properties(vec![
+                                FilterProp::InZone { zone: Zone::Exile },
+                                FilterProp::Counters {
+                                    counters: CounterMatch::OfType(
+                                        crate::types::counter::parse_counter_type("hit")
+                                    ),
+                                    comparator: Comparator::GE,
+                                    count: QuantityExpr::Fixed { value: 1 },
+                                },
+                                FilterProp::Owned {
+                                    controller: ControllerRef::ScopedPlayer,
+                                },
+                                FilterProp::NonToken,
+                            ])),
+                        },
+                    },
+                    comparator: Comparator::GE,
+                    rhs: QuantityExpr::Fixed { value: n },
+                }
+            );
+        }
+        for declined in [
+            "they own three or more creatures".to_string(),
+            "they own three or more exiled artifacts and creatures".to_string(),
+            format!("you own three or more {TAIL}"),
+            format!("that player owns three or more {TAIL}"),
+        ] {
+            assert!(
+                parse_they_possess_count_ge(&declined).is_err(),
                 "{declined:?}"
             );
         }

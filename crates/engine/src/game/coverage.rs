@@ -1421,6 +1421,7 @@ fn fmt_typed_filter(tf: &TypedFilter) -> String {
                 match chosen_by {
                     ChosenColorBy::Source => "chosen color",
                     ChosenColorBy::ObjectController => "color chosen by object controller",
+                    ChosenColorBy::SourceLinked => "linked chosen color",
                 }
                 .into(),
             ),
@@ -13397,7 +13398,7 @@ fn quantity_ref_feature(qref: &QuantityRef) -> (&'static str, FeatureSupport) {
             window: TurnWindow::LastTurn,
             ..
         } => ("DamageDealtLastTurn", Handled),
-        // CR 500: per-player turn count. Resolver (game/quantity.rs, player.turns_taken)
+        // CR 500 + CR 805.4: the player's or shared-turn team's turn count. Resolver (game/quantity.rs)
         // has always worked; Control Win Condition's CDA now consumes it live. Not a
         // strict-failure marker anywhere, so it is genuinely handled.
         QuantityRef::TurnsTaken => ("TurnsTaken", Handled),

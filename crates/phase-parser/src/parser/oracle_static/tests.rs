@@ -11278,9 +11278,71 @@ fn static_enchanted_creature_doesnt_untap_if_sleep_counter() {
     )
     .unwrap();
     assert_eq!(def.mode, StaticMode::CantUntap);
-    assert!(
-        def.condition.is_some(),
-        "if-clause must become a static condition"
+    // CR 502.3 + CR 611.3a: "it" is the enchanted creature (Venarian Gold).
+    assert_eq!(
+        def.condition,
+        Some(StaticCondition::RecipientHasCounters {
+            counters: CounterMatch::OfType(CounterType::Generic("sleep".to_string())),
+            minimum: 1,
+            maximum: None,
+        }),
+        "{def:?}"
+    );
+}
+
+/// CR 700.7 + CR 611.3a: "this Equipment" / "this Aura" (`~`) holds the counters
+/// itself, on the grant route (Gavel of the Righteous) and the untap route
+/// (Merseine, Cocoon).
+#[test]
+fn attached_static_counter_condition_on_self_reference_stays_on_source() {
+    for (line, kind, minimum) in [
+        (
+            "As long as ~ has four or more counters on it, equipped creature has double strike.",
+            CounterMatch::Any,
+            4,
+        ),
+        (
+            "Enchanted creature doesn't untap during its controller's untap step if ~ has a net counter on it.",
+            CounterMatch::OfType(CounterType::Generic("net".to_string())),
+            1,
+        ),
+        (
+            "Enchanted creature doesn't untap during your untap step if ~ has a pupa counter on it.",
+            CounterMatch::OfType(CounterType::Generic("pupa".to_string())),
+            1,
+        ),
+    ] {
+        let def = parse_static_line(line).expect(line);
+        assert_eq!(
+            def.condition,
+            Some(StaticCondition::HasCounters {
+                counters: kind,
+                minimum,
+                maximum: None,
+            }),
+            "{line}: {def:?}"
+        );
+    }
+}
+
+/// CR 700.7: the holder decision also reaches the `unless` split, under `Not`.
+/// Synthetic: no printed card has an attached "unless ~ has ... counter" rider;
+/// Gavel of the Righteous is the nearest.
+#[test]
+fn attached_unless_counter_condition_on_self_reference_stays_on_source() {
+    let def =
+        parse_static_line("Equipped creature gets +1/+1 unless ~ has a charge counter on it.")
+            .expect("unless form");
+    assert_eq!(
+        def.condition,
+        Some(StaticCondition::Not {
+            condition: Box::new(StaticCondition::HasCounters {
+                counters: CounterMatch::OfType(CounterType::Generic("charge".to_string())),
+                minimum: 1,
+                maximum: None,
+            }),
+        }),
+        "{def:?}"
     );
 }
 
@@ -25849,6 +25911,44 @@ fn creatures_you_control_that_are_enchanted() {
         }
         _ => panic!("expected Typed filter with enchanted property"),
     }
+}
+
+#[test]
+fn creatures_you_control_that_are_zombies_and_or_tokens() {
+    // CR 111.1 + CR 205.3m: On Wings of Gold restricts the anthem to creatures
+    // that are Zombies, tokens, or both.
+    let def = parse_static_line(
+        "Creatures you control that are Zombies and/or tokens get +1/+1 and have flying.",
+    )
+    .unwrap();
+    assert_eq!(def.mode, StaticMode::Continuous);
+    assert_eq!(
+        def.affected,
+        Some(TargetFilter::Or {
+            filters: vec![
+                TargetFilter::Typed(
+                    TypedFilter::creature()
+                        .subtype("Zombie".to_string())
+                        .controller(ControllerRef::You),
+                ),
+                TargetFilter::Typed(
+                    TypedFilter::creature()
+                        .controller(ControllerRef::You)
+                        .properties(vec![FilterProp::Token]),
+                ),
+            ],
+        })
+    );
+    assert_eq!(
+        def.modifications,
+        vec![
+            ContinuousModification::AddPower { value: 1 },
+            ContinuousModification::AddToughness { value: 1 },
+            ContinuousModification::AddKeyword {
+                keyword: Keyword::Flying,
+            },
+        ]
+    );
 }
 
 #[test]
@@ -48303,4 +48403,93 @@ fn dark_tutor_face_carries_its_cast_zone_rule() {
         !parsed.abilities.is_empty(),
         "the spell ability still parses"
     );
+}
+
+/// phase-rs/phase#6910: one spell subject yields the discount and the
+/// prohibition, the latter bound to the caster (CR 707.10: copies aren't cast).
+#[test]
+fn spell_cost_and_cant_be_countered_line_yields_both_statics() {
+    for (line, property) in [
+        (
+            "Spells you cast with mana value 5 or greater cost {1} less to cast and can't be countered.",
+            FilterProp::Cmc {
+                comparator: Comparator::GE,
+                value: QuantityExpr::Fixed { value: 5 },
+            },
+        ),
+        (
+            "Spells with flash you cast cost {1} less to cast and can't be countered.",
+            FilterProp::WithKeyword {
+                value: Keyword::Flash,
+            },
+        ),
+    ] {
+        let defs = parse_static_line_multi(line);
+        assert_eq!(defs.len(), 2, "{defs:?}");
+        let StaticMode::ModifyCost {
+            mode: CostModifyMode::Reduce,
+            amount,
+            spell_filter: Some(spell_filter),
+            ..
+        } = &defs[0].mode
+        else {
+            panic!("expected a reducer: {defs:?}");
+        };
+        assert_eq!(amount, &ManaCost::generic(1));
+        assert!(
+            matches!(spell_filter, TargetFilter::Typed(typed) if typed.properties.contains(&property)),
+            "{spell_filter:?}"
+        );
+        assert_eq!(
+            defs[0].affected,
+            Some(TargetFilter::Typed(
+                TypedFilter::card().controller(ControllerRef::You)
+            ))
+        );
+        assert_eq!(defs[1].mode, StaticMode::CantBeCountered);
+        assert_eq!(
+            defs[1].affected,
+            Some(TargetFilter::And {
+                filters: vec![
+                    TargetFilter::StackSpell,
+                    spell_filter.clone(),
+                    TargetFilter::Typed(TypedFilter::card().properties(vec![
+                        FilterProp::CastThisTurn {
+                            caster: ControllerRef::You,
+                        },
+                    ])),
+                ],
+            })
+        );
+    }
+}
+
+/// Lines with only one of the two predicates keep their single static.
+#[test]
+fn single_predicate_cost_and_countering_lines_stay_single() {
+    for line in [
+        "Spells you cast with mana value 5 or greater cost {1} less to cast.",
+        "Green spells you control can't be countered.",
+        "This spell can't be countered.",
+    ] {
+        let defs = parse_static_line_multi(line);
+        assert_eq!(defs.len(), 1, "{line}: {defs:?}");
+    }
+}
+
+/// Fail closed: a gated or named-origin-zone cost half can't be restated as a filter
+/// over stack spells, so neither static is kept. Synthetic: no printed card has
+/// either shape; Radagast of Rhosgobel and Thryx, the Sudden Storm are nearest.
+#[test]
+fn spell_cost_and_cant_be_countered_line_fails_closed_on_untyped_half() {
+    for line in [
+        "The first creature spell you cast each turn costs {1} less to cast and can't be countered.",
+        "Spells you cast from your graveyard cost {1} less to cast and can't be countered.",
+    ] {
+        assert_eq!(
+            parse_static_line_multi(line),
+            Vec::new(),
+            "must fail closed: {line}"
+        );
+    }
 }

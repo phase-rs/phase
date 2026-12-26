@@ -2004,13 +2004,11 @@ fn clockspinning_parses_choose_counter_adjustment_with_zero_unimplemented() {
 /// CR 122.1 + CR 608.2d. Animation Module — printed Artifact, {1} (MTGJSON
 /// KLD), full printed Oracle text: sentence 1 ("Choose a counter on
 /// target permanent or player.") reaches the same declared-target counter-kind
-/// chain Clockspinning uses, but sentence 2 ("Give that permanent or player
-/// another counter of that kind.") has no parser. The card must stay an honest
-/// gap (`Effect::Unimplemented` in the chain), never a silently half-supported
-/// activation: the REACH assertions prove the chain was built, so the
-/// unimplemented tail is not a vacuous result of sentence 1 failing.
+/// chain Clockspinning uses, and sentence 2 ("Give that permanent or player
+/// another counter of that kind.") places one counter of the chosen kind on that
+/// same target.
 #[test]
-fn animation_module_choose_counter_chain_keeps_its_give_clause_unimplemented() {
+fn animation_module_choose_counter_chain_reaches_the_chosen_kind_placement() {
     let parsed = parse_oracle_text(
         "Whenever one or more +1/+1 counters are put on a permanent you control, you may pay {1}. If you do, create a 1/1 colorless Servo artifact creature token.\n{3}, {T}: Choose a counter on target permanent or player. Give that permanent or player another counter of that kind.",
         "Animation Module",
@@ -2048,9 +2046,22 @@ fn animation_module_choose_counter_chain_keeps_its_give_clause_unimplemented() {
         matches!(def.effect.as_ref(), Effect::Unimplemented { .. })
             || def.sub_ability.as_deref().is_some_and(has_unimpl)
     }
+    assert!(!has_unimpl(ability), "no gap remains: {ability:?}");
+    let placement = choice
+        .sub_ability
+        .as_deref()
+        .expect("sentence 2 chains under the choice");
     assert!(
-        has_unimpl(ability),
-        "the give-another-counter sentence has no parser and must stay a gap: {ability:?}"
+        matches!(
+            placement.effect.as_ref(),
+            Effect::PutChosenCounter {
+                target: TargetFilter::ParentTarget,
+                count: QuantityExpr::Fixed { value: 1 },
+                target_condition: None,
+            }
+        ),
+        "one counter of the chosen kind on the same target: {:?}",
+        placement.effect
     );
 }
 
@@ -2298,8 +2309,7 @@ fn source_controller_predicate_chains_with_ordinary_controller_effect() {
 
 /// CR 102.3 + CR 805.4a: the opponent-turn gate is the team-aware
 /// `IsOpponentsTurn` leaf, NOT `Not(IsYourTurn)` — the latter also admits a
-/// turn where a teammate holds `active_player`, which under shared team turns
-/// is the activator's own team's turn.
+/// turn with no active player (CR 800.4j).
 fn has_opponents_turn_activation_restriction(restrictions: &[ActivationRestriction]) -> bool {
     restrictions.iter().any(|restriction| {
         matches!(
@@ -8606,7 +8616,7 @@ fn spellskite_activated_change_targets_forced_to_self() {
     assert!(matches!(
         r.abilities[0].effect.as_ref(),
         Effect::ChangeTargets {
-            scope: RetargetScope::Single,
+            scope: RetargetScope::OneOf,
             forced_to: Some(TargetFilter::SelfRef),
             ..
         }
