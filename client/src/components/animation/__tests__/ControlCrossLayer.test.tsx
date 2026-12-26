@@ -333,6 +333,39 @@ describe("ControlCrossLayer", () => {
     expect(flights()[0].textContent).toContain("Goaded");
   });
 
+  it("restores the still pose when an earlier flight releases the same landing pile", async () => {
+    function Pile() {
+      const objects = useGameStore((s) => s.gameState?.objects);
+      const members = [2, 3];
+      const arrived = members.filter((id) => objects?.[id]?.controller === 1);
+      return (
+        <>
+          <Tile id={1} grouped={[1, ...arrived].join(" ")} />
+          {members.filter((id) => !arrived.includes(id)).map((id) => <Tile key={id} id={id} />)}
+        </>
+      );
+    }
+    commit(board(card(1, 1), card(2, 0), card(3, 0)), []);
+    render(<><Pile /><ControlCrossLayer /></>);
+    const landing = tile();
+    commit(board(card(1, 1), card(2, 1), card(3, 0)), [changed(2)]);
+    await pass(160);
+    commit(board(card(1, 1), card(2, 1), card(3, 1)), [changed(3)]);
+
+    expect(flights()).toHaveLength(2);
+    expect(landing).toHaveAttribute("data-grouped-ids", "1 2 3");
+    expect(landing).toHaveAttribute("data-control-still");
+
+    await pass(CROSS_MS - 160 + 32);
+    expect(flights()).toHaveLength(1);
+    expect(flights()[0]).toHaveAttribute("data-control-cross", "3");
+    expect(landing).toHaveAttribute("data-control-still");
+
+    const setAttribute = vi.spyOn(landing, "setAttribute");
+    await pass(32);
+    expect(setAttribute).not.toHaveBeenCalledWith("data-control-still", "");
+  });
+
   it.each([2, 7])("flies up to six of %i separated members from one picture of the old pile", (count) => {
     vi.stubGlobal("innerWidth", 2000);
     onTestFinished(() => {

@@ -224,9 +224,9 @@ export function ControlCrossLayer() {
             if (current !== held) {
               release();
               held = current;
-              // Before it is measured: the glide would otherwise stand in the pose.
-              current.setAttribute(STILL_ATTRIBUTE, "");
             }
+            // Another flight can release this tile. Restore the still pose before measuring it.
+            if (!current.hasAttribute(STILL_ATTRIBUTE)) current.setAttribute(STILL_ATTRIBUTE, "");
             if (checkPicture) unveil(current);
           },
           read: () => {
