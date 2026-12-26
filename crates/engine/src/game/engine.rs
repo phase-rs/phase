@@ -1738,6 +1738,15 @@ fn apply_action_boundary_core(
             return Err(err);
         }
     }
+    // Cached attacker-target support only survives staged share handoffs,
+    // reopens, and standing auto-pass preferences; any other action clears it
+    // so changed legality inputs always recompute.
+    if !matches!(
+        &action,
+        GameAction::DeclareAttackers { .. } | GameAction::SetAutoPass { .. }
+    ) {
+        state.cached_attack_target_support = None;
+    }
     if recovered_stale_priority_pass {
         return Ok(RawActionApplication {
             result: ActionResult::applied(vec![], state.waiting_for.clone()),
@@ -3043,10 +3052,9 @@ fn restore_engine_derived_retarget_prompts(
             state.set_waiting_for(prompt);
         } else {
             let mut events = Vec::new();
-            let waiting_for = complete_retarget(state, &mut events, player, stack_entry_index)
-                .map_err(|error| {
-                    PersistedRestoreError::PrioritySettlementFailed(error.to_string())
-                })?;
+            let waiting_for = complete_retarget(state, &mut events, player).map_err(|error| {
+                PersistedRestoreError::PrioritySettlementFailed(error.to_string())
+            })?;
             // CR 608.2c + CR 608.2n + CR 603.3: completing the no-choice
             // instruction also owes the ordinary resolution boundary. Its
             // pipeline finishes the owning spell and settles the resulting
@@ -13271,13 +13279,47 @@ fn run_auto_pass_loop_with_event_limit(
             } if !state.phase_stop_hit(*player)
                 && (valid_attacker_ids.is_empty() || end_of_turn_active(state, *player)) =>
             {
+                // CR 805.10b: the auto-submit honors the staged flow. A
+                // pre-committed seat stages an empty share — even when earlier
+                // shares already exist. Committing here would skip the
+                // teammates who still owe theirs (their optional attacks would
+                // never be offered); staging routes through the same
+                // completion check as a manual submission, so the declaration
+                // commits only when actually complete and otherwise prompts
+                // the next declarer. A team-wide empty board with nothing
+                // staged ends combat with no attackers. Staged shares are
+                // never silently dropped: a non-empty staged set with an
+                // emptied board still commits through validation.
                 let mut events = Vec::new();
-                match engine_combat::handle_empty_attackers(state, &mut events) {
+                let outcome = if state.staged_attack_declarations.is_empty()
+                    && valid_attacker_ids.is_empty()
+                {
+                    engine_combat::handle_empty_attackers(state, &mut events)
+                } else {
+                    engine_combat::stage_attack_share(state, *player, &[], &[], &mut events)
+                };
+                match outcome {
                     Ok(wf) => {
                         advanced = true;
                         sync_waiting_for(state, &wf);
                         result.events.extend(events);
                         result.waiting_for = wf;
+                        // CR 805.10b: a failed completion reopens the
+                        // declaration for a manual rebuild (a requirement died
+                        // with a share, or the merged set is illegal). Stop the
+                        // automatic drive here and hand the player the reopened
+                        // prompt: looping would re-stage the same auto shares
+                        // until the iteration cap with no chance of progress,
+                        // replaying one share per pass.
+                        if matches!(
+                            result.waiting_for,
+                            WaitingFor::DeclareAttackers {
+                                reopened_reason: Some(_),
+                                ..
+                            }
+                        ) {
+                            break;
+                        }
                     }
                     Err(_) => break,
                 }
@@ -14651,6 +14693,23 @@ enum TeamPassRecord {
 /// holder first. With no such seat it repeats its own pass. An off-team
 /// controller's bare pass keeps its submitter so it can record the whole team.
 fn submitter_pass_owner(state: &GameState, submitter: PlayerId, action: &GameAction) -> PlayerId {
+    // CR 805.10b + CR 723.5: the combined attack declaration is staged under
+    // the seat it belongs to, not the connection that submitted it. The
+    // collapsed boundary authenticates only the connection, so under
+    // turn-decision control the controller's submission belongs to the
+    // controlled seat: the unstaged member the submitter is authorized for.
+    // Split boundaries carry the owner already and never reach this fallback.
+    // Falls back to the submitter where no unstaged member maps to them —
+    // the reducer then refuses, exactly as a wholly unauthorized submitter.
+    if matches!(action, GameAction::DeclareAttackers { .. })
+        && matches!(state.waiting_for, WaitingFor::DeclareAttackers { .. })
+    {
+        if let Some(member) =
+            super::engine_combat::unstaged_attacking_member_for_actor(state, submitter)
+        {
+            return member;
+        }
+    }
     let (GameAction::PassPriority, WaitingFor::Priority { player: holder }) =
         (action, &state.waiting_for)
     else {
@@ -19038,7 +19097,17 @@ fn apply_non_priority_pass_action(
             GameAction::DeclareAttackers { attacks, bands },
         ) => {
             triggers_processed_inline = true;
-            engine_combat::handle_declare_attackers(state, *player, &attacks, &bands, &mut events)?
+            // CR 723.5: `actor` here is the boundary's decision owner (the
+            // core maps non-submitter-scoped actions to `semantic_owner`),
+            // which is exactly the seat the share stages under.
+            engine_combat::handle_declare_attackers(
+                state,
+                *player,
+                actor,
+                &attacks,
+                &bands,
+                &mut events,
+            )?
         }
         (
             WaitingFor::DeclareAttackers { player, .. },
@@ -21014,8 +21083,8 @@ fn apply_non_priority_pass_action(
             state.waiting_for.clone()
         }
         // CR 115.7: Retarget a spell or ability on the stack via the dialog
-        // path — the multi-target (`All`-scope) UI submits every new target at
-        // once.
+        // path — for the `All` and `ForcedTo` scopes it submits one entry per
+        // target at once.
         (
             WaitingFor::RetargetChoice {
                 player,
@@ -21571,7 +21640,7 @@ fn apply_retarget(
         }
     });
 
-    complete_retarget(state, events, player, stack_entry_index)
+    complete_retarget(state, events, player)
 }
 
 /// CR 608.2c: finish the parked instruction and resume its owning continuation,
@@ -21580,19 +21649,8 @@ fn complete_retarget(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
     player: PlayerId,
-    stack_entry_index: usize,
 ) -> Result<WaitingFor, EngineError> {
-    events.push(GameEvent::EffectResolved {
-        kind: EffectKind::ChangeTargets,
-        source_id: state
-            .stack
-            .get(stack_entry_index)
-            .map(|e| e.source_id)
-            .unwrap_or(ObjectId(0)),
-        subject: None,
-    });
-    state.set_waiting_for(WaitingFor::Priority { player });
-    state.priority_player = player;
+    effects::change_targets::finish_retarget_instruction(state, events, player);
     resume_pending_continuation_if_priority(state, events)?;
     Ok(state.waiting_for.clone())
 }
@@ -21837,7 +21895,7 @@ pub(crate) fn validate_retarget_submission(
     };
 
     match scope {
-        RetargetScope::Single => {
+        RetargetScope::Single | RetargetScope::OneOf => {
             // CR 115.7a: "change the target" names one new target; there is
             // nothing to keep, so the single pick must choose.
             let [Some(target)] = new_targets else {
@@ -21851,7 +21909,7 @@ pub(crate) fn validate_retarget_submission(
                 ));
             }
         }
-        RetargetScope::All => {
+        RetargetScope::All | RetargetScope::ForcedTo(_) => {
             if new_targets.len() != current_targets.len() {
                 return Err(EngineError::InvalidAction(
                     "Retarget: choose-new-targets submission must preserve target count"
@@ -21869,11 +21927,16 @@ pub(crate) fn validate_retarget_submission(
                     "Retarget: prompt per-position pools no longer cover every target".to_string(),
                 ));
             }
-        }
-        RetargetScope::ForcedTo(_) => {
-            return Err(EngineError::InvalidAction(
-                "Retarget: forced retarget is not interactive".to_string(),
-            ));
+            // CR 115.7b: "only one of those targets may be changed", and only to
+            // the target the effect names.
+            if let RetargetScope::ForcedTo(named) = scope {
+                let mut chosen = new_targets.iter().flatten();
+                if chosen.next() != Some(named) || chosen.next().is_some() {
+                    return Err(EngineError::InvalidAction(
+                        "Retarget: exactly one target changes to the named target".to_string(),
+                    ));
+                }
+            }
         }
     }
 
@@ -21918,9 +21981,14 @@ pub(crate) fn validate_retarget_submission(
             "Retarget: triggered entry is missing its event provenance".into(),
         ));
     }
-    // CR 115.7a + CR 115.7b: Single changes one target; keeping the same
-    // occurrence is not a response, including through the legacy pool fallback.
-    if matches!(scope, RetargetScope::Single) && positions_changed.first() != Some(&true) {
+    // CR 115.7a + CR 115.7b: Single and ForcedTo change one target; keeping the
+    // same occurrence is not a response, including through the legacy pool
+    // fallback.
+    if matches!(
+        scope,
+        RetargetScope::Single | RetargetScope::OneOf | RetargetScope::ForcedTo(_)
+    ) && !positions_changed.contains(&true)
+    {
         return Err(EngineError::InvalidAction(
             "Retarget: single-target change must choose a different target".into(),
         ));
@@ -22007,6 +22075,28 @@ pub(crate) fn validate_retarget_submission(
             node.set_target_at(address.slot, new_target.clone(), pin);
         }
     }
+    let pool_controller =
+        crate::game::effects::change_targets::retarget_pool_controller(state, entry, &mutated);
+    // CR 115.7d + CR 115.7e: "the new targets must be legal", judged as a final
+    // set. A fanout target that changed to another player's object takes that
+    // player's seat, which no other final target may hold. Outer-empty `slots`
+    // are root positions of an old payload, not fanout addresses.
+    if !slots.is_empty()
+        && !crate::game::ability_utils::reseat_changed_fanout_targets(
+            state,
+            &mut mutated,
+            slots
+                .iter()
+                .zip(&positions_changed)
+                .filter_map(|(address, changed)| changed.then_some(address)),
+            pool_controller,
+            trigger_context,
+        )
+    {
+        return Err(EngineError::InvalidAction(
+            "Retarget: a new target has no player of the declaration left to stand for".into(),
+        ));
+    }
     crate::game::ability_utils::restamp_derived_chain_targets(&mut mutated);
 
     // CR 115.7d + CR 400.7: every retained position still names its announced
@@ -22032,8 +22122,6 @@ pub(crate) fn validate_retarget_submission(
     // LEGAL before must still be legal, and every CHANGED slot whose filter
     // reads another declared slot must be legal for the edited referent. A
     // slot ALREADY illegal stays accepted (CR 115.7d first clause).
-    let pool_controller =
-        crate::game::effects::change_targets::retarget_pool_controller(state, entry, &mutated);
     let changed = |j: usize| {
         derived.get(j).is_some_and(|binding| {
             written
