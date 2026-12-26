@@ -101,6 +101,7 @@ mod issue_6691_enters_under_their_control;
 mod issue_6732_offer_turn_face_up;
 mod issue_6769_serras_emissary_reanimation;
 mod issue_6770_manabond_lands_from_revealed_hand;
+mod issue_6771_breakthrough_keep_and_discard;
 mod issue_680_shalai_and_hallar_forgotten_ancient;
 mod issue_680_shalai_upkeep_move;
 mod issue_688_mind_into_matter;

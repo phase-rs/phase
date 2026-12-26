@@ -23,7 +23,8 @@ use super::super::oracle_nom::target::controller_phrase_among;
 use super::super::oracle_target::{parse_target, parse_target_with_ctx, parse_type_phrase_folding};
 use super::super::oracle_util::{contains_possessive, parse_count_expr, parse_subtype, TextPair};
 use super::imperative::{
-    parse_same_name_reference, parse_subject_hand_owner, CHOOSER_DOMAIN_CONTROLLERS,
+    parse_choose_kept_hand_cards, parse_discard_the_rest, parse_same_name_reference,
+    parse_subject_hand_owner, CHOOSER_DOMAIN_CONTROLLERS,
 };
 use super::lower::WhereXBinding;
 use super::{apply_where_x_to_filter, release_iteration_destination, strip_trailing_where_x};
@@ -2317,6 +2318,20 @@ pub(super) fn split_clause_sequence(text: &str) -> Vec<ClauseChunk> {
                         )
                         .parse(remainder_trimmed)
                         .is_ok();
+                        // CR 608.2c: "choose X cards in your hand and discard the
+                        // rest" (Breakthrough) is one instruction: "the rest" is
+                        // counted from the kept cards, so
+                        // `parse_choose_discard_rest_of_hand` needs both halves.
+                        let keep_hand_cards_discard_rest = terminated(
+                            parse_discard_the_rest,
+                            peek(alt((value((), eof), value((), one_of(".,;"))))),
+                        )
+                        .parse(remainder_trimmed)
+                        .is_ok()
+                            && nom_primitives::scan_at_word_boundaries(&before_lower, |input| {
+                                all_consuming(parse_choose_kept_hand_cards).parse(input)
+                            })
+                            .is_some();
                         // CR 109.5 + CR 608.2c + CR 800.4g: "you and that player each <body>"
                         // (and analogous "you and <player-noun> each <body>" compound
                         // subjects) is a SINGLE compound subject distributing the body
@@ -2535,6 +2550,7 @@ pub(super) fn split_clause_sequence(text: &str) -> Vec<ClauseChunk> {
                         || search_put_destination
                         || inside_except_clause
                         || choice_partition_remainder
+                        || keep_hand_cards_discard_rest
                         || compound_subject_each
                         || compound_subject_each_sticky // CR 109.5 + CR 115.1: keep the whole compound-subject body intact
                         || villainous_choice_sticky // CR 701.55a: keep the whole villainous-choice block intact
@@ -14990,6 +15006,24 @@ mod tests {
         assert_eq!(
             chunks,
             vec!["Put the chosen cards into your graveyard and the rest into your hand"]
+        );
+    }
+
+    // CR 608.2c: the kept-cards head and "discard the rest" are one instruction.
+    #[test]
+    fn bare_and_preserves_keep_hand_cards_discard_rest() {
+        let chunks =
+            clause_texts("Draw four cards, then choose X cards in your hand and discard the rest.");
+        assert_eq!(
+            chunks,
+            vec![
+                "Draw four cards",
+                "choose X cards in your hand and discard the rest"
+            ]
+        );
+        assert_eq!(
+            clause_texts("draw a card and discard a card"),
+            vec!["draw a card", "discard a card"]
         );
     }
 
