@@ -6,7 +6,8 @@
     "mulliganBottom": "1番目のカードがこの束の一番上になり、最後のカードがライブラリーの一番下になります。"
   },
   "animation": {
-    "hiddenCard": "非公開のカード"
+    "hiddenCard": "非公開のカード",
+    "regenerated": "再生"
   },
   "priorZoneChoices": {
     "heading": "これまでの選択",
@@ -2772,6 +2773,12 @@
     "keep": "土地を捨てない"
   },
   "choicePrompt": {
+    "payQuestion": "{{cost}}を支払いますか？",
+    "payPlayerQuestion": "{{player}}に{{cost}}を支払わせますか？",
+    "pay": "{{cost}}を支払う",
+    "dontPay": "支払わない",
+    "payPlayer": "{{player}}に{{cost}}を支払わせる",
+    "declinePlayer": "{{player}}に断らせる",
     "step": {
       "lookAtTop_one": "上から{{count}}枚を見る",
       "lookAtTop_few": "上から{{count}}枚を見る",

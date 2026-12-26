@@ -19,7 +19,7 @@ vi.mock("../../services/draftPersistence", () => ({
 import { P2PDraftHost } from "../p2p-draft-host";
 import type { DraftPlayerView, MultiplayerSeatDescriptor } from "../draft-adapter";
 import type { PersistedDraftHostSession } from "../../services/draftPersistence";
-import { draftProcedureFixture } from "./draftProcedureFixture";
+import { draftLobbyMetadataFixture, draftProcedureFixture } from "./draftProcedureFixture";
 
 /**
  * A Winston pod's BOT seat, from the host's side: the card database it needs to
@@ -84,6 +84,7 @@ describe("P2PDraftHost Winston bot seats", () => {
     const loadCardDatabase = vi.fn(async (_cardData: Uint8Array) => 0);
     (host as unknown as { adapter: unknown }).adapter = {
       draftProcedure: vi.fn(async () => (kind === "Winston" ? WINSTON_PROCEDURE : PREMIER_PROCEDURE)),
+      draftLobbyMetadata: vi.fn(async () => draftLobbyMetadataFixture()),
       createMultiplayerDraft,
       loadCardDatabase,
       // `Lobby`, so no bot resolution and no pick timer run: these three cases
@@ -235,6 +236,7 @@ describe("P2PDraftHost Winston bot seats", () => {
       async () => winstonView(1, "Drafting", seatABot));
     const adapter: Record<string, ReturnType<typeof vi.fn>> = {
       draftProcedure: vi.fn(async () => WINSTON_PROCEDURE),
+      draftLobbyMetadata: vi.fn(async () => draftLobbyMetadataFixture()),
       createMultiplayerDraft: vi.fn(async () => {}),
       loadCardDatabase: vi.fn(async () => 0),
       exportSession: vi.fn(async () => "{}"),
@@ -605,6 +607,7 @@ describe("P2PDraftHost Winston restore", () => {
     const loadCardDatabase = vi.fn(async (_cardData: Uint8Array) => 0);
     const adapter = {
       draftProcedure,
+      draftLobbyMetadata: vi.fn(async () => draftLobbyMetadataFixture()),
       loadCardDatabase,
       importSession: vi.fn(async () => restored),
       exportSession: vi.fn(async () => "{}"),
@@ -946,6 +949,9 @@ describe("P2PDraftHost Winston heal continuation", () => {
     });
     const adapter: Record<string, ReturnType<typeof vi.fn>> = {
       draftProcedure: vi.fn(async () => WINSTON_PROCEDURE),
+      draftLobbyMetadata: vi.fn(async () => draftLobbyMetadataFixture({
+        pick_clock: podPolicy === "Competitive" ? "Timed" : "Untimed",
+      })),
       createMultiplayerDraft: vi.fn(async () => {}),
       loadCardDatabase: vi.fn(async () => 0),
       exportSession: vi.fn(async () => "{}"),
