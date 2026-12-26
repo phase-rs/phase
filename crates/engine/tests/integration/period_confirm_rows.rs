@@ -10974,10 +10974,7 @@ fn spike_thune_slice_reapplies_its_counter_records() {
     let delta =
         engine::analysis::repetition_delta::certify([s[0], s[1], s[2]], GameState::clone, P0)
             .expect("certified");
-    assert_eq!(
-        delta.settles(),
-        engine::game::period_batch::Settles::AtEachPoint
-    );
+    assert_eq!(delta.settles(), engine::game::period_batch::Settles::AtEnd);
     let mut applied = s[2].clone();
     assert_eq!(
         engine::game::period_batch::apply(&mut applied, &delta, 1),
@@ -11171,8 +11168,9 @@ fn a_counter_recipient_with_a_dynamic_quantity_keeps_every_settle() {
     assert_eq!(
         starts[1]
             .counter_added_this_turn
+            .entries()
             .last()
-            .map(|record| record.object_id),
+            .map(|entry| entry.record.object_id),
         Some(malignus)
     );
     assert_eq!(
@@ -13141,12 +13139,54 @@ fn p0_lives(frames: &[GameState; 3]) -> [i32; 3] {
     frames.each_ref().map(|s| s.players[0].life)
 }
 
-/// `first_breakpoint` from the third frame, once the three certify.
-fn breakpoint_from(frames: &[GameState; 3], horizon: u32) -> Option<u32> {
+/// `first_breakpoint` from the third frame, once the three certify, with the offset pairs its
+/// crossing reads tested.
+fn read_breakpoint(frames: &[GameState; 3], horizon: u32) -> (Option<u32>, u64) {
     use engine::analysis::repetition_delta::{certify, first_breakpoint};
     let [s0, s1, s2] = frames;
+    let before = perf_counters::period_batch_counters();
     let delta = certify([s0, s1, s2], GameState::clone, P0).expect("reach: certified");
-    first_breakpoint(&delta, s2, horizon)
+    let breakpoint = first_breakpoint(&delta, s2, horizon);
+    let pairs = perf_counters::period_batch_counters()
+        .since(before)
+        .pairs_tested;
+    (breakpoint, pairs)
+}
+
+/// `first_breakpoint` from the third frame, once the three certify; reading every watch at
+/// every boundary over one offset pair per boundary names the same.
+fn breakpoint_from(frames: &[GameState; 3], horizon: u32) -> Option<u32> {
+    let (indexed, _) = read_breakpoint(frames, horizon);
+    let (dense, _) = {
+        let _dense = engine::analysis::repetition_delta::DenseBreakpointReading::enter();
+        read_breakpoint(frames, horizon)
+    };
+    assert_eq!(
+        indexed, dense,
+        "the dense reading names the indexed breakpoint"
+    );
+    indexed
+}
+
+/// CR 732.2a: Spike Feeder's gain beside Archangel of Thune and up to three Grizzly Bears leaves
+/// Spike Feeder's counters where they were and raises every other creature's toughness and P0's
+/// life, so no breakpoint lies within 100; the dense reading tests more offset pairs to say so.
+#[test]
+fn the_feeder_board_names_no_breakpoint_either_way() {
+    let db = shared_card_db().expect("the checked-in fixture holds the board");
+    for bears in 0..=3 {
+        let frames = feeder_frames(20, &vec!["Grizzly Bears"; bears], &[], db);
+        let (indexed, distinct) = read_breakpoint(&frames, 100);
+        let (dense, every) = {
+            let _dense = engine::analysis::repetition_delta::DenseBreakpointReading::enter();
+            read_breakpoint(&frames, 100)
+        };
+        assert_eq!((indexed, dense), (None, None), "{bears} Bears");
+        assert!(
+            distinct > 0 && every > distinct,
+            "{bears} Bears: {distinct} vs {every}"
+        );
+    }
 }
 
 /// Spike Feeder ("Remove a +1/+1 counter from this creature: You gain 2 life.", two +1/+1
@@ -13329,6 +13369,49 @@ fn survival_precedes_the_spend_pool() {
         "reach: the counters run out before P1's life"
     );
     assert_eq!(breakpoint_from(&frames, 100), Some(counters));
+}
+
+/// CR 118.3 + CR 704.5f: beside two Glorious Anthems ("Creatures you control get +1/+1.") Walking
+/// Ballista stays a 2/2 after its last counter is removed, so it survives: the breakpoint is the
+/// first repetition whose counter cost its controller cannot pay.
+#[test]
+fn the_spend_pool_precedes_an_anthem_held_survival() {
+    let mut board = in_step_hand(
+        "Walking Ballista",
+        8,
+        &[("Glorious Anthem", 2)],
+        (20, 20),
+        ping_ability,
+    )(LoopDetectionMode::Interactive);
+    for _ in 0..2000 {
+        if is_offer(board.runner.state()) {
+            break;
+        }
+        (board.step)(&mut board.runner).expect("the board's next action");
+    }
+    assert!(
+        is_offer(board.runner.state()),
+        "reach: the period is offered"
+    );
+    engine::game::perf_counters::take_repetition_captures();
+    engine::game::perf_counters::arm_repetition_capture();
+    let _every = engine::game::period_batch::PerformEveryRepetition::enter();
+    take_recorded(board.runner.state_mut(), 3);
+    let captures = engine::game::perf_counters::take_repetition_captures();
+    assert_eq!(captures.len(), 3);
+    let frames = [0, 1, 2].map(|at| captures[at].start.clone());
+    let ballista = frames[2]
+        .battlefield
+        .iter()
+        .copied()
+        .find(|id| frames[2].objects[id].name == "Walking Ballista")
+        .expect("Walking Ballista");
+    let counters = frames[2].objects[&ballista].counters(Reader::Outside)[&CounterType::Plus1Plus1];
+    assert!(
+        counters < 20,
+        "reach: the counters run out before P1's life"
+    );
+    assert_eq!(breakpoint_from(&frames, 100), Some(counters + 1));
 }
 
 /// CR 122.1f + CR 102.3: Viridian Betrayers ("This creature has infect as long as an opponent is

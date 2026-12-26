@@ -2960,6 +2960,19 @@ pub(super) fn matching_attack_events(
         .collect()
 }
 
+/// CR 508.3e + CR 603.2c: a player-led attack head that names the set of the
+/// controller's opponents ("Whenever a player attacks one or more of your
+/// opponents", Jolene, the Plunder Queen). It fires once per attacking player
+/// however many of those opponents that player attacks.
+pub(super) fn player_led_attack_names_opponent_set(trigger: &TriggerDefinition) -> bool {
+    trigger.batched
+        && trigger.valid_target == Some(TargetFilter::Opponent)
+        && trigger
+            .valid_source
+            .as_ref()
+            .is_some_and(TargetFilter::is_player_scope)
+}
+
 /// CR 603.2c + CR 508.3a + CR 508.3b + CR 508.3d: the firings one attack
 /// declaration produces for an `Attacks` trigger, each with its narrowed
 /// context and its admitted attacker set (the cause record, charter D4). The
@@ -3005,21 +3018,24 @@ pub(super) fn attack_firings(
         .valid_source
         .as_ref()
         .filter(|filter| filter.is_player_scope());
-    if let Some(filter) = player_scope.filter(|_| !trigger.batched) {
+    let names_opponent_set = player_led_attack_names_opponent_set(trigger);
+    if let Some(filter) = player_scope.filter(|_| !trigger.batched || names_opponent_set) {
         use crate::types::triggers::AttackTargetFilter;
 
         // CR 508.3d + CR 508.3e + CR 805.10b: a combined declaration can contain
         // multiple actors. A named defending player adds a second grouping
         // axis. Keep the full admitted set for each actor's event conditions.
-        let binds_defender = combat_filter(trigger).is_some()
-            || matches!(
-                trigger.attack_target_filter,
-                Some(
-                    AttackTargetFilter::Player
-                        | AttackTargetFilter::Monarch
-                        | AttackTargetFilter::PlayerOrPlaneswalker
-                )
-            );
+        // An opponent set adds no defender axis.
+        let binds_defender = !names_opponent_set
+            && (combat_filter(trigger).is_some()
+                || matches!(
+                    trigger.attack_target_filter,
+                    Some(
+                        AttackTargetFilter::Player
+                            | AttackTargetFilter::Monarch
+                            | AttackTargetFilter::PlayerOrPlaneswalker
+                    )
+                ));
         let mut groups = indexmap::IndexMap::new();
         for &id in attacker_ids {
             let Some(actor) =
@@ -6139,8 +6155,9 @@ pub(super) fn damage_received_filters_match(
 /// is the recipient, and vice versa.
 ///
 /// `trigger.damage_kind` and `trigger.valid_source` are consulted only as a
-/// refusal: `GameEvent::DamagePrevented` carries no `is_combat` flag and its
-/// `source_id` names the shield host, so a kind qualifier or source filter
+/// refusal: `GameEvent::DamagePrevented` carries no combat flag a rule may
+/// read (`is_combat` and `hits` are display only) and its `source_id` can name
+/// the dealer, the shield host or a sentinel, so a kind qualifier or source filter
 /// cannot be honored on this event and the def stays silent. The parser
 /// refuses those phrasings rather than accepting the text and dropping the
 /// qualifier; this matcher extends the same honesty to typed defs.
@@ -6154,6 +6171,7 @@ pub(super) fn match_damage_prevented(
         source_id: damage_source_id,
         target,
         amount,
+        ..
     } = event
     else {
         return false;
@@ -6164,8 +6182,8 @@ pub(super) fn match_damage_prevented(
         return false;
     }
     // CR 615.13 (Matt M5): qualifier-bearing defs never fire — the event
-    // carries no combat flag and names the shield host, not the damage
-    // source, so neither qualifier has a true reading. Shared authority
+    // carries no rules-readable combat flag and may name the shield host instead of
+    // the damage source, so neither qualifier has a true reading. Shared authority
     // with the three coverage gates (see `TriggerDefinition::
     // unsupported_damage_prevention_qualifiers`).
     if trigger.unsupported_damage_prevention_qualifiers() {
@@ -7771,6 +7789,8 @@ mod tests {
             source_id: source,
             target: TargetRef::Player(PlayerId(0)),
             amount: 4,
+            hits: Default::default(),
+            is_combat: Default::default(),
         };
         assert!(
             from_registry(
@@ -7819,6 +7839,8 @@ mod tests {
                     source_id: source,
                     target: TargetRef::Player(PlayerId(0)),
                     amount: 3,
+                    hits: Default::default(),
+                    is_combat: Default::default(),
                 },
                 &trigger,
                 &ctx,
@@ -7835,6 +7857,8 @@ mod tests {
                         source_id: source,
                         target: TargetRef::Player(other),
                         amount: 3,
+                        hits: Default::default(),
+                        is_combat: Default::default(),
                     },
                     &trigger,
                     &ctx,
@@ -7853,6 +7877,8 @@ mod tests {
                         source_id: source,
                         target: TargetRef::Object(object),
                         amount: 3,
+                        hits: Default::default(),
+                        is_combat: Default::default(),
                     },
                     &trigger,
                     &ctx,
@@ -7872,6 +7898,8 @@ mod tests {
                     source_id: source,
                     target: TargetRef::Object(source),
                     amount: 3,
+                    hits: Default::default(),
+                    is_combat: Default::default(),
                 },
                 &self_trigger,
                 &ctx,
@@ -7885,6 +7913,8 @@ mod tests {
                     source_id: source,
                     target: TargetRef::Player(PlayerId(0)),
                     amount: 3,
+                    hits: Default::default(),
+                    is_combat: Default::default(),
                 },
                 &self_trigger,
                 &ctx,
@@ -7898,6 +7928,8 @@ mod tests {
                     source_id: source,
                     target: TargetRef::Object(bystander),
                     amount: 3,
+                    hits: Default::default(),
+                    is_combat: Default::default(),
                 },
                 &self_trigger,
                 &ctx,
@@ -7908,8 +7940,8 @@ mod tests {
     }
 
     /// CR 615.13 (Matt M5): qualifier-bearing `DamagePreventedOnce` defs never
-    /// fire — the event names the shield host (or sentinel), not the damage
-    /// source, and carries no combat flag, so neither a kind qualifier nor a
+    /// fire — the event may name the shield host (or sentinel) instead of the damage
+    /// source, and carries no rules-readable combat flag, so neither a kind qualifier nor a
     /// source filter can be honored. The source filter below deliberately
     /// MATCHES the aggregate id: pre-fix this fires on shield-host identity.
     #[test]
@@ -7926,6 +7958,9 @@ mod tests {
             source_id: source,
             target: TargetRef::Player(PlayerId(0)),
             amount: 3,
+            // Filled in, and still nothing a qualifier may read.
+            hits: crate::types::events::PreventedHit::alone(source, 3),
+            is_combat: crate::types::display_only::DisplayOnly::new(Some(true)),
         };
         let ctx = test_trigger_source_context(&state, source);
 
@@ -7937,8 +7972,8 @@ mod tests {
             "unqualified prevention trigger must fire"
         );
 
-        // Combat/noncombat kind qualifiers cannot be honored: no flag on the
-        // event. Both stay silent on the same prevention.
+        // Combat/noncombat kind qualifiers cannot be honored: the event's flag is
+        // display only. Both stay silent on the same prevention.
         for kind in [
             DamageKindFilter::CombatOnly,
             DamageKindFilter::NoncombatOnly,
@@ -7987,6 +8022,8 @@ mod tests {
                     source_id: source,
                     target: TargetRef::Player(PlayerId(0)),
                     amount: 0,
+                    hits: Default::default(),
+                    is_combat: Default::default(),
                 },
                 &trigger,
                 &ctx,
@@ -8003,6 +8040,8 @@ mod tests {
                     source_id: source,
                     target: TargetRef::Player(PlayerId(0)),
                     amount: 1,
+                    hits: Default::default(),
+                    is_combat: Default::default(),
                 },
                 &trigger,
                 &ctx,

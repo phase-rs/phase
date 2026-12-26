@@ -82,6 +82,7 @@ use crate::types::statics::{ActivationExemption, CostModifyMode, StaticMode};
 use crate::types::un_actions::PhrasePace;
 use crate::types::zones::Zone;
 
+use super::super::oracle_quantity::parse_for_each_clause_expr_with_context;
 use super::super::oracle_target::{
     fold_article_led_type_union, is_object_host_filter, linked_exile_return_mark,
     match_mass_union_separator, parse_anaphoric_target_ref, parse_cards_zone_phrase_head,
@@ -4508,6 +4509,16 @@ fn parse_same_name_zone_owner(input: &str) -> OracleResult<'_, Option<Controller
     .parse(input)
 }
 
+/// CR 608.2c + CR 400.1: the player whose hand an earlier clause of this chain
+/// revealed, for a later "from it". `None` without a reveal, for an unmapped
+/// one, or for the population `Opponent` (not one revealed player).
+pub(super) fn revealed_hand_owner(ctx: &ParseContext) -> Option<ControllerRef> {
+    ctx.chain_prior_hand_reveal_target
+        .as_ref()
+        .and_then(hand_reveal_target_to_controller_ref)
+        .filter(|owner| *owner != ControllerRef::Opponent)
+}
+
 /// The zones a same-name mass exile reaches: an owner possessive and a zone
 /// union, or "it" for the hand an earlier clause of this chain revealed. "it"
 /// resolves through the recorded reveal (CR 608.2c), as the "from among them"
@@ -4520,14 +4531,7 @@ fn parse_same_name_exile_source<'a>(
 ) -> OracleResult<'a, (Option<ControllerRef>, Vec<Zone>)> {
     alt((
         (parse_same_name_zone_owner, parse_zone_word_union),
-        map(tag("it"), |_| {
-            let owner = ctx
-                .chain_prior_hand_reveal_target
-                .as_ref()
-                .and_then(hand_reveal_target_to_controller_ref)
-                .filter(|owner| *owner != ControllerRef::Opponent);
-            (owner, vec![Zone::Hand])
-        }),
+        map(tag("it"), |_| (revealed_hand_owner(ctx), vec![Zone::Hand])),
     ))
     .parse(input)
 }
@@ -5690,8 +5694,16 @@ fn parse_hand_reveal_target_and_card_filter(
     ObjectSelectionCardinality,
     Option<QuantityExpr>,
 ) {
-    if let Ok((_, target)) = all_consuming(terminated(parse_subject_hand_owner, opt(tag("."))))
-        .parse(after_reveal_lower.trim())
+    // CR 109.5 + CR 701.20a: "your hand" is a whole hand too, the ability
+    // controller's.
+    if let Ok((_, target)) = all_consuming(terminated(
+        alt((
+            parse_subject_hand_owner,
+            value(TargetFilter::Controller, tag("your hand")),
+        )),
+        opt(tag(".")),
+    ))
+    .parse(after_reveal_lower.trim())
     {
         return (
             target,
@@ -7480,10 +7492,10 @@ fn try_parse_choose_from_zone(lower: &str, ctx: &mut ParseContext) -> Option<Cho
 
     // The post-zone suffix ("with mana value 3 or greater") is an optional
     // search-filter restriction. `parse_search_filter`'s suffix dispatch is
-    // strict: an unmodeled clause ("without blitz", "that hasn't been chosen")
-    // emits a `search-filter-suffix unmatched` TargetFallback diagnostic. Probe
-    // the prefix+suffix on a throwaway context first; only fold the suffix into
-    // the real parse when it classifies cleanly. An unmodeled suffix is dropped
+    // strict: an unmodeled clause ("that hasn't been chosen") emits a
+    // `search-filter-suffix unmatched` TargetFallback diagnostic. Probe the
+    // prefix+suffix on a throwaway context first; only fold the suffix into the
+    // real parse when it classifies cleanly. An unmodeled suffix is dropped
     // (the type filter still parses) rather than surfacing a false regression.
     let bare_filter_text = strip_choose_article(filter_prefix.trim())?.to_string();
     let suffix = zone_suffix.trim();
@@ -15893,6 +15905,20 @@ pub(super) fn parse_cost_resource_ast(
         nom_on_lower(text, lower, |input| value((), tag("pay ")).parse(input))
     {
         let rest = &lower[lower.len() - rest_orig.len()..];
+        // CR 118.1 + CR 608.2h: "pay <mana symbols> for each <clause>" (Rogue
+        // Skycaptain) is the printed cost once per counted object. A clause with
+        // no quantity reading leaves the payment unread, never the printed cost
+        // alone; so does an `{X}` cost, whose amount isn't a count.
+        if let Ok((clause, cost)) = terminated(pay_mana_symbols, tag(" for each ")).parse(rest) {
+            if cost.has_x() {
+                return None;
+            }
+            let scale = parse_for_each_clause_expr_with_context(clause, ctx)?;
+            return Some(CostResourceImperativeAst::Pay {
+                cost: AbilityCost::Mana { cost },
+                scale: Some(scale),
+            });
+        }
         if let Some(PayResidueCost { cost, scale }) = parse_pay_residue_cost(rest, rest_orig) {
             return Some(CostResourceImperativeAst::Pay { cost, scale });
         }
@@ -30194,19 +30220,16 @@ mod tests {
         }
     }
 
-    /// D-09 regression: Riveteers Provocateur's "choose a creature card in your
-    /// hand without blitz" has an unmodeled post-zone restriction ("without
-    /// blitz"). The bare type filter (`Creature`) must still parse, but the
-    /// unparseable suffix must NOT be force-fed to the strict search-filter
-    /// suffix dispatch — doing so emits a `search-filter-suffix unmatched`
-    /// TargetFallback diagnostic, which trips the parser-diagnostic ratchet.
+    /// CR 702.1d: Riveteers Provocateur's "without blitz" excludes every card
+    /// with a blitz ability, whatever its cost. The card is digital only; the
+    /// nearest printed "without [keyword]" choice is Mudslide's "tapped creatures
+    /// without flying they control".
     #[test]
-    fn parse_choose_creature_card_with_unmodeled_post_zone_suffix_emits_no_diagnostic() {
+    fn parse_choose_creature_card_without_blitz_uses_keyword_kind_filter() {
         let text = "choose a creature card in your hand without blitz";
         let lower = text.to_lowercase();
         let mut ctx = ParseContext::default();
-        let result = parse_choose_ast(text, &lower, &mut ctx);
-        match result {
+        match parse_choose_ast(text, &lower, &mut ctx) {
             Some(ChooseImperativeAst::FromZone {
                 zones,
                 zone_owner,
@@ -30219,6 +30242,53 @@ mod tests {
                     panic!("expected Typed creature filter, got {filter:?}");
                 };
                 assert!(tf.type_filters.contains(&TypeFilter::Creature));
+                assert!(tf.properties.contains(&FilterProp::WithoutKeywordKind {
+                    value: KeywordKind::Blitz,
+                }));
+            }
+            other => panic!("Expected FromZone, got {other:?}"),
+        }
+        assert!(ctx.diagnostics.is_empty(), "got {:?}", ctx.diagnostics);
+    }
+
+    /// D-09 regression: The Sabertooth Wizard's "whose name begins with "The.""
+    /// is an unmodeled post-zone restriction. The bare type filter must still
+    /// parse, but the unparseable suffix must NOT be force-fed to the strict
+    /// search-filter suffix dispatch — doing so emits a `search-filter-suffix
+    /// unmatched` TargetFallback diagnostic, which trips the parser-diagnostic
+    /// ratchet.
+    #[test]
+    fn parse_choose_creature_card_with_unmodeled_post_zone_suffix_emits_no_diagnostic() {
+        let text = "choose a creature or planeswalker card in your graveyard whose name begins with \"The.\"";
+        let lower = text.to_lowercase();
+        let mut ctx = ParseContext::default();
+        let result = parse_choose_ast(text, &lower, &mut ctx);
+        match result {
+            Some(ChooseImperativeAst::FromZone {
+                zones,
+                zone_owner,
+                filter,
+                ..
+            }) => {
+                assert_eq!(zones, vec![Zone::Graveyard]);
+                assert_eq!(zone_owner, ZoneOwner::Controller);
+                // The fallback parses the bare phrase alone: the suffix leaves no
+                // name property behind.
+                let mut bare_ctx = ParseContext::default();
+                let bare = super::super::search::parse_search_filter(
+                    "creature or planeswalker card",
+                    &mut bare_ctx,
+                );
+                assert_eq!(filter, bare);
+                assert_eq!(
+                    filter,
+                    TargetFilter::Or {
+                        filters: vec![
+                            TargetFilter::Typed(TypedFilter::creature()),
+                            TargetFilter::Typed(TypedFilter::new(TypeFilter::Planeswalker)),
+                        ],
+                    }
+                );
             }
             other => panic!("Expected FromZone, got {other:?}"),
         }
@@ -35948,7 +36018,7 @@ mod tests {
         };
         assert_eq!(
             unless.payer,
-            crate::types::ability::TargetFilter::Controller,
+            crate::types::ability::TargetFilter::OriginalController,
             "you-rider payer must be the controller, got {:?}",
             unless.payer
         );
@@ -38038,6 +38108,79 @@ mod tests {
                 scale: None,
             })
         ));
+    }
+
+    /// CR 118.1 + CR 608.2h: "pay <mana symbols> for each <clause>" is the
+    /// printed cost scaled by the count: the acting player's artifacts
+    /// (Overencumbered), the source's wage counters (Rogue Skycaptain).
+    #[test]
+    fn pay_mana_symbols_for_each_scales_by_the_count() {
+        for (text, generic, qty) in [
+            (
+                "pay {1} for each artifact they control",
+                1,
+                QuantityRef::ObjectCount {
+                    filter: TargetFilter::Typed(
+                        TypedFilter::new(TypeFilter::Artifact)
+                            .controller(ControllerRef::ScopedPlayer),
+                    ),
+                },
+            ),
+            (
+                "pay {2} for each wage counter on it",
+                2,
+                QuantityRef::CountersOn {
+                    scope: ObjectScope::Source,
+                    counter_type: Some(crate::types::counter::CounterType::Generic(
+                        "wage".to_string(),
+                    )),
+                },
+            ),
+        ] {
+            assert_eq!(
+                parse_cost_resource_ast(text, text, &mut ParseContext::default()),
+                Some(CostResourceImperativeAst::Pay {
+                    cost: AbilityCost::Mana {
+                        cost: crate::types::mana::ManaCost::generic(generic),
+                    },
+                    scale: Some(QuantityExpr::Ref { qty }),
+                }),
+                "{text}"
+            );
+        }
+    }
+
+    /// A clause with no quantity reading (Goblin Polka Band; Feather, Radiant
+    /// Arbiter) leaves the payment unread, and so does an `{X}` cost. No card
+    /// prints that; the nearest is War Cadence's unless cost, "pays {X} for each
+    /// blocking creature they control".
+    #[test]
+    fn pay_mana_symbols_for_each_declines_an_unread_count() {
+        for text in [
+            "pay {R} for each target",
+            "pay {2} for each of those creatures",
+            "pay {X} for each artifact they control",
+        ] {
+            assert_eq!(
+                parse_cost_resource_ast(text, &text.to_lowercase(), &mut ParseContext::default()),
+                None,
+                "{text}"
+            );
+        }
+        // Reach-guard: the same costs without the count are read.
+        for text in ["pay {R}", "pay {2}", "pay {X}"] {
+            assert!(
+                matches!(
+                    parse_cost_resource_ast(
+                        text,
+                        &text.to_lowercase(),
+                        &mut ParseContext::default()
+                    ),
+                    Some(CostResourceImperativeAst::Pay { scale: None, .. })
+                ),
+                "{text}"
+            );
+        }
     }
 
     /// Lowering carries the residue's scale onto `Effect::PayCost`; an

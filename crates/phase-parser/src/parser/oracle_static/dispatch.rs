@@ -1124,6 +1124,9 @@ pub(crate) fn parse_static_line_inner(
         // the full line as an honest `Unimplemented` residual.
         return None;
     }
+    if let Some(def) = parse_compound_owned_card_type_static(&text, &lower) {
+        return Some(def);
+    }
     if let Some(def) = parse_inverted_base_pt_type_grant(&text, &raw_lower) {
         return Some(def);
     }
@@ -2236,9 +2239,19 @@ pub(crate) fn parse_static_line_inner(
                     color_rest_original.trim_start(),
                 )
             } else {
+                // CR 111.1 + CR 205.3m + CR 611.3a: the shared subject authority
+                // reads the remaining clauses (On Wings of Gold: "Creatures you
+                // control that are Zombies and/or tokens get +1/+1 and have
+                // flying."). A clause it cannot read declines the line, so the
+                // qualifier is never dropped.
+                let (subject, _) = nom_primitives::scan_split_at_phrase(
+                    tp.lower,
+                    parse_continuous_predicate_verb,
+                )?;
+                let (subject, predicate) = tp.split_at(subject.len());
                 (
-                    TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::You)),
-                    after_prefix,
+                    parse_continuous_subject_filter(subject.original)?,
+                    predicate.original,
                 )
             }
         } else if let Some((filter, predicate_text)) = parse_qualified_creatures_you_control_suffix(

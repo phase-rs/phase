@@ -19,6 +19,8 @@ const HUD_CLEARANCE_GAP_PX = 6;
 interface ActionRailStatusRowProps {
   /** The local player's HUD root (`PlayerHud`'s `ref`), or null until it mounts. */
   playerHud: HTMLElement | null;
+  /** The cap on the rail's drawn scale (layout cap and board fit), not just the saved one. */
+  railMaxScale?: number;
 }
 
 /**
@@ -32,7 +34,7 @@ interface ActionRailStatusRowProps {
  * the HUD are both draggable Flex Layout widgets, so the bound is measured from
  * where they are on screen, not from their docked homes.
  */
-export function ActionRailStatusRow({ playerHud }: ActionRailStatusRowProps) {
+export function ActionRailStatusRow({ playerHud, railMaxScale = Infinity }: ActionRailStatusRowProps) {
   const isMobile = useIsMobile();
   // The slim bar draws the phase row and the mode chips; a phone, or a screen under 1024px wide, keeps them here.
   const phone = !useIsSlimBar();
@@ -42,7 +44,7 @@ export function ActionRailStatusRow({ playerHud }: ActionRailStatusRowProps) {
   // Desktop keeps the full row, however short the window.
   const compact = isMobile && isCompactHeight;
   const [row, setRow] = useState<HTMLDivElement | null>(null);
-  const maxWidth = useHudClearanceWidth(row, playerHud, compact);
+  const maxWidth = useHudClearanceWidth(row, playerHud, compact, railMaxScale);
 
   return (
     <div
@@ -103,8 +105,10 @@ function useHudClearanceWidth(
   row: HTMLElement | null,
   playerHud: HTMLElement | null,
   enabled: boolean,
+  maxScale: number,
 ): number | undefined {
-  const railScale = usePreferencesStore((s) => s.flexLayout.scales?.actionRail ?? 1);
+  const savedRailScale = usePreferencesStore((s) => s.flexLayout.scales?.actionRail ?? 1);
+  const railScale = Math.min(savedRailScale, maxScale);
   const [maxWidth, setMaxWidth] = useState<number>();
 
   useLayoutEffect(() => {

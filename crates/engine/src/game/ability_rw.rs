@@ -2450,6 +2450,7 @@ fn legacy_quantity_ref(x: &QuantityRef) -> bool {
         | QuantityRef::CommanderManaValue { .. }
         | QuantityRef::Speed { .. }
         | QuantityRef::DieResultCount { filter: _ }
+        | QuantityRef::CoinFlipCount { filter: _ }
         | QuantityRef::VoteCount { .. }
         | QuantityRef::ZoneCardCount { .. }
         | QuantityRef::EnteredThisTurn { .. }
@@ -4682,7 +4683,9 @@ fn filter_prop_operand_reads(prop: &FilterProp) -> RwProfile {
         }
         | FilterProp::MostPrevalentCreatureTypeIn { .. }
         | FilterProp::IsChosenColor {
-            chosen_by: crate::types::ability::ChosenColorBy::Source,
+            chosen_by:
+                crate::types::ability::ChosenColorBy::Source
+                | crate::types::ability::ChosenColorBy::SourceLinked,
         }
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
@@ -7597,6 +7600,7 @@ fn rw_quantity_ref(x: &QuantityRef) -> RwProfile {
         | QuantityRef::ConvokedCreatureCount
         | QuantityRef::CrewHistoryCount { relation: _ }
         | QuantityRef::DieResultCount { filter: _ }
+        | QuantityRef::CoinFlipCount { filter: _ }
         | QuantityRef::VoteCount { .. }
         | QuantityRef::InstructionResultAmount { producer: _ } => {
             let mut p = RwProfile::empty();
@@ -8046,8 +8050,8 @@ fn rw_trigger_condition(x: &TriggerCondition) -> RwProfile {
         TriggerCondition::HadCounters { .. } => reads_frozen_of(StateKind::ObjectCounters),
         TriggerCondition::HasCounters { .. } => reads_src_of(StateKind::ObjectCounters),
         TriggerCondition::CounterAddedThisTurn => reads_board_of(StateKind::ObjectCounters),
-        // CR 603.3b: Mirrors `CounterAddedThisTurn` — reads the
-        // `counter_added_this_turn` board ledger. This is the fail-open CR 603.3b
+        // CR 603.3b: Mirrors `CounterAddedThisTurn` — reads counter placements
+        // (the per-object placement tally). This is the fail-open CR 603.3b
         // fix: it must declare a board read here, NOT land in the terminal
         // `RwProfile::empty()` group with the tapped sibling (which reads a
         // count-map that is classified as no-read).
@@ -11928,13 +11932,13 @@ mod tests {
     #[test]
     fn adamant_rider_generic_shape_is_more_conservative_than_legacy() {
         use crate::types::ability::{CastManaObjectScope, CastManaSpentMetric};
-        use crate::types::mana::ManaColor;
+        use crate::types::mana::{ManaColor, ManaType};
 
         let generic = AbilityCondition::QuantityCheck {
             lhs: qref(QuantityRef::ManaSpentToCast {
                 scope: CastManaObjectScope::SelfObject,
                 metric: CastManaSpentMetric::OfColor {
-                    color: ManaColor::Red,
+                    color: ManaType::Red,
                 },
             }),
             comparator: Comparator::GE,

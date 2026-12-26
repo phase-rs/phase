@@ -13,9 +13,9 @@ use crate::game::replacement::{self, ReplacementResult};
 use crate::game::zones;
 use crate::types::ability::{
     AdditionalCostInstancePayment, AttachCardinality, AttachSelection, CastTimingPermission,
-    CostPaidObjectSnapshot, DigRestSplitScope, Duration, Effect, EffectKind, ExileConcealment,
-    KickerVariant, LibraryPosition, LibraryShuffleMode, ResolvedAbility, StaticDefinition,
-    TargetFilter, TargetRef, ThisWayCause,
+    CharacteristicSetRef, ChosenAttribute, CostPaidObjectSnapshot, DigRestSplitScope, Duration,
+    Effect, EffectKind, ExileConcealment, KickerVariant, LibraryPosition, LibraryShuffleMode,
+    ResolvedAbility, StaticDefinition, TargetFilter, TargetRef, ThisWayCause,
 };
 use crate::types::counter::CounterType;
 use crate::types::events::{ConjuredCardAudience, ConjuredCardName, GameEvent};
@@ -51,7 +51,7 @@ use crate::types::resolution::RetainedBatchOwner;
 use crate::types::zones::{EtbTapState, Zone};
 
 use crate::game::effects::change_zone::shuffle_library;
-use crate::game::game_object::{AttachTarget, GameObject};
+use crate::game::game_object::{AttachTarget, GameObject, LinkedColor};
 use crate::types::ability::FaceDownProfile;
 
 /// CR 400.11b + CR 614.12: reserve the drafted card's identity while its entry
@@ -289,6 +289,17 @@ pub(crate) fn deliver_outside_game_card_entry(
             enter_as_copy.as_deref(),
             events,
         );
+        // CR 707.6 + CR 607.5: an outside-game card that enters as a copy was
+        // asked by the copied ability (`stage_outside_game_entry_copy` drops any
+        // earlier answer), so the answer belongs to the copied set.
+        if enter_as_copy.is_some() {
+            if let Some(object) = state.objects.get_mut(&entry_ref) {
+                let copied = object.characteristic_set();
+                if let LinkedColor::Chosen { set, .. } = &mut object.linked_color {
+                    *set = copied;
+                }
+            }
+        }
         if let (Some(host), Some(entrant)) = (host, projected_authority) {
             apply_entering_aura_hosts(
                 state,
@@ -10145,8 +10156,8 @@ impl<'a> BattlefieldPickGate<'a> {
             && (self.attach_to.is_some() || !self.judge.lacks_legal_host(entry))
     }
 
-    /// Whether any of `ids` is admitted, judging the cards that need no entry projection first.
-    pub(crate) fn admits_any(&mut self, ids: &[ObjectId]) -> bool {
+    /// Whether at least `n` of `ids` are admitted, judging the cards that need no entry projection first and stopping at the `n`th.
+    pub(crate) fn admits_at_least(&mut self, ids: &[ObjectId], n: usize) -> bool {
         let (projected, cheap): (Vec<ObjectId>, Vec<ObjectId>) =
             ids.iter().copied().partition(|&id| {
                 self.attach_to.is_none()
@@ -10154,7 +10165,13 @@ impl<'a> BattlefieldPickGate<'a> {
                         .entry(id)
                         .is_some_and(|entry| self.judge.needs_projection(&entry))
             });
-        cheap.into_iter().chain(projected).any(|id| self.admits(id))
+        cheap
+            .into_iter()
+            .chain(projected)
+            .filter(|&id| self.admits(id))
+            .take(n)
+            .count()
+            == n
     }
 }
 
@@ -10552,8 +10569,9 @@ impl IndividuallyNamedCards {
         ids.extend(
             state
                 .counter_added_this_turn
+                .entries()
                 .iter()
-                .map(|record| record.object_id),
+                .map(|entry| entry.record.object_id),
         );
         ids.extend(state.object_counter_placement_count_this_turn.keys());
         ids.extend(
@@ -12732,6 +12750,15 @@ pub(crate) fn install_battlefield_entry_characteristics(
     if let Some(choices) = enter_with_choices {
         if let Some(object) = state.objects.get_mut(&object_id) {
             object.chosen_attributes.extend(choices.0.iter().cloned());
+            // CR 607.2d: the entrant's own printed ability asked for this color.
+            for choice in &choices.0 {
+                if let ChosenAttribute::Color(color) = choice {
+                    object.linked_color = LinkedColor::Chosen {
+                        color: *color,
+                        set: CharacteristicSetRef::Own,
+                    };
+                }
+            }
         }
         crate::game::layers::mark_layers_full(state);
     }
