@@ -5012,3 +5012,221 @@ fn announce_extra_black_before_mana_without_forage() {
         1
     );
 }
+
+// CR 601.2h + CR 702.81a + CR 702.153a: after Molt Tender consumes the
+// original creature, Corpse Lunge needs a discarded Dryad Arbor or a
+// casualty sacrifice.
+fn lunge_payments(lands: &[&str], casualty: Option<&str>) {
+    let db = crate::support::shared_card_db().unwrap();
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    s.add_real_card(P0, "Island", Zone::Battlefield, db);
+    let target = s.add_creature(P1, "Colossal Dreadmaw", 6, 6).id();
+    let tender = s.add_real_card(P0, "Molt Tender", Zone::Battlefield, db);
+    let spent = s.add_real_card(P0, "Grizzly Bears", Zone::Graveyard, db);
+    let sacrifice = casualty.map(|name| {
+        s.add_real_card(P0, "Anhelo, the Painter", Zone::Battlefield, db);
+        s.add_real_card(P0, name, Zone::Battlefield, db)
+    });
+    s.with_mana_pool(P0, mana(&[(ManaType::Black, 2)]));
+    let hand: Vec<_> = lands
+        .iter()
+        .map(|name| s.add_real_card(P0, name, Zone::Hand, db))
+        .collect();
+    let cost = ManaCost::Cost {
+        generic: 2,
+        shards: vec![ManaCostShard::Black],
+    };
+    let spell = if hand.is_empty() {
+        s.add_spell_to_hand_from_oracle(P0, "Corpse Lunge", true, CORPSE_LUNGE)
+            .with_mana_cost(cost)
+            .id()
+    } else {
+        s.add_spell_to_graveyard(P0, "Corpse Lunge", true)
+            .from_oracle_text(CORPSE_LUNGE)
+            .with_mana_cost(cost)
+            .id()
+    };
+    let mut r = if hand.is_empty() {
+        s.build()
+    } else {
+        build_with_wrenn_and_six_emblem(s)
+    };
+    let mut events = manual_cast(&mut r, spell);
+    for step in 0..4 {
+        let action = match &r.state().waiting_for {
+            WaitingFor::TargetSelection { .. } => GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(target)),
+            },
+            WaitingFor::OptionalCostChoice { .. } => GameAction::DecideOptionalCost { index: 0 },
+            WaitingFor::PayCost {
+                kind: PayCostKind::Sacrifice,
+                ..
+            } => GameAction::SelectCards {
+                cards: vec![sacrifice.unwrap()],
+            },
+            WaitingFor::ManaPayment { .. } => break,
+            _ => panic!(
+                "unexpected declaration step {step} {}",
+                r.waiting_for_kind()
+            ),
+        };
+        events.extend(r.act(action).unwrap().events);
+    }
+    assert_in_mana_payment(&r, "Corpse Lunge");
+    let pending = r.state().pending_cast.as_ref().unwrap();
+    assert_eq!(
+        pending.deferred_sacrificed_permanents.len(),
+        usize::from(sacrifice.is_some())
+    );
+    assert_eq!(
+        pending.unpaid_spell_costs.len(),
+        1 + usize::from(!hand.is_empty())
+    );
+    events.extend(crate::support::tender_mana(
+        &mut r,
+        tender,
+        spent,
+        ManaType::Black,
+    ));
+    events.extend(r.act(GameAction::PassPriority).unwrap().events);
+    let creature = sacrifice.or_else(|| hand.first().copied()).unwrap();
+    let mut exile_count = 0;
+    let mut prompts = 0;
+    for _ in 0..2 {
+        let cards = match &r.state().waiting_for {
+            WaitingFor::PayCost {
+                kind: PayCostKind::Discard,
+                choices,
+                count: 1,
+                ..
+            } => {
+                assert_eq!(choices, &hand);
+                prompts += 1;
+                vec![hand[0]]
+            }
+            WaitingFor::PayCost {
+                kind:
+                    PayCostKind::ExileFromZone {
+                        zone: ExileCostSourceZone::Graveyard,
+                    },
+                choices,
+                count: 1,
+                ..
+            } => {
+                assert_eq!(choices, &[creature]);
+                exile_count += 1;
+                vec![creature]
+            }
+            WaitingFor::Priority { .. } => break,
+            _ => panic!("unexpected settlement {}", r.waiting_for_kind()),
+        };
+        events.extend(r.act(GameAction::SelectCards { cards }).unwrap().events);
+    }
+    assert_eq!(prompts, usize::from(hand.len() > 1));
+    assert_eq!(exile_count, 1);
+    assert_eq!(r.state().objects[&spell].zone, Zone::Stack);
+    assert_eq!(r.state().objects[&creature].zone, Zone::Exile);
+    if let Some(&land) = hand.first() {
+        assert_eq!(discards_of(&events, land), 1);
+    }
+    if let Some(&other) = hand.get(1) {
+        assert_eq!(r.state().objects[&other].zone, Zone::Hand);
+    }
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, GameEvent::SpellCast { object_id, .. } if *object_id == spell))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn filtered_exile_uses_casualty_without_discard() {
+    lunge_payments(&[], Some("Grizzly Bears"));
+}
+
+#[test]
+fn retraced_filtered_exile_uses_discarded_creature_land() {
+    for hand in [&["Dryad Arbor"][..], &["Dryad Arbor", "Island"]] {
+        lunge_payments(hand, None);
+    }
+}
+
+#[test]
+fn retraced_filtered_exile_uses_casualty_beside_land_discard() {
+    for hand in [&["Island"][..], &["Island", "Swamp"]] {
+        lunge_payments(hand, Some("Grizzly Bears"));
+    }
+}
+
+// CR 601.2h + CR 701.59a: Spite sacrifices every permanent and
+// discards the hand. The sacrificed Sphere supplies the missing two.
+#[test]
+fn determined_sacrifices_and_whole_hand_beside_evidence() {
+    let db = crate::support::shared_card_db().unwrap();
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let island = s.add_real_card(P0, "Island", Zone::Battlefield, db);
+    let unraveler = s.add_real_card(P0, "Conspiracy Unraveler", Zone::Battlefield, db);
+    let sphere = s.add_real_card(P0, "Sphere of Resistance", Zone::Battlefield, db);
+    let tender = s.add_real_card(P0, "Molt Tender", Zone::Battlefield, db);
+    let spent = s.add_real_card(P0, "Grizzly Bears", Zone::Graveyard, db);
+    let crusher = s.add_real_card(P0, "Ulamog's Crusher", Zone::Graveyard, db);
+    let bears = s.add_real_card(P0, "Grizzly Bears", Zone::Hand, db);
+    let spell = s.add_real_card(P0, "Kaervek's Spite", Zone::Hand, db);
+    let mut r = s.build();
+    let mut events = manual_cast(&mut r, spell);
+    for step in 0..2 {
+        let action = match r.state().waiting_for {
+            WaitingFor::TargetSelection { .. } => GameAction::ChooseTarget {
+                target: Some(TargetRef::Player(P1)),
+            },
+            WaitingFor::OptionalCostChoice { .. } => GameAction::DecideOptionalCost { index: 0 },
+            _ => panic!(
+                "unexpected Spite declaration step {step} {}",
+                r.waiting_for_kind()
+            ),
+        };
+        events.extend(r.act(action).unwrap().events);
+    }
+    events.extend(crate::support::tender_mana(
+        &mut r,
+        tender,
+        spent,
+        ManaType::Black,
+    ));
+    events.extend(r.act(GameAction::PassPriority).unwrap().events);
+    assert!(matches!(&r.state().waiting_for, WaitingFor::PayCost {
+        kind: PayCostKind::Sacrifice, count: 4, choices, ..
+    } if choices.len() == 4));
+    events.extend(
+        r.act(GameAction::SelectCards {
+            cards: vec![tender, sphere, unraveler, island],
+        })
+        .unwrap()
+        .events,
+    );
+    assert!(
+        matches!(&r.state().waiting_for, WaitingFor::CollectEvidenceChoice {
+        minimum_mana_value: 10, cards, ..
+    } if cards.contains(&sphere) && cards.contains(&crusher))
+    );
+    events.extend(
+        r.act(GameAction::SelectCards {
+            cards: vec![crusher, sphere],
+        })
+        .unwrap()
+        .events,
+    );
+    assert_cast_committed(&r, spell);
+    for card in [spent, crusher, sphere] {
+        assert_eq!(r.state().objects[&card].zone, Zone::Exile);
+    }
+    for card in [tender, unraveler, island] {
+        assert_eq!(r.state().objects[&card].zone, Zone::Graveyard);
+    }
+    assert_eq!(discards_of(&events, bears), 1);
+    assert_eq!(r.state().objects[&bears].zone, Zone::Graveyard);
+}

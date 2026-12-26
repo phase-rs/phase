@@ -32,11 +32,12 @@ use engine::types::card::CardFace;
 use engine::types::counter::{CounterMatch, CounterType};
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
-    CastPaymentMode, GameState, NamedChoiceSource, NamedChoiceSourceBinding, PendingTriggerSummary,
-    PersistedGameState, PersistedRestoreError, PersistedRestoreFinalization, WaitingFor,
+    CastPaymentMode, GameState, ManaChoice, NamedChoiceSource, NamedChoiceSourceBinding,
+    PendingTriggerSummary, PersistedGameState, PersistedRestoreError, PersistedRestoreFinalization,
+    WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaCost, ManaCostShard};
+use engine::types::mana::{ManaCost, ManaCostShard, ManaType};
 use engine::types::replacements::ReplacementEvent;
 use engine::types::resolved_commands::ResolvedRulesCommand;
 use engine::types::zones::Zone;
@@ -840,6 +841,47 @@ pub fn restore(json: &Value) -> Result<GameState, PersistedRestoreError> {
         .expect("the saved game decodes")
         .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)?
         .finalize_after_rehydration(|_| Ok(()))
+}
+
+pub fn tender_mana(
+    r: &mut GameRunner,
+    tender: ObjectId,
+    fuel: ObjectId,
+    color: ManaType,
+) -> Vec<GameEvent> {
+    assert!(
+        matches!(
+            r.state().waiting_for,
+            WaitingFor::ManaPayment { player: P0, .. }
+        ),
+        "{}",
+        r.waiting_for_kind()
+    );
+    let mut events = r
+        .act(GameAction::ActivateAbility {
+            source_id: tender,
+            ability_index: 1,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .unwrap()
+        .events;
+    if matches!(r.state().waiting_for, WaitingFor::PayCost { .. }) {
+        events.extend(
+            r.act(GameAction::SelectCards { cards: vec![fuel] })
+                .unwrap()
+                .events,
+        );
+    }
+    events.extend(
+        r.act(GameAction::ChooseManaColor {
+            choice: ManaChoice::SingleColor(color),
+            count: 1,
+        })
+        .unwrap()
+        .events,
+    );
+    assert_eq!(r.state().objects[&fuel].zone, Zone::Exile);
+    events
 }
 
 /// CR 118.9d + CR 702.138a: escape retains the printed additional cost.

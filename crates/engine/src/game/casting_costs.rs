@@ -9485,14 +9485,15 @@ impl SpellPaymentResources {
     }
 }
 
-/// CR 601.2h + CR 733.1: settle the locked obligations. A pause
-/// carries only the remaining obligations and the original mana receipt.
-fn continue_prepaid_spell(
+/// CR 601.2h: reject a known shortfall in the queue that is left, and bring
+/// forward the sacrifices or the whole hand that it needs. `Continue` hands
+/// the queue back for payment.
+fn prepare_prepaid_spell(
     state: &mut GameState,
     player: PlayerId,
-    mut pending: PendingCast,
+    mut pending: Box<PendingCast>,
     events: &mut Vec<GameEvent>,
-) -> Result<WaitingFor, EngineError> {
+) -> Result<ControlFlow<WaitingFor, PreparedSpellPayment>, EngineError> {
     if pending.prepaid_actual_mana_spent.is_none()
         || pending.cost != ManaCost::NoCost
         || pending.ability.controller != player
@@ -9503,7 +9504,7 @@ fn continue_prepaid_spell(
         ));
     }
     if pending.unpaid_spell_costs.is_empty() {
-        return finish_prepaid_spell(state, player, pending, events);
+        return finish_prepaid_spell(state, player, *pending, events).map(ControlFlow::Break);
     }
     // CR 702.66a: from here on, `delved_cards` holds only cards that paid.
     settle_delve_markers(state, player, &mut pending)?;
@@ -9511,7 +9512,7 @@ fn continue_prepaid_spell(
     if resources.shortfall(state, player, &pending) {
         return Err(unpayable_cost_leg(
             player,
-            pending,
+            *pending,
             "Insufficient resources for payment",
         ));
     }
@@ -9531,7 +9532,8 @@ fn continue_prepaid_spell(
                     .is_some_and(covers_costs)
             {
                 if !pending.deferred_sacrificed_permanents.is_empty() {
-                    return finish_prepaid_spell(state, player, pending, events);
+                    return finish_prepaid_spell(state, player, *pending, events)
+                        .map(ControlFlow::Break);
                 }
                 let receipt = pending.prepaid_finalization.take();
                 if let Some(waiting) = pay_deferred_hand_discard_cost(
@@ -9541,7 +9543,7 @@ fn continue_prepaid_spell(
                     receipt.as_deref(),
                     events,
                 )? {
-                    return Ok(waiting);
+                    return Ok(ControlFlow::Break(waiting));
                 }
                 pending.prepaid_finalization = receipt;
             } else if !pending
@@ -9551,12 +9553,30 @@ fn continue_prepaid_spell(
             {
                 return Err(unpayable_cost_leg(
                     player,
-                    pending,
+                    *pending,
                     "Insufficient graveyard cards",
                 ));
             }
         }
     }
+    Ok(ControlFlow::Continue((pending, resources)))
+}
+
+type PreparedSpellPayment = (Box<PendingCast>, SpellPaymentResources);
+
+/// CR 601.2h + CR 733.1: settle the locked obligations. A pause
+/// carries only the remaining obligations and the original mana receipt.
+fn continue_prepaid_spell(
+    state: &mut GameState,
+    player: PlayerId,
+    pending: PendingCast,
+    events: &mut Vec<GameEvent>,
+) -> Result<WaitingFor, EngineError> {
+    let (mut pending, resources) =
+        match prepare_prepaid_spell(state, player, Box::new(pending), events)? {
+            ControlFlow::Break(waiting) => return Ok(waiting),
+            ControlFlow::Continue(prepared) => prepared,
+        };
     let independent = pending
         .unpaid_spell_costs
         .iter()
@@ -9574,7 +9594,7 @@ fn continue_prepaid_spell(
         });
     let dependent = &pending.unpaid_spell_costs.make_contiguous()[independent..];
     if dependent.windows(2).all(|pair| pair[0] == pair[1]) {
-        return pay_spell_costs_in_order(state, player, pending, &mut Vec::new(), events);
+        return pay_spell_costs_in_order(state, player, *pending, &mut Vec::new(), events);
     }
     // Keep only the branch indices, replaying the prefix on one scratch
     // state per attempt. Always allow a linear pass, even for many identical
@@ -9587,7 +9607,7 @@ fn continue_prepaid_spell(
         match pay_spell_costs_in_order(
             &mut trial,
             player,
-            pending.clone(),
+            (*pending).clone(),
             &mut path,
             &mut trial_events,
         ) {
@@ -9598,10 +9618,7 @@ fn continue_prepaid_spell(
             }
             Err(EngineError::SpellCastReversed { .. }) => {
                 if !next_payment_order(&pending, &mut path, independent, &mut budget)? {
-                    return Err(EngineError::SpellCastReversed {
-                        player,
-                        pending: Box::new(pending),
-                    });
+                    return Err(EngineError::SpellCastReversed { player, pending });
                 }
                 charge_payment_search(&mut budget, pending.unpaid_spell_costs.len())?;
             }
@@ -9686,12 +9703,23 @@ fn pay_spell_costs_in_order(
         let discard = matches!(leg.cost, AbilityCost::Discard { .. });
         let start = events.len();
         pending.object_cost_origin = leg.origin;
-        match pay_cost_leg(state, player, leg.cost, leg.source, pending, events)? {
+        let next = match pay_cost_leg(state, player, leg.cost, leg.source, pending, events)? {
             ControlFlow::Break(waiting) => break waiting,
-            ControlFlow::Continue(next) => pending = *next,
-        }
-        if discard && events.len() != start {
-            discard_events.push((start, events.len()));
+            ControlFlow::Continue(next) => next,
+        };
+        if discard {
+            if events.len() != start {
+                discard_events.push((start, events.len()));
+            }
+            // CR 601.2h + CR 701.9a: recheck the suffix with the actual
+            // discard destination, just as a prompt would. Stay in this
+            // trial so a failed suffix backtracks on the same path and budget.
+            match prepare_prepaid_spell(state, player, next, events)? {
+                ControlFlow::Break(waiting) => break waiting,
+                ControlFlow::Continue((next, _)) => pending = *next,
+            }
+        } else {
+            pending = *next;
         }
     };
     for (start, end) in discard_events {

@@ -1,4 +1,5 @@
 //! CR 601.2g–i: mixed spell costs through announcement, payment and completion.
+use crate::support::tender_mana;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -1412,47 +1413,6 @@ fn assist_mana_is_refunded_when_a_later_cost_fails() {
     assert_eq!(r.state().players[0].mana_pool.total(), 1);
 }
 
-fn tender_mana(
-    r: &mut GameRunner,
-    tender: ObjectId,
-    fuel: ObjectId,
-    color: ManaType,
-) -> Vec<GameEvent> {
-    assert!(
-        matches!(
-            r.state().waiting_for,
-            WaitingFor::ManaPayment { player: P0, .. }
-        ),
-        "{}",
-        r.waiting_for_kind()
-    );
-    let mut events = r
-        .act(GameAction::ActivateAbility {
-            source_id: tender,
-            ability_index: 1,
-            payment_mode: CastPaymentMode::Auto,
-        })
-        .unwrap()
-        .events;
-    if matches!(r.state().waiting_for, WaitingFor::PayCost { .. }) {
-        events.extend(
-            r.act(GameAction::SelectCards { cards: vec![fuel] })
-                .unwrap()
-                .events,
-        );
-    }
-    events.extend(
-        r.act(GameAction::ChooseManaColor {
-            choice: ManaChoice::SingleColor(color),
-            count: 1,
-        })
-        .unwrap()
-        .events,
-    );
-    assert_eq!(r.state().objects[&fuel].zone, Zone::Exile);
-    events
-}
-
 // CR 733.1: each discard would shuffle Darksteel Colossus into the library and
 // still leave two cards for escape, which needs three. The answer is rejected
 // with its shuffle and the cast is reversed, so the caster isn't stuck.
@@ -1835,19 +1795,36 @@ fn delve_reserves_evidence_in_a_large_graveyard() {
     }
 }
 
-// CR 601.2g–h + CR 701.59a: the Tender spends two mana value before
-// payment. Only the discarded Bears can restore evidence ten, even if
-// the spell will also sacrifice the one-mana Tender.
-fn discard_funds_evidence(name: &str, tender_zone: Zone) {
+// CR 601.2g–h + CR 701.59a: after the Tender spends the Bears, a
+// discarded Bear supplies both missing points. A discarded Tender needs
+// the battlefield Tender as well.
+fn discard_funds_evidence(
+    name: &str,
+    tender_zone: Zone,
+    other_hand_card: Option<&str>,
+    observer: Option<&str>,
+) {
     let db = crate::support::shared_card_db().unwrap();
     let mut s = board(&[]);
+    let observer = observer.map(|name| s.add_real_card(P0, name, Zone::Battlefield, db));
     let unraveler = s.add_real_card(P0, "Conspiracy Unraveler", Zone::Battlefield, db);
     s.add_real_card(P0, "Sphere of Resistance", Zone::Battlefield, db);
     let island = s.add_real_card(P0, "Island", Zone::Battlefield, db);
     let tender = s.add_real_card(P0, "Molt Tender", Zone::Battlefield, db);
     let crusher = s.add_real_card(P0, "Ulamog's Crusher", Zone::Graveyard, db);
     let fuel = s.add_real_card(P0, "Grizzly Bears", Zone::Graveyard, db);
-    let discard = s.add_real_card(P0, "Grizzly Bears", Zone::Hand, db);
+    let needs_both = tender_zone == Zone::Exile;
+    let discard = s.add_real_card(
+        P0,
+        if needs_both {
+            "Molt Tender"
+        } else {
+            "Grizzly Bears"
+        },
+        Zone::Hand,
+        db,
+    );
+    let other = other_hand_card.map(|card| s.add_real_card(P0, card, Zone::Hand, db));
     let spell = s.add_real_card(P0, name, Zone::Hand, db);
     let mut r = s.build();
     let mut events = r
@@ -1897,12 +1874,29 @@ fn discard_funds_evidence(name: &str, tender_zone: Zone) {
     assert!(evidence_announced);
     assert_eq!(
         sacrificed,
-        (tender_zone == Zone::Graveyard).then_some(tender)
+        (tender_zone != Zone::Battlefield).then_some(tender)
     );
     events.extend(tender_mana(&mut r, tender, fuel, ManaType::Blue));
     assert_eq!(r.state().objects[&discard].zone, Zone::Hand);
     assert_eq!(r.state().players[0].mana_pool.total(), 1);
     events.extend(confirm(&mut r));
+    if let Some(other) = other {
+        assert!(
+            matches!(&r.state().waiting_for, WaitingFor::PayCost {
+            kind: PayCostKind::Discard, count: 1, choices, ..
+        } if choices == &[discard, other]),
+            "{}",
+            r.waiting_for_kind()
+        );
+        events.extend(
+            r.act(GameAction::SelectCards {
+                cards: vec![discard],
+            })
+            .unwrap()
+            .events,
+        );
+        assert_eq!(r.state().objects[&other].zone, Zone::Hand);
+    }
     let WaitingFor::CollectEvidenceChoice {
         minimum_mana_value: 10,
         cards,
@@ -1914,17 +1908,39 @@ fn discard_funds_evidence(name: &str, tender_zone: Zone) {
             r.waiting_for_kind()
         );
     };
-    assert_eq!(cards, &[crusher, discard]);
+    let mut expected = vec![crusher, discard];
+    if needs_both {
+        expected.push(tender);
+    }
+    assert_eq!(cards, &expected);
     assert_eq!(r.state().objects[&discard].zone, Zone::Graveyard);
-    assert_eq!(r.state().objects[&tender].zone, Zone::Battlefield);
+    assert_eq!(
+        r.state().objects[&tender].zone,
+        if needs_both {
+            Zone::Graveyard
+        } else {
+            Zone::Battlefield
+        }
+    );
     events.extend(
         r.act(GameAction::SelectCards {
-            cards: vec![crusher, discard],
+            cards: expected.clone(),
         })
         .unwrap()
         .events,
     );
     completed(&r, &events, spell, 1);
+    if let Some(source) = observer {
+        assert_eq!(
+            r.state()
+                .stack
+                .iter()
+                .filter(|entry| entry.source_id == source
+                    && matches!(entry.kind, StackEntryKind::TriggeredAbility { .. }))
+                .count(),
+            1
+        );
+    }
     assert!(!r.state().objects[&island].tapped);
     assert_eq!(r.state().objects[&tender].zone, tender_zone);
     let mut exiled = Vec::new();
@@ -1951,7 +1967,8 @@ fn discard_funds_evidence(name: &str, tender_zone: Zone) {
     assert_eq!(discards, [discard]);
     assert_eq!(sacrifices, sacrificed.as_slice());
     assert_eq!(evidence, 1);
-    assert_eq!(exiled, [fuel, crusher, discard]);
+    expected.insert(0, fuel);
+    assert_eq!(exiled, expected);
     for id in exiled {
         assert_eq!(r.state().objects[&id].zone, Zone::Exile);
     }
@@ -1959,17 +1976,47 @@ fn discard_funds_evidence(name: &str, tender_zone: Zone) {
 
 #[test]
 fn thrill_of_possibility_discards_to_fund_evidence_after_mana() {
-    discard_funds_evidence("Thrill of Possibility", Zone::Battlefield);
+    discard_funds_evidence("Thrill of Possibility", Zone::Battlefield, None, None);
 }
 
 #[test]
 fn ruthless_disposal_discards_to_fund_evidence_before_sacrifice() {
-    discard_funds_evidence("Ruthless Disposal", Zone::Graveyard);
+    discard_funds_evidence("Ruthless Disposal", Zone::Graveyard, None, None);
+}
+
+#[test]
+fn forced_discard_and_sacrifice_together_fund_evidence() {
+    discard_funds_evidence("Ruthless Disposal", Zone::Exile, None, None);
+}
+
+#[test]
+fn prompted_discard_and_sacrifice_together_fund_evidence() {
+    discard_funds_evidence("Ruthless Disposal", Zone::Exile, Some("Island"), None);
+}
+
+#[test]
+fn prompted_discard_alone_funds_evidence() {
+    discard_funds_evidence(
+        "Thrill of Possibility",
+        Zone::Battlefield,
+        Some("Island"),
+        None,
+    );
+}
+
+#[test]
+fn forced_discard_trigger_survives_sacrifice_and_evidence_prompt_once() {
+    discard_funds_evidence("Ruthless Disposal", Zone::Exile, None, Some("Drake Haven"));
 }
 
 // CR 601.2g–h + CR 702.138a: after two mana activations the discard
 // supplies one escape card. Only bring the sacrifice forward if needed.
-fn escaped_disposal(islands: usize, bears_at_exile: Zone) {
+fn escaped_disposal(
+    islands: usize,
+    bears_at_exile: Zone,
+    alternative: Option<&str>,
+    discard: (&str, Zone),
+) {
     let db = crate::support::shared_card_db().unwrap();
     let mut s = board(&[ManaType::Colorless; 3]);
     s.add_real_card(P0, "Underworld Breach", Zone::Battlefield, db);
@@ -1977,7 +2024,8 @@ fn escaped_disposal(islands: usize, bears_at_exile: Zone) {
     let fuel: Vec<_> = (0..islands)
         .map(|_| s.add_real_card(P0, "Island", Zone::Graveyard, db))
         .collect();
-    let discarded = s.add_real_card(P0, "Island", Zone::Hand, db);
+    let discarded = s.add_real_card(P0, discard.0, Zone::Hand, db);
+    let other = alternative.map(|name| s.add_real_card(P0, name, Zone::Hand, db));
     let bears = s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
     let tenders = [(); 2].map(|_| s.add_real_card(P0, "Molt Tender", Zone::Battlefield, db));
     let mut r = s.build();
@@ -2000,7 +2048,24 @@ fn escaped_disposal(islands: usize, bears_at_exile: Zone) {
     }
     assert_eq!(r.state().objects[&bears].zone, Zone::Battlefield);
     assert_eq!(r.state().objects[&discarded].zone, Zone::Hand);
-    let events = confirm(&mut r);
+    let mut events = confirm(&mut r);
+    if let Some(other) = other {
+        assert!(
+            matches!(&r.state().waiting_for, WaitingFor::PayCost {
+            kind: PayCostKind::Discard, count: 1, choices, ..
+        } if choices == &[discarded, other]),
+            "{}",
+            r.waiting_for_kind()
+        );
+        events.extend(
+            r.act(GameAction::SelectCards {
+                cards: vec![discarded],
+            })
+            .unwrap()
+            .events,
+        );
+        assert_eq!(r.state().objects[&other].zone, Zone::Hand);
+    }
     assert!(!events
         .iter()
         .any(|event| matches!(event, GameEvent::SpellCast { .. })));
@@ -2019,16 +2084,20 @@ fn escaped_disposal(islands: usize, bears_at_exile: Zone) {
         "expected escape, got {}",
         r.waiting_for_kind()
     );
-    // The Island is the only card in hand, so its discard is forced.
-    assert_eq!(r.state().objects[&discarded].zone, Zone::Graveyard);
+    assert_eq!(r.state().objects[&discarded].zone, discard.1);
     assert_eq!(r.state().objects[&bears].zone, bears_at_exile);
     let mut cards = fuel[2..].to_vec();
-    cards.push(discarded);
+    if discard.1 == Zone::Graveyard {
+        cards.push(discarded);
+    }
     if bears_at_exile == Zone::Graveyard {
         cards.push(bears);
     }
     assert_eq!(cards.len(), 3);
     exile(&mut r, spell, cards, 5);
+    if discard.1 == Zone::Library {
+        assert_eq!(r.state().objects[&discarded].zone, Zone::Library);
+    }
     assert!(fuel
         .iter()
         .all(|id| r.state().objects[id].zone == Zone::Exile));
@@ -2044,12 +2113,42 @@ fn escaped_disposal(islands: usize, bears_at_exile: Zone) {
 
 #[test]
 fn ruthless_disposal_funds_escape_with_discard_and_sacrifice() {
-    escaped_disposal(3, Zone::Graveyard);
+    escaped_disposal(3, Zone::Graveyard, None, ("Island", Zone::Graveyard));
 }
 
 #[test]
 fn ruthless_disposal_sacrifices_last_when_discard_funds_escape() {
-    escaped_disposal(4, Zone::Battlefield);
+    escaped_disposal(4, Zone::Battlefield, None, ("Island", Zone::Graveyard));
+}
+
+#[test]
+fn prompted_discard_funds_escape_with_and_without_an_early_sacrifice() {
+    escaped_disposal(
+        3,
+        Zone::Graveyard,
+        Some("Swamp"),
+        ("Island", Zone::Graveyard),
+    );
+    escaped_disposal(
+        4,
+        Zone::Battlefield,
+        Some("Swamp"),
+        ("Island", Zone::Graveyard),
+    );
+}
+
+// CR 614.6 + CR 601.2h: the Colossus goes to the library. The Bears
+// must now be sacrificed before escape, even with four original Islands.
+#[test]
+fn replaced_discard_brings_sacrifice_forward_for_escape() {
+    for alternative in [None, Some("Swamp")] {
+        escaped_disposal(
+            4,
+            Zone::Graveyard,
+            alternative,
+            ("Darksteel Colossus", Zone::Library),
+        );
+    }
 }
 
 #[derive(Clone, Copy)]
