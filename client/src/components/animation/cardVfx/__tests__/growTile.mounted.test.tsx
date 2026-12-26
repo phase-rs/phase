@@ -175,7 +175,7 @@ function mountWebGlFlight(tile: HTMLElement, complete: () => void, aim: () => Ca
     frame(ms: number) {
       if (active && !flight.update(ms)) {
         active = false;
-        flight.dispose();
+        flight.dispose(false);
       }
     },
     fullCardVisible: () => scene.getObjectByName("card-flight")?.visible,
