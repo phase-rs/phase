@@ -375,7 +375,7 @@ export function ChoiceModal({
         {opt.icon && <span className="shrink-0">{opt.icon}</span>}
         {typeof opt.label === "string"
           ? <RichLabel text={opt.label} size={opt.labelTone === "secondary" ? "xs" : "sm"} />
-          : opt.label}
+          : <span className="min-w-0">{opt.label}</span>}
       </span>
       {opt.description && (
         <p id={opt.separateDescription ? `${descriptionId}-${index}` : undefined} className="mt-1 text-xs text-slate-400">
@@ -407,7 +407,7 @@ export function ChoiceModal({
               <li
                 key={index}
                 aria-current={state === "current" ? "step" : undefined}
-                className={state === "current" ? "font-semibold text-cyan-200" : "text-slate-400"}
+                className={`max-w-full ${state === "current" ? "font-semibold text-cyan-200" : "text-slate-400"}`}
               >
                 {state === "done" && <span aria-hidden="true">✓ </span>}
                 {label}

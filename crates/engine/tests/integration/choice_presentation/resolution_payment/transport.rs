@@ -66,6 +66,28 @@ pub fn check(t: &mut impl Transport, db: &CardDatabase) {
         }
         assert_eq!(v["question"]["type"], "PayResolutionMana");
         assert_eq!(v.get("default_answer"), Some(&Value::Null));
+        if name == "Smothering Tithe" {
+            // Answer the original offer on the live session before any fixture reset.
+            let pay = exact_choice(
+                start,
+                payer,
+                &GameAction::DecideOptionalEffect { accept: true },
+            );
+            assert!(
+                t.submit(payer, pay),
+                "reconnected payer must be able to pay"
+            );
+            let paid = t.state();
+            assert!(compare(t, &paid, payer).is_null());
+            assert!(matches!(paid.waiting_for, WaitingFor::Priority { .. }));
+            assert!(paid.stack.is_empty());
+            assert_eq!(paid.battlefield, start.battlefield);
+            let newly_tapped = lands
+                .iter()
+                .filter(|id| !start.objects[id].tapped && paid.objects[id].tapped)
+                .count();
+            assert_eq!(newly_tapped, 2);
+        }
         for accept in [false, true] {
             for checked in [false, true] {
                 t.install(start.clone());

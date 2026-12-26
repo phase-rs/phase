@@ -4702,6 +4702,23 @@ useMultiplayerStore.subscribe((state, prev) => {
   }
 });
 
+/** Longer than any real seat name; the lobby allows 20 characters. */
+const MAX_SHOWN_NAME_LENGTH = 64;
+const INVISIBLE_CHARACTERS = /[\p{Cc}\p{Cf}\p{Cs}\p{Z}\p{Default_Ignorable_Code_Point}\u2800]/gu;
+
+/**
+ * A direct P2P peer names itself without the lobby's checks, so its name can be
+ * any JSON value, blank to the eye, or endless. `undefined` means the part that
+ * would be shown has nothing to read.
+ */
+function readableName(name: unknown): string | undefined {
+  if (typeof name !== "string") return undefined;
+  const characters = [...name];
+  const shown = characters.slice(0, MAX_SHOWN_NAME_LENGTH).join("");
+  if (!shown.replace(INVISIBLE_CHARACTERS, "")) return undefined;
+  return characters.length > MAX_SHOWN_NAME_LENGTH ? `${shown}…` : name;
+}
+
 export function getPlayerDisplayName(
   playerId: number,
   myId?: number,
@@ -4709,7 +4726,7 @@ export function getPlayerDisplayName(
 ): string {
   if (playerId === myId) return i18n.t("game:player.you");
   const state = useMultiplayerStore.getState();
-  const name = state.playerNames.get(playerId);
+  const name = readableName(state.playerNames.get(playerId));
   if (name) return name;
   return i18n.t(`game:player.${fallback}`, { seat: playerId + 1 });
 }

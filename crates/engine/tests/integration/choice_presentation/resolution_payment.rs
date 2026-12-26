@@ -1918,7 +1918,7 @@ fn memorized_answer_replays_after_restore() {
     }
 }
 
-fn delegated(name: &str) -> Board {
+fn delegated(name: &str, commander: Option<&str>) -> Board {
     let mut s = GameScenario::new();
     s.at_phase(Phase::PreCombatMain);
     let mind = card(&mut s, P0, "Mindslaver", Zone::Battlefield);
@@ -1953,6 +1953,11 @@ fn delegated(name: &str) -> Board {
         for n in ["Island", "Forest", "Grizzly Bears", "Mountain"] {
             card(&mut s, p, n, Zone::Library);
         }
+    }
+    if let Some(display_name) = commander {
+        // Loaded local games derive the seat name from its commander.
+        let id = s.add_creature(P1, display_name, 2, 2).id();
+        s.with_commander(id);
     }
     let mut r = build(s);
     let library = r.state().library_of(P1).iter().copied().collect::<Vec<_>>();
@@ -2035,7 +2040,7 @@ fn mindslaver_uses_only_the_controlled_players_resources() {
                 source,
                 lands,
                 library,
-            } = delegated(name);
+            } = delegated(name, None);
             payment(&r, P0, P1, source, "{2}");
             let tokens = treasures(&r, P0);
             let action = GameAction::DecideOptionalEffect { accept };
@@ -2178,7 +2183,7 @@ fn payment_captures() {
     let refresh = std::env::var_os("REFRESH_RESOLUTION_PAYMENTS").is_some();
     let mut captures = json!({});
     let mut record = |key: &str, mut r: GameRunner, p: PlayerId| {
-        if matches!(key, "Vault" | "TitheLocal") {
+        if matches!(key, "Vault" | "TitheLocal" | "Delegated") {
             let path = root.join(format!("e2e/resolution-{key}.state.json"));
             if refresh {
                 let mut state = r.state().clone();
@@ -2226,7 +2231,7 @@ fn payment_captures() {
     let mut guest = board(DAWN, P0, 2, 2).r;
     control_turn(&mut guest);
     record("Guest", guest, P1);
-    record("Delegated", delegated(DAWN).r, P0);
+    record("Delegated", delegated(DAWN, Some("Alex\u{202e}")).r, P0);
     record("Extort", birds_offer("Blind Obedience").0, P0);
     record("Parasite", birds_offer("Thrull Parasite").0, P0);
     let path = root.join("src/adapter/__tests__/resolution-payments.json");
