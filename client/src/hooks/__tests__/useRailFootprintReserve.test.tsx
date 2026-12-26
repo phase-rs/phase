@@ -1,7 +1,8 @@
 import { cleanup, render } from "@testing-library/react";
-import { useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { useAnimationStore } from "../../stores/animationStore.ts";
 import { addRailSolver, railSolversIn } from "../railSolvers.ts";
 import { useRailFootprintReserve } from "../useRailFootprintReserve.ts";
 
@@ -42,9 +43,11 @@ interface SeatProps {
 function Seat({ permanents, settings = "medium", cards = "1,2", opened, rail = true, lower = false, held = false, transform, redraws = false, pile = false, choosing = false, covers }: SeatProps) {
   const area = useRef<HTMLDivElement>(null);
   const line = useRef<HTMLDivElement>(null);
+  const [beside, setBeside] = useState(false);
   useLayoutEffect(() => addRailSolver(line.current!, (besideRail) => () => {
     sized.push(besideRail);
     line.current!.dataset.beside = besideRail ? "yes" : "no";
+    if (redraws) setBeside(besideRail);
   }, { redraws }), [redraws]);
   useRailFootprintReserve(area, true, 0, permanents, settings);
   const [first, second] = cards.split(",");
@@ -53,7 +56,7 @@ function Seat({ permanents, settings = "medium", cards = "1,2", opened, rail = t
       <div ref={area} data-part="area" data-seat-held={held ? "" : undefined} data-rail-wait={choosing ? "" : undefined}>
         <div data-rail-yield="" data-part="row">
           <div ref={line} data-battlefield-row="" data-part="line" data-expanded-groups={opened}>
-            <div data-permanent-card="" data-object-id={first} data-covered-ids={covers} data-part="card" data-tap-angle={transform ? 8 : undefined} style={{ transform }} />
+            <div key={String(beside)} data-permanent-card="" data-object-id={first} data-covered-ids={covers} data-part="card" data-tap-angle={transform ? 8 : undefined} style={{ transform }} />
             <div data-permanent-card="" data-object-id={second} data-part="second" />
             {pile && <div data-group-visual="" data-part="visual" />}
           </div>
@@ -199,26 +202,117 @@ describe("useRailFootprintReserve", () => {
     expect(padding()).toBe("");
   });
 
-  it("keeps the room, and sizes nothing, when something only leaves", () => {
+  it.each([false, true])("fits a departure like a fresh board after the quiet moment (redraws: %s)", (redraws) => {
+    shrinking();
+    const view = render(<Seat permanents="1" redraws={redraws} />);
+    look();
+    board = { ...board, card: rect(600, 450, 110, 90) };
+    view.rerender(<Seat permanents="1" cards="1," redraws={redraws} />);
+    look();
+    expect(padding()).toBe("208px");
+    expect(element("card").getBoundingClientRect().width).toBe(100);
+    expect(sized).toEqual([false, true]);
+
+    rest();
+    expect(sized).toEqual([false, true, false, false]);
+    const settled = [padding(), element("card").getBoundingClientRect().width];
+    expect(settled).toEqual(["", 110]);
+
+    view.unmount();
+    render(<Seat permanents="1" cards="1," redraws={redraws} />);
+    look();
+    expect([padding(), element("card").getBoundingClientRect().width]).toEqual(settled);
+  });
+
+  it.each(["contents", "height"])("waits again when the row's %s changes before the timer's look", (change) => {
     const view = render(<Seat permanents="1" />);
     look();
     board = { ...board, card: rect(600, 450, 100, 90) };
-    view.rerender(<Seat permanents="1" cards="1," />);
+    view.rerender(<Seat permanents="1" cards="1,3" />);
     look();
-    rest();
+
+    vi.advanceTimersByTime(449);
+    if (change === "contents") view.rerender(<Seat permanents="1" cards="1,4" />);
+    else board = { ...board, roomed: rect(0, 300, 1000, 260) };
+    vi.advanceTimersByTime(1);
+    look();
     expect(padding()).toBe("208px");
     expect(sized).toEqual([false, true]);
 
-    // Its return counts as something coming.
-    view.rerender(<Seat permanents="1" cards="1,2" />);
-    look();
     rest();
     expect(padding()).toBe("");
+    expect(sized).toEqual([false, true, false, false]);
+  });
+
+  it.each(["data-slamming", "data-card-swing-surface", "data-card-lunging"])(
+    "keeps the swinging card mounted until %s ends, then looks without a resize",
+    async (marker) => {
+      render(<Seat permanents="1" redraws />);
+      look();
+      const card = element("card");
+      const lifted = marker === "data-card-swing-surface";
+      const surface = lifted ? document.createElement("div") : card;
+      surface.setAttribute(marker, "");
+      if (lifted) {
+        element("line").setAttribute("data-card-swing-clip", "");
+        document.body.append(surface);
+      }
+      try {
+        board = { ...board, row: rect(0, 300, 1000, 200), card: rect(600, 400, 100, 90) };
+        look();
+        rest();
+        expect(padding()).toBe("208px");
+        expect(sized).toEqual([false, true]);
+        expect(element("card")).toBe(card);
+
+        if (lifted) surface.remove();
+        else surface.removeAttribute(marker);
+        await askedFor();
+        expect(padding()).toBe("");
+        expect(sized).toEqual([false, true, false, false]);
+        expect(element("card")).not.toBe(card);
+      } finally {
+        if (lifted) surface.remove();
+      }
+    },
+  );
+
+  it("looks again when the last card flight ends, without a resize", async () => {
+    const view = render(<Seat permanents="1" />);
+    look();
+    const { veilFlight, unveilFlight } = useAnimationStore.getState();
+    veilFlight(3, "Battlefield");
+    veilFlight(4, "Battlefield");
+    try {
+      board = { ...board, card: rect(600, 450, 100, 90) };
+      view.rerender(<Seat permanents="1" cards="1,3" />);
+      look();
+      rest();
+      expect(padding()).toBe("208px");
+      expect(sized).toEqual([false, true]);
+
+      unveilFlight(3, "Battlefield");
+      await askedFor();
+      expect(padding()).toBe("208px");
+      unveilFlight(4, "Battlefield");
+      await askedFor();
+      expect(padding()).toBe("");
+      expect(sized).toEqual([false, true, false, false]);
+    } finally {
+      unveilFlight(3, "Battlefield");
+      unveilFlight(4, "Battlefield");
+    }
   });
 
   it.each([
     ["a press", () => element("card").dispatchEvent(new Event("pointerdown", { bubbles: true })), () => window.dispatchEvent(new Event("pointerup"))],
     ["a press outside the seat", () => document.body.dispatchEvent(new Event("pointerdown", { bubbles: true })), () => window.dispatchEvent(new Event("pointerup"))],
+    ["a press lost on blur", () => document.body.dispatchEvent(new Event("pointerdown", { bubbles: true })), () => window.dispatchEvent(new Event("blur"))],
+    ["a press lost when the tab hides", () => document.body.dispatchEvent(new Event("pointerdown", { bubbles: true })), () => {
+      const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+      document.dispatchEvent(new Event("visibilitychange"));
+      visibility.mockRestore();
+    }],
   ])("sizes late only when %s is over", async (_, begin, end) => {
     const view = render(<Seat permanents="1" />);
     look();
@@ -251,15 +345,17 @@ describe("useRailFootprintReserve", () => {
     expect(padding()).toBe("");
   });
 
-  it("does not take the next card of a pile for something that came", () => {
+  it("fits a pile again after a member leaves and its next card takes over", () => {
     const view = render(<Seat permanents="1" cards="1,2" covers="1 3" />);
     look();
     board = { ...board, card: rect(600, 450, 100, 90) };
     view.rerender(<Seat permanents="1" cards="3,2" covers="3" />);
     look();
-    rest();
     expect(padding()).toBe("208px");
     expect(sized).toEqual([false, true]);
+    rest();
+    expect(padding()).toBe("");
+    expect(sized).toEqual([false, true, false, false]);
   });
 
   it("does not touch a row again while nothing it depends on has changed", () => {
@@ -382,7 +478,7 @@ describe("useRailFootprintReserve", () => {
     expect(padding()).toBe("");
   });
 
-  it("keeps the room of a row whose cards a size change would redraw, when what it holds changes", () => {
+  it("fits arrivals in a fitted row after the quiet moment", () => {
     const view = render(<Seat permanents="1" redraws />);
     look();
     expect(padding()).toBe("208px");
@@ -392,6 +488,9 @@ describe("useRailFootprintReserve", () => {
     look();
     expect(padding()).toBe("208px");
     expect(sized).toEqual([false, true]);
+    rest();
+    expect(padding()).toBe("");
+    expect(sized).toEqual([false, true, false, false]);
   });
 
   it("gives such a row more room when what it newly holds reaches a further part of the rail", () => {
@@ -407,8 +506,10 @@ describe("useRailFootprintReserve", () => {
     expect(padding()).toBe("408px");
     look();
     expect(padding()).toBe("408px");
-    // Never sized without its room again.
-    expect(sized).toEqual([false, true, true]);
+    expect(sized).toEqual([false, true, false, true]);
+    rest();
+    expect(padding()).toBe("408px");
+    expect(sized).toEqual([false, true, false, true]);
   });
 
   it("answers from what it remembers when the row is a few pixels taller or shorter", () => {

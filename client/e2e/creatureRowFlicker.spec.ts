@@ -157,6 +157,108 @@ async function loadBoard(page: Page, seats: Seat[], viewport = { width: 1920, he
   await page.getByRole("button", { name: "Dismiss", exact: true }).click({ timeout: 1500 }).catch(() => undefined);
 }
 
+type RailFrame = { picture: string; simple: string; x: number };
+type RailRecorder = { frames: RailFrame[]; run: number; start(): void; stop(): void; read(): RailFrame[] };
+
+/**
+ * The full painted picture of the viewer's rows, installed into the page so every frame recorder reads the same facts:
+ * each row's rail padding, its mode (one line, several lines, scrolling), the card ids on each line, the scroll range
+ * and the card size. `simple` keeps the old padding-and-first-card-width picture only as a test's premise.
+ */
+function installRailRecorder() {
+  if ((window as unknown as { __railRecorder?: RailRecorder }).__railRecorder) return;
+  const size = (cards: HTMLElement[]) => Array.from(new Set(cards.map((card) => `${card.offsetWidth}x${card.offsetHeight}`)))
+    .sort().join(",") || "0x0";
+  const picture = () => {
+    const area = document.querySelector<HTMLElement>('[data-testid="player-area-0"]');
+    const main = area?.querySelector<HTMLElement>('[data-debug-label="Creatures"] [data-permanent-card]');
+    if (!area || !main) return null;
+    const rows = Array.from(area.querySelectorAll<HTMLElement>("[data-rail-yield]"));
+    const paddings = rows.map((row) => `${row.style.paddingLeft || 0}/${row.style.paddingRight || 0}`).join(" ");
+    const simple = `${paddings} card=${main.offsetWidth}`;
+    const layout = rows.map((row, index) => {
+      const padding = `${row.style.paddingLeft || 0}/${row.style.paddingRight || 0}`;
+      const faces = Array.from(row.querySelectorAll<HTMLElement>("[data-permanent-card]"))
+        .filter((card) => !card.parentElement?.closest("[data-permanent-card]"))
+        .map((card) => ({ card, box: card.getBoundingClientRect() }))
+        .filter(({ box }) => box.width > 0 && box.height > 0);
+      const lines: { top: number; bottom: number; height: number; items: typeof faces }[] = [];
+      for (const item of faces.slice().sort((a, b) => a.box.top - b.box.top || a.box.left - b.box.left)) {
+        const line = lines.find((one) => Math.min(one.bottom, item.box.bottom) - Math.max(one.top, item.box.top)
+          > Math.min(one.height, item.box.height) * 0.5);
+        if (line) {
+          line.top = Math.min(line.top, item.box.top);
+          line.bottom = Math.max(line.bottom, item.box.bottom);
+          line.items.push(item);
+        } else {
+          lines.push({ top: item.box.top, bottom: item.box.bottom, height: item.box.height, items: [item] });
+        }
+      }
+      const lineIds = lines.sort((a, b) => a.top - b.top).map((line) => line.items
+        .sort((a, b) => a.box.left - b.box.left)
+        .map(({ card }) => (card.dataset.groupedIds ?? card.dataset.permanentCard ?? "?").split(" ").join("+"))
+        .join(","));
+      const range = (element: HTMLElement) => Math.max(0, element.scrollHeight - element.clientHeight);
+      const scrollers = [row, ...Array.from(row.querySelectorAll<HTMLElement>("[data-card-swing-clip]"))];
+      const scroll = Math.max(...scrollers.map(range));
+      const scrolling = scrollers.some((element) => /auto|scroll/.test(getComputedStyle(element).overflowY));
+      const mode = scrolling ? "scrolling" : lineIds.length > 1 ? "several-lines" : "one-line";
+      return `row=${index} padding=${padding} mode=${mode} lines=${lineIds.join("|") || "-"} scroll=${scroll} card=${size(faces.map(({ card }) => card))}`;
+    }).join(" ; ");
+    return { layout, simple };
+  };
+  const frame = () => {
+    const now = picture();
+    if (!now) return null;
+    const x = Math.round(document.querySelector<HTMLElement>('[data-testid="player-area-0"] [data-permanent-card="1050"]')
+      ?.getBoundingClientRect().x ?? 0);
+    return { picture: now.layout, simple: now.simple, x };
+  };
+  const recorder: RailRecorder = {
+    frames: [],
+    run: 0,
+    start() {
+      const run = ++this.run;
+      this.frames = [];
+      const read = () => {
+        if (this.run !== run) return;
+        const next = frame();
+        if (!next) return;
+        const last = this.frames[this.frames.length - 1];
+        if (!last || last.picture !== next.picture) this.frames.push(next);
+      };
+      read();
+      const channel = new MessageChannel();
+      channel.port1.onmessage = read;
+      const tick = () => {
+        if (this.run !== run) return;
+        channel.port2.postMessage(0);
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    },
+    stop() { this.run += 1; },
+    read() { return this.frames.slice(); },
+  };
+  (window as unknown as { __railRecorder: RailRecorder }).__railRecorder = recorder;
+  recorder.start();
+}
+
+/** Installs a fresh recorder into the loaded page and starts from the next painted frame. */
+async function recordFromNow(page: Page) {
+  await page.evaluate(installRailRecorder);
+  await page.evaluate(() => (window as unknown as { __railRecorder: RailRecorder }).__railRecorder.start());
+}
+
+/** Records from the first painted frame of every document load, including reloads. */
+function recordFromLoad(page: Page) {
+  return page.addInitScript(installRailRecorder);
+}
+
+async function paintedFrames(page: Page) {
+  return page.evaluate(() => (window as unknown as { __railRecorder: RailRecorder }).__railRecorder.read());
+}
+
 /** How often the viewer's board changes over 60 frames without input, the layout it shows, and the cards under a button. */
 function watch(page: Page) {
   return page.evaluate(async () => {
@@ -249,37 +351,15 @@ for (const creatures of [20, 24]) {
   });
 }
 
-/** Every padding the viewer's rows paint in turn, from the moment a restored board is applied. */
-async function paddingsThrough(page: Page, seats: Seat[]) {
+/** Every layout the viewer's rows paint in turn, from the moment a restored board is applied. */
+async function layoutsThrough(page: Page, seats: Seat[]) {
   await page.keyboard.press("Backquote");
   await page.getByPlaceholder("Paste GameState JSON...").fill(JSON.stringify(boardState(seats)));
   await page.waitForTimeout(1500);
-  await page.evaluate(() => {
-    const seen: string[] = [];
-    const counted = window as unknown as { railPaddings: string[]; railPaddingRun?: number };
-    const run = (counted.railPaddingRun = (counted.railPaddingRun ?? 0) + 1);
-    counted.railPaddings = seen;
-    const read = () => {
-      if (counted.railPaddingRun !== run) return;
-      const now = Array.from(document.querySelectorAll<HTMLElement>('[data-testid="player-area-0"] [data-rail-yield]'),
-        (row) => `${row.style.paddingLeft || 0}/${row.style.paddingRight || 0}`).join(" ");
-      if (now !== seen[seen.length - 1]) seen.push(now);
-    };
-    // A message posted from a frame's own callback is handled after that frame is painted, so it reads what was on
-    // screen. The callback itself runs before the seat is sized and would count a layout nobody sees.
-    const channel = new MessageChannel();
-    channel.port1.onmessage = read;
-    const frame = () => {
-      if (counted.railPaddingRun !== run) return;
-      channel.port2.postMessage(0);
-      requestAnimationFrame(frame);
-    };
-    read();
-    requestAnimationFrame(frame);
-  });
+  await recordFromNow(page);
   await page.getByRole("button", { name: "Restore", exact: true }).click();
   await page.waitForTimeout(2500);
-  const seen = await page.evaluate(() => (window as unknown as { railPaddings: string[] }).railPaddings.slice());
+  const seen = (await paintedFrames(page)).map((frame) => frame.picture);
   await page.keyboard.press("Backquote");
   await expect(page.getByPlaceholder("Paste GameState JSON...")).toBeHidden();
   return seen;
@@ -299,12 +379,12 @@ for (const [label, board, creatures, most] of [["28 creatures", BOARD, 24, 3], [
     await loadBoard(page, board(creatures));
     await page.waitForTimeout(2500);
     for (const [step, count] of [["one arrives", creatures + 1], ["it leaves", creatures]] as const) {
-      const seen = await paddingsThrough(page, board(count));
+      const seen = await layoutsThrough(page, board(count));
       // The board did change: the creature beyond the first count is there, or gone again.
       await expect.soft(page.locator(`[data-testid="player-area-0"] [data-object-id="${1050 + creatures}"]`)).toHaveCount(count - creatures);
       console.log(`FLICK ${label}, ${step}: ${seen.join(" then ")}`);
-      expect.soft(seen.length, `${step}: the paddings in turn were ${seen.join(" then ")}`).toBeLessThanOrEqual(most);
-      expect.soft(seen.length - new Set(seen).size, `${step}: returns to a padding it left: ${seen.join(" then ")}`).toBe(0);
+      expect.soft(seen.length, `${step}: the layouts in turn were ${seen.join(" then ")}`).toBeLessThanOrEqual(most);
+      expect.soft(seen.length - new Set(seen).size, `${step}: returns to a layout it left: ${seen.join(" then ")}`).toBe(0);
       await still(page, `${label}, ${step}`);
     }
   });
@@ -516,31 +596,8 @@ const LOAD_BOARDS: { name: string; seats: Seat[]; moves: number }[] = [
     seats: [{ lands: 11, artifacts: 7, creatures: 20, tokens: 4, commander: true }, { lands: 3, creatures: 2, tokens: 0 }] },
 ];
 
-/** Every layout the viewer's rows and first creature paint in turn, from the first frame a card exists. */
-function recordLoad(page: Page) {
-  return page.addInitScript(() => {
-    const seen: string[] = [];
-    (window as unknown as { loadStates: string[] }).loadStates = seen;
-    const read = () => {
-      const area = document.querySelector('[data-testid="player-area-0"]');
-      const card = area?.querySelector<HTMLElement>('[data-debug-label="Creatures"] [data-permanent-card]');
-      if (!area || !card) return;
-      const rows = Array.from(area.querySelectorAll<HTMLElement>("[data-rail-yield]"),
-        (row) => `${row.style.paddingLeft || 0}/${row.style.paddingRight || 0}`).join(" ");
-      const now = `${rows} card=${card.offsetWidth}`;
-      if (now !== seen[seen.length - 1]) seen.push(now);
-    };
-    // A message posted from a frame's own callback is handled after that frame is painted, so it reads what was on
-    // screen. The callback itself runs before the seat is sized and would count a layout nobody sees.
-    const channel = new MessageChannel();
-    channel.port1.onmessage = read;
-    const frame = () => {
-      channel.port2.postMessage(0);
-      requestAnimationFrame(frame);
-    };
-    requestAnimationFrame(frame);
-  });
-}
+// The recorder reads after each frame is painted (the message posted in a frame callback is handled after paint), so
+// only layouts on screen are counted, from the first frame a card exists.
 
 // A flip goes back to a layout it left again and again. Main flips on most loads of these boards, not on every one, so
 // one load would not show it.
@@ -549,7 +606,7 @@ const LOADS = 5;
 for (const { name: board, seats, moves } of LOAD_BOARDS) {
   test(`${board}: a load moves the board at most ${moves} times and never goes back to a layout`, async ({ page }) => {
     test.setTimeout(420_000);
-    await recordLoad(page);
+    await recordFromLoad(page);
     await loadBoard(page, seats);
     for (let load = 1; load <= LOADS; load += 1) {
       if (load > 1) {
@@ -557,7 +614,7 @@ for (const { name: board, seats, moves } of LOAD_BOARDS) {
         await expect(page.getByTestId("player-area-0")).toBeVisible();
       }
       await page.waitForTimeout(6000);
-      const states = await page.evaluate(() => (window as unknown as { loadStates: string[] }).loadStates);
+      const states = (await paintedFrames(page)).map((frame) => frame.picture);
       console.log(`FLICK load ${board} ${load}: ${states.length - 1} moves, ${states.slice(0, 8).join(" then ")}`);
       expect.soft(states.length, `load ${load}: the board was seen`).toBeGreaterThan(0);
       expect.soft(states.length - 1, `load ${load}: moves`).toBeLessThanOrEqual(moves);
@@ -566,6 +623,40 @@ for (const { name: board, seats, moves } of LOAD_BOARDS) {
     }
   });
 }
+
+// A flip at constant padding and first-card width used to leave no trace in the recorder. Wrapping a row into two
+// lines and putting it back proves the full picture sees the change and the return.
+test("the frame recorder reports a row wrapping into several lines and back at constant padding and card size", async ({ page }) => {
+  test.setTimeout(180_000);
+  await loadBoard(page, ONE_LINE(12));
+  await page.waitForTimeout(3000);
+  await recordFromNow(page);
+  await page.evaluate(() => {
+    const row = document.querySelector<HTMLElement>('[data-testid="player-area-0"] [data-debug-label="Creatures"] [data-battlefield-row]');
+    if (!row) throw new Error("no creature row");
+    row.style.flexWrap = "wrap";
+    row.style.maxWidth = "420px";
+  });
+  await expect.poll(async () => (await paintedFrames(page)).some((frame) => /row=0 padding=[^ ]+ mode=several-lines/.test(frame.picture)),
+    { message: "the creature row paints several lines", timeout: 10_000 }).toBe(true);
+  await page.evaluate(() => {
+    const row = document.querySelector<HTMLElement>('[data-testid="player-area-0"] [data-debug-label="Creatures"] [data-battlefield-row]');
+    row?.style.removeProperty("flex-wrap");
+    row?.style.removeProperty("max-width");
+  });
+  const first = (await paintedFrames(page))[0]?.picture;
+  await expect.poll(async () => {
+    const frames = await paintedFrames(page);
+    return first !== undefined && frames.length > 1 && frames[frames.length - 1].picture === first;
+  }, { message: "the row returns to the layout it left", timeout: 10_000 }).toBe(true);
+  const frames = await paintedFrames(page);
+  const simple = frames.map((frame) => frame.simple);
+  console.log(`FLICK wrap: ${frames.map((frame) => frame.picture).join(" then ")}`);
+  expect.soft(frames.some((frame) => /row=0 padding=[^ ]+ mode=several-lines/.test(frame.picture)), "the deliberate wrap was recorded").toBe(true);
+  expect.soft(simple.length - new Set(simple).size, `padding and first card width, the old picture: ${simple.join(" then ")}`).toBe(0);
+  expect.soft(frames.length - new Set(frames.map((frame) => frame.picture)).size,
+    `the full picture returns to a layout: ${frames.map((frame) => frame.picture).join(" then ")}`).toBeGreaterThan(0);
+});
 
 // The rail measure sets each card to its resting transform with `!important`. That outranks every animation, but not a
 // CSS transition, so a card on its way must be moved by its inline transform alone.
@@ -603,35 +694,16 @@ test("a rail whose parts move moves the board at most twice each way and never g
   await loadBoard(page, BOARD(24));
   await page.waitForTimeout(3000);
   for (const [step, transform] of [["dragged up", "-260px -260px"], ["put back", ""]]) {
-    const seen = await page.evaluate(async (next) => {
-      const read = () => Array.from(document.querySelectorAll<HTMLElement>('[data-testid="player-area-0"] [data-rail-yield]'),
-        (row) => `${row.style.paddingLeft || 0}/${row.style.paddingRight || 0}`).join(" ");
-      const paddings = [read()];
-      // Read after each frame is painted, as the load tests do, not from the frame's own callback.
-      const channel = new MessageChannel();
-      await new Promise<void>((done) => {
-        let frames = 0;
-        let delivered = 0;
-        channel.port1.onmessage = () => {
-          const now = read();
-          if (now !== paddings[paddings.length - 1]) paddings.push(now);
-          delivered += 1;
-          if (delivered === 150) done();
-        };
-        const frame = () => {
-          channel.port2.postMessage(0);
-          frames += 1;
-          if (frames < 150) requestAnimationFrame(frame);
-        };
-        document.querySelector<HTMLElement>("[data-flex-zone='actionRail']")!.style.translate = next;
-        requestAnimationFrame(frame);
-      });
-      return paddings;
+    await recordFromNow(page);
+    await page.evaluate(async (next) => {
+      document.querySelector<HTMLElement>("[data-flex-zone='actionRail']")!.style.translate = next;
+      for (let frame = 0; frame < 150; frame += 1) await new Promise(requestAnimationFrame);
     }, transform);
+    const seen = (await paintedFrames(page)).map((frame) => frame.picture);
     console.log(`FLICK rail ${step}: ${seen.join(" then ")}`);
-    if (step === "dragged up") expect.soft(seen.length, `rail ${step}: the paddings changed`).toBeGreaterThan(1);
-    expect.soft(seen.length, `rail ${step}: the paddings in turn were ${seen.join(" then ")}`).toBeLessThanOrEqual(3);
-    expect.soft(seen.length - new Set(seen).size, `rail ${step}: returns to a padding it left: ${seen.join(" then ")}`).toBe(0);
+    if (step === "dragged up") expect.soft(seen.length, `rail ${step}: the layouts changed`).toBeGreaterThan(1);
+    expect.soft(seen.length, `rail ${step}: the layouts in turn were ${seen.join(" then ")}`).toBeLessThanOrEqual(3);
+    expect.soft(seen.length - new Set(seen).size, `rail ${step}: returns to a layout it left: ${seen.join(" then ")}`).toBe(0);
   }
 });
 
@@ -651,6 +723,10 @@ function railRows(page: Page) {
     return {
       paddings: rows.map((row) => `${row.style.paddingLeft || 0}/${row.style.paddingRight || 0}`).join(" "),
       cards: rows.map((row) => row.querySelector<HTMLElement>("[data-permanent-card]")?.offsetWidth ?? 0),
+      sizes: rows.map((row) => {
+        const card = row.querySelector<HTMLElement>("[data-permanent-card]");
+        return card ? `${card.offsetWidth}x${card.offsetHeight}` : "0x0";
+      }),
     };
   });
 }
@@ -665,32 +741,13 @@ for (const { name: board, seats } of MOVE_BOARDS) {
     console.log(`FLICK move ${board} fresh: ${fresh.paddings} cards=${fresh.cards.join("/")}`);
     for (const [index, transform] of MOVES.entries()) {
       const step = `${index + 1} to ${transform || "rest"}`;
-      const seen = await page.evaluate(async (next) => {
-        const read = () => Array.from(document.querySelectorAll<HTMLElement>('[data-testid="player-area-0"] [data-rail-yield]'),
-          (row) => `${row.style.paddingLeft || 0}/${row.style.paddingRight || 0}`).join(" ");
-        const states = [read()];
-        // Read after each frame is painted, as the load tests do.
-        const channel = new MessageChannel();
-        await new Promise<void>((done) => {
-          let frames = 0;
-          let delivered = 0;
-          channel.port1.onmessage = () => {
-            const now = read();
-            if (now !== states[states.length - 1]) states.push(now);
-            delivered += 1;
-            if (delivered === 60) done();
-          };
-          const frame = () => {
-            channel.port2.postMessage(0);
-            frames += 1;
-            if (frames < 60) requestAnimationFrame(frame);
-          };
-          document.querySelector<HTMLElement>("[data-flex-zone='actionRail']")!.style.translate = next;
-          requestAnimationFrame(frame);
-        });
-        return states;
+      await recordFromNow(page);
+      await page.evaluate(async (next) => {
+        document.querySelector<HTMLElement>("[data-flex-zone='actionRail']")!.style.translate = next;
+        for (let frame = 0; frame < 60; frame += 1) await new Promise(requestAnimationFrame);
       }, transform);
-      expect.soft(seen.length - new Set(seen).size, `${board} ${step}: returns to a padding it left`).toBe(0);
+      const seen = (await paintedFrames(page)).map((frame) => frame.picture);
+      expect.soft(seen.length - new Set(seen).size, `${board} ${step}: returns to a layout it left`).toBe(0);
       await still(page, `${board} ${step}`);
       const now = await railRows(page);
       console.log(`FLICK move ${board} ${step}: ${seen.join(" then ")} cards=${now.cards.join("/")}`);
@@ -748,32 +805,20 @@ function f1State(seats: Seat[], action: "rest" | "tap" | "play") {
   return state;
 }
 
-/** Every layout the viewer's rows and first creature paint in turn, from the resting one. */
-function record(page: Page) {
-  return page.evaluate(() => {
-    const counted = window as unknown as { f1States: string[]; f1Run?: number };
-    const run = (counted.f1Run = (counted.f1Run ?? 0) + 1);
-    const seen: string[] = [];
-    counted.f1States = seen;
-    const read = () => {
-      const area = document.querySelector('[data-testid="player-area-0"]');
-      const card = area?.querySelector<HTMLElement>('[data-debug-label="Creatures"] [data-permanent-card]');
-      if (!area || !card) return;
-      const rows = Array.from(area.querySelectorAll<HTMLElement>("[data-rail-yield]"),
-        (row) => `${row.style.paddingLeft || 0}/${row.style.paddingRight || 0}`).join(" ");
-      const now = `${rows} card=${card.offsetWidth}`;
-      if (now !== seen[seen.length - 1]) seen.push(now);
-    };
-    read();
-    const channel = new MessageChannel();
-    channel.port1.onmessage = read;
-    const frame = () => {
-      if (counted.f1Run !== run) return;
-      channel.port2.postMessage(0);
-      requestAnimationFrame(frame);
-    };
-    requestAnimationFrame(frame);
-  });
+/** The same hand after a second land has been played into the pile the first one joined. */
+function twoLandsPlayed(seats: Seat[]) {
+  const state = f1State(seats, "play");
+  const objects = state.objects as unknown as Record<string, { zone: string; counters: Record<string, number>; card_types: { core_types: string[] } }>;
+  const hand = state.players[0].hand;
+  const second = hand.find((id: number) => objects[id].card_types.core_types.includes("Land"));
+  if (second === undefined) throw new Error("no second land in hand");
+  hand.splice(hand.indexOf(second), 1);
+  objects[second].zone = "Battlefield";
+  objects[second].counters = {};
+  state.battlefield.push(second);
+  state.lands_played_this_turn = 2;
+  state.players[0].lands_played_this_turn = 2;
+  return state;
 }
 
 /** The nearest a creature at rest stands left of a button level with it. */
@@ -810,9 +855,9 @@ for (const [name, seats] of F1_BOARDS) {
       for (let take = 1; take <= TAKES; take += 1) {
         await apply("rest");
         const room = await gap(page);
-        await record(page);
+        await recordFromNow(page);
         await apply(action);
-        const states = await page.evaluate(() => (window as unknown as { f1States: string[] }).f1States.slice());
+        const states = (await paintedFrames(page)).map((frame) => frame.picture);
         const end = await watch(page);
         if (action === "tap") {
           await expect.soft(page.locator('[data-testid="player-area-0"] [data-debug-label="Lands"] [data-tap-angle]').first(),
@@ -830,6 +875,38 @@ for (const [name, seats] of F1_BOARDS) {
     }
   });
 }
+
+// An upright 1024 screen puts the hand and the rows in a different place: playing one land, and two lands 200 ms apart,
+// must leave no layout and come back to it.
+test("at 1024x1366 one land played, and two played 200 ms apart, never send the rows back", async ({ page }) => {
+  test.setTimeout(420_000);
+  const seats = BOARD(24);
+  await loadBoard(page, seats, { width: 1024, height: 1366 });
+  await page.waitForTimeout(3000);
+  await page.keyboard.press("Backquote");
+  const cases = [
+    ["one land", async () => { await apply(page, f1State(seats, "play")); }],
+    ["two lands 200 ms apart", async () => {
+      await apply(page, f1State(seats, "play"));
+      await page.waitForTimeout(200);
+      await apply(page, twoLandsPlayed(seats));
+    }],
+  ] as const;
+  for (const [name, play] of cases) {
+    await apply(page, f1State(seats, "rest"));
+    await page.waitForTimeout(3000);
+    await recordFromNow(page);
+    await play();
+    await page.waitForTimeout(3000);
+    const seen = await followed(page);
+    console.log(`FLICK 1024 ${name}: ${seen.layouts.join(" then ")}`);
+    expect.soft(seen.layouts.length, `${name}: the board was seen`).toBeGreaterThan(0);
+    expect.soft(seen.layouts.length - new Set(seen.layouts).size,
+      `${name}: returns to a layout it left: ${seen.layouts.join(" then ")}`).toBe(0);
+  }
+  await page.keyboard.press("Backquote");
+  await expect(page.getByPlaceholder("Paste GameState JSON...")).toBeHidden();
+});
 
 // A press held on a creature stays on that creature when the rail moves while the press is held: the card stands still
 // under it and the click lands there. What the click then does is not asked: on a slow host the hold outlasts the
@@ -889,9 +966,9 @@ test("a creature row that grows past twelve piles and shrinks again never goes o
   await loadBoard(page, table(12));
   await page.waitForTimeout(3000);
   for (const creatures of [13, 16, 20, 19, 13, 12, 20]) {
-    const seen = await paddingsThrough(page, table(creatures));
+    const seen = await layoutsThrough(page, table(creatures));
     console.log(`FLICK grow ${creatures}: ${seen.join(" then ")}`);
-    expect.soft(seen.length - new Set(seen).size, `${creatures}: returns to a padding it left: ${seen.join(" then ")}`).toBe(0);
+    expect.soft(seen.length - new Set(seen).size, `${creatures}: returns to a layout it left: ${seen.join(" then ")}`).toBe(0);
     await still(page, `grown to ${creatures}`);
   }
 });
@@ -970,36 +1047,11 @@ function coveredNow(page: Page) {
   });
 }
 
-/** Records, after each painted frame, the rows' paddings and where the first creature stands. */
-function follow(page: Page) {
-  return page.evaluate(() => {
-    const counted = window as unknown as { followed: { paddings: string; x: number }[]; followRun?: number };
-    const run = (counted.followRun = (counted.followRun ?? 0) + 1);
-    const seen: { paddings: string; x: number }[] = [];
-    counted.followed = seen;
-    const read = () => {
-      const paddings = Array.from(document.querySelectorAll<HTMLElement>('[data-testid="player-area-0"] [data-rail-yield]'),
-        (row) => `${row.style.paddingLeft || 0}/${row.style.paddingRight || 0}`).join(" ");
-      const card = document.querySelector('[data-testid="player-area-0"] [data-permanent-card="1050"]');
-      seen.push({ paddings, x: Math.round(card?.getBoundingClientRect().x ?? 0) });
-    };
-    read();
-    const channel = new MessageChannel();
-    channel.port1.onmessage = read;
-    const frame = () => {
-      if (counted.followRun !== run) return;
-      channel.port2.postMessage(0);
-      requestAnimationFrame(frame);
-    };
-    requestAnimationFrame(frame);
-  });
-}
-
-/** The paddings in turn and the positions in turn of what `follow` recorded, each without repeats in a row. */
+/** The layouts in turn and the first creature's positions in turn, each without repeats in a row. */
 async function followed(page: Page) {
-  const seen = await page.evaluate(() => (window as unknown as { followed: { paddings: string; x: number }[] }).followed.slice());
+  const seen = await paintedFrames(page);
   const turns = <T,>(values: T[]) => values.filter((value, index) => index === 0 || value !== values[index - 1]);
-  return { paddings: turns(seen.map((frame) => frame.paddings)), xs: turns(seen.map((frame) => frame.x)) };
+  return { layouts: turns(seen.map((frame) => frame.picture)), xs: turns(seen.map((frame) => frame.x)) };
 }
 
 /** Applies a state with the debug panel already open, and leaves it open. */
@@ -1009,25 +1061,41 @@ async function apply(page: Page, state: ReturnType<typeof boardState>) {
   await page.getByRole("button", { name: "Restore", exact: true }).dispatchEvent("click");
 }
 
-test("cards leaving move nothing by themselves, and room no longer needed goes when something comes", async ({ page }) => {
+test("cards leaving settle on the room and card sizes a fresh load keeps, and no layout comes back", async ({ page }) => {
   test.setTimeout(420_000);
   await loadBoard(page, BOARD(24));
   await still(page, "before cards leave");
   await page.keyboard.press("Backquote");
-  await follow(page);
+  await recordFromNow(page);
   await apply(page, boardState(BOARD(2)));
   await page.waitForTimeout(3000);
   const left = await followed(page);
-  console.log(`FLICK leave many: ${left.paddings.join(" then ")}`);
-  expect.soft(left.paddings.length, `the rows' room after twenty-two cards left: ${left.paddings.join(" then ")}`).toBe(1);
-  await follow(page);
+  console.log(`FLICK leave many: ${left.layouts.join(" then ")}`);
+  expect.soft(left.layouts.length, "the board was seen after twenty-two cards left").toBeGreaterThan(0);
+  expect.soft(left.layouts.length - new Set(left.layouts).size,
+    `returns after twenty-two cards left: ${left.layouts.join(" then ")}`).toBe(0);
+  const settled = await railRows(page);
+  const reference = await page.context().newPage();
+  try {
+    await loadBoard(reference, BOARD(2));
+    await reference.waitForTimeout(3000);
+    const fresh = await railRows(reference);
+    console.log(`FLICK leave many fresh: ${settled.paddings} ${settled.sizes.join("/")} vs ${fresh.paddings} ${fresh.sizes.join("/")}`);
+    expect.soft(settled.paddings, "the room after twenty-two cards left, against a fresh load of the same board")
+      .toBe(fresh.paddings);
+    expect.soft(settled.sizes, "card sizes after twenty-two cards left, against a fresh load of the same board")
+      .toEqual(fresh.sizes);
+  } finally {
+    await reference.close();
+  }
+  await recordFromNow(page);
   await apply(page, boardState(BOARD(3)));
   await page.waitForTimeout(3000);
   const came = await followed(page);
-  console.log(`FLICK one comes: ${came.paddings.join(" then ")}, x ${came.xs.join(" ")}`);
-  expect.soft(came.paddings.length - new Set(came.paddings).size, `returns: ${came.paddings.join(" then ")}`).toBe(0);
+  console.log(`FLICK one comes: ${came.layouts.join(" then ")}, x ${came.xs.join(" ")}`);
+  expect.soft(came.layouts.length - new Set(came.layouts).size, `returns: ${came.layouts.join(" then ")}`).toBe(0);
   // What moves once the board is still glides: positions between where it stood and where it ends.
-  if (came.paddings.length > 1) expect.soft(came.xs.length, `positions in turn: ${came.xs.join(" ")}`).toBeGreaterThan(2);
+  if (came.layouts.length > 1) expect.soft(came.xs.length, `positions in turn: ${came.xs.join(" ")}`).toBeGreaterThan(2);
   await page.keyboard.press("Backquote");
   await still(page, "after one came");
 });
@@ -1037,7 +1105,7 @@ test("ten creatures arriving one after another never send the rows back, and non
   await loadBoard(page, BOARD(12));
   await still(page, "before the series");
   await page.keyboard.press("Backquote");
-  await follow(page);
+  await recordFromNow(page);
   const covered: number[] = [];
   for (let count = 13; count <= 22; count += 1) {
     await apply(page, boardState(BOARD(count)));
@@ -1048,8 +1116,8 @@ test("ten creatures arriving one after another never send the rows back, and non
   }
   await page.waitForTimeout(3000);
   const seen = await followed(page);
-  console.log(`FLICK series: ${seen.paddings.join(" then ")}, under the rail ${covered.join(" ")}`);
-  expect.soft(seen.paddings.length - new Set(seen.paddings).size, `returns: ${seen.paddings.join(" then ")}`).toBe(0);
+  console.log(`FLICK series: ${seen.layouts.join(" then ")}, under the rail ${covered.join(" ")}`);
+  expect.soft(seen.layouts.length - new Set(seen.layouts).size, `returns: ${seen.layouts.join(" then ")}`).toBe(0);
   expect.soft(covered.join(), "cards under the rail after each arrival").toBe(Array(10).fill(0).join());
   await page.keyboard.press("Backquote");
   await still(page, "after the series");
@@ -1083,14 +1151,14 @@ test("choosing a blocking creature never sends the rows back", async ({ page }) 
   await loadBoard(page, BOARD(24));
   await restoreState(page, blocking());
   await still(page, "before a block");
-  await follow(page);
+  await recordFromNow(page);
   await page.locator('[data-testid="player-area-0"] [data-permanent-card="1050"]').click();
   await page.locator('[data-permanent-card="1150"]').click();
   await expect.soft(page.locator('[data-arrow-key="1050:1150"]'), "the block is shown").toHaveCount(1);
   await page.waitForTimeout(3000);
   const seen = await followed(page);
-  console.log(`FLICK block: ${seen.paddings.join(" then ")}`);
-  expect.soft(seen.paddings.length - new Set(seen.paddings).size, `returns: ${seen.paddings.join(" then ")}`).toBe(0);
+  console.log(`FLICK block: ${seen.layouts.join(" then ")}`);
+  expect.soft(seen.layouts.length - new Set(seen.layouts).size, `returns: ${seen.layouts.join(" then ")}`).toBe(0);
   await still(page, "with a blocker assigned");
 });
 
@@ -1114,7 +1182,7 @@ test("a widget moved and resized never sends the rows back", async ({ page }) =>
   const handle = widget.locator(":scope > [role='slider']");
   for (const [step, grip, by] of [["moved", widget, { x: -200, y: -120 }], ["resized", handle, { x: 120, y: 120 }]] as const) {
     const before = (await widget.boundingBox())!;
-    await follow(page);
+    await recordFromNow(page);
     const from = (await grip.boundingBox())!;
     await drag(page, { x: from.x + from.width / 2, y: from.y + from.height / 2 }, by);
     await expect.poll(async () => {
@@ -1124,8 +1192,8 @@ test("a widget moved and resized never sends the rows back", async ({ page }) =>
     await page.waitForTimeout(3000);
     const after = (await widget.boundingBox())!;
     const seen = await followed(page);
-    console.log(`FLICK widget ${picked!.zone} ${step}: ${Math.round(before.x)},${Math.round(before.y)} ${Math.round(before.width)} -> ${Math.round(after.x)},${Math.round(after.y)} ${Math.round(after.width)}; ${seen.paddings.join(" then ")}`);
-    expect.soft(seen.paddings.length - new Set(seen.paddings).size, `${step}: returns: ${seen.paddings.join(" then ")}`).toBe(0);
+    console.log(`FLICK widget ${picked!.zone} ${step}: ${Math.round(before.x)},${Math.round(before.y)} ${Math.round(before.width)} -> ${Math.round(after.x)},${Math.round(after.y)} ${Math.round(after.width)}; ${seen.layouts.join(" then ")}`);
+    expect.soft(seen.layouts.length - new Set(seen.layouts).size, `${step}: returns: ${seen.layouts.join(" then ")}`).toBe(0);
   }
   await page.keyboard.press("Control+Shift+L");
   await still(page, "after a widget moved and grew");
