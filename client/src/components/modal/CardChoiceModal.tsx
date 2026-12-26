@@ -522,9 +522,12 @@ export function CardChoiceModal() {
     case "RetargetChoice":
       if (!canActForWaitingState) return null;
       // CR 115.7: Single-target retargets are picked directly on the board via
-      // TargetingOverlay; only multi-target (`All`-scope) retargets need the dialog.
+      // TargetingOverlay. "Choose new targets" (`All`) and "change a target to this
+      // creature" (`ForcedTo`) are answered per target and need the dialog.
       if (waitingFor.data.scope.type === "Single") return null;
-      return <RetargetChoiceModal data={waitingFor.data} />;
+      // CR 800.4a: a player leaving can change the offer while it is open, so a
+      // choice made for the earlier prompt is not carried over.
+      return <RetargetChoiceModal key={promptIdentity} data={waitingFor.data} />;
     case "ProliferateChoice":
       if (!canActForWaitingState) return null;
       return <ProliferateModal data={waitingFor.data} />;
