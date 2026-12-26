@@ -23,7 +23,7 @@ use crate::game::replacement::departed_choice_sits_in_surviving_work;
 use crate::types::ability::{
     AbilityCondition, AbilityDefinition, AbilityProvenance, AbilityTag, CharacteristicSetRef,
     ChoiceType, Comparator, ContinuousModification, Effect, EffectKind, PlayerScope, QuantityExpr,
-    QuantityRef, ResolvedAbility,
+    QuantityRef, ResolvedAbility, TargetRef,
 };
 use crate::types::actions::GameAction;
 use crate::types::events::{CoinFlipReading, EventObjectSnapshot, GameEvent};
@@ -449,6 +449,7 @@ impl ReplayPlayer {
                 .as_ref()
                 .filter(|_| divides_among_cast_targets(&state))
                 .map(|entry| entry.id);
+            let owed_copies_before = departed_player_owes_card_copies(&state);
             let applied =
                 apply_recorded(&mut state, recorded).map_err(|e| ReplayError::Desync {
                     index: recorded.seq,
@@ -481,6 +482,12 @@ impl ReplayPlayer {
                 divides_during_resolution,
                 &state,
                 &applied.events,
+                recorded.seq,
+            )?;
+            reject_pre_departed_card_copies(
+                self.log.format_version,
+                owed_copies_before,
+                &state,
                 recorded.seq,
             )?;
             if let Some(rerun) = targetless_rerun {
@@ -654,6 +661,51 @@ fn reject_pre_exile_card_copy_recording(
             "recording predates replay format version {EXILE_CARD_COPY_FORMAT_VERSION}: {changed}"
         ),
     })
+}
+
+/// CR 800.4a: whether a player who left the game was still casting copies of cards
+/// (Arcane Bombardment, Spelltwine, Mizzix's Mastery), and that instruction has yet to resume.
+fn departed_player_owes_card_copies(state: &GameState) -> bool {
+    state.resolution_stack.iter().any(|frame| {
+        let ResolutionFrame::AbilityContinuation(frame) = frame else {
+            return false;
+        };
+        std::iter::successors(Some(frame.pending.chain.as_ref()), |node| {
+            node.sub_ability.as_deref()
+        })
+        .any(|node| {
+            matches!(node.effect, Effect::CastCopyOfCard { .. })
+                && !players::is_alive(state, node.controller)
+                && node
+                    .targets
+                    .iter()
+                    .any(|target| matches!(target, TargetRef::Object(_)))
+        })
+    })
+}
+
+/// CR 800.4a: formats before `EXILE_CARD_COPY_FORMAT_VERSION` went on casting the copies of a
+/// player who had left the game. The current engine drops them, so the step that resumes the
+/// instruction ends elsewhere.
+fn reject_pre_departed_card_copies(
+    format_version: Option<u32>,
+    owed_before: bool,
+    after: &GameState,
+    index: u32,
+) -> Result<(), ReplayError> {
+    if format_version.is_some_and(|version| version < EXILE_CARD_COPY_FORMAT_VERSION)
+        && owed_before
+        && !departed_player_owes_card_copies(after)
+    {
+        return Err(ReplayError::Desync {
+            index,
+            message: format!(
+                "recording predates replay format version {EXILE_CARD_COPY_FORMAT_VERSION}: \
+                 copies of cards were cast for a player who had left the game (CR 800.4a)"
+            ),
+        });
+    }
+    Ok(())
 }
 
 /// CR 608.2g + CR 601.2d: when a spell that divides an effect was cast during a resolution
@@ -2009,7 +2061,7 @@ mod tests {
     use crate::game::stickers::sticker_registration;
     use crate::test_support::shared_card_db;
     use crate::types::ability::{
-        Effect, QuantityExpr, ResolvedAbility, TargetFilter, TargetRef, TriggerBaseSetInstanceRef,
+        Effect, QuantityExpr, ResolvedAbility, TargetFilter, TriggerBaseSetInstanceRef,
         TriggerDefinitionOccurrenceRef,
     };
     use crate::types::actions::{
@@ -4528,6 +4580,62 @@ mod tests {
             after.waiting_for
         );
         assert!(after.stack.is_empty(), "the copy waits in exile");
+
+        log.format_version = Some(EXILE_CARD_COPY_FORMAT_VERSION - 1);
+        assert_refused_at_version(
+            &mut player_from(&initial, log),
+            EXILE_CARD_COPY_FORMAT_VERSION,
+        );
+    }
+
+    /// CR 800.4a: P0 leaves a game of three while casting the first of two copies. The next pass
+    /// resumes the instruction, which v0.149.0 went on with for P0.
+    #[test]
+    fn copies_that_a_departed_player_still_owed_are_refused_where_they_were_cast() {
+        let db = shared_card_db();
+        let mut scenario = GameScenario::new_n_player(3, 5);
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.add_real_card(PlayerId(0), "Mountain", Zone::Battlefield, db);
+        let name = "Arcane Bombardment";
+        let bombardment = scenario.add_real_card(PlayerId(0), name, Zone::Battlefield, db);
+        let linked = scenario.add_real_card(PlayerId(0), "Shock", Zone::Exile, db);
+        scenario.add_real_card(PlayerId(0), "Shock", Zone::Graveyard, db);
+        let shock = scenario.add_real_card(PlayerId(0), "Shock", Zone::Hand, db);
+        let mut runner = scenario.build();
+        runner.state_mut().exile_links.push(ExileLink {
+            source_id: bombardment,
+            exiled_id: linked,
+            kind: ExileLinkKind::TrackedBySource,
+            supplier: None,
+        });
+        runner.cast(shock).target_player(PlayerId(1)).commit();
+        for _ in 0..3 {
+            runner.act(GameAction::PassPriority).expect("pass priority");
+        }
+        let WaitingFor::ChooseFromZoneChoice { cards, .. } = runner.state().waiting_for.clone()
+        else {
+            panic!("{:?}", runner.state().waiting_for);
+        };
+        assert_eq!(cards.len(), 2);
+        let chosen = runner.act(GameAction::SelectCards { cards });
+        chosen.expect("choose both copies");
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::TargetSelection { .. }
+        ));
+        let player_id = PlayerId(0);
+        let conceded = runner.act(GameAction::Concede { player_id });
+        conceded.expect("P0 concedes");
+        let initial = runner.state().clone();
+        let WaitingFor::Priority { player } = initial.waiting_for else {
+            panic!("{:?}", initial.waiting_for);
+        };
+
+        let mut log = ReplayLog::new(two_player_header(5));
+        log.push_action(player, GameAction::PassPriority);
+        let mut current = player_from(&initial, log.clone());
+        let after = current.seek(1).expect("the current format replays");
+        assert!(matches!(after.waiting_for, WaitingFor::Priority { .. }));
 
         log.format_version = Some(EXILE_CARD_COPY_FORMAT_VERSION - 1);
         assert_refused_at_version(

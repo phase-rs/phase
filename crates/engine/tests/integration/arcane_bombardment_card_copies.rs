@@ -11,7 +11,7 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
-use engine::types::game_state::{CastPaymentMode, GameState, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, ExileLink, ExileLinkKind, GameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -324,14 +324,9 @@ fn wizards_spellbook_casts_a_copy_from_exile_on_a_20() {
     assert_eq!(copies(&runner), []);
 }
 
-/// CR 800.4a: P0 leaves a game of three while choosing which copies to cast. The ability had
-/// targeted P1's Shock, which stays in exile. No copy of it is made or cast for P0.
-#[test]
-fn a_player_who_leaves_at_the_choice_casts_no_copy() {
-    let (mut runner, shock) = wizards_spellbook_on_a_20(3, P1);
-    let offered = offered_copies(&mut runner);
-    assert_eq!(offered.len(), 1);
-
+/// P0 leaves the game. The others go on, and no spell is cast. A copy that waited in exile ceases
+/// to exist at the next check of state-based actions (CR 704.5e).
+fn concede_without_a_cast(runner: &mut GameRunner) {
     let conceded = runner.act(GameAction::Concede { player_id: P0 });
     let mut events = conceded.expect("concede").events;
     for _ in 0..4 {
@@ -341,9 +336,52 @@ fn a_player_who_leaves_at_the_choice_casts_no_copy() {
         assert_ne!(player, P0);
         let passed = runner.act(GameAction::PassPriority);
         events.extend(passed.expect("pass priority").events);
-        assert_eq!(copies(&runner), [], "the copy left with P0");
+        assert_eq!(copies(runner), []);
         assert_eq!(runner.state().stack.len(), 0);
     }
     assert_eq!(cast_spells(&events), []);
+}
+
+/// CR 800.4a: P0 leaves a game of three while choosing which copies to cast. The ability had
+/// targeted P1's Shock, which stays in exile. No further copy of it is made or cast for P0.
+#[test]
+fn a_player_who_leaves_at_the_choice_casts_no_copy() {
+    let (mut runner, shock) = wizards_spellbook_on_a_20(3, P1);
+    assert_eq!(offered_copies(&mut runner).len(), 1);
+    concede_without_a_cast(&mut runner);
     assert_eq!(runner.state().objects[&shock].zone, Zone::Exile);
+}
+
+/// CR 800.4a: P0 chose two copies and leaves a game of three while the first one asks for its
+/// target. The second one is not cast either.
+#[test]
+fn a_player_who_leaves_while_casting_a_copy_casts_no_other() {
+    let db = shared_card_db().expect("the integration card database");
+    let mut scenario = GameScenario::new_n_player(3, 5);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db);
+    let bombardment = scenario.add_real_card(P0, "Arcane Bombardment", Zone::Battlefield, db);
+    let linked = scenario.add_real_card(P0, "Shock", Zone::Exile, db);
+    scenario.add_real_card(P0, "Shock", Zone::Graveyard, db);
+    let shock = scenario.add_real_card(P0, "Shock", Zone::Hand, db);
+    let mut runner = scenario.build();
+    runner.state_mut().exile_links.push(ExileLink {
+        source_id: bombardment,
+        exiled_id: linked,
+        kind: ExileLinkKind::TrackedBySource,
+        supplier: None,
+    });
+    runner.cast(shock).target_player(P1).commit();
+    let offered = offered_copies(&mut runner);
+    assert_eq!(offered.len(), 2);
+    choose(&mut runner, offered);
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::TargetSelection { player: P0, .. }
+        ),
+        "{:?}",
+        runner.state().waiting_for
+    );
+    concede_without_a_cast(&mut runner);
 }

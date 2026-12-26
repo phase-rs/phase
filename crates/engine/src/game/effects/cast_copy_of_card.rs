@@ -101,6 +101,18 @@ pub fn resolve(
         _ => return Err(EffectError::MissingParam("CastCopyOfCard".to_string())),
     };
 
+    // CR 800.4a: the player left the game while choosing the copies, or while casting one of
+    // them. The rest of the instruction copies and casts nothing. Copies already made in exile
+    // cease to exist (CR 704.5e).
+    if !crate::game::players::is_alive(state, ability.controller) {
+        events.push(GameEvent::EffectResolved {
+            kind: EffectKind::CastCopyOfCard,
+            source_id: ability.source_id,
+            subject: None,
+        });
+        return Ok(());
+    }
+
     let mut source_ids: Vec<ObjectId> = ability
         .targets
         .iter()
@@ -343,9 +355,9 @@ fn offer_copies(state: &mut GameState, ability: &ResolvedAbility, copies: Vec<Ob
         return;
     };
     // CR 707.12a: "you may cast UP TO N of the copies" caps how many of
-    // the copies may be cast. `count: None` means every copy may be cast. The choice is always `up_to` (the player
-    // chooses individually whether to cast each copy), so the cap is the
-    // upper bound `min(N, available)`.
+    // the copies may be cast. `count: None` means every copy may be cast.
+    // The choice is always `up_to` (the player chooses individually whether to
+    // cast each copy), so the cap is the upper bound `min(N, available)`.
     let cap = count
         .as_ref()
         .map(|expr| {
@@ -365,9 +377,6 @@ fn offer_copies(state: &mut GameState, ability: &ResolvedAbility, copies: Vec<Ob
         count: None,
         constraint: constraint.clone(),
     };
-    // The answer names what to cast. Until then the resume has no targets of its own, so if
-    // the player leaves the game without answering (CR 800.4a), nothing is copied or cast.
-    resume.clear_targets();
     resume.sub_ability = None;
     // CR 707.12a: under a "copy that card N times" loop the
     // `repeat_for` driver owns the iterations; this resume is the rest
