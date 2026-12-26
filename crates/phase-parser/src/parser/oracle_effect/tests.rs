@@ -2728,6 +2728,82 @@ fn two_target_fight_pump_keeps_both_slots_and_buffs_slot_zero() {
     }
 }
 
+/// CR 208.1 + CR 608.2c: Hog-Monkey Rampage's full Oracle text. Both targets are
+/// declared, the counter goes on the first declared creature, and its "if it has
+/// power 4 or greater" tests that same slot rather than the opponent's creature
+/// declared after it. Runtime coverage: `hog_monkey_rampage.rs` (engine).
+#[test]
+fn hog_monkey_rampage_counter_condition_tests_the_counters_recipient() {
+    let parsed = parse_oracle_text(
+        "Choose target creature you control and target creature an opponent controls. \
+         Put a +1/+1 counter on the creature you control if it has power 4 or greater. \
+         Then those creatures fight each other. \
+         (Each deals damage equal to its power to the other.)",
+        "Hog-Monkey Rampage",
+        &[],
+        &["Instant".to_string()],
+        &[],
+    );
+    let [ability] = parsed.abilities.as_slice() else {
+        panic!("expected one spell ability: {:#?}", parsed.abilities);
+    };
+    assert!(
+        !ability_chain_has_unimplemented(ability),
+        "no clause may be left unread: {ability:#?}"
+    );
+    let mut chain = Vec::new();
+    collect_test_tree(ability, false, &mut chain);
+
+    let controllers: Vec<Option<ControllerRef>> = chain
+        .iter()
+        .filter_map(|node| match node.effect.as_ref() {
+            Effect::TargetOnly {
+                target: TargetFilter::Typed(tf),
+            } => Some(tf.controller.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        controllers,
+        [Some(ControllerRef::You), Some(ControllerRef::Opponent)]
+    );
+
+    let counter_at = chain
+        .iter()
+        .position(|node| {
+            matches!(
+                node.effect.as_ref(),
+                Effect::PutCounter {
+                    target: TargetFilter::ParentTargetSlot { index: 0 },
+                    ..
+                }
+            )
+        })
+        .unwrap_or_else(|| panic!("the counter must go on slot 0: {ability:#?}"));
+    assert_eq!(
+        chain[counter_at].condition,
+        Some(AbilityCondition::TargetMatchesFilter {
+            filter: TargetFilter::Typed(TypedFilter::default().properties(vec![
+                FilterProp::PtComparison {
+                    stat: crate::types::ability::PtStat::Power,
+                    scope: crate::types::ability::PtValueScope::Current,
+                    comparator: Comparator::GE,
+                    value: QuantityExpr::Fixed { value: 4 },
+                }
+            ])),
+            use_lki: false,
+            subject_slot: Some(0),
+            subject: ObjectScope::Target,
+        })
+    );
+    assert!(
+        chain[counter_at + 1..]
+            .iter()
+            .any(|node| matches!(node.effect.as_ref(), Effect::Fight { .. })),
+        "the fight follows the counter: {ability:#?}"
+    );
+}
+
 /// CR 109.4 + CR 115.1 + CR 608.2c + CR 608.2d: Life at Stake — "You and target
 /// creature's controller each secretly choose a number 0 or greater."
 ///
