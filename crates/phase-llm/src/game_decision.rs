@@ -2266,7 +2266,7 @@ mod tests {
     /// names its candidate as the board does.
     #[test]
     fn a_vote_option_names_its_candidate_as_the_board_does() {
-        use engine::types::ability::{VoteTally, VoteVisibility};
+        use engine::types::ability::{VoteTally, VoteVisibility, VoterScope};
         use engine::types::game_state::VoteActor;
 
         let mut state = GameState::new_two_player(7);
@@ -2303,6 +2303,9 @@ mod tests {
             outcome_template: None,
             visibility: VoteVisibility::Open,
             chain_root_targets: Vec::new(),
+            voter_scope: VoterScope::AllPlayers,
+            candidate_filter: None,
+            withdrawn_candidates: Vec::new(),
         };
 
         // The engine issues the vote's candidates itself, by index.

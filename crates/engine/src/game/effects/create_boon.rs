@@ -73,11 +73,11 @@ pub fn resolve(
         delayed_ability.set_trigger_source_recursive(source_context);
     }
     // Digital-only Alchemy (no CR entry): the source-context setter stamps
-    // the CREATOR as controller (correct for ordinary delayed triggers).
+    // the source's controller, normally the CREATOR.
     // A boon belongs to its HOLDER, so re-stamp after — otherwise "you" in
     // the granted body would read the creator when they differ (Loch
     // Larent, Valiant Batrider).
-    delayed_ability.set_controller_recursive(holder);
+    delayed_ability.set_ability_controller_recursive(holder);
     // Digital-only Alchemy (no CR entry): the release note makes a one-time
     // boon "a single-use triggered ability with no source", so its gameplay
     // identity is source-less (CR 120.2b/CR 702.16 intent: protection from a

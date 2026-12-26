@@ -2242,6 +2242,29 @@ fn sorcerer_class_countered_stomp_adventure_retains_red_instant_lki_for_chandras
         record.source_colors
     );
 
+    // The count names Stomp, and has no picture: the zone change recorded the Giant's face.
+    let departure = runner
+        .state()
+        .zone_changes_this_turn
+        .iter()
+        .filter_map(|change| change.trigger_source_context.as_ref())
+        .find(|context| {
+            context.identity.reference.object_id == giant
+                && Some(context.identity.reference.incarnation) == record.source_incarnation
+        })
+        .expect("Stomp's zone change is recorded");
+    assert_eq!(departure.lki.name, "Bonecrusher Giant", "reach-guard");
+    assert!(departure.printed_ref.is_some(), "reach-guard");
+    let tally = runner.state().damage_tally.get().as_ref();
+    let [row] = tally.expect("a hit was counted").cards.as_slice() else {
+        panic!("one card dealt damage, got {tally:?}");
+    };
+    assert_eq!(
+        (row.player, row.card.name.as_str(), row.damage),
+        (P0, "Stomp", 1)
+    );
+    assert_eq!(row.card.printed_ref, None);
+
     // Chandra's Phoenix observed red Instant damage to an opponent and returned to P0's hand!
     assert_eq!(
         runner.state().objects[&phoenix].zone,
