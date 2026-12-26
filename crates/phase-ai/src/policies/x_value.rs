@@ -18,6 +18,9 @@
 //! (`CopyValuePolicy`) score 100 + delta to keep their existing target-aware
 //! preference and override this generic preference.
 //!
+//! A burn spell announced for 0 does nothing at all, so that one amount is
+//! penalised instead of merely ranked last ([`burn_for_nothing`]).
+//!
 //! An X paid with life ("pay X life") is legal up to the whole life total
 //! (CR 119.4), and paying all of it loses the game before the spell resolves
 //! (CR 704.5a). [`LifePrompt`] rejects those amounts and ranks the amounts that
@@ -33,6 +36,7 @@
 use engine::game::combat::{unblocked_attackers, AttackTarget};
 use engine::game::effects::deal_damage::CreatureDamageForecast;
 use engine::game::filter::{matches_target_filter, FilterContext};
+use engine::game::keywords::object_has_effective_keyword_kind;
 use engine::game::object_reads::Reader;
 use engine::game::players::{is_opponent, opponents, team_life_total, teammates};
 use engine::game::sba::player_has_cant_lose;
@@ -45,19 +49,23 @@ use engine::types::ability::{
 use engine::types::actions::GameAction;
 use engine::types::game_state::{DistributionUnit, GameState, PendingCast, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::keywords::Keyword;
+use engine::types::keywords::{Keyword, KeywordKind};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 
 use crate::eval::evaluate_creature;
 use crate::features::DeckFeatures;
+use crate::tactical_gate::cast_may_fire_trigger;
 
 use super::activation::turn_only;
 use super::context::{PolicyContext, PolicySweep};
 use super::effect_classify::targets_creatures_only;
 use super::registry::{DecisionKind, PolicyId, PolicyReason, PolicyVerdict, TacticalPolicy};
 use super::stack_awareness::is_creature_permanent_controlled_by;
-use super::x_reference::{effect_references_x, spell_object_references_x};
+use super::x_reference::{
+    effect_references_x, quantity_is_proven_zero_at_x_zero, spell_object_references_x,
+    X_ZERO_WASTE_PENALTY,
+};
 
 pub struct XValuePolicy;
 
@@ -118,11 +126,64 @@ impl TacticalPolicy for XValuePolicy {
     ) -> PolicyVerdict {
         LifePrompt::read(ctx)
             .and_then(|(prompt, x)| prompt.verdict(sweep, x))
+            .or_else(|| burn_for_nothing(ctx))
             .unwrap_or_else(|| PolicyVerdict::Score {
                 delta: self.score(ctx),
                 reason: PolicyReason::new("x_value_score"),
             })
     }
+}
+
+/// The verdict on announcing X=0 for a spell that only deals X damage, when more
+/// could be paid and an opponent could be hit. `None` for every other X.
+///
+/// A payoff for casting the spell at all leaves X=0 to the generic preference: a
+/// trigger, or a flashback to stock the graveyard for (CR 702.34a, Conflagrate).
+fn burn_for_nothing(ctx: &PolicyContext<'_>) -> Option<PolicyVerdict> {
+    let (
+        WaitingFor::ChooseXValue {
+            player,
+            max: 1..,
+            pending_cast,
+            ..
+        },
+        GameAction::ChooseX { value: 0 },
+    ) = (&ctx.decision.waiting_for, &ctx.candidate.action)
+    else {
+        return None;
+    };
+    let ability = &pending_cast.ability;
+    let Effect::DealDamage { amount, target, .. } = &ability.effect else {
+        return None;
+    };
+    let (state, spell) = (ctx.state, pending_cast.object_id);
+    let only_deals_x_damage = pending_cast.activation_ability_index.is_none()
+        && x_payment(pending_cast) == XPayment::Mana
+        && ability.sub_ability.is_none()
+        && ability.else_ability.is_none()
+        && amount.contains_x()
+        && quantity_is_proven_zero_at_x_zero(amount);
+    let can_hit_an_opponent = || {
+        find_legal_targets(state, target, *player, spell)
+            .iter()
+            .any(|target| match target {
+                TargetRef::Player(id) => is_opponent(state, *player, *id),
+                TargetRef::Object(id) => state
+                    .objects
+                    .get(id)
+                    .is_some_and(|object| is_opponent(state, *player, object.controller)),
+            })
+    };
+    (only_deals_x_damage
+        && !object_has_effective_keyword_kind(state, spell, KeywordKind::Flashback)
+        && !cast_may_fire_trigger(state, spell)
+        && can_hit_an_opponent())
+    .then(|| {
+        PolicyVerdict::critical(
+            X_ZERO_WASTE_PENALTY,
+            PolicyReason::new("x_zero_burn_deals_nothing"),
+        )
+    })
 }
 
 /// What the announced X is paid with. An X that costs mana as well as life
