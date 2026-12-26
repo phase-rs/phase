@@ -697,7 +697,7 @@ mod tests {
         ManaProduction, ObjectScope, PlayerScope, PtValue, QuantityExpr, QuantityModification,
         QuantityRef, ReplacementCondition, ReplacementDefinition, ReplacementMode,
         ReplacementPlayerScope, SacrificeCost, StaticDefinition, TargetFilter, TypeFilter,
-        TypedFilter, EXILE_COST_ANY_NUMBER,
+        TypedFilter, EXILE_COST_ANY_NUMBER, EXILE_COST_X,
     };
     use engine::types::card_type::CoreType;
     use engine::types::counter::{CounterMatch, CounterType};
@@ -1736,24 +1736,38 @@ mod tests {
     }
 
     #[test]
-    fn exile_any_number_prices_the_marginal_unit() {
-        // March of Otherworldly Light's exile-any-number cost must not price
-        // at its compact sentinel value (~4e9 cards): the count is chosen at
-        // payment time, so it prices one card — the marginal unit.
+    fn exile_count_sentinels_price_the_marginal_unit() {
+        // March of Otherworldly Light's exile-any-number cost and Necropolis
+        // Fiend's exile-X cost must not price at their compact sentinel values
+        // (~4e9 cards): the count is chosen after the decision priced here, so
+        // each prices one card — the marginal unit.
         let state = GameState::new_two_player(42);
         let penalties = crate::config::PolicyPenalties::default();
-        let price = real_self_cost(
-            &state,
-            AI,
-            ObjectId(7),
-            &AbilityCost::Exile {
-                count: EXILE_COST_ANY_NUMBER,
-                zone: Some(Zone::Hand),
-                filter: None,
-            },
-            &penalties,
-        );
-        assert_eq!(price, penalties.self_cost_discard_per_card);
+        for (count, zone, expected) in [
+            (
+                EXILE_COST_ANY_NUMBER,
+                Zone::Hand,
+                penalties.self_cost_discard_per_card,
+            ),
+            (
+                EXILE_COST_X,
+                Zone::Graveyard,
+                penalties.self_cost_exile_graveyard_per_card,
+            ),
+        ] {
+            let price = real_self_cost(
+                &state,
+                AI,
+                ObjectId(7),
+                &AbilityCost::Exile {
+                    count,
+                    zone: Some(zone),
+                    filter: None,
+                },
+                &penalties,
+            );
+            assert_eq!(price, expected, "{zone:?}");
+        }
     }
 
     // --- Row 8: ExilesCards siblings never fire the gate ------------------
@@ -2422,6 +2436,44 @@ mod tests {
             *Arc::make_mut(&mut obj.abilities) = vec![ability];
         }
         assert_not_reject(&verdict_for(&state, source, plain_features()));
+    }
+
+    #[test]
+    fn parsed_necropolis_fiend_x_exile_not_rejected() {
+        use engine::parser::oracle::parse_oracle_text;
+
+        let mut state = GameState::new_two_player(42);
+        let parsed = parse_oracle_text(
+            "Delve (Each card you exile from your graveyard while casting this spell pays for {1}.)\nFlying\n{X}, {T}, Exile X cards from your graveyard: Target creature gets -X/-X until end of turn.",
+            "Necropolis Fiend",
+            &["Delve".to_string(), "Flying".to_string()],
+            &["Creature".to_string()],
+            &["Demon".to_string()],
+        );
+        let ability = parsed
+            .abilities
+            .into_iter()
+            .find(|ability| ability.cost.as_ref().is_some_and(self_cost_in_scope))
+            .expect("the graveyard-exile activation");
+        // Reach-guard: the cost carries the unannounced-X count the price reads.
+        let Some(AbilityCost::Composite { costs }) = &ability.cost else {
+            panic!("expected a composite cost: {:?}", ability.cost);
+        };
+        assert!(costs.contains(&AbilityCost::Exile {
+            count: EXILE_COST_X,
+            zone: Some(Zone::Graveyard),
+            filter: None,
+        }));
+        let source = source_with(
+            &mut state,
+            "Necropolis Fiend",
+            &[CoreType::Creature],
+            ability,
+        );
+        let verdict = verdict_for(&state, source, plain_features());
+        assert_not_reject(&verdict);
+        let (PolicyVerdict::Score { reason, .. } | PolicyVerdict::Reject { reason }) = &verdict;
+        assert_eq!(reason.kind, "self_cost_marginal");
     }
 
     #[test]

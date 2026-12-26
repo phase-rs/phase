@@ -106,6 +106,13 @@ const PAY_ABILITY_MANA_WITH_RESUME: &[(&str, &str, Class)] = &[
         "finalize_mana_payment_with_resume",
         Class::Guarded("ManaResume"),
     ),
+    // The trial payment on a copy, behind the same guard and with the same
+    // locked cost as the payment it precedes.
+    (
+        "game/casting_costs.rs",
+        "finalize_mana_payment_with_resume",
+        Class::Guarded("ManaResume"),
+    ),
     (
         "game/casting_costs.rs",
         "finalize_mana_payment_with_phyrexian_choices",
