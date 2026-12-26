@@ -33,7 +33,7 @@ use super::{
 };
 use crate::parser::oracle_cost::parse_fixed_blight;
 use crate::parser::oracle_ir::ast::*;
-use crate::parser::oracle_ir::context::bind_controller_phrase;
+use crate::parser::oracle_ir::context::{bind_controller_phrase, DemonstrativeObjectPin};
 use crate::parser::oracle_ir::diagnostic::OracleDiagnostic;
 use crate::parser::oracle_ir::effect_chain::ChosenReturnSpec;
 use crate::parser::oracle_nom::bridge::{nom_on_lower, nom_parse_lower, split_once_on_lower};
@@ -18099,7 +18099,16 @@ pub(super) fn parse_imperative_family_ast(
             })();
             match parsed {
                 Ok(mid_orig) if !mid_orig.trim().is_empty() => {
-                    let (target, _) = parse_target_with_ctx(mid_orig, &mut ctx.clone_player_antecedents());
+                    let mut scoped = ctx.clone_player_antecedents();
+                    // CR 608.2k: "turn that creature face up" may name the
+                    // trigger event's permanent.
+                    if matches!(
+                        ctx.demonstrative_object_ref.as_deref(),
+                        Some(DemonstrativeObjectPin::EventPermanent)
+                    ) {
+                        scoped.demonstrative_object_ref = ctx.demonstrative_object_ref.clone();
+                    }
+                    let (target, _) = parse_target_with_ctx(mid_orig, &mut scoped);
                     if matches!(target, TargetFilter::None) {
                         None
                     } else {

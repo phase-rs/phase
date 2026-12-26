@@ -33,8 +33,8 @@ use super::oracle_effect::{
 use super::oracle_ir::ast::AnaphorNumber;
 use super::oracle_ir::context::{
     bind_controller_phrase, bind_player_anaphor, ChainPriorPublishers, ChosenColorQualifierScope,
-    DeclaredSlotRegistry, DemonstrativeObjectPin, ParseContext, PlayerAntecedents,
-    PriorZoneChoicePartition, SpellAnaphorBinding, TriggerConditionObjects,
+    DeclaredSlotRegistry, DemonstrativeObjectPin, ObjectPronounRole, ParseContext,
+    PlayerAntecedents, PriorZoneChoicePartition, SpellAnaphorBinding, TriggerConditionObjects,
 };
 use super::oracle_ir::diagnostic::OracleDiagnostic;
 use super::oracle_nom::condition::parse_apostrophe;
@@ -1478,8 +1478,7 @@ fn parse_target_with_referent<'a>(
             if let Some(pinned) = ctx
                 .demonstrative_object_ref
                 .as_deref()
-                .and_then(DemonstrativeObjectPin::object_filter)
-                .cloned()
+                .and_then(|pin| pin.object_named_by(&filter))
             {
                 return (pinned, rem, syntax);
             }
@@ -1889,6 +1888,17 @@ fn parse_target_with_referent<'a>(
         ))
         .parse(input)
     }) {
+        // CR 608.2k + CR 120.1: in an active-voice damage condition the subject
+        // is the dealer, so "the other" is the damaged object.
+        let filter = if ctx.object_pronoun_role == ObjectPronounRole::ObjectOnly
+            && matches!(
+                ctx.demonstrative_object_ref.as_deref(),
+                Some(DemonstrativeObjectPin::Object(TargetFilter::EventTarget))
+            ) {
+            TargetFilter::EventTarget
+        } else {
+            filter
+        };
         return (filter, rest, syntax);
     }
 
@@ -3118,7 +3128,7 @@ fn typed_filter_admits_anaphor_noun(noun: &AnaphorNoun, tf: &TypedFilter) -> boo
 /// battlefield zone class was already checked, while spell/card-only type
 /// leaves and a bare `Kindred` card (which may not have another permanent type)
 /// do not. A `AnyOf` disjunction qualifies only when every branch does.
-fn type_filter_admits_permanent_noun(filter: &TypeFilter) -> bool {
+pub(crate) fn type_filter_admits_permanent_noun(filter: &TypeFilter) -> bool {
     match filter {
         TypeFilter::Artifact
         | TypeFilter::Battle

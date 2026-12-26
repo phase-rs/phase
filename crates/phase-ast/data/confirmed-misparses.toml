@@ -1846,7 +1846,6 @@ face = [
   { key = "spy network", class = "missing_effect", clauses = ["Look at target player's hand, the top card of that player's library, and any face-down creatures they control."] },
   { key = "spyglass siren", class = "extra_effect", clauses = ["When this creature enters, create a Map token."] },
   { key = "squadron carrier", class = "dropped_qualifier", clauses = ["Spacecraft you control have \"Exhaust — {W}: Conjure a card named Starfighter Pilot onto the battlefield.\""] },
-  { key = "staff room", class = "wrong_object", clauses = ["Whenever a creature you control deals combat damage to a player, turn that creature face up or put a +1/+1 counter on it."] },
   { key = "stain the mind", class = "dropped_qualifier", clauses = ["Choose a nonland card name."] },
   { key = "stalactite dagger", class = "missing_effect", clauses = ["and is all creature types."] },
   { key = "standardize", class = "dropped_qualifier", clauses = ["Choose a creature type other than Wall."] },

@@ -15959,6 +15959,36 @@ impl TriggerConditionAnaphors {
             return Some(DemonstrativeObjectPin::object(filter.clone()));
         }
 
+        // CR 608.2k: these events happen to one permanent other than the
+        // source, which "that <permanent>" names.
+        let another_object =
+            |filter: &Option<TargetFilter>| !matches!(filter, None | Some(TargetFilter::SelfRef));
+        let names_event_permanent = match definition.mode {
+            // CR 708.8 + CR 122.1 + CR 106.12a: the permanent turned face up,
+            // given counters, or tapped for mana.
+            TriggerMode::TurnFaceUp | TriggerMode::CounterAdded | TriggerMode::TapsForMana => {
+                another_object(&definition.valid_card)
+            }
+            // CR 701.3d: the permanent it became unattached from.
+            TriggerMode::Unattach => definition
+                .valid_target
+                .as_ref()
+                .is_some_and(|host| !host.is_player_scope()),
+            // CR 120.1: with a player recipient the dealer is the only object.
+            // An absent recipient may be a dropped object, so it does not count.
+            TriggerMode::DamageDone => {
+                another_object(&definition.valid_source)
+                    && definition
+                        .valid_target
+                        .as_ref()
+                        .is_some_and(TargetFilter::is_player_scope)
+            }
+            _ => false,
+        };
+        if names_event_permanent {
+            return Some(Box::new(DemonstrativeObjectPin::EventPermanent));
+        }
+
         // CR 608.2k: a characteristic comparand can name the singular event
         // object. This pin is limited to the mana-value grammar so that the
         // object-target grammar still leaves cast-spell replacements alone.
@@ -16617,7 +16647,9 @@ fn parse_bare_becomes_blocked(input: &str) -> OracleResult<'_, ()> {
 /// because which references a given antecedent may capture is a property of the
 /// grammar, not of the antecedent alone.
 ///
-/// Only the damage-RECIPIENT provenance qualifies for a direct-object pin.
+/// Only the damage-RECIPIENT provenance qualifies for a filter-valued pin
+/// read off the condition text. `TriggerConditionAnaphors::demonstrative_pin`
+/// adds the event's permanent from the parsed definition.
 /// A mana-value comparand uses the typed pin on `TriggerConditionAnaphors`.
 /// A direct-object demonstrative names an
 /// object the condition acted UPON, which is exactly what the `"to <object>"`
