@@ -17,7 +17,8 @@
 //!
 //! Before the gate existed, Case of the Gateway Express, Case of the Locked
 //! Hothouse and Case of the Pilfered Proof applied their Solved ability from
-//! the moment they entered, and Case of the Gorgon's Kiss never applied it.
+//! the moment they entered, and Case of the Gorgon's Kiss, put onto the
+//! battlefield without being cast as it is here, never applied it.
 
 use engine::game::derived::derive_display_state;
 use engine::game::layers::{flush_layers, mark_layers_full};
