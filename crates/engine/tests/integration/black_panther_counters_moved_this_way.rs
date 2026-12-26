@@ -391,6 +391,7 @@ fn same_object_as_both_targets_moves_nothing() {
     let (mut scenario, panther, land) = panther_board(2);
     scenario.add_enchantment_from_oracle(P0, "Living Plane", LIVING_PLANE);
     let mut runner = scenario.build();
+    engine::game::layers::evaluate_layers(runner.state_mut());
     let before = totals(&runner);
 
     activate_and_resolve(&mut runner, panther, land, land);
