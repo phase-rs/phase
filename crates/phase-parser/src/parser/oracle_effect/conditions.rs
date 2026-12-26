@@ -7843,7 +7843,7 @@ pub(crate) fn try_parse_dig_instead_alternative(
         .or_else(|| parse_control_count_as_ability_condition(&cond_text))
         .or_else(|| parse_cast_using_teamwork_condition_text(&cond_text));
 
-    if let ContinuationAst::DigFromAmongFilterUnreadable { fragment } = alt_continuation {
+    if let ContinuationAst::SelectionFilterUnreadable { fragment, .. } = alt_continuation {
         return Some(unreadable_dig_alternative(text, kind, fragment, condition));
     }
     let ContinuationAst::DigFromAmong {

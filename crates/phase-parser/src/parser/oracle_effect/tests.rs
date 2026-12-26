@@ -43207,7 +43207,7 @@ fn seek_land_and_nonland_cards_lowers_to_chain() {
 fn choose_from_sentence_bare_card_from_it_is_any_card() {
     let mut ctx = ParseContext::default();
     let filter = parse_choose_filter_from_sentence("that player exiles a card from it", &mut ctx);
-    assert_eq!(filter, TargetFilter::Any);
+    assert_eq!(filter, Some(TargetFilter::Any));
     assert!(
         ctx.diagnostics.is_empty(),
         "bare card choice should not emit target fallback diagnostics: {:?}",
@@ -43284,7 +43284,7 @@ fn parse_choose_filter_merges_trailing_cmc_suffix() {
     assert!(
         matches!(
             &filter,
-            TargetFilter::Typed(tf)
+            Some(TargetFilter::Typed(tf))
                 if tf.type_filters.iter().any(|t| matches!(t, TypeFilter::Non(inner) if **inner == TypeFilter::Land))
                 && tf.properties.iter().any(|p| matches!(
                     p,
@@ -43296,6 +43296,240 @@ fn parse_choose_filter_merges_trailing_cmc_suffix() {
         ),
         "expected nonland + CMC<=2, got {filter:?}"
     );
+}
+
+/// CR 202.3 + CR 608.2d: with only an article before "card from it", a trailing restriction
+/// qualifies the noun "card"; with no restriction every card in the pool is a legal choice.
+#[test]
+fn parse_choose_filter_bare_article_restriction_qualifies_card() {
+    let card_with_mana_value_at_least = |value| {
+        TargetFilter::Typed(TypedFilter::card().properties(vec![FilterProp::Cmc {
+            comparator: Comparator::GE,
+            value: QuantityExpr::Fixed { value },
+        }]))
+    };
+    for (lower, expected) in [
+        // Appetite for Brains
+        (
+            "you choose a card from it with mana value 4 or greater and exile that card",
+            card_with_mana_value_at_least(4),
+        ),
+        // Pelakka Predation
+        (
+            "you choose a card from it with mana value 3 or greater",
+            card_with_mana_value_at_least(3),
+        ),
+        // Coercion
+        ("you choose a card from it", TargetFilter::Any),
+        // Break Expectations: digital only, and no printed card has this wording. The nearest
+        // printed card is Coercion, above.
+        (
+            "you choose a card from among those cards",
+            TargetFilter::Typed(TypedFilter::card()),
+        ),
+    ] {
+        let mut ctx = ParseContext::default();
+        assert_eq!(
+            parse_choose_filter(lower, &mut ctx),
+            Some(expected),
+            "{lower:?}"
+        );
+        assert!(
+            ctx.diagnostics.is_empty(),
+            "{lower:?} must parse without diagnostics: {:?}",
+            ctx.diagnostics
+        );
+    }
+}
+
+/// CR 608.2d: a restriction this parser can't read has no filter, so no card may be offered by it.
+#[test]
+fn parse_choose_filter_refuses_an_unread_restriction() {
+    for (lower, unread) in [
+        // Sly Spy
+        (
+            "you choose a card from it with the longest name",
+            "with the longest name",
+        ),
+        // Lobotomy
+        (
+            "you choose a card other than a basic land card from it",
+            "other than a basic land",
+        ),
+    ] {
+        let mut ctx = ParseContext::default();
+        // The second pass guards against `push_diagnostic` dropping the repeated diagnostic.
+        for pass in 0..2 {
+            assert_eq!(
+                parse_choose_filter(lower, &mut ctx),
+                None,
+                "{lower:?} {pass}"
+            );
+        }
+        assert!(
+            ctx.diagnostics.iter().any(|diagnostic| matches!(
+                diagnostic,
+                OracleDiagnostic::TargetFallback { text, .. } if text == unread
+            )),
+            "{lower:?}: {:?}",
+            ctx.diagnostics
+        );
+    }
+}
+
+/// Every printed descriptor before "card from it" except "a card other than a basic land"
+/// (Lobotomy, Double Cross) is read in full, so none of these cards is refused.
+#[test]
+fn parse_choose_filter_reads_every_printed_hand_descriptor() {
+    for descriptor in [
+        "a nonland",                                // Thoughtseize
+        "a nonland permanent",                      // Auntie's Sentence
+        "an instant or sorcery",                    // Collective Brutality
+        "a noncreature, nonland",                   // Duress
+        "a creature or planeswalker",               // Despise
+        "a green or white creature",                // Lifebane Zombie
+        "a spirit or arcane",                       // Psychic Spear
+        "an artifact, instant, or sorcery",         // Nimble Larcenist
+        "a creature, enchantment, or planeswalker", // Extract the Truth
+        "a creature or battle",                     // Traumatic Revelation
+        "a nonbasic land",                          // Encroach
+        "a nonlegendary, nonland",                  // Lay Bare the Heart
+        "an artifact or creature",                  // Divest
+        "a noncreature",                            // Entomber Exarch
+        "an artifact",                              // Shattered Dreams
+        "a creature",                               // Ostracize
+    ] {
+        let mut ctx = ParseContext::default();
+        let filter =
+            parse_choose_filter(&format!("you choose {descriptor} card from it"), &mut ctx);
+        assert!(
+            filter.is_some_and(|filter| !is_unrestricted_card_filter(&filter)),
+            "{descriptor:?} must be read"
+        );
+        assert!(
+            ctx.diagnostics.is_empty(),
+            "{descriptor:?}: {:?}",
+            ctx.diagnostics
+        );
+    }
+}
+
+/// CR 608.2c + CR 608.2d: an unread restriction makes the reveal choice, and every clause that
+/// reads the chosen card, an explicit gap. The reveal and independent instructions stay.
+#[test]
+fn unread_reveal_choice_gaps_the_choice_and_its_consumers() {
+    let gap = |node: &AbilityDefinition| {
+        unimplemented_name(node).map(|name| {
+            (
+                name.to_string(),
+                node.effect.unimplemented_description().unwrap().to_string(),
+            )
+        })
+    };
+    let owned = |name: &str, text: &str| Some((name.to_string(), text.to_string()));
+
+    let sly_spy = parse_named_face(
+        "Whenever this creature deals combat damage to a player, that player reveals their hand. You choose a card from it with the longest name. That player discards that card.",
+        "Sly Spy",
+        &["Creature"],
+    );
+    let root = sly_spy.triggers[0].execute.as_deref().expect("execute");
+    let nodes = chain_nodes(root);
+    assert_eq!(nodes.len(), 3, "{root:#?}");
+    assert!(matches!(
+        &*nodes[0].effect,
+        Effect::RevealHand {
+            target: TargetFilter::TriggeringPlayer,
+            card_filter: TargetFilter::None,
+            reveal: true,
+            ..
+        }
+    ));
+    assert!(nodes.iter().all(|node| !parks_reveal_choice(node)));
+    assert_eq!(
+        gap(nodes[1]),
+        owned(
+            "reveal_choice_card_filter",
+            "You choose a card from it with the longest name"
+        )
+    );
+    assert_eq!(
+        gap(nodes[2]),
+        owned("unbound_reveal_choice", "That player discards that card")
+    );
+
+    let lobotomy = parse_named_face(
+        "Target player reveals their hand, then you choose a card other than a basic land card from it. Search that player's graveyard, hand, and library for all cards with the same name as the chosen card and exile them. Then that player shuffles.",
+        "Lobotomy",
+        &["Sorcery"],
+    );
+    let root = &lobotomy.abilities[0];
+    let nodes = chain_nodes(root);
+    assert!(matches!(
+        &*nodes[0].effect,
+        Effect::RevealHand {
+            card_filter: TargetFilter::None,
+            reveal: true,
+            ..
+        }
+    ));
+    assert!(nodes.iter().all(|node| {
+        !parks_reveal_choice(node) && !matches!(&*node.effect, Effect::ChangeZone { .. })
+    }));
+    let names: Vec<_> = nodes
+        .iter()
+        .filter_map(|node| unimplemented_name(node))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "reveal_choice_card_filter",
+            "unparsed_verb_arguments",
+            "unbound_reveal_choice"
+        ],
+        "{root:#?}"
+    );
+    // The shuffle doesn't read the chosen card.
+    assert!(matches!(
+        &*nodes.last().unwrap().effect,
+        Effect::Shuffle { .. }
+    ));
+
+    // No printed card has an unread restriction in the fused form (nearest: Biting-Palm Ninja)
+    // or in a choose clause away from its reveal (nearest: Thought Prison); both callers refuse
+    // through the same gap.
+    let fused = parse_effect_chain(
+        "That player reveals their hand and you choose a card from it with the longest name. Exile that card.",
+        AbilityKind::Spell,
+    );
+    let names: Vec<_> = chain_nodes(&fused)
+        .into_iter()
+        .filter_map(unimplemented_name)
+        .collect();
+    assert_eq!(
+        names,
+        ["reveal_choice_card_filter", "unbound_reveal_choice"],
+        "{fused:#?}"
+    );
+    assert!(matches!(
+        parse_effect("choose a card from it with the longest name"),
+        Effect::Unimplemented { ref name, .. } if name == "reveal_choice_card_filter"
+    ));
+
+    // Controls: the same shapes with a readable restriction, or none, keep an executable choice
+    // and consumer.
+    for (name, text) in [
+        ("Appetite for Brains", "Target opponent reveals their hand. You choose a card from it with mana value 4 or greater and exile that card."),
+        ("Inquisition of Kozilek", "Target player reveals their hand. You choose a nonland card from it with mana value 3 or less. That player discards that card."),
+        ("Coercion", "Target opponent reveals their hand. You choose a card from it. That player discards that card."),
+    ] {
+        let def = parse_effect_chain(text, AbilityKind::Spell);
+        let nodes = chain_nodes(&def);
+        assert_eq!(nodes.len(), 2, "{name}: {def:#?}");
+        assert!(parks_reveal_choice(nodes[0]), "{name}");
+        assert!(nodes.iter().all(|node| unimplemented_name(node).is_none()), "{name}");
+        assert_eq!(nodes[1].effect.target_filter(), Some(&TargetFilter::ParentTarget), "{name}");
+    }
 }
 
 #[test]
