@@ -21,4 +21,9 @@ describe("getPlayerDisplayName", () => {
   it("shortens an endless name without splitting a character", () => {
     expect(named("👩".repeat(65))).toBe(`${"👩".repeat(64)}…`);
   });
+
+  it("does not leave a direction override open when it shortens a name", () => {
+    expect(named(`${"W".repeat(63)}\u202e\u202c`)).toBe(`${"W".repeat(63)}…`);
+    expect(named("\u202eAlex\u202c")).toBe("\u202eAlex\u202c");
+  });
 });

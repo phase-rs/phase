@@ -4709,14 +4709,15 @@ const INVISIBLE_CHARACTERS = /[\p{Cc}\p{Cf}\p{Cs}\p{Z}\p{Default_Ignorable_Code_
 /**
  * A direct P2P peer names itself without the lobby's checks, so its name can be
  * any JSON value, blank to the eye, or endless. `undefined` means the part that
- * would be shown has nothing to read.
+ * would be shown has nothing to read. A shortened name loses its direction
+ * controls, because the cut could drop the one that ends an override.
  */
 function readableName(name: unknown): string | undefined {
   if (typeof name !== "string") return undefined;
   const characters = [...name];
   const shown = characters.slice(0, MAX_SHOWN_NAME_LENGTH).join("");
   if (!shown.replace(INVISIBLE_CHARACTERS, "")) return undefined;
-  return characters.length > MAX_SHOWN_NAME_LENGTH ? `${shown}…` : name;
+  return characters.length > MAX_SHOWN_NAME_LENGTH ? `${shown.replace(/\p{Bidi_Control}/gu, "")}…` : name;
 }
 
 export function getPlayerDisplayName(
