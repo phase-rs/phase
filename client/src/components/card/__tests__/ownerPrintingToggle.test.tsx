@@ -1162,6 +1162,7 @@ describe("owner printing remaining carrier surfaces (group 2)", () => {
     };
     const draftHooks = { "components/draft/DraftCardFace.tsx": 1 };
     const expectedDraftCarriers = {
+      "components/draft/DraftLogModal.tsx": 1,
       "components/draft/PackDisplay.tsx": 1,
       "components/draft/SealedPackOpening.tsx": 1,
       "components/draft/WinstonPileTable.tsx": 1,
@@ -1182,7 +1183,7 @@ describe("owner printing remaining carrier surfaces (group 2)", () => {
       "components/modal/ReplacementDecisionOrderModal.tsx": 1, "pages/GamePage.tsx": 2,
     };
     const expectedHelpers: Record<string, number> = {
-      "components/animation/ResolvedAnimationImage.tsx": 1, "components/stack/StackEntry.tsx": 1,
+      "components/animation/ResolvedAnimationImage.tsx": 1, "components/stack/stackEntryPicture.ts": 1,
       "components/zone/CommandDock.tsx": 1, "components/zone/CommanderCardZone.tsx": 3,
       "components/zone/GraveyardPile.tsx": 1, "components/zone/LibraryPile.tsx": 1,
       "components/zone/ZoneViewer.tsx": 1, "components/modal/CardChoiceModal.tsx": 20,
