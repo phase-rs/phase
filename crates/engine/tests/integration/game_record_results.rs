@@ -5023,9 +5023,10 @@ fn a_copy_whose_aura_is_sacrificed_before_its_hit_is_not_named() {
 
 /// Lightning-Rig Crew: "{T}: This creature deals 1 damage to each opponent." Metamorphic
 /// Alteration makes P0's Grizzly Bears a copy of it, and P1 orders Furnace of Rath ("deals double
-/// that damage") and Torbran ("deals that much damage plus 2") for their hit before P2's hit is
-/// worked out. When P3, who owns the Aura, gives up at that choice (CR 800.4a), P2's hit comes from
-/// Grizzly Bears, which has no such ability, so nobody is named.
+/// that damage") and Torbran ("deals that much damage plus 2") for their hit. P3, who owns the
+/// Aura, concedes at P2's ordering choice (CR 800.4a). Furnace alone applies to the green Bears.
+/// P2's hit comes from Grizzly Bears, different from the name recorded when damage began, so
+/// nobody is named.
 #[test]
 fn a_copys_ability_names_nobody_once_the_copy_ends_between_its_hits() {
     for aura_owner_leaves in [false, true] {
@@ -5049,14 +5050,23 @@ fn a_copys_ability_names_nobody_once_the_copy_ends_between_its_hits() {
         set_life(&mut runner, &[P2], 2);
 
         ping(&mut runner, bears);
-        let a_choice = |runner: &GameRunner| {
+        play_until(&mut runner, "P1's damage order", |runner| {
             matches!(
                 runner.state().waiting_for,
-                WaitingFor::ReplacementChoice { .. }
+                WaitingFor::ReplacementChoice { player: P1, .. }
             )
-        };
-        play_until(&mut runner, "P1's damage order", a_choice);
+        });
+        choose_replacement_first(&mut runner, P1, furnace);
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::ReplacementChoice { player: P2, .. }
+            ),
+            "reach guard: P2 still has to order the damage"
+        );
+        assert_eq!(hit_amounts(runner.state(), bears, P1), [4]);
         assert_eq!(runner.life(P2), 2, "reach guard: P2's hit is still to come");
+        assert!(hit_amounts(runner.state(), bears, P2).is_empty());
         if aura_owner_leaves {
             concede(&mut runner, P3);
             assert_eq!(
@@ -5064,10 +5074,14 @@ fn a_copys_ability_names_nobody_once_the_copy_ends_between_its_hits() {
                 "Grizzly Bears",
                 "reach guard: the Aura left with its owner"
             );
-        }
-        choose_replacement_first(&mut runner, P1, furnace);
-        while let WaitingFor::ReplacementChoice { player, .. } = runner.state().waiting_for {
-            choose_replacement_first(&mut runner, player, furnace);
+        } else {
+            choose_replacement_first(&mut runner, P2, furnace);
+            if matches!(
+                runner.state().waiting_for,
+                WaitingFor::ReplacementChoice { .. }
+            ) {
+                choose_replacement_first(&mut runner, P3, furnace);
+            }
         }
         play_until(&mut runner, "P2 is out", |runner| {
             runner.state().players[2].is_eliminated
@@ -5076,9 +5090,27 @@ fn a_copys_ability_names_nobody_once_the_copy_ends_between_its_hits() {
         let state = runner.state();
         let left = departed_player(state, P2);
         assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
-        // Torbran adds nothing for a green source.
-        let dealt = if aura_owner_leaves { 2 } else { 4 };
-        assert_eq!(hit_amounts(state, bears, P2), [dealt]);
+        let (last_name, dealt) = if aura_owner_leaves {
+            ("Grizzly Bears", 2)
+        } else {
+            ("Lightning-Rig Crew", 4)
+        };
+        let hits: Vec<_> = state
+            .damage_dealt_this_turn
+            .iter()
+            .filter(|hit| hit.source_id == bears)
+            .filter_map(|hit| match hit.target {
+                TargetRef::Player(player @ (P1 | P2)) => {
+                    Some((player, hit.source_name.as_str(), hit.amount))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            hits,
+            [(P1, "Lightning-Rig Crew", 4), (P2, last_name, dealt)],
+            "reach guard: the two hits record the source's name when dealt"
+        );
         let named = blow("Lightning-Rig Crew", P0, BlowCause::Damage, 4, Some(P2));
         assert_eq!(
             final_blow(state, P2),
