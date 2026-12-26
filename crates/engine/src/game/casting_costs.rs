@@ -9517,28 +9517,23 @@ fn continue_prepaid_spell(
     }
     // CR 601.2h + CR 603.10a: leave sacrifice until after exile when
     // possible. A reserved permanent can still see cards leave the graveyard.
-    let graveyard_covers_costs =
-        |view: &GameState| queue_payable_holding(view, player, &pending, &pending.delved_cards);
-    if resources.graveyard > 0 && !graveyard_covers_costs(state) {
-        let sacrifices = !pending.deferred_sacrificed_permanents.is_empty();
-        let whole_hand = matches!(
-            pending.deferred_hand_discard_cost,
-            Some(DeferredHandDiscardCost::WholeHand)
-        );
-        if sacrifices || whole_hand {
-            // CR 614.6 + CR 733.1: graveyard replacements usually redirect the
-            // card, so require certain funding before risking a shuffle.
-            if !projected_graveyard(state, player, &pending)
-                .as_ref()
-                .is_some_and(graveyard_covers_costs)
+    if resources.graveyard > 0 {
+        let costs = queue_with_discard_credit(&pending);
+        let covers_costs =
+            |view: &GameState| queue_payable_holding(view, player, &costs, &pending.delved_cards);
+        if !covers_costs(state) {
+            if !has_graveyard_incoming(&pending)
+                || !projected_graveyard(state, player, &pending)
+                    .as_ref()
+                    .is_some_and(covers_costs)
             {
                 return Err(unpayable_cost_leg(
                     player,
                     pending,
-                    "Deferred costs cannot fund graveyard payments",
+                    "Insufficient graveyard cards",
                 ));
             }
-            if sacrifices {
+            if !pending.deferred_sacrificed_permanents.is_empty() {
                 return finish_prepaid_spell(state, player, pending, events);
             }
             let receipt = pending.prepaid_finalization.take();
@@ -9552,16 +9547,6 @@ fn continue_prepaid_spell(
                 return Ok(waiting);
             }
             pending.prepaid_finalization = receipt;
-        } else if !pending
-            .unpaid_spell_costs
-            .iter()
-            .any(|leg| matches!(leg.cost, AbilityCost::Discard { .. }))
-        {
-            return Err(unpayable_cost_leg(
-                player,
-                pending,
-                "Insufficient graveyard cards",
-            ));
         }
     }
     let independent = pending
@@ -18240,6 +18225,8 @@ fn projected_graveyard(
             }
         }
     }
+    // CR 614.6 + CR 733.1: reject the whole batch if any move could be
+    // replaced, even when the other cards alone would cover the shortfall.
     if pending.prepaid_finalization.is_some() {
         use super::replacement::{find_applicable_replacements, replacement_registry};
         use crate::types::proposed_event::ProposedEvent;
@@ -18400,9 +18387,13 @@ fn delve_payment_view<'a>(
     } else {
         Cow::Owned(projected_graveyard(state, player, pending)?)
     };
-    // CR 601.2h: a chosen discard may fund a later unfiltered exile.
-    // Only its count is known here. Settlement checks the actual destination.
-    let mut projected_costs = Cow::Borrowed(pending);
+    Some((view, queue_with_discard_credit(pending)))
+}
+
+/// CR 601.2h: the identity of a queued discard is unknown, so credit its
+/// count only toward unfiltered exiles and check the actual moves at payment.
+fn queue_with_discard_credit(pending: &PendingCast) -> std::borrow::Cow<'_, PendingCast> {
+    let mut projected_costs = std::borrow::Cow::Borrowed(pending);
     let discards: u32 = pending
         .unpaid_spell_costs
         .iter()
@@ -18424,7 +18415,7 @@ fn delve_payment_view<'a>(
             discards,
         );
     }
-    Some((view, projected_costs))
+    projected_costs
 }
 
 /// CR 601.2h + CR 733.1: only a failed payment on a locked spell

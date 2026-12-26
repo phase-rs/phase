@@ -1095,6 +1095,9 @@ fn forage_exile_waits_for_crypt_of_agadeem_in_the_mana_window() {
             PayCostKind::ExileFromZone {
                 zone: ExileCostSourceZone::Graveyard,
             },
+        count: 3,
+        min_count: 3,
+        ref choices,
         ..
     } = runner.state().waiting_for
     else {
@@ -1103,6 +1106,7 @@ fn forage_exile_waits_for_crypt_of_agadeem_in_the_mana_window() {
             runner.state().waiting_for
         );
     };
+    assert_eq!(choices, &ghouls);
     let commit = runner
         .act(GameAction::SelectCards {
             cards: ghouls.clone(),
@@ -1182,7 +1186,7 @@ fn battlefield_exile_cost_waits_for_its_own_mana_ability() {
             runner.state().waiting_for
         );
     };
-    assert!(choices.contains(&elves), "the Elves can pay the exile cost");
+    assert_eq!(choices, &[elves]);
     runner
         .act(GameAction::SelectCards { cards: vec![elves] })
         .expect("choosing the Elves must be accepted");
@@ -1261,9 +1265,10 @@ fn forage_cannot_reuse_the_card_exiled_for_mana() {
         guard += 1;
         assert!(guard < 8, "stuck at {:?}", runner.state().waiting_for);
         let action = match runner.state().waiting_for.clone() {
-            WaitingFor::PayCost { choices, .. } => {
-                assert!(choices.contains(&spare));
-                assert!(fodder.iter().all(|id| choices.contains(id)));
+            WaitingFor::PayCost {
+                choices, count: 1, ..
+            } => {
+                assert_eq!(choices, graveyard);
                 offered_spare = true;
                 GameAction::SelectCards { cards: vec![spare] }
             }
@@ -1299,8 +1304,7 @@ fn forage_cannot_reuse_the_card_exiled_for_mana() {
     let WaitingFor::PayCost { ref choices, .. } = runner.state().waiting_for else {
         panic!("expected forage")
     };
-    assert!(!choices.contains(&spare));
-    assert!(fodder.iter().all(|id| choices.contains(id)));
+    assert_eq!(choices, &fodder);
     assert!(runner
         .act(GameAction::SelectCards {
             cards: vec![spare, fodder[0], fodder[1]]
@@ -1541,10 +1545,7 @@ fn start_manual_force_pitch(
                 choices,
                 ..
             } => {
-                assert!(
-                    choices.contains(&counterspell),
-                    "Counterspell must be offered as blue pitch card: {choices:?}"
-                );
+                assert_eq!(choices, [counterspell]);
                 events.extend(
                     runner
                         .act(GameAction::SelectCards {
@@ -1722,7 +1723,7 @@ fn pitched_hand_card_stays_hidden_from_opponent_until_commit_and_on_cancel() {
         else {
             panic!("expected pitch choice")
         };
-        assert!(choices.contains(&counterspell));
+        assert_eq!(choices, &[counterspell]);
         runner
             .act(GameAction::SelectCards {
                 cards: vec![counterspell],
@@ -2064,6 +2065,7 @@ fn escape_gather_courage_preserves_convoke_and_leaves_forest_untapped() {
             },
         count: 3,
         min_count: 3,
+        ref choices,
         ..
     } = runner.state().waiting_for
     else {
@@ -2072,6 +2074,7 @@ fn escape_gather_courage_preserves_convoke_and_leaves_forest_untapped() {
             runner.state().waiting_for
         );
     };
+    assert_eq!(choices, &fodder);
     runner
         .act(GameAction::SelectCards {
             cards: fodder.clone(),
@@ -2243,7 +2246,7 @@ fn held_creature_cannot_be_sacrificed_for_mana_ability_during_necrotic_fumes() {
             runner.state().waiting_for
         );
     };
-    assert!(choices.contains(&cantor));
+    assert_eq!(choices, &[cantor]);
     runner
         .act(GameAction::SelectCards {
             cards: vec![cantor],
@@ -2299,7 +2302,7 @@ fn battlefield_exile_excludes_the_creature_sacrificed_for_mana() {
             runner.state().waiting_for
         );
     };
-    assert!(choices.contains(&held) && choices.contains(&spare));
+    assert_eq!(choices, &[held, spare]);
     runner
         .act(GameAction::SelectCards { cards: vec![spare] })
         .expect("sacrificing Spare Bear to Phyrexian Altar must succeed");
@@ -4299,11 +4302,10 @@ fn escaped_corpse_explosion_deals_the_printed_exile_power() {
     }
 }
 
-/// CR 400.2 + CR 402.3: after Gitaxian Probe showed P1 P0's hand, P0 pitches
-/// the known Counterspell to Force of Will under Trinisphere. Until the commit,
-/// neither P1 nor a spectator gains any new reference to Counterspell, in the
-/// projection or in the selection's events, while P0 keeps its selection;
-/// cancelling leaves P1 with what it knew before.
+/// CR 400.2 + CR 402.3: after Gitaxian Probe shows P1 both blue cards,
+/// only P0 sees their identities in the pitch prompt. Neither the mana
+/// window nor the pitch prompt adds a reference for P1 or a spectator,
+/// and cancellation preserves P1's prior knowledge.
 #[test]
 fn known_pitched_card_selection_stays_private_until_commit() {
     let mut scenario = GameScenario::new();
@@ -4314,9 +4316,7 @@ fn known_pitched_card_selection_stays_private_until_commit() {
     let force = real_card(&mut scenario, P0, "Force of Will", Zone::Hand);
     let counterspell = real_card(&mut scenario, P0, "Counterspell", Zone::Hand);
     let brainstorm = real_card(&mut scenario, P0, "Brainstorm", Zone::Hand);
-    for _ in 0..3 {
-        real_card(&mut scenario, P0, "Island", Zone::Battlefield);
-    }
+    let islands = [(); 3].map(|_| real_card(&mut scenario, P0, "Island", Zone::Battlefield));
     real_card(&mut scenario, P1, "Island", Zone::Library);
     scenario.with_mana_pool(P1, mana(&[(ManaType::Blue, 4), (ManaType::Red, 3)]));
     let mut runner = scenario.build();
@@ -4379,13 +4379,35 @@ fn known_pitched_card_selection_stays_private_until_commit() {
         find_json_paths_with_object_id(&value, card, "$", &mut paths);
         paths.into_iter().collect::<std::collections::BTreeSet<_>>()
     };
-    let opponent_baseline = filter_state_for_viewer(runner.state(), P1);
-    let baseline = paths_of(&opponent_baseline, counterspell);
-    let brainstorm_baseline = paths_of(&opponent_baseline, brainstorm);
-    let spectator_baseline = paths_of(
-        &filter_state_for_unseated_viewer(runner.state()),
-        counterspell,
-    );
+    let cards = [counterspell, brainstorm];
+    let baselines = [
+        filter_state_for_viewer(runner.state(), P1),
+        filter_state_for_unseated_viewer(runner.state()),
+    ]
+    .map(|view| cards.map(|id| paths_of(&view, id)));
+    let assert_private = |runner: &GameRunner, events: &[GameEvent]| {
+        let views = [
+            filter_state_for_viewer(runner.state(), P1),
+            filter_state_for_unseated_viewer(runner.state()),
+        ];
+        for (label, viewer, view, before) in [
+            ("opponent", P1, &views[0], &baselines[0]),
+            ("spectator", PlayerId(u8::MAX), &views[1], &baselines[1]),
+        ] {
+            let public_events =
+                serde_json::to_value(filter_events_for_viewer(events, runner.state(), viewer))
+                    .expect("serialize filtered events");
+            for (id, baseline) in cards.into_iter().zip(before) {
+                let added: Vec<_> = paths_of(view, id).difference(baseline).cloned().collect();
+                assert!(added.is_empty(), "{label}: {id:?} leaked at {added:?}");
+                assert!(
+                    !json_contains_object_id(&public_events, id),
+                    "{label}: events name {id:?}: {public_events}"
+                );
+            }
+        }
+        assert_eq!(names_both(runner), known, "P1 still knows both cards");
+    };
 
     let (waiting, selection_events) =
         start_manual_force_pitch(&mut runner, force, bolt, counterspell);
@@ -4407,53 +4429,55 @@ fn known_pitched_card_selection_stays_private_until_commit() {
         }
     )));
     assert!(own.ability.cost_paid_object.is_none() && own.ability.cost_paid_objects.is_empty());
-    assert_eq!(names_both(&runner), known, "P1 still knows both cards");
-    for (label, projected, before) in [
+    assert_private(&runner, &selection_events);
+
+    for source_id in islands {
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("tap Island for Trinisphere");
+    }
+    let payment = runner
+        .act(GameAction::PassPriority)
+        .expect("pay Trinisphere's three mana");
+    for (label, view, expected) in [
+        ("caster", filter_state_for_viewer(runner.state(), P0), cards),
         (
             "opponent",
             filter_state_for_viewer(runner.state(), P1),
-            &baseline,
+            [ObjectId(0); 2],
         ),
         (
             "spectator",
             filter_state_for_unseated_viewer(runner.state()),
-            &spectator_baseline,
+            [ObjectId(0); 2],
         ),
     ] {
-        let added: Vec<_> = paths_of(&projected, counterspell)
-            .difference(before)
-            .cloned()
-            .collect();
-        assert!(added.is_empty(), "{label}: selection leaked at {added:?}");
+        let WaitingFor::PayCost {
+            player: P0,
+            kind:
+                PayCostKind::ExileFromZone {
+                    zone: ExileCostSourceZone::Hand,
+                },
+            choices,
+            count: 1,
+            min_count: 1,
+            ..
+        } = view.waiting_for
+        else {
+            panic!("{label}: expected a one-card pitch prompt")
+        };
+        assert_eq!(choices, expected, "{label}: pitch candidates");
     }
-    let selection_for_p1 = serde_json::to_value(filter_events_for_viewer(
-        &selection_events,
-        runner.state(),
-        P1,
-    ))
-    .expect("serialize events");
-    assert!(
-        !json_contains_object_id(&selection_for_p1, counterspell),
-        "the selection's events name Counterspell to P1: {selection_for_p1}"
-    );
+    assert_private(&runner, &payment.events);
 
     let cancel = runner
         .act(GameAction::CancelCast)
         .expect("cancelling Force of Will must succeed");
-    let cancel_for_p1 =
-        serde_json::to_value(filter_events_for_viewer(&cancel.events, runner.state(), P1))
-            .expect("serialize events");
-    assert!(
-        !json_contains_object_id(&cancel_for_p1, counterspell),
-        "the cancel's events name Counterspell to P1: {cancel_for_p1}"
-    );
-    let after = filter_state_for_viewer(runner.state(), P1);
-    assert!(
-        paths_of(&after, counterspell).is_subset(&baseline)
-            && paths_of(&after, brainstorm).is_subset(&brainstorm_baseline),
-        "after the cancel P1 knows only what it knew before"
-    );
-    assert_eq!(names_both(&runner), known, "P1 still knows both cards");
+    assert_private(&runner, &cancel.events);
 }
 
 /// Casts `spell`, choosing Conspiracy Unraveler's collect evidence 10

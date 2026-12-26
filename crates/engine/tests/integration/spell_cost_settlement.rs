@@ -1821,6 +1821,91 @@ fn delve_reserves_evidence_in_a_large_graveyard() {
     }
 }
 
+// CR 601.2g–h + CR 702.138a: after two mana activations the discard
+// supplies one escape card. Only bring the sacrifice forward if needed.
+fn escaped_disposal(islands: usize, bears_at_exile: Zone) {
+    let db = crate::support::shared_card_db().unwrap();
+    let mut s = board(&[ManaType::Colorless; 3]);
+    s.add_real_card(P0, "Underworld Breach", Zone::Battlefield, db);
+    let spell = s.add_real_card(P0, "Ruthless Disposal", Zone::Graveyard, db);
+    let fuel: Vec<_> = (0..islands)
+        .map(|_| s.add_real_card(P0, "Island", Zone::Graveyard, db))
+        .collect();
+    let discarded = s.add_real_card(P0, "Island", Zone::Hand, db);
+    let bears = s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let tenders = [(); 2].map(|_| s.add_real_card(P0, "Molt Tender", Zone::Battlefield, db));
+    let mut r = s.build();
+    announce(&mut r, spell, CastPaymentMode::Manual);
+    r.act(GameAction::SelectTargets {
+        targets: tenders.map(TargetRef::Object).to_vec(),
+    })
+    .unwrap();
+    assert!(
+        matches!(&r.state().waiting_for, WaitingFor::PayCost {
+        kind: PayCostKind::Sacrifice, count: 1, choices, ..
+    } if choices.contains(&bears)),
+        "{}",
+        r.waiting_for_kind()
+    );
+    r.act(GameAction::SelectCards { cards: vec![bears] })
+        .unwrap();
+    for (tender, &island) in tenders.into_iter().zip(&fuel) {
+        tender_mana(&mut r, tender, island, ManaType::Black);
+    }
+    assert_eq!(r.state().objects[&bears].zone, Zone::Battlefield);
+    assert_eq!(r.state().objects[&discarded].zone, Zone::Hand);
+    let events = confirm(&mut r);
+    assert!(!events
+        .iter()
+        .any(|event| matches!(event, GameEvent::SpellCast { .. })));
+    assert!(
+        matches!(
+            &r.state().waiting_for,
+            WaitingFor::PayCost {
+                kind: PayCostKind::ExileFromZone {
+                    zone: engine::types::zones::ExileCostSourceZone::Graveyard
+                },
+                count: 3,
+                min_count: 3,
+                ..
+            }
+        ),
+        "expected escape, got {}",
+        r.waiting_for_kind()
+    );
+    // The Island is the only card in hand, so its discard is forced.
+    assert_eq!(r.state().objects[&discarded].zone, Zone::Graveyard);
+    assert_eq!(r.state().objects[&bears].zone, bears_at_exile);
+    let mut cards = fuel[2..].to_vec();
+    cards.push(discarded);
+    if bears_at_exile == Zone::Graveyard {
+        cards.push(bears);
+    }
+    assert_eq!(cards.len(), 3);
+    exile(&mut r, spell, cards, 5);
+    assert!(fuel
+        .iter()
+        .all(|id| r.state().objects[id].zone == Zone::Exile));
+    assert_eq!(
+        r.state().objects[&bears].zone,
+        if bears_at_exile == Zone::Graveyard {
+            Zone::Exile
+        } else {
+            Zone::Graveyard
+        }
+    );
+}
+
+#[test]
+fn ruthless_disposal_funds_escape_with_discard_and_sacrifice() {
+    escaped_disposal(3, Zone::Graveyard);
+}
+
+#[test]
+fn ruthless_disposal_sacrifices_last_when_discard_funds_escape() {
+    escaped_disposal(4, Zone::Battlefield);
+}
+
 #[derive(Clone, Copy)]
 enum RitesPayment {
     Bears,
