@@ -262,6 +262,7 @@ fn contested_game_ball_attacker_gains_control_and_untaps() {
 
     // Make the combat-damage event live: P1's attacker dealt combat damage to P0.
     runner.state_mut().current_trigger_event = Some(GameEvent::DamageDealt {
+        damage_batch_id: Default::default(),
         source_id: attacker,
         target: TargetRef::Player(P0),
         amount: 2,

@@ -4521,6 +4521,7 @@ fn damage_done_applier(
                     if !accumulated_in_batch || per_event_execute_followup {
                         if !accumulated_in_batch {
                             events.push(GameEvent::DamagePrevented {
+                                damage_batch_id: DisplayOnly::new(state.current_damage_batch_id()),
                                 source_id,
                                 target: target.clone(),
                                 amount: prevented,
@@ -4841,6 +4842,7 @@ fn damage_done_applier(
             if prevented_amount > 0 && (!accumulated_in_batch || per_event_execute_followup) {
                 if !accumulated_in_batch {
                     events.push(GameEvent::DamagePrevented {
+                        damage_batch_id: DisplayOnly::new(state.current_damage_batch_id()),
                         source_id,
                         target,
                         amount: prevented_amount,
@@ -4932,6 +4934,7 @@ fn damage_done_applier(
             // (no aggregate publisher runs there), exactly like Branch 2.
             if !accumulated_in_batch {
                 events.push(GameEvent::DamagePrevented {
+                    damage_batch_id: DisplayOnly::new(state.current_damage_batch_id()),
                     source_id,
                     target: target.clone(),
                     amount: dmg,
@@ -5072,14 +5075,25 @@ pub(crate) fn with_damage_batch<T>(
     ability: &ResolvedAbility,
     body: impl FnOnce(&mut GameState) -> T,
 ) -> T {
+    with_resumed_damage_batch(state, ability, None, body)
+}
+
+pub(crate) fn with_resumed_damage_batch<T>(
+    state: &mut GameState,
+    ability: &ResolvedAbility,
+    display_id: Option<u32>,
+    body: impl FnOnce(&mut GameState) -> T,
+) -> T {
     let settled_guards = match ability.context.settled_damage_guards.as_slice() {
         [] => read_damage_guards(state),
         guards => guards.to_vec(),
     };
     let joined_damage_run = ability.context.joined_damage_run.clone();
+    let display_id = display_id.unwrap_or_else(|| state.allocate_damage_batch_id());
     with_settled_damage_guards(state, settled_guards, |state| {
         if let Some(ledger) = state.damage_batch_ledger.as_mut() {
             ledger.joined_damage_run = joined_damage_run;
+            ledger.display_id = Some(display_id);
         }
         body(state)
     })
@@ -5095,6 +5109,7 @@ fn with_settled_damage_guards<T>(
     let restore = state
         .damage_batch_ledger
         .replace(Box::new(DamageBatchLedger {
+            display_id: None,
             consult: None,
             applications: Vec::new(),
             settled_guards,
@@ -5636,6 +5651,7 @@ fn apply_shield_counter_replacement(
 
             if consume_shield_counter(state, rid.source, events) {
                 events.push(GameEvent::DamagePrevented {
+                    damage_batch_id: DisplayOnly::new(state.current_damage_batch_id()),
                     source_id,
                     target,
                     amount,
@@ -23911,6 +23927,7 @@ fn run_combat_damage_pass(
     let restore_ledger = state
         .damage_batch_ledger
         .replace(Box::new(DamageBatchLedger {
+            display_id: None,
             consult: pass.redirect.as_ref().map(|_| DamageIntercept::Collect),
             applications: std::mem::take(&mut pass.one_shot_applications),
             settled_guards: std::mem::take(&mut pass.settled_guards),
@@ -24982,6 +24999,7 @@ pub(super) fn inspect_combat_decision<T>(
     let ledger = state
         .damage_batch_ledger
         .replace(Box::new(DamageBatchLedger {
+            display_id: None,
             consult: Some(DamageIntercept::Collect),
             applications: parked.one_shot_applications.clone(),
             settled_guards: parked.settled_guards.clone(),
@@ -31982,6 +32000,7 @@ mod tests {
             state.last_effect_count = Some(ambient);
             state.last_effect_amount = Some(ambient);
             state.current_trigger_event = Some(GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: ObjectId(11),
                 target: TargetRef::Player(PlayerId(1)),
                 amount: ambient as u32,
@@ -32045,6 +32064,7 @@ mod tests {
             }]
         );
         state.damage_batch_ledger = Some(Box::new(DamageBatchLedger {
+            display_id: None,
             consult: None,
             applications: Vec::new(),
             settled_guards: guards,
@@ -32116,6 +32136,7 @@ mod tests {
             applied: HashSet::new(),
         };
         state.damage_batch_ledger = Some(Box::new(DamageBatchLedger {
+            display_id: None,
             consult: None,
             applications: vec![(
                 AppliedReplacementKey::for_event(&combat_portion, rid),

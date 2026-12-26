@@ -33,6 +33,7 @@ export const printed: Record<string, [number, number]> = {
   "Child of Night": [2, 1],
   "Colossal Dreadmaw": [6, 6],
   "Craw Wurm": [6, 4],
+  "Gatta and Luzzu": [1, 1],
   "Grizzly Bears": [2, 2],
   "Hill Giant": [3, 3],
   "Kogla, the Titan Ape": [7, 6],

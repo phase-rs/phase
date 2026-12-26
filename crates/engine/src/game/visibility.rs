@@ -2536,6 +2536,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     filtered.loop_decision_tally = Default::default();
     filtered.next_resolution_cast_offer_id = 0;
     filtered.next_damage_delivery_owner_id = 0;
+    filtered.last_damage_batch_id = Default::default();
     filtered.next_attach_operation_id = 0;
     filtered.pending_trigger_firing = None;
     filtered.stack_trigger_firings.clear();
@@ -15985,6 +15986,7 @@ mod tests {
     #[test]
     fn trigger_target_selection_event_context_redacts_by_trigger_controller() {
         let trigger_event = crate::types::events::GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(10),
             target: crate::types::ability::TargetRef::Object(ObjectId(20)),
             amount: 3,
@@ -17630,6 +17632,7 @@ mod tests {
         );
         state.pending_combat_lifelink =
             Some(Box::new(crate::types::game_state::PendingCombatLifelink {
+                damage_batch_id: Default::default(),
                 remaining: std::collections::VecDeque::from(vec![
                     crate::types::game_state::PendingLifelinkGain {
                         controller: PlayerId(0),

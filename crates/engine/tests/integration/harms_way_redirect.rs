@@ -595,6 +595,7 @@ fn answer_partial_redirect(
     assert!(result.events.iter().any(|event| matches!(
         event,
         GameEvent::DamagePrevented {
+            damage_batch_id: _,
             source_id,
             target: TargetRef::Object(id),
             amount: 2,

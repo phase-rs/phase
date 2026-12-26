@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { TargetRef } from "../../../adapter/types.ts";
 import { audioManager } from "../../../audio/AudioManager.ts";
-import { applyCombatKnockback } from "../../../components/animation/CardSlamAnimation.tsx";
+import { applyCardKnockback, applyCombatKnockback } from "../../../components/animation/CardSlamAnimation.tsx";
 import type { CardVfxLayerHandle } from "../../../components/animation/cardVfx/CardVfxLayer.tsx";
 import type { CardVfxSpec } from "../../../components/animation/cardVfx/cardVfxSpecs.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
@@ -161,6 +161,7 @@ interface StepResult {
   atContact: Outcome;
   after: Outcome;
   layerImpacts: number;
+  classicImpacts: number;
 }
 
 function runStep(
@@ -228,7 +229,8 @@ function runStep(
     }
     const before = outcome();
     options.beforeFire?.(mount);
-    for (const impact of slams.impacts.splice(0)) impact();
+    const classicContacts = slams.impacts.splice(0);
+    for (const impact of classicContacts) impact();
     if (options.runScheduled) {
       while (shared.scheduled.length > 0) {
         for (const callback of shared.scheduled.splice(0)) callback();
@@ -236,7 +238,7 @@ function runStep(
     }
     const atContact = outcome();
     const layerImpacts = layer?.fireImpacts() ?? 0;
-    return { before, atContact, after: outcome(), layerImpacts };
+    return { before, atContact, after: outcome(), layerImpacts, classicImpacts: classicContacts.length };
   } finally {
     for (const element of mount.elements.values()) element.remove();
     usePreventionCues.setState({ cues: [] });
@@ -253,6 +255,7 @@ const MODES: Mode[] = ["none", "accept"];
 beforeEach(() => {
   vi.spyOn(audioManager, "playSfx").mockImplementation(() => {});
   vi.mocked(applyCombatKnockback).mockClear();
+  vi.mocked(applyCardKnockback).mockClear();
   usePreventionCues.setState({ cues: [] });
 });
 
@@ -373,6 +376,34 @@ describe("an exchange whose lead was prevented in full", () => {
       bursts: [["Hill Giant", "Walking Ballista", 3]],
       numbers: ["landDamageHit:3:false", "float:-3:#ef4444"],
     });
+  });
+
+  it.each(MODES)("lands both shields on Kogla's one fight contact (%s)", (mode) => {
+    const name = "kogla_gatta_and_awe_strike";
+    const { cards } = batch(name);
+    const kogla = Number(Object.keys(cards).find((key) => cards[key] === "Kogla, the Titan Ape"));
+    useGameStore.setState({
+      gameState: { ...stateFor(cards, null), stack: [buildStackEntry({ source_id: kogla })] },
+    });
+    const steps = exchangeSteps(name);
+    expect(steps).toHaveLength(1);
+    const { before, atContact, after, layerImpacts, classicImpacts } = runStep(name, steps[0]!, mode);
+    const empty = { shields: [], bursts: [], numbers: [], damageLandings: [] };
+    expect(before).toMatchObject(empty);
+    if (mode === "accept") {
+      expect(atContact).toMatchObject(empty);
+      expect(layerImpacts).toBe(1);
+      expect(classicImpacts).toBe(0);
+    } else {
+      expect(classicImpacts).toBe(1);
+    }
+    expect(after).toMatchObject({
+      ...empty,
+      shields: [["Gatta and Luzzu", 7], ["Kogla, the Titan Ape", 1]],
+    });
+    expect(applyCardKnockback).not.toHaveBeenCalled();
+    expect(applyCombatKnockback).not.toHaveBeenCalled();
+    expect(vi.mocked(audioManager.playSfx).mock.calls.map(([event]) => event)).not.toContain("DamageDealt");
   });
 
   it("shows the Bears' burst when Kogla, whose own trigger started the fight, leads it for nothing", () => {

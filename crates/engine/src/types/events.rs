@@ -2021,6 +2021,9 @@ pub enum GameEvent {
         repetition: u32,
     },
     DamageDealt {
+        /// Display-only identity of the damage batch that produced this hit.
+        #[serde(default, skip_serializing_if = "DisplayOnly::is_none")]
+        damage_batch_id: DisplayOnly<Option<u32>>,
         source_id: ObjectId,
         target: TargetRef,
         amount: u32,
@@ -2049,6 +2052,9 @@ pub enum GameEvent {
     /// CR 615: Damage was prevented (by a prevention shield or protection).
     /// Enables "when damage is prevented" triggers.
     DamagePrevented {
+        /// The same display identity carried by the batch's other hits and prevention reports.
+        #[serde(default, skip_serializing_if = "DisplayOnly::is_none")]
+        damage_batch_id: DisplayOnly<Option<u32>>,
         source_id: ObjectId,
         target: TargetRef,
         amount: u32,
@@ -3784,6 +3790,7 @@ mod tests {
     fn damage_dealt_event_roundtrips() {
         use crate::types::ability::TargetRef;
         let event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(1),
             target: TargetRef::Player(PlayerId(0)),
             amount: 3,

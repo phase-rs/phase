@@ -400,10 +400,13 @@ describe("prevented damage batches written by the engine", () => {
     const name = "ballistas_in_separate_resolutions";
     const { cards, responses } = batch(name);
     expect(responses).toHaveLength(1);
-    // The second read has no priority handoff: the resolved effect alone parts the two shots.
-    const unpassed = responses.map((response) =>
-      ({ ...response, events: response.events.filter(({ type }) => type !== "PriorityPassed") }));
-    for (const read of [responses, unpassed]) {
+    // Distinct engine batches still part the two shots with every legacy separator removed.
+    const withoutBoundaries = responses.map((response) => ({
+      ...response,
+      events: response.events.filter(({ type }) =>
+        type !== "PriorityPassed" && type !== "EffectResolved" && type !== "PhaseChanged"),
+    }));
+    for (const read of [responses, withoutBoundaries]) {
       const hitsByStep = stepsOf(name, read)[0]!.map((step) => presented([step], cards).hits)
         .filter((hits) => hits.length > 0);
       expect(hitsByStep).toEqual([

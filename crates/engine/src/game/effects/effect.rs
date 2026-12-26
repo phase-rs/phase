@@ -3167,6 +3167,7 @@ mod tests {
             ..Default::default()
         });
         state.current_trigger_event = Some(GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Object(recipient),
             amount: 2,
@@ -4144,6 +4145,7 @@ mod tests {
                 ..Default::default()
             });
             state.current_trigger_event = Some(GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: source,
                 target: TargetRef::Object(recipient),
                 amount: 2,

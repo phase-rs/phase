@@ -31481,6 +31481,7 @@ pub mod tests {
             state.objects.get(&watcher).expect("Watcher exists"),
         );
         let player_one_hit = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: hero,
             target: TargetRef::Player(PlayerId(1)),
             amount: 1,
@@ -31493,6 +31494,7 @@ pub mod tests {
             player_one_hit.clone(),
             player_one_hit.clone(),
             GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: hero,
                 target: TargetRef::Player(PlayerId(0)),
                 amount: 2,
@@ -31502,6 +31504,7 @@ pub mod tests {
                 target_incarnation: None,
             },
             GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: other,
                 target: TargetRef::Player(PlayerId(0)),
                 amount: 3,
@@ -31511,6 +31514,7 @@ pub mod tests {
                 target_incarnation: None,
             },
             GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: hero,
                 target: TargetRef::Object(damaged_object),
                 amount: 4,
@@ -31545,6 +31549,7 @@ pub mod tests {
         assert_eq!(
             batches[1],
             vec![GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: hero,
                 target: TargetRef::Player(PlayerId(0)),
                 amount: 2,
@@ -33942,6 +33947,7 @@ pub mod tests {
             std::sync::Arc::make_mut(&mut obj.base_trigger_definitions).push(trigger);
 
             let event = GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: attacker,
                 target,
                 amount: 2,
@@ -42745,6 +42751,7 @@ pub mod tests {
         });
 
         let hit = |target: ObjectId| GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: watcher,
             target: TargetRef::Object(target),
             amount: 2,
@@ -45305,6 +45312,7 @@ pub mod tests {
         process_triggers(
             &mut state,
             &[GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: froghemoth,
                 target: TargetRef::Player(PlayerId(1)),
                 amount: 2,
@@ -48308,6 +48316,7 @@ pub mod tests {
 
         // Creature owned by P0 deals combat damage to P0 (its owner) → true.
         let to_owner = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: creature,
             target: TargetRef::Player(PlayerId(0)),
             amount: 2,
@@ -48326,6 +48335,7 @@ pub mod tests {
 
         // Same creature deals combat damage to P1 (not its owner) → false.
         let to_non_owner = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: creature,
             target: TargetRef::Player(PlayerId(1)),
             amount: 2,
@@ -48344,6 +48354,7 @@ pub mod tests {
 
         // Object recipient → false (owner is a player, never an object).
         let to_object = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: creature,
             target: TargetRef::Object(beast),
             amount: 2,
@@ -48733,6 +48744,7 @@ pub mod tests {
 
         // Trigger event: Maarika dealt damage to creature A (the event target).
         let event_a = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: maarika,
             target: TargetRef::Object(creature_a),
             amount: 2,
@@ -48782,6 +48794,7 @@ pub mod tests {
         // And the event-target binding is per-event: with the trigger event
         // pointing at creature B (which took excess), the same condition is TRUE.
         let event_b = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: maarika,
             target: TargetRef::Object(creature_b),
             amount: 5,

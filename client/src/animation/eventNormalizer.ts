@@ -201,16 +201,21 @@ function findCombatPairMatch(
   noncombatEffectHits: ReadonlySet<GameEvent>,
 ): { step: AnimationStep; previous: StepEffect } | null {
   if (effect.event.type !== "DamageDealt") return null;
-  const { source_id, target, is_combat, amount } = effect.event.data;
+  const { source_id, target, is_combat, amount, damage_batch_id } = effect.event.data;
   if (!("Object" in target)) return null;
   const hitsInExchange = is_combat ? combatStepHits : noncombatEffectHits;
 
   for (const step of steps) {
     for (const e of step.effects) {
       if (e.event.type !== "DamageDealt") continue;
-      // A synthesized swing only pairs with damage of the same kind, step or effect.
-      if (!hitsInExchange.has(e.event)
-        && ((amount === 0 && effect.prevented?.length) || (e.event.data.amount === 0 && e.prevented?.length))) continue;
+      const previousBatch = e.event.data.damage_batch_id;
+      if (damage_batch_id !== undefined || previousBatch !== undefined) {
+        if (damage_batch_id !== previousBatch || is_combat !== e.event.data.is_combat) continue;
+      } else if (!hitsInExchange.has(e.event)
+        && ((amount === 0 && effect.prevented?.length) || (e.event.data.amount === 0 && e.prevented?.length))) {
+        // Older events use the effect or combat-step boundaries for synthesized hits.
+        continue;
+      }
       const prevTarget = e.event.data.target;
       if (
         e.event.data.source_id === target.Object &&

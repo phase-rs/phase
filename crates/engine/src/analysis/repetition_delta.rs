@@ -560,6 +560,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         next_delayed_trigger_instance,
         next_resolution_cast_offer_id,
         next_damage_delivery_owner_id,
+        last_damage_batch_id: _,
         next_attach_operation_id,
         next_logical_zone_change_group_id,
         next_pip_id,
@@ -4444,6 +4445,7 @@ impl AdvanceOperands for SpellContext {
             direct_discard_result: _,
             direct_damage_result: _,
             damage_delivery_owner: _,
+            damage_batch_id: _,
             parent_target_iteration_members,
             prior_effect_result: _,
             announcing_opponent: _,
@@ -7125,6 +7127,7 @@ impl AdvanceOperands for GameEvent {
                 reading(f, ReadingSubject::Repetition, ReadingRef::U32(repetition));
             }
             Self::DamageDealt {
+                damage_batch_id: _,
                 source_id,
                 target,
                 amount,
@@ -7145,6 +7148,7 @@ impl AdvanceOperands for GameEvent {
                 reading(f, ReadingSubject::Reports, ReadingRef::U32(excess));
             }
             Self::DamagePrevented {
+                damage_batch_id: _,
                 source_id,
                 target,
                 amount,

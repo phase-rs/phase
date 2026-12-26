@@ -1963,6 +1963,7 @@ mod tests {
         // Guard 1: parked combat damage batch owns delayed triggers; pipeline must skip.
         let (mut combat_state, mut combat_events) = make_state(20);
         combat_state.pending_combat_lifelink = Some(Box::new(PendingCombatLifelink {
+            damage_batch_id: Default::default(),
             remaining: VecDeque::new(),
             staged_gains: Vec::new(),
             awaiting_staged_gain: false,

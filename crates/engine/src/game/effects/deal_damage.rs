@@ -697,6 +697,7 @@ pub(crate) fn emit_or_accumulate_protection_prevention(
         );
     } else {
         events.push(GameEvent::DamagePrevented {
+            damage_batch_id: DisplayOnly::new(state.current_damage_batch_id()),
             source_id,
             target: target.clone(),
             amount,
@@ -2161,6 +2162,7 @@ fn emit_damage_dealt_at_recipient(
             |recipient| recipient.incarnation,
         );
         events.push(GameEvent::DamageDealt {
+            damage_batch_id: DisplayOnly::new(state.current_damage_batch_id()),
             source_id,
             target: target.clone(),
             amount: dealt_amount,
@@ -4176,12 +4178,14 @@ fn run_damage_batch_phases(
         }
         // CR 101.4 + CR 616.1: compare the two queues before taking either
         // rider. A pause must retain the other queue's front for the answer.
+        let damage_batch_id = state.current_damage_batch_id();
         let outcome = prevention.as_mut().and_then(|entries| {
             crate::game::combat_damage::drain_prevention_prefix(
                 state,
                 entries,
                 next.map(|rider| rider.authority),
                 schedule.origin,
+                damage_batch_id,
                 events,
             )
         });
@@ -5729,6 +5733,7 @@ pub(crate) fn park_damage_batch(
     // CR 113.7a + CR 608.2h: the parked members resume through the parent's latch,
     // filtered per member (`member_damage_context`), exactly as they were built.
     node.trigger_source = ability.trigger_source.clone();
+    node.context.damage_batch_id = DisplayOnly::new(state.current_damage_batch_id());
     node.context.parked_damage_batch =
         (parked != ParkedDamageBatch::default()).then(|| Box::new(parked));
     let pending = PendingContinuation::new(Box::new(node), state);
@@ -6177,7 +6182,8 @@ pub(crate) fn hold_riders_for_awaited_portion(
     }
     // CR 608.2f + CR 700.1: restore the actual owner, including inside
     // another batch. Never append a nested answer to its enclosing ledger.
-    replacement::with_damage_batch(state, &ability, |state| {
+    let display_id = *ability.context.damage_batch_id.get();
+    replacement::with_resumed_damage_batch(state, &ability, display_id, |state| {
         open_damage_replacements(
             state,
             ability.context.direct_damage_result.clone(),
@@ -6236,7 +6242,9 @@ pub(crate) fn hold_riders_for_awaited_portion(
             .damage_batch_ledger
             .as_ref()
             .and_then(|ledger| ledger.joined_damage_run.clone());
+        let damage_batch_id = DisplayOnly::new(state.current_damage_batch_id());
         if let Some(batch) = awaiting_batch(state, source, incarnation, owner) {
+            batch.context.damage_batch_id = damage_batch_id;
             if batch.context.parked_damage_batch.is_some()
                 || redirect.is_some()
                 || !held.is_empty()
@@ -6689,7 +6697,8 @@ pub(crate) fn resolve_resume_damage_batch(
         .collect();
     let kind = *kind;
     let (resume_ability, parked) = damage_resume_parts(ability);
-    replacement::with_damage_batch(state, &resume_ability, |state| {
+    let display_id = *resume_ability.context.damage_batch_id.get();
+    replacement::with_resumed_damage_batch(state, &resume_ability, display_id, |state| {
         run_damage_batch(
             state,
             &resume_ability,
@@ -16413,6 +16422,7 @@ Planeswalkers you control have \"[+2]: This planeswalker deals 1 damage to each 
         // resolver reads this via extract_player_from_event to identify the
         // triggering player.
         state.current_trigger_event = Some(GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id,
             target: TargetRef::Player(triggered_opponent),
             amount: 5,

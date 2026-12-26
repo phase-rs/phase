@@ -3836,6 +3836,7 @@ mod tests {
             // `DamageDealt` event (CR 510.2), not the aggregate
             // `CombatDamageDealtToPlayer` (which is for non-SelfRef observers).
             let event = GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: amy,
                 target: TargetRef::Player(PlayerId(1)),
                 amount: combat_damage,

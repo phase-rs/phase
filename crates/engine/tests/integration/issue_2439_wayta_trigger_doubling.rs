@@ -95,6 +95,7 @@ fn wayta_parsed_static_doubles_only_damage_caused_triggers() {
     );
 
     let event = GameEvent::DamageDealt {
+        damage_batch_id: Default::default(),
         source_id: source,
         target: engine::types::ability::TargetRef::Object(damaged),
         amount: 1,

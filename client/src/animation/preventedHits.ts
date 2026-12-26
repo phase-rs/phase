@@ -70,17 +70,19 @@ export const endsDamage = (event: GameEvent, inCombat: boolean): boolean =>
 
 /**
  * The hit `share` was prevented of: what is left of it, or a swing already made.
- * One effect's damage is prevented just before the rest of it is dealt, so the
- * events after the report come first; combat damage is reported before it.
+ * Prefer the engine's batch identity. Consider later hits first, then earlier
+ * hits for reports published after delivery.
  */
-function hitOf(events: readonly GameEvent[], reportIndex: number, share: Share, target: TargetRef): DamageDealt | undefined {
+function hitOf(events: readonly GameEvent[], reportIndex: number, share: Share, report: DamagePrevented): DamageDealt | undefined {
+  const { damage_batch_id, target } = report.data;
   const isCombat = share.kind === "Combat";
   for (const step of [1, -1]) {
     for (let index = reportIndex + step; index >= 0 && index < events.length; index += step) {
       const event = events[index];
-      if (endsDamage(event, isCombat)) break;
-      if (event.type === "DamageDealt" && event.data.source_id === share.source_id
-        && event.data.is_combat === isCombat && sameTarget(event.data.target, target)) return event;
+      if (damage_batch_id === undefined && endsDamage(event, isCombat)) break;
+      if (event.type === "DamageDealt" && event.data.damage_batch_id === damage_batch_id
+        && event.data.source_id === share.source_id && event.data.is_combat === isCombat
+        && sameTarget(event.data.target, target)) return event;
     }
   }
   return undefined;
@@ -159,10 +161,13 @@ export function withPreventedHits(reported: GameEvent[], combat?: CombatState | 
     const { target } = report.data;
     for (const share of sharesOf(report)) {
       const reportIndex = events.indexOf(report);
-      if (share.ended === 0 || hitOf(events, reportIndex, share, target)) continue;
+      if (share.ended === 0 || hitOf(events, reportIndex, share, report)) continue;
       events.splice(swingIndex(events, reportIndex, share, target, facts), 0, {
         type: "DamageDealt",
-        data: { source_id: share.source_id, target, amount: 0, is_combat: share.kind === "Combat" },
+        data: {
+          source_id: share.source_id, target, amount: 0, is_combat: share.kind === "Combat",
+          ...(report.data.damage_batch_id === undefined ? {} : { damage_batch_id: report.data.damage_batch_id }),
+        },
       });
     }
   }
@@ -173,7 +178,7 @@ export function withPreventedHits(reported: GameEvent[], combat?: CombatState | 
     const alone: GameEvent[] = [];
     for (const share of sharesOf(report)) {
       const { source_id, amount } = share;
-      const hit = hitOf(events, reportIndex, share, target);
+      const hit = hitOf(events, reportIndex, share, report);
       if (hit) prevented.set(hit, [...(prevented.get(hit) ?? []), { amount, report }]);
       else alone.push({ type: "DamagePrevented", data: { source_id, target, amount } });
     }

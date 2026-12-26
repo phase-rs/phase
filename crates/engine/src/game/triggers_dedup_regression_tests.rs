@@ -309,6 +309,7 @@ fn ezio_combat_damage_trigger_does_not_fire_when_damaged_player_above_10() {
 
     // Synthesize the combat damage event Ezio observes.
     let event = GameEvent::DamageDealt {
+        damage_batch_id: Default::default(),
         source_id: ezio,
         target: TargetRef::Player(PlayerId(1)),
         amount: 4,
@@ -394,6 +395,7 @@ fn ezio_combat_damage_trigger_fires_when_damaged_player_at_or_below_10() {
     state.trigger_index.add(ezio, &defs, false);
 
     let event = GameEvent::DamageDealt {
+        damage_batch_id: Default::default(),
         source_id: ezio,
         target: TargetRef::Player(PlayerId(1)),
         amount: 4,
@@ -465,6 +467,7 @@ fn ezio_verbatim_oracle_text_does_not_eliminate_damaged_player_above_10_life() {
     state.trigger_index.add(ezio, &defs, false);
 
     let event = GameEvent::DamageDealt {
+        damage_batch_id: Default::default(),
         source_id: ezio,
         target: TargetRef::Player(PlayerId(1)),
         amount: 4,
@@ -586,6 +589,7 @@ fn ezio_verbatim_oracle_text_eliminates_damaged_player_when_optional_paid() {
     state.trigger_index.add(ezio, &defs, false);
 
     let event = GameEvent::DamageDealt {
+        damage_batch_id: Default::default(),
         source_id: ezio,
         target: TargetRef::Player(PlayerId(1)),
         amount: 4,
@@ -701,6 +705,7 @@ fn vanilla_creature_combat_damage_does_not_seed_freerunning_ledger() {
     );
 
     let event = GameEvent::DamageDealt {
+        damage_batch_id: Default::default(),
         source_id: vanilla,
         target: TargetRef::Player(PlayerId(1)),
         amount: 2,
@@ -753,6 +758,7 @@ fn assassin_creature_combat_damage_seeds_freerunning_ledger() {
     }
 
     let event = GameEvent::DamageDealt {
+        damage_batch_id: Default::default(),
         source_id: assassin,
         target: TargetRef::Player(PlayerId(1)),
         amount: 1,
@@ -793,6 +799,7 @@ fn typed_creature_combat_damage_seeds_prowl_creature_type_ledger() {
     }
 
     let event = GameEvent::DamageDealt {
+        damage_batch_id: Default::default(),
         source_id: rogue,
         target: TargetRef::Player(PlayerId(1)),
         amount: 1,
@@ -828,6 +835,7 @@ fn noncombat_damage_does_not_seed_prowl_ledger() {
     }
 
     let event = GameEvent::DamageDealt {
+        damage_batch_id: Default::default(),
         source_id: rogue,
         target: TargetRef::Player(PlayerId(1)),
         amount: 1,
@@ -868,6 +876,7 @@ fn damage_observer_fires_once_per_event() {
         .push(CoreType::Creature);
 
     let event = GameEvent::DamageDealt {
+        damage_batch_id: Default::default(),
         source_id: source,
         target: TargetRef::Player(PlayerId(1)),
         amount: 3,
@@ -2077,6 +2086,7 @@ fn wayta_doubles_damage_caused_triggers() {
     );
 
     let event = GameEvent::DamageDealt {
+        damage_batch_id: Default::default(),
         source_id: source,
         target: TargetRef::Object(damaged),
         amount: 2,

@@ -215,6 +215,7 @@ fn kain_resolve_chain_transfers_control_from_damage_dealt_event() {
         Zone::Battlefield,
     );
     state.current_trigger_event = Some(GameEvent::DamageDealt {
+        damage_batch_id: Default::default(),
         source_id: kain,
         target: TargetRef::Player(PlayerId(1)),
         amount: 2,
@@ -300,6 +301,7 @@ fn kain_stack_trigger_resolution_transfers_control_and_rewards_attacker() {
     state.trigger_index.add(kain, &defs, false);
 
     let event = GameEvent::DamageDealt {
+        damage_batch_id: Default::default(),
         source_id: kain,
         target: TargetRef::Player(PlayerId(1)),
         amount: 2,

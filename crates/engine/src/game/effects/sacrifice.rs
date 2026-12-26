@@ -2056,6 +2056,7 @@ mod tests {
             Zone::Battlefield,
         );
         state.current_trigger_event = Some(GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: damage_source,
             target: TargetRef::Player(PlayerId(0)),
             amount: 1,

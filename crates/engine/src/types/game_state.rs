@@ -17045,6 +17045,23 @@ impl GameState {
         ResolutionCastOfferId(id)
     }
 
+    /// Mint a presentation identity for one damage batch.
+    pub(crate) fn allocate_damage_batch_id(&mut self) -> u32 {
+        // Consumers compare identities within one event stream. Wrapping needs no
+        // rules error or save migration after more than u32::MAX batches.
+        let id = self
+            .last_damage_batch_id
+            .get()
+            .unwrap_or_default()
+            .wrapping_add(1);
+        *self.last_damage_batch_id.get_mut() = Some(id);
+        id
+    }
+
+    pub(crate) fn current_damage_batch_id(&self) -> Option<u32> {
+        self.damage_batch_ledger.as_ref()?.display_id
+    }
+
     /// Mint the nonzero identity of one damage instruction.
     pub(crate) fn allocate_damage_delivery_owner(&mut self) -> DamageDeliveryOwnerId {
         let id = self.next_damage_delivery_owner_id.max(1);
@@ -33890,6 +33907,11 @@ pub struct PendingCombatPhaseCRemnant {
 /// survivors (see `PendingCombatLeg`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PendingCombatLifelink {
+    #[serde(
+        default,
+        skip_serializing_if = "crate::types::display_only::DisplayOnly::is_none"
+    )]
+    pub damage_batch_id: crate::types::display_only::DisplayOnly<Option<u32>>,
     /// CR 702.15e: per-source gains still owed, in batch order — separate life
     /// gain events, never merged.
     ///
@@ -38666,6 +38688,9 @@ declare_game_state! {
     /// Persisted allocator for damage instructions that can resume after a pause.
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub(crate) next_damage_delivery_owner_id: u64,
+    /// Last batch identity issued for damage presentation.
+    #[serde(default, skip_serializing_if = "crate::types::display_only::DisplayOnly::is_none")]
+    pub(crate) last_damage_batch_id: crate::types::display_only::DisplayOnly<Option<u32>>,
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub(crate) next_attach_operation_id: u64,
     /// Monotonic allocator for [`LogicalZoneChangeGroupId`]. It is pure
@@ -46767,6 +46792,7 @@ pub(crate) enum DamageIntercept {
 /// settled so far.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct DamageBatchLedger {
+    pub(crate) display_id: Option<u32>,
     /// CR 614.9: armed only while the owning batch consults replacements.
     pub(crate) consult: Option<DamageIntercept>,
     /// A consumed one-shot stays eligible only for the same source's portions of a combat
@@ -52657,6 +52683,7 @@ impl GameState {
             next_delayed_trigger_instance: initial_delayed_trigger_instance_id(),
             next_resolution_cast_offer_id: 1,
             next_damage_delivery_owner_id: 1,
+            last_damage_batch_id: Default::default(),
             next_attach_operation_id: 0,
             next_logical_zone_change_group_id: initial_logical_zone_change_group_id(),
             // CR 118.3a: start at 1 so minted pip ids never collide with the
@@ -57577,6 +57604,7 @@ impl GameState {
             next_delayed_trigger_instance: _,
             next_resolution_cast_offer_id: _,
             next_damage_delivery_owner_id: _,
+            last_damage_batch_id: _,
             next_attach_operation_id: _,
             next_logical_zone_change_group_id: _,
             next_pip_id: _,
@@ -59031,6 +59059,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         next_delayed_trigger_instance: _,
         next_resolution_cast_offer_id: _,
         next_damage_delivery_owner_id: _,
+        last_damage_batch_id: _,
         next_attach_operation_id: _,
         next_logical_zone_change_group_id: _,
         next_pip_id: _,
@@ -66809,6 +66838,7 @@ mod tests {
     /// produces (Inkshield's tokens) inside a batch that then parks.
     fn parked_combat_lifelink(record: ZoneChangeRecord) -> Box<PendingCombatLifelink> {
         Box::new(PendingCombatLifelink {
+            damage_batch_id: Default::default(),
             remaining: VecDeque::from(vec![PendingLifelinkGain {
                 controller: PlayerId(1),
                 amount: 3,
@@ -73903,6 +73933,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             dealer,
             draw_one(dealer),
             Some(GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: dealer,
                 source_incarnation: Some(selected + shift),
                 target_incarnation: None,
@@ -75475,6 +75506,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             }
             AbilityPinSlot::CreationLookbackEvent => {
                 ability.context.creation_lookback_event = Some(Box::new(GameEvent::DamageDealt {
+                    damage_batch_id: Default::default(),
                     source_id: x,
                     source_incarnation: Some(named),
                     target_incarnation: None,
@@ -75685,6 +75717,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                     x,
                     draw_one(x),
                     Some(GameEvent::DamageDealt {
+                        damage_batch_id: Default::default(),
                         source_id: x,
                         target: TargetRef::Player(PlayerId(1)),
                         amount: 2,
@@ -77124,6 +77157,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 x,
                 draw_one(x),
                 Some(GameEvent::DamageDealt {
+                    damage_batch_id: Default::default(),
                     source_id: x,
                     target: TargetRef::Player(PlayerId(1)),
                     amount: 2,
@@ -77647,6 +77681,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             source,
             draw_one(source),
             Some(GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: source,
                 target: TargetRef::Player(PlayerId(1)),
                 amount: 2,
@@ -93106,6 +93141,7 @@ mod legacy_damage_each_player_source_restore_tests {
                 ability: Box::new(legacy_arcbond),
                 condition: None,
                 trigger_event: Some(GameEvent::DamageDealt {
+                    damage_batch_id: Default::default(),
                     source_id: shock,
                     target: TargetRef::Object(nighthawk),
                     amount: 2,

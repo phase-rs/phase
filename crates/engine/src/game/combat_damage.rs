@@ -593,6 +593,8 @@ pub(crate) fn resume_pending_combat_lifelink(
     record.awaiting_staged_gain = false;
     take_answer_events_into_batch(state, &mut record, events, action_event_start);
     let owed_from = record.batch_events.len();
+    let damage_batch_id = *record.damage_batch_id.get();
+    stamp_combat_damage_batch(&mut events[action_event_start..], damage_batch_id);
     let sub_step = record.sub_step;
     // CR 510.2 + CR 616.1: a batch parked in Phase C completes its Phase C tail
     // before draining lifelink. The answer has settled the leg's result or the
@@ -606,7 +608,9 @@ pub(crate) fn resume_pending_combat_lifelink(
                 let waiting_for = state.waiting_for.clone();
                 let batch = record.batch_events.clone();
                 state.pending_combat_lifelink = Some(Box::new(record));
+                let start = events.len();
                 events.extend_from_slice(&batch[owed_from..]);
+                stamp_combat_damage_batch(&mut events[start..], damage_batch_id);
                 claim_combat_batch_events_for_ordinary_collection(
                     state,
                     events,
@@ -625,12 +629,16 @@ pub(crate) fn resume_pending_combat_lifelink(
             // substitute, or a second ordering choice on it) needed its own
             // answer. The still-untouched rest was re-parked with the batch so
             // far, so the eventual completion still fires ONE CR 603.3b batch.
+            let start = events.len();
             events.extend_from_slice(&batch[owed_from..]);
+            stamp_combat_damage_batch(&mut events[start..], damage_batch_id);
             claim_combat_batch_events_for_ordinary_collection(state, events, action_event_start);
             Some(*waiting_for)
         }
         CombatDamageBatch::Complete(damage_events) => {
+            let start = events.len();
             events.extend_from_slice(&damage_events[owed_from..]);
+            stamp_combat_damage_batch(&mut events[start..], damage_batch_id);
             let waiting_for =
                 finish_combat_damage_sub_step(state, sub_step, &damage_events, events);
             claim_combat_batch_events_for_ordinary_collection(state, events, action_event_start);
@@ -3491,7 +3499,9 @@ pub(crate) fn apply_combat_damage(
     order_batch_by_affected_seat(state, &mut entries, &mut proposed_events);
 
     // --- Phase B: Batch replacement (CR 510.2 + CR 615.7) ---
+    let damage_batch_id = Some(state.allocate_damage_batch_id());
     let record = PendingCombatLifelink {
+        damage_batch_id: DisplayOnly::new(damage_batch_id),
         remaining: VecDeque::new(),
         staged_gains: Vec::new(),
         awaiting_staged_gain: false,
@@ -3506,7 +3516,32 @@ pub(crate) fn apply_combat_damage(
     // CR 608.2f + CR 700.1: the pass reads the printed guards once, as the batch opens.
     let mut pass = replacement::CombatDamageReplacementPass::new(state, proposed_events);
     pass.entries = entries;
-    run_combat_damage_replacements(state, record, pass, None)
+    let mut batch = run_combat_damage_replacements(state, record, pass, None);
+    let events = match &mut batch {
+        CombatDamageBatch::Complete(events) | CombatDamageBatch::Paused { events, .. } => events,
+    };
+    stamp_combat_damage_batch(events, damage_batch_id);
+    batch
+}
+
+/// Stamp the combat reports as they are published. This buffer can also contain
+/// noncombat damage dealt by a prevention follow-up.
+fn stamp_combat_damage_batch(events: &mut [GameEvent], id: Option<u32>) {
+    for event in events {
+        match event {
+            GameEvent::DamageDealt {
+                is_combat: true,
+                damage_batch_id,
+                ..
+            } => *damage_batch_id = DisplayOnly::new(id),
+            GameEvent::DamagePrevented {
+                is_combat,
+                damage_batch_id,
+                ..
+            } if *is_combat.get() == Some(true) => *damage_batch_id = DisplayOnly::new(id),
+            _ => {}
+        }
+    }
 }
 
 /// CR 510.2 + CR 615.7 + CR 616.1: Phase B of one simultaneous combat-damage
@@ -3897,6 +3932,7 @@ fn drain_combat_lifelink(
             &mut record.prevention_tally,
             riders.peek().map(|rider| rider.authority),
             DamageBatchOrigin::BatchInstruction,
+            *record.damage_batch_id.get(),
             &mut record.batch_events,
         ) {
             matches!(outcome, BatchRiderDrainOutcome::Paused { .. })
@@ -4002,6 +4038,7 @@ pub(crate) fn drain_prevention_prefix(
     entries: &mut Vec<PreventedDamageEntry>,
     before: Option<PlayerId>,
     origin: DamageBatchOrigin,
+    damage_batch_id: Option<u32>,
     events: &mut Vec<GameEvent>,
 ) -> Option<BatchRiderDrainOutcome> {
     let prefix = before.map_or(entries.len(), |seat| {
@@ -4010,7 +4047,8 @@ pub(crate) fn drain_prevention_prefix(
     if prefix == 0 {
         return None;
     }
-    let outcome = fire_batch_prevention_riders(state, &entries[..prefix], origin, events);
+    let outcome =
+        fire_batch_prevention_riders(state, &entries[..prefix], origin, damage_batch_id, events);
     let published = match outcome {
         BatchRiderDrainOutcome::Completed => prefix,
         BatchRiderDrainOutcome::Paused { published_entries } => published_entries,
@@ -4213,6 +4251,7 @@ pub(crate) fn fire_batch_prevention_riders(
     state: &mut GameState,
     prevention_tally: &[PreventedDamageEntry],
     origin: DamageBatchOrigin,
+    damage_batch_id: Option<u32>,
     events: &mut Vec<GameEvent>,
 ) -> BatchRiderDrainOutcome {
     // CR 615.13 + CR 120.3: the tally arrives sorted with each shield's entries
@@ -4239,7 +4278,7 @@ pub(crate) fn fire_batch_prevention_riders(
         // `ReplacementId`. Publish the aggregate application and resolve the
         // group without dispatch. Sourceless like any floating prevention.
         if matches!(group[0].key, AppliedReplacementKey::Protection { .. }) {
-            push_prevented_events(group, ObjectId(0), origin, events);
+            push_prevented_events(group, ObjectId(0), origin, damage_batch_id, events);
             continue;
         }
         let rid = group[0].key.as_replacement_id();
@@ -4248,7 +4287,7 @@ pub(crate) fn fire_batch_prevention_riders(
         // application prevented zero damage. Only positive amounts are published.
         if replacement::is_shield_counter_damage_replacement(rid) {
             replacement::consume_shield_counter(state, rid.source, events);
-            push_prevented_events(group, rid.source, origin, events);
+            push_prevented_events(group, rid.source, origin, damage_batch_id, events);
             continue;
         }
 
@@ -4265,7 +4304,7 @@ pub(crate) fn fire_batch_prevention_riders(
         // publish here like every other shield (the applier suppresses its
         // per-portion emit inside a batch), so one application covering
         // several simultaneous portions is one trigger, not one per portion.
-        push_prevented_events(group, rid.source, origin, events);
+        push_prevented_events(group, rid.source, origin, damage_batch_id, events);
 
         let Some(runtime) = application.rider.cloned() else {
             continue;
@@ -4325,6 +4364,7 @@ fn push_prevented_events(
     group: &[PreventedDamageEntry],
     shield_host: ObjectId,
     origin: DamageBatchOrigin,
+    damage_batch_id: Option<u32>,
     events: &mut Vec<GameEvent>,
 ) {
     for recipient in group.chunk_by(|a, b| a.recipient == b.recipient) {
@@ -4363,6 +4403,7 @@ fn push_prevented_events(
             "the shares add up to the prevented amount"
         );
         events.push(GameEvent::DamagePrevented {
+            damage_batch_id: DisplayOnly::new(damage_batch_id),
             source_id,
             target: entry.recipient.clone(),
             amount: amount as u32,
@@ -4593,6 +4634,7 @@ mod tests {
             damage_source: Default::default(),
         };
         let record = |awaiting: bool, remnant: bool| PendingCombatLifelink {
+            damage_batch_id: Default::default(),
             remaining: Default::default(),
             staged_gains: Vec::new(),
             awaiting_staged_gain: awaiting,
@@ -10393,6 +10435,7 @@ mod tests {
                 &mut state,
                 &parked,
                 DamageBatchOrigin::BatchInstruction,
+                None,
                 &mut events
             ),
             BatchRiderDrainOutcome::Completed
@@ -10530,6 +10573,7 @@ mod tests {
                     &mut state,
                     &group,
                     DamageBatchOrigin::BatchInstruction,
+                    None,
                     &mut events
                 ),
                 BatchRiderDrainOutcome::Completed

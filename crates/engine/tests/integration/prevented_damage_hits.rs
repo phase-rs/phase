@@ -533,6 +533,7 @@ fn a_prevented_spell_reports_the_spell_and_no_combat() {
 #[test]
 fn the_display_fields_make_no_difference_to_rules_and_load_when_absent() {
     let event = |hits, is_combat| GameEvent::DamagePrevented {
+        damage_batch_id: Default::default(),
         source_id: ObjectId(1),
         target: TargetRef::Player(P1),
         amount: 3,
@@ -2610,6 +2611,20 @@ fn separate_ballista_activations_report_reciprocal_hits_in_one_response() {
         })
         .collect();
     assert_eq!(types, ["prevented", "ballista 2 resolved", "dealt"]);
+    let ids: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::DamagePrevented {
+                damage_batch_id, ..
+            }
+            | GameEvent::DamageDealt {
+                damage_batch_id, ..
+            } => *damage_batch_id.get(),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ids.len(), 2);
+    assert_ne!(ids[0], ids[1]);
 }
 
 /// Prey Upon under Awe Strike: Hill Giant's damage in the fight is prevented, Grizzly
@@ -2701,6 +2716,99 @@ fn awe_strike_ends_koglas_side_of_the_fight_it_started() {
     assert_eq!(board.runner.life(P1), 27);
 }
 
+/// P1 flashes in Gatta and Luzzu above Kogla, then protects each side of the fight.
+fn kogla_gatta_and_awe_strike() -> Board {
+    let mut board = Board::new(&[
+        (P0, "Kogla, the Titan Ape", Zone::Hand),
+        (P1, "Gatta and Luzzu", Zone::Hand),
+        (P1, "Awe Strike", Zone::Hand),
+    ]);
+    let [kogla, gatta, awe_strike] =
+        ["Kogla, the Titan Ape", "Gatta and Luzzu", "Awe Strike"].map(|name| board.id(name));
+    let pass = |board: &mut Board| respond(&mut board.runner, GameAction::PassPriority);
+    let pass_window = |board: &mut Board| [(); 2].map(|_| pass(board));
+    let choose = |board: &mut Board, object| {
+        respond(
+            &mut board.runner,
+            GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(object)),
+            },
+        );
+    };
+
+    board.runner.cast(kogla).commit();
+    pass(&mut board);
+    board.runner.cast(gatta).commit();
+    pass_window(&mut board);
+    if matches!(
+        board.runner.state().waiting_for,
+        WaitingFor::TriggerTargetSelection { .. } | WaitingFor::TargetSelection { .. }
+    ) {
+        choose(&mut board, gatta);
+    }
+    pass_window(&mut board); // Gatta and Luzzu's trigger
+    pass_window(&mut board); // Kogla enters
+    choose(&mut board, gatta);
+    pass(&mut board);
+    board.runner.cast(awe_strike).target_object(gatta).commit();
+    pass_window(&mut board);
+    let fight = pass_window(&mut board);
+    board.responses.extend(fight);
+    board
+}
+
+#[test]
+fn gatta_rider_resolves_between_two_preventions_from_one_fight() {
+    let board = kogla_gatta_and_awe_strike();
+    let [kogla, gatta] = ["Kogla, the Titan Ape", "Gatta and Luzzu"].map(|name| board.id(name));
+    let responses: Vec<_> = board.hits().collect();
+    assert_eq!(responses.len(), 1);
+    let events = &responses[0].seen;
+    assert!(dealt(events).is_empty());
+    assert_eq!(
+        prevented(events),
+        [
+            (
+                TargetRef::Object(gatta),
+                7,
+                vec![ended(kogla, 7, NONCOMBAT)],
+                Some(false)
+            ),
+            (
+                TargetRef::Object(kogla),
+                1,
+                vec![ended(gatta, 1, NONCOMBAT)],
+                Some(false)
+            ),
+        ],
+    );
+    let report_index = |points| {
+        events
+            .iter()
+            .position(|event| matches!(event, GameEvent::DamagePrevented { amount, .. } if *amount == points))
+            .expect("prevention report")
+    };
+    let first = report_index(7);
+    let second = report_index(1);
+    assert!(events[first + 1..second].iter().any(|event| matches!(
+        event,
+        GameEvent::EffectResolved {
+            kind: EffectKind::PutCounter,
+            ..
+        }
+    )));
+    let batch_id = |index| match &events[index] {
+        GameEvent::DamagePrevented {
+            damage_batch_id, ..
+        } => *damage_batch_id.get(),
+        _ => unreachable!("a prevention report index"),
+    };
+    assert!(batch_id(first).is_some());
+    assert_eq!(batch_id(first), batch_id(second));
+    let projected = rules_projection(&events[first]).expect("rules projection");
+    assert!(projected["data"].get("damage_batch_id").is_none());
+}
+
 /// The boards above as P1's client receives them. The client's animation tests read this
 /// file.
 #[test]
@@ -2745,6 +2853,7 @@ fn prevented_damage_batches_match_the_adapter_fixture() {
         "ballistas_in_separate_resolutions": ballistas_in_separate_resolutions().wire(),
         "fight_awe_strike": fight_awe_strike().wire(),
         "kogla_awe_strike": kogla_awe_strike().wire(),
+        "kogla_gatta_and_awe_strike": kogla_gatta_and_awe_strike().wire(),
     });
 
     const PATH: &str = concat!(
