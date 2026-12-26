@@ -24679,20 +24679,7 @@ fn handle_station_announcement(
         ));
     }
 
-    let creature = state
-        .objects
-        .get(&creature_id)
-        .ok_or_else(|| EngineError::InvalidAction("Creature no longer exists".to_string()))?;
-    // CR 702.26b: a phased-out creature can't pay.
-    if !creature.is_phased_in_permanent()
-        || creature.controller != player
-        || creature.tapped
-        || !creature
-            .card_types
-            .core_types
-            .contains(&crate::types::card_type::CoreType::Creature)
-        || crate::game::restrictions::object_cant_tap(state, creature_id)
-    {
+    if !is_tappable_creature_for_cost(state, creature_id, player) {
         return Err(EngineError::InvalidAction(
             "Creature is no longer eligible for Station".to_string(),
         ));
