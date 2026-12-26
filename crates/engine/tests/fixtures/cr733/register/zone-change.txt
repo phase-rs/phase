@@ -1,0 +1,422 @@
+activation_reversal	authority_status	proposed_p2_seam
+activation_reversal	census_site_count	11
+activation_reversal	classification	proposed_authority
+activation_reversal	command_family	Zone change
+activation_reversal	command_scopes	Zone change	exact battlefield removal or insertion of a resolved object occurrence through the Plan-03 delivery seam.
+activation_reversal	composition_policy	deliver an exact approved move; never replace the battlefield container.
+activation_reversal	excluded_clone_site_ids	crates/engine/src/analysis/repetition_delta.rs:698:compare:destructure
+activation_reversal	excluded_clone_site_ids	crates/engine/src/game/visibility.rs:1461:filter_state_for_scope:assign
+activation_reversal	excluded_clone_site_ids	crates/engine/src/types/game_state.rs:45709:_loop_incarnation_carriers_are_classified:destructure
+activation_reversal	excluded_clone_site_ids	crates/engine/src/types/game_state.rs:47364:_gamestate_partition_is_total:destructure
+activation_reversal	excluded_non_gamestate_site_ids	-
+activation_reversal	final_authority	crate::game::zone_pipeline::deliver
+activation_reversal	owning_module	crates/engine/src/game/zone_pipeline.rs
+activation_reversal	pause	15k
+activation_reversal	phase	15k
+activation_reversal	reachable_site_count	9
+activation_reversal	reroute_site_ids	crates/engine/src/game/engine.rs:1745:apply_action_boundary_core:mut_method:take
+activation_reversal	reroute_site_ids	crates/engine/src/game/engine.rs:2769:reject_or_publish_departure:assign
+activation_reversal	reroute_site_ids	crates/engine/src/game/engine_casting.rs:697:settle_activation_reversal:assign
+activation_reversal	reroute_site_ids	crates/engine/src/game/engine_casting.rs:708:settle_activation_reversal:assign
+activation_reversal	reroute_site_ids	crates/engine/src/game/engine_casting.rs:792:preserve_independent_activation_action:assign
+activation_reversal	reroute_site_ids	crates/engine/src/game/engine_casting.rs:808:preserve_independent_activation_action:assign
+activation_reversal	reroute_site_ids	crates/engine/src/game/engine_casting.rs:823:independent_action_on_inverse_base:assign
+battlefield	authority_note	zones::remove_from_zone and zones::add_to_zone are the existing zone authority's internal container edits, so their v3 sites are not P2 reroutes.
+battlefield	authority_status	existing_to_promote
+battlefield	census_site_count	5
+battlefield	classification	proposed_authority
+battlefield	command_family	Zone change
+battlefield	command_scopes	Zone change	exact battlefield removal or insertion of a resolved object occurrence through the Plan-03 delivery seam.
+battlefield	composition_policy	deliver an exact approved move; never replace the battlefield container.
+battlefield	excluded_clone_site_ids	crates/engine/src/analysis/resource.rs:1588:eq_except_growable:mut_method:clear
+battlefield	excluded_clone_site_ids	crates/engine/src/analysis/resource.rs:1589:eq_except_growable:mut_method:clear
+battlefield	excluded_non_gamestate_site_ids	-
+battlefield	final_authority	crate::game::zone_pipeline::deliver
+battlefield	owning_module	crates/engine/src/game/zone_pipeline.rs
+battlefield	pause	no
+battlefield	phase	16e
+battlefield	reachable_site_count	4
+battlefield	reroute_site_ids	-
+battlefield_entries_this_turn	authority_status	existing_to_promote
+battlefield_entries_this_turn	census_site_count	6
+battlefield_entries_this_turn	classification	proposed_authority
+battlefield_entries_this_turn	command_family	Zone change
+battlefield_entries_this_turn	command_scopes	Zone change	exact approved zone delivery, including object incarnation and source/destination placement.
+battlefield_entries_this_turn	composition_policy	deliver one exact approved move through the Plan-03 pipeline; never replace zone containers.
+battlefield_entries_this_turn	excluded_clone_site_ids	crates/engine/src/analysis/resource.rs:2976:project_out_resources:mut_method:clear
+battlefield_entries_this_turn	excluded_non_gamestate_site_ids	-
+battlefield_entries_this_turn	final_authority	crate::game::zone_pipeline::deliver
+battlefield_entries_this_turn	owning_module	crates/engine/src/game/zone_pipeline.rs
+battlefield_entries_this_turn	pause	no
+battlefield_entries_this_turn	phase	16e
+battlefield_entries_this_turn	reachable_site_count	5
+battlefield_entries_this_turn	reroute_site_ids	crates/engine/src/game/meld.rs:615:refresh_meld_entry_records:mut_method:iter_mut
+battlefield_entries_this_turn	reroute_site_ids	crates/engine/src/game/restrictions.rs:405:record_battlefield_entry:mut_method:push
+battlefield_entries_this_turn	reroute_site_ids	crates/engine/src/game/turns.rs:1013:start_next_turn:mut_method:clear
+battlefield_entry_observations	authority_status	existing_to_promote
+battlefield_entry_observations	census_site_count	5
+battlefield_entry_observations	classification	proposed_authority
+battlefield_entry_observations	command_family	Zone change
+battlefield_entry_observations	command_scopes	Zone change	exact approved zone delivery, including object incarnation and source/destination placement.
+battlefield_entry_observations	composition_policy	deliver one exact approved move through the Plan-03 pipeline; never replace zone containers.
+battlefield_entry_observations	excluded_clone_site_ids	crates/engine/src/analysis/resource.rs:7581:project_out_resources:mut_method:clear
+battlefield_entry_observations	excluded_clone_site_ids	crates/engine/src/game/visibility.rs:1891:filter_state_for_scope:mut_method:clear
+battlefield_entry_observations	excluded_non_gamestate_site_ids	-
+battlefield_entry_observations	final_authority	crate::game::zone_pipeline::deliver
+battlefield_entry_observations	owning_module	crates/engine/src/game/zone_pipeline.rs
+battlefield_entry_observations	pause	no
+battlefield_entry_observations	phase	16e
+battlefield_entry_observations	reachable_site_count	4
+battlefield_entry_observations	reroute_site_ids	crates/engine/src/game/turns.rs:1788:start_next_turn:mut_method:clear
+battlefield_entry_observations	reroute_site_ids	crates/engine/src/game/zones.rs:1983:settle_battlefield_entry_observations:mut_method:insert
+cancelled_casts	authority_status	existing_to_promote
+cancelled_casts	census_site_count	4
+cancelled_casts	classification	proposed_authority
+cancelled_casts	command_family	Zone change
+cancelled_casts	command_scopes	Zone change	exact approved zone delivery, including object incarnation and source/destination placement.
+cancelled_casts	composition_policy	deliver one exact approved move through the Plan-03 pipeline; never replace zone containers.
+cancelled_casts	excluded_clone_site_ids	-
+cancelled_casts	excluded_non_gamestate_site_ids	-
+cancelled_casts	final_authority	crate::game::zone_pipeline::deliver
+cancelled_casts	owning_module	crates/engine/src/game/zone_pipeline.rs
+cancelled_casts	pause	no
+cancelled_casts	phase	16e
+cancelled_casts	reachable_site_count	3
+cancelled_casts	reroute_site_ids	crates/engine/src/game/casting.rs:17581:handle_cancel_cast:mut_method:push
+cancelled_casts	reroute_site_ids	crates/engine/src/game/engine.rs:3145:pass_priority_once_with_pipeline:mut_method:clear
+cancelled_casts	reroute_site_ids	crates/engine/src/game/engine.rs:4042:apply_action:mut_method:clear
+cards_discarded_this_turn_by_player	authority_status	existing_to_promote
+cards_discarded_this_turn_by_player	census_site_count	3
+cards_discarded_this_turn_by_player	classification	proposed_authority
+cards_discarded_this_turn_by_player	command_family	Zone change
+cards_discarded_this_turn_by_player	command_scopes	Zone change	exact approved zone delivery, including object incarnation and source/destination placement.
+cards_discarded_this_turn_by_player	composition_policy	deliver one exact approved move through the Plan-03 pipeline; never replace zone containers.
+cards_discarded_this_turn_by_player	excluded_clone_site_ids	-
+cards_discarded_this_turn_by_player	excluded_non_gamestate_site_ids	-
+cards_discarded_this_turn_by_player	final_authority	crate::game::zone_pipeline::deliver
+cards_discarded_this_turn_by_player	owning_module	crates/engine/src/game/zone_pipeline.rs
+cards_discarded_this_turn_by_player	pause	no
+cards_discarded_this_turn_by_player	phase	16e
+cards_discarded_this_turn_by_player	reachable_site_count	2
+cards_discarded_this_turn_by_player	reroute_site_ids	crates/engine/src/game/restrictions.rs:327:record_discard:mut_method:entry
+cards_discarded_this_turn_by_player	reroute_site_ids	crates/engine/src/game/turns.rs:1008:start_next_turn:mut_method:clear
+cards_exiled_with_source_this_turn	authority_status	existing_to_promote
+cards_exiled_with_source_this_turn	census_site_count	5
+cards_exiled_with_source_this_turn	classification	proposed_authority
+cards_exiled_with_source_this_turn	command_family	Zone change
+cards_exiled_with_source_this_turn	command_scopes	Zone change	exact approved zone delivery, including object incarnation and source/destination placement.
+cards_exiled_with_source_this_turn	composition_policy	deliver one exact approved move through the Plan-03 pipeline; never replace zone containers.
+cards_exiled_with_source_this_turn	excluded_clone_site_ids	-
+cards_exiled_with_source_this_turn	excluded_non_gamestate_site_ids	-
+cards_exiled_with_source_this_turn	final_authority	crate::game::zone_pipeline::deliver
+cards_exiled_with_source_this_turn	owning_module	crates/engine/src/game/zone_pipeline.rs
+cards_exiled_with_source_this_turn	pause	no
+cards_exiled_with_source_this_turn	phase	16e
+cards_exiled_with_source_this_turn	reachable_site_count	4
+cards_exiled_with_source_this_turn	reroute_site_ids	crates/engine/src/game/casting.rs:17642:handle_cancel_cast:mut_method:get_mut
+cards_exiled_with_source_this_turn	reroute_site_ids	crates/engine/src/game/casting.rs:17648:handle_cancel_cast:mut_method:remove
+cards_exiled_with_source_this_turn	reroute_site_ids	crates/engine/src/game/exile_links.rs:115:push_exiled_with_source_this_turn:mut_method:entry
+cards_exiled_with_source_this_turn	reroute_site_ids	crates/engine/src/game/turns.rs:958:start_next_turn:mut_method:clear
+command_zone	authority_status	existing_to_promote
+command_zone	census_site_count	15
+command_zone	classification	proposed_authority
+command_zone	command_family	Zone change
+command_zone	command_scopes	Zone change	exact command-zone placement/removal, including special-format cards.
+command_zone	composition_policy	deliver one exact approved move through the Plan-03 pipeline; never replace zone containers.
+command_zone	excluded_clone_site_ids	-
+command_zone	excluded_non_gamestate_site_ids	-
+command_zone	final_authority	crate::game::zone_pipeline::deliver
+command_zone	owning_module	crates/engine/src/game/zone_pipeline.rs
+command_zone	pause	no
+command_zone	phase	16e
+command_zone	reachable_site_count	13
+command_zone	reroute_site_ids	crates/engine/src/game/archenemy.rs:119:set_in_motion:mut_method:push_back
+command_zone	reroute_site_ids	crates/engine/src/game/archenemy.rs:156:turn_face_down_to_bottom_of_scheme_deck:mut_method:retain
+command_zone	reroute_site_ids	crates/engine/src/game/deck_loading.rs:520:create_attraction_deck_card:mut_method:retain
+command_zone	reroute_site_ids	crates/engine/src/game/deck_loading.rs:551:create_planar_deck_card:mut_method:retain
+command_zone	reroute_site_ids	crates/engine/src/game/deck_loading.rs:579:create_scheme_deck_card:mut_method:retain
+command_zone	reroute_site_ids	crates/engine/src/game/deck_loading.rs:605:create_contraption_deck_card:mut_method:retain
+command_zone	reroute_site_ids	crates/engine/src/game/elimination.rs:947:do_eliminate:mut_method:retain
+command_zone	reroute_site_ids	crates/engine/src/game/planechase.rs:280:planeswalk:mut_method:push_back
+command_zone	reroute_site_ids	crates/engine/src/game/planechase.rs:304:planeswalk:mut_method:retain
+command_zone	reroute_site_ids	crates/engine/src/game/planechase.rs:337:reveal_starting_plane:mut_method:push_back
+command_zone	reroute_site_ids	crates/engine/src/game/planechase.rs:725:finish_player_left_game_handoff:mut_method:push_back
+exile	authority_note	zones::remove_from_zone and zones::add_to_zone are internal delivery steps and remain non-rerouted authority implementation sites.
+exile	authority_status	existing_to_promote
+exile	census_site_count	3
+exile	classification	proposed_authority
+exile	command_family	Zone change
+exile	command_scopes	Zone change	exact resolved removal from or insertion into exile with its recorded occurrence identity.
+exile	composition_policy	deliver one exact approved move through the zone authority; never replace exile as a container.
+exile	excluded_clone_site_ids	-
+exile	excluded_non_gamestate_site_ids	-
+exile	final_authority	crate::game::zone_pipeline::deliver
+exile	owning_module	crates/engine/src/game/zone_pipeline.rs
+exile	pause	no
+exile	phase	16e
+exile	reachable_site_count	2
+exile	reroute_site_ids	-
+exile_links	authority_status	existing_to_promote
+exile_links	census_site_count	14
+exile_links	classification	proposed_authority
+exile_links	command_family	Zone change
+exile_links	command_scopes	Zone change	exact approved zone delivery, including object incarnation and source/destination placement.
+exile_links	composition_policy	deliver one exact approved move through the Plan-03 pipeline; never replace zone containers.
+exile_links	excluded_clone_site_ids	-
+exile_links	excluded_non_gamestate_site_ids	-
+exile_links	final_authority	crate::game::zone_pipeline::deliver
+exile_links	owning_module	crates/engine/src/game/zone_pipeline.rs
+exile_links	pause	no
+exile_links	phase	16e
+exile_links	reachable_site_count	13
+exile_links	reroute_site_ids	crates/engine/src/game/casting.rs:17639:handle_cancel_cast:mut_method:retain
+exile_links	reroute_site_ids	crates/engine/src/game/cipher.rs:45:add_encode_link:mut_method:push
+exile_links	reroute_site_ids	crates/engine/src/game/effects/change_zone.rs:1744:resolve_all:mut_method:retain
+exile_links	reroute_site_ids	crates/engine/src/game/effects/paradigm.rs:42:arm_paradigm:mut_method:push
+exile_links	reroute_site_ids	crates/engine/src/game/engine.rs:10532:check_exile_returns:mut_method:retain
+exile_links	reroute_site_ids	crates/engine/src/game/engine_resolution_choices.rs:6931:run_batch_completion:mut_method:retain
+exile_links	reroute_site_ids	crates/engine/src/game/engine_resolution_choices.rs:7199:run_batch_completion:mut_method:retain
+exile_links	reroute_site_ids	crates/engine/src/game/exile_links.rs:74:push_with_kind:mut_method:push
+exile_links	reroute_site_ids	crates/engine/src/game/haunt.rs:38:add_haunt_link:mut_method:push
+exile_links	reroute_site_ids	crates/engine/src/game/stack.rs:1133:resolve_top:mut_method:push
+last_zone_changed_ids	authority_status	existing_to_promote
+last_zone_changed_ids	census_site_count	7
+last_zone_changed_ids	classification	proposed_authority
+last_zone_changed_ids	command_family	Zone change
+last_zone_changed_ids	command_scopes	Zone change	exact approved zone delivery, including object incarnation and source/destination placement.
+last_zone_changed_ids	composition_policy	deliver one exact approved move through the Plan-03 pipeline; never replace zone containers.
+last_zone_changed_ids	excluded_clone_site_ids	crates/engine/src/game/engine.rs:1981:normalize_recast_frame:mut_method:clear
+last_zone_changed_ids	excluded_non_gamestate_site_ids	-
+last_zone_changed_ids	final_authority	crate::game::zone_pipeline::deliver
+last_zone_changed_ids	owning_module	crates/engine/src/game/zone_pipeline.rs
+last_zone_changed_ids	pause	no
+last_zone_changed_ids	phase	16e
+last_zone_changed_ids	reachable_site_count	6
+last_zone_changed_ids	reroute_site_ids	crates/engine/src/game/effects/mod.rs:6694:perform_player_scope_sacrifices:assign
+last_zone_changed_ids	reroute_site_ids	crates/engine/src/game/effects/mod.rs:7089:resolve_ability_chain:mut_method:clear
+last_zone_changed_ids	reroute_site_ids	crates/engine/src/game/effects/mod.rs:7883:resolve_chain_body:assign
+last_zone_changed_ids	reroute_site_ids	crates/engine/src/game/effects/mod.rs:8752:resolve_chain_body:assign
+last_zone_changed_ids	reroute_site_ids	crates/engine/src/game/engine_resolution_choices.rs:4134:handle_resolution_choice:assign
+leaving_game_departure	authority_status	existing_to_promote
+leaving_game_departure	census_site_count	3
+leaving_game_departure	classification	proposed_authority
+leaving_game_departure	command_family	Zone change
+leaving_game_departure	command_scopes	Zone change	the departure the player-leaves-game procedure names for one owned object's exact approved move, consumed when that move's zone-change record is built.
+leaving_game_departure	composition_policy	set immediately before one leave-the-game move and cleared after it; never survives the move.
+leaving_game_departure	excluded_clone_site_ids	-
+leaving_game_departure	excluded_non_gamestate_site_ids	-
+leaving_game_departure	final_authority	crate::game::elimination::exile_owned_objects_on_player_left_game
+leaving_game_departure	owning_module	crates/engine/src/game/elimination.rs
+leaving_game_departure	pause	no
+leaving_game_departure	phase	16e
+leaving_game_departure	reachable_site_count	2
+leaving_game_departure	reroute_site_ids	-
+liminal_entries	authority_status	existing_to_promote
+liminal_entries	census_site_count	9
+liminal_entries	classification	proposed_authority
+liminal_entries	command_family	Zone change
+liminal_entries	command_scopes	Zone change	exact approved zone delivery, including object incarnation and source/destination placement.
+liminal_entries	composition_policy	deliver one exact approved move through the Plan-03 pipeline; never replace zone containers.
+liminal_entries	excluded_clone_site_ids	crates/engine/src/game/visibility.rs:113:filter_state_for_viewer:mut_method:clear
+liminal_entries	excluded_non_gamestate_site_ids	-
+liminal_entries	final_authority	crate::game::zone_pipeline::deliver
+liminal_entries	owning_module	crates/engine/src/game/zone_pipeline.rs
+liminal_entries	pause	15f
+liminal_entries	phase	15f
+liminal_entries	reachable_site_count	7
+liminal_entries	reroute_site_ids	crates/engine/src/game/effects/token.rs:1271:commit_liminal_token_entry_with_post_actions:mut_method:remove
+liminal_entries	reroute_site_ids	crates/engine/src/game/effects/token_copy.rs:555:apply_copy_token_after_replacement_with_created_ids:mut_method:insert
+liminal_entries	reroute_site_ids	crates/engine/src/game/effects/token_copy.rs:632:apply_copy_token_after_replacement_with_created_ids:mut_method:remove
+liminal_entries	reroute_site_ids	crates/engine/src/game/meld.rs:248:finish_meld_entry:mut_method:insert
+liminal_entries	reroute_site_ids	crates/engine/src/game/meld.rs:322:finish_meld_delivery:mut_method:remove
+liminal_entries	reroute_site_ids	crates/engine/src/game/meld.rs:364:commit_meld_battlefield:mut_method:remove
+merged_card_component_route	authority_status	existing_to_promote
+merged_card_component_route	census_site_count	4
+merged_card_component_route	classification	proposed_authority
+merged_card_component_route	command_family	Zone change
+merged_card_component_route	command_scopes	Zone change	exact approved zone delivery, including object incarnation and source/destination placement.
+merged_card_component_route	composition_policy	deliver one exact approved move through the Plan-03 pipeline; never replace zone containers.
+merged_card_component_route	excluded_clone_site_ids	-
+merged_card_component_route	excluded_non_gamestate_site_ids	-
+merged_card_component_route	final_authority	crate::game::zone_pipeline::deliver
+merged_card_component_route	owning_module	crates/engine/src/game/zone_pipeline.rs
+merged_card_component_route	pause	no
+merged_card_component_route	phase	16e
+merged_card_component_route	reachable_site_count	3
+merged_card_component_route	reroute_site_ids	-
+next_logical_zone_change_group_id	authority_status	existing_to_promote
+next_logical_zone_change_group_id	census_site_count	2
+next_logical_zone_change_group_id	classification	proposed_authority
+next_logical_zone_change_group_id	command_family	Zone change
+next_logical_zone_change_group_id	command_scopes	Zone change	reserve one logical zone-change owner before delivery.
+next_logical_zone_change_group_id	composition_policy	monotonic owner allocation receipt; replay uses the recorded group id.
+next_logical_zone_change_group_id	excluded_clone_site_ids	-
+next_logical_zone_change_group_id	excluded_non_gamestate_site_ids	-
+next_logical_zone_change_group_id	final_authority	crate::types::game_state::GameState::allocate_logical_zone_change_group
+next_logical_zone_change_group_id	owning_module	crates/engine/src/types/game_state.rs
+next_logical_zone_change_group_id	pause	no
+next_logical_zone_change_group_id	phase	16h
+next_logical_zone_change_group_id	reachable_site_count	1
+next_logical_zone_change_group_id	reroute_site_ids	crates/engine/src/types/game_state.rs:15022:allocate_logical_zone_change_group:assign
+outside_game_cards_brought_in	authority_status	existing_to_promote
+outside_game_cards_brought_in	census_site_count	7
+outside_game_cards_brought_in	classification	proposed_authority
+outside_game_cards_brought_in	command_family	Zone change
+outside_game_cards_brought_in	command_scopes	Zone change	exact approved zone delivery, including object incarnation and source/destination placement.
+outside_game_cards_brought_in	composition_policy	deliver one exact approved move through the Plan-03 pipeline; never replace zone containers.
+outside_game_cards_brought_in	excluded_clone_site_ids	crates/engine/src/game/visibility.rs:1273:filter_state_for_viewer:mut_method:retain
+outside_game_cards_brought_in	excluded_non_gamestate_site_ids	-
+outside_game_cards_brought_in	final_authority	crate::game::zone_pipeline::deliver
+outside_game_cards_brought_in	owning_module	crates/engine/src/game/zone_pipeline.rs
+outside_game_cards_brought_in	pause	no
+outside_game_cards_brought_in	phase	16e
+outside_game_cards_brought_in	reachable_site_count	4
+outside_game_cards_brought_in	reroute_site_ids	crates/engine/src/game/deck_loading.rs:669:load_deck_into_state:mut_method:clear
+outside_game_cards_brought_in	reroute_site_ids	crates/engine/src/game/effects/search_outside_game.rs:216:put_sideboard_entry_into_game:mut_method:iter_mut
+outside_game_cards_brought_in	reroute_site_ids	crates/engine/src/game/effects/search_outside_game.rs:223:put_sideboard_entry_into_game:mut_method:push
+outside_game_cards_brought_in	reroute_site_ids	crates/engine/src/game/engine.rs:10348:start_game_with_starting_player:mut_method:clear
+pending_token_battlefield_entry	authority_status	proposed_p2_seam
+pending_token_battlefield_entry	census_site_count	6
+pending_token_battlefield_entry	classification	proposed_authority
+pending_token_battlefield_entry	command_family	Zone change
+pending_token_battlefield_entry	command_scopes	Zone change	exact approved zone delivery, including object incarnation and source/destination placement.
+pending_token_battlefield_entry	composition_policy	park or realize exactly one postponed token battlefield entry through the single flush authority; never write either per-turn entry ledger directly.
+pending_token_battlefield_entry	excluded_clone_site_ids	-
+pending_token_battlefield_entry	excluded_non_gamestate_site_ids	-
+pending_token_battlefield_entry	final_authority	crate::game::effects::token::flush_pending_token_battlefield_entry
+pending_token_battlefield_entry	owning_module	crates/engine/src/game/effects/token.rs
+pending_token_battlefield_entry	pause	15f
+pending_token_battlefield_entry	phase	15f
+pending_token_battlefield_entry	reachable_site_count	5
+pending_token_battlefield_entry	reroute_site_ids	crates/engine/src/game/effects/token.rs:1755:finalize_committed_liminal_token_entry_from_action:assign
+pending_token_battlefield_entry	reroute_site_ids	crates/engine/src/game/effects/token.rs:1937:realize_settled_token_battlefield_entry:assign
+pending_token_battlefield_entry	reroute_site_ids	crates/engine/src/game/elimination.rs:1079:abandon_source_bound_resolution_prompt:assign
+pending_token_battlefield_entry	reroute_site_ids	crates/engine/src/game/elimination.rs:1112:abandon_change_zone_family_for_controller:assign
+pending_token_battlefield_entry	reroute_site_ids	crates/engine/src/game/turns.rs:1166:start_next_turn:assign
+players_who_discarded_card_this_turn	authority_status	existing_to_promote
+players_who_discarded_card_this_turn	census_site_count	3
+players_who_discarded_card_this_turn	classification	proposed_authority
+players_who_discarded_card_this_turn	command_family	Zone change
+players_who_discarded_card_this_turn	command_scopes	Zone change	exact approved zone delivery, including object incarnation and source/destination placement.
+players_who_discarded_card_this_turn	composition_policy	deliver one exact approved move through the Plan-03 pipeline; never replace zone containers.
+players_who_discarded_card_this_turn	excluded_clone_site_ids	-
+players_who_discarded_card_this_turn	excluded_non_gamestate_site_ids	-
+players_who_discarded_card_this_turn	final_authority	crate::game::zone_pipeline::deliver
+players_who_discarded_card_this_turn	owning_module	crates/engine/src/game/zone_pipeline.rs
+players_who_discarded_card_this_turn	pause	no
+players_who_discarded_card_this_turn	phase	16e
+players_who_discarded_card_this_turn	reachable_site_count	2
+players_who_discarded_card_this_turn	reroute_site_ids	crates/engine/src/game/restrictions.rs:326:record_discard:mut_method:insert
+players_who_discarded_card_this_turn	reroute_site_ids	crates/engine/src/game/turns.rs:1007:start_next_turn:mut_method:clear
+players_who_sacrificed_artifact_this_turn	authority_status	existing_to_promote
+players_who_sacrificed_artifact_this_turn	census_site_count	4
+players_who_sacrificed_artifact_this_turn	classification	proposed_authority
+players_who_sacrificed_artifact_this_turn	command_family	Zone change
+players_who_sacrificed_artifact_this_turn	command_scopes	Zone change	exact approved zone delivery, including object incarnation and source/destination placement.
+players_who_sacrificed_artifact_this_turn	composition_policy	deliver one exact approved move through the Plan-03 pipeline; never replace zone containers.
+players_who_sacrificed_artifact_this_turn	excluded_clone_site_ids	crates/engine/src/analysis/resource.rs:2980:project_out_resources:mut_method:clear
+players_who_sacrificed_artifact_this_turn	excluded_non_gamestate_site_ids	-
+players_who_sacrificed_artifact_this_turn	final_authority	crate::game::zone_pipeline::deliver
+players_who_sacrificed_artifact_this_turn	owning_module	crates/engine/src/game/zone_pipeline.rs
+players_who_sacrificed_artifact_this_turn	pause	no
+players_who_sacrificed_artifact_this_turn	phase	16e
+players_who_sacrificed_artifact_this_turn	reachable_site_count	3
+players_who_sacrificed_artifact_this_turn	reroute_site_ids	crates/engine/src/game/restrictions.rs:374:record_sacrifice:mut_method:insert
+players_who_sacrificed_artifact_this_turn	reroute_site_ids	crates/engine/src/game/turns.rs:1009:start_next_turn:mut_method:clear
+players_who_searched_library_this_turn	authority_status	existing_to_promote
+players_who_searched_library_this_turn	census_site_count	4
+players_who_searched_library_this_turn	classification	proposed_authority
+players_who_searched_library_this_turn	command_family	Zone change
+players_who_searched_library_this_turn	command_scopes	Zone change	exact approved zone delivery, including object incarnation and source/destination placement.
+players_who_searched_library_this_turn	composition_policy	deliver one exact approved move through the Plan-03 pipeline; never replace zone containers.
+players_who_searched_library_this_turn	excluded_clone_site_ids	-
+players_who_searched_library_this_turn	excluded_non_gamestate_site_ids	-
+players_who_searched_library_this_turn	final_authority	crate::game::zone_pipeline::deliver
+players_who_searched_library_this_turn	owning_module	crates/engine/src/game/zone_pipeline.rs
+players_who_searched_library_this_turn	pause	no
+players_who_searched_library_this_turn	phase	16e
+players_who_searched_library_this_turn	reachable_site_count	3
+players_who_searched_library_this_turn	reroute_site_ids	crates/engine/src/game/effects/scoped_library_search.rs:515:prepare_scoped_group:mut_method:insert
+players_who_searched_library_this_turn	reroute_site_ids	crates/engine/src/game/effects/search_library.rs:544:resolve:mut_method:insert
+players_who_searched_library_this_turn	reroute_site_ids	crates/engine/src/game/turns.rs:969:start_next_turn:mut_method:clear
+prepaid_mulligan_bottoms	authority_status	existing_to_promote
+prepaid_mulligan_bottoms	census_site_count	8
+prepaid_mulligan_bottoms	classification	proposed_authority
+prepaid_mulligan_bottoms	command_family	Zone change
+prepaid_mulligan_bottoms	command_scopes	Zone change	exact approved zone delivery, including object incarnation and source/destination placement.
+prepaid_mulligan_bottoms	composition_policy	deliver one exact approved move through the Plan-03 pipeline; never replace zone containers.
+prepaid_mulligan_bottoms	excluded_clone_site_ids	-
+prepaid_mulligan_bottoms	excluded_non_gamestate_site_ids	-
+prepaid_mulligan_bottoms	final_authority	crate::game::zone_pipeline::deliver
+prepaid_mulligan_bottoms	owning_module	crates/engine/src/game/zone_pipeline.rs
+prepaid_mulligan_bottoms	pause	15g
+prepaid_mulligan_bottoms	phase	15g
+prepaid_mulligan_bottoms	reachable_site_count	7
+prepaid_mulligan_bottoms	reroute_site_ids	crates/engine/src/game/elimination.rs:231:prune_mulligan_pending:mut_method:retain
+prepaid_mulligan_bottoms	reroute_site_ids	crates/engine/src/game/elimination.rs:253:prune_mulligan_pending:mut_method:clear
+prepaid_mulligan_bottoms	reroute_site_ids	crates/engine/src/game/mulligan.rs:226:handle_mulligan_decision:mut_method:insert
+prepaid_mulligan_bottoms	reroute_site_ids	crates/engine/src/game/mulligan.rs:407:advance_after_decision:mut_method:clear
+prepaid_mulligan_bottoms	reroute_site_ids	crates/engine/src/game/mulligan.rs:445:handle_opening_hand_bottom:mut_method:entry
+prepaid_mulligan_bottoms	reroute_site_ids	crates/engine/src/game/mulligan.rs:520:handle_mulligan_bottom:mut_method:entry
+prepaid_mulligan_bottoms	reroute_site_ids	crates/engine/src/game/mulligan.rs:84:start_mulligan:mut_method:clear
+sacrificed_permanents_this_turn	authority_status	existing_to_promote
+sacrificed_permanents_this_turn	census_site_count	4
+sacrificed_permanents_this_turn	classification	proposed_authority
+sacrificed_permanents_this_turn	command_family	Zone change
+sacrificed_permanents_this_turn	command_scopes	Zone change	exact approved zone delivery, including object incarnation and source/destination placement.
+sacrificed_permanents_this_turn	composition_policy	deliver one exact approved move through the Plan-03 pipeline; never replace zone containers.
+sacrificed_permanents_this_turn	excluded_clone_site_ids	crates/engine/src/analysis/resource.rs:2979:project_out_resources:mut_method:clear
+sacrificed_permanents_this_turn	excluded_non_gamestate_site_ids	-
+sacrificed_permanents_this_turn	final_authority	crate::game::zone_pipeline::deliver
+sacrificed_permanents_this_turn	owning_module	crates/engine/src/game/zone_pipeline.rs
+sacrificed_permanents_this_turn	pause	no
+sacrificed_permanents_this_turn	phase	16e
+sacrificed_permanents_this_turn	reachable_site_count	3
+sacrificed_permanents_this_turn	reroute_site_ids	crates/engine/src/game/restrictions.rs:366:record_sacrifice:mut_method:push_back
+sacrificed_permanents_this_turn	reroute_site_ids	crates/engine/src/game/turns.rs:1010:start_next_turn:mut_method:clear
+spell_cast_reversal	authority_status	proposed_p2_seam
+spell_cast_reversal	census_site_count	15
+spell_cast_reversal	classification	proposed_authority
+spell_cast_reversal	command_family	Zone change
+spell_cast_reversal	command_scopes	Zone change	exact battlefield removal or insertion of a resolved object occurrence through the Plan-03 delivery seam.
+spell_cast_reversal	composition_policy	deliver an exact approved move; never replace the battlefield container.
+spell_cast_reversal	excluded_clone_site_ids	crates/engine/src/analysis/repetition_delta.rs:312:compare:destructure
+spell_cast_reversal	excluded_clone_site_ids	crates/engine/src/game/visibility.rs:1458:filter_state_for_scope:assign
+spell_cast_reversal	excluded_clone_site_ids	crates/engine/src/types/game_state.rs:41079:_loop_incarnation_carriers_are_classified:destructure
+spell_cast_reversal	excluded_clone_site_ids	crates/engine/src/types/game_state.rs:42691:_gamestate_partition_is_total:destructure
+spell_cast_reversal	excluded_non_gamestate_site_ids	-
+spell_cast_reversal	final_authority	crate::game::zone_pipeline::deliver
+spell_cast_reversal	owning_module	crates/engine/src/game/zone_pipeline.rs
+spell_cast_reversal	pause	15k
+spell_cast_reversal	phase	15k
+spell_cast_reversal	reachable_site_count	12
+spell_cast_reversal	reroute_site_ids	crates/engine/src/game/casting.rs:20341:announce_spell_on_stack:assign
+spell_cast_reversal	reroute_site_ids	crates/engine/src/game/casting.rs:32897:handle_cancel_cast:assign
+spell_cast_reversal	reroute_site_ids	crates/engine/src/game/casting_costs.rs:15767:finalize_cast_with_phyrexian_choices_inner:assign
+spell_cast_reversal	reroute_site_ids	crates/engine/src/game/casting_costs.rs:16515:handle_resolution_cast_rejection:assign
+spell_cast_reversal	reroute_site_ids	crates/engine/src/game/elimination.rs:2679:retire_parked_resolution_work:assign
+spell_cast_reversal	reroute_site_ids	crates/engine/src/game/elimination.rs:69:abandon_pending_casts:assign
+spell_cast_reversal	reroute_site_ids	crates/engine/src/game/engine.rs:2605:reject_or_publish_departure:assign
+spell_cast_reversal	reroute_site_ids	crates/engine/src/game/engine_casting.rs:418:restore_spell_cast_before_cancel:mut_method:take
+spell_cast_reversal	reroute_site_ids	crates/engine/src/game/engine_casting.rs:427:restore_spell_cast_before_cancel:assign
+spell_cast_reversal	reroute_site_ids	crates/engine/src/game/engine_casting.rs:440:restore_spell_cast_before_cancel:assign
+spell_cast_reversal	reroute_site_ids	crates/engine/src/game/engine_casting.rs:695:preserve_independent_cast_action:assign
+zone_changes_this_turn	authority_status	existing_to_promote
+zone_changes_this_turn	census_site_count	10
+zone_changes_this_turn	classification	proposed_authority
+zone_changes_this_turn	command_family	Zone change
+zone_changes_this_turn	command_scopes	Zone change	exact approved zone delivery, including object incarnation and source/destination placement.
+zone_changes_this_turn	composition_policy	deliver one exact approved move through the Plan-03 pipeline; never replace zone containers.
+zone_changes_this_turn	excluded_clone_site_ids	crates/engine/src/analysis/resource.rs:2975:project_out_resources:mut_method:clear
+zone_changes_this_turn	excluded_non_gamestate_site_ids	-
+zone_changes_this_turn	final_authority	crate::game::zone_pipeline::deliver
+zone_changes_this_turn	owning_module	crates/engine/src/game/zone_pipeline.rs
+zone_changes_this_turn	pause	no
+zone_changes_this_turn	phase	16e
+zone_changes_this_turn	reachable_site_count	9
+zone_changes_this_turn	reroute_site_ids	crates/engine/src/game/effects/conjure.rs:210:resolve:mut_method:push_back
+zone_changes_this_turn	reroute_site_ids	crates/engine/src/game/effects/counters.rs:437:apply_pending_counter_post_action:mut_method:push_back
+zone_changes_this_turn	reroute_site_ids	crates/engine/src/game/effects/incubate.rs:117:resolve:mut_method:push_back
+zone_changes_this_turn	reroute_site_ids	crates/engine/src/game/meld.rs:607:refresh_meld_entry_records:mut_method:iter_mut
+zone_changes_this_turn	reroute_site_ids	crates/engine/src/game/restrictions.rs:514:record_zone_change:mut_method:push_back
+zone_changes_this_turn	reroute_site_ids	crates/engine/src/game/turns.rs:1011:start_next_turn:mut_method:clear

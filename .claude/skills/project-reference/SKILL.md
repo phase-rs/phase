@@ -324,6 +324,16 @@ After merging or rebasing, retain both branches' records and regenerate: the com
 
 `client/src/generated/protocol-versions.ts` is ignored and disposable; native constants are generated into `OUT_DIR` by `crates/lobby-broker/build.rs`. Existing build/dev entry points generate mirrors; explicit `generate` is the standalone/recovery command. `minimumLobby` and historical capability floors are compatibility policy, not routine current-version increments. Changing that policy is a separate deliberate change, not baseline editing.
 
+## Register of state-field writers
+
+Every `GameState` field that code writes has a row in `crates/engine/tests/fixtures/cr733/register/`, one sorted text file per command family, one `field<TAB>fact<TAB>value` line per fact. `cr733_resolved_commands_p0.rs` checks the rows against a fresh scan of the engine.
+
+- You added a field: add its lines, copied from a field of the same family. `pause` is `no`, or the phase that moves the field's paused work into a `ResolutionFrame`. New paused work belongs in a frame, not in a field.
+- You gave a field one recorded writer: set `authority_status` to `landed`, name the writer in `final_authority`, and delete its `phase` line.
+- You removed a field: delete its lines.
+- After any edit or merge conflict, run `LC_ALL=C sort -u -o <file> <file>`. If both sides deleted rows, delete both sets.
+- A prompt field gained a write to a copy of the state: `python3 scripts/cr733_mutation_census.py --prompt-exclusions` prints its lines; add those whose file, function and receiver are missing. Line numbers may differ.
+
 ## Releasing
 
 Use `cargo-release` via the workspace alias — **never tag manually with `git tag`**.

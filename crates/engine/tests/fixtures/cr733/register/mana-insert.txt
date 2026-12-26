@@ -1,0 +1,14 @@
+next_pip_id	authority_status	existing_to_promote
+next_pip_id	census_site_count	3
+next_pip_id	classification	proposed_authority
+next_pip_id	command_family	Mana insert
+next_pip_id	command_scopes	Mana insert	reserve/stamp the next exact ManaPipId as part of real-pool insertion.
+next_pip_id	composition_policy	monotonic receipt-backed allocation; replay consumes recorded id and never allocates.
+next_pip_id	excluded_clone_site_ids	crates/engine/src/types/game_state.rs:15988:normalize_for_loop:assign
+next_pip_id	excluded_non_gamestate_site_ids	-
+next_pip_id	final_authority	crate::types::game_state::GameState::add_mana_to_pool
+next_pip_id	owning_module	crates/engine/src/types/game_state.rs
+next_pip_id	pause	no
+next_pip_id	phase	16h
+next_pip_id	reachable_site_count	2
+next_pip_id	reroute_site_ids	crates/engine/src/types/game_state.rs:15064:next_pip_id:assign

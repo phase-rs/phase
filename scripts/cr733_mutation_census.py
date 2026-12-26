@@ -58,7 +58,7 @@ Usage:
     scripts/cr733_mutation_census.py --list        # human summary + population
     scripts/cr733_mutation_census.py --json PATH    # full machine-readable JSON
     scripts/cr733_mutation_census.py --hash         # stable content hash + counts
-    scripts/cr733_mutation_census.py --prompt-exclusions  # non-live prompt-field write ids
+    scripts/cr733_mutation_census.py --prompt-exclusions  # register lines: non-live prompt-field writes
 """
 
 from __future__ import annotations
@@ -789,8 +789,8 @@ NON_LIVE_STATE_BINDINGS = frozenset(
 )
 
 
-def prompt_field_exclusions(census: dict) -> dict[str, list[str]]:
-    """`file:line:fn:receiver:pattern` ids of each prompt field's non-live write sites."""
+def prompt_field_exclusions(census: dict) -> list[str]:
+    """Register lines for each prompt field's non-live write sites, sorted; `-` marks none."""
     out: dict[str, list[str]] = {field: [] for field in PROMPT_FIELDS}
     for s in census["sites"]:
         if s["family"] != "write" or s.get("field") not in out:
@@ -800,7 +800,11 @@ def prompt_field_exclusions(census: dict) -> dict[str, list[str]]:
         if (receiver in LIVE_RECEIVERS and key not in NON_LIVE_STATE_BINDINGS) or key in COMMITTED_CLONES:
             continue
         out[s["field"]].append(f'{s["file"]}:{s["line"]}:{s["fn"]}:{receiver}:{s["pattern"]}')
-    return {field: sorted(ids) for field, ids in out.items()}
+    return sorted(
+        f"{field}\texcluded_non_gamestate_site_ids\t{site_id}"
+        for field, ids in out.items()
+        for site_id in ids or ["-"]
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -844,7 +848,7 @@ def main() -> int:
     g.add_argument(
         "--prompt-exclusions",
         action="store_true",
-        help="print the prompt fields' excluded_non_gamestate_site_ids as JSON",
+        help="print the prompt fields' excluded_non_gamestate_site_ids as register lines",
     )
     args = ap.parse_args()
 
@@ -859,7 +863,7 @@ def main() -> int:
         return 0
 
     if args.prompt_exclusions:
-        print(json.dumps(prompt_field_exclusions(census), indent=1))
+        print("\n".join(prompt_field_exclusions(census)))
         return 0
 
     if args.json:

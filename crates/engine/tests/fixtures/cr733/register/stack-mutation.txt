@@ -1,0 +1,68 @@
+stack	authority_note	The brace set names the stack appliers the tree has; it is the tree's state, not a CR authority claim.
+stack	authority_status	proposed_p2_seam
+stack	census_site_count	39
+stack	classification	proposed_authority
+stack	command_family	Stack mutation
+stack	command_scopes	Stack mutation	spell/ability stack entry storage; trigger context sidecars remain exact entry-keyed scopes.
+stack	composition_policy	ordered entry edit only; preserve unrelated entries and use exact entry identities.
+stack	excluded_clone_site_ids	crates/engine/src/analysis/repetition_delta.rs:91:compare:destructure
+stack	excluded_clone_site_ids	crates/engine/src/analysis/resource.rs:4319:loop_states_cover_modulo_object_growth:mut_method:clear
+stack	excluded_clone_site_ids	crates/engine/src/analysis/resource.rs:4320:loop_states_cover_modulo_object_growth:mut_method:clear
+stack	excluded_clone_site_ids	crates/engine/src/analysis/resource.rs:4857:stack_pin_liveness:destructure
+stack	excluded_clone_site_ids	crates/engine/src/analysis/resource.rs:5097:fodder_growth_cover_refusals:mut_method:clear
+stack	excluded_clone_site_ids	crates/engine/src/analysis/resource.rs:5098:fodder_growth_cover_refusals:mut_method:clear
+stack	excluded_clone_site_ids	crates/engine/src/analysis/resource.rs:5306:without_buried:mut_method:retain
+stack	excluded_clone_site_ids	crates/engine/src/analysis/resource.rs:6297:set_aside_unread_trigger_events:mut_method:iter_mut
+stack	excluded_clone_site_ids	crates/engine/src/analysis/resource.rs:8362:stack_entry_resolution_choice_freedom:mut_method:retain
+stack	excluded_clone_site_ids	crates/engine/src/analysis/resource.rs:9712:project_out_resources:mut_method:iter_mut
+stack	excluded_clone_site_ids	crates/engine/src/game/visibility.rs:1347:clear:mut_method:iter_mut
+stack	excluded_clone_site_ids	crates/engine/src/game/visibility.rs:1899:filter_state_for_scope:mut_method:iter_mut
+stack	excluded_clone_site_ids	crates/engine/src/game/visibility.rs:2074:filter_state_for_scope:mut_method:iter_mut
+stack	excluded_clone_site_ids	crates/engine/src/game/visibility.rs:5561:redact_hidden_library_identity_carriers:mut_method:iter_mut
+stack	excluded_clone_site_ids	crates/engine/src/types/game_state.rs:38820:normalize_for_loop_with_rank:mut_method:iter_mut
+stack	excluded_clone_site_ids	crates/engine/src/types/game_state.rs:40822:_loop_incarnation_carriers_are_classified:destructure
+stack	excluded_clone_site_ids	crates/engine/src/types/game_state.rs:41373:for_each_loop_ability_carrier_mut:mut_method:iter_mut
+stack	excluded_clone_site_ids	crates/engine/src/types/game_state.rs:41500:for_each_trigger_event_carrier_mut:mut_method:iter_mut
+stack	excluded_clone_site_ids	crates/engine/src/types/game_state.rs:42459:_gamestate_partition_is_total:destructure
+stack	excluded_non_gamestate_site_ids	-
+stack	final_authority	crate::game::stack::{apply_resolved_stack_push, apply_resolved_stack_entry_finalize, apply_resolved_stack_uncommitted_trigger_removal, apply_resolved_stack_removal, apply_resolved_stack_entry_edit}
+stack	owning_module	crates/engine/src/game/stack.rs
+stack	pause	no
+stack	phase	16e
+stack	reachable_site_count	20
+stack	reroute_site_ids	crates/engine/src/bin/resolution_face_census.rs:1607:hand_fuse_section:mut_method:clear
+stack	reroute_site_ids	crates/engine/src/bin/resolution_face_census.rs:607:canonical_witness:mut_method:push_back
+stack	reroute_site_ids	crates/engine/src/game/casting_costs.rs:15719:finalize_cast_with_phyrexian_choices_inner:mut_method:get_mut
+stack	reroute_site_ids	crates/engine/src/game/casting_costs.rs:162:stamp_cast_occurrence_on_stack_spell:mut_method:iter_mut
+stack	reroute_site_ids	crates/engine/src/game/engine_debug.rs:621:apply_debug_action:mut_method:clear
+stack	reroute_site_ids	crates/engine/src/game/planechase.rs:803:finish_player_left_game_handoff:mut_method:retain
+stack	reroute_site_ids	crates/engine/src/game/stack.rs:1013:pop_uncommitted_pending_trigger_entry:mut_method:pop_back
+stack	reroute_site_ids	crates/engine/src/game/stack.rs:293:push_to_stack_with_firing:mut_method:push_back
+stack	reroute_site_ids	crates/engine/src/game/stack.rs:374:push_copy_to_stack:mut_method:push_back
+stack	reroute_site_ids	crates/engine/src/game/stack.rs:605:apply_resolved_stack_entry_edit:mut_method:set
+stack	reroute_site_ids	crates/engine/src/game/stack.rs:788:remove_stack_entry_at_unobserved:mut_method:remove
+stack	reroute_site_ids	crates/engine/src/game/triggers.rs:608:install_virtual_targeting_source:mut_method:insert
+stack	reroute_site_ids	crates/engine/src/types/game_state.rs:40131:may_trigger_origins:mut_method:iter_mut
+stack_trigger_firings	authority_note	The brace set names the stack appliers the tree has; it is the tree's state, not a CR authority claim.
+stack_trigger_firings	authority_status	proposed_p2_seam
+stack_trigger_firings	census_site_count	14
+stack_trigger_firings	classification	proposed_authority
+stack_trigger_firings	command_family	Stack mutation
+stack_trigger_firings	command_scopes	Stack mutation	spell/ability stack entry storage; trigger context sidecars remain exact entry-keyed scopes.
+stack_trigger_firings	composition_policy	ordered entry edit only; preserve unrelated entries and use exact entry identities.
+stack_trigger_firings	excluded_clone_site_ids	crates/engine/src/analysis/repetition_delta.rs:412:compare:destructure
+stack_trigger_firings	excluded_clone_site_ids	crates/engine/src/analysis/resource.rs:9711:project_out_resources:borrow
+stack_trigger_firings	excluded_clone_site_ids	crates/engine/src/analysis/resource.rs:9721:project_out_resources:mut_method:insert
+stack_trigger_firings	excluded_clone_site_ids	crates/engine/src/game/visibility.rs:1679:filter_state_for_scope:mut_method:clear
+stack_trigger_firings	excluded_clone_site_ids	crates/engine/src/types/game_state.rs:40830:_loop_incarnation_carriers_are_classified:destructure
+stack_trigger_firings	excluded_clone_site_ids	crates/engine/src/types/game_state.rs:42787:_gamestate_partition_is_total:destructure
+stack_trigger_firings	excluded_non_gamestate_site_ids	-
+stack_trigger_firings	final_authority	crate::game::stack::{apply_resolved_stack_push, apply_resolved_stack_entry_finalize, apply_resolved_stack_uncommitted_trigger_removal, apply_resolved_stack_removal, apply_resolved_stack_entry_edit}
+stack_trigger_firings	owning_module	crates/engine/src/game/stack.rs
+stack_trigger_firings	pause	no
+stack_trigger_firings	phase	16e
+stack_trigger_firings	reachable_site_count	5
+stack_trigger_firings	reroute_site_ids	crates/engine/src/game/stack.rs:291:push_to_stack_with_firing:mut_method:insert
+stack_trigger_firings	reroute_site_ids	crates/engine/src/game/stack.rs:372:push_copy_to_stack:mut_method:insert
+stack_trigger_firings	reroute_site_ids	crates/engine/src/game/stack.rs:750:take_stack_trigger_firing:mut_method:remove
+stack_trigger_firings	reroute_site_ids	crates/engine/src/game/triggers.rs:12309:abandon_ceased_pending_trigger:mut_method:remove

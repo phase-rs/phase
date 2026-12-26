@@ -1,0 +1,22 @@
+action_prompt_node	census_site_count	3
+action_prompt_node	classification	provenance_sink
+action_prompt_node	pause	no
+action_prompt_node	phase	16h
+action_prompt_node	reachable_site_count	1
+action_prompt_node	reason	The node an action's prompt-transition commands record under when no rules-execution node is active; it is part of the recording mechanism, so journaling it would be self-referential.
+active_accepted_triggered_mana_node	census_site_count	5
+active_accepted_triggered_mana_node	classification	provenance_sink
+active_accepted_triggered_mana_node	pause	no
+active_accepted_triggered_mana_node	phase	16h
+active_accepted_triggered_mana_node	reachable_site_count	2
+active_accepted_triggered_mana_node	reason	The execution-node cursor the resolved-rules journal records entries under; it is the recording mechanism, so journaling it would be self-referential.
+active_rules_execution_node	census_site_count	10
+active_rules_execution_node	classification	provenance_sink
+active_rules_execution_node	pause	no
+active_rules_execution_node	phase	16h
+active_rules_execution_node	reachable_site_count	7
+active_rules_execution_node	reason	The execution-node cursor the resolved-rules journal records entries under; it is the recording mechanism, so journaling it would be self-referential.
+resolved_rules_journal	classification	provenance_sink
+resolved_rules_journal	pause	no
+resolved_rules_journal	phase	16h
+resolved_rules_journal	reason	The resolved-rules provenance journal is the recording sink itself (P1). Its writes are the recording mechanism; journaling them would be self-referential. It is serde-skipped from viewer projections, truncated at the turn boundary, and must never receive a command family.

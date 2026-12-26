@@ -1,0 +1,9 @@
+pending_cleanup_discards	classification	proposed_authority
+pending_cleanup_discards	command_family	Cleanup turn-based action
+pending_cleanup_discards	command_scopes	Player departure	Prune only departed heads and their legacy offered-count authority; preserve surviving choices and picks. Terminal paths retire all cleanup debt.
+pending_cleanup_discards	command_scopes	Turn transition	Collect required active hands and exact selected occurrences; transfer picks once to staged zone delivery, then settle cleanup.
+pending_cleanup_discards	composition_policy	Collect without moving; transfer only after all heads select. An empty carrier owns settlement after staged delivery. Viewer writes affect projection-only clones and disclose no private picks.
+pending_cleanup_discards	final_authority	crate::game::turns::finish_cleanup_discard
+pending_cleanup_discards	owning_module	crates/engine/src/game/turns.rs
+pending_cleanup_discards	pause	12d
+pending_cleanup_discards	phase	12d

@@ -1,0 +1,140 @@
+baxter_set_aside	authority_status	proposed_p2_seam
+baxter_set_aside	census_site_count	3
+baxter_set_aside	classification	proposed_authority
+baxter_set_aside	command_family	Library order/reveal/shuffle
+baxter_set_aside	command_scopes	Library order/reveal/shuffle	exact Baxter set-aside pile content.
+baxter_set_aside	composition_policy	replace only the named ordered aggregate after checking its recorded predecessor fingerprint.
+baxter_set_aside	excluded_clone_site_ids	-
+baxter_set_aside	excluded_non_gamestate_site_ids	-
+baxter_set_aside	final_authority	crate::game::boss::apply_resolved_baxter_set_aside (P2, new)
+baxter_set_aside	owning_module	crates/engine/src/game/boss.rs (P2, new)
+baxter_set_aside	pause	no
+baxter_set_aside	phase	16e
+baxter_set_aside	reachable_site_count	2
+baxter_set_aside	reroute_site_ids	crates/engine/src/game/boss.rs:770:resolve_boss_event:mut_method:push
+baxter_set_aside	reroute_site_ids	crates/engine/src/game/horde.rs:689:resolve_revealed_event:borrow
+boss_deck	authority_status	proposed_p2_seam
+boss_deck	census_site_count	5
+boss_deck	classification	proposed_authority
+boss_deck	command_family	Library order/reveal/shuffle
+boss_deck	command_scopes	Library order/reveal/shuffle	exact boss-deck load/deploy result.
+boss_deck	composition_policy	replace only the named ordered aggregate after checking its recorded predecessor fingerprint.
+boss_deck	excluded_clone_site_ids	-
+boss_deck	excluded_non_gamestate_site_ids	-
+boss_deck	final_authority	crate::game::boss::apply_resolved_boss_deck_edit (P2, new)
+boss_deck	owning_module	crates/engine/src/game/boss.rs (P2, new)
+boss_deck	pause	no
+boss_deck	phase	16e
+boss_deck	reachable_site_count	4
+boss_deck	reroute_site_ids	crates/engine/src/game/boss.rs:114:load_boss_deck:mut_method:clear
+boss_deck	reroute_site_ids	crates/engine/src/game/boss.rs:130:load_boss_deck:mut_method:push_back
+boss_deck	reroute_site_ids	crates/engine/src/game/boss.rs:136:load_boss_deck:destructure
+boss_deck	reroute_site_ids	crates/engine/src/game/boss.rs:245:deploy_stage:mut_method:pop_front
+horde_wave_nontokens_remaining	authority_status	proposed_p2_seam
+horde_wave_nontokens_remaining	census_site_count	3
+horde_wave_nontokens_remaining	classification	proposed_authority
+horde_wave_nontokens_remaining	command_family	Library order/reveal/shuffle
+horde_wave_nontokens_remaining	command_scopes	Library order/reveal/shuffle	exact remaining non-token wave-reveal count.
+horde_wave_nontokens_remaining	composition_policy	replace only the named ordered aggregate after checking its recorded predecessor fingerprint.
+horde_wave_nontokens_remaining	excluded_clone_site_ids	-
+horde_wave_nontokens_remaining	excluded_non_gamestate_site_ids	-
+horde_wave_nontokens_remaining	final_authority	crate::game::horde::apply_resolved_wave_count (P2, new)
+horde_wave_nontokens_remaining	owning_module	crates/engine/src/game/horde.rs
+horde_wave_nontokens_remaining	pause	15i
+horde_wave_nontokens_remaining	phase	15i
+horde_wave_nontokens_remaining	reachable_site_count	2
+horde_wave_nontokens_remaining	reroute_site_ids	crates/engine/src/game/horde.rs:457:begin_wave:assign
+horde_wave_nontokens_remaining	reroute_site_ids	crates/engine/src/game/horde.rs:655:reveal_and_resolve_top_card:assign
+horde_wave_remaining	authority_status	proposed_p2_seam
+horde_wave_remaining	census_site_count	6
+horde_wave_remaining	classification	proposed_authority
+horde_wave_remaining	command_family	Library order/reveal/shuffle
+horde_wave_remaining	command_scopes	Library order/reveal/shuffle	exact remaining wave-reveal count.
+horde_wave_remaining	composition_policy	replace only the named ordered aggregate after checking its recorded predecessor fingerprint.
+horde_wave_remaining	excluded_clone_site_ids	-
+horde_wave_remaining	excluded_non_gamestate_site_ids	-
+horde_wave_remaining	final_authority	crate::game::horde::apply_resolved_wave_count (P2, new)
+horde_wave_remaining	owning_module	crates/engine/src/game/horde.rs
+horde_wave_remaining	pause	15i
+horde_wave_remaining	phase	15i
+horde_wave_remaining	reachable_site_count	5
+horde_wave_remaining	reroute_site_ids	crates/engine/src/game/horde.rs:456:begin_wave:assign
+horde_wave_remaining	reroute_site_ids	crates/engine/src/game/horde.rs:547:play_top_cards:assign
+horde_wave_remaining	reroute_site_ids	crates/engine/src/game/horde.rs:587:reveal_and_resolve_top_card:assign
+horde_wave_remaining	reroute_site_ids	crates/engine/src/game/horde.rs:593:reveal_and_resolve_top_card:assign
+horde_wave_remaining	reroute_site_ids	crates/engine/src/game/horde.rs:667:reveal_and_resolve_top_card:assign
+planar_deck	authority_status	proposed_p2_seam
+planar_deck	census_site_count	13
+planar_deck	classification	proposed_authority
+planar_deck	command_family	Library order/reveal/shuffle
+planar_deck	command_scopes	Library order/reveal/shuffle	exact planar-deck order/reveal result.
+planar_deck	composition_policy	replace only the named ordered aggregate after checking its recorded predecessor fingerprint.
+planar_deck	excluded_clone_site_ids	-
+planar_deck	excluded_non_gamestate_site_ids	-
+planar_deck	final_authority	crate::game::library::apply_resolved_library_edit (P2, new)
+planar_deck	owning_module	crates/engine/src/game/library.rs (P2, new)
+planar_deck	pause	no
+planar_deck	phase	16e
+planar_deck	reachable_site_count	11
+planar_deck	reroute_site_ids	crates/engine/src/game/deck_loading.rs:552:create_planar_deck_card:mut_method:push_back
+planar_deck	reroute_site_ids	crates/engine/src/game/deck_loading.rs:557:load_shared_planar_deck:mut_method:clear
+planar_deck	reroute_site_ids	crates/engine/src/game/deck_loading.rs:966:load_deck_into_state:borrow
+planar_deck	reroute_site_ids	crates/engine/src/game/engine_resolution_choices.rs:1297:handle_resolution_choice:mut_method:retain
+planar_deck	reroute_site_ids	crates/engine/src/game/engine_resolution_choices.rs:1299:handle_resolution_choice:mut_method:insert
+planar_deck	reroute_site_ids	crates/engine/src/game/engine_resolution_choices.rs:1302:handle_resolution_choice:mut_method:push_back
+planar_deck	reroute_site_ids	crates/engine/src/game/planechase.rs:264:planeswalk:mut_method:pop_front
+planar_deck	reroute_site_ids	crates/engine/src/game/planechase.rs:305:planeswalk:mut_method:push_back
+planar_deck	reroute_site_ids	crates/engine/src/game/planechase.rs:326:reveal_starting_plane:mut_method:pop_front
+planar_deck	reroute_site_ids	crates/engine/src/game/planechase.rs:342:reveal_starting_plane:mut_method:push_back
+planar_deck	reroute_site_ids	crates/engine/src/game/planechase.rs:713:finish_player_left_game_handoff:mut_method:pop_front
+rng	authority_status	proposed_p2_seam
+rng	census_site_count	28
+rng	classification	proposed_authority
+rng	command_family	Library order/reveal/shuffle
+rng	command_scopes	Library order/reveal/shuffle	consume the recorded entropy result for a library/random command without drawing RNG during replay.
+rng	composition_policy	replace only the named ordered aggregate after checking its recorded predecessor fingerprint.
+rng	excluded_clone_site_ids	crates/engine/src/game/visibility.rs:112:filter_state_for_viewer:assign
+rng	excluded_non_gamestate_site_ids	-
+rng	final_authority	crate::game::library::apply_resolved_library_edit (P2, new)
+rng	owning_module	crates/engine/src/game/library.rs (P2, new)
+rng	pause	no
+rng	phase	16e
+rng	reachable_site_count	25
+rng	reroute_site_ids	crates/engine/src/game/ability_utils.rs:1344:random_select_targets_for_ability:borrow
+rng	reroute_site_ids	crates/engine/src/game/ability_utils.rs:1413:random_select_modal_indices:borrow
+rng	reroute_site_ids	crates/engine/src/game/ability_utils.rs:1443:random_select_modal_indices:borrow
+rng	reroute_site_ids	crates/engine/src/game/ability_utils.rs:1453:random_select_modal_indices:borrow
+rng	reroute_site_ids	crates/engine/src/game/ability_utils.rs:1457:random_select_modal_indices:borrow
+rng	reroute_site_ids	crates/engine/src/game/deck_loading.rs:1001:shuffled_entry_faces:borrow
+rng	reroute_site_ids	crates/engine/src/game/deck_loading.rs:966:load_deck_into_state:borrow
+rng	reroute_site_ids	crates/engine/src/game/deck_loading.rs:969:load_deck_into_state:borrow
+rng	reroute_site_ids	crates/engine/src/game/effects/cascade.rs:239:shuffle_to_bottom:borrow
+rng	reroute_site_ids	crates/engine/src/game/effects/change_zone.rs:1685:resolve_all:borrow
+rng	reroute_site_ids	crates/engine/src/game/effects/choose_from_zone.rs:514:resolve_random_in_chain:borrow
+rng	reroute_site_ids	crates/engine/src/game/effects/conjure.rs:366:place_conjured_in_library:borrow
+rng	reroute_site_ids	crates/engine/src/game/effects/create_token_copy_from_pool.rs:133:resolve:borrow
+rng	reroute_site_ids	crates/engine/src/game/effects/discover.rs:134:shuffle_to_bottom:borrow
+rng	reroute_site_ids	crates/engine/src/game/effects/heist.rs:112:resolve:borrow
+rng	reroute_site_ids	crates/engine/src/game/effects/put_on_top.rs:307:resolve:borrow
+rng	reroute_site_ids	crates/engine/src/game/effects/reveal_hand.rs:94:resolve:borrow
+rng	reroute_site_ids	crates/engine/src/game/effects/reveal_until.rs:569:library_bottom_requests_in_random_order:borrow
+rng	reroute_site_ids	crates/engine/src/game/effects/seek.rs:68:resolve:borrow
+scheme_deck	authority_status	proposed_p2_seam
+scheme_deck	census_site_count	7
+scheme_deck	classification	proposed_authority
+scheme_deck	command_family	Library order/reveal/shuffle
+scheme_deck	command_scopes	Library order/reveal/shuffle	exact scheme-deck pop/reorder result.
+scheme_deck	composition_policy	replace only the named ordered aggregate after checking its recorded predecessor fingerprint.
+scheme_deck	excluded_clone_site_ids	-
+scheme_deck	excluded_non_gamestate_site_ids	-
+scheme_deck	final_authority	crate::game::library::apply_resolved_library_edit (P2, new)
+scheme_deck	owning_module	crates/engine/src/game/library.rs (P2, new)
+scheme_deck	pause	no
+scheme_deck	phase	16e
+scheme_deck	reachable_site_count	6
+scheme_deck	reroute_site_ids	crates/engine/src/game/archenemy.rs:108:set_in_motion:mut_method:pop_front
+scheme_deck	reroute_site_ids	crates/engine/src/game/archenemy.rs:157:turn_face_down_to_bottom_of_scheme_deck:mut_method:push_back
+scheme_deck	reroute_site_ids	crates/engine/src/game/deck_loading.rs:580:create_scheme_deck_card:mut_method:push_back
+scheme_deck	reroute_site_ids	crates/engine/src/game/deck_loading.rs:585:load_shared_scheme_deck:mut_method:clear
+scheme_deck	reroute_site_ids	crates/engine/src/game/deck_loading.rs:969:load_deck_into_state:borrow
+scheme_deck	reroute_site_ids	crates/engine/src/game/elimination.rs:939:do_eliminate:mut_method:clear

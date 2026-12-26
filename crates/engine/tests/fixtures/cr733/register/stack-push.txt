@@ -1,0 +1,14 @@
+next_spell_announcement	authority_status	existing_to_promote
+next_spell_announcement	census_site_count	4
+next_spell_announcement	classification	proposed_authority
+next_spell_announcement	command_family	Stack push
+next_spell_announcement	command_scopes	Stack push	mint the CR 601.2a spell announcement for one spell put onto the stack.
+next_spell_announcement	composition_policy	monotonic receipt-backed allocation; replay installs the recorded announcement and never mints.
+next_spell_announcement	excluded_clone_site_ids	crates/engine/src/types/game_state.rs:28869:normalize_for_loop:assign
+next_spell_announcement	excluded_non_gamestate_site_ids	-
+next_spell_announcement	final_authority	crate::types::game_state::GameState::mint_spell_announcement
+next_spell_announcement	owning_module	crates/engine/src/types/game_state.rs
+next_spell_announcement	pause	no
+next_spell_announcement	phase	16h
+next_spell_announcement	reachable_site_count	2
+next_spell_announcement	reroute_site_ids	crates/engine/src/types/game_state.rs:27926:mint_spell_announcement:assign

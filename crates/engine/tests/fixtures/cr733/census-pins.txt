@@ -1,0 +1,13 @@
+census	base_commit	a60993aeed7dfc54700c8eda535d5a7ad7430dd1
+census	family_counts	allocator	279
+census	family_counts	event_emission	774
+census	family_counts	information	87
+census	family_counts	rng	80
+census	family_counts	write	3162
+census	gamestate_fields	310
+census	head_commit	98926482cf063eeb22ed9069eaea97cf4b3ee32e
+census	reachable_functions	13571
+census	schema	cr733-p0-census/1
+census	sha256	aa45caaa0a8cd52889e4413cadff14ba99a0aa26825d0135224254c892f44ae8
+census	site_count	4382
+schema	cr733-authority-matrix/2
