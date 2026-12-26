@@ -13900,12 +13900,12 @@ fn object_replacement_candidate_applies_on_entry_board(
     {
         return false;
     }
-    // CR 614.12: off-battlefield entering/discarded objects only apply their
-    // own self-replacement effects.
-    if is_entering
-        && !in_scanned_zone
-        && repl_def.valid_card != Some(crate::types::ability::TargetFilter::SelfRef)
-    {
+    // CR 614.12: an effect of the entering object itself applies to its entry only if it
+    // affects only that object, "as opposed to a general subset of permanents that includes
+    // it", even when the ability functions in the zone the object is leaving (Dearly Departed
+    // returned from the graveyard as a Human). Off-battlefield discarded objects likewise
+    // only apply their own self-replacement effects.
+    if is_entering && repl_def.valid_card != Some(crate::types::ability::TargetFilter::SelfRef) {
         return false;
     }
     if is_being_discarded

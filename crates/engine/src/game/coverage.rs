@@ -6423,9 +6423,10 @@ fn without_unspecified_attack_request(debug: String) -> String {
 ///
 /// Covers every parse-time semantic axis on the struct: recipient/player
 /// scope, mode, shield kind, damage source/target/combat/modification,
-/// quantity modification, destination zone, condition, redirect target, draw
-/// scope, token owner scope/redirect, mana modification/scope, additional and
-/// ensure-all token specs, counter match, and controller overrides
+/// quantity modification, destination zone, functional zones, condition,
+/// redirect target, draw scope, token owner scope/redirect, mana
+/// modification/scope, additional and ensure-all token specs, counter match,
+/// and controller overrides
 /// (`enters_under`) and expiry. Deliberately excludes runtime-only state
 /// (`execute`, `runtime_execute`, `consume_on_apply`, `is_consumed`,
 /// `source_controller`) which carries no parse-time signal of its own.
@@ -6470,6 +6471,10 @@ fn replacement_details(repl: &ReplacementDefinition) -> Vec<(String, String)> {
     }
     if let Some(zone) = &repl.destination_zone {
         d.push(("to zone".into(), fmt_zone(zone)));
+    }
+    if !repl.active_zones.is_empty() {
+        let zones: Vec<_> = repl.active_zones.iter().map(fmt_zone).collect();
+        d.push(("active in".into(), zones.join(", ")));
     }
     if let Some(cond) = &repl.condition {
         d.push(("condition".into(), format!("{cond:?}")));
@@ -19969,6 +19974,25 @@ mod tests {
                 "{label}: {named:?}"
             );
         }
+    }
+
+    /// CR 113.6b: a replacement's declared zones reach the parse details, so the card
+    /// does not read as one that works from the battlefield. One without them names none.
+    #[test]
+    fn replacement_details_name_the_declared_functional_zones() {
+        let details = |zones: Vec<Zone>| {
+            replacement_details(
+                &ReplacementDefinition::new(ReplacementEvent::ChangeZone)
+                    .destination_zone(Zone::Battlefield)
+                    .active_zones(zones),
+            )
+        };
+        assert!(details(vec![Zone::Graveyard])
+            .contains(&("active in".to_string(), "graveyard".to_string())));
+        assert_eq!(
+            details(Vec::new()),
+            [("to zone".to_string(), "battlefield".to_string())]
+        );
     }
 
     /// A token instruction's named attack destination reaches the parse

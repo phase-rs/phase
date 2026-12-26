@@ -2345,8 +2345,8 @@ enum ControllerLookup {
     /// Normal filter matching: off-stack/off-battlefield objects may need
     /// at-departure controller information for look-back effects.
     LiveOrLki,
-    /// Neither stale LKI nor departure information applies (phased-out and event-snapshot
-    /// doors).
+    /// Neither stale LKI nor departure information applies (phased-out, event-snapshot and
+    /// battlefield-entry doors).
     LiveOnly,
     /// Owner-zone matching has already substituted ownership for controller; the card is
     /// judged as a resident of its owner-scoped zone (CR 109.5).
@@ -6403,6 +6403,46 @@ fn entering_object_projection(
     state.entering_or_live_object(*object_id).cloned()
 }
 
+/// CR 614.12 + CR 110.2 + CR 110.2a: the stored card `object_id`, entering from a zone
+/// where it has no controller (CR 109.4), read under the player it enters under: the
+/// entry's controller override, else its owner. Only the controller is substituted; a
+/// continuous effect that would change its other characteristics once it is on the
+/// battlefield is not applied here.
+///
+/// `None` when the read it already gets answers that player, so an ordinary entry clones
+/// nothing, and for the two entrants whose controller is read elsewhere:
+/// * a liminal entrant, staged under its entry controller;
+/// * a permanent spell, read as staged under its live controller. The override on that route
+///   starts as the player who cast it, and CR 110.2b gives the permanent to a player who has
+///   since gained control of the spell. An as-enters choice projection
+///   (`EntryProjection::proposed`) of such a spell still reads the override.
+///   KNOWN LIMITATION (CR 616.1b + CR 616.1f): when the spell's own replacement has rewritten
+///   the override (Xantcha, Sleeper Agent), this still reads the live controller, not the
+///   player the permanent enters under.
+fn stored_entrant_under_entry_controller(
+    state: &GameState,
+    object_id: ObjectId,
+    controller_override: Option<PlayerId>,
+) -> Option<GameObject> {
+    if state.liminal_entries.contains_key(&object_id) {
+        return None;
+    }
+    let stored = state
+        .objects
+        .get(&object_id)
+        .filter(|stored| !matches!(stored.zone, Zone::Battlefield | Zone::Stack))?;
+    let entry_controller = controller_override.unwrap_or(stored.owner);
+    if stored.controller == entry_controller
+        && effective_controller(state, stored, object_id, ControllerLookup::LiveOrLki)
+            == entry_controller
+    {
+        return None;
+    }
+    let mut entrant = stored.clone();
+    entrant.controller = entry_controller;
+    Some(entrant)
+}
+
 /// CR 614.12: the entering permanent "as it would exist on the battlefield"
 /// for an entrant whose as-enters choices are made before it enters
 /// (`replacement::object_has_pre_entry_choice`), built for one consumer: the
@@ -7524,7 +7564,9 @@ pub(crate) fn matches_target_filter_on_object(
 }
 
 /// CR 614.12: match a battlefield-entry filter against `staged`, projected as it
-/// would exist on the battlefield when it has a pre-entry choice.
+/// would exist on the battlefield when it has a pre-entry choice. The caller has already
+/// set the controller `staged` is read under, so a last-known controller of the departed
+/// permanent (CR 400.7) is not consulted.
 #[allow(clippy::too_many_arguments)]
 fn entry_filter_matches_staged(
     state: &GameState,
@@ -7563,7 +7605,7 @@ fn entry_filter_matches_staged(
         ctx.stack_trigger_context,
         ctx.declared_slot_view,
         ctx.granting_object,
-        ControllerLookup::LiveOrLki,
+        ControllerLookup::LiveOnly,
         ctx.ability_targets,
         ctx.linked_pile,
         ctx.last_created_set,
@@ -7669,6 +7711,9 @@ pub fn matches_target_filter_on_battlefield_entry(
                     return projection.matches(filter, ctx);
                 }
             }
+            // CR 614.12 + CR 110.2a: a stored card is matched under the player it enters under.
+            let rescoped =
+                stored_entrant_under_entry_controller(state, *object_id, *controller_override);
             if let Some(profile) = face_down_profile {
                 // CR 708.2a + CR 708.3 + CR 708.10 + CR 614.12: an object
                 // entering face down IS the profile's body (a colorless 2/2
@@ -7677,7 +7722,9 @@ pub fn matches_target_filter_on_battlefield_entry(
                 // the face-down characteristics (CR 708.10): only its copiable
                 // underside changes, and the observable entry characteristics
                 // stay the face-down profile.
-                let Some(mut obj) = entering_object_projection(state, object_id) else {
+                let Some(mut obj) =
+                    rescoped.or_else(|| entering_object_projection(state, object_id))
+                else {
                     return false;
                 };
                 crate::game::morph::apply_face_down_creature_characteristics(&mut obj, profile);
@@ -7696,7 +7743,7 @@ pub fn matches_target_filter_on_battlefield_entry(
                     ctx.stack_trigger_context,
                     ctx.declared_slot_view,
                     ctx.granting_object,
-                    ControllerLookup::LiveOrLki,
+                    ControllerLookup::LiveOnly,
                     ctx.ability_targets,
                     ctx.linked_pile,
                     ctx.last_created_set,
@@ -7705,7 +7752,9 @@ pub fn matches_target_filter_on_battlefield_entry(
                 );
             }
             if let Some(copy) = enter_as_copy {
-                let Some(mut obj) = entering_object_projection(state, object_id) else {
+                let Some(mut obj) =
+                    rescoped.or_else(|| entering_object_projection(state, object_id))
+                else {
                     return false;
                 };
                 crate::game::effects::token::apply_copiable_values_to_liminal_object(
@@ -7743,13 +7792,36 @@ pub fn matches_target_filter_on_battlefield_entry(
                 // would exist on the battlefield.
                 entry_filter_matches_staged(
                     state,
-                    live,
+                    rescoped.as_ref().unwrap_or(live),
                     HeldObject::Live,
                     *object_id,
                     crate::types::proposed_event::EntryChoices::of(enter_with_choices),
                     *controller_override,
                     filter,
                     ctx,
+                )
+            } else if let Some(entrant) = &rescoped {
+                filter_inner_for_object(
+                    state,
+                    entrant,
+                    *object_id,
+                    filter,
+                    ctx.source_id,
+                    ctx.source_controller,
+                    ctx.ability,
+                    ctx.trigger_source,
+                    ctx.recipient_id,
+                    ctx.scoped_iteration_player,
+                    ctx.triggering_object,
+                    ctx.stack_trigger_context,
+                    ctx.declared_slot_view,
+                    ctx.granting_object,
+                    ControllerLookup::LiveOnly,
+                    ctx.ability_targets,
+                    ctx.linked_pile,
+                    ctx.last_created_set,
+                    ctx.threshold_binding,
+                    HeldObject::Live,
                 )
             } else {
                 matches_target_filter(state, *object_id, filter, ctx)
@@ -34148,6 +34220,193 @@ mod entry_projection_tests {
             EntryProjection::proposed(&state, mimic, &angel, None, &colorless).is_some(),
             "the allowlisted entrant is projected for every consumer"
         );
+    }
+
+    /// CR 614.12 + CR 110.2 + CR 110.2a: a stored card is matched under the player it
+    /// enters under, for every way it can enter: as printed, as a copy, face down, and
+    /// with an as-enters choice the projection isn't proven for. Neither the owner of a
+    /// card entering under another player nor the last-known controller of the permanent
+    /// it was (CR 400.7) decides it. A permanent spell with no as-enters choice is the
+    /// exception: its live controller does (CR 110.2b), even when its own replacement makes
+    /// it enter under another player (see `stored_entrant_under_entry_controller`).
+    #[test]
+    fn stored_entrant_is_matched_under_the_player_it_enters_under() {
+        use crate::game::printed_cards::intrinsic_copiable_values;
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::game::zones::{create_object, move_to_zone};
+        use crate::types::ability::FaceDownProfile;
+        use crate::types::identifiers::CardId;
+        use crate::types::proposed_event::CopyTokenSpec;
+
+        #[derive(Clone, Copy, Debug)]
+        enum Entrant {
+            Printed,
+            Copy,
+            FaceDown,
+            PreEntryChoice,
+        }
+        #[derive(Clone, Copy, Debug)]
+        enum Cause {
+            /// P1's card, put onto the battlefield under P0's control.
+            ControllerOverride,
+            /// P0's card, last controlled on the battlefield by P1.
+            LastKnownController,
+        }
+
+        let db = crate::test_support::shared_card_db();
+        for cause in [Cause::ControllerOverride, Cause::LastKnownController] {
+            for entrant in [
+                Entrant::Printed,
+                Entrant::Copy,
+                Entrant::FaceDown,
+                Entrant::PreEntryChoice,
+            ] {
+                let owner = match cause {
+                    Cause::ControllerOverride => P1,
+                    Cause::LastKnownController => P0,
+                };
+                let mut scenario = GameScenario::new_n_player(2, 9783);
+                let source = scenario
+                    .add_creature_to_graveyard(P0, "Dearly Departed", 5, 5)
+                    .from_oracle_text(
+                        "Flying\nAs long as this creature is in your graveyard, each Human creature you control enters with an additional +1/+1 counter on it.",
+                    )
+                    .id();
+                let copied = scenario
+                    .add_creature(P0, "Elite Vanguard", 2, 1)
+                    .with_subtypes(vec!["Human", "Soldier"])
+                    .id();
+                let card = match entrant {
+                    Entrant::PreEntryChoice => scenario.add_real_card(
+                        owner,
+                        "Greymond, Avacyn's Stalwart",
+                        Zone::Graveyard,
+                        db,
+                    ),
+                    Entrant::Printed | Entrant::Copy | Entrant::FaceDown => scenario
+                        .add_creature_to_graveyard(owner, "Elite Vanguard", 2, 1)
+                        .with_subtypes(vec!["Human", "Soldier"])
+                        .id(),
+                };
+                let mut state = scenario.state;
+                let humans = state.objects[&source].replacement_definitions.as_slice()[0]
+                    .valid_card
+                    .clone()
+                    .expect("the Human subject");
+
+                let mut event =
+                    ProposedEvent::zone_change(card, Zone::Graveyard, Zone::Battlefield, None);
+                let ProposedEvent::ZoneChange {
+                    controller_override,
+                    enter_as_copy,
+                    face_down_profile,
+                    ..
+                } = &mut event
+                else {
+                    unreachable!();
+                };
+                match cause {
+                    Cause::ControllerOverride => *controller_override = Some(P0),
+                    Cause::LastKnownController => {
+                        move_to_zone(&mut state, card, Zone::Battlefield, &mut Vec::new());
+                        let permanent = state.objects.get_mut(&card).unwrap();
+                        permanent.base_controller = Some(P1);
+                        permanent.controller = P1;
+                        move_to_zone(&mut state, card, Zone::Graveyard, &mut Vec::new());
+                        assert_eq!(state.objects[&card].controller, P0);
+                        assert_eq!(state.lki_cache[&card].controller, P1);
+                    }
+                }
+                assert_eq!(state.objects[&card].zone, Zone::Graveyard);
+
+                // A face-down 2/2 has no creature type for the Human filter to read.
+                let filter = match entrant {
+                    Entrant::Printed => humans,
+                    Entrant::Copy => {
+                        *enter_as_copy = Some(Box::new(CopyTokenSpec {
+                            blocking_attacker: None,
+                            blocking_choice: Default::default(),
+                            values: Box::new(intrinsic_copiable_values(&state.objects[&copied])),
+                            display: Default::default(),
+                            extra_keywords: vec![],
+                            additional_modifications: vec![],
+                            tapped: false,
+                            enters_attacking: false,
+                            attack_request:
+                                crate::types::proposed_event::TokenAttackRequest::Unspecified,
+                            sacrifice_at: None,
+                            source_id: card,
+                            controller: P0,
+                            donor: None,
+                            double_faced: None,
+                        }));
+                        humans
+                    }
+                    Entrant::FaceDown => {
+                        *face_down_profile = Some(Box::new(FaceDownProfile::vanilla_2_2()));
+                        TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::You))
+                    }
+                    Entrant::PreEntryChoice => {
+                        let greymond = &state.objects[&card];
+                        assert!(crate::game::replacement::object_has_pre_entry_choice(
+                            greymond
+                        ));
+                        assert!(
+                            EntryProjection::proposed(&state, greymond.clone(), &[], None, &humans)
+                                .is_none(),
+                            "reach: Greymond is matched as stored"
+                        );
+                        humans
+                    }
+                };
+                for (player, expected) in [(P0, true), (P1, false)] {
+                    assert_eq!(
+                        matches_target_filter_on_battlefield_entry(
+                            &state,
+                            &event,
+                            &filter,
+                            &FilterContext::from_source_with_controller(source, player),
+                        ),
+                        expected,
+                        "{entrant:?}, {cause:?}, {player:?}"
+                    );
+                }
+            }
+        }
+
+        // CR 110.2b: P0 cast the spell and P1 has since gained control of it.
+        let mut state = GameState::new_two_player(9783);
+        let spell = create_object(
+            &mut state,
+            CardId(1),
+            P0,
+            "Grizzly Bears".to_string(),
+            Zone::Stack,
+        );
+        let object = state.objects.get_mut(&spell).unwrap();
+        object.card_types.core_types.push(CoreType::Creature);
+        object.controller = P1;
+        let mut event = ProposedEvent::zone_change(spell, Zone::Stack, Zone::Battlefield, None);
+        if let ProposedEvent::ZoneChange {
+            controller_override,
+            ..
+        } = &mut event
+        {
+            *controller_override = Some(P0);
+        }
+        let creatures = TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::You));
+        for (player, expected) in [(P0, false), (P1, true)] {
+            assert_eq!(
+                matches_target_filter_on_battlefield_entry(
+                    &state,
+                    &event,
+                    &creatures,
+                    &FilterContext::from_source_with_controller(ObjectId(99), player),
+                ),
+                expected,
+                "{player:?}"
+            );
+        }
     }
 
     /// CR 614.12 + CR 205.3d: The entrant's Changeling CDA grants creature
