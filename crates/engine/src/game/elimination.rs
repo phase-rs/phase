@@ -1729,6 +1729,18 @@ pub(crate) fn eliminate_players(
                 }
             };
 
+        // CR 104.3a + CR 800.4a + CR 115.7d: an open choice of new targets for a
+        // spell or ability is offered again from the board the departure left,
+        // before the generic dead-actor repoint. When no legal target is left to
+        // offer the instruction ends there, and the resolution still owes its
+        // remaining instructions and its final part (CR 608.2c + CR 608.2n).
+        let retarget_choice =
+            super::effects::change_targets::reconcile_retarget_prompt_after_departure(
+                state,
+                events,
+                paused_spell.map(|(_, controller)| controller),
+            );
+
         // CR 800.4f + CR 805.6 + CR 118.12: an in-progress collective
         // tap-creatures payment is reconciled with the surviving heroes
         // (pruned session, next contributor, or explicit settlement) before
@@ -1866,20 +1878,100 @@ pub(crate) fn eliminate_players(
             }
         }
 
+        // CR 805.10b + CR 800.4a: staged shares die with their owners, and
+        // surviving shares must still be valid on the post-departure board (a
+        // stolen creature leaves with its departed owner per CR 800.4a, and
+        // targets can depart too). Reconcile on EVERY departure while the
+        // attack declaration is open — not only when the prompt holder leaves —
+        // so later merged validation can never wedge on stale ids.
+        if matches!(state.waiting_for, WaitingFor::DeclareAttackers { .. }) {
+            // CR 613.1: flush layers first so ended control-changing effects
+            // are reflected before judging surviving shares, and drop any
+            // cached attacker-target support from the pre-departure board.
+            state.cached_attack_target_support = None;
+            super::layers::flush_layers(state);
+            let departed: Vec<PlayerId> = state
+                .staged_attack_declarations
+                .keys()
+                .copied()
+                .filter(|player| !players::is_alive(state, *player))
+                .collect();
+            for player in &departed {
+                state.staged_attack_declarations.remove(player);
+            }
+            let living_team: Vec<PlayerId> = super::combat::active_attacking_team(state)
+                .into_iter()
+                .filter(|player| players::is_alive(state, *player))
+                .collect();
+            let holder = state.waiting_for.acting_player();
+            if let Err(reason) = super::combat::validate_surviving_staged_shares(state) {
+                reopen_staged_attack_declaration(state, &living_team, reason);
+            } else if !living_team.is_empty()
+                && super::combat::next_attacking_player_to_declare_attackers(state).is_none()
+            {
+                // Nobody still owes a share: complete the attack instead of
+                // re-prompting a seat that may not submit.
+                match super::engine_combat::commit_staged_attack_declaration(state, events) {
+                    Ok(waiting) => state.set_waiting_for(waiting),
+                    Err(error) => {
+                        // Unsalvageable as merged (a requirement died with the
+                        // departed): reopen so the survivors rebuild, exactly
+                        // as a failed multi-share completion does, with the
+                        // failure reason attached so the recovery is explained.
+                        let reason = match error {
+                            EngineError::InvalidAction(message) => message,
+                            other => format!("{other:?}"),
+                        };
+                        reopen_staged_attack_declaration(state, &living_team, reason);
+                    }
+                }
+            } else {
+                // The declaration is team-owned on a shared-team turn: the
+                // holder's living teammates jointly declare, so the holder's
+                // departure re-parks on the next teammate — even before the
+                // first share stages, and even down to one unstaged
+                // survivor. A holder with no living teammate owned the
+                // prompt alone, so the legacy dead-holder handling below
+                // advances past it instead of inventing a fresh
+                // declaration — a combat prompt can never be left parked
+                // outside combat.
+                let holder_has_living_teammate = holder.is_some_and(|waiting_pid| {
+                    players::teammates(state, waiting_pid)
+                        .into_iter()
+                        .any(|mate| players::is_alive(state, mate))
+                });
+                if (!state.staged_attack_declarations.is_empty()
+                    || !departed.is_empty()
+                    || holder_has_living_teammate)
+                    && (!departed.is_empty()
+                        || holder.is_some_and(|waiting_pid| !players::is_alive(state, waiting_pid)))
+                {
+                    // A share left, the holder died, or the team still owes
+                    // the declaration: re-park on the next unstaged declarer
+                    // with fresh valid ids (departed creatures excluded). A
+                    // live prompt nothing disturbed is untouched.
+                    if let Some(next) =
+                        super::combat::next_attacking_player_to_declare_attackers(state)
+                    {
+                        state.set_waiting_for(super::combat::build_declare_attackers_waiting_for(
+                            state, next,
+                        ));
+                    }
+                }
+            }
+        }
+
         if let Some(waiting_pid) = state.waiting_for.acting_player() {
             let preserve_copy = copy_recovery_unproved
                 && matches!(state.waiting_for, WaitingFor::CopyRetarget { .. });
             if !preserve_copy && !players::is_alive(state, waiting_pid) {
                 let next = players::next_player(state, waiting_pid);
                 let owed = match state.waiting_for {
-                    // CR 805.10b: the active team's attack is declared by its remaining active
-                    // player.
-                    WaitingFor::DeclareAttackers { .. }
-                        if players::teammates(state, waiting_pid)
-                            .contains(&state.active_player) =>
-                    {
-                        Some(super::combat::build_declare_attackers_waiting_for(state))
-                    }
+                    // CR 805.10b: staged shares are reconciled on every
+                    // departure above (not only a dead holder), which also
+                    // completes the attack when nobody still owes a share —
+                    // so by the time a dead holder reaches this match there
+                    // is nothing left to prune or complete here.
                     // CR 509.1 + CR 805.10d + CR 509.2a: the remaining defending players still
                     // declare blockers, and once none remains the declaration completes.
                     WaitingFor::DeclareBlockers { .. } => {
@@ -2050,6 +2142,10 @@ pub(crate) fn eliminate_players(
                     token_unless_poll,
                     super::engine_resolution_choices::DepartureSettlement::NotSettled
                 )
+                && matches!(
+                    retarget_choice,
+                    super::engine_resolution_choices::DepartureSettlement::NotSettled
+                )
                 // CR 608.2m: a surviving player still owes a poll an answer.
                 && state.pending_player_scope_unless_punishment.is_none()
                 && state.pending_player_scope_unless_payment.is_none()
@@ -2113,6 +2209,7 @@ pub(crate) fn eliminate_players(
                 staged_batch_settlement,
                 scoped_unless_poll,
                 token_unless_poll,
+                retarget_choice,
             ]
             .contains(&super::engine_resolution_choices::DepartureSettlement::Settled)
                 || super::engine::resolution_instructions_are_done(state)
@@ -2204,6 +2301,31 @@ pub(crate) fn eliminate_players(
         resume,
         looked_back,
     }
+}
+
+/// CR 800.4a + CR 805.10b: clear every staged share after a departure left
+/// them invalid or uncommittable, and re-park the declaration on the first
+/// living declarer with the failure reason attached when survivors remain.
+fn reopen_staged_attack_declaration(
+    state: &mut GameState,
+    living_team: &[PlayerId],
+    reason: String,
+) {
+    state.staged_attack_declarations.clear();
+    if living_team.is_empty() {
+        return;
+    }
+    let next = super::combat::next_attacking_player_to_declare_attackers(state)
+        .expect("a living member remains after clearing");
+    let mut waiting = super::combat::build_declare_attackers_waiting_for(state, next);
+    if let WaitingFor::DeclareAttackers {
+        reopened_reason: slot,
+        ..
+    } = &mut waiting
+    {
+        *slot = Some(reason);
+    }
+    state.set_waiting_for(waiting);
 }
 
 /// CR 800.4a + CR 613.1: a departure ends effects an open combat declaration was

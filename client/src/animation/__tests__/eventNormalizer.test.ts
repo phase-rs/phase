@@ -326,6 +326,28 @@ describe("normalizeEvents", () => {
     ]);
   });
 
+  describe("turns", () => {
+    it("lets transforms and turnings face up share one step", () => {
+      const steps = normalizeEvents([
+        { type: "Transformed", data: { object_id: 1 } },
+        { type: "TurnedFaceUp", data: { object_id: 2 } },
+        { type: "Transformed", data: { object_id: 3 } },
+      ]);
+
+      expect(steps).toHaveLength(1);
+      expect(steps[0].effects).toHaveLength(3);
+    });
+
+    it.each(["Transformed", "TurnedFaceUp"] as const)("presents ten %s events in one step", (type) => {
+      const events = Array.from({ length: 10 }, (_, id): GameEvent => ({ type, data: { object_id: id } }));
+      const steps = normalizeEvents(events);
+
+      expect(steps).toHaveLength(1);
+      expect(steps[0].effects).toHaveLength(10);
+      expect(steps[0].duration).toBe(steps[0].effects[0].duration);
+    });
+  });
+
   describe("Melded", () => {
     const melded: GameEvent = {
       type: "Melded",
@@ -378,6 +400,93 @@ describe("normalizeEvents", () => {
       ]);
       expect(steps).toHaveLength(1);
       expect(steps[0].effects.map((effect) => effect.event.type)).toEqual(["Melded"]);
+    });
+
+    describe("when the melded card is on the board before Melded is reported", () => {
+      // Mishra, Claimed by Gix melds tapped and attacking: with two attack
+      // targets the permanent is shown first and `Melded` follows the answer.
+      const pair = (merged: boolean) => buildGameState({
+        objects: buildObjectMap(
+          buildGameObject({
+            id: 10,
+            zone: "Battlefield",
+            ...(merged ? { merge_kind: "Meld" as const, merged_components: [10, 11] } : {}),
+          }),
+          buildGameObject({ id: 11, zone: "Battlefield" }),
+        ),
+        battlefield: merged ? [10] : [10, 11],
+      });
+      const exiles: GameEvent[] = meldSequence.slice(0, 2);
+      const answer: GameEvent[] = [meldSequence[2], melded];
+      const forged = (steps: ReturnType<typeof normalizeEvents>) =>
+        steps.map((step) => step.effects.map(({ event }) => event));
+
+      it("plays the forge with the update that brings the card", () => {
+        const steps = normalizeEvents(exiles, { preEventState: pair(false), postEventState: pair(true) });
+
+        expect(forged(steps)).toEqual([[melded]]);
+        expect(steps[0].duration).toBe(EVENT_DURATIONS.Melded);
+      });
+
+      it("has no step for the later report or the delayed entry", () => {
+        expect(normalizeEvents(answer, { preEventState: pair(true), postEventState: pair(true) })).toEqual([]);
+      });
+
+      it("forges once across both halves, and again when undone and remade", () => {
+        const before = buildGameState({
+          objects: buildObjectMap(
+            buildGameObject({ id: 10, zone: "Battlefield", incarnation: 1 }),
+            buildGameObject({ id: 11, zone: "Battlefield", incarnation: 1 }),
+          ),
+          battlefield: [10, 11],
+        });
+        const meldedState = (tapped: boolean) => buildGameState({
+          objects: buildObjectMap(
+            buildGameObject({
+              id: 10, zone: "Battlefield", incarnation: 2, tapped, merge_kind: "Meld", merged_components: [10, 11],
+            }),
+            // Absorbed into the melded permanent: on the battlefield, in no zone list (CR 701.42a).
+            buildGameObject({ id: 11, zone: "Battlefield", incarnation: 2 }),
+          ),
+          battlefield: [10],
+        });
+        // The pair enters tapped, before the question of what it attacks.
+        const shown = meldedState(true);
+        const answered = meldedState(true);
+        const half = (events: GameEvent[], pre: typeof before, post: typeof before) =>
+          forged(normalizeEvents(events, { preEventState: pre, postEventState: post }));
+
+        expect(half(exiles, before, shown)).toEqual([[melded]]);
+        expect(half(answer, shown, answered)).toEqual([]);
+        // The undo takes the board back to the pair, with no events.
+        expect(half([], answered, before)).toEqual([]);
+        expect(half(exiles, before, shown)).toEqual([[melded]]);
+        expect(half(answer, shown, answered)).toEqual([]);
+      });
+
+      it("leaves the moves visible when the meld is gone again, though it was there before", () => {
+        const steps = normalizeEvents(meldSequence, { preEventState: pair(true), postEventState: pair(false) });
+        const shown = steps.flatMap((step) => step.effects.map(({ event }) => event));
+
+        expect(shown).toEqual(meldSequence.slice(0, 3));
+      });
+
+      it("leaves the pair's moves visible when no meld is there afterwards", () => {
+        const steps = normalizeEvents(meldSequence, { preEventState: pair(false), postEventState: pair(false) });
+        const shown = steps.flatMap((step) => step.effects.map(({ event }) => event));
+
+        expect(shown).toEqual(meldSequence.slice(0, 3));
+      });
+
+      it("plays nothing on a reload at the question", () => {
+        expect(normalizeEvents([], { preEventState: pair(false), postEventState: pair(true) })).toEqual([]);
+      });
+
+      it("forges once when the card and its report arrive together", () => {
+        const steps = normalizeEvents(meldSequence, { preEventState: pair(false), postEventState: pair(true) });
+
+        expect(forged(steps)).toEqual([[melded]]);
+      });
     });
 
     it("still animates a component's moves that precede the meld sequence", () => {

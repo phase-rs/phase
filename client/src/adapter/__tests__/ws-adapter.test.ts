@@ -1,3 +1,4 @@
+import { paymentFrame, resolutionCases } from "./resolutionPaymentFixture";
 import type { CardPrinting } from "../types";
 import React from "react";
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
@@ -879,6 +880,41 @@ describe("WebSocketAdapter", () => {
       expect(result.events).toEqual(events);
     },
   );
+
+  it.each(resolutionCases)("submits a resolution answer once for %s %j", async (name, action) => {
+    const { wait, view, chooser } = paymentFrame(name);
+    if (chooser !== adapter.playerId) {
+      adapter.dispose();
+      adapter = new WebSocketAdapter("wss://localhost:9374/ws", "join", { main_deck: [], sideboard: [] },
+        "GAME01", undefined, undefined, undefined, { stateCodecSessionProvider: null });
+      const init = adapter.initialize();
+      ws = await completeHandshake(adapter);
+      ws.dispatchSynthetic("message", JSON.stringify({
+        type: "GameStarted", data: { state: createMockState(), your_player: chooser },
+      }));
+      await init;
+    }
+    const update = (state: unknown, derived = {}) => ws.dispatchSynthetic("message", JSON.stringify({
+      type: "StateUpdate", data: { state, derived, events: [], log_entries: [], legal_actions: [] },
+    }));
+    {
+      update({ ...createMockState(), waiting_for: wait }, { choice_presentation: view });
+      const active = await adapter.getState();
+      expect(active.waiting_for).toEqual(wait);
+      expect(adapter.playerId).toBe(chooser);
+
+      expect(active.derived?.choice_presentation).toEqual(view);
+      const snapshot = await adapter.getSnapshot();
+      expect(snapshot.state.waiting_for).toEqual(wait);
+      expect(snapshot.state.derived?.choice_presentation).toEqual(view);
+      const before = ws.send.mock.calls.length;
+      const pending = adapter.submitAction(structuredClone(action), chooser);
+      update(createMockState());
+      await pending;
+      expect(ws.send.mock.calls.slice(before).map(([frame]) => JSON.parse(frame as string)))
+        .toEqual([{ type: "Action", data: { action } }]);
+    }
+  });
 
   it.each(actionFrames.flatMap(name => kickerActions.map(action => [name, action] as const)))("submits each captured declaration once for %s %j", async (name, action) => {
     const { wait, view, interaction } = capturedDeclaration(name);
@@ -12785,7 +12821,11 @@ async function assertReceivedFoilReaders(state: GameState, fixtures: ReturnType<
       }),
     )));
     const images = () => [...container.querySelectorAll("img")];
-    await waitFor(() => expect(images().map((node) => node.getAttribute("src"))).toEqual(fixtures.map(({ url }) => url)));
+    // A cold printings catalog can take longer to resolve than the default waitFor deadline.
+    await waitFor(
+      () => expect(images().map((node) => node.getAttribute("src"))).toEqual(fixtures.map(({ url }) => url)),
+      { timeout: 5_000 },
+    );
     for (const [index, node] of images().entries()) {
       expect(node.nextElementSibling?.hasAttribute("data-card-foil") ?? false).toBe(false);
       Object.defineProperties(node, {

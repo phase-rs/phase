@@ -907,6 +907,7 @@ mod tests {
             colors: Vec::new(),
             cmc: 4,
             type_line: "Artifact Creature — Construct".to_string(),
+            land_kind: None,
             draft_effect: Some(engine::types::card::DraftEffect::AdditionalPick),
         };
         session.pools[0].push(effect_card.clone());
@@ -2106,6 +2107,7 @@ mod tests {
                     colors: Vec::new(),
                     cmc: 4,
                     type_line: "Artifact Creature — Construct".to_string(),
+                    land_kind: None,
                     draft_effect: Some(engine::types::card::DraftEffect::AdditionalPick),
                 };
             }

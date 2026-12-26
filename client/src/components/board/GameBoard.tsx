@@ -7,7 +7,11 @@ import type { MeasuredBox } from "../../hooks/useMeasuredChild.ts";
 import { type MultiplayerBoardLayout, usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
-import { usePerspectivePlayerId } from "../../hooks/usePlayerId.ts";
+import {
+  resolveDeclareAttackersOwner,
+  usePerspectivePlayerId,
+  usePlayerId,
+} from "../../hooks/usePlayerId.ts";
 import { blockingCreatures } from "../../viewmodel/combatView.ts";
 import { blockEditTargets, useBlockDraft } from "../../game/choiceDraft.ts";
 import { sortCreaturesForBlockers } from "../../viewmodel/blockerSorting.ts";
@@ -76,6 +80,7 @@ export const GameBoard = memo(function GameBoard({
   const legalActionsByObject = useGameStore((s) => s.legalActionsByObject);
   const showOwnerPrintings = usePreferencesStore((s) => s.showOwnerPrintings);
   const blockerAssignments = useUiStore((s) => s.blockerAssignments);
+  const localPlayerId = usePlayerId();
   const myId = usePerspectivePlayerId();
   const { offer: blockOffer, assignments: draftAssignments, canAct: canActForWaitingState } = useBlockDraft();
   const pendingBlocker = useUiStore((s) => (blockOffer ? s.pendingBlocker : null));
@@ -158,7 +163,22 @@ export const GameBoard = memo(function GameBoard({
     }
 
     if (waitingFor?.type === "DeclareAttackers") {
-      for (const objectId of waitingFor.data.valid_attacker_ids ?? []) {
+      // Same owner-scoped list as Attack with All (see ActionButton):
+      // the engine publishes one list per living team member, and this
+      // viewer clicks the list for the decision owner they answer for.
+      // Lookup is keyed by the authenticated local seat (`localPlayerId`),
+      // not the perspective seat (`myId`), because Mindslaver switches
+      // perspective to the controlled seat while bindings name the actor.
+      const declaringOwnerId = resolveDeclareAttackersOwner(gameState, localPlayerId);
+      const byOwner = waitingFor.data.valid_attacker_ids_by_owner;
+      const scoped =
+        declaringOwnerId != null && byOwner != null
+          ? byOwner[String(declaringOwnerId)]
+          : undefined;
+      for (const objectId of scoped ??
+        waitingFor.data.declarer_valid_attacker_ids ??
+        waitingFor.data.valid_attacker_ids ??
+        []) {
         validAttackerIds.add(objectId);
       }
     }
@@ -247,6 +267,7 @@ export const GameBoard = memo(function GameBoard({
     draftAssignments,
     gameState,
     legalActionsByObject,
+    localPlayerId,
     pendingBlocker,
     stateDisplay.priorityPauseLit,
     waitingFor,

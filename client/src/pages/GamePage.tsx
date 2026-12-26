@@ -82,6 +82,8 @@ import { audioManager } from "../audio/AudioManager.ts";
 import { useAudioContext } from "../audio/useAudioContext.ts";
 import { AnimationOverlay } from "../components/animation/AnimationOverlay.tsx";
 import { TriggerTagLayer } from "../components/animation/TriggerTagLayer.tsx";
+import { CardTurnLayer } from "../components/animation/CardTurnLayer.tsx";
+import { MeldPictureProbes } from "../components/animation/MeldPictureProbes.tsx";
 import { TargetsIllegalAnnouncer } from "../components/stack/TargetsIllegalAnnouncer.tsx";
 import { TargetsIllegalNoticeLayer } from "../components/stack/TargetsIllegalNoticeLayer.tsx";
 import { PreventionShieldLayer } from "../components/animation/PreventionShieldLayer.tsx";
@@ -143,6 +145,7 @@ import { SpliceOfferModal } from "../components/modal/SpliceOfferModal.tsx";
 import { CardChoiceModal } from "../components/modal/CardChoiceModal.tsx";
 import { retryRefusedPreviews } from "../game/previewRetry.ts";
 import { ChoiceModal } from "../components/modal/ChoiceModal.tsx";
+import { promptOccurrence } from "../viewmodel/promptOccurrence.ts";
 import { OptionalEffectModalContent } from "../components/modal/OptionalEffectModal.tsx";
 import { ResolutionOptionalPaymentModalContent } from "../components/modal/ResolutionOptionalPaymentModal.tsx";
 import { OptionalCostModalContent } from "../components/modal/OptionalCostModal.tsx";
@@ -2773,6 +2776,9 @@ function GamePageContent({
           <AnimationOverlay containerRef={containerRef} />
           {/* Committed triggered-ability tags on their battlefield sources */}
           <TriggerTagLayer />
+          {/* Transformed and turned-face-up cards turning over on the board */}
+          <CardTurnLayer />
+          <MeldPictureProbes />
           <TargetsIllegalNoticeLayer />
           <PreventionShieldLayer />
           <TargetsIllegalAnnouncer />
@@ -4838,12 +4844,6 @@ function SpellbookDraftModal() {
 
 // ── Optional Cost Choice Modal ──────────────────────────────────────────
 
-function optionalCostOccurrence(value: unknown): string | undefined {
-  if (typeof value === "string" && value.trim() && new TextEncoder().encode(value).length <= 256) {
-    return value;
-  }
-}
-
 export function OptionalCostModal() {
   const derived = useGameStore((s) => s.gameState?.derived);
   const opportunity = useGameStore((s) => s.viewerInteraction?.opportunities[0]?.interactionId);
@@ -4854,12 +4854,12 @@ export function OptionalCostModal() {
   if (waitingFor?.type !== "OptionalCostChoice") return null;
 
   // React coerces keys before the modal can reject a malformed presentation.
-  const id = optionalCostOccurrence(presentation?.interaction_id);
-  const opportunityId = optionalCostOccurrence(opportunity);
+  const id = promptOccurrence(presentation?.interaction_id);
+  const opportunityId = promptOccurrence(opportunity);
   const valid = id === presentation?.interaction_id && opportunityId === opportunity;
   return (
     <OptionalCostModalContent
-      key={id ?? opportunityId ?? optionalCostOccurrence(derived?.waiting_for_identity)}
+      key={id ?? opportunityId ?? promptOccurrence(derived?.waiting_for_identity)}
       waitingFor={waitingFor}
       presentation={valid ? presentation : undefined}
       opportunity={opportunity}

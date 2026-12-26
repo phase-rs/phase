@@ -1376,6 +1376,17 @@ impl DraftStatus {
     ];
 }
 
+/// CR 205.4c: the land classification of a resolved card (basic land, nonbasic
+/// land, or nonland), shared across drafted card instances, deck policy, and
+/// deck analysis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DraftWorkspaceLandKind {
+    Basic,
+    Nonbasic,
+    Nonland,
+}
+
 /// A single card instance in a draft pack or pool.
 /// Lightweight collation type — NOT engine CardFace.
 /// Enriched with colors/cmc/type_line for bot AI color preference (Medium+),
@@ -1399,6 +1410,12 @@ pub struct DraftCardInstance {
     /// Full type line, e.g. "Creature — Human Wizard". Populated at pack generation from set pool data.
     #[serde(default)]
     pub type_line: String,
+    /// CR 205.4c: engine-owned land classification of the card's off-stack
+    /// card type, carried on the drafted copy so P2P guests and offline
+    /// workspaces classify drafted basic lands (including importable ones such
+    /// as Barry's Land) before loading the card database.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub land_kind: Option<DraftWorkspaceLandKind>,
     /// Draft-time effect parsed from the card's Oracle text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub draft_effect: Option<DraftEffect>,

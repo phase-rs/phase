@@ -19,7 +19,9 @@
 //! # Components (W3)
 //! Positions are coupled only by what the validator evaluates across positions:
 //! CR 115.3 distinctness inside a multi-target run, and filters that read
-//! another declared slot or exclude all earlier occurrences.
+//! another declared slot or exclude all earlier occurrences. A per-player
+//! fanout also allows one target per player of its population (CR 115.7e); its
+//! positions already share one run.
 //! [`retarget_dependencies`] classifies target-dependent filter reads
 //! exhaustively; any read it does not name
 //! (`SharesQuality`, target-dependent quantities, target-relative
@@ -33,17 +35,37 @@
 //! # Solvers (W2')
 //! A pure distinctness run whose announced identities are all different is
 //! solved by bipartite matching (augmenting paths): there, W2's "no changed
-//! pair repeats an identity" equals "the final vector is all-different". Every
-//! other component (a run that already repeats an identity, a declared-slot
-//! dependency, the combined component) is solved by validator-checked
-//! depth-first search, pruned only by fixed pairs that already violate W2.
+//! pair repeats an identity" equals "the final vector is all-different". A
+//! fanout run matches positions to seats instead, which every legal final set
+//! must do, whatever else its filter reads. Every other component (a run that
+//! already repeats an identity, a declared-slot dependency, the combined
+//! component) is solved by validator-checked depth-first search, pruned only by
+//! fixed pairs that already violate W2.
+//!
+//! A fanout target kept under one seat may now belong to another player of the
+//! population, whose seat it could then be elected for. The seats can match
+//! while that object is named twice, so the validator can refuse a fanout
+//! matching. Where the positions read no other target, the search that follows
+//! offers each open one a single object per seat, or the announced objects of a
+//! seat that has no other ([`RetargetSearch::completing_candidates`]), which
+//! bounds it by the number of players rather than the number of permanents.
+//!
+//! # Prompts that ask for every position at once
+//! [`RetargetSearch::completable_pools`] narrows only the positions no other
+//! position's filter and no group restriction reads. The rest would need the
+//! depth-first search, whose cost is exponential in the number of targets.
+//! Targets the validator cannot tell apart share one answer
+//! ([`RetargetSearch::equivalent_positions`]), so a run of different targets
+//! needs the same few answers however many targets it has.
 
 use std::cell::Cell;
 
 use crate::game::ability_utils::{
-    chain_retarget_slots, declared_position_addresses, retarget_final_identities,
-    retarget_keep_is_distinct, retarget_positions_changed, SlotEnforcement,
+    chain_retarget_slots, declared_position_addresses, fanout_positions_of_bindings,
+    retarget_final_identities, retarget_keep_is_distinct, retarget_positions_changed,
+    FanoutPosition, SlotEnforcement,
 };
+use crate::game::effects::change_targets::retarget_pool_controller;
 use crate::game::engine::{validate_retarget_submission, EngineError, RetargetProposal};
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::target_occurrences::OccurrenceIdentity;
@@ -56,6 +78,7 @@ use crate::types::game_state::{
     GameState, RetargetScope, RetargetSlotAddress, StackEntry, StackEntryKind,
 };
 use crate::types::identifiers::ObjectIncarnationRef;
+use crate::types::player::PlayerId;
 
 /// What a retarget position's legality reads of the OTHER positions.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -413,10 +436,45 @@ pub(crate) type RetargetPick = Option<TargetRef>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ComponentSolver {
-    /// A pure distinctness run with all-different announced identities.
+    /// A pure distinctness run with all-different announced identities, or a
+    /// fanout run with all-different announced seats.
     Matching,
     /// Validator-checked depth-first search.
     Search,
+}
+
+/// What the positions of one run must not share in a final set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum MatchKey {
+    /// CR 115.3: one object may not be chosen twice for one instance of "target".
+    Object(OccurrenceIdentity),
+    /// A per-player fanout declares at most one target for each player, and only
+    /// the final set is judged (CR 115.7e).
+    Seat(PlayerId),
+}
+
+impl MatchKey {
+    fn collides(&self, other: &MatchKey) -> bool {
+        match (self, other) {
+            (MatchKey::Object(a), MatchKey::Object(b)) => a.same_object(b),
+            (MatchKey::Seat(a), MatchKey::Seat(b)) => a == b,
+            (MatchKey::Object(_), MatchKey::Seat(_)) | (MatchKey::Seat(_), MatchKey::Object(_)) => {
+                false
+            }
+        }
+    }
+}
+
+/// What decides whether a target completes at an interchangeable position.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TargetClass {
+    /// No position it is searched with announced it. At a fanout, each seat is
+    /// a class.
+    Free(Option<PlayerId>),
+    /// This position announced it.
+    Own,
+    /// This other position announced it, or one equivalent to it.
+    Announced(usize),
 }
 
 #[derive(Debug, Clone)]
@@ -478,6 +536,12 @@ pub(crate) struct RetargetSearch<'s> {
     legal_new_targets: Vec<TargetRef>,
     keep_is_distinct: Vec<bool>,
     runs: Vec<Option<usize>>,
+    /// The seats of each per-player fanout position; `None` for every other.
+    fanout: Vec<Option<FanoutPosition>>,
+    /// Whether the targets no position announced are interchangeable at a
+    /// position (at a fanout position, those of one seat): nothing the validator
+    /// evaluates across positions can tell them apart.
+    interchangeable: Vec<bool>,
     components: Vec<Component>,
     validator_calls: Cell<usize>,
 }
@@ -524,6 +588,13 @@ impl<'s> RetargetSearch<'s> {
             .collect();
         let keep_is_distinct = retarget_keep_is_distinct(state, pre, &slots);
         let runs: Vec<Option<usize>> = bindings.iter().map(|binding| binding.run).collect();
+        let fanout = fanout_positions_of_bindings(
+            state,
+            pre,
+            &bindings,
+            retarget_pool_controller(state, entry, pre),
+            trigger_context,
+        );
 
         // CR 115.7e: the coupling graph — runs, earlier-target exclusions,
         // and declared-slot reads.
@@ -598,6 +669,11 @@ impl<'s> RetargetSearch<'s> {
             });
             components[k].positions.push(i);
         }
+        // CR 601.2c: a group restriction ("controlled by the same player") reads
+        // every target of the chain.
+        let interchangeable = (0..n)
+            .map(|i| !dependent[i] && pre.target_constraints.is_empty())
+            .collect();
         let mut search = RetargetSearch {
             state,
             entry,
@@ -607,24 +683,32 @@ impl<'s> RetargetSearch<'s> {
             legal_new_targets,
             keep_is_distinct,
             runs,
+            fanout,
+            interchangeable,
             components,
             validator_calls: Cell::new(0),
         };
         for k in 0..search.components.len() {
             let positions = &search.components[k].positions;
             let pure_run = positions.len() > 1
-                && positions.iter().all(|&i| !dependent[i])
+                && positions
+                    .iter()
+                    .all(|&i| !dependent[i] || search.fanout[i].is_some())
                 && positions.iter().all(|&i| {
                     search.runs[i].is_some() && search.runs[i] == search.runs[positions[0]]
                 });
-            let announced: Vec<OccurrenceIdentity> = positions
+            let announced: Vec<Option<MatchKey>> = positions
                 .iter()
-                .map(|&i| search.identity(i, &None))
+                .map(|&i| search.match_key(i, &None))
                 .collect();
-            let all_different = announced
-                .iter()
-                .enumerate()
-                .all(|(a, x)| announced[..a].iter().all(|y| !x.same_object(y)));
+            let all_different = announced.iter().enumerate().all(|(a, x)| {
+                x.as_ref().is_some_and(|x| {
+                    announced[..a]
+                        .iter()
+                        .flatten()
+                        .all(|earlier| !x.collides(earlier))
+                })
+            });
             search.components[k].solver = if pure_run && all_different {
                 ComponentSolver::Matching
             } else {
@@ -678,6 +762,8 @@ impl<'s> RetargetSearch<'s> {
                     legal_new_targets,
                     keep_is_distinct: vec![!target_creature.is_current(state)],
                     runs: vec![None],
+                    fanout: vec![None],
+                    interchangeable: vec![false],
                     components: vec![Component {
                         positions: vec![0],
                         solver: ComponentSolver::Search,
@@ -795,6 +881,51 @@ impl<'s> RetargetSearch<'s> {
         out
     }
 
+    /// The picks an undecided position needs to try for a completion. At an
+    /// interchangeable position the targets of one run differ (CR 115.3), so no
+    /// more of those no position announced are needed than there are positions.
+    /// At a fanout one of them serves for its seat: another position could name
+    /// it only by filling that seat itself. Without one, each announced object
+    /// of the seat is tried, since the position that announced it may keep it.
+    fn completing_candidates(&self, position: usize) -> Vec<RetargetPick> {
+        let picks = self.candidates(position);
+        if !self.interchangeable[position] {
+            return picks;
+        }
+        let (announced, free): (Vec<_>, Vec<_>) = picks
+            .into_iter()
+            .flatten()
+            .partition(|target| self.current_targets.contains(target));
+        if self.fanout[position].is_none() {
+            return std::iter::once(None)
+                .chain(free.into_iter().take(self.len()).map(Some))
+                .chain(announced.into_iter().map(Some))
+                .collect();
+        }
+        let mut seats: Vec<MatchKey> = Vec::new();
+        let mut out = vec![None];
+        for target in free {
+            let pick = Some(target);
+            match self.match_key(position, &pick) {
+                Some(seat) if !seats.contains(&seat) => {
+                    seats.push(seat);
+                    out.push(pick);
+                }
+                Some(_) | None => {}
+            }
+        }
+        for target in announced {
+            let pick = Some(target);
+            if self
+                .match_key(position, &pick)
+                .is_some_and(|seat| !seats.contains(&seat))
+            {
+                out.push(pick);
+            }
+        }
+        out
+    }
+
     fn changed(&self, position: usize, pick: &RetargetPick) -> bool {
         retarget_positions_changed(
             self.state,
@@ -824,8 +955,21 @@ impl<'s> RetargetSearch<'s> {
         .expect("one identity per position")
     }
 
-    /// W2 (CR 115.3): whether two positions' picks are an admissible pair —
-    /// different runs, both unchanged, or different objects.
+    /// What `pick` takes from the other positions of its run; `None` for a
+    /// fanout target that belongs to no player of the population.
+    fn match_key(&self, position: usize, pick: &RetargetPick) -> Option<MatchKey> {
+        match &self.fanout[position] {
+            Some(fanout) => {
+                let new_target = pick.as_ref().filter(|_| self.changed(position, pick));
+                fanout.seat_after(new_target).map(MatchKey::Seat)
+            }
+            None => Some(MatchKey::Object(self.identity(position, pick))),
+        }
+    }
+
+    /// W2 (CR 115.3 + CR 115.7e): whether two positions' picks are an
+    /// admissible pair — different runs, both unchanged, or different objects
+    /// (for different players in a fanout).
     fn pair_admissible(
         &self,
         a: usize,
@@ -839,9 +983,16 @@ impl<'s> RetargetSearch<'s> {
         if !self.changed(a, pick_a) && !self.changed(b, pick_b) {
             return true;
         }
-        !self
+        if self
             .identity(a, pick_a)
             .same_object(&self.identity(b, pick_b))
+        {
+            return false;
+        }
+        match (self.match_key(a, pick_a), self.match_key(b, pick_b)) {
+            (Some(key_a), Some(key_b)) => !key_a.collides(&key_b),
+            (None, _) | (_, None) => false,
+        }
     }
 
     /// Validate `assignment` with every other position kept.
@@ -860,10 +1011,10 @@ impl<'s> RetargetSearch<'s> {
     ) -> Option<Vec<(usize, RetargetPick)>> {
         let component = &self.components[k];
         if component.solver == ComponentSolver::Matching {
-            // A pure distinctness run with all-different announced identities:
-            // every legal completion is an all-different matching, so a failed
-            // matching is conclusive and never escalates to search. Only a
-            // matching the validator refuses locally falls back to search.
+            // Every legal completion of such a run is an all-different
+            // matching, so a failed matching is conclusive and never escalates
+            // to search. Only a matching the validator refuses locally falls
+            // back to search.
             let assignment = self.solve_matching(&component.positions, fixed)?;
             if self.locally_accepted(&assignment) {
                 return Some(assignment);
@@ -872,38 +1023,38 @@ impl<'s> RetargetSearch<'s> {
         self.solve_search(&component.positions, fixed)
     }
 
-    /// Augmenting-path bipartite matching of positions to identities.
+    /// Augmenting-path bipartite matching of positions to their match keys.
     fn solve_matching(
         &self,
         positions: &[usize],
         fixed: &[Option<RetargetPick>],
     ) -> Option<Vec<(usize, RetargetPick)>> {
-        let options: Vec<Vec<(RetargetPick, OccurrenceIdentity)>> = positions
+        let options: Vec<Vec<(RetargetPick, MatchKey)>> = positions
             .iter()
             .map(|&position| {
                 let picks = match fixed.get(position).cloned().flatten() {
                     Some(pick) => vec![pick],
-                    None => self.candidates(position),
+                    None => self.completing_candidates(position),
                 };
                 picks
                     .into_iter()
-                    .map(|pick| {
-                        let identity = self.identity(position, &pick);
-                        (pick, identity)
+                    .filter_map(|pick| {
+                        let key = self.match_key(position, &pick)?;
+                        Some((pick, key))
                     })
                     .collect()
             })
             .collect();
-        let mut keys: Vec<OccurrenceIdentity> = Vec::new();
-        for option in options.iter().flatten() {
-            if !keys.iter().any(|key| key.same_object(&option.1)) {
-                keys.push(option.1.clone());
+        let mut keys: Vec<MatchKey> = Vec::new();
+        for (_, key) in options.iter().flatten() {
+            if !keys.iter().any(|known| known.collides(key)) {
+                keys.push(key.clone());
             }
         }
-        let key_of = |identity: &OccurrenceIdentity| {
+        let key_of = |key: &MatchKey| {
             keys.iter()
-                .position(|key| key.same_object(identity))
-                .expect("every identity has a key")
+                .position(|known| known.collides(key))
+                .expect("every option has a key")
         };
         let edges: Vec<Vec<(usize, usize)>> = options
             .iter()
@@ -911,7 +1062,7 @@ impl<'s> RetargetSearch<'s> {
                 option
                     .iter()
                     .enumerate()
-                    .map(|(choice, (_, identity))| (key_of(identity), choice))
+                    .map(|(choice, (_, key))| (key_of(key), choice))
                     .collect()
             })
             .collect();
@@ -986,7 +1137,7 @@ impl<'s> RetargetSearch<'s> {
         let Some((&position, rest)) = open.split_first() else {
             return self.locally_accepted(assignment);
         };
-        for pick in self.candidates(position) {
+        for pick in self.completing_candidates(position) {
             let admissible = assignment.iter().all(|(other, other_pick)| {
                 self.pair_admissible(position, &pick, *other, other_pick)
             });
@@ -1067,6 +1218,126 @@ impl<'s> RetargetSearch<'s> {
             }
         }
         offered
+    }
+
+    /// CR 115.7e: for each position, the targets a prompt that asks for every
+    /// position at once offers there: those some legal final set holds. A target
+    /// that needs another position to change stays on offer when it can change.
+    ///
+    /// A position whose target another one reads (Dwell on the Past: "target
+    /// player" and cards "from their graveyard") or that shares a group
+    /// restriction keeps its whole pool. Deciding those takes a search over every
+    /// combination of targets, and the reducer judges the answer.
+    pub(crate) fn completable_pools(&self) -> Vec<Vec<TargetRef>> {
+        let equivalent = self.equivalent_positions();
+        let mut known: Vec<((usize, TargetClass), bool)> = Vec::new();
+        (0..self.len())
+            .map(|position| {
+                let pool = &self.slot_pools[position];
+                if !self.interchangeable[position] {
+                    return pool.clone();
+                }
+                pool.iter()
+                    .filter(|&target| {
+                        let class = (
+                            equivalent[position],
+                            self.target_class(position, target, &equivalent),
+                        );
+                        if let Some(&(_, answer)) = known.iter().find(|(known, _)| *known == class)
+                        {
+                            return answer;
+                        }
+                        let answer = self.completable(position, target);
+                        known.push((class, answer));
+                        answer
+                    })
+                    .cloned()
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// For each position, the first one the validator cannot tell it from. In a
+    /// run of different targets with one pool, two positions can trade places
+    /// together with the targets they announced when both of those are in the
+    /// pool or neither is, both are still the announced object or neither is, and
+    /// no other position announced either. Every other position stands for itself.
+    fn equivalent_positions(&self) -> Vec<usize> {
+        let mut equivalent: Vec<usize> = (0..self.len()).collect();
+        for component in &self.components {
+            let positions = &component.positions;
+            let pool = &self.slot_pools[positions[0]];
+            let one_pool = component.solver == ComponentSolver::Matching
+                && positions.iter().all(|&position| {
+                    self.fanout[position].is_none() && self.slot_pools[position] == *pool
+                });
+            if !one_pool {
+                continue;
+            }
+            let mut kinds: Vec<((bool, bool), usize)> = Vec::new();
+            for &position in positions {
+                let announced = &self.current_targets[position];
+                let announced_once = positions
+                    .iter()
+                    .filter(|&&other| self.current_targets[other] == *announced)
+                    .count()
+                    == 1;
+                if !announced_once {
+                    continue;
+                }
+                let kind = (pool.contains(announced), self.keep_is_distinct[position]);
+                match kinds.iter().find(|(known, _)| *known == kind) {
+                    Some(&(_, first)) => equivalent[position] = first,
+                    None => kinds.push((kind, position)),
+                }
+            }
+        }
+        equivalent
+    }
+
+    fn target_class(
+        &self,
+        position: usize,
+        target: &TargetRef,
+        equivalent: &[usize],
+    ) -> TargetClass {
+        if self.current_targets[position] == *target {
+            return TargetClass::Own;
+        }
+        let announcer = self.component_of(position).and_then(|k| {
+            self.components[k]
+                .positions
+                .iter()
+                .find(|&&other| self.current_targets[other] == *target)
+        });
+        match announcer {
+            Some(&other) => TargetClass::Announced(equivalent[other]),
+            None => TargetClass::Free(
+                self.fanout[position]
+                    .as_ref()
+                    .and_then(|fanout| fanout.seat_after(Some(target))),
+            ),
+        }
+    }
+
+    fn component_of(&self, position: usize) -> Option<usize> {
+        self.components
+            .iter()
+            .position(|component| component.positions.contains(&position))
+    }
+
+    /// Whether some legal final set holds `target` at the interchangeable
+    /// `position`. Only its own component is searched: nothing the validator
+    /// evaluates joins it to the others, so they can be kept (W3).
+    fn completable(&self, position: usize, target: &TargetRef) -> bool {
+        let pick = Some(target.clone());
+        if self.locally_accepted(&[(position, pick.clone())]) {
+            return true;
+        }
+        let mut fixed: Vec<Option<RetargetPick>> = vec![None; self.len()];
+        fixed[position] = Some(pick);
+        self.component_of(position)
+            .is_some_and(|k| self.solve_component(k, &fixed).is_some())
     }
 
     /// CR 707.10c: keeping every remaining target completes.

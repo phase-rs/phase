@@ -7,6 +7,7 @@
 import type { GameEvent, GameState, ObjectId, PlayerId, TargetRef, Zone } from "../../adapter/types.ts";
 import type { BoardFlightLayer, BoardFlightMode, BoardFlightTiming } from "../boardMotion.ts";
 import type { MeldForgePiece } from "../../components/animation/MeldForgeAnimation.tsx";
+import type { TilePictureRequest } from "../cardTurn.ts";
 import type { MillCard } from "../../components/animation/MillRevealAnimation.tsx";
 import type { BatchTiming } from "../batchTiming.ts";
 import type { RGB } from "../../components/animation/particleSystem.ts";
@@ -240,6 +241,15 @@ export interface ActiveMeldForge {
   partner: MeldForgePiece;
   result: AnimationImageSnapshot | null;
   durationMs: number;
+  survivorId: ObjectId;
+  partnerId: ObjectId;
+  snapshotSeq: number;
+  signal?: AbortSignal;
+  survivorIncarnation: number | null;
+  tileFace: string | null;
+  tileRequest: TilePictureRequest | null;
+  tileSize: Size;
+  cues: ForgeCues;
 }
 
 export interface PendingDeath {
@@ -271,6 +281,25 @@ export interface MeldForgeRequest {
   partner: MeldForgePiece;
   result: AnimationImageSnapshot | null;
   durationMs: number;
+  /** The pair; the survivor's id is also the melded permanent's. */
+  survivorId: ObjectId;
+  partnerId: ObjectId;
+  /** The update that shows the melded permanent; 0 for none. */
+  snapshotSeq: number;
+  signal?: AbortSignal;
+  /** The melded permanent's incarnation after the update; `null` for none. */
+  survivorIncarnation: number | null;
+  /** The face its tile will say it painted; see `faceKey`. */
+  tileFace: string | null;
+  /** What that tile will load, to warm the cache, and the box it loads into. */
+  tileRequest: TilePictureRequest | null;
+  tileSize: Size;
+  cues: ForgeCues;
+}
+
+/** Shared by a forge and the sounds and particles scheduled beside it. */
+export interface ForgeCues {
+  cancelled: boolean;
 }
 
 export type ScreenShakeIntensity = "light" | "medium" | "heavy";

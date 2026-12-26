@@ -12085,12 +12085,9 @@ fn post_distribution_delve_exile_parks_for_a_replacement_choice() {
     }
     scenario.with_mana_pool(
         P0,
-        vec![engine::types::mana::ManaUnit::new(
-            ManaType::Red,
-            ObjectId(0),
-            false,
-            vec![],
-        )],
+        [ManaType::Red, ManaType::Colorless]
+            .map(|color| engine::types::mana::ManaUnit::new(color, ObjectId(0), false, vec![]))
+            .to_vec(),
     );
     let mut runner = scenario.build();
     let card_id = runner.state().objects[&spell].card_id;
@@ -12103,8 +12100,15 @@ fn post_distribution_delve_exile_parks_for_a_replacement_choice() {
         })
         .expect("delve spell reaches mana payment");
     runner
-        .act(GameAction::ChooseX { value: 0 })
-        .expect("announce X = 0");
+        .act(GameAction::ChooseX { value: 1 })
+        .expect("announce X = 1");
+    runner
+        .act(GameAction::ChooseTarget { target: None })
+        .expect("announce no target");
+    // A spell announced with targets is divided before payment, so only a target given to
+    // the pending cast during payment leads to the post-payment division.
+    let pending = runner.state_mut().pending_cast.as_mut();
+    pending.expect("payment window").ability.targets = vec![TargetRef::Player(P1)];
     runner
         .act(GameAction::TapForConvoke {
             object_id: fuel,
@@ -12122,7 +12126,7 @@ fn post_distribution_delve_exile_parks_for_a_replacement_choice() {
 
     let parked = runner
         .act(GameAction::DistributeAmong {
-            distribution: vec![],
+            distribution: vec![(TargetRef::Player(P1), 1)],
         })
         .expect("completing the distribution pays the delve exile")
         .waiting_for;
