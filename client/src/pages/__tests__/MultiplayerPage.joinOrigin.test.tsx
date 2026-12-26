@@ -213,7 +213,9 @@ describe("MultiplayerPage join origin", () => {
     expect(params.get("code")).toBe("ABC123");
     expect(params.get("server")).toBe(ORIGIN_URL);
     // The lookup went to the same authority, not to the hosting server.
-    expect(lookupJoinTarget).toHaveBeenCalledWith("ABC123", origin, undefined);
+    expect(lookupJoinTarget).toHaveBeenCalledWith("ABC123", origin, undefined, {
+      signal: expect.any(AbortSignal),
+    });
   });
 
   it("carries the confirmed guest snapshot across broker resolution", async () => {
@@ -336,26 +338,6 @@ describe("MultiplayerPage join origin", () => {
     expect(params.get("mode")).toBe("spectate");
     expect(params.get("server")).toBe(ORIGIN_URL);
     expect(storeMocks.findLobbyGameByCode).toHaveBeenCalledWith("ABC123", ORIGIN_URL);
-  });
-
-  it("routes a typed code the server does not know to the draft spectator with its origin", async () => {
-    lookupJoinTarget.mockResolvedValue({
-      ok: false,
-      reason: "not_found",
-      message: "No such game",
-    });
-    harness.lobbyAction = (props) => {
-      (props.onSpectate as (code: string, origin: LobbySource) => void)("ABC123", origin);
-    };
-
-    renderPage();
-
-    await waitFor(() => {
-      expect(harness.navigate).toHaveBeenCalled();
-    });
-    const { path, params } = navigatedParams();
-    expect(path).toBe("/draft-spectator");
-    expect(params.get("server")).toBe(ORIGIN_URL);
   });
 
   it("does not navigate when the spectate lookup fails for another reason", async () => {

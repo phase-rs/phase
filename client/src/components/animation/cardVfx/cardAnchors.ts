@@ -12,6 +12,7 @@ import {
   DRAWER_REORDER_BUTTON_BOX_CLASS,
   DRAWER_REORDER_STRIP_CLASS,
   drawerOrderIsEditable,
+  handOrganization,
   HAND_CARD_HEIGHT_SCALE,
   handFanGeometry,
   handFanVerticalMetrics,
@@ -835,10 +836,11 @@ function measureDrawHandPoses(ownerId: PlayerId): ReadonlyMap<ObjectId, CardPose
   const container = drawer ?? firstRendered(`[data-draw-hand="${ownerId}"]`);
   if (!container || !onScreen(container) || (!drawer && !container.hasAttribute("data-player-hand"))) return poses;
   const waiting = post.waiting_for;
-  const { handSort: sort, animationSpeedMultiplier } = usePreferencesStore.getState();
+  const { handSort, animationSpeedMultiplier } = usePreferencesStore.getState();
   // With motion on the targeted card keeps its place in the hand until the cast is confirmed.
   const stillPendingId = skipsDrawMotion() || animationSpeedMultiplier <= 0 ? stillPendingCastId(waiting) : null;
-  const filter = useUiStore.getState().handFilter;
+  const { gameMode } = useGameStore.getState();
+  const { sort, filter } = handOrganization(handSort, useUiStore.getState().handFilter, gameMode);
   const area = selectHandArea(post, actions, ownerId, stillPendingId);
   const ids = organizeCards(area.hand, post.objects, {
     sort,
@@ -852,7 +854,7 @@ function measureDrawHandPoses(ownerId: PlayerId): ReadonlyMap<ObjectId, CardPose
     let reorderStrip: HTMLElement | null = null;
     // The drawer's own lock: only this seat's cast hides its reorder strip.
     const locked = pendingCastForSeat(post, ownerId) !== null;
-    if (!locked && ids.length === player.hand.length && drawerOrderIsEditable(sort, filter, ids.length)) {
+    if (!locked && ids.length === player.hand.length && drawerOrderIsEditable(sort, filter, ids.length, gameMode)) {
       reorderStrip = document.createElement("div");
       reorderStrip.className = DRAWER_REORDER_STRIP_CLASS;
       for (let control = 0; control < 3; control++) {

@@ -172,6 +172,19 @@ afterEach(() => {
 });
 
 describe("useHandScrubPreview", () => {
+  it("skips a watched player's hidden card under the finger", () => {
+    vi.useFakeTimers();
+    render(<ScrubHarness onOpen={() => {}} />);
+    screen.getByTestId("card-11").dataset.cardBack = "true";
+    liftHeldCard(40);
+    expect(useUiStore.getState().inspectedObjectId).toBeNull();
+    expect(useUiStore.getState().mobileHandGesture).toBeNull();
+    // Its neighbour can still be held.
+    fireEvent.pointerUp(screen.getByTestId("hand"), { button: 0, clientX: 40, clientY: 10, isPrimary: true, pointerId: 8, pointerType: "touch" });
+    liftHeldCard(150, 9);
+    expect(useUiStore.getState().inspectedObjectId).toBe(12);
+  });
+
   it.each(["lost capture", "outside up", "outside cancel", "desktop viewport", "prompt change"])(
     "clears the held preview and its auto-pass hold on %s",
     (cause) => {

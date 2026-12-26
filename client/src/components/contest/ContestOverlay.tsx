@@ -12,8 +12,8 @@ import type {
 import { announcedSince, arrivedNow, type EventArrival } from "../../animation/announcedEvents.ts";
 import { handleOwnedLocalEngineFailure, isEnginePanic } from "../../game/engineRecovery.ts";
 import { playContestCue } from "../../game/contestAudio.ts";
-import { usePlayerId } from "../../hooks/usePlayerId.ts";
-import { CONTEST_RESULT_BANNER_MS, useContestStore } from "../../stores/contestStore.ts";
+import { useOwnSeat } from "../../hooks/useOwnSeat.ts";
+import { CONTEST_RESULT_BANNER_MS, useContestStore, type ContestAnnouncement } from "../../stores/contestStore.ts";
 import { currentEngineClaim, isEngineRecovering, isStateLostError } from "../../stores/engineRecoveryGate.ts";
 import {
   captureLocalMutation,
@@ -62,7 +62,7 @@ function countedClicks(
 }
 
 /** Display-only: the localized sentence for a settled contest. */
-function useResultText(result: ContestResult, me: PlayerId): string {
+function useResultText(result: ContestResult, me: PlayerId | undefined): string {
   const { t } = useTranslation("game");
   if ("Cancelled" in result) return t("physicalContest.result.cancelled");
   if (result.Outcome === "Tie") return t("physicalContest.result.tie");
@@ -72,8 +72,9 @@ function useResultText(result: ContestResult, me: PlayerId): string {
   return t("physicalContest.result.winner", { name: getOpponentDisplayName(winner) });
 }
 
-function resultCue(result: ContestResult, me: PlayerId) {
+function resultCue(result: ContestResult, me: PlayerId | undefined) {
   if ("Cancelled" in result || result.Outcome === "Tie") return "neutral" as const;
+  if (me === undefined) return "neutral" as const;
   return result.Outcome.Decided.winner === me ? ("win" as const) : ("lose" as const);
 }
 
@@ -151,7 +152,7 @@ function ContestButton({
  */
 function ContestPanel({ contest }: { contest: ContestState }) {
   const { t } = useTranslation("game");
-  const me = usePlayerId();
+  const me = useOwnSeat();
   const adapter = useGameStore((s) => s.adapter);
   const gameMode = useGameStore((s) => s.gameMode);
   const aiSeatIds = useGameStore((s) => s.aiSeatIds);
@@ -351,7 +352,7 @@ function ContestPanel({ contest }: { contest: ContestState }) {
 function ContestResultBanner() {
   const announcement = useContestStore((s) => s.announcement);
   const dismiss = useContestStore((s) => s.dismissAnnouncement);
-  const me = usePlayerId();
+  const me = useOwnSeat();
   const id = announcement?.id;
   useEffect(() => {
     if (id == null) return;
@@ -371,8 +372,8 @@ function ResultBannerBody({
   announcement,
   me,
 }: {
-  announcement: NonNullable<ReturnType<typeof useContestStore.getState>["announcement"]>;
-  me: PlayerId;
+  announcement: ContestAnnouncement;
+  me: PlayerId | undefined;
 }) {
   const text = useResultText(announcement.result, me);
   return (
