@@ -24,8 +24,10 @@ const CARD = 200;
 const PARTNER = 201;
 const RANCOR = 202;
 const BOOMERANG = 210;
-const FOREST = 300;
+const FIRST_LAND = 300;
 const TOWNSHIP = "Hanweir, the Writhing Township";
+// Battlements starts at 1, goes to exile, then returns as the Township.
+const TOWNSHIP_INCARNATION = 3;
 const TRICKSTER = "Coral Trickster";
 const ARLINN_FRONT = "Arlinn Kord";
 const ARLINN_BACK = "Arlinn, Embraced by the Moon";
@@ -72,7 +74,7 @@ const garrison = permanent(PARTNER, "Hanweir Garrison", "Creature", ["Human", "S
 });
 // The result's display identity comes from the meld layer. Neither component transforms.
 const township = (overrides: Record<string, unknown> = {}) => permanent(CARD, TOWNSHIP, "Creature", ["Eldrazi", "Ooze"], [7, 4], {
-  ...battlements, ...townshipFace, incarnation: 2, transformed: false, merge_kind: "Meld",
+  ...battlements, ...townshipFace, incarnation: TOWNSHIP_INCARNATION, tapped: false, transformed: false, merge_kind: "Meld",
   merged_components: [CARD, PARTNER], entered_battlefield_turn: 21, ...overrides,
 });
 
@@ -91,16 +93,48 @@ function faceDownTrickster(withRancor = false) {
   });
 }
 
-const lands = ["Forest", "Island", "Swamp", "Mountain", "Plains"].map((name, index) => {
-  const land = permanent(FOREST + index, name, "Land", [name], null);
-  const types = { ...land.card_types, supertypes: ["Basic"] };
-  return { ...land, card_types: types, base_card_types: types };
-});
+const basics = ["Forest", "Island", "Swamp", "Mountain"];
+const turnLands = [...basics, "Azorius Chancery"];
+// Keep five separate supporting lands in either fixture. Lotus Field ({R}{R}{R})
+// and Boros Garrison ({R}{W}) pay {3}{R}{R} while Battlements taps for its activation.
+// Island and Azorius Chancery ({W}{U}) are still untapped at Boomerang's target prompt.
+const meldLands = ["Forest", "Island", "Lotus Field", "Boros Garrison", "Azorius Chancery"];
+
+function boardLands(cards: ReturnType<typeof permanent>[]) {
+  const melded = cards.some((card) => card.name === TOWNSHIP);
+  const withBattlements = cards.some((card) => card.name === battlements.name);
+  const tapped = new Set<string>();
+  if (melded) {
+    tapped.add("Lotus Field");
+    tapped.add("Boros Garrison");
+    // Each Aura test branches from the meld without casting Boomerang first.
+    const aura = cards.find((card) => card.id === RANCOR);
+    if (aura) tapped.add("Forest");
+    if (aura?.name === "Indestructibility") {
+      tapped.add("Island");
+      tapped.add("Azorius Chancery");
+    }
+  }
+  if (cards.some((card) => card.name === TRICKSTER && !card.face_down)) tapped.add("Island");
+  if (cards.some((card) => card.name === "Ashcoat Bear")) {
+    tapped.add("Forest");
+    tapped.add("Swamp");
+  }
+  return (melded || withBattlements ? meldLands : turnLands).map((name, index) => {
+    const basic = basics.includes(name);
+    const keywords = name === "Lotus Field" ? ["Hexproof"] : [];
+    const land = permanent(FIRST_LAND + index, name, "Land", basic ? [name] : [], null, {
+      tapped: tapped.has(name), keywords, base_keywords: keywords,
+    });
+    const types = { ...land.card_types, supertypes: basic ? ["Basic"] : [] };
+    return { ...land, card_types: types, base_card_types: types };
+  });
+}
 
 /** The viewer's board; with `choosing`, they pick a target. Only a face-up Coral Trickster has its own trigger;
  *  every other pick is the viewer casting Boomerang ({U}{U} Instant, "Return target permanent to its owner's hand"). */
 function boardState(cards: ReturnType<typeof permanent>[], choosing: boolean) {
-  const objects = [...cards, ...lands];
+  const objects = [...cards, ...boardLands(cards)];
   const legal = objects.map(({ id }) => ({ Object: id }));
   const trickster = choosing ? cards.find((card) => card.name === TRICKSTER && !card.face_down) : undefined;
   const casting = choosing && !trickster;
@@ -109,6 +143,7 @@ function boardState(cards: ReturnType<typeof permanent>[], choosing: boolean) {
     zone: "Hand", entered_battlefield_turn: null, color: ["Blue"], base_color: ["Blue"],
     mana_cost: blueBlue, base_mana_cost: blueBlue,
   });
+  // Garrison moves to exile, then is absorbed without another zone change.
   const absorbed = cards.some((card) => card.name === TOWNSHIP) ? [{ ...garrison, incarnation: 2 }] : [];
   const visibleObjects = [...objects, ...absorbed, ...(casting ? [boomerang] : [])];
   const turnedFaceUp = trickster && {
@@ -233,7 +268,7 @@ async function join(page: Page, state: Record<string, unknown>, slow: string) {
   });
   const records = [
     ...Object.entries(printedRefs).map(([name, id]) => imageRecord(id, [name], [imageFace(name === slow ? slowPictureId : id)])),
-    ...["Forest", "Island", "Swamp", "Mountain", "Plains", "Boomerang"].map((name, index) => {
+    ...[...new Set([...turnLands, ...meldLands]), "Boomerang"].map((name, index) => {
       const id = `00000000-0000-4000-8000-00000000001${index}`;
       return imageRecord(id, [name], [imageFace(id)]);
     }),
@@ -285,12 +320,12 @@ async function placeOnce(page: Page, attribute: string): Promise<Box> {
 const middle = ({ x, y, width, height }: Box) => [x + width / 2, y + height / 2] as const;
 
 test("a melded permanent is clicked where it stands while its picture loads and slides in, and not where the picture is", async ({ page }) => {
-  await watchTile(page, 2);
+  await watchTile(page, TOWNSHIP_INCARNATION);
   const { deliver, picks, requests } = await join(page, boardState([battlements, garrison], false), TOWNSHIP);
 
   deliver(boardState([township()], true), [{ type: "Melded", data: { object_id: CARD, partner_id: PARTNER, controller: 0 } }]);
 
-  const tile = page.locator(`[data-permanent-card="${CARD}"][data-object-incarnation="2"]`);
+  const tile = page.locator(`[data-permanent-card="${CARD}"][data-object-incarnation="${TOWNSHIP_INCARNATION}"]`);
   const picture = tile.locator(":scope > .card-turn-copy");
   const place = await placeOnce(page, "data-tile-unpainted");
   await page.mouse.click(...middle(place));
@@ -963,9 +998,9 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
 });
 
 test("a Rancor cast while a melded permanent's picture slides in ends the slide at once and peeks out", async ({ page }) => {
-  await watchTile(page, 2);
+  await watchTile(page, TOWNSHIP_INCARNATION);
   const { deliver } = await join(page, boardState([battlements, garrison], false), TOWNSHIP);
-  deliver(boardState([township()], true), [{ type: "Melded", data: { object_id: CARD, partner_id: PARTNER, controller: 0 } }]);
+  deliver(boardState([township()], false), [{ type: "Melded", data: { object_id: CARD, partner_id: PARTNER, controller: 0 } }]);
 
   // Its picture waits its full 1.5 s, then its slide starts and watchTile holds it.
   await placeOnce(page, "data-tile-landing");
@@ -979,7 +1014,7 @@ test("a Rancor cast while a melded permanent's picture slides in ends the slide 
 });
 
 test("damage dealt while a melded permanent's picture slides in ends the slide at once", async ({ page }) => {
-  await watchTile(page, 2);
+  await watchTile(page, TOWNSHIP_INCARNATION);
   const { deliver } = await join(page, boardState([battlements, garrison], false), TOWNSHIP);
   deliver(boardState([township()], false), [{ type: "Melded", data: { object_id: CARD, partner_id: PARTNER, controller: 0 } }]);
   await placeOnce(page, "data-tile-landing");
@@ -991,7 +1026,7 @@ test("damage dealt while a melded permanent's picture slides in ends the slide a
 });
 
 test("an Aura that leaves the numbers alone peeks out while a melded permanent's picture still slides in", async ({ page }) => {
-  await watchTile(page, 2);
+  await watchTile(page, TOWNSHIP_INCARNATION);
   const { deliver } = await join(page, boardState([battlements, garrison], false), TOWNSHIP);
   deliver(boardState([township()], false), [{ type: "Melded", data: { object_id: CARD, partner_id: PARTNER, controller: 0 } }]);
   await placeOnce(page, "data-tile-landing");
