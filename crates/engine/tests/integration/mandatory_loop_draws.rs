@@ -2528,6 +2528,11 @@ fn forced_winning_loop_is_won(drive: Drive) {
         DamageCount::Partial,
         "{leg}: the repetitions that would have won were not played"
     );
+    let departures = &finished_game(won.state()).departures;
+    assert!(
+        departures.is_empty(),
+        "{leg}: nobody left, so there is no final blow: {departures:?}"
+    );
     let Some(off) = run(board, LoopDetectionMode::Off, drive, 250) else {
         return;
     };

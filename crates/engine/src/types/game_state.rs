@@ -88114,6 +88114,72 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         assert_eq!(faces(&parked), 0);
     }
 
+    /// CR 119.3 + CR 903.10a: a waiting life loss keeps the damage behind it for
+    /// the engine alone. Filtering redacts both stored copies, the proposal and
+    /// the pinned delivery boundary, and no dealer key remains on the wire.
+    #[test]
+    fn redacting_a_loss_dealer_covers_both_stored_copies() {
+        use crate::types::game_record::DamageDealer;
+
+        let dealer = DamageDealer::new(ObjectId(7), Some(3), PlayerId(0), 2)
+            .expect("reach guard: a source with an incarnation");
+        let mut parked = pending_life_gain_replacement(UnrepresentablePolicy::IgnoreImpossible);
+        parked.proposed = ProposedEvent::LifeLoss {
+            player_id: PlayerId(1),
+            amount: 2,
+            applied: HashSet::new(),
+            damage_source: DamageResultSource::default(),
+            dealer: DisplayOnly::new(Some(dealer)),
+        };
+        parked.pin_delivery_boundary();
+
+        let dealer_of = |event: &ProposedEvent| match event {
+            ProposedEvent::LifeLoss { dealer, .. } => dealer.get().is_some(),
+            other => panic!("reach guard: a life loss, got {other:?}"),
+        };
+        let boundary_event = |parked: &PendingReplacement| match parked.delivery_boundary.as_deref()
+        {
+            Some(
+                ReplacementBoundary::Event(event)
+                | ReplacementBoundary::FinalSpellMove { event, .. },
+            ) => event.clone(),
+            None => panic!("reach guard: the delivery boundary is pinned"),
+        };
+        assert!(
+            dealer_of(&parked.proposed),
+            "reach guard: the proposal carries its dealer"
+        );
+        assert!(
+            dealer_of(&boundary_event(&parked)),
+            "reach guard: the pinned boundary carries its dealer"
+        );
+        let before = serde_json::to_string(&parked).expect("serialize the parked record");
+        assert_eq!(
+            before.matches("\"dealer\"").count(),
+            2,
+            "reach guard: both copies serialize the dealer: {before}"
+        );
+
+        parked.redact_loss_dealer();
+        assert!(
+            !dealer_of(&parked.proposed),
+            "the proposal's dealer is redacted"
+        );
+        assert!(
+            !dealer_of(&boundary_event(&parked)),
+            "the pinned boundary's dealer is redacted"
+        );
+        assert!(
+            parked.delivery_boundary.is_some(),
+            "the pinned boundary is kept"
+        );
+        let after = serde_json::to_string(&parked).expect("serialize the parked record");
+        assert!(
+            !after.contains("\"dealer\""),
+            "no dealer key remains on the wire: {after}"
+        );
+    }
+
     /// Wire shape of the parked token-substitute record: it round-trips, is
     /// omitted when absent, and an older payload (no key) decodes to `None`.
     #[test]

@@ -16,6 +16,7 @@ use engine::game::game_object::{AttachTarget, DisplaySource};
 use engine::game::match_flow::{apply_trusted_match_forfeit, apply_trusted_match_settlement};
 use engine::game::merge::MergeSide;
 use engine::game::object_reads::Reader;
+use engine::game::players;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::{filter_state_for_unseated_viewer, filter_state_for_viewer};
@@ -3615,6 +3616,77 @@ fn one_attacker_names_the_final_blow_and_two_name_nobody() {
     assert_eq!(final_blow(state, P1), None);
 }
 
+/// CR 615.1 + CR 120.3a: a hit prevented completely leaves no note beside one that
+/// lands in the same combat damage step. P0 attacks P1 with Hill Giant ({3}{R}, red,
+/// 3/3) and Grizzly Bears ({1}{G}, green, 2/2). P1 activates Circle of Protection: Red
+/// ("{1}: The next time a red source of your choice would deal damage to you this
+/// turn, prevent that damage.") choosing Hill Giant, so all 3 of the Giant's damage is
+/// prevented and the Bears' 2 is dealt; the final blow names the Bears alone.
+#[test]
+fn a_prevented_hit_beside_a_landed_one_names_only_the_landed_hit() {
+    let mut scenario = duel();
+    let giant = on_board(&mut scenario, P0, "Hill Giant");
+    let bears = on_board(&mut scenario, P0, "Grizzly Bears");
+    let circle = on_board(&mut scenario, P1, "Circle of Protection: Red");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P1], 2);
+    ready(&mut runner, P1, &[WHITE]);
+    let prevention = runner.state().objects[&circle]
+        .abilities
+        .iter()
+        .position(|ability| matches!(*ability.effect, Effect::PreventDamage { .. }))
+        .expect("reach guard: Circle of Protection: Red's prevention ability");
+    let activated = runner.activate(circle, prevention).resolve();
+    let WaitingFor::DamageSourceChoice {
+        player, options, ..
+    } = activated.final_waiting_for()
+    else {
+        panic!(
+            "reach guard: the Circle asks for its source, got {:?}",
+            activated.final_waiting_for()
+        );
+    };
+    assert_eq!(*player, P1);
+    assert!(
+        options.contains(&giant),
+        "the red attacker is offered: {options:?}"
+    );
+    assert!(
+        !options.contains(&bears),
+        "the green attacker is not offered: {options:?}"
+    );
+    runner
+        .act(GameAction::ChooseDamageSource { source: giant })
+        .expect("P1 prevents Hill Giant's damage");
+    assert!(
+        runner.state().stack.is_empty(),
+        "reach guard: the Circle's ability resolves"
+    );
+    assert_eq!(runner.life(P1), 2, "reach guard: no damage yet");
+
+    attack_player(&mut runner, &[giant, bears], P1);
+    assert_over(&runner, false);
+    let state = runner.state();
+    let left = departed_player(state, P1);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    assert_eq!(left.life, Some(0));
+    assert!(
+        combat_hits_on(state, P1, giant).is_empty(),
+        "the red hit was prevented: {:?}",
+        combat_hits_on(state, P1, giant)
+    );
+    assert_eq!(combat_hits_on(state, P1, bears), [("Grizzly Bears", P0, 2)]);
+    assert!(
+        hit_amounts(state, giant, P1).is_empty(),
+        "nothing of Hill Giant's damage reached P1"
+    );
+    assert_eq!(hit_amounts(state, bears, P1), [2]);
+    assert_eq!(
+        final_blow(state, P1),
+        blow("Grizzly Bears", P0, BlowCause::Damage, 2, Some(P1))
+    );
+}
+
 /// A spell that takes a player from above the limit to it names its damage; an earlier spell is
 /// not added to it.
 #[test]
@@ -5473,6 +5545,206 @@ fn archenemy_heroes_share_the_final_blow() {
     }
     assert_eq!(combat_hits_on(state, P1, bears), [("Grizzly Bears", P0, 2)]);
     assert_eq!(combat_hits_on(state, P2, giant), [("Hill Giant", P0, 3)]);
+}
+
+/// A four-player Two-Headed Giant Commander game in P0's precombat main phase, with
+/// teams P0+P1 and P2+P3. P0's commander is Ghalta, Primal Hunger ({10}{G}{G}, color
+/// identity green: "This spell costs {X} less to cast, where X is the total power of
+/// creatures you control. / Trample"); P1's is Alena, Kessig Trapper ({4}{R}, red);
+/// P2's is Kenrith, the Returned King ({4}{W}, white-blue-black-red-green); P3's is
+/// Kess, Dissident Mage ({1}{U}{B}{R}, blue-black-red). Every library holds four basic
+/// lands inside its commander's color identity.
+fn two_headed_giant_ghalta_game() -> (GameScenario, ObjectId) {
+    let mut scenario =
+        GameScenario::new_with_format(FormatConfig::two_headed_giant_commander(), 4, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    for (seat, land) in [
+        (P0, "Forest"),
+        (P1, "Mountain"),
+        (P2, "Plains"),
+        (P3, "Mountain"),
+    ] {
+        for _ in 0..4 {
+            scenario.add_real_card(seat, land, Zone::Library, db());
+        }
+    }
+    let ghalta = commander_in_command_zone(&mut scenario, P0, "Ghalta, Primal Hunger");
+    commander_in_command_zone(&mut scenario, P1, "Alena, Kessig Trapper");
+    commander_in_command_zone(&mut scenario, P2, "Kenrith, the Returned King");
+    commander_in_command_zone(&mut scenario, P3, "Kess, Dissident Mage");
+    (scenario, ghalta)
+}
+
+/// Gives `representative`'s team priority and `mana` to `representative`. Two-Headed
+/// Giant teams share a turn, so priority parks on the team's representative and one
+/// team passes with `pass_holding_team`.
+fn ready_team(runner: &mut GameRunner, representative: PlayerId, mana: &[ManaType]) {
+    for _ in 0..4 {
+        if runner.state().waiting_for
+            == (WaitingFor::Priority {
+                player: representative,
+            })
+        {
+            break;
+        }
+        runner
+            .pass_holding_team()
+            .expect("reach guard: the holding team passes priority");
+    }
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority {
+            player: representative
+        },
+        "reach guard: {representative:?}'s team has priority"
+    );
+    for &kind in mana {
+        runner.state_mut().add_mana_to_pool(
+            representative,
+            ManaUnit::new(kind, ObjectId(0), false, vec![]),
+        );
+    }
+}
+
+/// CR 903.10a + CR 810.9a + CR 120.3a: one commander's one hit is behind both the
+/// opponents' shared life loss and P2's commander-damage loss. P2 is already at 12
+/// commander damage from Ghalta, and the opponents' shared life total is 20 (10 each).
+/// Harm's Way ({W}, "The next 2 damage that a source of your choice would deal to you
+/// and/or permanents you control this turn is dealt to any target instead."), cast by
+/// P2 and aimed at its teammate P3, sends 2 of Ghalta's 12 damage to P3: P2 takes 10
+/// (reaching 22 commander damage), P3 takes 2, and the shared total falls from 8 to
+/// -4. Both opponents leave with the same final blow: Ghalta, cause CommanderDamage,
+/// the 10 that reached P2's commander total, taken by P2; the 2 on P3 is not in it.
+#[test]
+fn one_commander_behind_a_shared_life_and_a_commander_loss_names_itself() {
+    let (mut scenario, ghalta) = two_headed_giant_ghalta_game();
+    let harms_way = in_hand(&mut scenario, P2, "Harm's Way");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P2, P3], 10);
+    assert_eq!(
+        players::team_life_total(runner.state(), P2),
+        20,
+        "reach guard: the opponents share a life total of 20"
+    );
+    cast_commander(&mut runner, ghalta, &[GREEN; 12]);
+    for player in [P2, P0] {
+        next_turn_of(&mut runner, player);
+    }
+    assert_eq!(
+        (runner.state().turn_number, runner.state().active_player),
+        (4, P0),
+        "reach guard: P0's turn 4"
+    );
+
+    attack_player(&mut runner, &[ghalta], P2);
+    let state = runner.state();
+    assert_eq!(
+        players::team_life_total(state, P2),
+        8,
+        "reach guard: the first 12 of the shared 20"
+    );
+    assert_eq!(commander_damage_on(state, P2, ghalta), 12);
+    assert_eq!(commander_damage_on(state, P3, ghalta), 0);
+    assert_eq!(
+        combat_hits_on(state, P2, ghalta),
+        [("Ghalta, Primal Hunger", P0, 12)]
+    );
+    assert!(
+        !state.players[2].is_eliminated,
+        "reach guard: P2 survives at 8 shared life and 12 commander damage"
+    );
+
+    for player in [P2, P0] {
+        next_turn_of(&mut runner, player);
+    }
+    assert_eq!(
+        (runner.state().turn_number, runner.state().active_player),
+        (6, P0),
+        "reach guard: P0's turn 6"
+    );
+    assert_eq!(
+        players::team_life_total(runner.state(), P2),
+        8,
+        "reach guard: no damage between the two attacks"
+    );
+
+    ready_team(&mut runner, P2, &[WHITE]);
+    let cast = runner.cast(harms_way).target_player(P3).commit().resolve();
+    let WaitingFor::DamageSourceChoice {
+        player, options, ..
+    } = cast.final_waiting_for()
+    else {
+        panic!(
+            "reach guard: Harm's Way asks for its source, got {:?}",
+            cast.final_waiting_for()
+        );
+    };
+    assert_eq!(*player, P2, "P2 chooses the source of its own redirection");
+    assert!(
+        options.contains(&ghalta),
+        "Ghalta is a legal redirection source: {options:?}"
+    );
+    runner
+        .act(GameAction::ChooseDamageSource { source: ghalta })
+        .expect("P2 redirects 2 of Ghalta's damage to P3");
+    assert!(
+        runner.state().stack.is_empty(),
+        "reach guard: Harm's Way resolves"
+    );
+    assert_eq!(
+        runner.state().objects[&harms_way].zone,
+        Zone::Graveyard,
+        "reach guard: Harm's Way is in the graveyard"
+    );
+
+    attack_player(&mut runner, &[ghalta], P2);
+    assert_over(&runner, false);
+    let state = runner.state();
+    assert_eq!(
+        players::team_life_total(state, P2),
+        -4,
+        "reach guard: 8 shared life minus 10 to P2 and 2 to P3"
+    );
+    assert_eq!(
+        commander_damage_on(state, P2, ghalta),
+        22,
+        "12 + 10; the redirected 2 left"
+    );
+    assert_eq!(
+        commander_damage_on(state, P3, ghalta),
+        2,
+        "the redirected 2"
+    );
+    assert_eq!(
+        combat_hits_on(state, P2, ghalta),
+        [("Ghalta, Primal Hunger", P0, 10)]
+    );
+    assert_eq!(
+        combat_hits_on(state, P3, ghalta),
+        [("Ghalta, Primal Hunger", P0, 2)]
+    );
+    let both = blow(
+        "Ghalta, Primal Hunger",
+        P0,
+        BlowCause::CommanderDamage,
+        10,
+        Some(P2),
+    );
+    for player in [P2, P3] {
+        let left = departed_player(state, player);
+        assert_eq!(
+            left.reasons,
+            BTreeSet::from([LossReason::LifeTotal, LossReason::CommanderDamage]),
+            "player {player:?}"
+        );
+        assert_eq!(left.life, Some(-4), "player {player:?}");
+        assert_eq!(left.final_blow, both, "player {player:?}");
+    }
+    assert_eq!(
+        departed_player(state, P2).commander,
+        commander_named("Ghalta, Primal Hunger", P0)
+    );
+    assert_eq!(departed_player(state, P3).commander, None);
 }
 
 /// Puts a real card into `player`'s hand in a game that is already running.
