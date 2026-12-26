@@ -4575,19 +4575,53 @@ fn build_superlative_comparison(
     StaticCondition::QuantityComparison {
         lhs: QuantityExpr::Ref { qty: lhs_qty },
         comparator,
-        rhs: QuantityExpr::Ref {
-            qty: QuantityRef::PropertyAggregate(
-                PropertyAggregate::new(
-                    aggregate,
-                    property,
-                    CardTypeSetSource::Objects {
-                        filter: aggregate_filter,
-                    },
-                )
-                .expect("object property aggregate is valid"),
-            ),
-        },
+        rhs: population_extreme(aggregate, property, aggregate_filter),
     }
+}
+
+/// CR 608.2c + CR 208.1: the greatest or least `property` among the objects matching `filter`.
+fn population_extreme(
+    aggregate: AggregateFunction,
+    property: ObjectProperty,
+    filter: TargetFilter,
+) -> QuantityExpr {
+    QuantityExpr::Ref {
+        qty: QuantityRef::PropertyAggregate(
+            PropertyAggregate::new(aggregate, property, CardTypeSetSource::Objects { filter })
+                .expect("object property aggregate is valid"),
+        ),
+    }
+}
+
+/// "no other <type> has greater|less <property>", as the comparison of the referent's own
+/// property with the group's extreme.
+///
+/// CR 608.2c + CR 109.2 + CR 208.1: the group is every such permanent on the battlefield,
+/// the referent included. That makes ties pass: the referent's value is at least the maximum
+/// (at most the minimum) exactly when no other member's value is greater (less).
+pub(crate) fn parse_no_other_has_stat(
+    input: &str,
+) -> OracleResult<'_, (ObjectProperty, Comparator, QuantityExpr)> {
+    let (rest, _) = tag("no other ").parse(input)?;
+    let (filter, remainder) = parse_type_phrase_folding(rest);
+    if matches!(filter, TargetFilter::Any) {
+        return Err(oracle_err(input));
+    }
+    let (rest, _) = preceded(opt(tag(" ")), tag("has ")).parse(remainder)?;
+    let (rest, (aggregate, comparator)) = alt((
+        value((AggregateFunction::Max, Comparator::GE), tag("greater ")),
+        value((AggregateFunction::Min, Comparator::LE), tag("less ")),
+    ))
+    .parse(rest)?;
+    let (rest, property) = parse_property_keyword(rest)?;
+    Ok((
+        rest,
+        (
+            property,
+            comparator,
+            population_extreme(aggregate, property, filter),
+        ),
+    ))
 }
 
 /// CR 608.2c: Spell-target gate "[least|greatest] <property> among <filter>"
@@ -4642,16 +4676,7 @@ pub(crate) fn parse_spell_target_has_superlative(
         AbilityCondition::QuantityCheck {
             lhs: QuantityExpr::Ref { qty: lhs_qty },
             comparator,
-            rhs: QuantityExpr::Ref {
-                qty: QuantityRef::PropertyAggregate(
-                    PropertyAggregate::new(
-                        aggregate,
-                        property,
-                        CardTypeSetSource::Objects { filter },
-                    )
-                    .expect("object property aggregate is valid"),
-                ),
-            },
+            rhs: population_extreme(aggregate, property, filter),
         },
     ))
 }
@@ -14015,6 +14040,64 @@ mod tests {
         "controlled by that player",
         "the chosen player controls",
     ];
+
+    /// "no other <type> has greater|less <stat>" over both directions and both stats.
+    #[test]
+    fn no_other_has_stat_covers_direction_and_stat() {
+        for (text, aggregate, comparator, property) in [
+            (
+                "no other creature has greater power",
+                AggregateFunction::Max,
+                Comparator::GE,
+                ObjectProperty::Power,
+            ),
+            (
+                "no other creature has less power",
+                AggregateFunction::Min,
+                Comparator::LE,
+                ObjectProperty::Power,
+            ),
+            (
+                "no other creature has greater toughness",
+                AggregateFunction::Max,
+                Comparator::GE,
+                ObjectProperty::Toughness,
+            ),
+            (
+                "no other creature has less toughness",
+                AggregateFunction::Min,
+                Comparator::LE,
+                ObjectProperty::Toughness,
+            ),
+        ] {
+            let (rest, parsed) = parse_no_other_has_stat(text).expect(text);
+            assert_eq!(rest, "", "{text}");
+            assert_eq!(
+                parsed,
+                (
+                    property,
+                    comparator,
+                    population_extreme(
+                        aggregate,
+                        property,
+                        TargetFilter::Typed(TypedFilter::creature())
+                    )
+                ),
+                "{text}"
+            );
+        }
+    }
+
+    /// An empty type and a non-stat property are not this grammar; trailing words are left
+    /// for the caller's `all_consuming` to reject.
+    #[test]
+    fn no_other_has_stat_declines_what_it_cannot_read() {
+        assert!(parse_no_other_has_stat("no other has greater power").is_err());
+        assert!(parse_no_other_has_stat("no other creature has flying").is_err());
+        let (rest, _) =
+            parse_no_other_has_stat("no other creature has greater power than it").expect("head");
+        assert_eq!(rest, " than it");
+    }
 
     /// CR 508.6: the factored pair-attack grammar accepts the "that player"
     /// subject with both "didn't"/"did not" spellings (plus the curly

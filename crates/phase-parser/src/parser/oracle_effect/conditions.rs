@@ -46,14 +46,14 @@ use crate::parser::oracle_ir::effect_chain::{
 };
 use crate::types::ability::{
     damage_replacement_source_slot_filter, effect_references_target_player,
-    effect_stack_target_declaration_matching, payer_is_declared_target, AbilityCondition,
-    AbilityDefinition, AbilityKind, AbilityUseTally, AdditionalCostOrigin, AttachCardinality,
-    AttachSelection, CastManaObjectScope, CastManaSpentMetric, CastVariantPaid, CoinFlipFilter,
-    CoinFlipResult, Comparator, ControllerRef, CostCategory, CountScope, DamageChannel,
-    DieResultFilter, DigSource, Duration, Effect, EffectOutcomeSignal, FilterProp, GuessOutcome,
-    LibraryPosition, ObjectScope, ParsedCondition, PlayerScope, PtStat, PtValueScope, QuantityExpr,
-    QuantityRef, SharedQuality, SpentColor, StaticCondition, TargetChoiceTiming, TargetFilter,
-    TargetSelectionMode, TypeFilter, TypedFilter,
+    effect_stack_target_declaration_matching, is_any_target_filter, payer_is_declared_target,
+    AbilityCondition, AbilityDefinition, AbilityKind, AbilityUseTally, AdditionalCostOrigin,
+    AttachCardinality, AttachSelection, CastManaObjectScope, CastManaSpentMetric, CastVariantPaid,
+    CoinFlipFilter, CoinFlipResult, Comparator, ControllerRef, CostCategory, CountScope,
+    DamageChannel, DieResultFilter, DigSource, Duration, Effect, EffectOutcomeSignal, FilterProp,
+    GuessOutcome, LibraryPosition, ObjectProperty, ObjectScope, ParsedCondition, PlayerScope,
+    PtStat, PtValueScope, QuantityExpr, QuantityRef, SharedQuality, SpentColor, StaticCondition,
+    TargetChoiceTiming, TargetFilter, TargetSelectionMode, TypeFilter, TypedFilter,
 };
 use crate::types::card_type::{CoreType, Supertype};
 use crate::types::counter::{CounterMatch, CounterType};
@@ -3599,7 +3599,10 @@ enum ReferentSurface {
     /// quality is a bare, optionally negated supertype adjective or an article-led type
     /// phrase; the noun's own matching axis is conjoined to it.
     PastNounQuality,
-    /// Bare possessive "its power|toughness is <threshold>".
+    /// A comparison of the gated instruction's referent's power or toughness: bare
+    /// possessive "its power|toughness is <threshold>", where the threshold is a fixed
+    /// number, `X`, or a game value ("the revealed card's power"), and
+    /// "no other <type> has greater|less power|toughness".
     ItsStat,
     /// `that spell|permanent|card` + "'s mana value was N or less|greater" / " has mana value N
     /// or less|greater". The noun names the referent (see [`ReferentNoun`]). The present-tense
@@ -3762,7 +3765,7 @@ fn parse_referent_predicate(
             let (rest, _) =
                 alt((tag("its mana value is "), tag("it has mana value "))).parse(input)?;
             let (rest, comparator, qty) =
-                parse_dynamic_mana_value_threshold(rest).ok_or_else(|| oracle_err(input))?;
+                parse_dynamic_threshold(rest).ok_or_else(|| oracle_err(input))?;
             Ok((
                 rest,
                 ReferentClause::filter(
@@ -3878,22 +3881,10 @@ fn parse_referent_predicate(
             ))
         }
         ReferentSurface::ItsStat => {
-            let (rest, stat) =
-                delimited(tag("its "), parse_reflexive_pt_stat, tag("is ")).parse(input)?;
-            let threshold = rest.trim_end_matches('.');
-            let (comparator, value) =
-                parse_comparison_suffix(threshold).ok_or_else(|| oracle_err(input))?;
-            let threshold = if tag::<_, _, OracleError<'_>>("x").parse(threshold).is_ok() {
-                QuantityExpr::Ref {
-                    qty: QuantityRef::Variable {
-                        name: "X".to_string(),
-                    },
-                }
-            } else {
-                QuantityExpr::Fixed { value }
-            };
+            let (rest, (stat, comparator, threshold)) =
+                alt((parse_its_stat_threshold, parse_no_other_stat_threshold)).parse(input)?;
             Ok((
-                "",
+                rest,
                 ReferentClause {
                     polarity: ReferentPolarity::Affirmative,
                     tense: ReferentTense::Present,
@@ -3909,6 +3900,45 @@ fn parse_referent_predicate(
     }
 }
 
+/// CR 208.1 + CR 608.2c: "its power|toughness is <threshold>". A fixed number or `X` consumes
+/// the whole clause; a game value returns its unconsumed remainder, so the caller's
+/// `all_consuming` rejects leftovers.
+fn parse_its_stat_threshold(input: &str) -> OracleResult<'_, (PtStat, Comparator, QuantityExpr)> {
+    let (rest, stat) = delimited(tag("its "), parse_reflexive_pt_stat, tag("is ")).parse(input)?;
+    let threshold = rest.trim_end_matches('.');
+    if let Some((comparator, value)) = parse_comparison_suffix(threshold) {
+        let threshold = if tag::<_, _, OracleError<'_>>("x").parse(threshold).is_ok() {
+            QuantityExpr::Ref {
+                qty: QuantityRef::Variable {
+                    name: "X".to_string(),
+                },
+            }
+        } else {
+            QuantityExpr::Fixed { value }
+        };
+        return Ok(("", (stat, comparator, threshold)));
+    }
+    let (rest, comparator, threshold) =
+        parse_dynamic_threshold(threshold).ok_or_else(|| oracle_err(input))?;
+    Ok((rest, (stat, comparator, threshold)))
+}
+
+/// CR 208.1 + CR 608.2c: "no other <type> has greater|less power|toughness" as a comparison
+/// of the referent's own stat with the group's extreme.
+fn parse_no_other_stat_threshold(
+    input: &str,
+) -> OracleResult<'_, (PtStat, Comparator, QuantityExpr)> {
+    let (rest, (property, comparator, threshold)) = nom_condition::parse_no_other_has_stat(input)?;
+    let stat = match property {
+        ObjectProperty::Power => PtStat::Power,
+        ObjectProperty::Toughness => PtStat::Toughness,
+        ObjectProperty::ManaValue | ObjectProperty::ManaSymbolCount(_) => {
+            return Err(oracle_err(input))
+        }
+    };
+    Ok((rest, (stat, comparator, threshold)))
+}
+
 /// Who a bare possessive "its <stat>" names, bound by [`bind_possessive_it`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ItsReferent {
@@ -3922,7 +3952,8 @@ enum ItsReferent {
 }
 
 /// CR 115.1 + CR 608.2c + CR 208.1: when the gated instruction declares one object target,
-/// "its" refers to that target (Ent's Fury). Otherwise the existing source vs. cost/trigger
+/// "its" refers to that target (Ent's Fury), in whatever zone the target is (Desperate Plea's
+/// creature card in a graveyard, read through [`stack_announced_roles`]). Otherwise the existing source vs. cost/trigger
 /// referent rule applies (Amalia, Lily Bowen, Tribute to the World Tree). The instruction is
 /// parsed without its condition on a throwaway context; a multi-target or non-object
 /// instruction is not enough evidence to bind the anaphor to the first target slot.
@@ -3930,6 +3961,11 @@ fn bind_possessive_it(ctx: &ParseContext, gated_instruction: &str) -> ItsReferen
     let has_single_object_target =
         effect_target_filter(gated_instruction, ctx).is_some_and(|filter| {
             !filter.is_context_ref() && super::lower::target_filter_is_single_object_target(&filter)
+        }) || stack_announced_roles(gated_instruction, ctx).is_some_and(|roles| {
+            roles.descendants.is_empty()
+                && matches!(roles.head.as_slice(), [filter]
+                if nom_condition::filter_guarantees_object_controller(filter)
+                    || (filter.names_enumerable_population() && !is_any_target_filter(filter)))
         });
     if has_single_object_target {
         ItsReferent::Target
@@ -4012,13 +4048,26 @@ fn bind_possessive_it(ctx: &ParseContext, gated_instruction: &str) -> ItsReferen
 /// condition is a quantity comparison on the source, not a predicate on a declared, event or
 /// host object); B2 — a cost-paid referent whose threshold is written "X" (Welcome to the
 /// Fold's madness clause), which keeps the quantity form with the threshold as written (the
-/// variable `X`).
+/// variable `X`). B3 — a game-value threshold is accepted only for the instruction's own
+/// declared target: a source or cost/trigger referent declines it (Shelinda, Yevon Acolyte's
+/// "that creature" is the event object, which the event-object reader owns).
 fn lower_referent_stat(
     referent: ItsReferent,
     stat: PtStat,
     comparator: Comparator,
     threshold: QuantityExpr,
 ) -> Option<AbilityCondition> {
+    let is_game_value = !matches!(
+        threshold,
+        QuantityExpr::Fixed { .. }
+            | QuantityExpr::Ref {
+                qty: QuantityRef::Variable { .. }
+            }
+    );
+    match referent {
+        ItsReferent::Source | ItsReferent::CostPaid if is_game_value => return None,
+        ItsReferent::Target | ItsReferent::Source | ItsReferent::CostPaid => {}
+    }
     let scope = match referent {
         ItsReferent::Source => ObjectScope::Source,
         ItsReferent::CostPaid if !matches!(threshold, QuantityExpr::Fixed { .. }) => {
@@ -4298,7 +4347,7 @@ fn parse_source_pt_comparison_condition_text(text: &str) -> Option<AbilityCondit
 /// "that permanent" (Shelinda, Yevon Acolyte). A clause acting on a chosen
 /// target ("return target creature to its owner's hand if its power is less
 /// than ~'s power" — Sage-Eye Avengers) declines, because there "its" is the
-/// target, not the event object.
+/// target, not the event object; [`strip_property_conditional`] reads that one.
 fn parse_event_object_pt_vs_source_condition_text(
     effect_lower: &str,
     condition_text: &str,
@@ -5407,13 +5456,13 @@ fn trailing_rider_subject(effect_text: &str, ctx: &ParseContext) -> Option<Targe
     }
 }
 
-/// CR 202.3 + CR 608.2c: "<comparator> <quantity>" tail of a dynamic mana-value
-/// threshold ("less than the sacrificed permanent's mana value"). Returns the
+/// CR 202.3 + CR 208.1 + CR 608.2c: "<comparator> <quantity>" tail of a dynamic mana-value,
+/// power or toughness threshold ("less than the sacrificed permanent's mana value"). Returns the
 /// unconsumed remainder so the leading-"if" entry point can split the guard
 /// from the effect at the comma; the suffix entry point enforces full
 /// consumption itself (`all_consuming` in `parse_trailing_referent`), so both
 /// positions share this one tail.
-fn parse_dynamic_mana_value_threshold(text: &str) -> Option<(&str, Comparator, QuantityExpr)> {
+fn parse_dynamic_threshold(text: &str) -> Option<(&str, Comparator, QuantityExpr)> {
     // No trailing-period strip: the remainder is returned to the caller, so
     // stripping here would eat the effect sentence's final period in leading
     // position (and corrupt the caller's consumed-length arithmetic). The
@@ -5431,7 +5480,15 @@ fn parse_dynamic_mana_value_threshold(text: &str) -> Option<(&str, Comparator, Q
     ))
     .parse(text)
     .ok()?;
-    let (rest, qty) = nom_quantity::parse_quantity_ref.parse(rest).ok()?;
+    let (rest, qty) = alt((
+        preceded(
+            tag::<_, _, OracleError<'_>>("the number of "),
+            nom_quantity::parse_type_count_on_battlefield_clause,
+        ),
+        nom_quantity::parse_quantity_ref,
+    ))
+    .parse(rest)
+    .ok()?;
     Some((
         rest,
         comparator,
@@ -21577,6 +21634,127 @@ mod referent_owner_tests {
                 QuantityExpr::Fixed { value: 16 }
             )),
             "Lily Bowen (boundary B1)"
+        );
+
+        // A game-value threshold on the instruction's own declared target.
+        let against = |stat, comparator, threshold| {
+            referent_condition(
+                stat_threshold_filter(stat, comparator, threshold),
+                ReferentTense::Present,
+                ObjectScope::Target,
+                None,
+            )
+        };
+        let game = |qty| QuantityExpr::Ref { qty };
+        let cost_paid_power = || {
+            game(QuantityRef::Power {
+                scope: ObjectScope::CostPaidObject,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
+            })
+        };
+        let greatest_creature_power = game(QuantityRef::PropertyAggregate(
+            crate::types::ability::PropertyAggregate::new(
+                crate::types::ability::AggregateFunction::Max,
+                ObjectProperty::Power,
+                crate::types::ability::CardTypeSetSource::Objects {
+                    filter: TargetFilter::Typed(TypedFilter::creature()),
+                },
+            )
+            .expect("object property aggregate is valid"),
+        ));
+        for (card, text, stat, comparator, threshold) in [
+            (
+                "Titan's Presence",
+                "Exile target creature if its power is less than or equal to the revealed card's power",
+                PtStat::Power,
+                Comparator::LE,
+                cost_paid_power(),
+            ),
+            (
+                "Getaway Glamer",
+                "Destroy target creature if no other creature has greater power",
+                PtStat::Power,
+                Comparator::GE,
+                greatest_creature_power,
+            ),
+            (
+                "Desperate Plea",
+                "Return target creature card from your graveyard to the battlefield if its power is less than or equal to the sacrificed creature's power",
+                PtStat::Power,
+                Comparator::LE,
+                cost_paid_power(),
+            ),
+            (
+                "Exert Influence",
+                "Gain control of target creature if its power is less than or equal to the number of colors of mana spent to cast this spell",
+                PtStat::Power,
+                Comparator::LE,
+                game(QuantityRef::ManaSpentToCast {
+                    scope: CastManaObjectScope::SelfObject,
+                    metric: CastManaSpentMetric::DistinctColors,
+                }),
+            ),
+            (
+                "Ghastly Demise",
+                "Destroy target nonblack creature if its toughness is less than or equal to the number of cards in your graveyard",
+                PtStat::Toughness,
+                Comparator::LE,
+                game(QuantityRef::GraveyardSize {
+                    player: PlayerScope::Controller,
+                }),
+            ),
+            (
+                "Unified Strike",
+                "Exile target attacking creature if its power is less than or equal to the number of Soldiers on the battlefield",
+                PtStat::Power,
+                Comparator::LE,
+                game(QuantityRef::ObjectCount {
+                    filter: TargetFilter::Typed(
+                        TypedFilter::default().subtype("Soldier".to_string()),
+                    ),
+                }),
+            ),
+            (
+                "Sage-Eye Avengers",
+                "Return target creature to its owner's hand if its power is less than this creature's power",
+                PtStat::Power,
+                Comparator::LT,
+                game(QuantityRef::Power {
+                    scope: ObjectScope::Source,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
+                }),
+            ),
+        ] {
+            let (condition, _) = strip_property_conditional(text, &target_ctx);
+            assert_eq!(
+                condition,
+                Some(against(stat, comparator, threshold)),
+                "{card}"
+            );
+        }
+    }
+
+    /// The binding of "its" for a target outside the battlefield (Desperate Plea). An
+    /// untargeted instruction announces no role and stays unstripped.
+    #[test]
+    fn property_conditional_binds_its_to_a_graveyard_card_target() {
+        let ctx = ParseContext::default();
+        let targeted = "Return target creature card from your graveyard to the battlefield if its power is less than or equal to the sacrificed creature's power";
+        let (condition, _) = strip_property_conditional(targeted, &ctx);
+        assert!(
+            matches!(
+                condition,
+                Some(AbilityCondition::TargetMatchesFilter {
+                    subject: ObjectScope::Target,
+                    ..
+                })
+            ),
+            "reach guard: {condition:?}"
+        );
+        let untargeted = "Return a creature card from your graveyard to the battlefield if its power is less than or equal to the sacrificed creature's power";
+        assert_eq!(
+            strip_property_conditional(untargeted, &ctx),
+            (None, untargeted.to_string())
         );
     }
 

@@ -11357,12 +11357,19 @@ pub(crate) fn handle_behold_for_cost(
             ));
         }
         if snapshot.is_none() {
-            let mut captured = CostPaidObjectSnapshot::capture(obj, obj.snapshot_for_mana_spent());
-            if action == BeholdCostAction::ChooseOrReveal {
+            let captured = if action == BeholdCostAction::ChooseOrReveal {
+                // CR 208.2a + CR 604.3: a revealed card's defined P/T counts in hand.
+                let view = super::quantity::hand_card_with_defined_pt(state, obj);
+                let mut captured =
+                    CostPaidObjectSnapshot::capture(&view, view.snapshot_for_mana_spent());
                 // CR 608.2h: Read a battlefield choice in its expected public
-                // zone or from its departure LKI. A hand reveal reads the snapshot.
+                // zone or from its departure LKI. A hand reveal reads live while
+                // in hand, else the snapshot.
                 captured.resolution_read_zone = Some(obj.zone);
-            }
+                captured
+            } else {
+                CostPaidObjectSnapshot::capture(obj, obj.snapshot_for_mana_spent())
+            };
             snapshot = Some(captured);
         }
         if action == BeholdCostAction::ChooseOrReveal && from_hand {
@@ -17754,10 +17761,14 @@ pub(crate) fn handle_reveal_for_cost(
         })?;
         revealed_names.push(obj.name.clone());
         if index == 0 {
-            bind_paid_cost_object(
-                &mut pending,
-                CostPaidObjectSnapshot::capture(obj, obj.snapshot_for_mana_spent()),
-            );
+            // CR 208.2a + CR 604.3: capture the revealed card's defined P/T.
+            let view = super::quantity::hand_card_with_defined_pt(state, obj);
+            let mut snapshot =
+                CostPaidObjectSnapshot::capture(&view, view.snapshot_for_mana_spent());
+            // CR 701.20a + CR 608.2h: marks the referent as revealed from hand, so
+            // resolution reads it live while it stays there.
+            snapshot.resolution_read_zone = Some(Zone::Hand);
+            bind_paid_cost_object(&mut pending, snapshot);
         }
     }
 
