@@ -218,8 +218,9 @@ function runStep(
         for (const callback of shared.scheduled.splice(0)) callback();
       }
     }
+    const atContact = outcome();
     const layerImpacts = layer?.fireImpacts() ?? 0;
-    return { before, after: outcome(), layerImpacts };
+    return { before, atContact, after: outcome(), layerImpacts };
   } finally {
     for (const element of mount.elements.values()) element.remove();
     usePreventionCues.setState({ cues: [] });
@@ -360,9 +361,11 @@ describe("an exchange whose lead was prevented in full", () => {
     // Kogla's trigger is resolving: as its source, Kogla is the half the card effects strike with.
     useGameStore.setState({ gameState: { ...pre, stack: [buildStackEntry({ source_id: kogla })] } });
     const [step] = exchangeSteps("kogla_awe_strike");
-    const { before, after, layerImpacts } = runStep("kogla_awe_strike", step!, "accept");
+    const { before, atContact, after, layerImpacts } = runStep("kogla_awe_strike", step!, "accept");
 
     expect(before).toMatchObject({ shields: [], bursts: [], numbers: [] });
+    // Still nothing when the strike is about to land, after every other callback has run.
+    expect(atContact).toMatchObject({ shields: [], bursts: [], numbers: [] });
     expect(layerImpacts).toBe(1);
     expect(after.shields).toEqual([["Grizzly Bears", 7]]);
     expect(after.bursts).toEqual([["Grizzly Bears", "Kogla, the Titan Ape", 2]]);
