@@ -746,8 +746,13 @@ fn choose_action_with_session_inner(
         // Issue #4878: total order before softmax so equal scores never depend on
         // HashSet/HashMap allocation order.
         scored.sort_by(|a, b| a.0.cmp_stable(&b.0));
-        let index = softmax_select_index_with(&scored, config.temperature, || draw.uniform(rng))?;
-        Some(ScoredPick { scored, index })
+        let sampled = softmax_select_index_with(&scored, config.temperature, || draw.uniform(rng))?;
+        let index = preferred_index(&scored, sampled, ranks_x);
+        Some(ScoredPick {
+            scored,
+            sampled,
+            index,
+        })
     };
     let prompt_answers = PromptAnswerValidation::for_chooser(config);
     let mut pick = score_and_select(prompt_answers);
@@ -757,7 +762,12 @@ fn choose_action_with_session_inner(
     }) {
         pick = score_and_select(PromptAnswerValidation::EachCandidate);
     }
-    let Some(ScoredPick { scored, index }) = pick else {
+    let Some(ScoredPick {
+        scored,
+        sampled,
+        index,
+    }) = pick
+    else {
         // No valid candidates from search — fall back to a safe escape action
         // so the game never deadlocks waiting for the AI.
         return direct(
@@ -775,16 +785,16 @@ fn choose_action_with_session_inner(
         arm_certified_pact_route(state, &chosen, ai_player, session);
     }
     emit_decision_trace(state, ai_player, config, &chosen, session);
-    let selected_index = Some(index);
     let action = Some(chosen).filter(in_contract);
     AiDecisionSelection {
         receipt: diagnostics
             .then(|| {
                 action.as_ref().map(|selected| {
-                    crate::decision_receipt::ranked_receipt(
+                    crate::decision_receipt::chooser_receipt(
                         contract,
                         &scored,
-                        selected_index,
+                        sampled,
+                        index,
                         config.temperature,
                         selected.clone(),
                     )
@@ -795,9 +805,33 @@ fn choose_action_with_session_inner(
     }
 }
 
+pub(crate) fn ranks_x(action: &GameAction) -> bool {
+    matches!(action, GameAction::ChooseX { .. })
+}
+
+/// Keep draws outside the group and tied maxima. A lower draw moves to
+/// the first highest-scored member in selector order.
+pub(crate) fn preferred_index(
+    scored: &[(GameAction, f64)],
+    sampled: usize,
+    ranks: impl Fn(&GameAction) -> bool,
+) -> usize {
+    if !ranks(&scored[sampled].0) {
+        return sampled;
+    }
+    let mut best = sampled;
+    for (index, (action, score)) in scored.iter().enumerate() {
+        if ranks(action) && *score > scored[best].1 {
+            best = index;
+        }
+    }
+    best
+}
+
 /// One selection of the chooser's scored path: the scored candidates in the
-/// selector's order and the index it selected.
+/// selector's order and the sampled and committed indices.
 struct ScoredPick {
+    sampled: usize,
     scored: Vec<(GameAction, f64)>,
     index: usize,
 }
@@ -14371,6 +14405,88 @@ mod tests {
                 held_fetch_count: 7,
                 last_held_turn: 2,
             })
+        ));
+    }
+
+    fn ballista_x_prompt() -> GameRunner {
+        let db = CardDatabase::from_integration_fixture_cached().unwrap();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        for _ in 0..4 {
+            scenario.add_real_card(P0, "Forest", Zone::Battlefield, &db);
+        }
+        let id = scenario.add_real_card(P0, "Walking Ballista", Zone::Hand, &db);
+        let mut runner = scenario.build();
+        let cast = engine::ai_support::candidate_actions(runner.state()).into_iter()
+            .find(|c| matches!(c.action, GameAction::CastSpell { object_id, payment_mode: CastPaymentMode::Auto, .. } if object_id == id))
+            .expect("issued cast");
+        runner.act(cast.action).unwrap();
+        assert!(
+            matches!(&runner.state().waiting_for, WaitingFor::ChooseXValue {
+            player: P0, min: 0, max: 2, pending_cast, ..
+        } if pending_cast.object_id == id)
+        );
+        runner
+    }
+
+    #[test]
+    fn x_preference_uses_scores_and_preserves_tied_draws() {
+        let runner = ballista_x_prompt();
+        let issued = engine::ai_support::candidate_actions(runner.state());
+        let mut scored = Vec::new();
+        for (value, score) in [(0, f64::NEG_INFINITY), (1, 3.0), (2, 1.0)] {
+            let action = GameAction::ChooseX { value };
+            assert!(issued.iter().any(|c| c.action == action) && ranks_x(&action));
+            scored.push((action, score));
+        }
+        assert!(scored[1].1 > scored[2].1 && scored[2].1 > scored[0].1);
+        assert_eq!(preferred_index(&scored, 2, ranks_x), 1);
+        assert_eq!(preferred_index(&scored[1..2], 0, ranks_x), 0);
+        scored[2].1 = scored[1].1;
+        scored.push((GameAction::PassPriority, 4.0));
+        assert!(!ranks_x(&scored[3].0));
+        assert_eq!(preferred_index(&scored, 0, ranks_x), 1);
+        assert_eq!(preferred_index(&scored, 2, ranks_x), 2);
+        assert_eq!(preferred_index(&scored, 3, ranks_x), 3);
+    }
+
+    #[test]
+    fn x_chooser_receipt_matches_funded_selection() {
+        let mut runner = ballista_x_prompt();
+        let state = runner.state();
+        let config =
+            create_config_for_players(AiDifficulty::Hard, Platform::Native, 2).into_measurement(42);
+        let contract = issue_chooser_contract(state, P0);
+        let selection = choose_action_with_session_diagnostic(
+            state,
+            &config,
+            &mut SmallRng::seed_from_u64(44),
+            &AiSession::arc_from_game(state),
+            &contract,
+        );
+        let action = selection.action.unwrap();
+        let receipt = selection.receipt.unwrap();
+        assert_eq!(receipt.selected_action, action);
+        let rows = receipt.candidates;
+        assert_eq!(rows.iter().filter(|row| row.is_selected).count(), 1);
+        assert_eq!(rows.iter().filter(|row| ranks_x(&row.action)).count(), 3);
+        let best = rows.iter().find(|row| row.is_selected).unwrap();
+        assert_eq!(best.action, action);
+        let top = best.score.unwrap();
+        assert!(rows.iter().any(|row| row.score.unwrap() < top));
+        for row in &rows {
+            let score = row.score.unwrap();
+            assert!(score <= top);
+            assert_eq!(row.weight, Some(((score - top) / config.temperature).exp()));
+            if score < top {
+                assert_eq!(row.probability, Some(0.0));
+            }
+        }
+        assert!((best.probability.unwrap() - 1.0).abs() < 1e-12);
+        runner.act(action).unwrap();
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { .. }
         ));
     }
 

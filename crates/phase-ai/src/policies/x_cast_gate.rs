@@ -9,7 +9,9 @@
 //! to 0/0 with Mirror Entity, etc. `XValuePolicy` cannot help — it only scores
 //! the `ChooseX` candidates *after* the cast is already committed.
 //!
-//! This gate rejects the pre-cast commitment when three things hold:
+//! For a creature with an X-counter entry replacement and no spell ability,
+//! forecast the zero-only cast through the first priority after it resolves.
+//! For spells with resolution effects and activations, reject when:
 //! 1. the cost carries an `{X}` mana shard,
 //! 2. `casting_costs::max_x_value` (the engine's single X-affordability
 //!    authority, CR 601.2b/f) reports the only legal X is 0, and
@@ -434,6 +436,9 @@ fn quantity_is_proven_zero_at_x_zero(expr: &QuantityExpr) -> bool {
         QuantityExpr::Ref {
             qty: QuantityRef::Variable { name },
         } => name == "X",
+        QuantityExpr::Ref {
+            qty: QuantityRef::CostXPaid,
+        } => true,
         QuantityExpr::Fixed { value } => *value == 0,
         QuantityExpr::Offset { inner, offset } => {
             *offset == 0 && quantity_is_proven_zero_at_x_zero(inner)
@@ -452,6 +457,80 @@ fn quantity_is_proven_zero_at_x_zero(expr: &QuantityExpr) -> bool {
         }
         QuantityExpr::Power { .. } | QuantityExpr::Ref { .. } => false,
     }
+}
+
+fn zero_counter_creature_reason(
+    ctx: &PolicyContext<'_>,
+    object: &GameObject,
+) -> Option<PolicyReason> {
+    use crate::manland::{pass_at_priority, settle};
+    use engine::game::engine::apply_as_current_for_simulation;
+    use engine::types::ability::TargetFilter;
+    use engine::types::counter::CounterType;
+    use engine::types::game_state::{StackEntryKind, WaitingFor};
+    use engine::types::zones::Zone;
+
+    let facts = ctx.cast_facts()?;
+    if !facts.is_creature() || !facts.immediate_etb_triggers.is_empty() {
+        return None;
+    }
+    // CR 614.1c + CR 107.3m: Self-entry counters use the spell's announced X.
+    let scales_from_zero = facts
+        .immediate_replacements
+        .iter()
+        .filter_map(|replacement| replacement.execute.as_deref())
+        .flat_map(collect_definition_effects)
+        .any(|effect| {
+            matches!(
+                effect,
+                Effect::PutCounter {
+                    counter_type: CounterType::Plus1Plus1,
+                    target: TargetFilter::SelfRef,
+                    ..
+                }
+            ) && x_reference::chosen_x_counter_count(effect)
+                .is_some_and(quantity_is_proven_zero_at_x_zero)
+        });
+    if !scales_from_zero {
+        return None;
+    }
+
+    // CR 601.2b + CR 601.2f: Only the pending announcement accounts for
+    // reductions that can make a positive X affordable.
+    let mut board = crate::planner::apply_candidate(ctx.state, ctx.candidate)?;
+    if !matches!(&board.waiting_for, WaitingFor::ChooseXValue {
+        player, min: 0, max: 0, pending_cast, ..
+    } if *player == ctx.ai_player && pending_cast.object_id == object.id)
+    {
+        return None;
+    }
+    apply_as_current_for_simulation(&mut board, GameAction::ChooseX { value: 0 }).ok()?;
+    let spell = board.stack.front()?;
+    if board.stack.len() != 1
+        || spell.source_id != object.id
+        || !matches!(spell.kind, StackEntryKind::Spell { .. })
+    {
+        return None;
+    }
+    // CR 117.4 + CR 603.3: Never pass over a different entry. A cast
+    // trigger precludes the forecast, and a death trigger stays pending.
+    let spell_id = spell.id;
+    let settled = settle(
+        board,
+        |state| {
+            matches!(state.waiting_for, WaitingFor::Priority { .. })
+                && !state.stack.iter().any(|entry| entry.id == spell_id)
+        },
+        |state| {
+            if state.stack.len() != 1 || state.stack.front()?.id != spell_id {
+                return None;
+            }
+            pass_at_priority(state)
+        },
+    )?;
+    // CR 704.3 + CR 704.5f: The engine has applied state-based actions before priority.
+    (settled.objects.get(&object.id)?.zone == Zone::Graveyard)
+        .then(|| PolicyReason::new("x_cast_zero_dies").with_fact("max_x", 0))
 }
 
 fn gate_rejects(
@@ -497,7 +576,9 @@ fn gate_rejects(
                     .abilities
                     .iter()
                     .filter(|a| a.kind == AbilityKind::Spell);
-                let ability = spell_abilities.next()?;
+                let Some(ability) = spell_abilities.next() else {
+                    return zero_counter_creature_reason(ctx, object);
+                };
                 if spell_abilities.next().is_some() {
                     return None;
                 }
@@ -1314,6 +1395,32 @@ mod tests {
     }
 
     // --- ETB-X-counter creature: object_level_x + Some(cast_facts) branch ---
+
+    #[test]
+    fn x_counter_creature_forecast_is_root_only() {
+        use engine::database::CardDatabase;
+        use engine::game::scenario::GameScenario;
+        use engine::game::scenario_db::GameScenarioDbExt;
+        use engine::types::phase::Phase;
+
+        let db = CardDatabase::from_integration_fixture_cached().unwrap();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let id = scenario.add_real_card(AI, "Walking Ballista", Zone::Hand, &db);
+        let runner = scenario.build();
+        let state = runner.state();
+        let cast = engine::ai_support::candidate_actions(state)
+            .into_iter()
+            .find(
+                |c| matches!(c.action, GameAction::CastSpell { object_id, .. } if object_id == id),
+            )
+            .expect("issued Ballista cast");
+        assert_reject(
+            &verdict_for(state, cast.clone(), SearchDepth::Root),
+            "x_cast_zero_dies",
+        );
+        assert_not_reject(&verdict_for(state, cast, SearchDepth::Lookahead));
+    }
 
     #[test]
     fn etb_x_counter_creature_max_x_zero_abstains_for_unmodeled_residual() {

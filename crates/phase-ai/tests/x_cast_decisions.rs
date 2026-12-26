@@ -6,9 +6,11 @@ use engine::game::max_x_value;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::actions::GameAction;
+use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::counter::CounterType;
-use engine::types::game_state::{CastPaymentMode, StackEntryKind, WaitingFor};
+use engine::types::game_state::{
+    AlternativeCastKeyword, CastPaymentMode, StackEntryKind, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -92,6 +94,7 @@ fn run(
     let tapped = matches!(name, "g1_tapped" | "g1_four");
     let config =
         create_config_for_players(AiDifficulty::Hard, Platform::Native, seats).into_measurement(42);
+    let mut failures = Vec::new();
     for reverse in [false, true] {
         let mut s = GameScenario::new_n_player(seats, 42);
         s.at_phase(Phase::PreCombatMain);
@@ -131,7 +134,16 @@ fn run(
         }
         let state = r.state();
         let issued = candidate_actions(state);
-        let cast=issued.iter().find(|c|matches!(c.action,GameAction::CastSpell{object_id,payment_mode:CastPaymentMode::Auto,..} if object_id==id)).expect("issued Auto cast").action.clone();
+        let cast = issued
+            .iter()
+            .find(|c| {
+                matches!(c.action, GameAction::CastSpell {
+                object_id, payment_mode: CastPaymentMode::Auto, ..
+            } if object_id == id)
+            })
+            .expect("issued Auto cast")
+            .action
+            .clone();
         if matches!(outcome, Funded) && other.is_some() {
             // CR 601.2b + CR 601.2f: Announce X before applying reductions.
             assert_eq!(
@@ -142,6 +154,18 @@ fn run(
         let choosing = matches!(outcome, Choose(_));
         let root = state.clone();
         r.act(cast.clone()).unwrap();
+        if name == "x2_hooded" {
+            // CR 702.37a: Decline morph to announce X on the face-up spell.
+            assert!(
+                matches!(r.state().waiting_for, WaitingFor::AlternativeCastChoice {
+                player: P0, object_id, keyword: AlternativeCastKeyword::FaceDown, ..
+            } if object_id == id)
+            );
+            r.act(GameAction::ChooseAlternativeCast {
+                choice: AlternativeCastDecision::Normal,
+            })
+            .unwrap();
+        }
         assert!(
             matches!(&r.state().waiting_for,WaitingFor::ChooseXValue{player:P0,min:0,max:m,pending_cast,..} if *m==max && pending_cast.object_id==id),
             "{:?}",
@@ -178,6 +202,7 @@ fn run(
         let reject = matches!(outcome, Dies | DeathTrigger);
         let mut inferior = None;
         let mut maxima = 0;
+        let mut below_maximum = None;
         for seed in 0..64 {
             let choice =
                 choose_action(decision, P0, &config, &mut SmallRng::seed_from_u64(seed)).unwrap();
@@ -192,38 +217,35 @@ fn run(
                 if choice == x_max {
                     maxima += 1;
                 } else {
+                    below_maximum.get_or_insert(seed);
+                }
+                if scores
+                    .iter()
+                    .any(|(a, v)| matches!(a, GameAction::ChooseX { .. }) && *v > score(&choice))
+                {
                     inferior.get_or_insert(seed);
                 }
-                assert!(
-                    scores
-                        .iter()
-                        .all(|(a, v)| !matches!(a, GameAction::ChooseX { .. })
-                            || *v <= score(&choice)),
-                    "{name} seed {seed} {choice:?} {scores:?}"
-                );
             } else if reject && choice == cast {
                 inferior.get_or_insert(seed);
             }
         }
-        eprintln!("{name} reverse={reverse} first unwanted seed={inferior:?} numerical maxima={maxima} scores={scores:?}");
-        r.act(x_max.clone()).unwrap();
-        check_resolution(&mut r, id, other, outcome);
-        if choosing {
-            assert!(
-                score(&x_max) > score(&zero),
-                "{name} first below max {inferior:?}"
-            );
+        eprintln!("{name} {card} {outcome:?} reverse={reverse} first inferior={inferior:?} first below maximum={below_maximum:?} numerical maxima={maxima} scores={scores:?}");
+        if !name.starts_with("x2_") {
+            r.act(x_max.clone()).unwrap();
+            check_resolution(&mut r, id, other, outcome);
+        }
+        let score_ok = if choosing {
+            score(&x_max) > score(&zero)
         } else if reject {
-            assert_eq!(
-                score(&cast),
-                f64::NEG_INFINITY,
-                "{name} first cast {inferior:?}"
-            );
-            assert_eq!(inferior, None);
+            score(&cast) == f64::NEG_INFINITY
         } else {
-            assert!(score(&cast).is_finite());
+            score(&cast).is_finite()
+        };
+        if !score_ok || inferior.is_some() {
+            failures.push((reverse, inferior, below_maximum, scores));
         }
     }
+    assert!(failures.is_empty(), "{name} {failures:?}");
 }
 
 fn check_resolution(r: &mut GameRunner, id: ObjectId, other: Option<ObjectId>, outcome: Outcome) {

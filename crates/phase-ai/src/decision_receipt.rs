@@ -151,6 +151,54 @@ pub fn ranked_receipt(
     }
 }
 
+/// Map the softmax distribution through the chooser's post-draw preference.
+/// Only maxima receive probability, so no transferred mass moves twice.
+pub(crate) fn chooser_receipt(
+    contract: &AiDecisionContract,
+    scored: &[(GameAction, f64)],
+    sampled: usize,
+    selected: usize,
+    temperature: f64,
+    selected_action: GameAction,
+) -> AiDecisionDiagnosticReceipt {
+    use crate::search::{preferred_index, ranks_x};
+
+    let mut receipt = ranked_receipt(
+        contract,
+        scored,
+        Some(selected),
+        temperature,
+        selected_action,
+    );
+    let rows = &mut receipt.candidates;
+    let drawn = rows[sampled].probability;
+    let mut redistributed = false;
+    for index in 0..rows.len() {
+        let target = preferred_index(scored, index, ranks_x);
+        if target == index {
+            continue;
+        }
+        let Some(mass) = rows[index].probability else {
+            receipt.selection_explanation =
+                "Softmax weights were degenerate. Final probabilities are unavailable.".into();
+            return receipt;
+        };
+        rows[index].probability = Some(0.0);
+        rows[target].probability = rows[target].probability.map(|p| p + mass);
+        redistributed = true;
+    }
+    if redistributed && ranks_x(&scored[sampled].0) {
+        let drawn = drawn.expect("normalized weights") * 100.0;
+        let committed = rows[selected].probability.expect("normalized weights") * 100.0;
+        let rank = rows[sampled].rank.expect("ranked sample");
+        let final_rank = rows[selected].rank.expect("ranked selection");
+        receipt.selection_explanation = format!(
+            "Softmax sampled rank {rank} ({drawn:.1}%). The highest-scored X choice at rank {final_rank} was selected ({committed:.1}% final probability)."
+        );
+    }
+    receipt
+}
+
 pub fn direct_receipt(
     contract: &AiDecisionContract,
     selected_action: GameAction,
@@ -209,6 +257,49 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    #[test]
+    fn x_receipt_moves_only_inferior_mass_to_first_maximum() {
+        let scored = [
+            (GameAction::ChooseX { value: 0 }, 0.0),
+            (GameAction::ChooseX { value: 1 }, 1.0),
+            (GameAction::ChooseX { value: 2 }, 1.0),
+            (GameAction::PassPriority, 2.0),
+        ];
+        let contract = contract(scored.iter().map(|(a, _)| a.clone()).collect());
+        let raw = ranked_receipt(&contract, &scored, Some(1), 1.0, scored[1].0.clone());
+        for (sampled, selected) in [(0, 1), (2, 2), (3, 3)] {
+            let receipt = chooser_receipt(
+                &contract,
+                &scored,
+                sampled,
+                selected,
+                1.0,
+                scored[selected].0.clone(),
+            );
+            let rows = &receipt.candidates;
+            assert!(rows[selected].is_selected);
+            assert_eq!(receipt.selected_action, rows[selected].action);
+            for (row, original) in rows.iter().zip(&raw.candidates) {
+                assert_eq!(row.weight, original.weight);
+                assert_eq!(row.rank, original.rank);
+                assert_eq!(row.score, original.score);
+                assert_eq!(row.action, original.action);
+            }
+            let p = |i: usize| raw.candidates[i].probability.unwrap();
+            assert!(p(0) > 0.0);
+            assert_eq!(rows[0].probability, Some(0.0));
+            assert_eq!(rows[1].probability, Some(p(0) + p(1)));
+            assert_eq!(rows[2].probability, Some(p(2)));
+            assert_eq!(rows[3].probability, Some(p(3)));
+            assert!((rows.iter().map(|r| r.probability.unwrap()).sum::<f64>() - 1.0).abs() < 1e-12);
+        }
+        let degenerate = chooser_receipt(&contract, &scored, 0, 1, 0.0, scored[1].0.clone());
+        assert!(degenerate
+            .candidates
+            .iter()
+            .all(|row| row.probability.is_none()));
     }
 
     #[test]
