@@ -3281,8 +3281,8 @@ impl BatchPortion {
 /// survivor is delivered and processed into its results, and the instruction's
 /// `EffectResolved` (`kind`) follows the last. When a player's answer is needed (a rider's
 /// prompt or a CR 616.1 order choice in replacement, a choice in delivery) the rest of the batch
-/// is parked as one `Effect::ResumeDamageBatch` that resumes here, so the phases keep their
-/// order through every pause.
+/// is parked as one `Effect::ResumeDamageBatch` that resumes in `run_damage_batch`, so the phases
+/// keep their order through every pause.
 ///
 /// CR 608.2c: reports who places the instruction's tail (`DamageTail`): the park decides it,
 /// and completion leaves it to the chain.
