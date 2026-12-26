@@ -12,9 +12,16 @@ vi.mock("../../dispatch", () => ({
   dispatchResolveAll: (...args: unknown[]) => dispatchResolveAll(...args),
 }));
 
-vi.mock("../../../hooks/usePlayerId", () => ({
-  getPlayerId: () => 0,
-}));
+vi.mock("../../../hooks/usePlayerId", async (importOriginal) => {
+  // Spread the real module so pure helpers added later (e.g.
+  // resolveDeclareAttackersOwner, consumed by the attacker controls) keep
+  // working; only the seat read stays mocked.
+  const actual = await importOriginal<typeof import("../../../hooks/usePlayerId")>();
+  return {
+    ...actual,
+    getPlayerId: () => 0,
+  };
+});
 
 let storeState: {
   waitingFor: WaitingFor | null;

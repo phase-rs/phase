@@ -625,6 +625,20 @@ fn a_remaining_teammate_is_the_active_player() {
         }
         engine::game::engine::apply(runner.state_mut(), declarer, declaration)
             .expect("the active player declares");
+        // CR 805.10b: the declarer's share may be partial, so teammates are
+        // prompted in turn — stage empty shares until the merged declaration
+        // commits and combat proceeds.
+        for _ in 0..16 {
+            if !matches!(
+                runner.state().waiting_for,
+                WaitingFor::DeclareAttackers { .. }
+            ) {
+                break;
+            }
+            runner
+                .declare_attackers(&[])
+                .expect("teammate stages an empty share");
+        }
         walk(&mut runner, |state| state.turn_number == 2);
         assert_eq!(runner.state().players[0].life, 38);
         assert_eq!(
@@ -694,7 +708,10 @@ fn the_remaining_horde_seat_is_the_active_player() {
                     valid_attacker_ids,
                     ..
                 } => {
-                    declared = Some((player, valid_attacker_ids));
+                    // Record the initial declarer and eligible attackers before any handoff.
+                    if declared.is_none() {
+                        declared = Some((player, valid_attacker_ids));
+                    }
                     runner
                         .act(GameAction::DeclareAttackers {
                             attacks: vec![],

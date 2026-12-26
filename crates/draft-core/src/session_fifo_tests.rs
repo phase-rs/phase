@@ -25,6 +25,7 @@ impl PackSource for Source {
                     colors: vec![],
                     cmc: 0,
                     type_line: "Artifact".into(),
+                    land_kind: None,
                     draft_effect: (self.effect_seat == Some(seat) && i == 0)
                         .then_some(DraftEffect::AdditionalPick),
                 })
@@ -53,6 +54,7 @@ impl PackSource for MixedRoundSource {
                     colors: vec![],
                     cmc: 0,
                     type_line: "Artifact".into(),
+                    land_kind: None,
                     draft_effect: None,
                 })
                 .collect(),
@@ -80,6 +82,7 @@ impl PackSource for UnequalChaosSource {
                     colors: vec![],
                     cmc: 0,
                     type_line: "Artifact".into(),
+                    land_kind: None,
                     draft_effect: None,
                 })
                 .collect(),
@@ -5208,6 +5211,7 @@ fn fifo_commander_draft_effect_takes_the_step_plus_one_card() {
                         colors: vec![],
                         cmc: 0,
                         type_line: "Artifact".into(),
+                        land_kind: None,
                         draft_effect: (seat == 1 && index == 0)
                             .then_some(DraftEffect::AdditionalPick),
                     })
@@ -6783,6 +6787,7 @@ fn exact_partition_keeps_virtual_forest_and_binds_outside_gyruda() {
                         "Basic Land — Forest"
                     }
                     .into(),
+                    land_kind: None,
                     draft_effect: None,
                 }
             };

@@ -5735,7 +5735,7 @@ impl PendingContinuation {
             attachment_choice: None,
             attachment_remainder: None,
             attach_completion: None,
-            player_scope_tail: state.resolving_player_scope_tail.clone(),
+            player_scope_tail: state.resolving_player_scope_tail.as_deref().cloned(),
             player_scope_queue_end: false,
             x_announcement: None,
             replacement_action: crate::game::quantity::current_replacement_action(),
@@ -5766,7 +5766,7 @@ mod player_scope_tail_serde_tests {
 
     fn continuation_with_tail(tail: PendingPlayerScopeTail) -> PendingContinuation {
         let state = GameState {
-            resolving_player_scope_tail: Some(tail),
+            resolving_player_scope_tail: Some(Box::new(tail)),
             ..GameState::default()
         };
         let chain = ResolvedAbility::new(Effect::NoOp, Vec::new(), ObjectId(7), PlayerId(0));
@@ -26067,6 +26067,54 @@ fn migrate_legacy_tap_effect(effect: &mut serde_json::Value) {
     effect.insert("state".to_string(), serde_json::json!({ "type": state }));
 }
 
+/// CR 115.7a + CR 115.7b: older versions saved "change a target of ... to this creature"
+/// (Spellskite, Mizzium Meddler) with the `Single` scope of "change the target of ... to this
+/// creature" (Muck Drubb, Hydroelectric Specimen). Every printed card with the second wording
+/// restricts the targets of the spell it finds and neither card with the first does, so a saved
+/// effect that names its new target and restricts nothing is the first. Scoped to `effect`
+/// payloads, following `migrate_legacy_tap_effects`.
+fn migrate_legacy_change_a_target_effects(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Array(values) => {
+            for value in values {
+                migrate_legacy_change_a_target_effects(value);
+            }
+        }
+        serde_json::Value::Object(object) => {
+            if let Some(effect) = object.get_mut("effect") {
+                migrate_legacy_change_a_target_effect(effect);
+            }
+            for value in object.values_mut() {
+                migrate_legacy_change_a_target_effects(value);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn migrate_legacy_change_a_target_effect(effect: &mut serde_json::Value) {
+    fn restricts_targets(filter: &serde_json::Value) -> bool {
+        match filter {
+            serde_json::Value::Array(values) => values.iter().any(restricts_targets),
+            serde_json::Value::Object(object) => {
+                matches!(
+                    object.get("type").and_then(serde_json::Value::as_str),
+                    Some("HasSingleTarget" | "TargetsOnly")
+                ) || object.values().any(restricts_targets)
+            }
+            _ => false,
+        }
+    }
+
+    if effect["type"] == "ChangeTargets"
+        && effect["scope"]["type"] == "Single"
+        && effect["forced_to"]["type"] == "SelfRef"
+        && !restricts_targets(&effect["target"])
+    {
+        effect["scope"] = serde_json::json!({ "type": "OneOf" });
+    }
+}
+
 /// Upgrade the pre-merge coin-flip effects (`FlipCoin`, `FlipCoins { count }` and
 /// `FlipCoinUntilLose`) to the merged `FlipCoins { flips, .. }` at the persisted-state
 /// boundary, following the `migrate_legacy_tap_effects` precedent: card data and the
@@ -26842,6 +26890,7 @@ impl GameState {
     /// was never serialized, and keeps what everyone saw of its hidden Classes and Cases.
     fn settle_older_card_identity(&mut self) {
         self.card_identity_rules = CardIdentityRules::default();
+        self.stored_face_cleanup_rules = StoredFaceCleanupRules::default();
         self.settle_marks_of_an_older_save();
     }
 
@@ -30671,6 +30720,34 @@ pub enum WaitingFor {
     DeclareAttackers {
         player: PlayerId,
         valid_attacker_ids: Vec<ObjectId>,
+        /// CR 805.10b + CR 508.1a: the declaring seat's own creatures among
+        /// `valid_attacker_ids`, for "Attack with All" and per-creature
+        /// offer gating alike. The client uses this list unchanged —
+        /// never a local controller filter, which breaks on a controlled
+        /// turn (Mindslaver). `#[serde(default)]`: legacy snapshots predate
+        /// the field, and the protocol bump refuses mixed-version play, so
+        /// only old test fixtures read it as empty.
+        #[serde(default)]
+        declarer_valid_attacker_ids: Vec<ObjectId>,
+        /// CR 805.10b: the declaring seat's own creatures, keyed by seat,
+        /// for every living member of the attacking team. The client offers
+        /// each viewer the list for the decision owner they answer for —
+        /// their own seat, or the controlled seat on a controlled turn — so
+        /// both bulk ("Attack with All") and per-creature selection always
+        /// offer the same, correct creatures. `#[serde(default)]`: legacy
+        /// snapshots predate the field.
+        #[serde(
+            default,
+            serialize_with = "crate::types::deterministic_serde::hash_map",
+            deserialize_with = "crate::types::deterministic_serde::deserialize_numeric_hash_map"
+        )]
+        valid_attacker_ids_by_owner: HashMap<PlayerId, Vec<ObjectId>>,
+        /// CR 805.10b: set only when a failing multi-share completion
+        /// cleared every share and re-parked: the merged-declaration
+        /// failure the team must rebuild around. `None` for an ordinary
+        /// incomplete declaration.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reopened_reason: Option<String>,
         #[serde(default)]
         valid_attack_targets: Vec<crate::game::combat::AttackTarget>,
         /// CR 508.1a–d: engine-authoritative per-attacker selectable
@@ -33558,8 +33635,9 @@ pub enum WaitingFor {
         slots: Vec<RetargetSlotAddress>,
         /// CR 115.7d, INVARIANT SC: the candidate set for EACH position,
         /// aligned 1:1 with `slots`. Produced once by
-        /// `change_targets::slot_pool` and thereafter only READ — see that
-        /// function's doc for the single-computation invariant.
+        /// `change_targets::slot_pool`; `retarget_prompt` leaves out targets no
+        /// legal final set can hold (CR 115.7e). Thereafter only
+        /// READ — see `slot_pool`'s doc for the single-computation invariant.
         ///
         /// EMPTY MEANS TWO DIFFERENT THINGS, deliberately:
         ///   * an empty OUTER vec = "no per-position refinement was recorded",
@@ -33579,11 +33657,10 @@ pub enum WaitingFor {
         /// returned object). Engine-derived, for display only.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         keep_is_distinct: Vec<bool>,
-        /// CR 115.7d: the UNION — BASE's cascade verbatim, extended with every
-        /// `slot_pools` member not already present. Read by `interaction.rs`'s
-        /// projection and by the frontend, both of which stay width- and
-        /// node-agnostic. NOT the admission set for any single position: that
-        /// is `slot_pools[i]`. Prefix-identical to BASE's cascade.
+        /// CR 115.7d: the UNION of `slot_pools`, in order. Read by
+        /// `interaction.rs`'s projection and by the frontend, both of which stay
+        /// width- and node-agnostic. NOT the admission set for any single
+        /// position: that is `slot_pools[i]`.
         legal_new_targets: Vec<TargetRef>,
     },
     /// CR 508.1d + CR 508.1h + CR 509.1c + CR 509.1d: A combat declaration is paused
@@ -38553,6 +38630,32 @@ pub struct TouchReceipt {
     pub at_revision: u64,
 }
 
+/// CR 508.1 + CR 805.10b: one teammate's staged share of a shared-team
+/// attack declaration. Each living member of the attacking team stages their
+/// own share (possibly empty); when every member has staged — or the merged
+/// set already covers every eligible attacker — the shares merge into one
+/// combined declaration that commits through the single existing path (tax,
+/// exert/enlist, triggers, priority). Staging touches nothing: no tap, no
+/// combat state, so a failing final validation rejects with the board
+/// untouched (unlike a committed split, which would need a rewind).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StagedAttackDeclaration {
+    pub attacks: Vec<(ObjectId, AttackTarget)>,
+    pub bands: Vec<Vec<ObjectId>>,
+}
+
+/// Transient, non-serialized cache of the board-dependent attacker-target
+/// support computed for the live `DeclareAttackers` window. Reused across
+/// staged share handoffs and reopens (where only `staged_attack_declarations`
+/// and `waiting_for` change), and cleared on any other action, departure,
+/// refresh, or combat commit.
+#[derive(Debug, Clone)]
+pub struct CachedAttackTargetSupport {
+    pub valid_attacker_ids: Vec<ObjectId>,
+    pub valid_attack_targets_by_attacker: HashMap<ObjectId, Vec<AttackTarget>>,
+    pub attacker_constraints: HashMap<ObjectId, crate::game::combat::CombatRequirement>,
+}
+
 // A pre-entry board keeps its objects and their derived indexes together. Every
 // other field is refreshed exhaustively from live state by declare_game_state.
 macro_rules! refresh_pre_entry_context_field {
@@ -38569,6 +38672,7 @@ macro_rules! refresh_pre_entry_context_field {
     ($view:ident, $live:ident, remote_type_layer_recipients) => {};
     ($view:ident, $live:ident, started_static_effects) => {};
     ($view:ident, $live:ident, pre_entry_board_cache) => {};
+    ($view:ident, $live:ident, cached_attack_target_support) => {};
     ($view:ident, $live:ident, replacement_destructions) => {};
     ($view:ident, $live:ident, detached_staged_entry) => {};
     ($view:ident, $live:ident, $field:ident) => {
@@ -38674,6 +38778,24 @@ pub enum CardIdentityRules {
     /// As games were played before replay format version 15: such an ability marks whatever has the
     /// id by then, and a face-down component is left with the blank face of the merged permanent.
     Lost,
+}
+
+/// Whether leaving the battlefield removes an old object's effects from the stored face too.
+///
+/// The engine restores the destination-zone characteristics before it sweeps the departing
+/// object's effects. That can move the old battlefield face into storage, so an effect put on
+/// it is in the stored face when the old object's effects end (CR 400.7, CR 611.2b). CR 712.8a
+/// and CR 710.4 describe the card after departure. The same
+/// rule decides whether losing control of a lock's source also ends a lock in the stored face.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum StoredFaceCleanupRules {
+    /// CR 400.7: an effect that was put on the face that is up ends with the object, also
+    /// after the card has turned back and stored that face.
+    #[default]
+    EndsWithObject,
+    /// As games were played before the stored-face clean-up format: such an effect stayed in
+    /// the stored face and came back with the next object that turned that face over.
+    StaysInStoredFace,
 }
 
 /// Whose spellbook and "To solve" condition a copied or granted ability uses. The Oracle text of
@@ -38930,6 +39052,22 @@ declare_game_state! {
     /// history, not board position (same treatment as pause-scoped state).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub block_declaration_backup: Option<Box<BlockDeclarationBackup>>,
+    /// CR 508.1 + CR 805.10b: staged shares of the current shared-team attack
+    /// declaration, keyed by staging teammate. Cleared at each declare-attackers
+    /// step entry and consumed (cleared) by the commit; empty while no
+    /// declaration is being staged. Serialized: a mid-step save/restore must
+    /// not lose who has declared. Boxed: the map rides in every GameState by
+    /// value (see the stack budget in `game_state_size.rs`) but is populated
+    /// only mid-declaration.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    #[serde(serialize_with = "crate::types::deterministic_serde::hash_map")]
+    pub staged_attack_declarations: Box<HashMap<PlayerId, StagedAttackDeclaration>>,
+    /// Transient cache of the unstaged attacker-target support for the live
+    /// `DeclareAttackers` prompt. Reused across staged handoffs and reopens
+    /// while board legality inputs are unchanged; never serialized, never
+    /// compared.
+    #[serde(skip)]
+    pub(crate) cached_attack_target_support: Option<std::sync::Arc<CachedAttackTargetSupport>>,
 
     // Game flow
     pub waiting_for: WaitingFor,
@@ -40688,7 +40826,7 @@ declare_game_state! {
     /// The serialized authority lives on `PendingContinuation`; every pause
     /// re-parks it before control returns to callers.
     #[serde(skip)]
-    pub(crate) resolving_player_scope_tail: Option<PendingPlayerScopeTail>,
+    pub(crate) resolving_player_scope_tail: Option<Box<PendingPlayerScopeTail>>,
 
     /// Execution-local handoff of a completed player-scoped token clause's
     /// per-seat creation results to its detached tail. Installed only around
@@ -41101,6 +41239,10 @@ declare_game_state! {
     /// game is set up; anything but the default only while an older recording replays.
     #[serde(skip)]
     pub copied_card_data: CopiedCardData,
+    /// Whether an old object's effects are also removed from the stored face. Fixed when the
+    /// game is set up; anything but the default only while an older recording replays.
+    #[serde(skip)]
+    pub stored_face_cleanup_rules: StoredFaceCleanupRules,
 
     /// CR 400.11: the sealed booster products this game can open packs from.
     /// Populated only when some card in the game carries
@@ -45192,6 +45334,7 @@ impl GameStateDecode {
         )?;
         migrate_legacy_mana_target_roles(value)?;
         migrate_legacy_tap_effects(value);
+        migrate_legacy_change_a_target_effects(value);
         migrate_legacy_coin_flip_effects(value);
         migrate_legacy_energy_casting_permissions(value);
         migrate_legacy_turn_face_up_resume(value)?;
@@ -52777,6 +52920,7 @@ impl GameState {
             active_simultaneous_entrants: Vec::new(),
             active_departure_combat: None,
             pre_entry_board_cache: Default::default(),
+            cached_attack_target_support: None,
             active_copy_token_resolution_tokens: None,
             active_casting_permission_index: None,
             active_exile_cast_route: None,
@@ -52798,6 +52942,7 @@ impl GameState {
             rng: GameRng::seed_from_u64(seed),
             combat: None,
             block_declaration_backup: None,
+            staged_attack_declarations: Box::default(),
             waiting_for: WaitingFor::Priority {
                 player: starting_player,
             },
@@ -53072,6 +53217,7 @@ impl GameState {
             card_db: None,
             card_identity_rules: CardIdentityRules::default(),
             copied_card_data: CopiedCardData::default(),
+            stored_face_cleanup_rules: StoredFaceCleanupRules::default(),
             booster_shelf: Arc::new(BoosterShelf::default()),
             booster_pack_pool: None,
             log_player_names: Vec::new(),
@@ -57576,6 +57722,10 @@ impl GameState {
             combat: _,
             // Rewind snapshot OF combat (plus pools/life): ranked with it.
             block_declaration_backup: _,
+            // Staged attack shares: unranked transient step state — every
+            // submit strictly grows the staged set, so no loop can revisit a
+            // position with a different staged map.
+            staged_attack_declarations: _,
             crew_activated_this_turn: _,
             crew_resolved_this_turn: _,
             crew_history_this_turn: _,
@@ -57696,6 +57846,7 @@ impl GameState {
             active_simultaneous_entrants: _,
             active_departure_combat: _,
             pre_entry_board_cache: _,
+            cached_attack_target_support: _,
             active_copy_token_resolution_tokens: _,
             active_casting_permission_index: _,
             active_exile_cast_route: _,
@@ -57950,6 +58101,7 @@ impl GameState {
             card_db: _,
             card_identity_rules: _,
             copied_card_data: _,
+            stored_face_cleanup_rules: _,
             booster_shelf: _,
             booster_pack_pool: _,
             log_player_names: _,
@@ -59149,6 +59301,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         active_simultaneous_entrants: _,
         active_departure_combat: _,
         pre_entry_board_cache: _,
+        cached_attack_target_support: _,
         active_copy_token_resolution_tokens: _,
         active_casting_permission_index: _,
         active_exile_cast_route: _,
@@ -59170,6 +59323,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         rng: _,
         combat: _,
         block_declaration_backup: _,
+        staged_attack_declarations: _,
         waiting_for: _,
         // `game_end` (CR 104.1 terminal record): EXCLUDED from `impl PartialEq for
         // GameState`, and that is the SAFE direction. It is written once, when the game
@@ -59469,6 +59623,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         card_db: _,
         card_identity_rules: _,
         copied_card_data: _,
+        stored_face_cleanup_rules: _,
         booster_shelf: _,
         booster_pack_pool: _,
         log_player_names: _,
@@ -59996,6 +60151,7 @@ impl PartialEq for GameState {
             && self.command_zone == other.command_zone
             && self.rng_seed == other.rng_seed
             && self.combat == other.combat
+            && self.staged_attack_declarations == other.staged_attack_declarations
             && self.waiting_for == other.waiting_for
             && self.next_resolve_all_consent_epoch == other.next_resolve_all_consent_epoch
             && self.viewer_projection == other.viewer_projection
@@ -61884,6 +62040,20 @@ mod tests {
     use crate::types::resolved_commands::ResolvedDelayedTriggerCommand;
     use crate::types::triggers::TriggerMode;
     use EpicIngress::{BareGameState, PersistedRaw, TrustedEnvelope};
+
+    /// Today's rule is the default: a live game cleans the stored face when a permanent leaves.
+    #[test]
+    fn stored_face_cleanup_defaults_to_todays_rule() {
+        assert_eq!(
+            StoredFaceCleanupRules::default(),
+            StoredFaceCleanupRules::EndsWithObject
+        );
+        let live = GameState::new(crate::types::format::FormatConfig::standard(), 2, 1);
+        assert_eq!(
+            live.stored_face_cleanup_rules,
+            StoredFaceCleanupRules::EndsWithObject
+        );
+    }
 
     fn nonland_explore_completion() -> ExploreCompletion {
         ExploreCompletion {
@@ -64467,6 +64637,41 @@ mod tests {
             serde_json::json!({ "type": "Untap" }),
             "only serialized Effect payloads are migrated"
         );
+    }
+
+    /// CR 115.7a + CR 115.7b: Spellskite's saved effect becomes what a fresh parse of the card
+    /// gives, wherever an ability carries it. Muck Drubb's, Bolt Bend's and Deflecting Swat's stay.
+    #[test]
+    fn saved_change_a_target_effects_take_the_scope_of_their_wording() {
+        let parsed = |text: &str| {
+            let chain = crate::parser::oracle_effect::parse_effect_chain(text, AbilityKind::Spell);
+            serde_json::to_value(&chain.effect).expect("the effect serializes")
+        };
+        let spellskite = parsed("change a target of target spell or ability to ~");
+        assert_eq!(spellskite["scope"]["type"], "OneOf");
+        let mut older = spellskite.clone();
+        older["scope"]["type"] = "Single".into();
+        let kept = [
+            "change the target of target spell that targets only a single creature to ~",
+            "change the target of target spell or ability with a single target",
+            "you may choose new targets for target spell or ability",
+        ]
+        .map(parsed);
+
+        let saved = |change: &serde_json::Value| {
+            serde_json::json!({
+                "objects": { "3": { "abilities": [
+                    { "effect": change },
+                    { "effect": kept[0], "sub_ability": { "effect": change } },
+                    { "effect": kept[1], "sub_ability": { "effect": kept[2] } },
+                ] } },
+                "stack": [{ "kind": { "data": { "ability": { "effect": change } } } }],
+                "unrelated": older,
+            })
+        };
+        let mut migrated = saved(&older);
+        migrate_legacy_change_a_target_effects(&mut migrated);
+        assert_eq!(migrated, saved(&spellskite));
     }
 
     /// CR 608.2g + CR 118.9 (issue #778): a save made before the fix carries
@@ -83290,6 +83495,9 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         variants.push(Box::new(WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![],
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),
