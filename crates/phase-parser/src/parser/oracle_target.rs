@@ -11421,6 +11421,17 @@ pub(crate) fn parse_shared_quality_clause<'a>(
     // plural head ("X cards that each share a color with …") — the same
     // per-object predicate as "that shares".
     let (rest, _) = opt(tag::<_, _, Vbe>("each ")).parse(rest)?;
+    parse_shared_quality_predicate(rest, ctx)
+}
+
+/// The predicate half of [`parse_shared_quality_clause`]: the relation verb,
+/// the shared quality and the optional "with <reference>", for callers whose
+/// subject is not introduced by "that" ("if it shares a card type with ...").
+pub(crate) fn parse_shared_quality_predicate<'a>(
+    input: &'a str,
+    ctx: &ParseContext,
+) -> nom::IResult<&'a str, FilterProp, OracleError<'a>> {
+    type Vbe<'a> = OracleError<'a>;
     let (rest, relation) = alt((
         value(
             SharedQualityRelation::DoesNotShare,
@@ -11442,7 +11453,7 @@ pub(crate) fn parse_shared_quality_clause<'a>(
             Ok((rest, relation))
         },
     ))
-    .parse(rest)?;
+    .parse(input)?;
     let (rest, _) = opt(alt((tag::<_, _, Vbe>("a "), tag("at least one ")))).parse(rest)?;
     let (rest, quality) = parse_shared_quality(rest)?;
     let (rest, reference) = opt(nom::sequence::preceded(tag::<_, _, Vbe>(" with "), |i| {
