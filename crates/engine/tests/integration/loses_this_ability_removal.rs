@@ -43,7 +43,9 @@ use engine::types::ability::{
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
-use engine::types::game_state::{CastPaymentMode, GameState, PersistedGameState, WaitingFor};
+use engine::types::game_state::{
+    AbilityResolutionKey, CastPaymentMode, GameState, PersistedGameState, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -1360,12 +1362,10 @@ fn restore_save(wire: serde_json::Value) -> Result<GameState, String> {
 
 /// CR 602.2a + CR 113.2c: an earlier writer's slot-keyed count of Ashling the
 /// Pilgrim's activated ability is refused at load, whether the ability is on
-/// Ashling or on the stack; a slot-keyed count in a game with no such ability
-/// still loads, and the current save keeps the count.
+/// Ashling or on the stack, and the current save keeps the count.
 ///
 /// Revert probe: remove the `refuse_legacy_slot_keyed_activated_resolution_counts`
-/// call in `ResolutionStateWire::from_value` and the restamped Ashling saves load;
-/// drop the reader walk and the Prodigal Sorcerer-only save is refused.
+/// call in `ResolutionStateWire::from_value` and the restamped Ashling saves load.
 #[test]
 fn an_older_writers_slot_keyed_ashling_count_is_refused() {
     let Some(db) = shared_card_db() else {
@@ -1435,32 +1435,6 @@ fn an_older_writers_slot_keyed_ashling_count_is_refused() {
         as_slot_keyed_save(capture_save(&runner), ashling, 0, 31),
         "the ability is on the stack",
     );
-
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PreCombatMain);
-    let sorcerer = scenario
-        .add_creature(P0, "Prodigal Sorcerer", 1, 1)
-        .from_oracle_text(PRODIGAL_SORCERER)
-        .id();
-    let bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
-    let mut reader_free = scenario.build();
-    reader_free
-        .activate(sorcerer, 0)
-        .target_objects(&[bears])
-        .resolve();
-    reader_free.advance_until_stack_empty();
-    assert_eq!(
-        reader_free.state().ability_resolutions_this_turn.len(),
-        1,
-        "reach: Prodigal Sorcerer's resolution was counted"
-    );
-    restore_save(as_slot_keyed_save(
-        capture_save(&reader_free),
-        sorcerer,
-        0,
-        31,
-    ))
-    .expect("a slot-keyed count in a game with no reader of its own resolution count loads");
 }
 
 /// Inflates a committed `.json.gz` save.
@@ -1478,6 +1452,123 @@ fn assert_slot_keyed_refusal(wire: serde_json::Value, what: &str) {
     assert!(
         error.contains("RESTORE_INCOMPATIBLE_SLOT_KEYED_RESOLUTION_COUNT"),
         "{what}: {error}"
+    );
+}
+
+/// Every `AbilityResolved` tally payload in a serialized value.
+fn ability_resolved_tallies(value: &serde_json::Value) -> Vec<serde_json::Value> {
+    match value {
+        serde_json::Value::Object(fields) => fields
+            .iter()
+            .flat_map(|(name, field)| {
+                let own = (name == "AbilityResolved").then(|| field.clone());
+                own.into_iter().chain(ability_resolved_tallies(field))
+            })
+            .collect(),
+        serde_json::Value::Array(items) => {
+            items.iter().flat_map(ability_resolved_tallies).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Saves main wrote at resolution wire version 31, whose ledger journal holds each resolution as `{ source, ability_index }`: Ashling the Pilgrim's count is refused, and Prodigal Sorcerer's games load and play on.
+///
+/// Revert probe: drop `deserialize_ability_resolved` and the two saves with a resolution fail to decode.
+#[test]
+fn main_v31_saves_refuse_only_a_slot_keyed_count_an_activated_ability_reads() {
+    let [ashling, resolved, unactivated] = [
+        &include_bytes!("../fixtures/legacy_saves/256045a2c9/ashling_two_resolutions.json.gz")[..],
+        &include_bytes!(
+            "../fixtures/legacy_saves/256045a2c9/prodigal_sorcerer_one_resolution.json.gz"
+        )[..],
+        &include_bytes!(
+            "../fixtures/legacy_saves/256045a2c9/prodigal_sorcerer_unactivated.json.gz"
+        )[..],
+    ]
+    .map(gunzip_fixture);
+    for (name, wire, counts, journaled) in [
+        ("Ashling", &ashling, serde_json::json!({ "1_0": 2 }), 2),
+        (
+            "Sorcerer resolved",
+            &resolved,
+            serde_json::json!({ "1_0": 1 }),
+            1,
+        ),
+        (
+            "Sorcerer unactivated",
+            &unactivated,
+            serde_json::Value::Null,
+            0,
+        ),
+    ] {
+        let state = &wire["state"];
+        assert_eq!(
+            state["resolution_state_version"],
+            serde_json::Value::from(31),
+            "{name}: reach: main's v31 writer"
+        );
+        assert_eq!(
+            state["ability_resolutions_this_turn"], counts,
+            "{name}: reach: the slot-keyed counts"
+        );
+        assert_eq!(
+            ability_resolved_tallies(wire),
+            vec![serde_json::json!({ "source": 1, "ability_index": 0 }); journaled],
+            "{name}: reach: the journaled tallies in the earlier shape"
+        );
+    }
+
+    assert_slot_keyed_refusal(ashling, "Ashling the Pilgrim's count");
+
+    let sorcerer = ObjectId(1);
+    let slot_key = AbilityResolutionKey::Indexed {
+        source: sorcerer,
+        ability_index: 0,
+    };
+    let restored = restore_save(resolved).expect("a v31 save with Prodigal Sorcerer's count loads");
+    assert_eq!(
+        restored.ability_resolutions_this_turn.get(&slot_key),
+        Some(&1),
+        "the map's \"1_0\" count decodes under the slot key"
+    );
+    assert_eq!(
+        ability_resolved_tallies(&serde_json::to_value(&restored).expect("state serializes")),
+        vec![serde_json::json!({ "key": serde_json::to_value(&slot_key).unwrap() })],
+        "the journaled tally decodes under the same slot key as the map's count"
+    );
+    let mut resolved = GameRunner::from_state(restored);
+    assert_eq!(
+        resolved.state().objects[&sorcerer].name,
+        "Prodigal Sorcerer",
+        "reach: the saved Sorcerer"
+    );
+    resolved.advance_to_upkeep();
+    assert_eq!(
+        (
+            resolved.state().turn_number,
+            resolved.state().objects[&ObjectId(2)].damage_marked(Reader::Outside),
+            resolved.state().ability_resolutions_this_turn.len(),
+        ),
+        (3, 0, 0),
+        "the saved turn ends: Grizzly Bears' damage and the count go at cleanup"
+    );
+
+    let mut unactivated = GameRunner::from_state(
+        restore_save(unactivated).expect("a v31 save with no resolution loads"),
+    );
+    unactivated
+        .activate(sorcerer, 0)
+        .target_player(P1)
+        .resolve();
+    unactivated.advance_until_stack_empty();
+    assert_eq!(
+        (
+            unactivated.life(P1),
+            unactivated.state().ability_resolutions_this_turn.len()
+        ),
+        (19, 1),
+        "Prodigal Sorcerer pings P1 and its resolution is counted"
     );
 }
 
