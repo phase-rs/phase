@@ -330,7 +330,7 @@ export function StackDisplay({
     getTargetsIllegalCuesSnapshot,
     getTargetsIllegalCuesSnapshot,
   );
-  const [reserved, reserve] = useState<{ seq: number; depth: number; pace: number; generation: number; cancellation: number }>();
+  const [reserved, reserve] = useState<{ seq: number; depth: number; board: number; stack: unknown; pace: number; generation: number; cancellation: number }>();
   const heldMemoryRef = useRef<HeldStackMemory | null>(null);
   const previousGeometryRef = useRef({ held: false, depth: 0, cardDepth: 0, width: 0, height: 0 });
   const panelOpenRef = useRef(false);
@@ -638,7 +638,11 @@ export function StackDisplay({
   const lastSettledSeq = Math.max(commitSeq, abandonedSeq);
   const reservation = reserved && !isCollapsed && !shouldReduceMotion && !instant &&
     reserved.generation === generation && reserved.cancellation === cancellation && reserved.seq > lastSettledSeq &&
-    (!activeStep || activeStep.snapshotSeq === reserved.seq) ? reserved : undefined;
+    (!activeStep || activeStep.snapshotSeq === reserved.seq)
+    // Until the stack itself changes, the room is so many rows over what is drawn now: a copy
+    // that lands folds rows together under a reservation already made.
+    ? { ...reserved, depth: reserved.stack === gameState?.stack ? boardDepth + reserved.depth - reserved.board : reserved.depth }
+    : undefined;
   // The reservation outlives a beat; read it without re-running the effect
   // when its timer sets or refreshes it.
   const reservationRef = useRef(reservation);
@@ -687,7 +691,8 @@ export function StackDisplay({
     // The slide this render schedules is the only board-flight wait the step shows.
     recordStackSlideWait(activeStep, (cue.delay + BOARD_STACK_SLIDE_MS) * cue.pacing);
     const timer = setTimeout(() => reserve({
-      seq: activeStep.snapshotSeq, depth: nextDepth, pace: timeScale, generation, cancellation,
+      seq: activeStep.snapshotSeq, depth: nextDepth, board: boardDepth, stack: useGameStore.getState().gameState?.stack,
+      pace: timeScale, generation, cancellation,
     }), cue.delay * timeScale);
     return () => {
       clearStackSlideWait(activeStep);

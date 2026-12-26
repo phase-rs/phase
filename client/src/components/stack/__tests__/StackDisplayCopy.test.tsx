@@ -773,6 +773,8 @@ describe("Twinning Staff copies joining Train of Thought's existing copies", () 
 
     const pile = cardAt(TRAIN).parentElement!;
     const pileHeight = Number.parseFloat(pile.style.height);
+    const cardHeight = () => Number.parseFloat(cardAt(TRAIN).querySelector<HTMLElement>(":scope > .overflow-hidden")!.style.height);
+    const pilePadding = pileHeight - cardHeight() - Number.parseFloat(cardAt(top).style.top);
     const rowHeight = Number.parseFloat(cardAt(top).style.top) - Number.parseFloat(cardAt(flying).style.top);
     expect(rowHeight).toBeGreaterThan(0);
     const opt = 90;
@@ -811,6 +813,12 @@ describe("Twinning Staff copies joining Train of Thought's existing copies", () 
       expect(Number.parseFloat(pile.style.height)).toBe(pileHeight + rowHeight);
       expect(liveRows()).toEqual(trainRows);
       expect(cardAt(flying)).toHaveAttribute("data-copy-peel", "flying");
+
+      await landPeel(peelFlights[1]);
+      expect(liveRows()).toEqual([TRAIN, first].map(cardAt));
+      const groupedTop = Number.parseFloat(cardAt(first).style.top);
+      const groupedRowHeight = groupedTop - Number.parseFloat(cardAt(TRAIN).style.top);
+      expect(Number.parseFloat(pile.style.height)).toBe(cardHeight() + groupedTop + pilePadding + groupedRowHeight);
     } finally {
       rect.mockRestore();
       vi.useRealTimers();
