@@ -2867,9 +2867,12 @@
   },
   "retargetChoice": {
     "badgeNewTarget": "新目标",
+    "badgeReplaced": "改为{{target}}",
     "confirm": "确认",
     "keep": "保留",
+    "positionLabel": "目标{{index}}",
     "scopeMulti": "为该咒语选择新目标",
+    "scopeNamed": "选择一个目标改为{{target}}",
     "scopeSingle": "为该咒语选择新目标",
     "slotLabel": "目标{{index}}：{{current}} → {{chosen}}",
     "subtitle": "{{scope}}。当前：{{current}}",

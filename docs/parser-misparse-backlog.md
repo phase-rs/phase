@@ -41,7 +41,7 @@ The owner/phasing repairs in PR #10635 retain distinct binding authorities:
 - A target filter containing only properties is still constrained. Forge of Heroes retains both commander designation and entry-this-turn restrictions.
 - An untargeted Aura-host instruction remains a resolution-time attachment operand. Watery Grasp can shuffle its enchanted creature into that creature's owner's library after the host gains shroud; the activation does not announce the host as a target.
 
-The full-Oracle controls establish these clauses, not complete support for every ability on those cards. Etrata's conditional game-loss clause remains a separate parser gap under [#10728](https://github.com/phase-rs/phase/issues/10728); Forge of Heroes' conditional dual-counter tail remains unsupported under [#8112](https://github.com/phase-rs/phase/issues/8112). Fblthp, Impossibly Lost is a gendered source-reference parsing control, not a claim that its trigger condition is supported.
+The full-Oracle controls establish these clauses, not complete support for every ability on those cards. Forge of Heroes' conditional dual-counter tail remains unsupported under [#8112](https://github.com/phase-rs/phase/issues/8112). Fblthp, Impossibly Lost is a gendered source-reference parsing control, not a claim that its trigger condition is supported.
 
 Mistcaller/Hallowed Moonlight entry-copy regressions additionally pin the selected copy across
 replacement-ordering pauses: Superior Spider-Man retains its selected graveyard card for the
@@ -396,7 +396,6 @@ per-player target announcement.
 - Incriminate
 - Incubation Triformer
 - Indentured Oaf
-- Infectious Curse
 - Infernal Tutor
 - Infinite Authority
 - Inflame
@@ -491,7 +490,6 @@ per-player target announcement.
 - Mistform Mutant
 - Mistmoon Griffin
 - Mizzium Mortars
-- Monastery Siege
 - Mongrel Pack
 - Murasa Sproutling
 - Narset, Enlightened Master
@@ -885,7 +883,6 @@ per-player target announcement.
 - Cryptolith Fragment
 - Curator's Ward
 - Curse of Shaken Faith
-- Cursed Scroll
 - Daredevil, Man Without Fear
 - Dawn Evangel
 - Dead Ringers
@@ -906,7 +903,6 @@ per-player target announcement.
 - Dimir Strandcatcher
 - Dire Tactics
 - District Mascot
-- Diviner's Lockbox
 - Domri, Chaos Bringer
 - Doom Foretold
 - Dose of Dawnglow
@@ -931,7 +927,6 @@ per-player target announcement.
 - Equinox
 - Errand-Rider of Gondor
 - Ethrimik, Imagined Fiend
-- Etrata, the Silencer
 - Ever-Watching Threshold
 - Exert Influence
 - Exile into Darkness
@@ -1087,7 +1082,6 @@ per-player target announcement.
 - Mad Dog
 - Maddening Hex
 - Magmatic Scorchwing
-- Magus of the Scroll
 - Malamet Battle Glyph
 - Malicious Invader
 - Manor Gargoyle
@@ -1105,7 +1099,6 @@ per-player target announcement.
 - Mighty Servant of Leuk-o
 - Mindstorm Crown
 - Minion of the Mighty
-- Mise
 - Mogg Salvage
 - Monk Class
 - Moria Scavenger
@@ -1397,8 +1390,6 @@ per-player target announcement.
 - Burn Away
 - Call of the Death-Dweller
 - Celeborn the Wise
-- Cemetery Gatekeeper
-- Cemetery Protector
 - Chandra's Firemaw
 - Chandra's Incinerator
 - Chaos Warp
@@ -1496,7 +1487,6 @@ per-player target announcement.
 - Haakon, Stromgald Scourge Avatar
 - Hall of Mirrors
 - Harnessed Lightning
-- Heartless Hidetsugu
 - Heat Wave
 - Heavy Mattock
 - Heliod's Punishment
@@ -1529,7 +1519,6 @@ per-player target announcement.
 - Kitesail Skirmisher
 - Kitsune Bonesetter
 - Knight of Grace
-- Know Naught but Fire
 - Kor Scythemaster
 - Krovikan Plague
 - Kroxa, Titan of Death's Hunger
@@ -1592,7 +1581,6 @@ per-player target announcement.
 - Pact Weapon
 - Panther Habit
 - Pay Tribute to Me
-- Petra Sphinx
 - Petty Larceny
 - Phila, Unsealed
 - Pinchy McStingbutt
@@ -1684,7 +1672,6 @@ per-player target announcement.
 - The Dogronmaster
 - The Hive
 - Thelonite Druid
-- Thryx, the Sudden Storm
 - Toluz, Clever Conductor
 - Tomik, Wielder of Law
 - Tourach's Canticle
@@ -1777,7 +1764,6 @@ per-player target announcement.
 - Covenant of Minds
 - Crosis, the Purger
 - Cry of the Carnarium
-- Cunning Nightbonder
 - Cuombajj Witches
 - Dakkon Blackblade Avatar
 - Dark Salvation
@@ -2659,7 +2645,6 @@ per-player target announcement.
 - Archmage's Newt
 - Archnemesis
 - Argivian Welcome
-- Armored Skyhunter
 - Arthur, Marigold Knight
 - Ashiok's Forerunner
 - Biotransference
@@ -3499,7 +3484,6 @@ Crackling Emergence and Harmonious Emergence still need the destruction replacem
 - Mirri
 - Mirror Strike
 - Mirrormind Crown
-- Moonmist
 - Mount Keralia
 - Mourner's Shield
 - Mtenda Lion
@@ -3907,7 +3891,6 @@ Crackling Emergence and Harmonious Emergence still need the destruction replacem
 - Idris, Soul of the TARDIS
 - Kindle the Inner Flame
 - Kinzu of the Bleak Coven
-- Lizard, Connors's Curse
 - Mercenary Informer
 - Mirage Phalanx
 - Mirran Safehouse

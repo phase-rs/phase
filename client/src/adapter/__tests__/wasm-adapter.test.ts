@@ -9,6 +9,7 @@ import {
   createHostSessionOwner,
   getHostAdapter,
   getSharedAdapter,
+  subscribeSharedCardDbReady,
 } from "../wasm-adapter";
 import { EngineWorkerClient } from "../engine-worker-client";
 import type {
@@ -611,6 +612,106 @@ describe("WasmAdapter", () => {
       mockWorkerClient.loadCardDbFromUrl.mockRejectedValueOnce(new Error("boom"));
       await expect(adapter.warmCardDatabase()).rejects.toThrow();
       expect(adapter.cardDbLoaded).toBe(false);
+    });
+  });
+
+  describe("cardDbReady notifications", () => {
+    it("notifies shared listeners once when the shared adapter transitions to loaded, after a failed load too", async () => {
+      const ready = vi.fn();
+      const unsub = subscribeSharedCardDbReady(ready);
+      onTestFinished(() => {
+        unsub();
+        getSharedAdapter().dispose();
+      });
+
+      const shared = getSharedAdapter();
+      mockWorkerClient.loadCardDbFromUrl
+        .mockRejectedValueOnce(new Error("transient outage"))
+        .mockResolvedValueOnce(100);
+
+      await expect(shared.checkDeckCompatibility({ main_deck: ["Shock"] })).rejects.toThrow(
+        "transient outage",
+      );
+      expect(ready).not.toHaveBeenCalled();
+
+      await shared.getCardFaceData("Agent of Acquisitions");
+      expect(ready).toHaveBeenCalledTimes(1);
+
+      // Subsequent calls short-circuit on the latch without re-notifying.
+      await shared.getCardFaceData("Shock");
+      expect(ready).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not notify shared listeners if the shared adapter is disposed while the card-DB load is in flight", async () => {
+      const ready = vi.fn();
+      const unsub = subscribeSharedCardDbReady(ready);
+      onTestFinished(() => {
+        unsub();
+        getSharedAdapter().dispose();
+      });
+
+      let resolveLoad!: (count: number) => void;
+      let markLoadStarted!: () => void;
+      const loadStarted = new Promise<void>((resolve) => { markLoadStarted = resolve; });
+      mockWorkerClient.loadCardDbFromUrl.mockImplementationOnce(
+        () => new Promise<number>((resolve) => {
+          resolveLoad = resolve;
+          markLoadStarted();
+        }),
+      );
+
+      const shared = getSharedAdapter();
+      const loading = shared.warmCardDatabase();
+      await loadStarted;
+      shared.dispose();
+      resolveLoad(100);
+
+      await expect(loading).rejects.toThrow("Card database failed to load");
+      expect(shared.cardDbLoaded).toBe(false);
+      expect(ready).not.toHaveBeenCalled();
+    });
+
+    it("notifies shared listeners only for the current shared adapter after disposal and recreation", async () => {
+      const sharedReady = vi.fn();
+      const unsub = subscribeSharedCardDbReady(sharedReady);
+      onTestFinished(() => {
+        unsub();
+        getSharedAdapter().dispose();
+      });
+
+      // A private adapter does not trigger the shared card-DB ready signal.
+      await adapter.warmCardDatabase();
+      expect(sharedReady).not.toHaveBeenCalled();
+
+      // The shared adapter fails first, then succeeds via getCardFaceData.
+      const shared = getSharedAdapter();
+      mockWorkerClient.loadCardDbFromUrl
+        .mockRejectedValueOnce(new Error("db down"))
+        .mockResolvedValueOnce(100);
+      await expect(shared.warmCardDatabase()).rejects.toThrow("db down");
+      expect(sharedReady).not.toHaveBeenCalled();
+
+      await shared.getCardFaceData("Agent of Acquisitions");
+      expect(sharedReady).toHaveBeenCalledTimes(1);
+
+      // After disposing and recreating the shared adapter, loading on the stale prior
+      // instance does not notify; only the current shared adapter reports ready.
+      shared.dispose();
+      const recreated = getSharedAdapter();
+      expect(recreated).not.toBe(shared);
+
+      await shared.warmCardDatabase();
+      expect(shared.cardDbLoaded).toBe(true);
+      expect(sharedReady).toHaveBeenCalledTimes(1);
+      shared.dispose();
+
+      await recreated.getCardFaceData("Agent of Acquisitions");
+      expect(sharedReady).toHaveBeenCalledTimes(2);
+
+      unsub();
+      recreated.dispose();
+      await getSharedAdapter().warmCardDatabase();
+      expect(sharedReady).toHaveBeenCalledTimes(2);
     });
   });
 

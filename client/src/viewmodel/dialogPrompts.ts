@@ -56,9 +56,9 @@ export function isClickThroughWaitingFor(
   objects?: Record<ObjectId, GameObject | undefined>,
 ): boolean {
   if (!waitingFor) return false;
-  // CR 115.7: only a one-target retarget uses the board-picker. An `All`
-  // retarget renders RetargetChoiceModal, whose card choices and confirmation
-  // button need the host to retain pointer events.
+  // CR 115.7: only a one-target retarget uses the board-picker. An `All` or
+  // `ForcedTo` retarget renders RetargetChoiceModal, whose card choices and
+  // confirmation button need the host to retain pointer events.
   if (waitingFor.type === "RetargetChoice") {
     return waitingFor.data.scope.type === "Single";
   }
