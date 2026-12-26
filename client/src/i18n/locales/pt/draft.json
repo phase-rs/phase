@@ -212,6 +212,8 @@
     "openPack": "Abrir booster",
     "openPackArt": "Abrir arte do booster",
     "openAllPacks": "Abrir todos os boosters",
+    "skipToBuilder": "Pular para o construtor de deck",
+    "flipCard": "Mostrar a outra face de {{card}}",
     "pulls": "Suas cartas",
     "nextPack": "Próximo booster",
     "viewPool": "Ver seu pool",

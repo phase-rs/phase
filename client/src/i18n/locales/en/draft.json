@@ -212,6 +212,8 @@
     "openPack": "Open pack",
     "openPackArt": "Open pack artwork",
     "openAllPacks": "Open all packs",
+    "skipToBuilder": "Skip to Deckbuilder",
+    "flipCard": "Show other face of {{card}}",
     "pulls": "Your pulls",
     "nextPack": "Next pack",
     "viewPool": "View your pool",
