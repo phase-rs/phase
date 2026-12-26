@@ -118,7 +118,12 @@
     "draftedCardCount_many": "{{count}} carte draftate da {{player}}",
     "draftedCardCount_other": "{{count}} carte draftate da {{player}}"
   },
+  "cardSupport": {
+    "unsupported": "Il motore non supporta completamente questa carta.",
+    "unknown": "Il motore non ha dati sulle regole per questa carta."
+  },
   "setSelector": {
+    "supportNotice": "Alcune carte non sono ancora completamente supportate. Sono contrassegnate con ! nelle buste e nel pool.",
     "botDifficulty": "Difficoltà bot",
     "pickEnhancements": {
       "label": "Usa l'IA integrata con miglioramenti alle scelte del draft",
@@ -404,6 +409,9 @@
     "addLands": "Aggiungi terre",
     "snowCovered": "Innevate",
     "autoLands": "Terre automatiche",
+    "pips": "Simboli",
+    "inDeck": "Nel mazzo",
+    "done": "Fatto",
     "lands": "Terre",
     "visualBuilder": "Costruttore visivo",
     "textBasedBuilder": "Costruttore testuale",
@@ -412,12 +420,15 @@
     "deckStats": "Statistiche del mazzo",
     "manaColor": "Colore del mana",
     "countInCost": "Quantità nel costo",
+    "manaSources": "Fonti",
+    "manaSourcesNote": "Fonti conta le terre in base ai colori indicati dalla loro stessa carta, compresi ogni colore che potresti scegliere e i colori soggetti a una condizione (River of Tears). Non sono contati il mana delle abilità innescate (Crumbling Vestige) né i colori che una carta lascia determinare ad altre carte, a un comandante o alla partita (Reflecting Pool, Command Tower).",
     "type": "Tipo",
     "count": "Quantità",
     "percent": "%",
     "basicLand": "Terra base",
     "total": "Totale",
     "suggestDeck": "Suggerisci mazzo",
+    "deckSuggested": "Mazzo suggerito",
     "submitDeck": "Invia mazzo",
     "validationTitle": "Il mazzo richiede attenzione",
     "submitFailed": "Impossibile inviare il mazzo",
@@ -445,8 +456,7 @@
     "statisticsUnavailable": "Le statistiche del mazzo non sono disponibili al momento — alcune carte non sono state identificate.",
     "addCards": "Aggiungi carte",
     "cards": "Carte",
-    "queueReduced": "Ora si possono aggiungere meno copie, quindi la selezione è stata ridotta. Controllala e aggiungi di nuovo.",
-    "queueRefused": "Alcune copie non sono state aggiunte. Le altre restano selezionate.",
+    "addCardRefused": "Impossibile aggiungere questa copia.",
     "cardDetailsPending": "Caricamento dei dettagli delle carte: per ora le terre base innevate sono elencate con le altre.",
     "cardDataUnavailable": "Non è stato possibile caricare i dettagli delle carte, quindi le statistiche del mazzo e Svuota non sono disponibili.",
     "retryCardData": "Riprova",

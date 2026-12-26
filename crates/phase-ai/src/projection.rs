@@ -1122,7 +1122,8 @@ pub(crate) mod projection_fixtures {
         // one of them from `state` via the single `AttackDeclarationConstraints`
         // authority.
         state.combat = Some(engine::game::combat::CombatState::default());
-        state.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(&state);
+        state.waiting_for =
+            engine::game::combat::build_declare_attackers_waiting_for(&state, state.active_player);
         state
     }
 
