@@ -85,7 +85,8 @@
   },
   "manaCurve": {
     "title": "Curva de Mana",
-    "bucketLabel": "Valor de mana {{bucket}}"
+    "bucketLabel": "Valor de mana {{bucket}}",
+    "bucketPreviewValue": "{{count}} ({{delta}} prévia)"
   },
   "pickTimer": {
     "label": "Cronômetro de Escolha",
@@ -320,7 +321,18 @@
     "inspector": { "rail": "Carta e deck", "stats": "Estatísticas", "empty": "Passe o cursor ou foque uma carta para examiná-la." },
     "phoneLayout": { "tabs": "Abas", "drawer": "Gaveta" },
     "drawer": { "label": "Deck", "view": "Ver deck", "done": "Concluído" },
-    "picks": { "label": "Suas escolhas", "pending": "Lendo suas escolhas...", "unavailable": "As estatísticas das suas escolhas estão indisponíveis." },
+    "picks": {
+      "label": "Suas escolhas",
+      "pending": "Lendo suas escolhas...",
+      "unavailable": "As estatísticas das suas escolhas estão indisponíveis.",
+      "averageManaValue": "VM méd.",
+      "averageManaValueLabel": "Valor de mana médio: {{value}}",
+      "averageManaValuePreview": "Valor de mana médio: {{value}}, {{next}} com prévia",
+      "stats": "Estatísticas",
+      "statsLabel": "Estatísticas das escolhas",
+      "previewHeading": "Prévia com {{names}}",
+      "colorPreview": "{{color}}: {{count}} ({{delta}} prévia)"
+    },
     "stacks": { "rail": "Resumo do deck", "otherLands": "Outros terrenos" },
     "filters": {
       "label": "Filtros",

@@ -85,7 +85,8 @@
   },
   "manaCurve": {
     "title": "Krzywa many",
-    "bucketLabel": "Wartość many {{bucket}}"
+    "bucketLabel": "Wartość many {{bucket}}",
+    "bucketPreviewValue": "{{count}} ({{delta}} podgląd)"
   },
   "pickTimer": {
     "label": "Czas na wybór",
@@ -320,7 +321,18 @@
     "inspector": { "rail": "Karta i talia", "stats": "Statystyki", "empty": "Najedź na kartę lub ją zaznacz, aby ją obejrzeć." },
     "phoneLayout": { "tabs": "Karty", "drawer": "Szuflada" },
     "drawer": { "label": "Talia", "view": "Pokaż talię", "done": "Gotowe" },
-    "picks": { "label": "Twoje wybory", "pending": "Odczytywanie twoich wyborów...", "unavailable": "Statystyki twoich wyborów są niedostępne." },
+    "picks": {
+      "label": "Twoje wybory",
+      "pending": "Odczytywanie twoich wyborów...",
+      "unavailable": "Statystyki twoich wyborów są niedostępne.",
+      "averageManaValue": "Śr. WM",
+      "averageManaValueLabel": "Średnia wartość many: {{value}}",
+      "averageManaValuePreview": "Średnia wartość many: {{value}}, {{next}} z podglądem",
+      "stats": "Statystyki",
+      "statsLabel": "Statystyki wyborów",
+      "previewHeading": "Podgląd z {{names}}",
+      "colorPreview": "{{color}}: {{count}} ({{delta}} podgląd)"
+    },
     "stacks": { "rail": "Podsumowanie talii", "otherLands": "Inne krainy" },
     "filters": {
       "label": "Filtry",
