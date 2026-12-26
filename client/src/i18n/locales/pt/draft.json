@@ -85,7 +85,8 @@
   },
   "manaCurve": {
     "title": "Curva de Mana",
-    "bucketLabel": "Valor de mana {{bucket}}"
+    "bucketLabel": "Valor de mana {{bucket}}",
+    "bucketPreviewValue": "{{count}} ({{delta}} prévia)"
   },
   "pickTimer": {
     "label": "Cronômetro de Escolha",
@@ -118,7 +119,12 @@
     "draftedCardCount_many": "{{count}} cartas draftadas por {{player}}",
     "draftedCardCount_other": "{{count}} cartas draftadas por {{player}}"
   },
+  "cardSupport": {
+    "unsupported": "O motor não oferece suporte completo a este card.",
+    "unknown": "O motor não tem dados de regras para este card."
+  },
   "setSelector": {
+    "supportNotice": "Alguns cards ainda não têm suporte completo. Eles são marcados com ! nos seus boosters e no seu pool.",
     "botDifficulty": "Dificuldade dos Bots",
     "pickEnhancements": {
       "label": "Usar a IA integrada com melhorias nas escolhas do draft",
@@ -325,53 +331,26 @@
         "sideboard_other": "Reserva de cartas ({{count}})"
       }
     },
-    "compact": {
-      "sideboardRegion": "Reserva de cartas compacta"
-    },
-    "toolbar": {
-      "label": "Layout do tabuleiro"
-    },
-    "layout": {
-      "label": "Layout",
-      "columns": "Colunas",
-      "maxPerRow": "Máximo de colunas por linha",
-      "decreaseMaxPerRow": "Diminuir máximo de colunas por linha",
-      "increaseMaxPerRow": "Aumentar máximo de colunas por linha",
-      "sort": "Ordenar"
-    },
-    "builderLayout": {
-      "label": "Layout",
-      "rail": "Deck lateral",
-      "boards": "Painéis",
-      "columns": "Colunas",
-      "stacks": "Pilhas",
-      "list": "Lista",
-      "inspector": "Inspetor",
-      "settings": "Configurações de layout"
-    },
-    "inspector": {
-      "rail": "Carta e deck",
-      "stats": "Estatísticas",
-      "empty": "Passe o cursor ou foque uma carta para examiná-la."
-    },
-    "phoneLayout": {
-      "tabs": "Abas",
-      "drawer": "Gaveta"
-    },
-    "drawer": {
-      "label": "Deck",
-      "view": "Ver deck",
-      "done": "Concluído"
-    },
+    "compact": { "sideboardRegion": "Reserva de cartas compacta" },
+    "toolbar": { "label": "Layout do tabuleiro" },
+    "layout": { "label": "Layout", "columns": "Colunas", "maxPerRow": "Máximo de colunas por linha", "decreaseMaxPerRow": "Diminuir máximo de colunas por linha", "increaseMaxPerRow": "Aumentar máximo de colunas por linha", "sort": "Ordenar" },
+    "builderLayout": { "label": "Layout", "rail": "Deck lateral", "boards": "Painéis", "columns": "Colunas", "stacks": "Pilhas", "list": "Lista", "inspector": "Inspetor", "settings": "Configurações de layout" },
+    "inspector": { "rail": "Carta e deck", "stats": "Estatísticas", "empty": "Passe o cursor ou foque uma carta para examiná-la." },
+    "phoneLayout": { "tabs": "Abas", "drawer": "Gaveta" },
+    "drawer": { "label": "Deck", "view": "Ver deck", "done": "Concluído" },
     "picks": {
       "label": "Suas escolhas",
       "pending": "Lendo suas escolhas...",
-      "unavailable": "As estatísticas das suas escolhas estão indisponíveis."
+      "unavailable": "As estatísticas das suas escolhas estão indisponíveis.",
+      "averageManaValue": "VM méd.",
+      "averageManaValueLabel": "Valor de mana médio: {{value}}",
+      "averageManaValuePreview": "Valor de mana médio: {{value}}, {{next}} com prévia",
+      "stats": "Estatísticas",
+      "statsLabel": "Estatísticas das escolhas",
+      "previewHeading": "Prévia com {{names}}",
+      "colorPreview": "{{color}}: {{count}} ({{delta}} prévia)"
     },
-    "stacks": {
-      "rail": "Resumo do deck",
-      "otherLands": "Outros terrenos"
-    },
+    "stacks": { "rail": "Resumo do deck", "otherLands": "Outros terrenos" },
     "filters": {
       "label": "Filtros",
       "search": "Buscar nomes de cartas",
@@ -491,6 +470,9 @@
     "addLands": "Adicionar terrenos",
     "snowCovered": "Nevados",
     "autoLands": "Terrenos Automáticos",
+    "pips": "Símbolos",
+    "inDeck": "No deck",
+    "done": "Concluído",
     "lands": "Terrenos",
     "visualBuilder": "Construtor visual",
     "textBasedBuilder": "Construtor de texto",
@@ -499,12 +481,15 @@
     "deckStats": "Estatísticas do deck",
     "manaColor": "Cor de mana",
     "countInCost": "Quantidade no custo",
+    "manaSources": "Fontes",
+    "manaSourcesNote": "Fontes conta os terrenos pelas cores que a própria carta cita, incluindo qualquer cor que você possa escolher e cores sujeitas a uma condição (River of Tears). Não são contados o mana de habilidades desencadeadas (Crumbling Vestige) nem as cores que a carta deixa a cargo de outras cartas, de um comandante ou da partida (Reflecting Pool, Command Tower).",
     "type": "Tipo",
     "count": "Quantidade",
     "percent": "%",
     "basicLand": "Terreno básico",
     "total": "Total",
     "suggestDeck": "Sugerir Deck",
+    "deckSuggested": "Deck sugerido",
     "submitDeck": "Enviar Deck",
     "validationTitle": "O deck precisa de atenção",
     "submitFailed": "Não foi possível enviar o deck",
@@ -532,8 +517,7 @@
     "statisticsUnavailable": "As estatísticas do deck estão indisponíveis no momento — algumas cartas não puderam ser identificadas.",
     "addCards": "Adicionar cartas",
     "cards": "Cartas",
-    "queueReduced": "Agora é possível adicionar menos cópias, então a seleção foi reduzida. Revise-a e adicione de novo.",
-    "queueRefused": "Algumas cópias não puderam ser adicionadas. As demais continuam selecionadas.",
+    "addCardRefused": "Não foi possível adicionar essa cópia.",
     "cardDetailsPending": "Carregando os detalhes das cartas — por enquanto, os terrenos básicos nevados aparecem com os outros.",
     "cardDataUnavailable": "Não foi possível carregar os detalhes das cartas, então as estatísticas do deck e Limpar estão indisponíveis.",
     "retryCardData": "Tentar novamente",

@@ -19559,6 +19559,7 @@ mod fifo_scheduler_tests {
             colors: Vec::new(),
             cmc: 4,
             type_line: "Artifact Creature — Construct".into(),
+            land_kind: None,
             draft_effect: Some(engine::types::card::DraftEffect::AdditionalPick),
         }
     }
@@ -21914,7 +21915,8 @@ enum GameSubmission {
 /// AI follow-up and terminal commit retain the raw result until publication.
 struct AppliedHumanSubmission {
     revision: u64,
-    unpublished: Option<ActionResult>,
+    /// Keep the game snapshot off the stack while AI or terminal work awaits.
+    unpublished: Option<Box<ActionResult>>,
     /// The takeback approval notice still owed after the unpublished result.
     takeback_after: Option<ServerMessage>,
     publisher: game_executor::StateUpdatePublisher,
@@ -22351,7 +22353,7 @@ async fn handle_full_concession(
             finish_full_ai_continuation(
                 lease,
                 ControlFlow::Continue(cursor),
-                result,
+                Box::new(result),
                 revision,
                 publisher,
                 after_human,
@@ -22768,7 +22770,7 @@ async fn apply_and_publish_full_submission(
                 }
                 (None, None)
             } else {
-                (Some(result), takeback_after)
+                (Some(Box::new(result)), takeback_after)
             };
             Ok::<_, SessionActionError>(Some(AppliedHumanSubmission {
                 revision,
@@ -22891,7 +22893,7 @@ async fn apply_and_publish_full_submission(
 async fn finish_full_ai_continuation(
     session: OwnedMutexGuard<GameSession>,
     ai: ControlFlow<AiRunOutcome, server_core::session::AiRunCursor>,
-    human_result: ActionResult,
+    human_result: Box<ActionResult>,
     revision: u64,
     mut publisher: game_executor::StateUpdatePublisher,
     after_human: Vec<ServerMessage>,
@@ -23060,7 +23062,9 @@ async fn finish_full_ai_continuation(
     // A settled hosted match is published as settled, in place of the
     // completion frames the game produced: one outcome in every frame.
     let (human_result, revision, has_followup, ai_transitions) = match settled {
-        Some((settled_revision, settled)) => (settled, settled_revision, false, Vec::new()),
+        Some((settled_revision, settled)) => {
+            (Box::new(settled), settled_revision, false, Vec::new())
+        }
         None => (human_result, revision, has_followup, ai.transitions),
     };
     let (terminal_key, deliveries) = prepared.unzip();
@@ -31852,6 +31856,7 @@ mod draft_socket_authority_tests {
                 colors: vec!["B".into()],
                 cmc: 2,
                 type_line: "Creature — Zombie".into(),
+                land_kind: None,
                 draft_effect: None,
             };
             {
@@ -31871,6 +31876,7 @@ mod draft_socket_authority_tests {
                     colors: vec!["B".into()],
                     cmc: 1,
                     type_line: "Creature — Rat".into(),
+                    land_kind: None,
                     draft_effect: None,
                 };
                 core.pools[1] = vec![
@@ -33398,6 +33404,7 @@ mod issue_4548_full_create_tests {
     use super::draft_socket_authority_tests::{start_draft_match, test_draft_config};
     use super::game_submission_tests::connect_and_hello;
     use super::*;
+    use crate::socket_test_hooks::run_async_test;
     use draft_core::set_pool::{
         LimitedSetPool, PackSlot, PackVariant, Rarity, SheetCard, SheetDefinition,
         WeightedSheetChoice,
@@ -43528,148 +43535,150 @@ mod issue_4548_full_create_tests {
     /// game player 1's pass as the board says, a draw, and the draw stands in
     /// the pod's standings: the lapse decides only a terminal the sweep
     /// itself commits.
-    #[tokio::test]
-    async fn a_draw_played_after_a_lapse_stays_a_draw_in_swiss_standings() {
+    #[test]
+    fn a_draw_played_after_a_lapse_stays_a_draw_in_swiss_standings() {
         use engine::game::scenario::{GameRunner, GameScenario};
         use engine::types::identifiers::ObjectId;
         use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
         use std::future::Future;
-        let (url, server, _dir, app) = spawn_fifo_server().await;
-        timed(server, async {
-            let (mut pod, target, game, _) =
-                attached_guest_game(&url, &app, draft_core::types::PodPolicy::Casual).await;
-            let code = pod.code.clone();
-            assert_eq!(
-                saved_json(&app, &code)["config"]["tournament_format"],
-                "Swiss",
-                "reach: a Swiss pod"
-            );
-            {
-                let mut session = lock_session(&app.sessions, &game).await.unwrap();
-                let mut scratch = GameScenario::new();
-                let card = scratch
-                    .add_spell_to_hand_from_oracle(PlayerId(0), "Earthquake", false, EARTHQUAKE)
-                    .with_mana_cost(ManaCost::Cost {
-                        shards: vec![ManaCostShard::X, ManaCostShard::Red],
-                        generic: 0,
-                    })
-                    .id();
-                let scratch = scratch.build();
-                let mut earthquake = scratch.state().objects[&card].clone();
-                let id = ObjectId(session.state.next_object_id);
-                session.state.next_object_id += 1;
-                earthquake.id = id;
-                session.state.objects.insert(id, earthquake);
-                session.state.players[0].hand.push_back(id);
-                session.state.players[0].life = 2;
-                session.state.players[1].life = 2;
-                session.state.phase = engine::types::phase::Phase::PreCombatMain;
-                session.state.active_player = PlayerId(0);
-                session.state.priority_player = PlayerId(0);
-                session.state.waiting_for = engine::types::game_state::WaitingFor::Priority {
-                    player: PlayerId(0),
-                };
-                for _ in 0..3 {
-                    let _ = session.state.add_mana_to_pool(
-                        PlayerId(0),
-                        ManaUnit::new(ManaType::Red, id, false, Vec::new()),
-                    );
-                }
-                // Game player 0 casts Earthquake with X = 2 and passes.
-                let mut runner = GameRunner::from_state(session.state.clone());
-                runner
-                    .cast(id)
-                    .x(2)
-                    .commit()
-                    .act(GameAction::PassPriority)
-                    .unwrap();
-                session.state = runner.state().clone();
-                // Reach: Earthquake is on the stack and game player 1 holds
-                // priority.
-                assert_eq!(session.state.stack.len(), 1);
-                assert!(matches!(
-                    session.state.waiting_for,
-                    engine::types::game_state::WaitingFor::Priority {
-                        player: PlayerId(1)
-                    }
-                ));
-            }
-            lapse_full_seat(&app, &game, PlayerId(0)).await;
-
-            // The sweep observes the lapse with the lease free, then waits on
-            // the draft guard the test holds; the test takes the lease before
-            // releasing it, so the sweep finds the lease held.
-            let draft_guard = app.draft_sessions.clone().lock_owned().await;
-            let mut tick = std::pin::pin!(tokio::task::unconstrained(full_grace_sweep(&app)));
-            let first =
-                std::future::poll_fn(|cx| std::task::Poll::Ready(tick.as_mut().poll(cx))).await;
-            assert!(first.is_pending(), "reach: the tick is parked");
-            assert!(
-                app.sessions.try_lock().is_ok(),
-                "reach: the tick holds no registry guard, so its observation is done and it \
-                 waits on the draft guard"
-            );
-            let lease = lock_session(&app.sessions, &game).await.unwrap();
-            drop(draft_guard);
-            tick.await;
-            drop(lease);
-            let resident = app.sessions.lock().await.contains_game(&game);
-            assert!(resident, "reach: the sweep left the game");
-            assert!(app
-                .game_db
-                .full_terminal_display(&game, None)
-                .unwrap()
-                .is_none());
-            let reported = {
-                let registry = app.sessions.lock().await;
-                observe_expired_disconnects(&registry)
-                    .iter()
-                    .any(|expired| expired.game_code == game)
-            };
-            assert!(reported, "reach: the lapse stands");
-
-            // Game player 1 passes: Earthquake deals 2 damage to each player.
-            let present = seat_index(&pod, target.players[1]);
-            send_test_message(&mut pod.seats[present].sock, &the_last_pass(), false).await;
-            let mut over = None;
-            while over.is_none() {
-                if let ServerMessage::StateUpdate { state, .. } =
-                    recv_server_message(&mut pod.seats[present].sock).await
+        run_async_test(|| async {
+            let (url, server, _dir, app) = spawn_fifo_server().await;
+            timed(server, async {
+                let (mut pod, target, game, _) =
+                    attached_guest_game(&url, &app, draft_core::types::PodPolicy::Casual).await;
+                let code = pod.code.clone();
+                assert_eq!(
+                    saved_json(&app, &code)["config"]["tournament_format"],
+                    "Swiss",
+                    "reach: a Swiss pod"
+                );
                 {
-                    if let engine::types::game_state::WaitingFor::GameOver { winner } =
-                        state.waiting_for
+                    let mut session = lock_session(&app.sessions, &game).await.unwrap();
+                    let mut scratch = GameScenario::new();
+                    let card = scratch
+                        .add_spell_to_hand_from_oracle(PlayerId(0), "Earthquake", false, EARTHQUAKE)
+                        .with_mana_cost(ManaCost::Cost {
+                            shards: vec![ManaCostShard::X, ManaCostShard::Red],
+                            generic: 0,
+                        })
+                        .id();
+                    let scratch = scratch.build();
+                    let mut earthquake = scratch.state().objects[&card].clone();
+                    let id = ObjectId(session.state.next_object_id);
+                    session.state.next_object_id += 1;
+                    earthquake.id = id;
+                    session.state.objects.insert(id, earthquake);
+                    session.state.players[0].hand.push_back(id);
+                    session.state.players[0].life = 2;
+                    session.state.players[1].life = 2;
+                    session.state.phase = engine::types::phase::Phase::PreCombatMain;
+                    session.state.active_player = PlayerId(0);
+                    session.state.priority_player = PlayerId(0);
+                    session.state.waiting_for = engine::types::game_state::WaitingFor::Priority {
+                        player: PlayerId(0),
+                    };
+                    for _ in 0..3 {
+                        let _ = session.state.add_mana_to_pool(
+                            PlayerId(0),
+                            ManaUnit::new(ManaType::Red, id, false, Vec::new()),
+                        );
+                    }
+                    // Game player 0 casts Earthquake with X = 2 and passes.
+                    let mut runner = GameRunner::from_state(session.state.clone());
+                    runner
+                        .cast(id)
+                        .x(2)
+                        .commit()
+                        .act(GameAction::PassPriority)
+                        .unwrap();
+                    session.state = runner.state().clone();
+                    // Reach: Earthquake is on the stack and game player 1 holds
+                    // priority.
+                    assert_eq!(session.state.stack.len(), 1);
+                    assert!(matches!(
+                        session.state.waiting_for,
+                        engine::types::game_state::WaitingFor::Priority {
+                            player: PlayerId(1)
+                        }
+                    ));
+                }
+                lapse_full_seat(&app, &game, PlayerId(0)).await;
+
+                // The sweep observes the lapse with the lease free, then waits on
+                // the draft guard the test holds; the test takes the lease before
+                // releasing it, so the sweep finds the lease held.
+                let draft_guard = app.draft_sessions.clone().lock_owned().await;
+                let mut tick = std::pin::pin!(tokio::task::unconstrained(full_grace_sweep(&app)));
+                let first =
+                    std::future::poll_fn(|cx| std::task::Poll::Ready(tick.as_mut().poll(cx))).await;
+                assert!(first.is_pending(), "reach: the tick is parked");
+                assert!(
+                    app.sessions.try_lock().is_ok(),
+                    "reach: the tick holds no registry guard, so its observation is done and it \
+                 waits on the draft guard"
+                );
+                let lease = lock_session(&app.sessions, &game).await.unwrap();
+                drop(draft_guard);
+                tick.await;
+                drop(lease);
+                let resident = app.sessions.lock().await.contains_game(&game);
+                assert!(resident, "reach: the sweep left the game");
+                assert!(app
+                    .game_db
+                    .full_terminal_display(&game, None)
+                    .unwrap()
+                    .is_none());
+                let reported = {
+                    let registry = app.sessions.lock().await;
+                    observe_expired_disconnects(&registry)
+                        .iter()
+                        .any(|expired| expired.game_code == game)
+                };
+                assert!(reported, "reach: the lapse stands");
+
+                // Game player 1 passes: Earthquake deals 2 damage to each player.
+                let present = seat_index(&pod, target.players[1]);
+                send_test_message(&mut pod.seats[present].sock, &the_last_pass(), false).await;
+                let mut over = None;
+                while over.is_none() {
+                    if let ServerMessage::StateUpdate { state, .. } =
+                        recv_server_message(&mut pod.seats[present].sock).await
                     {
-                        over = Some(winner);
+                        if let engine::types::game_state::WaitingFor::GameOver { winner } =
+                            state.waiting_for
+                        {
+                            over = Some(winner);
+                        }
                     }
                 }
-            }
-            // CR 704.5a: a player with 0 or less life loses the game.
-            // CR 104.4a: all players remaining losing simultaneously is a draw.
-            assert_eq!(over, Some(None), "the engine reads the board as a draw");
-            while app.sessions.lock().await.contains_game(&game) {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-            let (_, display) = app
-                .game_db
-                .full_terminal_display(&game, None)
-                .unwrap()
-                .expect("the played terminal");
-            assert_eq!(display.winner, None);
-            assert_eq!(display.reason, "Game ended");
-            let recorded = saved_pairing_json(&app, &code, &target.match_id);
-            assert_eq!(
-                recorded["status"],
-                serde_json::to_value(draft_core::types::PairingStatus::Complete).unwrap()
-            );
-            assert!(recorded["winner"].is_null(), "the draw stands");
-            let records = saved_json(&app, &code)["session"]["match_records"].clone();
-            for player in target.players {
-                let record = &records[player.0.to_string()];
-                assert_eq!(record["match_wins"], 0, "{player:?}: {records}");
-                assert_eq!(record["match_losses"], 0, "{player:?}: {records}");
-            }
-        })
-        .await;
+                // CR 704.5a: a player with 0 or less life loses the game.
+                // CR 104.4a: all players remaining losing simultaneously is a draw.
+                assert_eq!(over, Some(None), "the engine reads the board as a draw");
+                while app.sessions.lock().await.contains_game(&game) {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                let (_, display) = app
+                    .game_db
+                    .full_terminal_display(&game, None)
+                    .unwrap()
+                    .expect("the played terminal");
+                assert_eq!(display.winner, None);
+                assert_eq!(display.reason, "Game ended");
+                let recorded = saved_pairing_json(&app, &code, &target.match_id);
+                assert_eq!(
+                    recorded["status"],
+                    serde_json::to_value(draft_core::types::PairingStatus::Complete).unwrap()
+                );
+                assert!(recorded["winner"].is_null(), "the draw stands");
+                let records = saved_json(&app, &code)["session"]["match_records"].clone();
+                for player in target.players {
+                    let record = &records[player.0.to_string()];
+                    assert_eq!(record["match_wins"], 0, "{player:?}: {records}");
+                    assert_eq!(record["match_losses"], 0, "{player:?}: {records}");
+                }
+            })
+            .await;
+        });
     }
 
     async fn restart(dir: &tempfile::TempDir) -> (String, tokio::task::JoinHandle<()>, AppState) {
@@ -46893,6 +46902,27 @@ mod game_submission_tests {
     use tokio_tungstenite::tungstenite::Message as WsMessage;
     use tokio_tungstenite::MaybeTlsStream;
     use tokio_tungstenite::WebSocketStream;
+
+    #[test]
+    fn deferred_action_result_fits_in_one_pointer() {
+        const MAX_DEFERRED_RESULT_BYTES: usize = std::mem::size_of::<*const ActionResult>();
+
+        fn field_size<T>(_: fn(&AppliedHumanSubmission) -> &T) -> usize {
+            std::mem::size_of::<T>()
+        }
+
+        let deferred_bytes = field_size(|submission| &submission.unpublished);
+        eprintln!(
+            "Deferred field: {deferred_bytes} bytes, action result: {} bytes, game state: {} bytes",
+            std::mem::size_of::<ActionResult>(),
+            std::mem::size_of::<GameState>(),
+        );
+        assert!(
+            deferred_bytes <= MAX_DEFERRED_RESULT_BYTES,
+            "The deferred action result occupies {deferred_bytes} bytes inline. \
+             Keep the game snapshot behind one pointer ({MAX_DEFERRED_RESULT_BYTES} bytes)."
+        );
+    }
 
     /// The receipt instant must survive the application queue. A handler that
     /// finally runs after earlier publication, broadcast and AI work must not
@@ -60996,6 +61026,7 @@ mod auto_pass_refusal_wire_tests {
         use engine::types::interaction::InteractionSubmission;
         use engine::types::player::PlayerId;
         struct Server<'a> {
+            manager: SharedState,
             session: &'a mut GameSession,
             tokens: Vec<String>,
             db: &'a engine::database::card_db::CardDatabase,
@@ -61003,6 +61034,59 @@ mod auto_pass_refusal_wire_tests {
         impl transport::Transport for Server<'_> {
             fn install(&mut self, state: GameState) {
                 self.session.state = state;
+            }
+            fn reconnect(&mut self, seat: PlayerId) {
+                use futures_util::FutureExt;
+
+                let (before, original) = sent_frame(&self.session.state, seat);
+                let now = Instant::now();
+                self.manager.try_lock().unwrap().record_disconnect(
+                    &self.session.game_code,
+                    seat,
+                    now,
+                );
+                self.session.mark_disconnected_at(seat, now);
+                assert!(!self.session.connected[usize::from(seat.0)]);
+                let token = &self.tokens[usize::from(seat.0)];
+                // The test owns the registry, so admission cannot wait on its lock.
+                reconnect_seat_while_session_locked(
+                    &self.manager,
+                    self.session,
+                    token,
+                    Instant::now(),
+                )
+                .now_or_never()
+                .expect("uncontended registry")
+                .unwrap();
+                assert!(self.session.connected[usize::from(seat.0)]);
+                let player = self.session.player_for_token(token).unwrap();
+                let outcome = self.session.run_ai();
+                let decision = game_started_decision(self.session, &outcome);
+                let message =
+                    build_game_started_message(self.session, &decision, player, None, Vec::new());
+                let wire = serde_json::to_value(message).unwrap();
+                assert_eq!(wire["type"], "GameStarted");
+                let data = &wire["data"];
+                assert_eq!(data["your_player"], serde_json::json!(seat));
+                let derived: DerivedViews =
+                    serde_json::from_value(data["derived"].clone()).unwrap();
+                let prompt = derived
+                    .choice_presentation
+                    .expect("reconnected actor's offer");
+                let expected = original.choice_presentation.unwrap();
+                assert_eq!(prompt.interaction_id, expected.interaction_id);
+                assert_eq!(prompt, expected);
+                let interaction: engine::types::interaction::ViewerInteraction =
+                    serde_json::from_value(data["viewer_interaction"].clone()).unwrap();
+                assert!(interaction.can_submit);
+                assert_eq!(
+                    Some(&interaction.opportunities[0].interaction_id),
+                    prompt.interaction_id.as_ref()
+                );
+                assert_eq!(
+                    data["viewer_interaction"],
+                    before["data"]["viewer_interaction"]
+                );
             }
             fn state(&self) -> GameState {
                 self.session.state.clone()
@@ -61074,6 +61158,7 @@ mod auto_pass_refusal_wire_tests {
             );
         }
         let mut host = Server {
+            manager: Arc::new(Mutex::new(manager)),
             session: &mut session,
             tokens,
             db: &db,

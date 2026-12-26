@@ -44,6 +44,7 @@ vi.mock("../../adapter/server-draft-adapter", async (importOriginal) => {
 
 vi.mock("../../adapter/wasm-adapter", () => ({
   WasmAdapter: class {},
+  subscribeSharedCardDbReady: () => () => {},
   getSharedAdapter: () => ({
     openStateCodecSession: async () => null,
     getCardFaceData: async (name: string) => ({ scryfall_oracle_id: name }),

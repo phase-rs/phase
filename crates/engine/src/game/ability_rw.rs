@@ -2450,7 +2450,7 @@ fn legacy_quantity_ref(x: &QuantityRef) -> bool {
         | QuantityRef::CommanderCastFromCommandZoneCount
         | QuantityRef::CommanderManaValue { .. }
         | QuantityRef::Speed { .. }
-        | QuantityRef::DieResultCount { filter: _ }
+        | QuantityRef::DieResultCount { filter: _, tally: _ }
         | QuantityRef::CoinFlipCount { filter: _ }
         | QuantityRef::VoteCount { .. }
         | QuantityRef::ZoneCardCount { .. }
@@ -4791,8 +4791,8 @@ fn read_object_scope(scope: &ObjectScope, kind: StateKind) -> RwProfile {
 /// a sibling reorders — so it too contributes NO observable read (crucially it
 /// must NOT set `reads_src`, which would flip an otherwise source-INDEPENDENT
 /// ability off the sound T1 fast path and re-expose an unrelated board-read×write
-/// as a false prompt — Plane-Merge Elf's PumpAll, Sensation Gorger's HandSize
-/// discard). Every OTHER operand (a live board object) keeps the fail-closed
+/// as a false prompt — Sensation Gorger's HandSize discard). Every OTHER
+/// operand (a live board object) keeps the fail-closed
 /// board `ObjectPt` characteristic read.
 fn share_quality_operand_read(f: &TargetFilter) -> RwProfile {
     match f {
@@ -7613,7 +7613,7 @@ fn rw_quantity_ref(x: &QuantityRef) -> RwProfile {
         | QuantityRef::AdditionalCostPaymentCountFor { .. }
         | QuantityRef::ConvokedCreatureCount
         | QuantityRef::CrewHistoryCount { relation: _ }
-        | QuantityRef::DieResultCount { filter: _ }
+        | QuantityRef::DieResultCount { filter: _, tally: _ }
         | QuantityRef::CoinFlipCount { filter: _ }
         | QuantityRef::VoteCount { .. }
         | QuantityRef::InstructionResultAmount { producer: _ } => {

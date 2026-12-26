@@ -94,6 +94,7 @@ fn drain_to_priority(runner: &mut GameRunner) {
 /// matcher keys off (CR 119.3 lifegain event).
 fn gain_life_and_resolve(runner: &mut GameRunner) {
     let events = vec![GameEvent::LifeChanged {
+        position: Default::default(),
         player_id: P0,
         amount: 1,
         new_total: engine::types::events::LifeTotalReading::default(),
