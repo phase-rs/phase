@@ -381,7 +381,7 @@ async function expectMountainUnderSerra(page: Page) {
   }, SERRA), { message: "the first Mountain must sit below and horizontally overlap Serra's face" }).toBe(true);
 }
 
-test("the sword on a counted, attacked Siege takes a mouse click as a spell target", async ({ page }) => {
+test("the sword on a counted, attacked Siege takes a mouse click as a spell target", { tag: "@smoke" }, async ({ page }) => {
   const [siege, otherSiege, attacker, bolt, mountain] = [330, 331, 332, 333, 334];
   await page.setViewportSize({ width: 1920, height: 1080 });
   await loadBoard(page, 2, {

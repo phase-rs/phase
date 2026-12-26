@@ -172,7 +172,7 @@ test("paging hides a focused keyword's tooltip until the keyword returns", async
   await expect(tooltip).toBeVisible();
 });
 
-test("a docked preview leaves the log clickable and scrollable", async ({ page }) => {
+test("a docked preview leaves the log clickable and scrollable", { tag: "@smoke" }, async ({ page }) => {
   const { preview, info } = await openBoard(page, "side", "log");
   const log = page.locator("[data-game-log-panel] [role=region]");
   const links = log.locator("button[data-segment=CardName]");
