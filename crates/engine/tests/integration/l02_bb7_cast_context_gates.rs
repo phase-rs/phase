@@ -36,6 +36,7 @@ use engine::types::ability::{
     StaticCondition, TargetFilter, TypeFilter,
 };
 use engine::types::actions::GameAction;
+use engine::types::events::GameEvent;
 use engine::types::game_state::{CastPaymentMode, CastingVariant, StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
@@ -464,10 +465,12 @@ fn sandman_hard_cast_shrinks_all_creatures_symmetrically() {
     );
 }
 
-fn pass_both(runner: &mut GameRunner) {
-    for _ in 0..2 {
-        runner.act(GameAction::PassPriority).expect("pass priority");
-    }
+fn pass_both(runner: &mut GameRunner) -> Vec<GameEvent> {
+    runner.act(GameAction::PassPriority).expect("pass priority");
+    runner
+        .act(GameAction::PassPriority)
+        .expect("resolve top")
+        .events
 }
 
 fn assert_trigger_window(runner: &GameRunner, expected_source: Option<ObjectId>) {
@@ -530,15 +533,7 @@ fn run_upkeep_sweep(kind: SweepKind, count: usize, response: Response) {
             }
         })
         .collect();
-    let bounce = scenario
-        .add_spell_to_hand_from_oracle(
-            P0,
-            "Boomerang",
-            true,
-            "Return target permanent to its owner's hand.",
-        )
-        .with_mana_cost(ManaCost::generic(0))
-        .id();
+    let bounce = add_boomerang(&mut scenario);
     let mut runner = scenario.build();
     runner.advance_to_upkeep();
     assert_eq!(runner.state().phase, Phase::Upkeep);
@@ -601,15 +596,32 @@ fn planar_collapse_upkeep_trigger_gates_on_creature_count() {
     run_upkeep_sweep(SweepKind::Creature, 4, Response::BounceSource);
 }
 
+const PORTCULLIS: &str = "Whenever a creature enters, if there are two or more other creatures on the battlefield, exile that creature. Return that card to the battlefield under its owner's control when this artifact leaves the battlefield.";
+
+fn add_boomerang(scenario: &mut GameScenario) -> ObjectId {
+    scenario
+        .add_spell_to_hand_from_oracle(
+            P0,
+            "Boomerang",
+            true,
+            "Return target permanent to its owner's hand.",
+        )
+        .with_mana_cost(ManaCost::generic(0))
+        .id()
+}
+
 /// CR 603.4: exclude the entrant when checking the trigger. This does not
 /// exercise the separate delayed return when Portcullis leaves.
 #[test]
 fn portcullis_trigger_counts_only_other_creatures() {
-    for others in [1, 2] {
+    for (others, respond) in [(1, false), (2, false), (2, true)] {
         let mut scenario = GameScenario::new();
         scenario.at_phase(Phase::PreCombatMain);
-        let source = scenario.add_artifact_from_oracle(P0, "Portcullis", "Whenever a creature enters, if there are two or more other creatures on the battlefield, exile that creature. Return that card to the battlefield under its owner's control when this artifact leaves the battlefield.").id();
-        scenario.add_creature(P1, "Grizzly Bears", 2, 2);
+        let source = scenario
+            .add_artifact_from_oracle(P0, "Portcullis", PORTCULLIS)
+            .id();
+        let other = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+        let bounce = add_boomerang(&mut scenario);
         if others == 2 {
             scenario.add_creature(P0, "Grizzly Bears", 2, 2);
         }
@@ -622,11 +634,75 @@ fn portcullis_trigger_counts_only_other_creatures() {
         pass_both(&mut runner);
         assert_eq!(runner.state().objects[&entrant].zone, Zone::Battlefield);
         assert_trigger_window(&runner, (others == 2).then_some(source));
-        if others == 2 {
+        if respond {
+            runner.cast(bounce).target_object(other).commit();
             pass_both(&mut runner);
-        } else {
+            assert_trigger_window(&runner, Some(source));
+            assert_eq!(runner.state().objects[&other].zone, Zone::Hand);
+            assert_eq!(runner.state().objects[&entrant].zone, Zone::Battlefield);
+        }
+        if others == 2 {
+            // The independent return-clause misparse can undo the exile immediately.
+            let events = pass_both(&mut runner);
+            let exiled = events.iter().any(|event| matches!(event,
+                GameEvent::ZoneChanged {object_id, from: Some(Zone::Battlefield), to: Zone::Exile, ..}
+                if *object_id == entrant));
+            assert_eq!(exiled, !respond);
+        }
+        if others == 1 || respond {
             assert!(runner.state().battlefield.contains(&entrant));
         }
         assert_trigger_window(&runner, None);
     }
+}
+
+#[test]
+fn portcullis_excludes_the_creature_returning_during_journeys_leave_trigger() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let returning = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let journey = scenario
+        .add_enchantment_to_hand_from_oracle(P0, "Journey to Nowhere", "When this enchantment enters, exile target creature.\nWhen this enchantment leaves the battlefield, return the exiled card to the battlefield under its owner's control.")
+        .with_mana_cost(ManaCost::generic(0))
+        .id();
+    let other = scenario
+        .add_creature_to_hand_from_oracle(P0, "Grizzly Bears", 2, 2, "")
+        .with_mana_cost(ManaCost::generic(0))
+        .id();
+    let source = scenario
+        .add_artifact_to_hand_from_oracle(P0, "Portcullis", PORTCULLIS)
+        .with_mana_cost(ManaCost::generic(0))
+        .id();
+    let bounce = add_boomerang(&mut scenario);
+    let mut runner = scenario.build();
+    runner.cast(journey).commit();
+    pass_both(&mut runner);
+    // The only creature is selected automatically.
+    assert_trigger_window(&runner, Some(journey));
+    pass_both(&mut runner);
+    assert_eq!(runner.state().objects[&returning].zone, Zone::Exile);
+    for permanent in [other, source] {
+        runner.cast(permanent).commit();
+        pass_both(&mut runner);
+        assert_trigger_window(&runner, None);
+        assert_eq!(runner.state().objects[&permanent].zone, Zone::Battlefield);
+    }
+    runner.cast(bounce).target_object(journey).commit();
+    pass_both(&mut runner);
+    assert_trigger_window(&runner, Some(journey));
+    assert_eq!(runner.state().objects[&journey].zone, Zone::Hand);
+    assert_eq!(runner.state().objects[&returning].zone, Zone::Exile);
+    pass_both(&mut runner);
+    for id in [returning, other, source] {
+        assert_eq!(runner.state().objects[&id].zone, Zone::Battlefield);
+    }
+    assert!(
+        !runner
+            .state()
+            .stack
+            .iter()
+            .any(|entry| entry.source_id == source),
+        "Portcullis triggered with only one other creature"
+    );
+    assert_trigger_window(&runner, None);
 }

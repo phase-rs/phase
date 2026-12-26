@@ -168,11 +168,9 @@ const DOCUMENTED_OVER_PROMPT: &[&str] = &[
     // end-step ZoneChangeCountThisTurn read × self-Sacrifice — self-limiting.
     "chorale of the void",
     // Upkeep ObjectCount(Creature, Battlefield) >= 4 intervening-if × DestroyAll +
-    // self-Sacrifice (AST measured). The first copy's board sweep drives the census
-    // to 0, so the sibling's CR 603.4 re-check is false: it is removed from the stack,
-    // does nothing, and is NOT sacrificed. The write is monotone (the census only
-    // falls) and self-limiting, so identical siblings commute up to relabeling — either
-    // order sweeps the board and sacrifices exactly one of the two copies.
+    // self-Sacrifice (AST measured). The sibling fails its CR 603.4 recheck
+    // only if fewer than four creatures remain. Either order gives identical
+    // copies the same sequence of checks up to relabeling.
     "planar collapse",
     // Eye of Jace: Phase upkeep trigger, no intervening-if — Surveil 1, then
     // GraveyardSize GE 7-gated Sacrifice(SelfRef) + DamageEachPlayer(2) +
@@ -183,9 +181,9 @@ const DOCUMENTED_OVER_PROMPT: &[&str] = &[
     // order with identical information in either order. Identical siblings
     // commute up to relabeling (planar-collapse-style monotone argument).
     "eye of jace",
-    // Impending Disaster: like Planar Collapse, both copies trigger only at
-    // threshold (seven lands). The first sacrifice and sweep leave zero lands,
-    // so the sibling fails its CR 603.4 recheck and stays on the battlefield.
+    // Both copies of Impending Disaster trigger at seven or more lands.
+    // The sibling fails its CR 603.4 recheck only if fewer than seven lands
+    // remain when it resolves.
     "impending disaster",
     // Mill membership write × ZoneCardCount(gy, Creature) self-transform threshold —
     // monotone graveyard growth.

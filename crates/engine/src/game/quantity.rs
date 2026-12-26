@@ -3890,11 +3890,8 @@ fn exact_quantity(
 }
 
 /// CR 603.4: Resolve a `QuantityExpr` for an intervening-if check using an
-/// explicit `trigger_event` override. `state.current_trigger_event` is not
-/// populated at trigger-detection time (it is only set at resolution via
-/// `stack::resolve_top`), so event-scoped refs like
-/// triggering-spell spent-mana refs would otherwise resolve to 0
-/// during the detection-time condition check. This function substitutes the
+/// explicit `trigger_event` override. At detection, `state.current_trigger_event`
+/// can be absent or belong to an enclosing resolution. This function substitutes the
 /// event-scoped value from the passed `event` before delegating to
 /// `resolve_quantity` for everything else.
 pub(crate) fn resolve_quantity_for_trigger_check(
@@ -4056,12 +4053,8 @@ fn with_detection_trigger_event<R>(
 /// Read the detection-time trigger event override, if set. Returns `None`
 /// outside `resolve_quantity_for_trigger_check`.
 ///
-/// CR 603.4: At trigger *detection* time `state.current_trigger_event` is
-/// `None`; the candidate event is held in this thread-local instead. Filter
-/// matching for `ControllerRef::TriggeringPlayer` falls back to this accessor
-/// so intervening-if quantity checks resolve the triggering player during
-/// detection (mirrors the `OtherThanTriggerObject` detection/resolution
-/// dual-path).
+/// CR 603.4: This holds the candidate event even when an enclosing trigger
+/// still owns `state.current_trigger_event`.
 pub fn detection_trigger_event() -> Option<crate::types::events::GameEvent> {
     DETECTION_TRIGGER_EVENT.with(|slot| slot.borrow().clone())
 }
@@ -5568,18 +5561,13 @@ pub(crate) fn object_count_matching_candidate_ids(
     // as a pass-through and is removed here). The exclusion is the Oracle-text
     // semantic of "other"/"other than", not a numbered CR. Falls back to the
     // ability source when the trigger event carries no object subject.
-    // Resolution-time prefers the live `current_trigger_event`; detection-time
-    // uses the TLS override set by `resolve_quantity_for_trigger_check`.
+    // An entry during another trigger's resolution belongs to the explicit
+    // event from `resolve_quantity_for_trigger_check`.
     if filter_contains_other_than_trigger_object(filter) {
-        let triggering_id = state
-            .current_trigger_event
+        let triggering_id = detection_trigger_event()
             .as_ref()
+            .or(state.current_trigger_event.as_ref())
             .and_then(crate::game::targeting::extract_source_from_event)
-            .or_else(|| {
-                detection_trigger_event()
-                    .as_ref()
-                    .and_then(crate::game::targeting::extract_source_from_event)
-            })
             .unwrap_or(source_id);
         ids.retain(|&id| id != triggering_id);
     }
