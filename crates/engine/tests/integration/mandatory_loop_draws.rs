@@ -8828,67 +8828,70 @@ fn a_face_down_command_zone_card_is_an_out_only_when_its_owner_may_turn_it_up() 
     assert_p0_sent_the_same(&legs, OFFERED_WITHOUT_END);
 }
 
-/// THROWAWAY probe: P1's Soul Warden gains life each cycle until P1's Transcendence ("When you
-/// have 20 or more life, you lose the game.") triggers.
-fn transcendence_probe(label: &str, board: Board, lives: &[i32]) {
+/// THROWAWAY probe: Gibbering Fiend puts a counter on P1's Nine Lives each cycle; at nine it is
+/// exiled and P1 loses.
+fn nine_lives_probe(label: &str, counters: u32, p0_out: bool) {
     use std::io::Write;
-    let mut log = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(format!("/tmp/probe-{label}.log"))
-        .unwrap();
-    for &life in lives {
-        for mode in [LoopDetectionMode::Interactive, LoopDetectionMode::Off] {
-            let board = Board {
-                p1_life: life,
-                soul_warden: Some(P1),
-                ..board
-            };
-            let run = run(board, mode, Drive::Pass, 900).expect("fixture");
-            writeln!(
-                log,
-                "{label} start={life} {mode:?}: {:?} entries={} orders={} p1_life={}",
-                run.terminal,
-                run.entries,
-                run.prompted("OrderTriggers"),
-                run.life(P1)
-            )
-            .unwrap();
+    let mut log = std::fs::File::create(format!("/tmp/probe-{label}.log")).unwrap();
+    for mode in [LoopDetectionMode::Interactive, LoopDetectionMode::Off] {
+        let board = Board {
+            p0_cards: &["Gibbering Fiend"],
+            p1_cards: &["Nine Lives"],
+            first: Some("Gibbering Fiend"),
+            p0_out,
+            ..PLAIN
+        };
+        let mut built = build(board, mode).expect("fixture");
+        let lives = built
+            .runner
+            .state()
+            .battlefield
+            .iter()
+            .copied()
+            .find(|id| built.runner.state().objects[id].name == "Nine Lives")
+            .expect("Nine Lives");
+        if counters > 0 {
+            built
+                .runner
+                .state_mut()
+                .objects
+                .get_mut(&lives)
+                .unwrap()
+                .counters_mut(Reader::Outside)
+                .insert(CounterType::Generic("incarnation".to_string()), counters);
         }
+        let run = drive_built(built, board, Drive::Pass, 600, |_, _| {});
+        let lives = &run.state().objects[&lives];
+        writeln!(
+            log,
+            "{label} {mode:?}: {:?} entries={} orders={} p1_life={} zone={:?} counters={:?}",
+            run.terminal,
+            run.entries,
+            run.prompted("OrderTriggers"),
+            run.life(P1),
+            lives.zone,
+            lives.counters(Reader::Outside)
+        )
+        .unwrap();
     }
 }
 
-const PROBE_LIVES: [i32; 10] = [2, 5, 8, 10, 12, 14, 15, 16, 17, 18];
-
 #[test]
-fn probe_control_without_transcendence() {
-    transcendence_probe("control", PLAIN, &[10]);
+fn probe_nine_lives_from_0() {
+    nine_lives_probe("nine0", 0, false);
 }
 
 #[test]
-fn probe_plain() {
-    let board = Board {
-        p1_cards: &["Transcendence"],
-        ..PLAIN
-    };
-    transcendence_probe("plain", board, &PROBE_LIVES);
+fn probe_nine_lives_from_5() {
+    nine_lives_probe("nine5", 5, false);
 }
 
 #[test]
-fn probe_instigator_order_a() {
-    let board = Board {
-        p1_cards: &["Transcendence"],
-        ..INSTIGATOR
-    };
-    transcendence_probe("order_a", board, &PROBE_LIVES);
+fn probe_nine_lives_from_7() {
+    nine_lives_probe("nine7", 7, false);
 }
 
 #[test]
-fn probe_instigator_order_b() {
-    let board = Board {
-        p1_cards: &["Transcendence"],
-        first: Some("Animate Dead"),
-        ..INSTIGATOR
-    };
-    transcendence_probe("order_b", board, &PROBE_LIVES);
+fn probe_nine_lives_with_an_out() {
+    nine_lives_probe("nine_out", 0, true);
 }
