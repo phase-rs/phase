@@ -14,6 +14,7 @@ import { useGameStore } from "../../../stores/gameStore.ts";
 import { buildGameState } from "../../../test/factories/gameStateFactory.ts";
 import { CastArcAnimation } from "../CastArcAnimation.tsx";
 import type { GrowPaint, GrowTile } from "../cardVfx/growTile.ts";
+import type * as FlightStyleModule from "../flightStyle.ts";
 
 vi.mock("../../card/CardBackFallback.tsx", () => ({ CardBackFallback: () => <span>Card back</span> }));
 vi.mock("../ResolvedAnimationImage.tsx", () => ({
@@ -33,6 +34,21 @@ const growMock = vi.hoisted(() => ({
   create: vi.fn<(id: number, face: HTMLImageElement, zIndex: number) => GrowTile | null>(),
 }));
 vi.mock("../cardVfx/growTile.ts", () => ({ createGrowTile: growMock.create }));
+
+const flightStyleTrace = vi.hoisted(() => ({
+  record: null as ((element: HTMLElement, property: string) => void) | null,
+}));
+vi.mock("../flightStyle.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof FlightStyleModule>();
+  return {
+    ...actual,
+    setFlightStyle(element: HTMLElement, property: Parameters<typeof actual.setFlightStyle>[1], value: string) {
+      const before = element.style[property];
+      actual.setFlightStyle(element, property, value);
+      if (element.style[property] !== before) flightStyleTrace.record?.(element, property);
+    },
+  };
+});
 
 const SNAPSHOT = { objectId: 7, cardName: "Llanowar Elves", faceIndex: 0, isToken: false };
 const FROM = { x: 100, y: 200, w: 63, h: 88, angleDeg: 0 };
@@ -91,6 +107,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  flightStyleTrace.record = null;
   cleanup();
   document.body.replaceChildren();
   useGameStore.getState().reset();
@@ -154,26 +171,25 @@ it.each([2, 4])("reads all %i Classic destinations and grow tiles before paintin
       <CastArcAnimation snapshot={SNAPSHOT} mode="resolve-permanent" board={board} onComplete={vi.fn()} />
     </div>
   ))}</>);
-  const traceWrite = (
-    style: CSSStyleDeclaration,
-    property: "width" | "height" | "transform" | "clipPath",
-    index: number,
-    label: string,
-  ) => {
-    vi.spyOn(style, property, "set").mockImplementation(() => {
-      order.push(`${label} ${index}`);
-    });
-  };
   const shells = Array.from(document.querySelectorAll<HTMLElement>("[data-board-card-flight]"));
   expect(shells).toHaveLength(count);
-  shells.forEach((shell, index) => {
-    loadedFace(shell);
-    traceWrite(shell.style, "width", index, "shell-width");
-    traceWrite(shell.style, "height", index, "shell-height");
-    traceWrite(shell.style, "transform", index, "shell-transform");
-    traceWrite(shell.parentElement!.style, "clipPath", index, "plate-clip");
-    traceWrite(shell.parentElement!.parentElement!.style, "clipPath", index, "strip-clip");
-  });
+  flightStyleTrace.record = (element, property) => {
+    const shell = element.hasAttribute("data-board-card-flight")
+      ? element
+      : element.querySelector<HTMLElement>("[data-board-card-flight]");
+    if (!shell) return;
+    const index = shells.indexOf(shell);
+    if (index < 0) return;
+    let label: string | undefined;
+    if (shell === element) {
+      if (property === "width" || property === "height" || property === "transform") label = `shell-${property}`;
+    } else if (property === "clipPath") {
+      if (element.firstElementChild === shell) label = "plate-clip";
+      else if (element.firstElementChild?.firstElementChild === shell) label = "strip-clip";
+    }
+    if (label) order.push(`${label} ${index}`);
+  };
+  shells.forEach((shell) => loadedFace(shell));
 
   advance(100);
   expect(order).toEqual([
