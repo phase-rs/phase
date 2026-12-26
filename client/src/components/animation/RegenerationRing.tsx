@@ -29,11 +29,12 @@ interface RingLayer {
   clip?: PresentingBounds;
 }
 
-/** A card in the drawer keeps its ring inside the drawer's scroll box, off the header. */
-function layerFor(card: Element): RingLayer {
+function layerFor(card: Element, box: PresentingBounds, clip: PresentingBounds): RingLayer {
   if (card.closest("[data-attachment-fan]")) return { zIndex: FAN_RING_Z };
-  if (!card.closest("[data-battlefield-drawer]")) return { zIndex: RING_Z };
-  return { zIndex: DRAWER_RING_Z, clip: scrollportClip(card) };
+  if (card.closest("[data-battlefield-drawer]")) return { zIndex: DRAWER_RING_Z, clip };
+  // Keep the whole ring around an uncut card, even in a tight row.
+  const cut = box.top < clip.top || box.bottom > clip.bottom || box.left < clip.left || box.right > clip.right;
+  return { zIndex: RING_Z, clip: cut ? clip : undefined };
 }
 /** Clear card the word needs on each side; a card without that room wears the ring alone. */
 const CHIP_MARGIN_PX = 2;
@@ -138,9 +139,7 @@ function ringSurface(objectId: number): HTMLElement | null {
 }
 
 /** Whether any of the card shows through the scroll boxes around it. */
-function inView(card: Element): boolean {
-  const box = card.getBoundingClientRect();
-  const clip = scrollportClip(card);
+function inView(box: PresentingBounds, clip: PresentingBounds): boolean {
   return box.right > clip.left && box.left < clip.right && box.bottom > clip.top && box.top < clip.bottom;
 }
 
@@ -209,10 +208,15 @@ export function RegenerationRing({ cue, reduceMotion }: { cue: RegenerationRingC
       const onBattlefield = useGameStore.getState().gameState?.battlefield.includes(cue.objectId) === true;
       // A veiled card keeps its layout while an effect stands in for it; a ring there
       // would circle nothing.
-      const pose = card && onBattlefield && getComputedStyle(card).visibility !== "hidden"
-        && drawsFor(card, cue.objectId) && inView(card)
-        ? viewportCardPose(card)
-        : null;
+      let pose: CardPose | null = null;
+      if (card && onBattlefield && getComputedStyle(card).visibility !== "hidden" && drawsFor(card, cue.objectId)) {
+        const box = card.getBoundingClientRect();
+        const clip = scrollportClip(card);
+        if (inView(box, clip)) {
+          pose = viewportCardPose(card);
+          layerRef.current = layerFor(card, box, clip);
+        }
+      }
       if (!pose) {
         if (shownRef.current) {
           shownRef.current = false;
@@ -223,7 +227,6 @@ export function RegenerationRing({ cue, reduceMotion }: { cue: RegenerationRingC
         return;
       }
       poseRef.current = pose;
-      layerRef.current = layerFor(card!);
       if (!shownRef.current) {
         shownRef.current = true;
         setMounted(true);

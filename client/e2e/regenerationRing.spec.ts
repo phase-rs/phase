@@ -1,7 +1,7 @@
 /// <reference lib="dom" />
 import { readdirSync, readFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import type { GameEvent, StackEntry } from "../src/adapter/types";
+import type { GameEvent, StackEntry, TargetRef } from "../src/adapter/types";
 import { openOnlineFixture } from "./onlineGameFixture";
 
 // River Boa ("{G}: Regenerate this creature.") with a regeneration shield takes
@@ -443,9 +443,21 @@ function boardWith(permanents: Json[], spell = gameObject("lightning bolt", BOLT
   };
 }
 
+function withSpellOnStack(permanents: Json[], spell: Json, targets: TargetRef[]): Json {
+  const id = spell.id as number;
+  const entry: StackEntry = {
+    id, source_id: id, controller: spell.controller as number,
+    kind: { type: "Spell", data: { card_id: spell.card_id as number, ability: { targets } } },
+  };
+  return { ...boardWith(permanents, { ...spell, zone: "Stack" }), stack: [entry] };
+}
+
 /** Opens `initial` with the ring slowed, so it can be probed while it shows. */
-async function openSlowed(page: Page, initial: Json, options: Partial<Parameters<typeof openOnlineFixture>[2]> = {}) {
-  await page.emulateMedia({ reducedMotion: "no-preference" });
+async function openSlowed(
+  page: Page, initial: Json, options: Partial<Parameters<typeof openOnlineFixture>[2]> = {},
+  reducedMotion: "no-preference" | "reduce" = "no-preference",
+) {
+  await page.emulateMedia({ reducedMotion });
   await page.route("https://cards.scryfall.io/**", (route) => route.abort());
   return openOnlineFixture(page, initial, {
     database: {}, playerCount: 2, ...options,
@@ -473,6 +485,93 @@ async function expectRingAbove(page: Page, other: string) {
   expect(order.other, `${other} is painted there too`).toBeGreaterThanOrEqual(0);
   expect(order.ring, `the ring lies over ${other}`).toBeLessThan(order.other);
 }
+
+/** Hit-test the SVG stroke itself on both sides of a scrollport's top edge. */
+async function strokePaint(page: Page, scroller?: string) {
+  return page.evaluate(({ ringSelector, scroller }) => {
+    const stroke = document.querySelector<SVGRectElement>(`${ringSelector} rect`);
+    const matrix = stroke?.getScreenCTM();
+    const result = { inside: false, outside: false, crossesEdge: false };
+    if (!stroke || !matrix) return result;
+    const style = getComputedStyle(stroke);
+    if (style.stroke === "none" || Number(style.strokeOpacity) <= 0 || parseFloat(style.strokeWidth) <= 0) return result;
+    for (let el: Element | null = stroke; el; el = el.parentElement) {
+      if (Number(getComputedStyle(el).opacity) <= 0) return result;
+    }
+    const ctx = document.createElement("canvas").getContext("2d")!;
+    ctx.fillStyle = style.stroke;
+    ctx.fillRect(0, 0, 1, 1);
+    if (ctx.getImageData(0, 0, 1, 1).data[3] === 0) return result;
+
+    const port = scroller ? document.querySelector(scroller)! : null;
+    const edge = port ? port.getBoundingClientRect().top + port.clientTop : 0;
+    const box = stroke.getBoundingClientRect();
+    result.crossesEdge = box.top < edge - 2 && box.bottom > edge + 2;
+    const own = stroke.style.pointerEvents;
+    stroke.style.pointerEvents = "visiblePainted";
+    const length = stroke.getTotalLength();
+    for (let i = 0; i < 32; i++) {
+      const { x, y } = stroke.getPointAtLength(length * i / 32).matrixTransform(matrix);
+      if (document.elementFromPoint(x, y) !== stroke) continue;
+      if (y > edge + 2) result.inside = true;
+      if (y < edge - 2) result.outside = true;
+    }
+    stroke.style.pointerEvents = own;
+    return result;
+  }, { ringSelector: RING, scroller });
+}
+
+async function scrollWordPastTop(page: Page, scroller: string) {
+  await page.locator(scroller).evaluate((node, ringSelector) => {
+    const chip = document.querySelector(`${ringSelector} [data-regeneration-chip]`)!.getBoundingClientRect();
+    const edge = node.getBoundingClientRect().top + node.clientTop;
+    node.scrollTop += chip.top + chip.height / 4 - edge;
+  }, RING);
+}
+
+test("a scrolling creature row clips a partial ring and keeps the whole ring on return", async ({ page }) => {
+  const permanents = [
+    gameObject("river boa", BOA, 0, "Battlefield", { tapped: true }),
+    gameObject("fathom mage", FATHOM_MAGE, 0, "Battlefield"),
+  ];
+  const bolt = gameObject("lightning bolt", BOLT, 1, "Graveyard");
+  const target = { Object: BOA };
+  const { deliver } = await openSlowed(page, withSpellOnStack(permanents, bolt, [target]), {
+    preferences: { battlefieldCardDisplay: "art_crop", tapRotation: "mtga" },
+  }, "reduce");
+  const row = '[data-testid="player-area-0"] [data-battlefield-row="creatures"]';
+  const scroller = page.locator(row);
+  const card = scroller.locator(`[data-permanent-card="${BOA}"]`);
+  await expect(card).toBeVisible({ timeout: 20_000 });
+  // Constrain the real row so its two cards wrap and the browser scrolls them.
+  await page.addStyleTag({ content: `${row} {
+    --art-crop-w: 112px !important; --art-crop-h: 84px !important;
+    width: 160px !important; height: 114px !important; min-height: 0 !important; max-height: 114px !important;
+    flex-wrap: wrap !important; align-content: start !important; align-items: start !important;
+    padding: 10px 0 0 !important;
+  }` });
+  await scroller.evaluate((node) => { (node as HTMLElement).style.overflowY = "auto"; });
+  await expect.poll(() => scroller.evaluate((node) => node.scrollHeight - node.clientHeight)).toBeGreaterThan(50);
+  deliver(boardWith(permanents, bolt), [
+    { type: "DamageDealt", data: { source_id: BOLT, target, amount: 3, is_combat: false } },
+    { type: "ZoneChanged", data: { object_id: BOLT, from: "Stack", to: "Graveyard" } },
+    { type: "Regenerated", data: { object_id: BOA } },
+  ]);
+  const chip = page.locator(`${RING} [data-regeneration-chip]`);
+  const layer = page.locator(RING).locator("..");
+  await expect(chip).toBeVisible({ timeout: 8_000 });
+  await expect(layer).toHaveCSS("clip-path", "none");
+  await scrollWordPastTop(page, row);
+  const box = (await card.boundingBox())!;
+  const edge = (await scroller.boundingBox())!.y;
+  expect(box.y).toBeLessThan(edge);
+  expect(box.y + box.height).toBeGreaterThan(edge);
+  await expect(chip).toBeHidden();
+  expect(await strokePaint(page, row)).toEqual({ crossesEdge: true, inside: true, outside: false });
+  await scroller.evaluate((node) => { node.scrollTop = 0; });
+  await expect(chip).toBeVisible();
+  await expect(layer).toHaveCSS("clip-path", "none");
+});
 
 for (const device of VIEWPORTS) {
   test.describe(device.name, () => {
@@ -583,11 +682,13 @@ for (const device of VIEWPORTS) {
     });
 
     test("a regenerated River Boa wears the ring over its open attachment fan", async ({ page }) => {
-      const equipped = (tapped: boolean) => boardWith([
+      const equipped = (tapped: boolean) => [
         gameObject("river boa", BOA, 0, "Battlefield", { tapped, power: 4, attachments: [BONESPLITTER] }),
         gameObject("bonesplitter", BONESPLITTER, 0, "Battlefield", { attached_to: { type: "Object", data: BOA } }),
-      ], gameObject("lightning bolt", BOLT, 1, "Graveyard"));
-      const { deliver } = await openSlowed(page, equipped(false), {
+      ];
+      const bolt = gameObject("lightning bolt", BOLT, 1, "Graveyard");
+      const target = { Object: BOA };
+      const { deliver } = await openSlowed(page, withSpellOnStack(equipped(false), bolt, [target]), {
         viewerInteraction: {
           waitingForKind: { code: "choose", terminal: false, simultaneous: null },
           authorizedSubmitters: [0], canSubmit: true, autoPassRecommended: false, opportunities: [],
@@ -595,19 +696,23 @@ for (const device of VIEWPORTS) {
           attachmentViews: { [BOA]: { hostId: BOA, cards: [{ objectId: BONESPLITTER, submission: null }] } },
         },
       });
+      await expect(page.locator(`[data-stack-entry="${BOLT}"]`)).toHaveCount(1, { timeout: 20_000 });
       const host = page.locator(`[data-permanent-card="${BOA}"]`);
       await host.getByRole("button", { name: "View River Boa's attached card" }).click({ timeout: 20_000 });
       const fan = page.locator("[data-attachment-fan]");
       const face = `[data-attachment-fan] [data-object-id="${BOA}"]`;
       await expect(fan.locator(`[data-object-id="${BONESPLITTER}"]`)).toBeVisible();
       await expect(page.locator(face)).toBeVisible();
-      deliver(equipped(true), [
-        { type: "DamageDealt", data: { source_id: BOLT, target: { Object: BOA }, amount: 3, is_combat: false } },
+      deliver(boardWith(equipped(true), bolt), [
+        { type: "DamageDealt", data: { source_id: BOLT, target, amount: 3, is_combat: false } },
+        { type: "ZoneChanged", data: { object_id: BOLT, from: "Stack", to: "Graveyard" } },
         { type: "Regenerated", data: { object_id: BOA } },
       ]);
       await expect(page.locator(RING)).toHaveCount(1, { timeout: 8_000 });
       expect(aroundBoa((await page.locator(RING).boundingBox())!, (await page.locator(face).boundingBox())!)).toBe(true);
       await expectRingAbove(page, face);
+      await expect.poll(async () => (await strokePaint(page)).inside).toBe(true);
+      await expect(page.locator(`[data-graveyard-pile="1"][data-grouped-ids~="${BOLT}"]`)).not.toHaveCount(0);
     });
 
     test("a Sol Ring in the open support drawer wears the ring and hides the word when scrolled", async ({ page }) => {
@@ -626,7 +731,7 @@ for (const device of VIEWPORTS) {
       };
       const { deliver } = await openSlowed(page, boardWith([solRing(false)]), {
         preferences: { collapseSupport: "on", battlefieldCardDisplay: "art_crop" },
-      });
+      }, "reduce");
       await page.getByTestId("player-area-0").locator("[data-zone-summary] > button").first().click({ timeout: 20_000 });
       const card = `[data-battlefield-drawer] [data-permanent-card="${SOL_RING}"]`;
       await expect(page.locator(card)).toBeVisible();
@@ -649,29 +754,15 @@ for (const device of VIEWPORTS) {
       await page.locator(card).click({ trial: true });
       const chip = page.locator(`${RING} [data-regeneration-chip]`);
       await expect(chip).toBeVisible();
-      const scroller = page.locator("[data-battlefield-drawer] [data-card-swing-clip]");
-      await scroller.evaluate((node, ringSelector) => {
-        const ring = document.querySelector(ringSelector)!;
-        const box = ring.getBoundingClientRect();
-        const chip = ring.querySelector("[data-regeneration-chip]")!.getBoundingClientRect();
-        // Give the one-card drawer enough scroll range to bisect the word at the top edge.
+      const scrollport = "[data-battlefield-drawer] [data-card-swing-clip]";
+      const scroller = page.locator(scrollport);
+      await scroller.evaluate((node) => {
         (node.firstElementChild as HTMLElement).style.marginBottom = `${node.clientHeight}px`;
-        node.scrollTop = box.y + box.height / 2 - node.getBoundingClientRect().top - node.clientTop - chip.height / 4;
-      }, RING);
+      });
+      await scrollWordPastTop(page, scrollport);
       await expect(chip).toBeHidden();
       await expect(page.locator(RING)).toBeVisible();
-      expect(await scroller.evaluate((node, ringSelector) => {
-        const ring = document.querySelector<HTMLElement>(ringSelector)!;
-        const edge = node.getBoundingClientRect().top + node.clientTop;
-        const box = ring.querySelector("rect")!.getBoundingClientRect();
-        const x = box.x + box.width / 2;
-        const pointerEvents = ring.style.pointerEvents;
-        ring.style.pointerEvents = "auto";
-        const hitsRing = (y: number) => ring.contains(document.elementFromPoint(x, y));
-        const clipped = box.top < edge - 2 && box.bottom > edge + 2 && !hitsRing(edge - 2) && hitsRing(edge + 2);
-        ring.style.pointerEvents = pointerEvents;
-        return clipped;
-      }, RING), "the scrollport clips the stroke across its top edge").toBe(true);
+      expect(await strokePaint(page, scrollport)).toEqual({ crossesEdge: true, inside: true, outside: false });
       await scroller.evaluate((node) => { node.scrollTop = 0; });
       await expect(chip).toHaveText(CHIP);
       await expect(chip).toBeVisible();
@@ -701,26 +792,24 @@ for (const device of VIEWPORTS) {
           gameObject("river boa", CLONE, 0, "Battlefield", { ...cloneBase, tapped: true }),
         ];
         const spell = gameObject(members === 1 ? "lightning bolt" : "arc trail", source, 0, "Graveyard");
-        const { deliver } = await openSlowed(page, {
-          ...boardWith(permanents, { ...spell, zone: "Stack" }),
-          stack: [{ id: source, source_id: source, controller: 0,
-            kind: { type: "Spell", data: { card_id: source } } }] satisfies StackEntry[],
-        });
+        const targets = BOA_COPIES.slice(1, 1 + members).map((Object) => ({ Object }));
+        const { deliver } = await openSlowed(page, withSpellOnStack(permanents, spell, targets));
+        await expect(page.locator(`[data-stack-entry="${source}"]`)).toHaveCount(1, { timeout: 20_000 });
         const shared = page.locator("[data-permanent-card][data-grouped-ids]");
         await expect(shared, "the five Boas are one pile").toHaveCount(1, { timeout: 20_000 });
-        const top = Number(await shared.getAttribute("data-permanent-card"));
-        const hidden = BOA_COPIES.filter((id) => id !== top);
-        await expect(page.locator(`[data-permanent-card="${hidden[0]}"]`)).toHaveCount(0);
+        for (const target of targets) {
+          await expect(page.locator(`[data-permanent-card="${target.Object}"]`)).toHaveCount(0);
+        }
         expect((await shared.getAttribute("data-grouped-ids"))?.split(" ").map(Number).sort()).toEqual([...PILE].sort());
         await page.waitForTimeout(1200);
         // Bolt hits one shielded Boa. Arc Trail hits two distinct shielded Boas before either regenerates.
-        const targets = hidden.slice(0, members);
         const damage = members === 1 ? [3] : [2, 1];
         deliver(boardWith(permanents, spell), [
-          ...targets.map((id, i): GameEvent => ({
-            type: "DamageDealt", data: { source_id: source, target: { Object: id }, amount: damage[i], is_combat: false },
+          ...targets.map((target, i): GameEvent => ({
+            type: "DamageDealt", data: { source_id: source, target, amount: damage[i], is_combat: false },
           })),
-          ...targets.map((id): GameEvent => ({ type: "Regenerated", data: { object_id: id } })),
+          { type: "ZoneChanged", data: { object_id: source, from: "Stack", to: "Graveyard" } },
+          ...targets.map(({ Object }): GameEvent => ({ type: "Regenerated", data: { object_id: Object } })),
         ]);
         // Each hit is its own slowed step, and the rings start after the last one.
         await expect(page.locator(RING)).toHaveCount(1, { timeout: 20_000 });
@@ -729,6 +818,7 @@ for (const device of VIEWPORTS) {
         await expect(page.locator(RING)).toHaveCount(1);
         expect(aroundBoa((await page.locator(RING).boundingBox())!, (await shared.boundingBox())!),
           "the ring is centred on the pile's card").toBe(true);
+        await expect(page.locator(`[data-graveyard-pile="0"][data-grouped-ids~="${source}"]`)).not.toHaveCount(0);
       });
     }
 
