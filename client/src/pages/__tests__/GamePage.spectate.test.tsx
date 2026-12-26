@@ -47,6 +47,11 @@ vi.mock("../../hooks/useCardDataMeta.ts", () => ({
 vi.mock("../../components/board/BattlefieldBackground.tsx", () => ({
   BattlefieldBackground: () => null,
 }));
+// Happy DOM recursively resolves the melded size variables against the child
+// rebinding. These prompt tests need the real permanent, but no size scaling.
+vi.mock("../../components/board/MeldedCardFrame.tsx", () => ({
+  MeldedCardFrame: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+}));
 vi.mock("../../components/stack/StackDisplay.tsx", () => ({ StackDisplay: () => null }));
 vi.mock("../../components/modal/EngineLostModal.tsx", () => ({ EngineLostModal: () => null }));
 vi.mock("../../components/modal/CardDataMissingModal.tsx", () => ({

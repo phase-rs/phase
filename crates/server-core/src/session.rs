@@ -1461,6 +1461,11 @@ impl GameSession {
                 .is_some_and(|meta| meta.password.is_some())
     }
 
+    /// Keep spectator admission closed for a game created without lobby metadata.
+    pub fn mark_password_protected(&mut self) {
+        self.password_protected = true;
+    }
+
     pub fn start_game(&mut self, db: &Arc<CardDatabase>) -> Result<(), StartGameError> {
         // A faulted game is never restarted in place: doing so would create a
         // new playable state behind the durable terminal fault record. This

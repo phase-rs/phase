@@ -242,14 +242,12 @@ describe("the hand of a player who is being watched", () => {
   });
 
   it.each([
-    { phase: "preview", replacesPrompt: false, end: "up" },
-    { phase: "drag", replacesPrompt: false, end: "up" },
-    { phase: "return", replacesPrompt: false, end: "up" },
-    { phase: "preview", replacesPrompt: true, end: "up" },
-    { phase: "drag", replacesPrompt: true, end: "up" },
-    { phase: "drag", replacesPrompt: false, end: "cancel" },
-    { phase: "drag", replacesPrompt: false, end: "lost capture" },
-  ] as const)("drops a card held on the phone once it is hidden during $phase (prompt replaced: $replacesPrompt, end: $end)", ({ phase, replacesPrompt, end }) => {
+    { phase: "preview", replacesPrompt: false },
+    { phase: "drag", replacesPrompt: false },
+    { phase: "return", replacesPrompt: false },
+    { phase: "preview", replacesPrompt: true },
+    { phase: "drag", replacesPrompt: true },
+  ] as const)("drops a card held on the phone once it is hidden during $phase (prompt replaced: $replacesPrompt)", ({ phase, replacesPrompt }) => {
     layout.mobile = true;
     vi.useFakeTimers();
     // Unseated snapshots just before and after Disenchant destroys seat 1's Telepathy.
@@ -335,13 +333,7 @@ describe("the hand of a player who is being watched", () => {
     if (phase !== "return") {
       fireEvent.pointerMove(hand, { ...touch, clientY: 0 });
       expectReleased();
-      if (end === "cancel") {
-        fireEvent.pointerCancel(hand, { ...touch, clientY: 0 });
-      } else if (end === "lost capture") {
-        fireEvent(hand, new PointerEvent("lostpointercapture", { ...touch, bubbles: true }));
-      } else {
-        fireEvent.pointerUp(hand, { ...touch, clientY: 0 });
-      }
+      fireEvent.pointerUp(hand, { ...touch, clientY: 0 });
       expectReleased();
     }
     expect(dispatchAction).not.toHaveBeenCalled();

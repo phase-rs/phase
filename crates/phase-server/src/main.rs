@@ -25559,6 +25559,7 @@ async fn handle_client_message(
                 let limits = context.limits;
                 let metrics = context.metrics.clone();
                 let host_name = display_name.clone();
+                let password_protected = password.is_some();
                 let (registry, created) = context
                     .game_executor
                     .with_registry(state, move |mgr| {
@@ -25593,6 +25594,9 @@ async fn handle_client_message(
                         let session = mgr
                             .session_exclusive(&game_code)
                             .expect("a freshly created session has no outstanding handle");
+                        if password_protected {
+                            session.mark_password_protected();
+                        }
                         if let Err(error) =
                             initialize_full_runtime(&persistence, session, full_key.clone())
                         {
@@ -34756,6 +34760,39 @@ mod issue_4548_full_create_tests {
                     .lobby_meta
                     .is_none());
                 assert_password_watch_refused(&url, &app, &room.code).await;
+            })
+            .await;
+        }
+
+        #[tokio::test]
+        async fn an_immediately_started_password_ai_game_refuses_watch_and_persists_protection() {
+            let (url, server, _temp_dir, app) = spawn_full_mode_server().await;
+            timed(server, async {
+                let mut create = room_frame(2, true, Some("pw"));
+                let ClientMessage::CreateGameWithSettings { ai_seats, .. } = &mut create else {
+                    unreachable!();
+                };
+                ai_seats.push(ai_seat());
+                let mut host = connect_and_hello(url.clone()).await;
+                let code = created_code(create_outcome(&mut host, &create).await);
+                loop {
+                    match recv_server_message(&mut host).await {
+                        ServerMessage::GameStarted {
+                            your_player: PlayerId(0),
+                            ..
+                        } => break,
+                        ServerMessage::Error { message, .. } => panic!("AI start failed: {message}"),
+                        _ => {}
+                    }
+                }
+                assert_password_watch_refused(&url, &app, &code).await;
+                let rows = app.game_db.load_active_full_sessions().expect("load rooms");
+                let row = rows
+                    .iter()
+                    .find(|row| row.key.game_code == code)
+                    .expect("load AI game");
+                assert!(row.persisted.game_started);
+                assert!(row.persisted.password_protected);
             })
             .await;
         }

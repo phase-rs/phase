@@ -1,3 +1,4 @@
+import "fake-indexeddb/auto";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MotionGlobalConfig } from "framer-motion";
@@ -26,8 +27,8 @@ import { MultiplayerPage } from "../MultiplayerPage";
  * Watching a game from the lobby: the Watch button's typed code has to reach
  * the server in `SpectatorJoin`, the game socket has to open on the server
  * that listed the row, and the server's `GameStarted` has to become the real
- * board. Pages, stores, provider, adapter and board are production code; only
- * the global WebSocket stands in for the network.
+ * board. Pages, stores, provider, adapter and board are production code.
+ * The suite uses a scripted WebSocket and an in-memory IndexedDB.
  */
 
 const CODE = "GAME01";
@@ -61,13 +62,13 @@ const NO_LISTING = {
   data: { code: "game_not_found", message: `Game not found in lobby: ${CODE}` },
 };
 
-function waitingGame() {
+function waitingGame(hasPassword = false) {
   return {
     game_code: CODE,
     host_name: "Ada",
     room_name: "Forest Table",
     created_at: Math.floor(Date.now() / 1000) - 90,
-    has_password: false,
+    has_password: hasPassword,
     format: "Freeform",
     current_players: 1,
     max_players: 2,
@@ -228,12 +229,12 @@ async function reply(socket: FakeSocket, frame: unknown) {
   await act(async () => { socket.receive(frame); });
 }
 
-async function publishWaitingRoom() {
+async function publishWaitingRoom(hasPassword = false) {
   const socket = await socketWhere(
     (entry) => entry.url === LISTING_URL && entry.sentTypes().includes("SubscribeLobby"),
   );
   await act(async () => {
-    socket.receive({ type: "LobbyUpdate", data: { games: [waitingGame()] } });
+    socket.receive({ type: "LobbyUpdate", data: { games: [waitingGame(hasPassword)] } });
     socket.receive({ type: "TournamentListUpdate", data: { tournaments: [] } });
     socket.receive({ type: "PlayerCount", data: { count: 1 } });
   });
@@ -604,9 +605,12 @@ describe("Watching a game from the lobby", () => {
     useMultiplayerStore.setState({ showToast });
     const user = userEvent.setup();
     renderLobby();
-    const lookup = await publishWaitingRoom();
+    const lookup = await publishWaitingRoom(true);
     await watchByCode(user, CODE);
     await waitFor(() => expect(lookup.sentTypes()).toContain("LookupJoinTarget"));
+    expect(lookup.sentFrames().find((frame) => frame.type === "LookupJoinTarget")).toMatchObject({
+      data: { game_code: CODE, password: null, reserve: false },
+    });
     await reply(lookup, { type: "PasswordRequired", data: { game_code: CODE } });
     expect(await screen.findByText("Password Required")).toBeInTheDocument();
     expect(showToast).toHaveBeenCalledExactlyOnceWith("Password Required");
@@ -646,8 +650,8 @@ describe("Watching a game from the lobby", () => {
     renderLobby();
     await watchByCode(user, CODE);
     const probe = await requestDraftLookup(HOSTING_URL);
-    act(() => useMultiplayerStore.setState({ hostingServer: LISTING_URL }));
-    expect(probe.close).toHaveBeenCalledOnce();
+    act(() => useMultiplayerStore.getState().setHostingServer(LISTING_URL));
+    await waitFor(() => expect(probe.close).toHaveBeenCalledOnce());
     await reply(probe, DRAFT_VIEW);
     expect(screen.getByRole("button", { name: "Watch" })).toBeInTheDocument();
     expect(useDraftSpectatorStore.getState().session).toBeNull();
