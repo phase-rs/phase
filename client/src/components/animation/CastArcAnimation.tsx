@@ -105,6 +105,9 @@ export function CastArcAnimation({
     let holdFrom: number | null = null;
     let heldForGrow = false;
     let lastDestination: CardPose | null = null;
+    // Decided once at take-off: a face whose picture resolves later cannot
+    // retake the frame from an overlay that has already painted.
+    let facesDifferAtTakeoff = false;
     let raf: number;
     /** The grow tile, built once its face has loaded. `null` stays
      *  "no grow" for this flight. */
@@ -124,7 +127,8 @@ export function CastArcAnimation({
       growRef.current = null;
     };
     /** Whether the departing face is a different picture from the one the grow
-     *  tile shows: the departure stays until the middle, then the picture takes over. */
+     *  tile shows: the departure stays until the middle, then the picture takes over.
+     *  Read only once, at take-off. */
     const facesDiffer = () => {
       const departure = departureRef.current?.querySelector<HTMLImageElement>("img") ?? null;
       // Without a separate end face, the departure picture is the one growing.
@@ -164,7 +168,7 @@ export function CastArcAnimation({
       }
       if (state === "wait") return null;
       // A different departing picture still shows until the flip at the middle.
-      if (pose.t < 0.5 && facesDiffer()) return null;
+      if (pose.t < 0.5 && facesDifferAtTakeoff) return null;
       const result = grow.paint({
         x: pose.x, y: pose.y, angleDeg: pose.angleDeg, scaleX: pose.scaleX, scaleY: pose.scaleY,
         flip: 0, t: pose.t, progress: pose.progress, from: origin, toWidth: destination.w,
@@ -227,6 +231,7 @@ export function CastArcAnimation({
           // Decided at take-off: a tile not ready by now flies as a card.
           if (!tile || tile.poll() !== "grow") dropGrow();
         }
+        facesDifferAtTakeoff = facesDiffer();
       }
       const elapsed = Math.max(0, now - began);
       const pose = boardFlightFrame(mode, origin, destination, elapsed, duration, pressMs, landing);

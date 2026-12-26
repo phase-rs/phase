@@ -556,3 +556,30 @@ it("paints the grow picture from the start when both faces are the same picture"
   expect(growMock.create).toHaveBeenCalledWith(7, face, 45);
   expect(fake.paint).toHaveBeenCalledTimes(1);
 });
+
+it("keeps painting the grow picture when one face's picture changes after the first paint", () => {
+  const fake = makeGrowTile("grow");
+  fake.setPaintResult("drawn");
+  growMock.create.mockReturnValue(fake.tile);
+  const { advance } = frames();
+  render(<CastArcAnimation
+    snapshot={SNAPSHOT} mode="resolve-permanent" onComplete={vi.fn()} board={growBoard(undefined, { ...SNAPSHOT })}
+  />);
+  const shell = document.querySelector<HTMLElement>('[data-board-card-flight="resolve-permanent"]')!;
+  const [arrival, departure] = Array.from((shell.firstElementChild as HTMLElement).children) as HTMLElement[];
+  const arrivalFace = arrival.querySelector<HTMLImageElement>("img")!;
+  const departureFace = departure.querySelector<HTMLImageElement>("img")!;
+  for (const img of [arrivalFace, departureFace]) {
+    Object.defineProperty(img, "complete", { configurable: true, value: true });
+    Object.defineProperty(img, "naturalWidth", { configurable: true, value: 100 });
+  }
+  advance(0);
+  expect(fake.paint).toHaveBeenCalledTimes(1);
+  expect(shell.style.visibility).toBe("hidden");
+
+  // One face's art resolves to a different printing after the overlay has painted.
+  departureFace.src = "https://cards.scryfall.io/normal/front/1/2/grizzlybears.jpg?1";
+  advance(BOARD_LAND_MS * 0.25);
+  expect(fake.paint).toHaveBeenCalledTimes(2);
+  expect(shell.style.visibility).toBe("hidden");
+});
