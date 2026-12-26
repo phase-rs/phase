@@ -213,7 +213,9 @@ describe("MultiplayerPage join origin", () => {
     expect(params.get("code")).toBe("ABC123");
     expect(params.get("server")).toBe(ORIGIN_URL);
     // The lookup went to the same authority, not to the hosting server.
-    expect(lookupJoinTarget).toHaveBeenCalledWith("ABC123", origin, undefined);
+    expect(lookupJoinTarget).toHaveBeenCalledWith("ABC123", origin, undefined, {
+      signal: expect.any(AbortSignal),
+    });
   });
 
   it("carries the confirmed guest snapshot across broker resolution", async () => {

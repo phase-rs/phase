@@ -233,6 +233,7 @@ function MultiplayerPageContent({
   const preparationAttempt = useRef(0);
   // The current Watch owns its lookup result and any draft probe it opens.
   const pendingSpectate = useRef<AbortController | null>(null);
+  const pendingCodeJoin = useRef<AbortController | null>(null);
   useEffect(() => () => {
     preparationAttempt.current += 1;
   }, []);
@@ -311,7 +312,10 @@ function MultiplayerPageContent({
   const hostingServer = useMultiplayerStore((s) => s.hostingServer);
   const lobbySourceKey = useMultiplayerStore((s) => lobbySources(s).map((source) => source.url).join("|"));
   useEffect(
-    () => () => pendingSpectate.current?.abort(),
+    () => () => {
+      pendingSpectate.current?.abort();
+      pendingCodeJoin.current?.abort();
+    },
     [hostingServer, lobbyRetryKey, lobbySourceKey, view],
   );
   const chosenConnectionMode = useMultiplayerStore((s) => s.connectionMode);
@@ -1037,6 +1041,7 @@ function MultiplayerPageContent({
   const handleSpectate = useCallback(
     async (code: string, origin: LobbySource | null, context?: LobbyGame) => {
       pendingSpectate.current?.abort();
+      pendingCodeJoin.current?.abort();
       const watch = new AbortController();
       pendingSpectate.current = watch;
       const attempt = ++preparationAttempt.current;
@@ -1066,7 +1071,7 @@ function MultiplayerPageContent({
         watchDraft(resolved);
         return;
       }
-      const lookup = await lookupJoinTargetFromStore(code, origin, undefined, { watch: true });
+      const lookup = await lookupJoinTargetFromStore(code, origin, undefined, { signal: watch.signal });
       if (!current()) return;
       if (!lookup.ok && lookup.reason === "not_found") {
         try {
@@ -1115,7 +1120,9 @@ function MultiplayerPageContent({
       context?: LobbyGame,
       onNotFound?: () => void,
     ) => {
-      preparationAttempt.current += 1;
+      const attempt = ++preparationAttempt.current;
+      pendingCodeJoin.current?.abort();
+      pendingSpectate.current?.abort();
       const trimmedCode = code.trim();
 
       // Draft entries bypass the normal join-with-deck flow entirely — draft
@@ -1162,27 +1169,37 @@ function MultiplayerPageContent({
 
       // The read-only `LookupJoinTarget` RPC lets the deck picker filter by format
       // without accidentally consuming a seat on Full servers.
+      const join = new AbortController();
+      pendingCodeJoin.current = join;
+      const current = () => !join.signal.aborted && attempt === preparationAttempt.current;
+      const lookupOptions = { signal: join.signal };
       let resolvedPassword = password;
       let info: JoinTargetInfo;
-      const first = await lookupJoinTargetFromStore(code, origin, resolvedPassword);
-      if (first.ok) {
-        info = first.info;
-      } else if (first.reason === "password_required") {
-        const entered = window.prompt(t("page.passwordPrompt"));
-        if (!entered) return;
-        resolvedPassword = entered;
-        const retry = await lookupJoinTargetFromStore(code, origin, resolvedPassword);
-        if (!retry.ok) {
-          showToast(retry.message);
+      try {
+        const first = await lookupJoinTargetFromStore(code, origin, resolvedPassword, lookupOptions);
+        if (!current()) return;
+        if (first.ok) {
+          info = first.info;
+        } else if (first.reason === "password_required") {
+          const entered = window.prompt(t("page.passwordPrompt"));
+          if (!entered || !current()) return;
+          resolvedPassword = entered;
+          const retry = await lookupJoinTargetFromStore(code, origin, resolvedPassword, lookupOptions);
+          if (!current()) return;
+          if (!retry.ok) {
+            showToast(retry.message);
+            return;
+          }
+          info = retry.info;
+        } else if (first.reason === "not_found" && onNotFound) {
+          onNotFound();
+          return;
+        } else {
+          showToast(first.message);
           return;
         }
-        info = retry.info;
-      } else if (first.reason === "not_found" && onNotFound) {
-        onNotFound();
-        return;
-      } else {
-        showToast(first.message);
-        return;
+      } finally {
+        if (pendingCodeJoin.current === join) pendingCodeJoin.current = null;
       }
       if (info.draft_metadata) {
         void handleJoinDraftFromLobby(trimmedCode, origin, resolvedPassword, info);

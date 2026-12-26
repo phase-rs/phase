@@ -295,22 +295,20 @@ async function watchByCode(user: ReturnType<typeof userEvent.setup>, code: strin
   await user.click(screen.getByRole("button", { name: "Watch" }));
 }
 
-async function requestDraftLookup(
-  url: string,
-  lookupCount = 1,
-  previousProbe?: FakeSocket,
-  probeUrl = url,
-) {
-  const lookup = await socketWhere((socket) =>
+function lookupSocket(url: string, code = CODE, previousLookup?: FakeSocket) {
+  return socketWhere((socket) =>
     socket.url === url
-    && socket.sentFrames().filter((frame) => frame.type === "LookupJoinTarget").length === lookupCount,
+    && socket !== previousLookup
+    && socket.sentFrames().some((frame) => frame.type === "LookupJoinTarget" && frame.data?.game_code === code),
   );
-  expect(lookup.sentFrames().filter((frame) => frame.type === "LookupJoinTarget").at(-1)).toEqual(
-    expect.objectContaining({
-      type: "LookupJoinTarget",
-      data: expect.objectContaining({ game_code: CODE }),
-    }),
-  );
+}
+
+async function requestDraftLookup(url: string, probeUrl = url) {
+  const lookup = await lookupSocket(url);
+  return resolveDraftLookup(lookup, probeUrl);
+}
+
+async function resolveDraftLookup(lookup: FakeSocket, probeUrl: string, previousProbe?: FakeSocket) {
   await reply(lookup, NO_LISTING);
   const probe = await socketWhere((socket) => socket !== previousProbe && socket.sentTypes().includes("SpectateDraft"));
   expect(probe.url).toBe(probeUrl);
@@ -544,18 +542,11 @@ describe("Watching a game from the lobby", () => {
     const lobby = await publishWaitingRoom();
 
     await watchByCode(user, `${oversizedCode}@listed.example`);
-    await waitFor(() => expect(lobby.sentFrames()).toContainEqual(expect.objectContaining({
-      type: "LookupJoinTarget",
-      data: expect.objectContaining({ game_code: oversizedCode }),
-    })));
+    const first = await lookupSocket(LISTING_URL, oversizedCode);
     await watchByCode(user, CODE);
-    const lookupCodes = () => lobby.sentFrames()
-      .filter((frame) => frame.type === "LookupJoinTarget")
-      .map((frame) => frame.data?.game_code);
-    const codesBeforeRefusal = lookupCodes();
-    await reply(lobby, { type: "Error", data: { message: refusal } });
-    await waitFor(() => expect(lookupCodes()).toEqual([oversizedCode, CODE]));
-    await reply(lobby, joinTargetInfo());
+    const second = await lookupSocket(LISTING_URL);
+    await reply(first, { type: "Error", data: { message: refusal } });
+    await reply(second, joinTargetInfo());
 
     const game = await socketWhere((socket) => socket.sentTypes().includes("SpectatorJoin"));
     expect(game.url).toBe(LISTING_URL);
@@ -578,43 +569,68 @@ describe("Watching a game from the lobby", () => {
         expect(within(card!).getByRole("img", { name })).toBeInTheDocument();
       }
     });
-    expect(codesBeforeRefusal).toEqual([oversizedCode]);
+    expect(first.close).toHaveBeenCalledOnce();
+    expect(second.close).toHaveBeenCalledOnce();
+    expect(lobby.sentTypes()).not.toContain("LookupJoinTarget");
     expect(screen.queryByText(refusal)).not.toBeInTheDocument();
   });
 
-  it("runs the next lookup on a fresh socket if the first goes unanswered", async () => {
+  it("times out an unanswered lookup without closing the next lookup or the subscription", async () => {
     renderLobby();
     const lobby = await publishWaitingRoom();
     const { lookupJoinTarget } = useMultiplayerStore.getState();
-    const lookupFrame = (code: string) => expect.objectContaining({
-      type: "LookupJoinTarget",
-      data: expect.objectContaining({ game_code: code }),
-    });
-
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       const first = lookupJoinTarget("NOANSR", LISTING_SOURCE);
+      await act(async () => {});
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
       const second = lookupJoinTarget(CODE, LISTING_SOURCE);
       await act(async () => {});
-      expect(lobby.sentFrames()).toContainEqual(lookupFrame("NOANSR"));
-      expect(lobby.sentFrames()).not.toContainEqual(lookupFrame(CODE));
+      const firstSocket = FakeSocket.instances.find((socket) =>
+        socket.sentFrames().some((frame) => frame.type === "LookupJoinTarget" && frame.data?.game_code === "NOANSR"),
+      );
+      const secondSocket = FakeSocket.instances.find((socket) =>
+        socket.sentFrames().some((frame) => frame.type === "LookupJoinTarget" && frame.data?.game_code === CODE),
+      );
+      expect(firstSocket).toBeDefined();
+      expect(secondSocket).toBeDefined();
 
-      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(9_999); });
       await expect(first).resolves.toEqual({
         ok: false,
         reason: "connection_lost",
         message: "No response from lobby within 10000ms",
       });
-      const replacement = FakeSocket.instances.find((socket) => socket !== lobby && socket.url === LISTING_URL);
-      expect(lobby.close).toHaveBeenCalledOnce();
-      expect(replacement?.sentTypes()).toContain("SubscribeLobby");
-      expect(replacement?.sentFrames()).toContainEqual(lookupFrame(CODE));
-
-      await reply(lobby, { type: "Error", data: { message: "Late refusal" } });
-      await reply(replacement!, joinTargetInfo());
+      expect(firstSocket?.close).toHaveBeenCalledOnce();
+      expect(secondSocket?.close).not.toHaveBeenCalled();
+      expect(lobby.close).not.toHaveBeenCalled();
+      await reply(firstSocket!, { type: "Error", data: { message: "Late refusal" } });
+      await reply(secondSocket!, joinTargetInfo());
       await expect(second).resolves.toMatchObject({ ok: true, info: { game_code: CODE } });
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it.each(["Watch", "Join"] as const)("closes a pending %s lookup when the lobby unmounts", async (action) => {
+    const user = userEvent.setup();
+    const prompt = vi.spyOn(window, "prompt").mockReturnValue(null);
+    try {
+      const { unmount } = renderLobby();
+      await publishWaitingRoom();
+      const field = screen.getByRole("textbox");
+      await user.type(field, CODE);
+      await user.click(within(field.parentElement!).getByRole("button", { name: action, exact: true }));
+      const lookup = await lookupSocket(LISTING_URL);
+      unmount();
+      await reply(lookup, action === "Watch"
+        ? joinTargetInfo()
+        : { type: "PasswordRequired", data: { game_code: CODE } });
+      expect(lookup.close).toHaveBeenCalledOnce();
+      expect(prompt).not.toHaveBeenCalled();
+      expect(FakeSocket.instances.some((socket) => socket.sentTypes().includes("SpectatorJoin"))).toBe(false);
+    } finally {
+      prompt.mockRestore();
     }
   });
 
@@ -657,9 +673,9 @@ describe("Watching a game from the lobby", () => {
   it("ends the game-page wait after the server refuses a waiting room", async () => {
     const user = userEvent.setup();
     renderLobby();
-    const lookup = await publishWaitingRoom();
+    await publishWaitingRoom();
     await watchByCode(user, CODE);
-    await waitFor(() => expect(lookup.sentTypes()).toContain("LookupJoinTarget"));
+    const lookup = await lookupSocket(LISTING_URL);
     await reply(lookup, joinTargetInfo());
     const game = await socketWhere((socket) => socket.sentTypes().includes("SpectatorJoin"));
     expect(await screen.findByText("Waiting for game...")).toBeInTheDocument();
@@ -693,9 +709,9 @@ describe("Watching a game from the lobby", () => {
     useMultiplayerStore.setState({ showToast });
     const user = userEvent.setup();
     renderLobby();
-    const lookup = await publishWaitingRoom(true);
+    await publishWaitingRoom(true);
     await watchByCode(user, CODE);
-    await waitFor(() => expect(lookup.sentTypes()).toContain("LookupJoinTarget"));
+    const lookup = await lookupSocket(LISTING_URL);
     expect(lookup.sentFrames().find((frame) => frame.type === "LookupJoinTarget")).toMatchObject({
       data: { game_code: CODE, password: null, reserve: false },
     });
@@ -727,7 +743,7 @@ describe("Watching a game from the lobby", () => {
     const user = userEvent.setup();
     renderLobby();
     await watchByCode(user, CODE);
-    const probe = await requestDraftLookup(HOSTING_URL, 1, undefined, override);
+    const probe = await requestDraftLookup(HOSTING_URL, override);
     await reply(probe, NO_DRAFT);
     const game = await socketWhere((socket) => socket.sentTypes().includes("SpectatorJoin"));
     expect(game.url).toBe(override);
@@ -761,9 +777,11 @@ describe("Watching a game from the lobby", () => {
     const user = userEvent.setup();
     renderLobby();
     await watchByCode(user, `${CODE}@listed.example`);
-    const first = await requestDraftLookup(LISTING_URL);
+    const firstLookup = await lookupSocket(LISTING_URL);
+    const first = await resolveDraftLookup(firstLookup, LISTING_URL);
     await user.click(screen.getByRole("button", { name: "Watch" }));
-    const second = await requestDraftLookup(LISTING_URL, 2, first);
+    const secondLookup = await lookupSocket(LISTING_URL, CODE, firstLookup);
+    const second = await resolveDraftLookup(secondLookup, LISTING_URL, first);
     expect(first.close).toHaveBeenCalledOnce();
     await reply(first, NO_DRAFT);
     await reply(second, DRAFT_VIEW);
