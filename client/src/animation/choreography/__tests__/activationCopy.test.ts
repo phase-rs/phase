@@ -105,7 +105,7 @@ describe("activation copy", () => {
 
   it("is still near its source a quarter of the way through its flight", () => {
     const from = { x: 0, y: 0, w: 90, h: 64, angleDeg: 0 };
-    const at = (elapsed: number) => boardFlightFrame("activation-copy", from, { ...from, x: 100 }, elapsed, ACTIVATION_COPY_MS, 0).x;
+    const at = (elapsed: number) => boardFlightFrame("activation-copy", from, { ...from, x: 100 }, elapsed, ACTIVATION_COPY_MS, 0, null).x;
     expect(at(ACTIVATION_COPY_MS / 4)).toBeLessThan(20);
     expect(at(ACTIVATION_COPY_MS)).toBe(100);
   });
