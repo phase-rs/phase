@@ -16,7 +16,7 @@ use reqwest::blocking::Client;
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::feed::{DeckEntry, FeedDeck};
+use crate::feed::{CommanderEntry, DeckEntry, FeedDeck, Printing};
 
 const TOURNAMENTS_URL: &str = "https://topdeck.gg/api/v2/tournaments";
 
@@ -143,6 +143,7 @@ fn to_feed_deck(placing: &Placing) -> FeedDeck {
         .map(|(name, card)| DeckEntry {
             count: card.count,
             name: name.clone(),
+            printing: Printing::default(),
         })
         .collect();
 
@@ -162,7 +163,7 @@ fn to_feed_deck(placing: &Placing) -> FeedDeck {
         tags: vec!["cedh".to_string()],
         main,
         sideboard: Vec::new(),
-        commander: Some(commander),
+        commander: Some(commander.into_iter().map(CommanderEntry::Name).collect()),
         companion: None,
     }
 }
@@ -270,7 +271,7 @@ mod tests {
 
         assert_eq!(
             deck.commander.as_deref(),
-            Some(&["Vivi Ornitier".to_string()][..])
+            Some(&[CommanderEntry::Name("Vivi Ornitier".to_string())][..])
         );
         assert!(deck.main.iter().all(|entry| entry.name != "Vivi Ornitier"));
         assert_eq!(deck.main.iter().map(|entry| entry.count).sum::<u32>(), 4);

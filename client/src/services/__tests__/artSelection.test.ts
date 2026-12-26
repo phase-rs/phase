@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { applyChain, selectedPrinting, selectSubmissionPrinting } from "../artSelection.ts";
+import { applyChain, matchSourcePrinting, selectedPrinting, selectSubmissionPrinting } from "../artSelection.ts";
 import type { PrintingEntry } from "../scryfall.ts";
 import type { ArtChainEntry, CardArtOverride } from "../../stores/preferencesStore.ts";
 
@@ -37,6 +37,23 @@ const EXTENDED = printing({
 const PRINTINGS = [NEWEST, BORDERLESS, EXTENDED];
 
 const NO_OVERRIDES: Record<string, CardArtOverride> = {};
+
+describe("matchSourcePrinting", () => {
+  it("resolves a set-only source to the set's one printing", () => {
+    expect(matchSourcePrinting(PRINTINGS, { setCode: "ZNR" })).toBe(EXTENDED);
+    expect(selectedPrinting("bolt", PRINTINGS, [], NO_OVERRIDES, { setCode: "znr" })).toBe(EXTENDED);
+  });
+
+  it("does not choose between two printings in the named set", () => {
+    const showcase = printing({ id: "znr-showcase", set: "znr", collector_number: "300" });
+    expect(matchSourcePrinting([...PRINTINGS, showcase], { setCode: "znr" })).toBeNull();
+    expect(matchSourcePrinting([...PRINTINGS, showcase], { setCode: "znr", collectorNumber: "300" })).toBe(showcase);
+  });
+
+  it("matches nothing when the card has no printing in the named set", () => {
+    expect(matchSourcePrinting(PRINTINGS, { setCode: "prm-fnm" })).toBeNull();
+  });
+});
 
 describe("selectSubmissionPrinting", () => {
   const forest = "b34bb2dc-c1af-4d77-b0b3-a0fb342a5fc6";

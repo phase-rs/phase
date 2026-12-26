@@ -11,12 +11,18 @@ import type { ArtChainEntry, CardArtOverride } from "../stores/preferencesStore.
 /**
  * The printing a deck list's `(SET) NUM` annotation names. Set codes are stored
  * lowercase in `scryfall-printings.json` but arrive uppercase from deck lists.
+ * A source without a collector number matches only when its set holds a single
+ * printing of the card; otherwise it does not say which one it means.
  */
 export function matchSourcePrinting(
   printings: PrintingEntry[],
   source: SourcePrinting,
 ): PrintingEntry | null {
   const setLower = source.setCode.toLowerCase();
+  if (source.collectorNumber === undefined) {
+    const inSet = printings.filter((p) => p.set === setLower);
+    return inSet.length === 1 ? inSet[0] : null;
+  }
   return printings.find(
     (p) => p.set === setLower && p.collector_number === source.collectorNumber,
   ) ?? null;

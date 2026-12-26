@@ -4,7 +4,7 @@ use std::time::Duration;
 use reqwest::blocking::Client;
 use scraper::{Html, Selector};
 
-use crate::feed::{DeckEntry, FeedDeck};
+use crate::feed::{CommanderEntry, DeckEntry, FeedDeck, FinishIntent, Printing, SourcePrinting};
 
 pub struct ScrapeConfig {
     pub format: String,
@@ -145,7 +145,7 @@ fn scrape_deck(client: &Client, url: &str, archetype_name: &str) -> Option<FeedD
 
             if let Some(entry) = parse_deck_row(trimmed) {
                 if in_commander {
-                    commander.push(entry.name);
+                    commander.push(entry.into());
                 } else if in_companion {
                     // CR 702.139a: Record companion name only — sideboard section
                     // will include the card separately.
@@ -192,20 +192,109 @@ fn parse_deck_row(text: &str) -> Option<DeckEntry> {
     let mut parts = text.splitn(2, |c: char| c.is_whitespace());
     let count_str = parts.next()?.trim_end_matches('x');
     let count: u32 = count_str.parse().ok()?;
-    let name = parts.next()?.trim().to_string();
+    let (name, printing) = parse_printing_tags(parts.next()?.trim());
 
     if name.is_empty() || count == 0 {
         return None;
     }
 
-    Some(DeckEntry { count, name })
+    Some(DeckEntry {
+        count,
+        name: name.to_string(),
+        printing,
+    })
+}
+
+/// Splits MTGGoldfish's printing tags, `Name <variant> [SET] (F)`, off a card
+/// name. Only `[SET]` marks a tagged row; the other two tags are optional.
+fn parse_printing_tags(text: &str) -> (&str, Printing) {
+    let (tagged, finish) = match text.rsplit_once(' ') {
+        Some((rest, "(F)")) => (rest, Some(FinishIntent::Foil)),
+        Some((rest, "(FE)")) => (rest, Some(FinishIntent::Etched)),
+        _ => (text, None),
+    };
+    let Some((card, set)) = tagged
+        .strip_suffix(']')
+        .and_then(|rest| rest.rsplit_once(" ["))
+    else {
+        return (text, Printing::default());
+    };
+    let (name, variant) = card
+        .strip_suffix('>')
+        .and_then(|rest| rest.rsplit_once(" <"))
+        .unwrap_or((card, ""));
+    let printing = Printing {
+        source_printing: Some(SourcePrinting {
+            set_code: scryfall_set_code(set),
+            collector_number: collector_number(variant).map(str::to_string),
+        }),
+        finish_intent: finish.map(|finish| variant_finish(variant).unwrap_or(finish)),
+    };
+    (name, printing)
+}
+
+/// The special foil a variant tag names. MTGGoldfish marks such a row `(F)`,
+/// the same as an ordinary foil.
+fn variant_finish(variant: &str) -> Option<FinishIntent> {
+    let variant = variant.to_ascii_lowercase();
+    if variant.contains("etched") {
+        Some(FinishIntent::Etched)
+    } else if variant.contains("surge foil") {
+        Some(FinishIntent::Surge)
+    } else {
+        None
+    }
+}
+
+/// The collector number that leads a variant tag such as `271` or
+/// `250 - Full Art`. Other variants (`precon`, a UUID) do not number the
+/// printing, and the trailing number in `surge foil - 249` is the ordinary
+/// printing's: Scryfall numbers the surge foil `249★`.
+fn collector_number(variant: &str) -> Option<&str> {
+    let number = variant.split(" - ").next()?;
+    (!number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())).then_some(number)
+}
+
+/// Maps MTGGoldfish's set code to Scryfall's. MTGGoldfish uses some Magic Online
+/// codes; the renames here are the `mtgo_code` values in Scryfall's set list that
+/// are not themselves the Scryfall code of another set.
+fn scryfall_set_code(code: &str) -> String {
+    let code = code.to_ascii_lowercase();
+    match code.as_str() {
+        "mi" => "mir",
+        "vi" => "vis",
+        "wl" => "wth",
+        "te" => "tmp",
+        "st" => "sth",
+        "ex" => "exo",
+        "uz" => "usg",
+        "ul" => "ulg",
+        "ud" => "uds",
+        "mm" => "mmq",
+        "ne" => "nem",
+        "pr" => "pcy",
+        "in" => "inv",
+        "ps" => "pls",
+        "7e" => "7ed",
+        "ap" => "apc",
+        "od" => "ody",
+        "pc1" => "hop",
+        "dar" => "dom",
+        "ms2" => "mps",
+        "ms3" => "mp2",
+        "ms4" => "med",
+        "plist" => "plst",
+        // The Duel Decks Anthology sets, such as `DD3_EVG`.
+        other => other.strip_prefix("dd3_").unwrap_or(other),
+    }
+    .to_string()
 }
 
 fn parse_text_deck_list(
     text: &str,
     main: &mut Vec<DeckEntry>,
     sideboard: &mut Vec<DeckEntry>,
-    commander: &mut Vec<String>,
+    commander: &mut Vec<CommanderEntry>,
     companion: &mut Option<String>,
 ) {
     let mut section = "main";
@@ -228,7 +317,7 @@ fn parse_text_deck_list(
         }
         if let Some(entry) = parse_deck_row(trimmed) {
             match section {
-                "commander" => commander.push(entry.name),
+                "commander" => commander.push(entry.into()),
                 "sideboard" => sideboard.push(entry),
                 // CR 702.139a: Companion lives outside the game (sideboard).
                 // Only record the name — the card will appear in the "Sideboard"
@@ -303,6 +392,8 @@ fn config_format_tag(document: &Html) -> String {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     #[test]
@@ -326,6 +417,7 @@ mod tests {
             let cards = [DeckEntry {
                 count: 4,
                 name: name.to_string(),
+                printing: Printing::default(),
             }];
             let colors = infer_colors(&cards);
             assert_eq!(
@@ -353,6 +445,7 @@ mod tests {
         .map(|name| DeckEntry {
             count: 4,
             name: name.to_string(),
+            printing: Printing::default(),
         });
         let mut colors = infer_colors(&cards);
         colors.sort();
@@ -367,8 +460,152 @@ mod tests {
         let cards = ["Wastes", "Unrecognized card"].map(|name| DeckEntry {
             count: 1,
             name: name.to_string(),
+            printing: Printing::default(),
         });
         assert!(infer_colors(&cards).is_empty());
+    }
+
+    #[test]
+    fn printing_tags_become_printing_fields() {
+        // Real rows from past MTGGoldfish feeds.
+        for (row, expected) in [
+            (
+                "1 Counterspell [5ED]",
+                json!({"count": 1, "name": "Counterspell", "sourcePrinting": {"setCode": "5ed"}}),
+            ),
+            (
+                "1 Y'shtola, Night's Blessed [FIC] (F)",
+                json!({"count": 1, "name": "Y'shtola, Night's Blessed", "sourcePrinting": {"setCode": "fic"}, "finishIntent": "foil"}),
+            ),
+            (
+                "30 Mountain <376> [10E]",
+                json!({"count": 30, "name": "Mountain", "sourcePrinting": {"setCode": "10e", "collectorNumber": "376"}}),
+            ),
+            (
+                "1 Island <270> [BRO] (F)",
+                json!({"count": 1, "name": "Island", "sourcePrinting": {"setCode": "bro", "collectorNumber": "270"}, "finishIntent": "foil"}),
+            ),
+            (
+                "1 Plains <250 - Full Art> [BFZ]",
+                json!({"count": 1, "name": "Plains", "sourcePrinting": {"setCode": "bfz", "collectorNumber": "250"}}),
+            ),
+            (
+                "1 Altar of the Brood <Encyclopedia> [SLC]",
+                json!({"count": 1, "name": "Altar of the Brood", "sourcePrinting": {"setCode": "slc"}}),
+            ),
+            (
+                "1 Enchanted Evening <Artist Series: Seb McKinnon> [SLD]",
+                json!({"count": 1, "name": "Enchanted Evening", "sourcePrinting": {"setCode": "sld"}}),
+            ),
+            (
+                "1 Bolas's Citadel <planeswalker stamp> [WAR] (F)",
+                json!({"count": 1, "name": "Bolas's Citadel", "sourcePrinting": {"setCode": "war"}, "finishIntent": "foil"}),
+            ),
+            (
+                "1 Defacing Duskmage <019d4a1a-65e0-7b2c-94bc-84a433c28f12> [SOC]",
+                json!({"count": 1, "name": "Defacing Duskmage", "sourcePrinting": {"setCode": "soc"}}),
+            ),
+            (
+                "1 Path to Exile [PRM-FNM] (F)",
+                json!({"count": 1, "name": "Path to Exile", "sourcePrinting": {"setCode": "prm-fnm"}, "finishIntent": "foil"}),
+            ),
+            (
+                "1 Swords to Plowshares <japanese> [STA] (FE)",
+                json!({"count": 1, "name": "Swords to Plowshares", "sourcePrinting": {"setCode": "sta"}, "finishIntent": "etched"}),
+            ),
+            (
+                "1 Smothering Tithe <foil etched> [CMM] (F)",
+                json!({"count": 1, "name": "Smothering Tithe", "sourcePrinting": {"setCode": "cmm"}, "finishIntent": "etched"}),
+            ),
+            (
+                "1 Mithril Coat <extended - Surge Foil> [LTR] (F)",
+                json!({"count": 1, "name": "Mithril Coat", "sourcePrinting": {"setCode": "ltr"}, "finishIntent": "surge"}),
+            ),
+            (
+                "1 Sol Ring <surge foil - 249> [40K] (F)",
+                json!({"count": 1, "name": "Sol Ring", "sourcePrinting": {"setCode": "40k"}, "finishIntent": "surge"}),
+            ),
+            (
+                "1 Leechridden Swamp [PC1]",
+                json!({"count": 1, "name": "Leechridden Swamp", "sourcePrinting": {"setCode": "hop"}}),
+            ),
+            (
+                "1 Lotus Petal [MS2]",
+                json!({"count": 1, "name": "Lotus Petal", "sourcePrinting": {"setCode": "mps"}}),
+            ),
+            (
+                "1 Ancient Tomb [PLIST]",
+                json!({"count": 1, "name": "Ancient Tomb", "sourcePrinting": {"setCode": "plst"}}),
+            ),
+            (
+                "1 Goblin Warchief [DD3_EVG]",
+                json!({"count": 1, "name": "Goblin Warchief", "sourcePrinting": {"setCode": "evg"}}),
+            ),
+            (
+                "1 Energy Field [UZ]",
+                json!({"count": 1, "name": "Energy Field", "sourcePrinting": {"setCode": "usg"}}),
+            ),
+            (
+                "1 Propaganda [TE]",
+                json!({"count": 1, "name": "Propaganda", "sourcePrinting": {"setCode": "tmp"}}),
+            ),
+            (
+                "1 Mob Justice [ST]",
+                json!({"count": 1, "name": "Mob Justice", "sourcePrinting": {"setCode": "sth"}}),
+            ),
+            (
+                "1 Moggcatcher [NE]",
+                json!({"count": 1, "name": "Moggcatcher", "sourcePrinting": {"setCode": "nem"}}),
+            ),
+        ] {
+            let entry = parse_deck_row(row).expect("row parses");
+            assert_eq!(
+                serde_json::to_value(entry).expect("entry serializes"),
+                expected,
+                "{row}"
+            );
+        }
+    }
+
+    #[test]
+    fn untagged_rows_serialize_only_count_and_name() {
+        for name in [
+            "Nazgul",
+            "Sauron, the Dark Lord",
+            "Wear // Tear",
+            "Arcane Signet (Wakanda)",
+        ] {
+            let entry = parse_deck_row(&format!("4 {name}")).expect("row parses");
+            assert_eq!(
+                serde_json::to_value(entry).expect("entry serializes"),
+                json!({"count": 4, "name": name})
+            );
+        }
+    }
+
+    #[test]
+    fn commander_and_companion_rows_drop_tags_from_the_name() {
+        let text = "Commander\n1 Krenko, Mob Boss [DDT]\n1 Sythis, Harvest's Hand\nCompanion\n1 Lurrus of the Dream-Den [IKO] (F)";
+        let mut main = Vec::new();
+        let mut sideboard = Vec::new();
+        let mut commander = Vec::new();
+        let mut companion = None;
+        parse_text_deck_list(
+            text,
+            &mut main,
+            &mut sideboard,
+            &mut commander,
+            &mut companion,
+        );
+
+        assert_eq!(
+            serde_json::to_value(commander).expect("commanders serialize"),
+            json!([
+                {"name": "Krenko, Mob Boss", "sourcePrinting": {"setCode": "ddt"}},
+                "Sythis, Harvest's Hand"
+            ])
+        );
+        assert_eq!(companion.as_deref(), Some("Lurrus of the Dream-Den"));
     }
 
     #[test]

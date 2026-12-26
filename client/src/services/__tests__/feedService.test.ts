@@ -234,6 +234,32 @@ describe("feedDeckToParsedDeck", () => {
     expect(deck.main).toEqual([{ count: 1, name: "Sol Ring" }]);
     expect(deck.sideboard).toEqual([{ count: 1, name: "Krenko, Mob Boss" }]);
   });
+
+  it("keeps set-only printings and binds the commander's to its declaration", () => {
+    const deck = feedDeckToParsedDeck({
+      name: "Krenko, Mob Boss",
+      colors: ["R"],
+      commander: null,
+      main: [
+        { count: 1, name: "Krenko, Mob Boss", sourcePrinting: { setCode: "ddt" } },
+        { count: 1, name: "Goblin King", sourcePrinting: { setCode: "10e" }, finishIntent: "foil" },
+        { count: 30, name: "Mountain", sourcePrinting: { setCode: "10e", collectorNumber: "376" } },
+      ],
+      sideboard: [],
+    });
+
+    expect(deck.commander).toEqual([{ name: "Krenko, Mob Boss", sourcePrinting: { setCode: "ddt" } }]);
+    expect(deck.main).toEqual([
+      { count: 1, name: "Goblin King", sourcePrinting: { setCode: "10e" }, finishIntent: "foil" },
+      { count: 30, name: "Mountain", sourcePrinting: { setCode: "10e", collectorNumber: "376" } },
+    ]);
+  });
+
+  it("accepts a declared commander whose printing names only a set", () => {
+    const commander = [{ name: "Krenko, Mob Boss", sourcePrinting: { setCode: "ddt" } }];
+    expect(feedDeckToParsedDeck({ name: "Goblins", colors: ["R"], commander, main: [], sideboard: [] }).commander)
+      .toEqual(commander);
+  });
 });
 
 function mockFetchByUrl(feedMap: Record<string, unknown>) {

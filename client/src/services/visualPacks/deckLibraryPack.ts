@@ -78,7 +78,7 @@ function resolvedDeckMembershipInputs(
       if (!oracleId) continue;
       const source = entry.sourcePrinting;
       deckPrintings.set(
-        `${oracleId.toLowerCase()}\t${source.setCode}\t${source.collectorNumber}`,
+        `${oracleId.toLowerCase()}\t${source.setCode}\t${source.collectorNumber ?? ""}`,
         { oracleId, source },
       );
     }
@@ -87,8 +87,8 @@ function resolvedDeckMembershipInputs(
   return {
     includedOracleIds,
     deckPrintings: [...deckPrintings.values()].sort((left, right) => {
-      const leftKey = `${left.oracleId.toLowerCase()}\t${left.source.setCode}\t${left.source.collectorNumber}`;
-      const rightKey = `${right.oracleId.toLowerCase()}\t${right.source.setCode}\t${right.source.collectorNumber}`;
+      const leftKey = `${left.oracleId.toLowerCase()}\t${left.source.setCode}\t${left.source.collectorNumber ?? ""}`;
+      const rightKey = `${right.oracleId.toLowerCase()}\t${right.source.setCode}\t${right.source.collectorNumber ?? ""}`;
       return leftKey < rightKey ? -1 : leftKey > rightKey ? 1 : 0;
     }),
   };
