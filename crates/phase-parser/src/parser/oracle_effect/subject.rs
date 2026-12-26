@@ -342,11 +342,12 @@ pub(super) fn try_parse_subject_predicate_ast(
     // CR 701.15a: "it's goaded [duration]" / "it is goaded [duration]" — copula +
     // past-participle state assignment. The contraction "it's" fuses subject +
     // copula and cannot be split by `find_predicate_start`, so intercept the
-    // pattern early and lower it to `Effect::Goad` with the pronoun-resolved
-    // target; the plural "they're goaded <duration>" lowers to the `Goaded`
-    // graft over the anaphor's population. Covers Jon Irenicus, Vislor
-    // Turlough, Dack Fayden, Helping Hand, and any future card that sets the
-    // goaded state via copula rather than the imperative "goad it".
+    // pattern early. With a stated duration, "it" naming the chain's object
+    // (Jon Irenicus) and the plural "they" (Dack Fayden, Helping Hand) lower to
+    // the `Goaded` graft over the anaphor; any other "it" lowers to
+    // `Effect::Goad` with the pronoun-resolved target (Vislor Turlough). Covers
+    // any future card that sets the goaded state via copula rather than the
+    // imperative "goad it".
     if let Some(clause) = try_parse_copula_goaded_clause(text, ctx) {
         return Some(subject_predicate_ast_from_clause(
             text,
@@ -6680,7 +6681,8 @@ fn build_pt_choice_clause(
 /// Continuous-clause builder. Unstated durations default to Permanent for
 /// Suspend grants, in-addition-to-types grants, Licid attachable subtypes,
 /// clauses that set characteristics (`modifications_set_characteristics`), and
-/// pure `GrantTrigger` grants (CR 611.2a).
+/// grants made up of quoted triggers and quoted statics another object gains
+/// (CR 611.2a).
 fn build_continuous_clause(
     application: SubjectApplication,
     predicate: &str,
@@ -6872,7 +6874,7 @@ fn build_continuous_clause(
     // CR 611.2a: a pure quoted-trigger grant stating no duration ("it gains
     // 'When this creature enters, ...'" — Bloodrage Alpha's boon body) lasts
     // until end of game. Mirrors the GrantReplacement promotion's mixed-def
-    // line in `effect.rs`: any non-trigger modification keeps the parsed
+    // line in `effect.rs`: any other modification keeps the parsed
     // duration. The `stated_clause_duration` guard keeps single-clause leading
     // durations load-bearing — they still overwrite via `with_clause_duration`,
     // whose `Some(Permanent)` sentinel treatment is documented in `ast.rs` —
@@ -6882,15 +6884,25 @@ fn build_continuous_clause(
     // A clause that sets characteristics (Oko, Thief of Crowns) is permanent as a
     // whole, under the same guards: its conjuncts share one sentence and one
     // (absent) duration.
+    //
+    // CR 611.2a covers a quoted static another object gains too (Jon Irenicus). "It has ..."
+    // on a created token is the token's own text (CR 111.3), so only "gain" qualifies.
+    // A self-grant keeps its unset duration: the Saga pass reads it
+    // (`oracle_saga.rs::promote_duration_free_grants`).
+    let is_gained_by_another = !matches!(affected, TargetFilter::SelfRef)
+        && tag::<_, _, OracleError<'_>>("gain ")
+            .parse(normalized.as_str())
+            .is_ok();
     let duration = if duration.is_none()
         && ctx.stated_clause_duration.is_none()
         && !names_deferred
         && (modifications_set_characteristics(&modifications)
             || (!modifications.is_empty()
-                && modifications
-                    .iter()
-                    .all(|m| matches!(m, ContinuousModification::GrantTrigger { .. }))))
-    {
+                && modifications.iter().all(|m| {
+                    matches!(m, ContinuousModification::GrantTrigger { .. })
+                        || (is_gained_by_another
+                            && matches!(m, ContinuousModification::GrantStaticAbility { .. }))
+                }))) {
         Some(Duration::Permanent)
     } else {
         duration
@@ -8750,16 +8762,8 @@ fn build_restriction_clause(
     // out as per-player TCEs.  Controller-scoped subjects ("you") already
     // produce `TargetFilter::Controller`, which the resolver routes to
     // `SpecificPlayer { id: controller }` without further intervention.
-    let all_modes_are_player_scoped = !modes.is_empty()
-        && modes.iter().all(|m| {
-            matches!(
-                m,
-                StaticMode::CantGainLife
-                    | StaticMode::CantLoseLife
-                    | StaticMode::CantLoseTheGame
-                    | StaticMode::CantWinTheGame
-            ) || matches!(m, StaticMode::Other(name) if name == "CantPlayLand")
-        });
+    let all_modes_are_player_scoped =
+        !modes.is_empty() && modes.iter().all(StaticMode::is_player_restriction);
     let affected = if all_modes_are_player_scoped {
         match &affected {
             TargetFilter::Typed(t) if t.type_filters.is_empty() && t.controller.is_none() => {
@@ -9450,6 +9454,21 @@ fn goaded_designation_installer(affected: TargetFilter) -> StaticDefinition {
         .description("goaded".to_string())
 }
 
+/// CR 701.15a + CR 611.2a: a goad with a stated duration lasts that long, not until the
+/// goader's next turn, so it is installed as the designation instead of `Effect::Goad`.
+fn goaded_for_stated_duration(
+    affected: TargetFilter,
+    duration: Duration,
+) -> (Effect, Option<Duration>) {
+    let effect = Effect::GenericEffect {
+        static_abilities: vec![goaded_designation_installer(affected)],
+        duration: Some(duration.clone()),
+        target: None,
+        end_cost: None,
+    };
+    (effect, Some(duration))
+}
+
 /// The negation that opens a restriction predicate ("can't" / "cannot").
 fn restriction_negation(input: &str) -> OracleResult<'_, &str> {
     alt((tag("can't "), tag("cannot "))).parse(input)
@@ -9484,7 +9503,9 @@ fn parse_restriction_predicate_list(input: &str) -> OracleResult<'_, Vec<&str>> 
 /// state-setting clauses. The contraction "it's" fuses the subject pronoun with
 /// the copula "is", so `find_predicate_start` cannot split subject from predicate.
 /// This helper catches the pattern early and lowers it to `Effect::Goad` with the
-/// pronoun-resolved target and an optional trailing duration.
+/// pronoun-resolved target and an optional trailing duration. When "it" is the
+/// chain's object (`ParentTarget`) and a duration is stated, it lowers to the
+/// `Goaded` graft for that duration instead.
 ///
 /// The plural copula ("they're goaded <duration>" / "they are goaded
 /// <duration>") is the same state assignment over every member of the anaphor's
@@ -9552,18 +9573,26 @@ fn try_parse_copula_goaded_clause(
         }
         Some(d)
     };
+    // The clause shell usually peels the stated duration into the context first.
+    let stated_duration = inline_duration
+        .clone()
+        .or_else(|| ctx.stated_clause_duration.clone());
     let (effect, duration) = match number {
-        AnaphorNumber::Singular => (
-            Effect::Goad {
-                target: resolve_it_pronoun(ctx),
-            },
-            inline_duration,
-        ),
+        AnaphorNumber::Singular => {
+            let target = resolve_it_pronoun(ctx);
+            match stated_duration {
+                // CR 608.2c: like the plural arm, only the chain's object anaphor.
+                Some(duration) if matches!(target, TargetFilter::ParentTarget) => {
+                    goaded_for_stated_duration(target, duration)
+                }
+                Some(_) | None => (Effect::Goad { target }, inline_duration),
+            }
+        }
         AnaphorNumber::Plural => {
             // CR 701.15a: a plural copula with no stated duration has no printed
             // card; decline (honest red) rather than guess the default-duration
             // lowering.
-            let duration = inline_duration.or_else(|| ctx.stated_clause_duration.clone())?;
+            let duration = stated_duration?;
             let application =
                 parse_subject_application_for("they", ctx, AnaphorConsumer::AffectedObject)?;
             let affected = static_affected_for_application(&application);
@@ -9577,15 +9606,7 @@ fn try_parse_copula_goaded_clause(
             // population, goaded by the ability's controller, for the stated
             // duration (CR 101.1: the card's duration overrides the CR 701.15a
             // default).
-            (
-                Effect::GenericEffect {
-                    static_abilities: vec![goaded_designation_installer(affected)],
-                    duration: Some(duration.clone()),
-                    target: None,
-                    end_cost: None,
-                },
-                Some(duration),
-            )
+            goaded_for_stated_duration(affected, duration)
         }
     };
     Some(ParsedEffectClause {
@@ -15641,7 +15662,8 @@ mod tests {
 
     #[test]
     fn copula_goaded_permanent_duration() {
-        // Jon Irenicus: "it's goaded for the rest of the game"
+        // "It" is the source here (no chain object in context), so the clause
+        // keeps `Effect::Goad` and carries the stated duration.
         let mut ctx = ParseContext::default();
         let clause =
             try_parse_copula_goaded_clause("it's goaded for the rest of the game", &mut ctx)
@@ -15712,9 +15734,9 @@ mod tests {
         assert!(try_parse_copula_goaded_clause("it's goaded and draws a card", &mut ctx).is_none());
     }
 
-    /// The `Goaded` graft over the anaphor's population with `duration`, the
-    /// shape the plural copula lowers to.
-    fn assert_plural_goad_graft(clause: &ParsedEffectClause, duration: Duration) {
+    /// The `Goaded` graft over the chain's object anaphor with `duration`: the
+    /// shape of the plural copula, and of the singular one with a stated duration.
+    fn assert_goad_graft(clause: &ParsedEffectClause, duration: Duration) {
         match &clause.effect {
             Effect::GenericEffect {
                 static_abilities,
@@ -15751,7 +15773,7 @@ mod tests {
             let mut ctx = ParseContext::default();
             let clause = try_parse_copula_goaded_clause(text, &mut ctx)
                 .unwrap_or_else(|| panic!("{text} should parse"));
-            assert_plural_goad_graft(&clause, Duration::Permanent);
+            assert_goad_graft(&clause, Duration::Permanent);
         }
     }
 
@@ -15765,7 +15787,23 @@ mod tests {
         };
         let clause =
             try_parse_copula_goaded_clause("they're goaded", &mut ctx).expect("should parse");
-        assert_plural_goad_graft(&clause, Duration::Permanent);
+        assert_goad_graft(&clause, Duration::Permanent);
+    }
+
+    /// CR 611.2a: "it" naming the chain's object is goaded for the stated duration, not until
+    /// the goader's next turn (Jon Irenicus). `parse_effect_clause` runs the clause shell, which
+    /// peels the duration first, as on the card.
+    #[test]
+    fn copula_goaded_singular_keeps_the_stated_duration_of_the_chain_object() {
+        let mut ctx = ParseContext {
+            object_pronoun_ref: Some(TargetFilter::ParentTarget),
+            ..Default::default()
+        };
+        let clause = crate::parser::oracle_effect::parse_effect_clause(
+            "It's goaded for the rest of the game",
+            &mut ctx,
+        );
+        assert_goad_graft(&clause, Duration::Permanent);
     }
 
     /// A3.1-u: CR 701.15a — a plural copula with no stated duration, a
@@ -15956,9 +15994,9 @@ mod tests {
         }
     }
 
-    /// The singular copula without a restriction tail keeps its lowering
-    /// (asserted unchanged, not asserted correct at runtime: the resolver
-    /// ignores the stated duration, a pre-existing defect).
+    /// The singular copula without a restriction tail keeps its lowering when
+    /// "it" is the source (asserted unchanged, not asserted correct at runtime:
+    /// the resolver ignores the stated duration, a pre-existing defect).
     #[test]
     fn copula_goaded_singular_without_a_restriction_tail_keeps_its_lowering() {
         let mut ctx = ParseContext::default();
@@ -15975,6 +16013,161 @@ mod tests {
                 .expect("parses");
         assert!(matches!(clause.effect, Effect::Goad { .. }));
         assert_eq!(clause.duration, Some(Duration::Permanent));
+    }
+
+    /// CR 608.2c + CR 611.2a: every rider of Jon Irenicus's first ability acts on the creature
+    /// given away. The goad's stated duration and the quoted ability's unstated one both last
+    /// until the end of the game.
+    #[test]
+    fn jon_irenicus_riders_act_on_the_creature_given_away() {
+        use crate::types::ability::EffectKind;
+
+        let strings = |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            "At the beginning of your end step, target opponent gains control of up to one target creature you control. Put two +1/+1 counters on it and tap it. It's goaded for the rest of the game and it gains \"This creature can't be sacrificed.\" (It attacks each combat if able and attacks a player other than you if able.)\nWhenever a creature you own but don't control attacks, you draw a card.",
+            "Jon Irenicus, Shattered One",
+            &strings(&["Goad"]),
+            &strings(&["Legendary", "Creature"]),
+            &strings(&["Elf", "Wizard"]),
+        );
+        let chain = parsed
+            .triggers
+            .first()
+            .and_then(|trigger| trigger.execute.as_deref())
+            .map(chain_nodes)
+            .expect("the end-step trigger has a chain");
+        let (gift, riders) = chain.split_first().expect("the chain has a head");
+        assert!(
+            matches!(
+                &*gift.effect,
+                Effect::GiveControl {
+                    target: TargetFilter::Typed(_),
+                    ..
+                }
+            ),
+            "{gift:#?}"
+        );
+
+        // Kind, the object acted on, and the duration the resolver reads.
+        let riders: Vec<_> = riders
+            .iter()
+            .map(|node| {
+                let (object, duration) = match &*node.effect {
+                    Effect::GenericEffect {
+                        static_abilities,
+                        duration,
+                        ..
+                    } => (static_abilities[0].affected.as_ref(), duration.as_ref()),
+                    effect => (effect.target_filter(), None),
+                };
+                (
+                    EffectKind::from(&*node.effect),
+                    object,
+                    node.duration.as_ref().or(duration),
+                )
+            })
+            .collect();
+        let given_away = Some(&TargetFilter::ParentTarget);
+        assert_eq!(
+            riders,
+            vec![
+                (EffectKind::PutCounter, given_away, None),
+                (EffectKind::Tap, given_away, None),
+                (
+                    EffectKind::GenericEffect,
+                    given_away,
+                    Some(&Duration::Permanent)
+                ),
+                (
+                    EffectKind::GenericEffect,
+                    given_away,
+                    Some(&Duration::Permanent)
+                ),
+            ]
+        );
+    }
+
+    /// CR 611.2a: a quoted static ability another object gains lasts as long as the card states,
+    /// and until the end of the game when it states nothing.
+    #[test]
+    fn gained_quoted_static_lasts_as_long_as_the_card_states() {
+        // The duration the resolver reads for each grant of a quoted static in the card's parse.
+        let durations =
+            |oracle: &str, name: &str, keywords: &[&str], types: &[&str], subtypes: &[&str]| {
+                let strings =
+                    |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+                let parsed = crate::parser::oracle::parse_oracle_text(
+                    oracle,
+                    name,
+                    &strings(keywords),
+                    &strings(types),
+                    &strings(subtypes),
+                );
+                parsed
+                    .abilities
+                    .iter()
+                    .chain(
+                        parsed
+                            .triggers
+                            .iter()
+                            .filter_map(|trigger| trigger.execute.as_deref()),
+                    )
+                    .flat_map(chain_nodes)
+                    .filter_map(|node| match &*node.effect {
+                        Effect::GenericEffect {
+                            static_abilities,
+                            duration,
+                            ..
+                        } if static_abilities
+                            .iter()
+                            .flat_map(|def| &def.modifications)
+                            .any(|m| {
+                                matches!(m, ContinuousModification::GrantStaticAbility { .. })
+                            }) =>
+                        {
+                            Some(node.duration.clone().or(duration.clone()))
+                        }
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            };
+
+        let stilt_man = durations(
+            "Reach\nWhenever one or more Villains you control deal combat damage to a player, gain control of target noncreature, nonland permanent that player controls until the end of your next turn. It gains \"This permanent can't be sacrificed\" until the end of your next turn.",
+            "Stilt-Man, Towering Terror",
+            &["Reach"],
+            &["Legendary", "Creature"],
+            &["Human", "Rogue", "Villain"],
+        );
+        assert_eq!(
+            stilt_man,
+            vec![Some(Duration::UntilEndOfNextTurnOf {
+                player: crate::types::ability::PlayerScope::Controller,
+            })]
+        );
+
+        let the_book = durations(
+            "At the beginning of your end step, if you gained 3 or more life this turn, create a 3/3 white Angel creature token with flying.\n{W}{W}{W}, {T}, Exile The Book of Exalted Deeds: Put an enlightened counter on target Angel. It gains \"You can't lose the game and your opponents can't win the game.\" Activate only as a sorcery.",
+            "The Book of Exalted Deeds",
+            &[],
+            &["Legendary", "Artifact"],
+            &["Book"],
+        );
+        let carnage = durations(
+            "Trample\nWhen Carnage enters, return target creature card with mana value 3 or less from your graveyard to the battlefield. It gains \"This creature attacks each combat if able\" and \"When this creature deals combat damage to a player, sacrifice it.\"\nMayhem {B}{R}",
+            "Carnage, Crimson Chaos",
+            &["Mayhem", "Trample"],
+            &["Legendary", "Creature"],
+            &["Symbiote", "Villain"],
+        );
+        let until_the_game_ends = vec![Some(Duration::Permanent)];
+        assert_eq!(
+            [("The Book", the_book), ("Carnage", carnage)],
+            [
+                ("The Book", until_the_game_ends.clone()),
+                ("Carnage", until_the_game_ends),
+            ]
+        );
     }
 
     // CR 509.1h: "Target unblocked attacking creature becomes blocked." parses to
@@ -16918,12 +17111,33 @@ mod entry_onset_tests {
     /// CR 701.15b: goaded is a designation, not a characteristic.
     #[test]
     fn goaded_copula_stays_when_followed() {
-        let found = onsets(
-            "Put two +1/+1 counters on target creature. It's goaded for the rest of the game.",
-            AbilityKind::Spell,
-            |e| matches!(e, Effect::Goad { .. }),
+        use crate::parser::oracle::parse_oracle_text;
+        let strings = |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+
+        let jon = parse_oracle_text(
+            "At the beginning of your end step, target opponent gains control of up to one target creature you control. Put two +1/+1 counters on it and tap it. It's goaded for the rest of the game and it gains \"This creature can't be sacrificed.\" (It attacks each combat if able and attacks a player other than you if able.)\nWhenever a creature you own but don't control attacks, you draw a card.",
+            "Jon Irenicus, Shattered One",
+            &strings(&["Goad"]),
+            &strings(&["Legendary", "Creature"]),
+            &strings(&["Elf", "Wizard"]),
         );
-        assert_eq!(found, vec![WhenFollowed]);
+        let execute = jon
+            .triggers
+            .first()
+            .and_then(|trigger| trigger.execute.as_deref())
+            .expect("the end-step trigger's execute chain");
+        // Reach guard: only the goaded copula installs the designation on the creature given
+        // away (`ParentTarget`).
+        let found = become_nodes(execute, &TargetFilter::ParentTarget, |m| {
+            matches!(
+                m,
+                ContinuousModification::AddStaticMode {
+                    mode: StaticMode::Goaded
+                }
+            )
+        });
+        assert_eq!(found.len(), 1, "goaded node: {execute:#?}");
+        assert_eq!(found[0].entry_onset, WhenFollowed);
     }
 
     /// CR 608.2c: the damage compound splitter rebuilds the "and" conjunct as a chained

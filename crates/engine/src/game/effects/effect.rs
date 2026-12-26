@@ -996,6 +996,23 @@ fn bind_transient_effect(
             .is_some_and(crate::types::ability::filter_references_target_player);
     let forwarded_parent_target = ability.context.forwarded_result_context.is_some()
         && application_filter.is_some_and(crate::types::ability::filter_refs_parent_target);
+    // CR 608.2c: "it" names the object an earlier instruction chose. When none
+    // was chosen (CR 115.6) or it became illegal (CR 608.2b), "it" names nothing,
+    // and a player the ability also targeted does not take its place (Jon
+    // Irenicus: "It's goaded for the rest of the game"). A restriction on a
+    // player names that player instead (Screaming Nemesis: "they can't gain life
+    // for the rest of the game"), and an effect with its own target slot binds
+    // what that slot chose (Pardic Miner: "Target player can't play lands this
+    // turn").
+    let parent_target_names_an_object =
+        matches!(application_filter, Some(TargetFilter::ParentTarget))
+            && matches!(target_filter, None | Some(TargetFilter::ParentTarget))
+            && !modifications.iter().any(|modification| {
+                matches!(
+                    modification,
+                    ContinuousModification::AddStaticMode { mode } if mode.is_player_restriction()
+                )
+            });
     let inherited_object_target = (static_def
         .affected
         .as_ref()
@@ -1006,7 +1023,8 @@ fn bind_transient_effect(
             .targets
             .iter()
             .any(|target| matches!(target, TargetRef::Object(_)))
-            || forwarded_parent_target);
+            || forwarded_parent_target
+            || parent_target_names_an_object);
     // CR 608.2b + CR 608.2c: a `DeclaredPlayer` application filter names one
     // declared slot of the resolving chain, so it binds through
     // `transient_bound_filters` (zero or one player) and never through the
@@ -1672,8 +1690,8 @@ fn transient_bound_filters(
     }
 
     // CR 608.2c: the slot anaphor resolves independently of
-    // `inherited_object_target`. That flag requires an object target (or a
-    // forwarded result), so a player-only chain referencing a `ParentTargetSlot`
+    // `inherited_object_target`. For a slot that flag requires an object target
+    // (or a forwarded result), so a player-only chain referencing a `ParentTargetSlot`
     // would otherwise fall through to the positional live-target fan-out below
     // and bind EVERY target instead of the one named slot — mirroring
     // `ability_utils::collect_player_targets`, which resolves the player slot at
@@ -4417,6 +4435,107 @@ mod tests {
                 id: target_creature
             }
         );
+    }
+
+    /// CR 608.2c: "it" names the object an earlier instruction chose. When none was chosen
+    /// (CR 115.6) or it became illegal (CR 608.2b), "it" names nothing, and a player the ability
+    /// also targeted does not take its place.
+    #[test]
+    fn inherited_object_reference_does_not_bind_a_sibling_player_target() {
+        use crate::types::statics::StaticMode;
+
+        let mut board = GameState::new_two_player(42);
+        let source = create_object(
+            &mut board,
+            CardId(1),
+            PlayerId(0),
+            "Rider Source".to_string(),
+            Zone::Battlefield,
+        );
+        let creature = create_object(
+            &mut board,
+            CardId(2),
+            PlayerId(0),
+            "Grizzly Bears".to_string(),
+            Zone::Battlefield,
+        );
+        let opponent = TargetRef::Player(PlayerId(1));
+
+        let riders = [
+            // Jon Irenicus, Shattered One: "It's goaded for the rest of the game and it gains
+            // 'This creature can't be sacrificed.'"
+            (
+                ContinuousModification::AddStaticMode {
+                    mode: StaticMode::Goaded,
+                },
+                Duration::Permanent,
+            ),
+            (
+                ContinuousModification::GrantStaticAbility {
+                    definition: Box::new(
+                        StaticDefinition::new(StaticMode::Other("CantBeSacrificed".to_string()))
+                            .affected(TargetFilter::SelfRef),
+                    ),
+                },
+                Duration::Permanent,
+            ),
+            // Chandra, Pyromaster: "That creature can't block this turn."
+            (
+                ContinuousModification::AddStaticMode {
+                    mode: StaticMode::CantBlock,
+                },
+                Duration::UntilEndOfTurn,
+            ),
+            // Reins of Power: "Those creatures gain haste until end of turn."
+            (
+                ContinuousModification::AddKeyword {
+                    keyword: Keyword::Haste,
+                },
+                Duration::UntilEndOfTurn,
+            ),
+        ];
+        // The rows that store something although only the player was inherited.
+        let mut misbound = Vec::new();
+        // The parser leaves the target of such a step empty (Chandra, Pyromaster; Reins of Power)
+        // or writes the inherited target there (Jon Irenicus).
+        for own_target in [None, Some(TargetFilter::ParentTarget)] {
+            for (rider, duration) in &riders {
+                let stored_on = |targets: Vec<TargetRef>| -> Vec<TargetFilter> {
+                    let mut state = board.clone();
+                    let ability = ResolvedAbility::new(
+                        Effect::GenericEffect {
+                            static_abilities: vec![StaticDefinition::continuous()
+                                .affected(TargetFilter::ParentTarget)
+                                .modifications(vec![rider.clone()])],
+                            duration: Some(duration.clone()),
+                            target: own_target.clone(),
+                            end_cost: None,
+                        },
+                        targets,
+                        source,
+                        PlayerId(0),
+                    )
+                    .duration(duration.clone());
+                    resolve(&mut state, &ability, &mut Vec::new()).unwrap();
+                    state
+                        .transient_continuous_effects
+                        .iter()
+                        .map(|effect| effect.affected.clone())
+                        .collect()
+                };
+
+                assert_eq!(
+                    stored_on(vec![opponent.clone(), TargetRef::Object(creature)]),
+                    vec![TargetFilter::SpecificObject { id: creature }],
+                    "{rider:?}, own target {own_target:?}: stored on the creature alone"
+                );
+                let without_a_creature = stored_on(vec![opponent.clone()]);
+                if !without_a_creature.is_empty() {
+                    misbound.push((own_target.clone(), rider, without_a_creature));
+                }
+            }
+        }
+        assert!(misbound.is_empty(), "{misbound:#?}");
     }
 
     #[test]

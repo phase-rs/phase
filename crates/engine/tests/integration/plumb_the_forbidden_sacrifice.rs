@@ -2,6 +2,7 @@ use engine::ai_support::legal_actions_full;
 use engine::game::engine::EngineError;
 use engine::game::quantity::resolve_quantity;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
     AdditionalCostInstancePayment, AdditionalCostOrigin, AdditionalCostPaymentMeasure,
     QuantityExpr, QuantityRef, TargetRef,
@@ -11,17 +12,25 @@ use engine::types::card_type::CoreType;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
     CastPaymentMode, PayCostKind, PersistedGameState, PersistedRestoreError,
-    PersistedRestoreFinalization, PreparedPersistedGameState, StackEntryKind, WaitingFor,
+    PersistedRestoreFinalization, PreparedPersistedGameState, ShardChoice, StackEntryKind,
+    WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
+
+use crate::support::{battlefield_departures, shared_card_db};
 
 const PLUMB: &str = "As an additional cost to cast this spell, you may sacrifice one or more creatures. When you do, copy this spell for each creature sacrificed this way.\nYou draw a card and lose 1 life.";
 const TORGAAR: &str = "As an additional cost to cast this spell, you may sacrifice any number of creatures. This spell costs {2} less to cast for each creature sacrificed this way.\nWhen Torgaar enters, up to one target player's life total becomes half their starting life total, rounded down.";
 const ELIMINATE: &str =
     "As an additional cost to cast this spell, sacrifice X creatures.\nDestroy X target creatures.";
+const CUT_YOUR_LOSSES: &str = "Casualty 2 (As you cast this spell, you may sacrifice a creature with power 2 or greater. When you do, copy this spell and you may choose a new target for the copy.)\nTarget player mills half their library, rounded down.";
+const JUNIPER_ORDER_ADVOCATE: &str =
+    "As long as this creature is untapped, green creatures you control get +1/+1.";
+const RAIDING_SCHEMES: &str = "Each noncreature spell you cast has conspire. (As you cast a noncreature spell, you may tap two untapped creatures you control that share a color with it. When you do, copy it and you may choose new targets for the copy. A copy of a permanent spell becomes a token.)";
 
 fn cast(runner: &mut GameRunner, spell: ObjectId) {
     let card_id = runner.state().objects[&spell].card_id;
@@ -51,7 +60,7 @@ fn pay_sacrifice(
     min: usize,
     max: usize,
     chosen: &[ObjectId],
-) {
+) -> Vec<GameEvent> {
     let WaitingFor::PayCost {
         player: P0,
         kind: PayCostKind::Sacrifice,
@@ -73,7 +82,8 @@ fn pay_sacrifice(
         .act(GameAction::SelectCards {
             cards: chosen.to_vec(),
         })
-        .expect("pay the sacrifice cost");
+        .expect("pay the sacrifice cost")
+        .events
 }
 
 fn assert_cast_with_triggers(runner: &GameRunner, spell: ObjectId, triggers: usize) {
@@ -1332,4 +1342,534 @@ fn legacy_additional_cost_quantity_and_payment_decode_as_elections() {
         AdditionalCostInstancePayment::new(AdditionalCostOrigin::Replicate, 3)
     );
     assert_eq!(serde_json::to_value(payment).unwrap(), json);
+}
+
+fn add_mana(runner: &mut GameRunner, mana: ManaType, count: usize) {
+    for _ in 0..count {
+        let unit = ManaUnit::new(mana, ObjectId(0), false, vec![]);
+        let _ = runner.state_mut().add_mana_to_pool(P0, unit);
+    }
+}
+
+/// CR 616.1: `player` applies the effect of `source` to the event that waits for a choice.
+fn choose_replacement(runner: &mut GameRunner, player: PlayerId, source: &str) -> Vec<GameEvent> {
+    let WaitingFor::ReplacementChoice {
+        player: chooser,
+        candidates,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected a replacement choice, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(*chooser, player);
+    let index = candidates
+        .iter()
+        .position(|candidate| candidate.source_name == source)
+        .expect("the effect is offered");
+    runner
+        .act(GameAction::ChooseReplacement { index })
+        .expect("the payment goes on after the choice")
+        .events
+}
+
+/// P0 controls Anhelo, the Painter ("The first instant or sorcery spell you cast each
+/// turn has casualty 2.") and Sower of Temptation ("When this creature enters, gain
+/// control of target creature for as long as this creature remains on the
+/// battlefield."), which took P1's Grizzly Bears. Returns Anhelo, Sower, the Bears and
+/// the card `spell` in P0's hand.
+fn sower_took_the_bears(spell: &str) -> (GameRunner, [ObjectId; 4]) {
+    let db = shared_card_db().expect("fixture database");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let anhelo = scenario.add_real_card(P0, "Anhelo, the Painter", Zone::Battlefield, db);
+    let sower = scenario.add_real_card(P0, "Sower of Temptation", Zone::Hand, db);
+    let bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let spell = scenario.add_real_card(P0, spell, Zone::Hand, db);
+    let mut runner = scenario.build();
+    add_mana(&mut runner, ManaType::Blue, 4);
+    runner.cast(sower).target_object(bears).resolve();
+    assert_eq!(runner.state().objects[&bears].controller, P0);
+    (runner, [anhelo, sower, bears, spell])
+}
+
+/// CR 601.2h + CR 701.21a: P0 names Sower of Temptation for casualty and the Bears it
+/// took for Village Rites ("As an additional cost to cast this spell, sacrifice a
+/// creature."). A player can sacrifice only what they control, and P1 controls the Bears
+/// again once Sower has left, so the Bears leave first.
+#[test]
+fn a_creature_taken_by_sower_is_sacrificed_before_sower() {
+    let (mut runner, [_, sower, bears, rites]) = sower_took_the_bears("Village Rites");
+    add_mana(&mut runner, ManaType::Black, 1);
+    let cast = runner
+        .cast(rites)
+        .accept_optional()
+        .sacrifice_with(&[sower, bears])
+        .commit();
+    assert_eq!(battlefield_departures(cast.events()), [bears, sower]);
+    assert_eq!(runner.state().objects[&bears].zone, Zone::Graveyard);
+    assert_cast_with_triggers(&runner, rites, 1);
+}
+
+/// CR 610.3 + CR 601.2h: Banisher Priest ("When this creature enters, exile target creature
+/// an opponent controls until this creature leaves the battlefield.") holds P1's Angel of
+/// Jubilation ("Players can't pay life or sacrifice creatures to cast spells or activate
+/// abilities."). The Angel returns as soon as Priest has left, so the Bears that P0 names for
+/// Village Rites leave before Priest, which P0 names for casualty.
+#[test]
+fn a_creature_is_sacrificed_before_the_priest_that_holds_angel_of_jubilation() {
+    let db = shared_card_db().expect("fixture database");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P0, "Anhelo, the Painter", Zone::Battlefield, db);
+    let bears = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let priest = scenario.add_real_card(P0, "Banisher Priest", Zone::Hand, db);
+    let rites = scenario.add_real_card(P0, "Village Rites", Zone::Hand, db);
+    let angel = scenario.add_real_card(P1, "Angel of Jubilation", Zone::Battlefield, db);
+    let mut runner = scenario.build();
+    add_mana(&mut runner, ManaType::White, 3);
+    runner.cast(priest).target_object(angel).resolve();
+    assert_eq!(runner.state().objects[&angel].zone, Zone::Exile);
+
+    add_mana(&mut runner, ManaType::Black, 1);
+    let cast = runner
+        .cast(rites)
+        .accept_optional()
+        .sacrifice_with(&[priest, bears])
+        .commit();
+    assert_eq!(battlefield_departures(cast.events()), [bears, priest]);
+    assert_eq!(runner.state().objects[&angel].zone, Zone::Battlefield);
+    assert_cast_with_triggers(&runner, rites, 1);
+}
+
+/// CR 601.2h: Soulblast ("As an additional cost to cast this spell, sacrifice all
+/// creatures you control.") would take Sower too, so casualty, which P0 pays with Sower,
+/// is paid first. P1 controls the Bears again then, and P0 sacrifices only Anhelo.
+#[test]
+fn soulblast_does_not_take_the_creature_that_sower_gave_back() {
+    let (mut runner, [anhelo, sower, bears, soulblast]) = sower_took_the_bears("Soulblast");
+    add_mana(&mut runner, ManaType::Red, 6);
+    let cast = runner
+        .cast(soulblast)
+        .accept_optional()
+        .sacrifice_with(&[sower])
+        .target_player(P1)
+        .commit();
+    assert_eq!(battlefield_departures(cast.events()), [sower, anhelo]);
+    assert_eq!(runner.state().objects[&bears].zone, Zone::Battlefield);
+    assert_eq!(runner.state().objects[&bears].controller, P1);
+}
+
+/// CR 601.2h: P1's Sower of Temptation took P0's Bears, and then P0's own Sower took P1's, which
+/// P0 names for casualty, so the Bears come back during the payment. The permanents that Kaervek's
+/// Spite ("As an additional cost to cast this spell, sacrifice all permanents you control and
+/// discard your hand.") asks for and records have to be exactly those that leave. A replacement
+/// choice between the two payments, when P1 has Rest in Peace and Leyline of the Void, changes
+/// nothing.
+#[test]
+fn kaerveks_spite_records_exactly_the_permanents_that_leave() {
+    let db = shared_card_db().expect("fixture database");
+    let exilers = ["Rest in Peace", "Leyline of the Void"];
+    for p1_controls in [&[][..], &exilers[..]] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let anhelo = scenario.add_real_card(P0, "Anhelo, the Painter", Zone::Battlefield, db);
+        let bears = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+        let [sower, taken_sower] = [P0, P1]
+            .map(|owner| scenario.add_real_card(owner, "Sower of Temptation", Zone::Hand, db));
+        let spite = scenario.add_real_card(P0, "Kaervek's Spite", Zone::Hand, db);
+        for _ in 0..4 {
+            scenario.add_basic_land(P1, ManaColor::Blue);
+        }
+        for name in p1_controls {
+            scenario.add_real_card(P1, name, Zone::Battlefield, db);
+        }
+        let mut runner = scenario.build();
+        add_mana(&mut runner, ManaType::Blue, 4);
+        for (player, sower, target) in [(P1, taken_sower, bears), (P0, sower, taken_sower)] {
+            let state = runner.state_mut();
+            state.active_player = player;
+            state.priority_player = player;
+            state.waiting_for = WaitingFor::Priority { player };
+            runner.cast(sower).target_object(target).resolve();
+            assert_eq!(runner.state().objects[&target].controller, player);
+        }
+
+        add_mana(&mut runner, ManaType::Black, 3);
+        cast(&mut runner, spite);
+        elect_optional_cost(&mut runner);
+        let eligible = [sower, taken_sower];
+        let mut events = pay_sacrifice(&mut runner, &eligible, 1, 1, &[taken_sower]);
+        let target = Some(TargetRef::Player(P1));
+        let chosen = runner.act(GameAction::ChooseTarget { target });
+        events.extend(chosen.expect("P0 targets P1").events);
+        // P0 arranges its own cards for the graveyard (CR 404.3).
+        let WaitingFor::PayCost { choices, .. } = runner.state().waiting_for.clone() else {
+            panic!("P0 arranges the permanents that Kaervek's Spite asks for");
+        };
+        assert!(choices.contains(&anhelo) && choices.contains(&sower));
+        let count = choices.len();
+        events.extend(pay_sacrifice(&mut runner, &choices, count, count, &choices));
+        if !p1_controls.is_empty() {
+            for _ in &choices {
+                events.extend(choose_replacement(&mut runner, P0, exilers[0]));
+            }
+        }
+
+        let asked_for = [&[taken_sower], &choices[..]].concat();
+        assert_eq!(battlefield_departures(&events), asked_for);
+        let state = runner.state();
+        assert_eq!(state.objects[&bears].controller, P0, "the Bears came back");
+        assert_eq!(state.sacrificed_permanents_this_turn.len(), asked_for.len());
+        let spell = state.stack.front().and_then(|entry| entry.ability());
+        let recorded = &spell.expect("Spite is on the stack").cost_paid_objects;
+        let recorded: Vec<_> = recorded.iter().map(|paid| paid.object_id()).collect();
+        assert_eq!(recorded, asked_for);
+    }
+}
+
+/// CR 601.2h + CR 614.6: P0 sacrifices Hill Giant for casualty. Kalitas ("If a nontoken creature
+/// an opponent controls would die, instead exile that card and create a 2/2 black Zombie creature
+/// token.") makes a Zombie from it, and P0 gets the Zombie because Crafty Cutpurse entered this
+/// turn ("When this creature enters, each token that would be created under an opponent's control
+/// this turn is created under your control instead."). Soulblast is still cast, and the
+/// creatures that P0 had before leave after Hill Giant.
+#[test]
+fn soulblast_is_cast_when_casualty_gives_its_player_a_zombie() {
+    let db = shared_card_db().expect("fixture database");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let anhelo = scenario.add_real_card(P0, "Anhelo, the Painter", Zone::Battlefield, db);
+    let giant = scenario.add_creature(P0, "Hill Giant", 3, 3).id();
+    let bears = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let cutpurse = scenario.add_real_card(P0, "Crafty Cutpurse", Zone::Hand, db);
+    let soulblast = scenario.add_real_card(P0, "Soulblast", Zone::Hand, db);
+    scenario.add_real_card(P1, "Kalitas, Traitor of Ghet", Zone::Battlefield, db);
+    let mut runner = scenario.build();
+    add_mana(&mut runner, ManaType::Blue, 4);
+    runner.cast(cutpurse).resolve();
+
+    add_mana(&mut runner, ManaType::Red, 6);
+    cast(&mut runner, soulblast);
+    elect_optional_cost(&mut runner);
+    let (actions, _, _) = legal_actions_full(runner.state());
+    assert!(actions.contains(&GameAction::SelectCards { cards: vec![giant] }));
+    runner
+        .act(GameAction::CancelCast)
+        .expect("P0 takes Soulblast back");
+
+    let cast = runner
+        .cast(soulblast)
+        .accept_optional()
+        .sacrifice_with(&[giant, anhelo, bears, cutpurse])
+        .target_player(P1)
+        .commit();
+    let departures = battlefield_departures(cast.events());
+    assert_eq!(departures[..4], [giant, anhelo, bears, cutpurse]);
+    let zombie = cast.events().iter().find_map(|event| match event {
+        GameEvent::TokenCreated { object_id, .. } => Some(*object_id),
+        _ => None,
+    });
+    let zombie = zombie.expect("Kalitas makes a Zombie");
+    assert_eq!(runner.state().objects[&zombie].controller, P0);
+}
+
+/// CR 601.2h + CR 702.153a: casualty 2 asks for "a creature with power 2 or greater".
+/// Join the Maestros has it, and Anhelo, the Painter gives it to the spell again.
+/// Mogg Fanatic is 2/2 only while Goblin Chieftain ("Other Goblin creatures you control
+/// get +1/+1 and have haste.") is on the battlefield, so Fanatic leaves first.
+#[test]
+fn a_creature_that_goblin_chieftain_pumps_is_sacrificed_before_chieftain() {
+    let db = shared_card_db().expect("fixture database");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P0, "Anhelo, the Painter", Zone::Battlefield, db);
+    let chieftain = scenario.add_real_card(P0, "Goblin Chieftain", Zone::Battlefield, db);
+    let fanatic = scenario.add_real_card(P0, "Mogg Fanatic", Zone::Battlefield, db);
+    let maestros = scenario.add_real_card(P0, "Join the Maestros", Zone::Hand, db);
+    let mut runner = scenario.build();
+    add_mana(&mut runner, ManaType::Black, 5);
+
+    cast(&mut runner, maestros);
+    let mut events = Vec::new();
+    for (eligible, named) in [
+        (&[chieftain, fanatic][..], chieftain),
+        (&[fanatic][..], fanatic),
+    ] {
+        elect_optional_cost(&mut runner);
+        events.extend(pay_sacrifice(&mut runner, eligible, 1, 1, &[named]));
+    }
+    assert_eq!(battlefield_departures(&events), [fanatic, chieftain]);
+}
+
+/// CR 601.2h: a player pays costs in any order, so 2 life can be paid before or after two
+/// sacrifices. With Righteous Valkyrie ("As long as you have at least 7 life more than your
+/// starting life total, creatures you control get +2/+2."), P0 can sacrifice Memnite and then
+/// Ornithopter before paying for Gut Shot. With Thraben Doomsayer ("Fateful hour — As long as you
+/// have 5 or less life, other creatures you control get +2/+2."), P0 can pay for Join the Maestros
+/// before sacrificing two Grand Architects, which are 1/3 with "Other blue creatures you control
+/// get +1/+1."
+#[test]
+fn life_can_be_paid_before_or_after_two_sacrifices() {
+    let db = shared_card_db().expect("fixture database");
+    for (life, others, sacrificed, spell, mana) in [
+        (
+            27,
+            ["Silverquill, the Disputant", "Righteous Valkyrie"],
+            ["Memnite", "Ornithopter"],
+            "Gut Shot",
+            0,
+        ),
+        (
+            7,
+            ["K'rrik, Son of Yawgmoth", "Thraben Doomsayer"],
+            ["Grand Architect", "Grand Architect"],
+            "Join the Maestros",
+            4,
+        ),
+    ] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.with_life(P0, life);
+        scenario.add_real_card(P0, "Anhelo, the Painter", Zone::Battlefield, db);
+        for name in others {
+            scenario.add_real_card(P0, name, Zone::Battlefield, db);
+        }
+        let named = sacrificed.map(|name| scenario.add_real_card(P0, name, Zone::Battlefield, db));
+        let spell = scenario.add_real_card(P0, spell, Zone::Hand, db);
+        let mut runner = scenario.build();
+        add_mana(&mut runner, ManaType::Colorless, mana);
+
+        cast(&mut runner, spell);
+        for creature in named {
+            elect_optional_cost(&mut runner);
+            runner
+                .act(GameAction::SelectCards {
+                    cards: vec![creature],
+                })
+                .expect("name the creature for casualty");
+        }
+        let mut events = Vec::new();
+        loop {
+            let action = match runner.state().waiting_for {
+                WaitingFor::TargetSelection { .. } => GameAction::ChooseTarget {
+                    target: Some(TargetRef::Player(P1)),
+                },
+                WaitingFor::ManaPayment { .. } => GameAction::PassPriority,
+                WaitingFor::PhyrexianPayment { .. } => GameAction::SubmitPhyrexianChoices {
+                    choices: vec![ShardChoice::PayLife],
+                },
+                _ => break,
+            };
+            events.extend(runner.act(action).expect("the cast goes on").events);
+        }
+        assert_eq!(battlefield_departures(&events), named);
+        assert_eq!(runner.life(P0), life - 2);
+        assert_eq!(runner.state().objects[&spell].zone, Zone::Stack);
+    }
+}
+
+/// CR 601.2h + CR 702.78a: P0 may pay the sacrifices before tapping creatures for conspire, so
+/// their order is settled on the board before those taps. Sower took P1's Llanowar Elves, which
+/// are 2/2 only while Juniper Order Advocate is untapped. P0 names Sower for casualty 1 from
+/// Silverquill and the Elves for casualty 2 from Anhelo, and taps Juniper for conspire. The
+/// Elves leave first, because P1 controls them again once Sower has left.
+#[test]
+fn sacrifices_are_ordered_before_conspire_taps_a_creature() {
+    let db = shared_card_db().expect("fixture database");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let silverquill =
+        scenario.add_real_card(P0, "Silverquill, the Disputant", Zone::Battlefield, db);
+    let anhelo = scenario.add_real_card(P0, "Anhelo, the Painter", Zone::Battlefield, db);
+    let juniper = scenario
+        .add_creature_from_oracle(P0, "Juniper Order Advocate", 1, 2, JUNIPER_ORDER_ADVOCATE)
+        .with_color(vec![ManaColor::White])
+        .id();
+    scenario.add_enchantment_from_oracle(P0, "Raiding Schemes", RAIDING_SCHEMES);
+    let sower = scenario.add_real_card(P0, "Sower of Temptation", Zone::Hand, db);
+    let swords = scenario.add_real_card(P0, "Swords to Plowshares", Zone::Hand, db);
+    let elves = scenario.add_real_card(P1, "Llanowar Elves", Zone::Battlefield, db);
+    let bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let mut runner = scenario.build();
+    add_mana(&mut runner, ManaType::Blue, 4);
+    runner.cast(sower).target_object(elves).resolve();
+
+    add_mana(&mut runner, ManaType::White, 1);
+    cast(&mut runner, swords);
+    let mut events = Vec::new();
+    for (eligible, named) in [
+        (&[silverquill, anhelo, juniper, sower, elves][..], sower),
+        (&[silverquill, elves][..], elves),
+    ] {
+        elect_optional_cost(&mut runner);
+        events.extend(pay_sacrifice(&mut runner, eligible, 1, 1, &[named]));
+    }
+    elect_optional_cost(&mut runner);
+    for action in [
+        GameAction::SelectCards {
+            cards: vec![juniper, silverquill],
+        },
+        GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(bears)),
+        },
+    ] {
+        events.extend(runner.act(action).expect("the cast goes on").events);
+    }
+    assert_eq!(battlefield_departures(&events), [elves, sower]);
+    assert!(runner.state().objects[&juniper].tapped);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::OrderTriggers { player: P0, .. }
+    ));
+}
+
+/// CR 601.2h + CR 702.78a: P0 can tap two Grand Architects for conspire before sacrificing both
+/// for casualty 2 from Anhelo and from Cut Your Losses. They are 1/3 with "Other blue creatures
+/// you control get +1/+1." After the first has left, only Augusta, Dean of Order ("Other tapped
+/// creatures you control get +1/+0.") keeps the second at power 2.
+#[test]
+fn creatures_can_be_tapped_for_conspire_before_they_are_sacrificed() {
+    let db = shared_card_db().expect("fixture database");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for name in ["Anhelo, the Painter", "Augusta, Dean of Order"] {
+        scenario.add_real_card(P0, name, Zone::Battlefield, db);
+    }
+    let architects =
+        ["Grand Architect"; 2].map(|name| scenario.add_real_card(P0, name, Zone::Battlefield, db));
+    scenario.add_enchantment_from_oracle(P0, "Raiding Schemes", RAIDING_SCHEMES);
+    let losses = scenario
+        .add_spell_to_hand_from_oracle(P0, "Cut Your Losses", false, CUT_YOUR_LOSSES)
+        .from_oracle_text_with_keywords(&["Casualty"], CUT_YOUR_LOSSES)
+        .with_color(vec![ManaColor::Blue])
+        .id();
+    let mut runner = scenario.build();
+
+    cast(&mut runner, losses);
+    let mut events = Vec::new();
+    let [first, second] = architects;
+    for cards in [vec![first], vec![second], vec![first, second]] {
+        elect_optional_cost(&mut runner);
+        let named = runner.act(GameAction::SelectCards { cards });
+        events.extend(named.expect("name creatures for the cost").events);
+    }
+    let target = Some(TargetRef::Player(P1));
+    let chosen = runner.act(GameAction::ChooseTarget { target });
+    events.extend(chosen.expect("the cast goes on").events);
+    assert_eq!(battlefield_departures(&events), architects);
+}
+
+/// CR 601.2h + CR 614.6: a sacrificed creature goes where a replacement effect puts it.
+/// Tarmogoyf's "power is equal to the number of card types among cards in all graveyards",
+/// which is 1 for P1's Forest, and Benalish Marshal ("Other creatures you control get
+/// +1/+1.") makes it 2. P1's Leyline of the Void ("If a card would be put into an opponent's
+/// graveyard from anywhere, exile it instead.") exiles the Marshal, so Tarmogoyf has power 1
+/// after that and has to leave first.
+#[test]
+fn tarmogoyf_is_sacrificed_before_the_marshal_that_leyline_exiles() {
+    let db = shared_card_db().expect("fixture database");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let anhelo = scenario.add_real_card(P0, "Anhelo, the Painter", Zone::Battlefield, db);
+    let marshal = scenario.add_real_card(P0, "Benalish Marshal", Zone::Battlefield, db);
+    let tarmogoyf = scenario.add_real_card(P0, "Tarmogoyf", Zone::Battlefield, db);
+    scenario.add_real_card(P1, "Forest", Zone::Graveyard, db);
+    scenario.add_real_card(P1, "Leyline of the Void", Zone::Battlefield, db);
+    let maestros = scenario.add_real_card(P0, "Join the Maestros", Zone::Hand, db);
+    let mut runner = scenario.build();
+    add_mana(&mut runner, ManaType::Black, 5);
+
+    cast(&mut runner, maestros);
+    let mut events = Vec::new();
+    for (eligible, named) in [
+        (&[anhelo, marshal, tarmogoyf][..], marshal),
+        (&[anhelo, tarmogoyf][..], tarmogoyf),
+    ] {
+        elect_optional_cost(&mut runner);
+        events.extend(pay_sacrifice(&mut runner, eligible, 1, 1, &[named]));
+    }
+    assert_eq!(battlefield_departures(&events), [tarmogoyf, marshal]);
+    assert_eq!(runner.state().objects[&marshal].zone, Zone::Exile);
+}
+
+/// P0 controls Anhelo, the Painter, `first` and Soulless One ("Soulless One's power and
+/// toughness are each equal to the number of Zombies on the battlefield plus the number of
+/// Zombie cards in all graveyards."), and P1 controls `p1_controls`. P0 casts Join the Maestros
+/// and pays casualty 2 twice, first with `first` and then with Soulless One. Returns those two
+/// and what happened.
+fn casualty_with_soulless_one_named_second(
+    first: &str,
+    p1_controls: &[&str],
+) -> (GameRunner, [ObjectId; 2], Vec<GameEvent>) {
+    let db = shared_card_db().expect("fixture database");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P0, "Anhelo, the Painter", Zone::Battlefield, db);
+    let named = [
+        scenario.add_real_card(P0, first, Zone::Battlefield, db),
+        scenario.add_real_card(P0, "Soulless One", Zone::Battlefield, db),
+    ];
+    for name in p1_controls {
+        scenario.add_real_card(P1, name, Zone::Battlefield, db);
+    }
+    let maestros = scenario.add_real_card(P0, "Join the Maestros", Zone::Hand, db);
+    let mut runner = scenario.build();
+    add_mana(&mut runner, ManaType::Black, 5);
+
+    cast(&mut runner, maestros);
+    let mut events = Vec::new();
+    for eligible in [&named[..], &named[1..]] {
+        elect_optional_cost(&mut runner);
+        events.extend(pay_sacrifice(&mut runner, eligible, 1, 1, &eligible[..1]));
+    }
+    (runner, named, events)
+}
+
+/// CR 601.2h + CR 616.1: P0 chooses whether Kalitas ("If a nontoken creature an opponent controls
+/// would die, instead exile that card and create a 2/2 black Zombie creature token.") or Leyline
+/// of the Void ("If a card would be put into an opponent's graveyard from anywhere, exile it
+/// instead.") exiles Walking Corpse, a 2/2 Zombie. Only Kalitas would leave a Zombie, so Soulless
+/// One could be a 1/1 after that. It leaves before P0 knows, while the Corpse still counts.
+#[test]
+fn soulless_one_is_sacrificed_before_the_zombie_that_it_counts() {
+    let exilers = ["Kalitas, Traitor of Ghet", "Leyline of the Void"];
+    for chosen in exilers {
+        let (mut runner, [corpse, soulless], mut events) =
+            casualty_with_soulless_one_named_second("Walking Corpse", &exilers);
+        for _ in 0..2 {
+            events.extend(choose_replacement(&mut runner, P0, chosen));
+        }
+        assert_eq!(battlefield_departures(&events), [soulless, corpse]);
+    }
+}
+
+/// CR 601.2h + CR 616.1: with two Soulless Ones, the second one has power 2 only if Kalitas made
+/// a Zombie from the first one. Either P0 has to choose Kalitas instead of Leyline of the Void,
+/// or P1 first has to choose which of Doubling Season and Peregrin Took applies to the token.
+/// The payments can be legal, so the game doesn't refuse them.
+#[test]
+fn a_payment_that_depends_on_a_choice_is_not_refused() {
+    let kalitas = "Kalitas, Traitor of Ghet";
+    for (p1_controls, chooser, chosen) in [
+        (&[kalitas, "Leyline of the Void"][..], P0, kalitas),
+        (
+            &[kalitas, "Doubling Season", "Peregrin Took"][..],
+            P1,
+            "Doubling Season",
+        ),
+    ] {
+        let (mut runner, soulless, mut events) =
+            casualty_with_soulless_one_named_second("Soulless One", p1_controls);
+        events.extend(choose_replacement(&mut runner, chooser, chosen));
+        while matches!(
+            runner.state().waiting_for,
+            WaitingFor::ReplacementChoice { .. }
+        ) {
+            events.extend(choose_replacement(&mut runner, chooser, chosen));
+        }
+        assert_eq!(battlefield_departures(&events), soulless);
+    }
 }

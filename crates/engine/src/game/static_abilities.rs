@@ -3061,7 +3061,11 @@ pub fn object_has_static_other(state: &GameState, object_id: ObjectId, name: &st
 /// CR 109.5 + CR 701.21a: actor-aware object sacrifice prohibition — the
 /// single legality authority for "can't be sacrificed" shared by selection
 /// (`find_eligible_sacrifice_targets`), cost guards, and execution
-/// (`sacrifice_permanent`).
+/// (`sacrifice_permanent`). Permanents that are named together for one payment, and
+/// all the sacrifices of one spell, are asked about before the first of them leaves
+/// and then moved without asking again (`sacrifice_payment_member`,
+/// `consult_sacrifice_payment_member`). A mana ability, and a cost that asks for one
+/// permanent per prompt (Ward, Hecatomb, Sphinx's Herald), asks again for each.
 ///
 /// A resolution-created "you can't sacrifice those <objects>" (Call for Aid)
 /// binds its "you" to the installing caster (CR 109.5): the installed TCE
@@ -3072,10 +3076,15 @@ pub fn object_has_static_other(state: &GameState, object_id: ObjectId, name: &st
 /// can't be sacrificed" granted — Stilt-Man) carry no binding and bar every
 /// actor.
 ///
-/// Both scans below consult the SAME stored binding — the TCE scan for
-/// pre-derivation timing, the functioning-defs scan per graft — so exactly
-/// the actor-bound graft is exempted for other actors while an independent
-/// object-wide grant on the same object keeps barring them.
+/// The TCE scan below answers only for a restriction the resolved spell states.
+/// That lasts as long as the spell says, whatever abilities the object loses
+/// (CR 611.2a), and it bars payment before the layer pass installs its graft.
+/// An ability the object "gains" (CR 113.10) ends when a later effect removes
+/// it (CR 613.1f + CR 613.7), so a stored grant never answers by itself: while
+/// the layers are not applied yet, it makes the functioning-defs scan read a
+/// copy that has them applied. Both scans consult the SAME stored binding, so
+/// exactly the actor-bound graft is exempted for other actors while an
+/// independent object-wide grant on the same object keeps barring them.
 ///
 /// A player-scoped `CantSacrifice` static (Quark, Humble Proprietor: "You can't
 /// sacrifice Treasure tokens.") bars its scoped actors for the permanents its
@@ -3093,14 +3102,16 @@ pub(crate) fn object_cant_be_sacrificed_by(
         return true;
     }
     let mode = StaticMode::Other("CantBeSacrificed".to_string());
-    // The live grant can already bar payment before the layer pass installs
-    // the recipient's functioning definition.
-    let tce_bars = |tce: &crate::types::game_state::TransientContinuousEffect| -> bool {
-        let pins_object = matches!(
+    let pins_object = |tce: &crate::types::game_state::TransientContinuousEffect| -> bool {
+        matches!(
             &tce.affected,
             TargetFilter::SpecificObject { id: pinned, .. } if *pinned == object_id
-        );
-        if !pins_object {
+        )
+    };
+    // The live restriction can already bar payment before the layer pass
+    // installs the recipient's functioning definition.
+    let tce_bars = |tce: &crate::types::game_state::TransientContinuousEffect| -> bool {
+        if !pins_object(tce) {
             return false;
         }
         // CR 611.2b + CR 611.3a: every gate of a resolution-created effect
@@ -3116,10 +3127,6 @@ pub(crate) fn object_cant_be_sacrificed_by(
                 modification,
                 ContinuousModification::AddStaticMode { mode: granted }
                     if *granted == mode && tce.bound_actor.is_none_or(|bound| bound == actor)
-            ) || matches!(
-                modification,
-                ContinuousModification::GrantStaticAbility { definition }
-                    if definition.has_legacy_static_mode_shape() && definition.mode == mode
             )
         })
     };
@@ -3133,6 +3140,30 @@ pub(crate) fn object_cant_be_sacrificed_by(
             return true;
         }
     }
+    // CR 113.10 + CR 613.1f: a granted ability bars the sacrifice only while
+    // the object has it, and until the layers are applied `state` may show
+    // neither the ability (Stilt-Man) nor its removal (Dress Down after Jon
+    // Irenicus). So an object with such a stored grant is read on a copy with
+    // the layers applied. This runs once per candidate permanent, so every
+    // other call reads `state` itself.
+    let mut scratch;
+    let state = if state.layers_dirty.is_dirty()
+        && state.transient_continuous_effects.iter().any(|tce| {
+            pins_object(tce)
+                && tce.modifications.iter().any(|modification| {
+                    matches!(
+                        modification,
+                        ContinuousModification::GrantStaticAbility { definition }
+                            if definition.mode == mode
+                    )
+                })
+        }) {
+        scratch = state.clone();
+        crate::game::layers::flush_layers(&mut scratch);
+        &scratch
+    } else {
+        state
+    };
     // Functioning-defs scan: each graft carries its own exact provenance
     // (`source_controller`, stamped by the layer-6 arm from the backing
     // TCE), so the exemption applies graft-by-graft — an installer-bound
@@ -3146,7 +3177,8 @@ pub(crate) fn object_cant_be_sacrificed_by(
         target_id: Some(object_id),
         ..Default::default()
     };
-    crate::game::functioning_abilities::game_functioning_statics(state).any(|(obj, def)| {
+    let mut functioning = crate::game::functioning_abilities::game_functioning_statics(state);
+    functioning.any(|(obj, def)| {
         def.mode == mode
             && static_ability_match_applies(state, &mode, &context, obj, def)
             && (obj.base_static_definitions.contains(def)
@@ -5430,6 +5462,117 @@ mod tests {
             token,
             PlayerId(0),
         ));
+    }
+
+    /// CR 113.10 + CR 613.1f + CR 613.7: a creature that gained "can't be sacrificed" loses it to a
+    /// later effect that removes its abilities, whether or not the layers were applied since.
+    /// CR 611.2a: a restriction a spell states lasts as long as the spell says, whatever abilities
+    /// the creature loses.
+    #[test]
+    fn sacrifice_ban_ends_with_the_ability_that_states_it() {
+        use crate::game::layers::flush_layers;
+        use crate::types::ability::Duration;
+        use crate::types::game_state::TransientContinuousEffectBindings;
+        use crate::types::identifiers::ObjectId;
+
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum AbilityRemoval {
+            Never,
+            BeforeTheBan,
+            AfterTheBan,
+        }
+
+        let player = PlayerId(0);
+        let ban_mode = || StaticMode::Other("CantBeSacrificed".to_string());
+        let bans = [
+            // Jon Irenicus, Shattered One: "it gains 'This creature can't be sacrificed.'"
+            (
+                "quoted ability",
+                ContinuousModification::GrantStaticAbility {
+                    definition: Box::new(
+                        StaticDefinition::new(ban_mode()).affected(TargetFilter::SelfRef),
+                    ),
+                },
+                Duration::Permanent,
+                None,
+            ),
+            // Call for Aid: "You can't sacrifice those creatures this turn." "You" is its caster.
+            (
+                "restriction",
+                ContinuousModification::AddStaticMode { mode: ban_mode() },
+                Duration::UntilEndOfTurn,
+                Some(player),
+            ),
+        ];
+
+        // The rows, over the whole table, in which the player may sacrifice the creature.
+        let mut free = Vec::new();
+        for (kind, ban, ban_duration, bound_actor) in &bans {
+            for removal in [
+                AbilityRemoval::Never,
+                AbilityRemoval::BeforeTheBan,
+                AbilityRemoval::AfterTheBan,
+            ] {
+                for layers_applied in [false, true] {
+                    let mut state = setup();
+                    let creature = create_object(
+                        &mut state,
+                        CardId(1),
+                        player,
+                        "Grizzly Bears".to_string(),
+                        Zone::Battlefield,
+                    );
+                    flush_layers(&mut state);
+                    // The entry a resolving spell or ability stores its effects through
+                    // (`effects::effect::install_transient`).
+                    let mut store = |modification, duration, bound_actor| {
+                        let stored = state.add_transient_continuous_effect_inner(
+                            ObjectId(999),
+                            player,
+                            duration,
+                            TargetFilter::SpecificObject { id: creature },
+                            vec![modification],
+                            None,
+                            None,
+                            TransientContinuousEffectBindings::default(),
+                            bound_actor,
+                            None,
+                        );
+                        assert!(stored.is_some(), "the effect is stored");
+                    };
+                    // Turn to Frog: "Until end of turn, target creature loses all abilities and
+                    // becomes a blue Frog with base power and toughness 1/1."
+                    let frog = ContinuousModification::RemoveAllAbilities;
+                    if removal == AbilityRemoval::BeforeTheBan {
+                        store(frog.clone(), Duration::UntilEndOfTurn, None);
+                    }
+                    store(ban.clone(), ban_duration.clone(), *bound_actor);
+                    if removal == AbilityRemoval::AfterTheBan {
+                        store(frog, Duration::UntilEndOfTurn, None);
+                    }
+                    if layers_applied {
+                        flush_layers(&mut state);
+                    }
+                    assert_eq!(
+                        state.layers_dirty.is_dirty(),
+                        !layers_applied,
+                        "{kind}, {removal:?}: the row tests the layer state it names"
+                    );
+
+                    if !object_cant_be_sacrificed_by(&state, player, creature) {
+                        free.push((*kind, removal, layers_applied));
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            free,
+            vec![
+                ("quoted ability", AbilityRemoval::AfterTheBan, false),
+                ("quoted ability", AbilityRemoval::AfterTheBan, true),
+            ],
+            "only a later ability removal ends the ban, and only when the ban is an ability"
+        );
     }
 
     /// CR 702.184a + CR 702.184c: Stoic Star-Captain ("Each creature you
