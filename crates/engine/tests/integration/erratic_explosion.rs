@@ -121,7 +121,11 @@ fn cast_at_creature(
             .map(|_| ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]))
             .collect(),
     );
-    let creature = scenario.add_vanilla(P1, 1, 10);
+    // Mana value 2, so reading the target instead of the revealed card shows.
+    let creature = scenario
+        .add_creature(P1, "Target", 1, 10)
+        .with_mana_cost(ManaCost::generic(2))
+        .id();
     let card = library(&mut scenario);
     let mut runner = scenario.build();
     let card_id = runner.state().objects[&spell].card_id;
