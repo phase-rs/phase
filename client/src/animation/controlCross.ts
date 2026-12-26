@@ -4,7 +4,7 @@
  */
 import { cubicBezier } from "framer-motion";
 
-import { faceImages, viewportCardPose, type CardPose } from "../components/animation/cardVfx/cardAnchors.ts";
+import { faceImages, shownCardPose, type CardPose } from "../components/animation/cardVfx/cardAnchors.ts";
 import { rekeyCardPicture } from "../components/animation/CardSlamAnimation.tsx";
 import { usePreferencesStore } from "../stores/preferencesStore.ts";
 import { skipsDrawMotion } from "./cardFlightTiming.ts";
@@ -52,9 +52,9 @@ export function crossPace(): number | null {
   return !(pace > 0) || skipsDrawMotion() || document.visibilityState === "hidden" ? null : pace;
 }
 
-/** Where a tile on screen stands. */
+/** Where a tile stands if it shows through its scrollports. */
 export function tilePose(tile: HTMLElement): CardPose | null {
-  const pose = viewportCardPose(tile);
+  const pose = shownCardPose(tile);
   // The tile's own angle: a tap turn may be part way through.
   return pose && { ...pose, angleDeg: Number(tile.dataset.tapAngle ?? 0) };
 }

@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import { useRef, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 
 import type { GameEvent, GameObject, GameState, ObjectId, PlayerId } from "../../../adapter/types.ts";
@@ -12,6 +13,7 @@ import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { buildGameObject, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState } from "../../../test/factories/gameStateFactory.ts";
+import { useFitSeatZoom } from "../../board/useFitSeatZoom.ts";
 import { ControlCrossLayer } from "../ControlCrossLayer.tsx";
 
 const SEATS: PlayerId[] = [0, 1, 2];
@@ -96,9 +98,9 @@ const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
 const commit = (gameState: GameState, events: GameEvent[], extra: Record<string, unknown> = {}) =>
   act(() => { useGameStore.setState({ gameState, events, eventsPresented: true, ...extra }); });
 
-function show(before: GameState, tiles: TileProps[] = [{ id: 1 }]) {
+function show(before: GameState, tiles: TileProps[] = [{ id: 1 }], wrap = (tiles: ReactNode) => tiles) {
   act(() => { useGameStore.setState({ gameState: before, events: [], eventsPresented: false }); });
-  return render(<>{tiles.map((props) => <Tile key={props.id} {...props} />)}<ControlCrossLayer /></>);
+  return render(<>{wrap(tiles.map((props) => <Tile key={props.id} {...props} />))}<ControlCrossLayer /></>);
 }
 
 /** The flying card's centre and angle. */
@@ -185,6 +187,23 @@ afterEach(() => {
 });
 
 describe("ControlCrossLayer", () => {
+  it.each(["source", "destination"])("skips the flight when the %s is clipped by a scrollport", (clipped) => {
+    const clipSource = clipped === "source";
+    const { getByTestId } = show(board(card(1, 0)), undefined, (tiles) => (
+      <div data-testid="scrollport" data-seat-rows-scroller="">{tiles}</div>
+    ));
+    // Both card boxes are inside the viewport, but this band only shows one of them.
+    Object.defineProperty(getByTestId("scrollport"), "getBoundingClientRect", {
+      value: () => new DOMRect(0, clipSource ? 300 : 500, 400, 90),
+    });
+
+    commit(board(card(1, 1)), [changed(1)]);
+
+    expect(flights()).toHaveLength(0);
+    expect(glows()).toHaveLength(clipSource ? 1 : 0);
+    expect(tile()).not.toHaveAttribute("data-control-crossing");
+  });
+
   it("keeps CSS paint and SVG references on a copy without borrowing board identities", () => {
     const source = document.createElement("div");
     source.title = "box:200,500,120,90";
@@ -534,18 +553,48 @@ describe("ControlCrossLayer", () => {
     return { copy, cover };
   }
 
+  function FittedSeat({ children }: { children: ReactNode }) {
+    const ref = useRef<HTMLDivElement>(null);
+    useFitSeatZoom(ref, true, "1");
+    // The card's mocked right edge is past its seat's, so the first fit leaves it zoomed.
+    return (
+      <div data-play-surface="1" title="box:0,0,250,650">
+        <div ref={ref} title="box:0,0,250,650">
+          <div data-battlefield-row="creatures" title="box:0,0,250,650">{children}</div>
+        </div>
+      </div>
+    );
+  }
+
   it.each(["the live tile", "a held seat copy"])("keeps the landing tile still after pressing %s during the glide", async (target) => {
     const onCopy = target === "a held seat copy";
-    show(board(card(1, 0)), [{ id: 1, held: onCopy }]);
+    if (onCopy) {
+      show(board(card(1, 0)), undefined, (tiles) => <FittedSeat>{tiles}</FittedSeat>);
+      await pass(5000);
+    } else {
+      show(board(card(1, 0)));
+    }
     commit(board(card(1, 1)), [changed(1)]);
     const landing = tile();
     landing.style.transform = glide;
-    const pressed = onCopy ? holdSeatCopy().copy : landing;
+    let pressed = landing;
+    if (onCopy) {
+      landing.parentElement!.setAttribute("data-expanded-groups", "1");
+      // The flight is waiting for the landing tile's inline glide to finish when the trial starts.
+      await pass(910);
+      const copy = document.querySelector<HTMLElement>("[data-seat-hold] [data-board-surface]");
+      expect(copy).toHaveAttribute("data-control-crossing");
+      expect(copy).toHaveAttribute("data-control-still");
+      expect(copy?.style.transform).toBe(glide);
+      pressed = copy!;
+      vi.spyOn(document, "elementFromPoint").mockReturnValue(landing.querySelector("img"));
+    }
 
     fireEvent.pointerDown(pressed.querySelector("img")!);
 
     expect(flights()).toHaveLength(0);
     expect(pressed).not.toHaveAttribute("data-control-crossing");
+    expect(pressed).toHaveAttribute("data-control-still");
     expect(landing).not.toHaveAttribute("data-control-crossing");
     expect(landing).toHaveAttribute("data-control-still");
     await pass(100);
