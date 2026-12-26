@@ -233,6 +233,7 @@ mod jace_wielder_empty_library_win;
 mod jaces_machinations;
 mod jadar_ghoulcaller_intervening_if;
 mod jagged_lightning_each_of_two_targets;
+mod jared_carthalion_color_counts;
 mod jasmine_boreal_blocking;
 mod jaws_of_defeat;
 mod jaws_sacrificed_or_destroyed_trigger;
