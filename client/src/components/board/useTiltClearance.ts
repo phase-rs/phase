@@ -29,7 +29,7 @@ function restingBox(card: Element): { left: number; right: number; top: number; 
 const isTilted = (card: Element): boolean => card.closest("[data-tap-angle]") !== null;
 
 /** What scrolls creatures out of view: the crowded panel, or a row that scrolls itself. */
-const SCROLLPORT = '[data-card-swing-clip], [data-battlefield-row][style*="overflow-y"]';
+export const SCROLLPORT = '[data-card-swing-clip], [data-battlefield-row][style*="overflow-y"]';
 
 /** The part of a card's resting box its scrolled row actually shows: a card scrolled out of view touches nothing. */
 function shownBox(card: Element): ReturnType<typeof restingBox> {
