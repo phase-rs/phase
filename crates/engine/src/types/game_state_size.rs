@@ -294,6 +294,13 @@
 //! probe measured 16,800 B on x86_64-unknown-linux-gnu (nightly-2026-11-19).
 //! The merged ceiling is 16,800.next_multiple_of(256) + 256 = 17,152 B.
 //!
+//! #12417's `staged_attack_declarations` and `cached_attack_target_support`
+//! (8 B each) merged with `main` at `04783a642e` overflowed 17,152 on
+//! x86_64-unknown-linux-gnu (CI E0080); aarch64-apple-darwin measured 17,152 B
+//! (`nightly-2026-11-19`). Boxing `resolving_player_scope_tail` (120 B inline,
+//! filled only while a player-scope continuation drains) brought the latter to
+//! 17,040 B, under the unchanged ceiling.
+//!
 //! When one of these fires, re-run the measurement above and change the number
 //! deliberately — do not widen a ceiling to make a build pass.
 //!

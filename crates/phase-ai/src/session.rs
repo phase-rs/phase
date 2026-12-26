@@ -9,7 +9,7 @@
 //! cheap (a refcount bump).
 
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, RwLock};
 
@@ -18,6 +18,7 @@ use engine::game::bracket_estimate::EffectiveBracketTier;
 use engine::game::DeckEntry;
 use engine::types::actions::GameAction;
 use engine::types::game_state::GameState;
+use engine::types::identifiers::ObjectId;
 use engine::types::player::PlayerId;
 use engine::util::Deadline;
 
@@ -110,6 +111,10 @@ pub struct AiSession {
     /// CR 732.2c: the answer a responder that shortened to its zero place plays there, one action
     /// per decision.
     pub(crate) zero_place_stop: Arc<RwLock<HashMap<PlayerId, OwedSteps<GameAction>>>>,
+    /// Casts taken back this turn. An AI-pathology safeguard, not a game rule: the
+    /// engine's own list clears on the next pass, and the same cast would be tried and
+    /// taken back again in every later window of the turn.
+    reversed_casts: Arc<RwLock<HashSet<ReversedCast>>>,
     #[cfg(test)]
     pub(crate) policy_registry_override: Option<Arc<PolicyRegistry>>,
 }
@@ -138,7 +143,29 @@ impl std::fmt::Debug for AiSession {
             .field("pact_routes", &self.pact_routes)
             .field("pact_proposals", &self.pact_proposals)
             .field("zero_place_stop", &self.zero_place_stop)
+            .field("reversed_casts", &self.reversed_casts)
             .finish()
+    }
+}
+
+/// A cast `player` took back, and how many lands it had played that turn. The next
+/// land it plays can make the cast payable, so the record no longer matches then.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct ReversedCast {
+    turn: u32,
+    player: PlayerId,
+    lands_played: u8,
+    spell: ObjectId,
+}
+
+impl ReversedCast {
+    fn now(state: &GameState, player: PlayerId, spell: ObjectId) -> Self {
+        Self {
+            turn: state.turn_number,
+            player,
+            lands_played: state.players[player.0 as usize].lands_played_this_turn,
+            spell,
+        }
     }
 }
 
@@ -221,6 +248,38 @@ impl AiSession {
         settle(&self.prospective_fetch_follow_up, seat, outcome);
     }
 
+    /// Records the casts `player` took back since its last pass. Called at every
+    /// decision, because the engine's list clears on a pass and on a land play.
+    pub(crate) fn note_reversed_casts(&self, state: &GameState, player: PlayerId) {
+        if state.cancelled_casts.is_empty() {
+            return;
+        }
+        if let Ok(mut reversed) = self.reversed_casts.write() {
+            reversed.retain(|cast| cast.turn == state.turn_number);
+            reversed.extend(
+                state
+                    .cancelled_casts
+                    .iter()
+                    .map(|&spell| ReversedCast::now(state, player, spell)),
+            );
+        }
+    }
+
+    /// Whether `action` casts a spell `player` took back this turn, with no land played since.
+    pub(crate) fn repeats_reversed_cast(
+        &self,
+        state: &GameState,
+        player: PlayerId,
+        action: &GameAction,
+    ) -> bool {
+        let GameAction::CastSpell { object_id, .. } = action else {
+            return false;
+        };
+        self.reversed_casts
+            .read()
+            .is_ok_and(|reversed| reversed.contains(&ReversedCast::now(state, player, *object_id)))
+    }
+
     /// Build a session from the current game state — populates per-player
     /// `synergy`, `features`, and `plan` maps from each player's deck pool.
     /// Decks not present in `state.deck_pools` get default (empty) entries; every seat that
@@ -263,6 +322,7 @@ impl AiSession {
             pact_routes: Arc::default(),
             pact_proposals: Arc::default(),
             zero_place_stop: Arc::default(),
+            reversed_casts: Arc::default(),
             #[cfg(test)]
             policy_registry_override: None,
             #[cfg(test)]
@@ -316,6 +376,7 @@ impl AiSession {
             pact_routes: Arc::default(),
             pact_proposals: Arc::default(),
             zero_place_stop: Arc::default(),
+            reversed_casts: Arc::default(),
             #[cfg(test)]
             policy_registry_override: self.policy_registry_override.clone(),
             #[cfg(test)]

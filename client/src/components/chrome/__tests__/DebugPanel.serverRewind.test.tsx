@@ -69,10 +69,17 @@ vi.mock("../../../stores/uiStore", () => ({
   ),
 }));
 
-vi.mock("../../../hooks/usePlayerId", () => ({
-  usePlayerId: () => 0,
-  usePerspectivePlayerId: () => 0,
-}));
+vi.mock("../../../hooks/usePlayerId", async (importOriginal) => {
+  // Spread the real module so pure helpers added later (e.g.
+  // resolveDeclareAttackersOwner, consumed by the attacker controls) keep
+  // working; only the seat reads stay mocked.
+  const actual = await importOriginal<typeof import("../../../hooks/usePlayerId")>();
+  return {
+    ...actual,
+    usePlayerId: () => 0,
+    usePerspectivePlayerId: () => 0,
+  };
+});
 vi.mock("../../../hooks/useGameDispatch", () => ({ useGameDispatch: () => vi.fn() }));
 vi.mock("../../../game/dispatch", () => ({ restoreGameState: vi.fn(async () => null) }));
 vi.mock("../../../audio/AudioManager", () => ({

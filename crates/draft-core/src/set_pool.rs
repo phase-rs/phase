@@ -102,6 +102,9 @@ pub struct LimitedSetPool {
     pub pack_variants_total_weight: u32,
     pub sheets: BTreeMap<String, SheetDefinition>,
     pub prints: Vec<LimitedCardPrint>,
+    /// Set-local names selected by the Basic supertype. Older exports may also
+    /// contain land-sheet names, and booster sheets may hold another set's cards.
+    /// Use [`SheetCard::type_line`] to classify individual drafted copies.
     pub basic_lands: Vec<String>,
 }
 
