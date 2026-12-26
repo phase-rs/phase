@@ -12,9 +12,7 @@ const REST_MS = 140;
 const SINK_MS = 200;
 /** The card stands below its host. It goes no further without its tile's look. */
 export const ATTACH_BELOW_MS = TRAVEL_MS;
-/** The copy is still in front of its host, ready to sink into its tile. */
-export const ATTACH_SINK_FROM_MS = TRAVEL_MS + RISE_MS + REST_MS;
-export const ATTACH_END_MS = ATTACH_SINK_FROM_MS + SINK_MS;
+export const ATTACH_END_MS = TRAVEL_MS + RISE_MS + REST_MS + SINK_MS;
 /** A spell turns from the whole card into its tile's look late on its way. */
 export const ATTACH_FADE_FROM_MS = 133;
 export const ATTACH_FADE_MS = 67;
@@ -209,7 +207,7 @@ export function attachFrame(from: AttachPose | null, host: TileBox, end: TileBox
   }
   const covered: AttachPose = { ...end, x: host.x, y: host.y };
   const shown: AttachPose = { ...covered, w: end.w * SHOWN_SCALE };
-  const sinking = clock - ATTACH_SINK_FROM_MS;
+  const sinking = clock - TRAVEL_MS - RISE_MS - REST_MS;
   if (sinking < 0) {
     const risen = easeOut(Math.min(1, Math.max(0, clock - TRAVEL_MS) / RISE_MS));
     return { behind: null, front: { pose: mixPose(below, shown, risen), opacity: from ? 1 : risen } };
