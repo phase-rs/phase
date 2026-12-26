@@ -312,7 +312,8 @@ describe("one press passes one window", () => {
     commit(board(0));
     later(400);
     expect(main()).toHaveTextContent("Go to Combat");
-    expect(keyUp(main(), " ")).toBe(true);
+    // The window changed under the held key: its release is refused outright.
+    expect(keyUp(main(), " ")).toBe(false);
     expect(passes()).toBe(0);
     expect(keyDown(main(), " ")).toBe(true);
     expect(keyUp(main(), " ")).toBe(true);

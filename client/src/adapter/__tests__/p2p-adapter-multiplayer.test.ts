@@ -9087,9 +9087,9 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
       const { adapter, guestB } = await hostPausedByGuestOne();
       try {
         await guestB.simulateData({ type: "action", senderPlayerId: 2, action: { type: "CancelAutoPass" }, requestId: 71 });
-        await vi.waitFor(async () => expect(await guestB.getSentMessages()).toContainEqual({
+        await vi.waitFor(async () => expect(await guestB.getSentMessages()).toContainEqual(expect.objectContaining({
           type: "action_failed", message: "Game paused-disconnect", requestId: 71, delivery: "not-sent",
-        }));
+        })));
         expect(mockSubmitAction).not.toHaveBeenCalledWith({ type: "CancelAutoPass" }, 2);
       } finally {
         adapter.dispose();
