@@ -5892,18 +5892,57 @@ fn attacker_actions(
     // posture it planned, at the root and in rollouts alike. These enumerated
     // proposals carry no such plan, so they complete tax-free: no scorer here is
     // positioned to commit to paying for an arbitrary proposal.
+    // CR 805.10b: a staged flow lists shares, not whole declarations. With
+    // nothing staged the completion output is stageable by construction, so
+    // emit it unchanged (zero added model builds on the common path). With
+    // shares staged, filter through the reducer's own gate — one shared
+    // model for the whole batch, not one sweep per candidate — so the list
+    // never offers a move the submit would refuse.
+    let gate_model = if state.staged_attack_declarations.is_empty() {
+        None
+    } else {
+        Some(crate::game::combat::AttackDeclarationConstraints::build(
+            state,
+        ))
+    };
     for action in crate::game::combat::complete_attacker_proposals(
         state,
         &proposals,
         crate::game::combat::CombatTaxPosture::Refuse,
     ) {
-        if let GameAction::DeclareAttackers { attacks, .. } = &action {
+        if let GameAction::DeclareAttackers { attacks, bands } = &action {
+            if let Some(constraints) = &gate_model {
+                if crate::game::combat::staged_share_stageable_with(
+                    state,
+                    constraints,
+                    player,
+                    attacks,
+                    bands,
+                )
+                .is_err()
+                {
+                    continue;
+                }
+            }
             let mut key = attacks.clone();
             key.sort_unstable();
             if seen.insert(key) {
                 actions.push(candidate(action, TacticalClass::Attack, Some(player)));
             }
         }
+    }
+    if actions.is_empty() && !state.staged_attack_declarations.contains_key(&player) {
+        // No proposal stages (e.g. a cap the combination would break): the
+        // empty share always does while this seat still owes one, so the AI
+        // still has a legal move and combat never stalls for lack of one.
+        actions.push(candidate(
+            GameAction::DeclareAttackers {
+                attacks: vec![],
+                bands: vec![],
+            },
+            TacticalClass::Attack,
+            Some(player),
+        ));
     }
 
     actions
@@ -9479,6 +9518,9 @@ mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![a1, a2],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![AttackTarget::Player(PlayerId(2))],
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),
@@ -9496,6 +9538,155 @@ mod tests {
         owners.sort();
         owners.dedup();
         assert_eq!(owners, vec![Some(PlayerId(0)), Some(PlayerId(1))]);
+    }
+
+    fn staged_share_test_creature(state: &mut GameState, owner: PlayerId, card: u64) -> ObjectId {
+        let id = create_object(
+            state,
+            CardId(card),
+            owner,
+            format!("Bear {card}"),
+            Zone::Battlefield,
+        );
+        let obj = state.objects.get_mut(&id).unwrap();
+        obj.card_types.core_types.push(CoreType::Creature);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
+        obj.summoning_sick = false;
+        id
+    }
+
+    /// CR 805.10b: with a teammate's share staged, the contract judges the
+    /// ally's share as a share. The ally's Bears alone miss Juggernaut's
+    /// must-attack requirement, so whole-declaration validation rejects
+    /// them — but the share stages (the merged set satisfies it), and the
+    /// contract must accept what the engine stages.
+    #[test]
+    fn staged_contains_action_accepts_a_share_whole_validation_rejects() {
+        let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+        state.active_player = PlayerId(0);
+        state.phase = Phase::DeclareAttackers;
+        let juggernaut = staged_share_test_creature(&mut state, PlayerId(0), 1);
+        let bears = staged_share_test_creature(&mut state, PlayerId(1), 2);
+        state
+            .objects
+            .get_mut(&juggernaut)
+            .unwrap()
+            .static_definitions
+            .push(
+                crate::types::ability::StaticDefinition::new(
+                    crate::types::statics::StaticMode::MustAttack,
+                )
+                .affected(crate::types::ability::TargetFilter::SelfRef),
+            );
+        state.waiting_for =
+            crate::game::combat::build_declare_attackers_waiting_for(&state, PlayerId(0));
+        crate::game::combat::stage_team_attack_declaration(
+            &mut state,
+            PlayerId(0),
+            &[(juggernaut, AttackTarget::Player(PlayerId(2)))],
+            &[],
+        )
+        .expect("the must-attack share stages");
+        let contract = crate::ai_support::context::AiDecisionContract::issue(&state, PlayerId(1));
+        assert!(
+            contract.contains_action(
+                &state,
+                &GameAction::DeclareAttackers {
+                    attacks: vec![(bears, AttackTarget::Player(PlayerId(2)))],
+                    bands: vec![],
+                },
+            ),
+            "a stageable share is acceptable even when it alone misses a requirement"
+        );
+    }
+
+    /// CR 805.10b: the contract refuses a share the engine would refuse. The
+    /// ally re-declares the already-staged Bear beside their own: legal as a
+    /// whole declaration alone, but a duplicate against the staged share.
+    #[test]
+    fn staged_contains_action_refuses_a_duplicate_whole_validation_accepts() {
+        let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+        state.active_player = PlayerId(0);
+        state.phase = Phase::DeclareAttackers;
+        let host_bear = staged_share_test_creature(&mut state, PlayerId(0), 1);
+        let ally_bear = staged_share_test_creature(&mut state, PlayerId(1), 2);
+        state.waiting_for =
+            crate::game::combat::build_declare_attackers_waiting_for(&state, PlayerId(0));
+        crate::game::combat::stage_team_attack_declaration(
+            &mut state,
+            PlayerId(0),
+            &[(host_bear, AttackTarget::Player(PlayerId(2)))],
+            &[],
+        )
+        .expect("the host share stages");
+        let contract = crate::ai_support::context::AiDecisionContract::issue(&state, PlayerId(1));
+        assert!(
+            !contract.contains_action(
+                &state,
+                &GameAction::DeclareAttackers {
+                    attacks: vec![
+                        (host_bear, AttackTarget::Player(PlayerId(2))),
+                        (ally_bear, AttackTarget::Player(PlayerId(2))),
+                    ],
+                    bands: vec![],
+                },
+            ),
+            "re-declaring a staged creature is not an acceptable share"
+        );
+    }
+
+    /// CR 805.10b + CR 508.1c + CR 508.1d: when no proposal stages (the AI
+    /// holds printed Juggernaut, which must attack, over a filled Caverns of
+    /// Despair cap), completion emits Juggernaut and the stageability filter
+    /// rejects it — so the candidate fallback emits the empty share instead of
+    /// leaving the AI with no move.
+    #[test]
+    fn staged_candidates_fall_back_to_the_empty_share() {
+        use crate::game::scenario::GameScenario;
+        use crate::game::scenario_db::GameScenarioDbExt;
+
+        let db = crate::test_support::shared_card_db();
+        let mut sc = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+        let bear_one = sc.add_real_card(PlayerId(0), "Grizzly Bears", Zone::Battlefield, db);
+        let bear_two = sc.add_real_card(PlayerId(0), "Grizzly Bears", Zone::Battlefield, db);
+        let juggernaut = sc.add_real_card(PlayerId(1), "Juggernaut", Zone::Battlefield, db);
+        sc.add_real_card(PlayerId(2), "Caverns of Despair", Zone::Battlefield, db);
+        let mut runner = sc.build();
+        let state = runner.state_mut();
+        state.turn_number = 2;
+        state.active_player = PlayerId(0);
+        state.phase = Phase::DeclareAttackers;
+        state.waiting_for =
+            crate::game::combat::build_declare_attackers_waiting_for(state, PlayerId(0));
+        crate::game::combat::stage_team_attack_declaration(
+            state,
+            PlayerId(0),
+            &[
+                (bear_one, AttackTarget::Player(PlayerId(2))),
+                (bear_two, AttackTarget::Player(PlayerId(2))),
+            ],
+            &[],
+        )
+        .expect("the host fills the cap");
+        let declared: Vec<Vec<(ObjectId, AttackTarget)>> = attacker_actions(
+            state,
+            PlayerId(1),
+            &[juggernaut],
+            &[AttackTarget::Player(PlayerId(2))],
+            None,
+        )
+        .into_iter()
+        .filter_map(|candidate| match candidate.action {
+            GameAction::DeclareAttackers { attacks, .. } => Some(attacks),
+            _ => None,
+        })
+        .collect();
+        assert_eq!(
+            declared,
+            vec![Vec::<(ObjectId, AttackTarget)>::new()],
+            "only the empty share stages over a filled cap"
+        );
     }
 
     // CR 702.xxx: Prepare (Strixhaven) — the AI candidate enumerator must
@@ -10198,6 +10389,9 @@ mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![a1, a2],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![AttackTarget::Player(PlayerId(1))],
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),
@@ -10250,6 +10444,9 @@ mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![attacker],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             // First target deliberately first, to catch a first-target-only generator.
             valid_attack_targets: vec![first, other_a, other_b],
             valid_attack_targets_by_attacker: None,
@@ -10312,6 +10509,9 @@ mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![a, b],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![
                 AttackTarget::Player(PlayerId(1)),
                 AttackTarget::Player(PlayerId(2)),
@@ -10389,6 +10589,9 @@ mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![directed, goaded],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![
                 AttackTarget::Player(PlayerId(2)),
                 AttackTarget::Player(PlayerId(1)),

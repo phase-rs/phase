@@ -1738,6 +1738,15 @@ fn apply_action_boundary_core(
             return Err(err);
         }
     }
+    // Cached attacker-target support only survives staged share handoffs,
+    // reopens, and standing auto-pass preferences; any other action clears it
+    // so changed legality inputs always recompute.
+    if !matches!(
+        &action,
+        GameAction::DeclareAttackers { .. } | GameAction::SetAutoPass { .. }
+    ) {
+        state.cached_attack_target_support = None;
+    }
     if recovered_stale_priority_pass {
         return Ok(RawActionApplication {
             result: ActionResult::applied(vec![], state.waiting_for.clone()),
@@ -13271,13 +13280,47 @@ fn run_auto_pass_loop_with_event_limit(
             } if !state.phase_stop_hit(*player)
                 && (valid_attacker_ids.is_empty() || end_of_turn_active(state, *player)) =>
             {
+                // CR 805.10b: the auto-submit honors the staged flow. A
+                // pre-committed seat stages an empty share — even when earlier
+                // shares already exist. Committing here would skip the
+                // teammates who still owe theirs (their optional attacks would
+                // never be offered); staging routes through the same
+                // completion check as a manual submission, so the declaration
+                // commits only when actually complete and otherwise prompts
+                // the next declarer. A team-wide empty board with nothing
+                // staged ends combat with no attackers. Staged shares are
+                // never silently dropped: a non-empty staged set with an
+                // emptied board still commits through validation.
                 let mut events = Vec::new();
-                match engine_combat::handle_empty_attackers(state, &mut events) {
+                let outcome = if state.staged_attack_declarations.is_empty()
+                    && valid_attacker_ids.is_empty()
+                {
+                    engine_combat::handle_empty_attackers(state, &mut events)
+                } else {
+                    engine_combat::stage_attack_share(state, *player, &[], &[], &mut events)
+                };
+                match outcome {
                     Ok(wf) => {
                         advanced = true;
                         sync_waiting_for(state, &wf);
                         result.events.extend(events);
                         result.waiting_for = wf;
+                        // CR 805.10b: a failed completion reopens the
+                        // declaration for a manual rebuild (a requirement died
+                        // with a share, or the merged set is illegal). Stop the
+                        // automatic drive here and hand the player the reopened
+                        // prompt: looping would re-stage the same auto shares
+                        // until the iteration cap with no chance of progress,
+                        // replaying one share per pass.
+                        if matches!(
+                            result.waiting_for,
+                            WaitingFor::DeclareAttackers {
+                                reopened_reason: Some(_),
+                                ..
+                            }
+                        ) {
+                            break;
+                        }
                     }
                     Err(_) => break,
                 }
@@ -14651,6 +14694,23 @@ enum TeamPassRecord {
 /// holder first. With no such seat it repeats its own pass. An off-team
 /// controller's bare pass keeps its submitter so it can record the whole team.
 fn submitter_pass_owner(state: &GameState, submitter: PlayerId, action: &GameAction) -> PlayerId {
+    // CR 805.10b + CR 723.5: the combined attack declaration is staged under
+    // the seat it belongs to, not the connection that submitted it. The
+    // collapsed boundary authenticates only the connection, so under
+    // turn-decision control the controller's submission belongs to the
+    // controlled seat: the unstaged member the submitter is authorized for.
+    // Split boundaries carry the owner already and never reach this fallback.
+    // Falls back to the submitter where no unstaged member maps to them —
+    // the reducer then refuses, exactly as a wholly unauthorized submitter.
+    if matches!(action, GameAction::DeclareAttackers { .. })
+        && matches!(state.waiting_for, WaitingFor::DeclareAttackers { .. })
+    {
+        if let Some(member) =
+            super::engine_combat::unstaged_attacking_member_for_actor(state, submitter)
+        {
+            return member;
+        }
+    }
     let (GameAction::PassPriority, WaitingFor::Priority { player: holder }) =
         (action, &state.waiting_for)
     else {
@@ -19038,7 +19098,17 @@ fn apply_non_priority_pass_action(
             GameAction::DeclareAttackers { attacks, bands },
         ) => {
             triggers_processed_inline = true;
-            engine_combat::handle_declare_attackers(state, *player, &attacks, &bands, &mut events)?
+            // CR 723.5: `actor` here is the boundary's decision owner (the
+            // core maps non-submitter-scoped actions to `semantic_owner`),
+            // which is exactly the seat the share stages under.
+            engine_combat::handle_declare_attackers(
+                state,
+                *player,
+                actor,
+                &attacks,
+                &bands,
+                &mut events,
+            )?
         }
         (
             WaitingFor::DeclareAttackers { player, .. },
