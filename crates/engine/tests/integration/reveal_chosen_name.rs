@@ -977,7 +977,7 @@ fn a_dead_naught_token_keeps_its_own_name_at_the_target_recheck() {
     let scroll = scenario
         .add_artifact_from_oracle(P0, "Cursed Scroll", SCROLL)
         .id();
-    // The first printed line of Flash Photography.
+    // The second printed line of Flash Photography.
     let photography = scenario
         .add_spell_to_hand_from_oracle(
             P0,
