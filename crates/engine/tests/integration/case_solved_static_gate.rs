@@ -9,11 +9,11 @@
 //! same permanent's ability applies once it is solved. Three Cases are solved
 //! through the real path (the synthesized end-step trigger, its intervening
 //! "if", `Effect::SolveCase`). Case of the Gateway Express is not: its own
-//! "To solve" line is not parsed today, so it never becomes solved through
-//! that path; its test sets the designation on the permanent instead, marks the
-//! layers as `Effect::SolveCase` does when it sets it, and says so. No other
-//! test marks anything: after the real path, a test reads what solving itself
-//! caused the engine to re-evaluate.
+//! "To solve" condition lowers to an unevaluated text condition today, so it
+//! never becomes solved through that path; its test sets the designation on the
+//! permanent instead, marks the layers as `Effect::SolveCase` does when it sets
+//! it, and says so. No other test marks anything: after the real path, a test
+//! reads what solving itself caused the engine to re-evaluate.
 //!
 //! Before the gate existed, Case of the Gateway Express, Case of the Locked
 //! Hothouse and Case of the Pilfered Proof applied their Solved ability from
@@ -118,10 +118,10 @@ fn pass_to_p0_end_step_and_resolve(runner: &mut GameRunner) {
 ///
 /// The designation is set on the permanent directly, the one step here that is
 /// not the production path: this Case's "To solve — Three or more creatures
-/// attacked this turn." is not parsed today, so its end-step trigger never
-/// solves it. `Effect::SolveCase` marks the layers when it sets the
-/// designation; because this test does that effect's write itself, it does that
-/// mark itself too. The other three tests leave both to the engine.
+/// attacked this turn." lowers to an unevaluated text condition today, so its
+/// end-step trigger never solves it. `Effect::SolveCase` marks the layers when
+/// it sets the designation; because this test does that effect's write itself,
+/// it does that mark itself too. The other three tests leave both to the engine.
 #[test]
 fn case_of_the_gateway_express_boosts_creatures_only_from_a_solved_case() {
     let mut scenario = GameScenario::new();
