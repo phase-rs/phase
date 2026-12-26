@@ -8215,12 +8215,9 @@ pub(crate) fn parse_block_pairing_clause(
         .parse(rest)?,
         BlockPairingForm::BlockedBy => parse_source_subject_word(rest)?,
     };
-    let (rest, _) = peek(alt((value((), eof), value((), one_of(" ,."))))).parse(rest)?;
     let (rest, _) = match form {
-        BlockPairingForm::BlockingOrBlockedBy => success(()).parse(rest)?,
-        BlockPairingForm::BlockedBy => {
-            not(alt((tag(" this combat"), tag(" this turn")))).parse(rest)?
-        }
+        BlockPairingForm::BlockingOrBlockedBy => parse_relation_word_boundary(rest)?,
+        BlockPairingForm::BlockedBy => parse_current_pairing_end(rest)?,
     };
     Ok((rest, (form, subject)))
 }
@@ -8244,16 +8241,18 @@ fn parse_source_is_blocking_clause(input: &str) -> OracleResult<'_, CombatRelati
     .parse(input)
 }
 
-/// CR 509.1g: the end of an active-voice current-pairing clause — a word
-/// boundary with no " this turn" / " this combat" window after it, since a
-/// windowed clause is not the current pairing. Consumes nothing.
+/// The word boundary that ends a block-pairing clause. Consumes nothing.
+fn parse_relation_word_boundary(input: &str) -> OracleResult<'_, ()> {
+    peek(alt((value((), eof), value((), one_of(" ,."))))).parse(input)
+}
+
+/// CR 509.1g: the end of a current-pairing clause — a word boundary with no
+/// " this turn" / " this combat" window after it, since a windowed clause is not
+/// the current pairing. Consumes nothing.
 fn parse_current_pairing_end(input: &str) -> OracleResult<'_, ()> {
-    value(
-        (),
-        (
-            peek(alt((value((), eof), value((), one_of(" ,."))))),
-            not(alt((tag(" this turn"), tag(" this combat")))),
-        ),
+    terminated(
+        parse_relation_word_boundary,
+        not(alt((tag(" this turn"), tag(" this combat")))),
     )
     .parse(input)
 }
@@ -8627,7 +8626,8 @@ fn resolve_relation_subject(
 ///   creature><'s| is> blocking" (`parse_source_is_blocking_clause`, the
 ///   `BlockedBy` relation), and "[that's] blocking <it|~|this creature>"
 ///   (`FilterProp::BlockingSource`, only when the subject is the source).
-///   Neither takes a time window.
+///   The "it's blocking" and "that's blocking it" forms decline a time window;
+///   the bare "blocking it" form leaves one in the remainder.
 ///
 /// A `SelfName` subject anchors to the source outright; a bare "it" or "that
 /// creature" binds per `resolve_relation_subject`, otherwise the clause is left
@@ -8654,16 +8654,23 @@ fn parse_combat_relation_suffix(text: &str, ctx: &ParseContext) -> Option<(Filte
     // relative clause "that's blocking it" (Arc Spitter) — the creatures
     // currently blocking the ability's source (Plague Wight's "each creature
     // blocking it"). Tried before the pairing clause; its "blocking or blocked
-    // by" head fails the subject-word parse here, so the two never overlap.
-    if let Ok((rest, word)) = delimited(
-        (
-            tag::<_, _, OracleError<'_>>(" "),
-            opt(alt((tag("that's "), tag("that is "), tag("that are ")))),
-            tag("blocking "),
+    // by" head fails the subject-word parse here, so the two never overlap. Only
+    // the relative-clause form declines a trailing time window.
+    if let Ok((rest, word)) = alt((
+        delimited(
+            tag::<_, _, OracleError<'_>>(" blocking "),
+            parse_source_subject_word,
+            parse_relation_word_boundary,
         ),
-        parse_source_subject_word,
-        parse_current_pairing_end,
-    )
+        delimited(
+            (
+                alt((tag(" that's "), tag(" that is "), tag(" that are "))),
+                tag("blocking "),
+            ),
+            parse_source_subject_word,
+            parse_current_pairing_end,
+        ),
+    ))
     .parse(text)
     {
         return matches!(
@@ -17141,6 +17148,39 @@ mod tests {
         );
         assert_eq!(rest, " that's blocking that creature");
         assert_eq!(filter, TargetFilter::Typed(TypedFilter::creature()));
+    }
+
+    /// CR 509.1g: the bare "blocking it" form keeps its restriction before a time
+    /// window and leaves the window in the remainder; the relative-clause form of
+    /// the same text declines (the contrast row).
+    #[test]
+    fn bare_blocking_source_keeps_its_restriction_before_a_window() {
+        for window in [" this turn", " this combat"] {
+            for subject in ["it", "~", "this creature"] {
+                let bare = format!("creatures blocking {subject}{window}");
+                let (filter, rest) =
+                    parse_type_phrase_folding_with_ctx(&bare, &mut source_subject_context());
+                assert_eq!(
+                    (filter, rest),
+                    (blocking_source_creatures(), window),
+                    "{bare:?}"
+                );
+
+                let relative = format!("creatures that are blocking {subject}{window}");
+                let (filter, rest) =
+                    parse_type_phrase_folding_with_ctx(&relative, &mut source_subject_context());
+                assert_eq!(
+                    filter,
+                    TargetFilter::Typed(TypedFilter::creature()),
+                    "{relative:?}"
+                );
+                assert_eq!(
+                    rest,
+                    format!(" that are blocking {subject}{window}"),
+                    "{relative:?}"
+                );
+            }
+        }
     }
 
     fn pairing_creatures(relation: CombatRelation, subject: CombatRelationSubject) -> TargetFilter {

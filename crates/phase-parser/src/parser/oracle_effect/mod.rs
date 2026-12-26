@@ -32797,7 +32797,9 @@ fn replace_target_with_parent(effect: &mut Effect) {
         }
         // CR 608.2c + CR 509.1g: a block relation naming the source ("target
         // creature it's blocking") already encodes its anaphor; collapsing the
-        // target to `ParentTarget` would discard the restriction.
+        // target to `ParentTarget` would discard the restriction. CR 115.1 +
+        // CR 601.2c: a phrase that says "target" is its own target, announced
+        // separately from the first.
         if tf.properties.iter().any(|p| {
             matches!(
                 p,

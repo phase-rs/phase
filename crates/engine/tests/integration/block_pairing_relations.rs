@@ -1470,6 +1470,12 @@ const ARC_SPITTER: &str = "Equipped creature has \"{1}: This creature deals 1 da
 const WALL_OF_VIPERS: &str = "Defender\n{3}: Destroy this creature and target creature it's blocking. Any player may activate this ability.";
 const GUARDIAN_OF_THE_GATELESS: &str = "Flying\nThis creature can block any number of creatures.\nWhenever this creature blocks, it gets +1/+1 until end of turn for each creature it's blocking.";
 const GODOS_IRREGULARS: &str = "{R}: This creature deals 1 damage to target creature blocking it.";
+/// Synthetic: no printed card has this text. The nearest is Urborg Panther: "{B},
+/// Sacrifice this creature: Destroy target creature blocking it." This change does
+/// not deliver that card (its "it", named only by the cost, still drops the
+/// restriction), so the wording here names "this creature".
+const SACRIFICED_BLOCKED_CREATURE: &str =
+    "{B}, Sacrifice this creature: Destroy target creature that's blocking this creature.";
 
 fn damage(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id].damage_marked(Reader::Outside)
@@ -1900,4 +1906,30 @@ fn godos_irregulars_damages_only_a_creature_blocking_it() {
     assert_zone(&runner, &[x, y], Zone::Battlefield, "both survive");
     assert_eq!(damage(&runner, x), 1);
     assert_eq!(damage(&runner, y), 0);
+}
+
+/// CR 509.1g + CR 608.2h + CR 602.2a: an attacker sacrificed as a cost is still
+/// the creature the blocker was blocking. Only its own blocker is a legal target,
+/// and that blocker is destroyed.
+#[test]
+fn sacrificed_attacker_destroys_only_the_creature_that_was_blocking_it() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let source = scenario
+        .add_creature_from_oracle(P0, "Synthetic Attacker", 2, 2, SACRIFICED_BLOCKED_CREATURE)
+        .id();
+    let other = scenario.add_creature(P0, "Other Attacker", 1, 3).id();
+    let x = scenario.add_creature(P1, "Blocker X", 0, 3).id();
+    let y = scenario.add_creature(P1, "Blocker Y", 0, 3).id();
+    let mut runner = scenario.build();
+    let index = damage_or_destroy_ability(&runner, source);
+
+    attack_and_block(&mut runner, &[source, other], &[(x, source), (y, other)]);
+    seed(&mut runner, P0, &[ManaType::Black]);
+    activate_with_sole_target(&mut runner, source, index, x);
+    assert_zone(&runner, &[source], Zone::Graveyard, "sacrificed as a cost");
+    drain_stack(&mut runner, "resolve the synthetic ability");
+
+    assert_zone(&runner, &[x], Zone::Graveyard, "destroyed");
+    assert_zone(&runner, &[y], Zone::Battlefield, "never targeted");
 }
