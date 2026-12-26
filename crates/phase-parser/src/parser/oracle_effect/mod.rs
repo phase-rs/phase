@@ -34483,10 +34483,10 @@ fn chain_announces_battlefield_targets_beyond(clauses: &[ClauseIr], count: u32) 
 
 /// CR 115.1 + CR 608.2c: a prior `TargetOnly` naming an object controlled
 /// by an announced opponent proves the announced player for a later anaphor
-/// exactly as a player-typed `TargetOnly` does. Goblin War Cry's "Target
-/// opponent chooses a creature they control" lowers to a `TargetOnly`
-/// creature carrying a `TargetOpponent` controller, so a later anaphor names
-/// that announced opponent. Restricted to
+/// exactly as a player-typed `TargetOnly` does. "Target opponent chooses a
+/// creature they control" with no chained return (Imperial Edict) lowers to a
+/// `TargetOnly` creature carrying a `TargetOpponent` controller, which
+/// announces that opponent. Restricted to
 /// `TargetOpponent`: a `TargetPlayer` controller-ref can also name an
 /// event-bound player with no announced target (Gornog's "target creature
 /// that player controls"), which must not prove. No `Not` descent (fail
