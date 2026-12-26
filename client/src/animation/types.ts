@@ -88,6 +88,8 @@ export interface StepEffect {
   boardFlightPacing?: number;
   /** Presentation-only pace of an all-targets-illegal report; it never changes the step's wait. */
   targetsIllegalPacing?: number;
+  /** Presentation-only pace of an activated permanent's copy to the stack. */
+  activationCopyPacing?: number;
   /** Cue a reported draw/deal. */
   drawSound?: true;
   /** Index of the engine LifeChanged in its batch, retained through regrouping.

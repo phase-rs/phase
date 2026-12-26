@@ -119,7 +119,9 @@ use crate::game::target_occurrences::{
 };
 use crate::game::triggers::trigger_source_context_for_latch;
 
-use crate::game::game_object::{AttachTarget, BackFaceData, CaseState, GameObject, PhaseStatus};
+use crate::game::game_object::{
+    AttachTarget, BackFaceData, CaseState, GameObject, LinkedColor, PhaseStatus,
+};
 
 fn default_rng() -> GameRng {
     GameRng::seed_from_u64(0)
@@ -4687,8 +4689,8 @@ pub struct PendingDamagePostCounter {
 /// were dealt combat damage by ~ or a Dragon this turn" (Estinien Varlineau)
 /// must match the source's qualities *as they were when damage was dealt* — the
 /// source may have since changed type, left the battlefield, or been removed.
-/// The `source_*` snapshot fields mirror `CounterAddedRecord`'s event-time
-/// characteristic capture and feed `matches_target_filter_on_damage_record_source`.
+/// The `source_*` snapshot fields capture the source's event-time characteristics
+/// and feed `matches_target_filter_on_damage_record_source`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DamageRecord {
     pub source_id: ObjectId,
@@ -5005,14 +5007,189 @@ pub struct CounterAddedRecord {
     pub subtypes: Vec<String>,
     pub supertypes: Vec<Supertype>,
     pub keywords: Vec<Keyword>,
-    pub power: SnapshotPt,
-    pub toughness: SnapshotPt,
     pub colors: Vec<ManaColor>,
     pub mana_value: u32,
     pub controller: PlayerId,
     pub owner: PlayerId,
-    #[serde(default)]
-    pub counters: SnapshotCounters,
+}
+
+type CounterAddedKey = (ObjectId, Option<u64>, CounterType);
+
+impl CounterAddedRecord {
+    /// A re-entered recipient is a new object (CR 400.7), so its records get their own bucket.
+    fn ledger_key(&self) -> CounterAddedKey {
+        (self.object_id, self.incarnation, self.counter_type.clone())
+    }
+}
+
+/// CR 122.6: one counter-placement event and how many identical ones were made this turn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CounterAddedEntry {
+    #[serde(flatten)]
+    pub record: CounterAddedRecord,
+    /// A record saved without a count is one event.
+    #[serde(default = "one_event")]
+    pub repeats: std::num::NonZeroU32,
+}
+
+fn one_event() -> std::num::NonZeroU32 {
+    std::num::NonZeroU32::MIN
+}
+
+impl CounterAddedEntry {
+    /// CR 122.6: the counters this entry's events put, summed over its repeats.
+    pub fn counters_placed(&self) -> u32 {
+        self.record.count.saturating_mul(self.repeats.get())
+    }
+}
+
+/// CR 122.6: the turn's counter placements, identical events kept once with a repeat count.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct CounterAddedLedger {
+    entries: im::Vector<CounterAddedEntry>,
+    /// Entry positions by recipient incarnation and counter type, ascending; `None` until
+    /// rebuilt from `entries`, as after a load or an in-place record edit.
+    #[serde(skip)]
+    index: Option<im::HashMap<CounterAddedKey, Vec<usize>>>,
+}
+
+impl CounterAddedLedger {
+    /// Records `repeats` identical placement events.
+    pub fn insert(&mut self, record: CounterAddedRecord, repeats: std::num::NonZeroU32) {
+        match counter_placement_recording() {
+            CounterPlacementRecording::PerEvent => {
+                for _ in 0..repeats.get() {
+                    self.entries.push_back(CounterAddedEntry {
+                        record: record.clone(),
+                        repeats: one_event(),
+                    });
+                }
+                self.index = None;
+                return;
+            }
+            CounterPlacementRecording::Coalesced => {}
+        }
+        let entries = &self.entries;
+        let index = self.index.get_or_insert_with(|| {
+            let mut index = im::HashMap::new();
+            for (position, entry) in entries.iter().enumerate() {
+                index
+                    .entry(entry.record.ledger_key())
+                    .or_insert_with(Vec::new)
+                    .push(position);
+            }
+            index
+        });
+        let key = record.ledger_key();
+        let hit = index.get(&key).and_then(|positions| {
+            positions.iter().copied().find(|&position| {
+                #[cfg(feature = "test-support")]
+                crate::game::perf_counters::record_period_batch(|c| c.ledger_compares += 1);
+                self.entries[position].record == record
+            })
+        });
+        // Index the hit, not `iter_mut()`, so a shared vector copies only the chunk written.
+        match hit {
+            Some(position) => {
+                let entry = &mut self.entries[position];
+                entry.repeats = entry.repeats.saturating_add(repeats.get());
+            }
+            None => {
+                index.entry(key).or_default().push(self.entries.len());
+                self.entries
+                    .push_back(CounterAddedEntry { record, repeats });
+            }
+        }
+    }
+
+    pub fn entries(&self) -> &im::Vector<CounterAddedEntry> {
+        &self.entries
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.index = None;
+    }
+
+    pub fn ptr_eq(&self, other: &Self) -> bool {
+        self.entries.ptr_eq(&other.entries)
+    }
+
+    pub(crate) fn records_mut(&mut self) -> impl Iterator<Item = &mut CounterAddedRecord> {
+        self.index = None;
+        self.entries.iter_mut().map(|entry| &mut entry.record)
+    }
+}
+
+impl PartialEq for CounterAddedLedger {
+    fn eq(&self, other: &Self) -> bool {
+        let Self { entries, index: _ } = self;
+        *entries == other.entries
+    }
+}
+
+impl Eq for CounterAddedLedger {}
+
+impl std::fmt::Debug for CounterAddedLedger {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self { entries, index: _ } = self;
+        f.debug_tuple("CounterAddedLedger").field(entries).finish()
+    }
+}
+
+/// How the counter-added ledger records identical placement events.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CounterPlacementRecording {
+    /// One entry per distinct record, with a repeat count.
+    Coalesced,
+    /// One entry per event.
+    PerEvent,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static COUNTER_PLACEMENT_RECORDING: std::cell::Cell<CounterPlacementRecording> =
+        const { std::cell::Cell::new(CounterPlacementRecording::Coalesced) };
+}
+
+/// While held, the counter-added ledger keeps one entry per event on this thread.
+#[cfg(any(test, feature = "test-support"))]
+pub struct RecordEachCounterPlacement(CounterPlacementRecording);
+
+#[cfg(any(test, feature = "test-support"))]
+impl RecordEachCounterPlacement {
+    pub fn enter() -> Self {
+        Self(
+            COUNTER_PLACEMENT_RECORDING
+                .with(|recording| recording.replace(CounterPlacementRecording::PerEvent)),
+        )
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Drop for RecordEachCounterPlacement {
+    fn drop(&mut self) {
+        COUNTER_PLACEMENT_RECORDING.with(|recording| recording.set(self.0));
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn counter_placement_recording() -> CounterPlacementRecording {
+    COUNTER_PLACEMENT_RECORDING.with(std::cell::Cell::get)
+}
+
+#[cfg(not(any(test, feature = "test-support")))]
+fn counter_placement_recording() -> CounterPlacementRecording {
+    CounterPlacementRecording::Coalesced
 }
 
 #[cfg(feature = "test-support")]
@@ -5030,13 +5207,10 @@ impl Clone for CounterAddedRecord {
             subtypes,
             supertypes,
             keywords,
-            power,
-            toughness,
             colors,
             mana_value,
             controller,
             owner,
-            counters,
         } = self;
         Self {
             actor: *actor,
@@ -5049,13 +5223,10 @@ impl Clone for CounterAddedRecord {
             subtypes: subtypes.clone(),
             supertypes: supertypes.clone(),
             keywords: keywords.clone(),
-            power: *power,
-            toughness: *toughness,
             colors: colors.clone(),
             mana_value: *mana_value,
             controller: *controller,
             owner: *owner,
-            counters: counters.clone(),
         }
     }
 }
@@ -9999,10 +10170,29 @@ pub struct PendingPerCategoryZoneChoice {
 /// interactive body has not yet been resolved. Created when the first
 /// ballot's ChooseFromZone parks WaitingFor::ChooseFromZoneChoice; drained
 /// after each choice resolves until all voters are processed.
+///
+/// Departure policy (CR 800.4a + CR 800.4i): the vote is over by the time this
+/// frame exists, so `remaining_voters` lists ballots already cast, not players
+/// still to act. A ballot cast by a player who has since left the game still
+/// counts (CR 800.4i: an effect can find actions taken by a player who left),
+/// so a departure never prunes this list or invents a replacement ballot; the
+/// per-ballot body runs with the departed voter as its referent and finds what
+/// is left of theirs (CR 800.4a: nothing they owned). `controller` is different:
+/// when it is the controller who leaves, this frame and the open ballot are
+/// rebound to the resolving object's controller now (CR 109.5), and with nobody
+/// left in that role the open choice goes to a substitute (CR 800.4g); see
+/// `effects::vote::reseat_ballot_choice_after_departure`.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PendingVoteBallotIteration {
     /// The ability template to instantiate for each remaining voter.
     pub ability_template: Box<AbilityDefinition>,
+    /// The voter whose ballot is being carried out while its choice is
+    /// open. A departure that reseats that choice (CR 800.4g) rebuilds the ballot
+    /// for this voter. `None` only in a journaled frame written before this was
+    /// recorded: a save that still has such a ballot open is refused
+    /// ([`reject_legacy_open_vote`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_voter: Option<PlayerId>,
     /// Voters whose ballots have not yet been processed (in APNAP order).
     pub remaining_voters: Vec<PlayerId>,
     /// The source object that initiated the vote.
@@ -14913,6 +15103,10 @@ pub enum DeferredSpellSacrifice {
         /// First deferred entry of a payment with no additional-cost instance.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         payment_start: Option<usize>,
+        /// CR 701.61a + CR 118.11: Keyword action this deferred sacrifice pays
+        /// (e.g. Forage), published once the sacrifice settles at commit.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        completed_action: Option<PlayerActionKind>,
         #[serde(default, skip_serializing_if = "AdditionalCostOrigin::is_other")]
         origin: AdditionalCostOrigin,
     },
@@ -14922,6 +15116,26 @@ pub enum DeferredSpellSacrifice {
         #[serde(default, skip_serializing_if = "AdditionalCostOrigin::is_other")]
         origin: AdditionalCostOrigin,
     },
+}
+
+/// CR 601.2g + CR 601.2h: one spell exile-cost payment ("exile three cards from
+/// your graveyard", "exile a creature you control", the forage branch) whose
+/// objects were chosen while costs were announced but which move to exile only
+/// at the payment commit, after the mana-ability window. `source_zone` and
+/// `filter` are what the commit revalidates each object against.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeferredSpellExile {
+    pub object_ids: Vec<ObjectId>,
+    pub source_zone: Zone,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<TargetFilter>,
+    /// CR 701.61a + CR 118.11: Keyword action this exile pays (Forage),
+    /// published once every object of this payment has settled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_action: Option<PlayerActionKind>,
+    /// CR 608.2k: the declaration whose payment selected these objects.
+    #[serde(default, skip_serializing_if = "AdditionalCostOrigin::is_other")]
+    pub origin: AdditionalCostOrigin,
 }
 
 /// CR 601.2b + CR 601.2h: a spell tap cost selected before the spell's targets
@@ -15168,6 +15382,31 @@ impl CastTimingRoute {
     }
 }
 
+/// CR 118.10 + CR 601.2g-h: the deferred commit-time payment of a pending
+/// spell that holds an object, so no other cost may use it up first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DeferredObjectReservation {
+    /// CR 701.21a: the object is chosen for the spell's sacrifice cost.
+    Sacrifice,
+    /// CR 701.13a: the object is chosen for the spell's exile cost.
+    Exile,
+    /// CR 701.26a: the permanent is chosen for the spell's tap cost.
+    Tap,
+}
+
+impl DeferredObjectReservation {
+    /// The refusal text for an attempt to spend the held `object` ("This
+    /// permanent", "Selected card", ...) on another cost.
+    pub(crate) fn refusal(self, object: &str) -> String {
+        let cost = match self {
+            Self::Sacrifice => "sacrifice",
+            Self::Exile => "exile",
+            Self::Tap => "tap",
+        };
+        format!("{object} is already committed to a spell {cost} cost")
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PendingCast {
     /// CR 601.2a: The paired suppliers of the card before it becomes a spell.
@@ -15386,6 +15625,14 @@ pub struct PendingCast {
     /// payment commit so mana abilities can be activated first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deferred_sacrificed_permanents: Vec<DeferredSpellSacrifice>,
+    /// CR 601.2g + CR 601.2h: Spell exile-cost selections whose moves wait for
+    /// the payment commit so mana abilities can be activated first (Crypt of
+    /// Agadeem counting the creature cards a forage will exile). Each entry is
+    /// one payment; its objects are held for it (`holds_deferred_exile`).
+    // Boxed behind one pointer: rarely populated, and `PendingCast` is
+    // threaded by value (the `game_state_size` budget).
+    #[serde(default, skip_serializing_if = "LazyBoxedVec::is_empty")]
+    pub deferred_exiled_objects: LazyBoxedVec<DeferredSpellExile>,
     /// CR 601.2b + CR 601.2h: Permanents selected, before this spell's targets
     /// were chosen, to pay one of its tap costs (conspire, teamwork). They are
     /// tapped at the payment commit, after the mana-ability window, and are
@@ -15614,6 +15861,15 @@ pub enum PendingCostMoveCompletion {
     FinalizeDelvedCast {
         phyrexian_choices: Option<Vec<ShardChoice>>,
         /// `None` when the first pass had not reached the pre-payment checks.
+        pre_payment_checks: Option<Box<FinalizePrePaymentChecks>>,
+    },
+    /// CR 601.2g + CR 601.2h: The cast's mana is already paid and `pending`
+    /// carries that payment; once one deferred exile-cost payment
+    /// (`PendingCast::deferred_exiled_objects`) settles, re-enter the inner
+    /// finalizer, which pays the next one. Unlike delve, these moves record the
+    /// cost's per-turn exile link rather than tracking by source.
+    FinalizeDeferredExileCast {
+        phyrexian_choices: Option<Vec<ShardChoice>>,
         pre_payment_checks: Option<Box<FinalizePrePaymentChecks>>,
     },
 }
@@ -15915,6 +16171,10 @@ pub enum PendingCostMoveResume {
         /// moves before a replacement-choice boundary.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         departure_record_indices: Vec<usize>,
+        /// CR 701.61a + CR 118.11: Keyword action whose cost move paused here,
+        /// published once every selected move in this component has settled.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        completed_action: Option<PlayerActionKind>,
         /// CR 603.10a + CR 608.2h: Pre-event snapshots for this multi-object
         /// cost move, retained across a replacement-choice pause so later
         /// departures keep their pre-event attachment and combat observations.
@@ -15942,6 +16202,10 @@ pub enum PendingCostMoveResume {
         /// sacrifices before a replacement-choice boundary.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         departure_record_indices: Vec<usize>,
+        /// CR 701.61a + CR 118.11: Keyword action whose immediate sacrifice
+        /// cost paused here, published once every selected sacrifice settles.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        completed_action: Option<PlayerActionKind>,
         /// CR 603.10a + CR 608.2h: Pre-event snapshots for this simultaneous
         /// sacrifice payment, retained across a replacement-choice pause.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -16624,6 +16888,7 @@ impl PendingCast {
             convoked_creatures: Vec::new(),
             delved_cards: Vec::new(),
             deferred_sacrificed_permanents: Vec::new(),
+            deferred_exiled_objects: Default::default(),
             deferred_tapped_permanents: Vec::new(),
             unpaid_replicate_energy: 0,
             pinned_pool_units: Vec::new(),
@@ -16719,11 +16984,70 @@ impl PendingCast {
             .flat_map(|tap| tap.object_ids.iter().copied())
     }
 
+    /// CR 118.10 + CR 601.2g-h: whether `id` is held for one of this spell's
+    /// deferred sacrifice payments.
+    pub fn holds_deferred_sacrifice(&self, id: ObjectId) -> bool {
+        self.deferred_sacrificed_permanents
+            .iter()
+            .any(|selection| selection.selected_object() == Some(id))
+    }
+
+    /// CR 118.3 + CR 601.2h: whether `id` is held for one of this spell's
+    /// deferred exile payments. One object can't pay two costs, so a held object
+    /// is offered to no other cost while the cast is pending: a later exile
+    /// prompt, a mana ability's own exile cost (`is_held_by_payment_probe`), or
+    /// a delve selection. It is still in its zone for anything that only reads it.
+    pub fn holds_deferred_exile(&self, id: ObjectId) -> bool {
+        self.deferred_exiled_objects
+            .iter()
+            .any(|exile| exile.object_ids.contains(&id))
+    }
+
+    /// CR 118.10 + CR 601.2g-h: which of this spell's deferred commit-time
+    /// object payments (sacrifice, exile, or tap) holds `id`, if any, so a mana
+    /// ability activated during payment cannot remove it from its zone.
+    pub(crate) fn deferred_object_reservation(
+        &self,
+        id: ObjectId,
+    ) -> Option<DeferredObjectReservation> {
+        if self.holds_deferred_sacrifice(id) {
+            Some(DeferredObjectReservation::Sacrifice)
+        } else if self.holds_deferred_exile(id) {
+            Some(DeferredObjectReservation::Exile)
+        } else if self.holds_tap_reservation(id) {
+            Some(DeferredObjectReservation::Tap)
+        } else {
+            None
+        }
+    }
+
+    /// CR 118.3 + CR 601.2h: this cast as the payment root, when it holds
+    /// anything that cost authorities read through `GameState::pending_cast`:
+    /// a deferred tap (`holds_tap_reservation`), a deferred exile
+    /// (`holds_deferred_exile`) or replicate energy. While a cast is processed
+    /// it is not the published `pending_cast`, so every payability probe and
+    /// cost prompt in that window publishes this root first; otherwise an
+    /// object or resource already chosen for one cost is offered to another.
+    /// `None` when nothing is held, so the state is read as is.
+    pub(crate) fn payment_reservation_root(&self) -> Option<&Self> {
+        self.holds_payment_reservations().then_some(self)
+    }
+
+    /// Whether this cast holds a payment reservation that cost authorities
+    /// read through `GameState::pending_cast` (see `payment_reservation_root`).
+    pub(crate) fn holds_payment_reservations(&self) -> bool {
+        !self.deferred_tapped_permanents.is_empty()
+            || !self.deferred_sacrificed_permanents.is_empty()
+            || !self.deferred_exiled_objects.is_empty()
+            || self.unpaid_replicate_energy != 0
+    }
+
     /// CR 601.2g + CR 601.2h: whether a non-mana cost selected earlier is paid
     /// at the commit, after the mana-ability window: a deferred sacrifice,
-    /// hand discard or tap.
+    /// exile, hand discard or tap.
     pub(crate) fn has_commit_time_costs(&self) -> bool {
         !self.deferred_sacrificed_permanents.is_empty()
+            || !self.deferred_exiled_objects.is_empty()
             || self.deferred_hand_discard_cost.is_some()
             || !self.deferred_tapped_permanents.is_empty()
             || self.unpaid_replicate_energy != 0
@@ -19971,7 +20295,9 @@ pub struct PendingTriggerOrder {
 /// * `Delegated(actor)` — a fixed `actor` casts every vote on behalf of the
 ///   cycling subjects. The Battlebond friend-or-foe spell controller pins
 ///   themselves here so `player` cycles through every player in APNAP order
-///   while authorization stays with the controller.
+///   while authorization stays with the controller. When that controller leaves
+///   the game, it names whoever makes the remaining labels: the spell's
+///   controller now (CR 109.5), or an elected substitute (CR 800.4g).
 ///
 /// Stored on `WaitingFor::VoteChoice` instead of `Option<PlayerId>` so the
 /// "is this delegated?" discriminator is a named sum type with a meaningful
@@ -20552,13 +20878,28 @@ pub enum SpellCostSource {
     Additional(AdditionalCostOrigin),
     Offering,
     Emerge,
+    /// CR 701.61a + CR 118.11: A keyword action paid as a cost (e.g. Forage)
+    /// whose underlying leaf payment publishes a `PlayerPerformedAction` event
+    /// once it settles.
+    PlayerAction(PlayerActionKind),
+}
+
+impl SpellCostSource {
+    pub(crate) fn player_action(self) -> Option<PlayerActionKind> {
+        match self {
+            Self::PlayerAction(action) => Some(action),
+            Self::Other | Self::Additional(_) | Self::Offering | Self::Emerge => None,
+        }
+    }
 }
 
 impl SpellCostSource {
     pub(crate) fn additional_cost_origin(self) -> AdditionalCostOrigin {
         match self {
             Self::Additional(origin) => origin,
-            Self::Other | Self::Offering | Self::Emerge => AdditionalCostOrigin::Other,
+            Self::Other | Self::Offering | Self::Emerge | Self::PlayerAction(_) => {
+                AdditionalCostOrigin::Other
+            }
         }
     }
 }
@@ -29335,6 +29676,43 @@ impl Serialize for PersistedGameState {
     }
 }
 
+/// Refuses a save that an older build took during a vote.
+///
+/// A departure re-reads the vote's candidates (CR 608.2d), and only an actual vote
+/// reports voting (CR 701.38c). A prompt without `voter_scope`, or an object vote
+/// without `candidate_filter`, doesn't record that, and neither can be told from
+/// the rest of the prompt: "each player votes" and "each opponent chooses" look
+/// the same. A ballot being carried out without `current_voter` can't be reseated
+/// (CR 800.4g). Only the live prompt and typed frames are read here; the v1 wire's
+/// own ballot field is refused by its reader (`LegacyVoteBallotWire`). The
+/// journal's record of a finished vote in the old shape asks nobody anything, so
+/// it still restores.
+fn reject_legacy_open_vote(state: &serde_json::Value) -> Result<(), String> {
+    let missing = |value: &serde_json::Value, field: &str| value[field].is_null();
+    let waiting_for = &state["waiting_for"];
+    let vote = &waiting_for["data"];
+    let object_vote = vote["candidate_objects"]
+        .as_array()
+        .is_some_and(|candidates| !candidates.is_empty());
+    let prompt_is_legacy = waiting_for["type"] == "VoteChoice"
+        && (missing(vote, "voter_scope") || (object_vote && missing(vote, "candidate_filter")));
+
+    let resolution = state
+        .get("resolution_frames")
+        .unwrap_or(&state["resolution_stack"]);
+    let ballot_is_legacy = resolution["frames"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|frame| frame["type"] == "VoteBallot")
+        .any(|frame| missing(&frame["data"], "current_voter"));
+
+    if prompt_is_legacy || ballot_is_legacy {
+        return Err(LEGACY_OPEN_VOTE_ERROR.to_string());
+    }
+    Ok(())
+}
+
 /// Rejects the old prompt shape before deserializing a persisted game.
 ///
 /// A bare source ID cannot prove the source incarnation, its observed zone, or
@@ -29344,6 +29722,7 @@ impl Serialize for PersistedGameState {
 /// source-less resolution-only mode and deserializes as `source: None`.
 fn reject_legacy_raw_prompt_authority(value: &serde_json::Value) -> Result<(), String> {
     let state = value.get("state").unwrap_or(value);
+    reject_legacy_open_vote(state)?;
     let Some(waiting_for) = state.get("waiting_for") else {
         return Ok(());
     };
@@ -29702,6 +30081,43 @@ pub struct ResolutionOptionalPaymentOption {
     pub cost: AbilityCost,
 }
 
+/// The scope read for a `WaitingFor::VoteChoice` written before `voter_scope`
+/// existed. Only the journal's record of a finished prompt can still lack it: a
+/// save whose vote is open is refused ([`reject_legacy_open_vote`]).
+fn default_vote_choice_scope() -> super::ability::VoterScope {
+    super::ability::VoterScope::AllPlayers
+}
+
+/// CR 701.38: The round an open vote carries, as one value: every field of
+/// `WaitingFor::VoteChoice` (documented there). A ballot and a departure advance
+/// this value, and the election of a substitute for a departed friend-or-foe
+/// labeler holds it (`WaitingFor::ChooseFromZoneOpponentChooser.suspended_vote`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoteRoundState {
+    pub player: PlayerId,
+    pub remaining_votes: u32,
+    pub options: Vec<String>,
+    pub option_labels: Vec<String>,
+    pub remaining_voters: Vec<(PlayerId, u32)>,
+    pub tallies: Vec<u32>,
+    pub ballots: im::Vector<(PlayerId, u32)>,
+    // Mirrors `WaitingFor::VoteChoice.per_choice_effect`'s boxed shape so this
+    // round-state can be moved into it directly without re-boxing.
+    #[allow(clippy::vec_box)]
+    pub per_choice_effect: Vec<Box<super::ability::AbilityDefinition>>,
+    pub controller: PlayerId,
+    pub source_id: ObjectId,
+    pub actor: VoteActor,
+    pub tally_mode: super::ability::VoteTally,
+    pub candidate_objects: im::Vector<ObjectId>,
+    pub outcome_template: Option<Box<super::ability::AbilityDefinition>>,
+    pub visibility: super::ability::VoteVisibility,
+    pub chain_root_targets: Vec<super::ability::TargetRef>,
+    pub voter_scope: super::ability::VoterScope,
+    pub candidate_filter: Option<Box<super::ability::TargetFilter>>,
+    pub withdrawn_candidates: Vec<u32>,
+}
+
 /// Why a controller is selecting a player for a zone choice.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ZoneOpponentChooserPurpose {
@@ -29712,8 +30128,10 @@ pub enum ZoneOpponentChooserPurpose {
     /// or a team representative may order teammates’ individual choices (CR 805.6).
     PerPlayerChoiceOrder,
     /// CR 800.4g + CR 800.4h: the player who would make a pending per-player
-    /// pick has left the game; the next player in turn order after the
-    /// object's controller elects another player to make that one choice.
+    /// pick, a single zone choice, or the remaining labels of a friend-or-foe
+    /// instruction (`suspended_vote`) has left the game; the object's
+    /// controller, or the next player in turn order after them, elects another
+    /// player to make it.
     SubstituteChooser,
     /// CR 800.4g + CR 800.4h: the arranger an instruction named for an owner's
     /// library-order batch (CR 101.1 + CR 401.4) has left the game while the
@@ -32445,6 +32863,11 @@ pub enum WaitingFor {
             skip_serializing_if = "ZoneOpponentChooserPurpose::is_ordinary"
         )]
         purpose: ZoneOpponentChooserPurpose,
+        /// CR 800.4g + CR 800.4h: the open `VoteChoice` round whose labeling
+        /// controller left the game, held while a `SubstituteChooser` election
+        /// picks who makes the remaining labels. `None` for every other choice.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        suspended_vote: Option<Box<VoteRoundState>>,
     },
     /// CR 601.2c + CR 115.1: A spell with an "of an opponent's choice" target slot
     /// is being cast in a multiplayer game; the controller (`player`) chooses
@@ -32519,8 +32942,9 @@ pub enum WaitingFor {
         option_labels: Vec<String>,
         /// Players still awaiting their first vote, in APNAP order from the
         /// starting voter. Each entry is `(player_id, total_votes)` where
-        /// `total_votes` is computed at vote-session start (CR 701.38d: extra
-        /// votes resolve at the same time the player would otherwise vote).
+        /// `total_votes` is computed when the vote opens and again when a player
+        /// leaves the game (CR 701.38d: extra votes resolve at the same time the
+        /// player would otherwise vote).
         remaining_voters: Vec<(PlayerId, u32)>,
         /// Vote tallies indexed parallel to `options`. `tallies[i]` is the
         /// number of votes cast for `options[i]` so far.
@@ -32594,6 +33018,22 @@ pub enum WaitingFor {
         /// serialized before this field existed.
         #[serde(default)]
         chain_root_targets: Vec<super::ability::TargetRef>,
+        /// CR 701.38c: who takes part, and so whether this is an actual vote
+        /// ([`super::ability::VoterScope::is_vote`]) or another choice collected
+        /// through the same ballots. Only a vote reports
+        /// `GameEvent::VoteCast` / `GameEvent::VoteResolved`.
+        #[serde(default = "default_vote_choice_scope")]
+        voter_scope: super::ability::VoterScope,
+        /// CR 701.38b + CR 608.2d: for object-pool votes, what may be voted for.
+        /// Re-read when a player leaves the game, since a departure moves
+        /// permanents and changes who controls them. `None` for named votes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        candidate_filter: Option<Box<super::ability::TargetFilter>>,
+        /// CR 608.2d + CR 800.4a: indices into `candidate_objects` that can no
+        /// longer be voted for. The entries stay in place so ballots already
+        /// cast, and submissions already in flight, keep naming the same object.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        withdrawn_candidates: Vec<u32>,
     },
     /// CR 608.2d + CR 700.3: "An opponent separates" — in multiplayer the
     /// controller chooses which opponent will perform the partition. With a
@@ -36116,7 +36556,7 @@ pub enum PriorityPassingMode {
 /// the whole game. `Off` (the default) records no loop and decides nothing; `Interactive`
 /// records play, decides mandatory loops (CR 104.4b, CR 704.5a) and offers shortcuts for loops a
 /// player controls.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum LoopDetectionMode {
     #[default]
@@ -36976,6 +37416,11 @@ impl TokenProjection {
     pub fn chosen_attributes_mut(&mut self) -> &mut Vec<ChosenAttribute> {
         &mut self.0.chosen_attributes
     }
+
+    /// CR 607.2d: the entrant's linked color, narrow for the same reason.
+    pub fn linked_color_mut(&mut self) -> &mut LinkedColor {
+        &mut self.0.linked_color
+    }
 }
 
 /// CR 614.12: the entrant of a liminal (decided-but-not-yet-entered) projection.
@@ -37030,6 +37475,15 @@ impl LiminalEntrant {
         match self {
             Self::Token(token) => token.chosen_attributes_mut(),
             Self::Card(object) => &mut object.chosen_attributes,
+        }
+    }
+
+    /// CR 607.2d: the entrant's linked color. See
+    /// [`TokenProjection::linked_color_mut`].
+    pub fn linked_color_mut(&mut self) -> &mut LinkedColor {
+        match self {
+            Self::Token(token) => token.linked_color_mut(),
+            Self::Card(object) => &mut object.linked_color,
         }
     }
 
@@ -38604,7 +39058,8 @@ declare_game_state! {
     /// Not redacted by `visibility::filter_state_for_viewer` (unlike
     /// `liminal_entries`, which can hold a face-down/meld projection no viewer
     /// may see): this entrant is a token or card that is already on the
-    /// battlefield, so its characteristics are public information.
+    /// battlefield, so its characteristics are public information. Only the
+    /// entrant's `linked_color` bookkeeping is omitted there, as for every object.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entering_aura_authority: Option<EnteringAuraAuthority>,
     /// CR 614.12a: set by `continue_replacement` when an optional `MayCost`
@@ -39491,6 +39946,11 @@ declare_game_state! {
     /// No rule reads it, so it is display-only and never part of state identity.
     #[serde(default, skip_serializing_if = "DisplayOnly::is_none")]
     pub game_record: DisplayOnly<Option<Arc<super::game_record::GameRecord>>>,
+    /// The damage each card dealt to opponents in the game on the board; `None` only in a game
+    /// saved before this count existed. Written only by `game::game_record`. Display-only like
+    /// `game_record`, and no viewer receives it.
+    #[serde(default, skip_serializing_if = "DisplayOnly::is_none")]
+    pub damage_tally: DisplayOnly<Option<Arc<super::game_record::DamageTally>>>,
     #[serde(default = "default_game_number")]
     pub game_number: u8,
     #[serde(default)]
@@ -40013,8 +40473,8 @@ declare_game_state! {
     /// characteristics for filtered "tokens you created this turn" quantities.
     #[serde(default, skip_serializing_if = "im::Vector::is_empty")]
     pub created_tokens_this_turn: im::Vector<ZoneChangeRecord>,
-    #[serde(default, skip_serializing_if = "im::Vector::is_empty")]
-    pub counter_added_this_turn: im::Vector<CounterAddedRecord>,
+    #[serde(default, skip_serializing_if = "CounterAddedLedger::is_empty")]
+    pub counter_added_this_turn: CounterAddedLedger,
     #[serde(default)]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
     pub players_who_discarded_card_this_turn: HashSet<PlayerId>,
@@ -41810,6 +42270,9 @@ const LEGACY_SPELLS_CAST_LAST_TURN_ERROR: &str =
 const LEGACY_DEFERRED_SPELL_DELIVERY_ERROR: &str =
     "legacy deferred_spell_delivery snapshot cannot prove which on-resolution hooks already ran; restore a save taken after the spell's free-cast window closed";
 
+pub(crate) const LEGACY_OPEN_VOTE_ERROR: &str =
+    "legacy open vote snapshot does not record who votes, what may be voted for, or whose ballot is being carried out; restore a save taken before the vote began or after it finished";
+
 const LEGACY_DEFERRED_RANDOM_DISCARD_COST_ERROR: &str =
     "legacy deferred_random_discard_cost snapshot owes a random discard this build cannot read; restore a save taken outside the spell's or ability's cost payment";
 
@@ -43259,6 +43722,9 @@ fn visit_cost_move_completion_chains<'a>(
                 visit_waiting_for_chains(waiting_for, f)
             }),
         PendingCostMoveCompletion::FinalizeDelvedCast {
+            pre_payment_checks, ..
+        }
+        | PendingCostMoveCompletion::FinalizeDeferredExileCast {
             pre_payment_checks, ..
         } => pre_payment_checks
             .as_deref()
@@ -49586,6 +50052,22 @@ impl GameState {
         )
     }
 
+    /// CR 614.12a: whether the active post-replacement frame sits directly on the copy
+    /// batch whose token asked its as-enters choice.
+    pub(crate) fn active_replacement_tail_is_a_copy_token_entry(&self) -> bool {
+        use super::resolution::ResolutionFrame;
+        let below = self
+            .resolution_stack
+            .iter()
+            .len()
+            .checked_sub(2)
+            .and_then(|slot| self.resolution_stack.iter().nth(slot));
+        matches!(
+            self.resolution_stack.last(),
+            Some(ResolutionFrame::PostReplacement(_))
+        ) && matches!(below, Some(ResolutionFrame::CopyToken(_)))
+    }
+
     /// CR 400.7 + CR 701.50b/f: Capture the original conniver before any
     /// replacement-driven draw can pause its tail. The resulting subject is the
     /// authority for the later discard/counter step; it is never rebound through
@@ -50584,6 +51066,9 @@ impl GameState {
             Some(pending) => {
                 self.is_delve_fuel_for(player, pending.object_id, object_id)
                     && !pending.delved_cards.contains(&object_id)
+                    // CR 118.3: a card held for this cast's exile cost can't
+                    // also pay its generic mana.
+                    && !pending.holds_deferred_exile(object_id)
             }
             None => self
                 .objects
@@ -52433,6 +52918,7 @@ impl GameState {
             match_score: MatchScore::default(),
             match_forfeit_result: None,
             game_record: Default::default(),
+            damage_tally: DisplayOnly::new(Some(Arc::default())),
             game_number: default_game_number(),
             current_starting_player: starting_player,
             next_game_chooser: None,
@@ -52497,7 +52983,7 @@ impl GameState {
             players_who_created_token_this_turn: HashSet::new(),
             players_who_flipped_coins_this_turn: HashSet::new(),
             created_tokens_this_turn: im::Vector::new(),
-            counter_added_this_turn: im::Vector::new(),
+            counter_added_this_turn: CounterAddedLedger::default(),
             players_who_discarded_card_this_turn: HashSet::new(),
             cards_discarded_this_turn_by_player: HashMap::new(),
             players_who_sacrificed_artifact_this_turn: HashSet::new(),
@@ -52788,6 +53274,17 @@ impl GameState {
         self.objects
             .get_mut(&id)
             .map(|object| &mut object.chosen_attributes)
+    }
+
+    /// CR 607.2d: the linked color of the object `id` names, with the same
+    /// liminal precedence as [`GameState::chosen_attributes_mut`].
+    pub fn linked_color_mut(&mut self, id: ObjectId) -> Option<&mut LinkedColor> {
+        if let Some(entry) = self.liminal_entries.get_mut(&id) {
+            return Some(entry.object.linked_color_mut());
+        }
+        self.objects
+            .get_mut(&id)
+            .map(|object| &mut object.linked_color)
     }
 
     /// CR 614.1c + CR 122.6a: schedule counters onto a TOKEN entrant whose entry
@@ -56434,9 +56931,12 @@ impl GameState {
         );
         // CR 122.6 + CR 400.7: a counter record's recipient stamp is ranked with the live
         // incarnation it is compared against, so a stale stamp stays distinct from the current one.
-        for record in self.counter_added_this_turn.iter() {
-            if let Some(stamp) = record.incarnation {
-                present.entry(record.object_id).or_default().push(stamp);
+        for entry in self.counter_added_this_turn.entries() {
+            if let Some(stamp) = entry.record.incarnation {
+                present
+                    .entry(entry.record.object_id)
+                    .or_default()
+                    .push(stamp);
             }
         }
         may_trigger_origins(self, &mut |definition_ref| {
@@ -56814,7 +57314,7 @@ impl GameState {
         self.for_each_loop_ability_carrier_mut(&mut |_, ability| {
             ability.for_each_creation_lookback_event_mut(&mut rank_event);
         });
-        for record in self.counter_added_this_turn.iter_mut() {
+        for record in self.counter_added_this_turn.records_mut() {
             if let Some(stamp) = record.incarnation.as_mut() {
                 *stamp = canonical(record.object_id, *stamp);
             }
@@ -57338,6 +57838,8 @@ impl GameState {
             match_score: _,
             match_forfeit_result: _,
             game_record: _,
+            // Display-only: the game's damage per card. No rule reads it.
+            damage_tally: _,
             game_number: _,
             current_starting_player: _,
             next_game_chooser: _,
@@ -58540,6 +59042,7 @@ pub(crate) fn object_content_eq(x: &GameObject, y: &GameObject) -> bool {
         // Firewall-blind per-iteration accumulators on
         // live battlefield/exile objects.
         && x.chosen_attributes == y.chosen_attributes // CR 205.2 remember/choose accumulator
+        && linked_color_content_eq(x, y) // CR 607.2d linked color
         && x.goaded_by == y.goaded_by // CR 701.15c goad set
         && x.detained_by == y.detained_by // CR 701.35a detain set
         && x.casting_permissions == y.casting_permissions // CR 715.3d exile-grant Vec
@@ -58556,6 +59059,43 @@ pub(crate) fn object_content_eq(x: &GameObject, y: &GameObject) -> bool {
         // never equates to its pre-reveal self on this axis alone.
         && x.is_horde_deck_token == y.is_horde_deck_token
         && x.horde_library_rarity == y.horde_library_rarity
+}
+
+/// CR 607.2d + CR 104.4b: whether two objects' linked colors give the same
+/// readings, now and after a later copy effect ends or a mutate moves the record.
+/// A copy effect that is still the current ability set may have a new id in each
+/// iteration, so its id is not a difference. A record of another set is compared
+/// exactly: only some of those can be read again.
+///
+/// `Legacy` and `Undefined` differ only to an ability that reads the color, so
+/// without one a token from an older save matches a new token.
+fn linked_color_content_eq(x: &GameObject, y: &GameObject) -> bool {
+    match (x.linked_color, y.linked_color) {
+        (
+            LinkedColor::Chosen {
+                color: x_color,
+                set: x_set,
+            },
+            LinkedColor::Chosen {
+                color: y_color,
+                set: y_set,
+            },
+        ) => {
+            let current = x_set == x.characteristic_set();
+            x_color == y_color
+                && current == (y_set == y.characteristic_set())
+                && (x_set == y_set
+                    || (current
+                        && std::mem::discriminant(&x_set) == std::mem::discriminant(&y_set)))
+        }
+        (LinkedColor::Legacy, LinkedColor::Undefined)
+        | (LinkedColor::Undefined, LinkedColor::Legacy) => {
+            use crate::game::triggers::may_read_linked_color;
+
+            !may_read_linked_color(x) && !may_read_linked_color(y)
+        }
+        (x_record, y_record) => x_record == y_record,
+    }
 }
 
 /// CR 104.4b compile-time totality guard for the object-growth cover gate's
@@ -58790,6 +59330,9 @@ fn _gamestate_partition_is_total(s: &GameState) {
         // `game_record`: EXCLUDED (display-only history). What it says of the position, who is
         // out and which game of the match it is, is compared through its own fields.
         game_record: _,
+        // `damage_tally`: EXCLUDED (display-only history). No rule reads it; this turn's hits are
+        // compared through `damage_dealt_this_turn`.
+        damage_tally: _,
         game_number: _,
         current_starting_player: _,
         next_game_chooser: _,
@@ -71502,13 +72045,10 @@ mod tests {
             subtypes: Vec::new(),
             supertypes: Vec::new(),
             keywords: Vec::new(),
-            power: (Some(2)).into(),
-            toughness: (Some(2)).into(),
             colors: Vec::new(),
             mana_value: 0,
             controller: PlayerId(0),
             owner: PlayerId(0),
-            counters: (HashMap::new()).into(),
         }
     }
 
@@ -71536,7 +72076,7 @@ mod tests {
         for stamp in [Some(5), Some(3)] {
             state
                 .counter_added_this_turn
-                .push_back(counter_record(runner, stamp));
+                .insert(counter_record(runner, stamp), std::num::NonZeroU32::MIN);
         }
         // Only the current-incarnation record counts: exactly one counter, not two.
         let filter: TargetFilter = TypedFilter::creature()
@@ -71564,15 +72104,16 @@ mod tests {
         let live = normalized.objects[&runner].incarnation;
         let stamps: Vec<Option<u64>> = normalized
             .counter_added_this_turn
+            .entries()
             .iter()
-            .map(|record| record.incarnation)
+            .map(|entry| entry.record.incarnation)
             .collect();
         assert_eq!(stamps.iter().filter(|s| **s == Some(live)).count(), 1);
         assert!(stamps.iter().all(Option::is_some));
         // A legacy record (no stamp) keeps the object-id-only match and survives normalization.
         state
             .counter_added_this_turn
-            .push_back(counter_record(runner, None));
+            .insert(counter_record(runner, None), std::num::NonZeroU32::MIN);
         assert!(!read(&state), "legacy record adds a second counter");
         assert!(!read(&state.normalize_for_loop()));
     }
@@ -72663,6 +73204,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             requested_cost_count: None,
             deferred_cost_events: vec![deferred_event],
             departure_record_indices: vec![],
+            completed_action: None,
             departure_snapshots: vec![],
         });
         // No stack entry or other carrier names either incarnation.
@@ -72721,6 +73263,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             requested_cost_count: None,
             deferred_cost_events: vec![],
             departure_record_indices: vec![],
+            completed_action: None,
             departure_snapshots: vec![],
         };
         let json = serde_json::to_string(&root).expect("serialize the root");
@@ -72741,6 +73284,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             requested_cost_count: None,
             deferred_cost_events: vec![],
             departure_record_indices: vec![4, 5],
+            completed_action: None,
             departure_snapshots: vec![],
         };
         let populated_json = serde_json::to_string(&populated).expect("serialize");
@@ -74990,6 +75534,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                         producer_effect: None,
                         selected: Some(vec![reference]),
                         group: None,
+                        source_set: None,
                     });
             }
             AbilityPinSlot::KeyedOnElseAbility => {
@@ -80910,6 +81455,169 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         );
     }
 
+    /// CR 607.2d + CR 104.4b: the loop check tells linked colors apart whenever a
+    /// later reading could differ, and ignores the new id a copy effect that is
+    /// still the current ability set gets in each iteration.
+    #[test]
+    fn linked_color_loop_equality() {
+        use crate::types::ability::{CharacteristicSetRef, CopyEffectInstanceRef};
+
+        let effect = |continuous_effect_id| CopyEffectInstanceRef {
+            continuous_effect_id,
+            modification_index: 0,
+        };
+        let mare = |linked_color, current: Option<u64>| {
+            let mut object = GameObject::new(
+                ObjectId(600),
+                CardId(1),
+                PlayerId(0),
+                "Diamond Mare".to_string(),
+                Zone::Battlefield,
+            );
+            object.linked_color = linked_color;
+            object.layer1_copy_effect = current.map(effect);
+            object
+        };
+        let own = |color| LinkedColor::Chosen {
+            color,
+            set: CharacteristicSetRef::Own,
+        };
+        let copied = |id| LinkedColor::Chosen {
+            color: ManaColor::Red,
+            set: CharacteristicSetRef::Copied(effect(id)),
+        };
+        let legs = [
+            (
+                "same record",
+                mare(own(ManaColor::Red), None),
+                mare(own(ManaColor::Red), None),
+            ),
+            (
+                "color",
+                mare(own(ManaColor::Red), None),
+                mare(own(ManaColor::Green), None),
+            ),
+            (
+                "set: current against stale",
+                mare(copied(1), Some(1)),
+                mare(copied(1), Some(2)),
+            ),
+            (
+                "new id of a live copy",
+                mare(copied(1), Some(1)),
+                mare(copied(2), Some(2)),
+            ),
+            (
+                "masked: merge effect against another copy",
+                mare(copied(3), Some(9)),
+                mare(copied(4), Some(9)),
+            ),
+        ];
+        assert_eq!(
+            legs.map(|(leg, x, y)| (leg, object_content_eq(&x, &y))),
+            [
+                ("same record", true),
+                ("color", false),
+                ("set: current against stale", false),
+                ("new id of a live copy", true),
+                ("masked: merge effect against another copy", false),
+            ]
+        );
+    }
+
+    /// CR 607.2d + CR 732.2a: an object from a save older than the linked color
+    /// record matches a new one, unless either has an ability that reads the
+    /// color, also one that is suppressed now.
+    #[test]
+    fn old_and_new_objects_match_without_a_linked_color_reader() {
+        use crate::game::scenario::{GameScenario, P0};
+        use crate::types::ability::{CopyEffectInstanceRef, FaceDownProfile};
+
+        let mut scenario = GameScenario::new();
+        let mare = scenario
+            .add_creature_from_oracle(
+                P0,
+                "Diamond Mare",
+                1,
+                3,
+                "As this creature enters, choose a color.\n\
+                 Whenever you cast a spell of the chosen color, you gain 1 life.",
+            )
+            .id();
+        let saproling = scenario.add_creature(P0, "Saproling", 1, 1).id();
+        let runner = scenario.build();
+        let object = |id: ObjectId| runner.state().objects[&id].clone();
+        let mare = object(mare);
+        let mut token = object(saproling);
+        token.is_token = true;
+
+        let mut suppressed = mare.clone();
+        suppressed.trigger_definitions = Default::default();
+        let mut granted = token.clone();
+        granted.trigger_definitions = mare.trigger_definitions.clone();
+        let mut face_down = mare.clone();
+        face_down.back_face = Some(crate::game::printed_cards::snapshot_object_face(&mare));
+        crate::game::morph::apply_face_down_creature_characteristics(
+            &mut face_down,
+            &FaceDownProfile::vanilla_2_2(),
+        );
+        let mut copy = token.clone();
+        copy.layer1_copy_effect = Some(CopyEffectInstanceRef {
+            continuous_effect_id: 1,
+            modification_index: 0,
+        });
+
+        let with = |object: &GameObject, linked_color| {
+            let mut object = object.clone();
+            object.linked_color = linked_color;
+            object
+        };
+        let old = |object: &GameObject| with(object, LinkedColor::Legacy);
+        let new = |object: &GameObject| with(object, LinkedColor::Undefined);
+        let chose = |object: &GameObject, color| {
+            let set = object.characteristic_set();
+            with(object, LinkedColor::Chosen { color, set })
+        };
+        let red = ManaColor::Red;
+        let legs = [
+            ("tokens without a reader", old(&token), new(&token)),
+            ("Mares", old(&mare), new(&mare)),
+            (
+                "Mares, abilities removed",
+                old(&suppressed),
+                new(&suppressed),
+            ),
+            ("tokens granted the trigger", old(&granted), new(&granted)),
+            ("only the old one has it", old(&granted), new(&token)),
+            ("only the new one has it", old(&token), new(&granted)),
+            ("face-down Mares", old(&face_down), new(&face_down)),
+            ("under a copy effect", old(&copy), new(&copy)),
+            ("a color against old", chose(&token, red), old(&token)),
+            ("a color against none", chose(&token, red), new(&token)),
+            (
+                "two colors",
+                chose(&granted, red),
+                chose(&granted, ManaColor::Green),
+            ),
+        ];
+        assert_eq!(
+            legs.map(|(leg, x, y)| (leg, object_content_eq(&x, &y), object_content_eq(&y, &x))),
+            [
+                ("tokens without a reader", true, true),
+                ("Mares", false, false),
+                ("Mares, abilities removed", false, false),
+                ("tokens granted the trigger", false, false),
+                ("only the old one has it", false, false),
+                ("only the new one has it", false, false),
+                ("face-down Mares", false, false),
+                ("under a copy effect", false, false),
+                ("a color against old", false, false),
+                ("a color against none", false, false),
+                ("two colors", false, false),
+            ]
+        );
+    }
+
     /// CR 614.1d + CR 104.4b: two stack spells identical except for the
     /// cast-this-way enters-tapped rider (Edgar, Master Machinist) resolve
     /// differently, so object, loop-state and departed-spell equality must all
@@ -82463,6 +83171,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 convoked_creatures: Vec::new(),
                 delved_cards: Vec::new(),
                 deferred_sacrificed_permanents: Vec::new(),
+                deferred_exiled_objects: Default::default(),
                 deferred_tapped_permanents: Vec::new(),
                 unpaid_replicate_energy: 0,
                 pinned_pool_units: Vec::new(),
@@ -83301,6 +84010,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             convoked_creatures: Vec::new(),
             delved_cards: Vec::new(),
             deferred_sacrificed_permanents: Vec::new(),
+            deferred_exiled_objects: Default::default(),
             deferred_tapped_permanents: Vec::new(),
             unpaid_replicate_energy: 0,
             pinned_pool_units: Vec::new(),
@@ -90022,6 +90732,7 @@ mod restored_exact_attack_authority_tests {
                         requested_cost_count: None,
                         deferred_cost_events: vec![],
                         departure_record_indices: vec![],
+                        completed_action: None,
                         departure_snapshots: vec![],
                     });
                     state.waiting_for.clone()
@@ -90042,6 +90753,7 @@ mod restored_exact_attack_authority_tests {
                         requested_cost_count: None,
                         deferred_cost_events: vec![],
                         departure_record_indices: vec![],
+                        completed_action: None,
                         departure_snapshots: vec![],
                     });
                     state.waiting_for.clone()
@@ -90061,6 +90773,7 @@ mod restored_exact_attack_authority_tests {
                             },
                             deferred_cost_events: vec![],
                             departure_record_indices: vec![],
+                            completed_action: None,
                             departure_snapshots: vec![],
                         });
                     state.waiting_for.clone()
@@ -90551,6 +91264,7 @@ mod restored_exact_attack_authority_tests {
                             },
                             deferred_cost_events: vec![],
                             departure_record_indices: vec![],
+                            completed_action: None,
                             departure_snapshots: vec![],
                         });
                 }
