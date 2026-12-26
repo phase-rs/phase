@@ -634,16 +634,31 @@ class CardFlightEffect implements CardFlight {
         return true;
       }
       case "flying": {
+        const { board } = this.params;
         const loadingSleeves = this.startBack?.image.loading || this.endBack?.image.loading;
-        if (
-          nowMs >= this.flightStartMs &&
-          (!loadingSleeves || nowMs >= this.flightStartMs + SLEEVE_READY_MAX_MS) &&
-          this.growReadyToLeave(nowMs, this.flightStartMs)
-        ) {
+        const canLeave = nowMs >= this.flightStartMs
+          && (!loadingSleeves || nowMs >= this.flightStartMs + SLEEVE_READY_MAX_MS);
+        if (board) {
+          const origin = this.host.canvasOrigin();
+          const aim = this.params.aim(origin);
+          if (aim.kind === "hold") {
+            const frame = this.lastBoardFrame;
+            if (this.growPaintedT < 0 || !frame) return false;
+            // Show the last card frame, then let disposal end the lost flight.
+            this.dropGrow();
+            this.card.visible = true;
+            this.phase = { kind: "fading", startMs: nowMs, durationMs: 0, frame };
+            return true;
+          }
+          if (canLeave && this.growReadyToLeave(nowMs, this.flightStartMs)) {
+            this.leaveRest();
+            return this.flyBoard(nowMs, board.mode, origin, aim);
+          }
+        } else if (canLeave) {
           this.leaveRest();
-          return this.params.board ? this.flyBoard(nowMs, this.params.board.mode) : this.fly(nowMs, this.flightStartMs);
+          return this.fly(nowMs, this.flightStartMs);
         }
-        // Staggered flights and flights waiting for sleeve art rest on their source.
+        // Staggered flights and flights waiting for art rest on their source.
         if (this.rest && this.restPose && drain) {
           const pose = this.restPose;
           const lift = this.liftAt(nowMs);
@@ -691,19 +706,10 @@ class CardFlightEffect implements CardFlight {
 
   /** Board flights already have an authorized, committed destination. Use
    * the same low arc and set-down as Classic, not the uncommitted hold path. */
-  private flyBoard(nowMs: number, mode: CommittedBoardFlight["mode"]): boolean {
+  private flyBoard(
+    nowMs: number, mode: CommittedBoardFlight["mode"], origin: DOMRectReadOnly, aim: Exclude<Aim, { kind: "hold" }>,
+  ): boolean {
     const { from, pace } = this.params;
-    const origin = this.host.canvasOrigin();
-    const aim = this.params.aim(origin);
-    if (aim.kind === "hold") {
-      const frame = this.lastBoardFrame;
-      if (this.growPaintedT < 0 || !frame) return false;
-      // Show the last card frame, then let disposal end the lost flight.
-      this.dropGrow();
-      this.card.visible = true;
-      this.phase = { kind: "fading", startMs: nowMs, durationMs: 0, frame };
-      return true;
-    }
     if (this.boardStartMs === undefined) {
       const timing = this.params.board?.timing;
       this.boardStartMs = nowMs;

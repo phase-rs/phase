@@ -1,5 +1,5 @@
 import { act, cleanup, render, renderHook } from "@testing-library/react";
-import type { RefObject } from "react";
+import { useEffect, type RefObject } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameEvent, GameObject, GameState } from "../../../adapter/types.ts";
@@ -23,7 +23,7 @@ import * as cardImage from "../../../hooks/useCardImage.ts";
 import { GAME_Z } from "../../../constants/ui.ts";
 import { useStillPendingCast } from "../../../hooks/useStillPendingCast.ts";
 import { printingsShardKey } from "../../../services/printingsShard.ts";
-import { printingsShardUrl, residentOraclePrintings } from "../../../services/scryfall.ts";
+import { loadOraclePrintings, printingsShardUrl, residentOraclePrintings, type PrintingEntry } from "../../../services/scryfall.ts";
 import { flightVeilCovers, useAnimationStore } from "../../../stores/animationStore.ts";
 import { useConnectivityStore } from "../../../stores/connectivityStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
@@ -357,7 +357,6 @@ describe("commit-owned cast and arrival", () => {
       useGameStore.setState({ gameState: stateWith(before) });
       const { container } = renderOverlay();
       expect.soft(growWarm.warm, "hand printing warmer").not.toHaveBeenCalled();
-      expect.soft(image, "hand art warmer").not.toHaveBeenCalledWith("Forest", expect.objectContaining({ size: "art_crop" }));
       growWarm.warm.mockClear();
 
       const surface = landingSurface();
@@ -390,6 +389,53 @@ describe("commit-owned cast and arrival", () => {
       warmers.GrowArtWarmers.mockReset();
       growWarm.warm.mockReset();
       useConnectivityStore.setState({ forcedOffline, browserOnline });
+    }
+  });
+
+  it("warms resident grow art online but starts no image when Work Offline turns on before the art effect", async () => {
+    const { GrowArtWarmers } = await vi.importActual<typeof import("../GrowArtWarmers.tsx")>("../GrowArtWarmers.tsx");
+    const oracleId = "edb4c9db-3036-43bf-b763-a10f75db424d";
+    const id = "12345678-1234-4321-8765-123456789abc";
+    const normal = `https://cards.scryfall.io/normal/front/1/2/${id}.jpg`;
+    const artCrop = `https://cards.scryfall.io/art_crop/front/1/2/${id}.jpg`;
+    const printing: PrintingEntry = {
+      id, set: "m19", set_name: "Core Set 2019", collector_number: "277", released_at: "2018-07-13",
+      border_color: "black", frame: "2015", frame_effects: [], full_art: false,
+      faces: [{ normal, art_crop: artCrop }],
+    };
+    vi.stubGlobal("fetch", vi.fn<typeof fetch>().mockResolvedValue(Response.json({ [oracleId]: [printing] })));
+    await loadOraclePrintings(oracleId);
+    expect(residentOraclePrintings(oracleId)).toEqual([printing]);
+
+    const { forcedOffline, browserOnline } = useConnectivityStore.getState();
+    const { artChain, artOverrides, showOwnerPrintings } = usePreferencesStore.getState();
+    const imageSrc = vi.spyOn(HTMLImageElement.prototype, "src", "set").mockImplementation(() => {});
+    warmers.GrowArtWarmers.mockImplementation(GrowArtWarmers);
+    function GoOffline() {
+      useEffect(() => { useConnectivityStore.setState({ forcedOffline: true }); }, []);
+      return null;
+    }
+
+    try {
+      useConnectivityStore.setState({ forcedOffline: false, browserOnline: true });
+      usePreferencesStore.setState({ artChain: [{ type: "newest" }], artOverrides: {}, showOwnerPrintings: false });
+      const forest = gameObjectFactory.withId(X).named("Forest").land().inHand()
+        .params({ printed_ref: { oracle_id: oracleId, face_name: "Forest" } }).build();
+      useGameStore.setState({ gameState: stateWith(forest) });
+
+      renderOverlay().unmount();
+      expect(imageSrc).toHaveBeenCalledWith(artCrop);
+      imageSrc.mockClear();
+
+      // The warmer renders online, but this earlier effect takes it offline before it can start the image.
+      render(<><GoOffline /><AnimationOverlay containerRef={containerRef} /></>);
+      expect(imageSrc).not.toHaveBeenCalledWith(artCrop);
+    } finally {
+      cleanup();
+      imageSrc.mockRestore();
+      warmers.GrowArtWarmers.mockReset();
+      useConnectivityStore.setState({ forcedOffline, browserOnline });
+      usePreferencesStore.setState({ artChain, artOverrides, showOwnerPrintings });
     }
   });
 

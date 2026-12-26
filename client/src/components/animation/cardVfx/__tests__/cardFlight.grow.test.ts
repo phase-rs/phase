@@ -364,6 +364,23 @@ it("paints in viewport coordinates and hides the GL card while paint claims the 
   expect(harness.host.scene.getObjectByName("card-flight")?.visible).toBe(true);
 });
 
+it("ends a WebGL flight immediately when its landing disappears during the grow wait", () => {
+  const fake = setupGrow("wait");
+  const board = boardFor("resolve-permanent");
+  let destination: Aim = { kind: "provisional", el: null, pose: TO };
+  const aim = vi.fn(() => destination);
+  const harness = flyGrow({ board, aim });
+
+  expect(harness.frame(0)).toBe(true);
+  expect(fake.poll).toHaveReturnedWith("wait");
+  destination = { kind: "hold" };
+  expect(harness.frame(GROW_READY_MAX_MS - 1)).toBe(false);
+  expect(aim).toHaveBeenCalledTimes(2);
+  expect(fake.poll).toHaveBeenCalledTimes(1);
+  harness.flight.dispose(false);
+  expect(board.complete).toHaveBeenCalledTimes(1);
+});
+
 it("ends a full-card WebGL flight immediately when its original landing disappears", () => {
   setupGrow("today");
   const board = boardFor("resolve-permanent");
