@@ -6133,6 +6133,7 @@ mod tests {
     fn snapshot_replaces_event_context_amount_with_die_result() {
         let mut state = GameState::new_two_player(42);
         state.current_trigger_event = Some(GameEvent::LifeChanged {
+            position: Default::default(),
             player_id: PlayerId(0),
             amount: 3,
             new_total: Default::default(),
