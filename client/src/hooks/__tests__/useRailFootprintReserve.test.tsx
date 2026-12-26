@@ -316,6 +316,42 @@ describe("useRailFootprintReserve", () => {
     expect(padding()).toBe("");
   });
 
+  it("moves the plate clear of a returning card even when the padded row kept its fit", async () => {
+    shrinking();
+    const resting = board.small!;
+    const plate = document.createElement("div");
+    plate.setAttribute("data-player-hud-anchor", "");
+    const chip = document.createElement("span");
+    plate.append(chip);
+    plate.getBoundingClientRect = chip.getBoundingClientRect = () => {
+      const shift = Number.parseFloat(plate.style.getPropertyValue("--rail-shift")) || 0;
+      return rect(620 + shift, 460, 45, 20);
+    };
+
+    render(<Seat permanents="1,2" />);
+    element("area").append(plate);
+    look();
+    look();
+    await askedFor();
+    expect(padding()).toBe("208px");
+    expect(chip.getBoundingClientRect().left).toBeGreaterThanOrEqual(resting.right);
+
+    const card = element("card");
+    card.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    card.setAttribute("data-card-lunging", "");
+    board.small = rect(resting.left, 330, resting.width, resting.height);
+    window.dispatchEvent(new Event("pointerup"));
+    await askedFor();
+    expect(chip.getBoundingClientRect().left).toBe(620);
+    expect(padding()).toBe("208px");
+
+    board.small = resting;
+    card.removeAttribute("data-card-lunging");
+    await askedFor();
+    expect(chip.getBoundingClientRect().left).toBeGreaterThanOrEqual(resting.right);
+    expect(sized).toEqual([false, true]);
+  });
+
   it("pads at once for a card that reaches further mid-flight, and measures once the flight is over", async () => {
     board = { ...board, rail: [rect(800, 500, 200, 40), rect(600, 560, 400, 30)] };
     const view = render(<Seat permanents="1" />);

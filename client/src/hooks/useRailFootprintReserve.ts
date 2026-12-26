@@ -233,7 +233,7 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
     const rows = () => area.querySelectorAll<HTMLElement>("[data-rail-yield]");
     let rail: HTMLElement | null = null;
     let frame = 0;
-    let fitDeferredByMotion = false;
+    let refreshAfterMotion = false;
     const inMotion = () => hasFlight(useAnimationStore.getState()) || document.querySelector(SWING) !== null;
     // What each row with room was judged by: its cards at full size.
     const judged = new WeakMap<HTMLElement, {
@@ -296,7 +296,6 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       // A press on a card must keep its card and a held seat its picture.
       if (busy()) return;
       const moving = inMotion();
-      fitDeferredByMotion = false;
       const seatArea = area.getBoundingClientRect();
       const footprints = rail ? railFootprints(rail, seatArea) : [];
       // From the bottom row up. A row that makes room can grow taller (its support cards wrap), which lifts the rows
@@ -311,13 +310,12 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
         const done = judge(row, footprints, restoreScroll, moving);
         const padded = row.dataset.railPadded !== undefined;
         if (done && padded) settled.set(row, question);
-        else {
-          settled.delete(row);
-          if (moving && padded) fitDeferredByMotion = true;
-        }
+        else settled.delete(row);
         restoreScroll();
       }
       shiftPlate();
+      // The plate uses live card boxes even when every padded row kept its fit.
+      refreshAfterMotion = moving && area.querySelector("[data-rail-yield][data-rail-padded]") !== null;
     };
     /** What the answer for a row depends on. */
     const asked = (row: HTMLElement, footprints: Footprint[]) => {
@@ -548,20 +546,19 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
     window.addEventListener("pointerup", lift, true);
     window.addEventListener("pointercancel", lift, true);
 
-    // A swing never changes its row's layout. The end only matters if a layout change
-    // asked for a fit while motion held it up.
-    const resumeDeferredFit = () => {
-      if (fitDeferredByMotion && !inMotion()) schedule();
+    // A padded row can need a deferred fit or a fresh plate position when motion ends.
+    const refreshWhenStill = () => {
+      if (refreshAfterMotion && !inMotion()) schedule();
     };
     // The rail can mount after the board, and nothing on the board need change size when it does.
     const mounted = new MutationObserver((records) => {
       if (rail ? !rail.isConnected : document.querySelector("[data-flex-zone='actionRail']") !== null) schedule();
-      if (fitDeferredByMotion && records.some((record) => record.type === "attributes" || Array.from(record.removedNodes).some((node) =>
-        node instanceof Element && (node.matches(SWING) || node.querySelector(SWING) !== null)))) resumeDeferredFit();
+      if (refreshAfterMotion && records.some((record) => record.type === "attributes" || Array.from(record.removedNodes).some((node) =>
+        node instanceof Element && (node.matches(SWING) || node.querySelector(SWING) !== null)))) refreshWhenStill();
     });
     mounted.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: SWING_MARKERS });
     const unsubscribeFlight = useAnimationStore.subscribe((next, previous) => {
-      if (hasFlight(previous) && !hasFlight(next)) resumeDeferredFit();
+      if (hasFlight(previous) && !hasFlight(next)) refreshWhenStill();
     });
     lookAgainRef.current = schedule;
 
