@@ -157,13 +157,14 @@ async function loadBoard(page: Page, seats: Seat[], viewport = { width: 1920, he
   await page.getByRole("button", { name: "Dismiss", exact: true }).click({ timeout: 1500 }).catch(() => undefined);
 }
 
-type RailFrame = { picture: string; simple: string; x: number };
-type RailRecorder = { frames: RailFrame[]; run: number; start(): void; stop(): void; read(): RailFrame[] };
+type RailFrame = { picture: string; simple: string };
+type RailRecorder = { frames: RailFrame[]; xs: number[]; run: number; start(): void; stop(): void; read(): RailFrame[] };
 
 /**
  * The full painted picture of the viewer's rows, installed into the page so every frame recorder reads the same facts:
  * each row's rail padding, its mode (one line, several lines, scrolling), the card ids on each line, the scroll range
- * and the card size. `simple` keeps the old padding-and-first-card-width picture only as a test's premise.
+ * and the card size. `simple` keeps the old padding-and-first-card-width picture only as a test's premise. `xs` follows
+ * one creature's position apart from the layouts, as it moves while a layout stays.
  */
 function installRailRecorder() {
   if ((window as unknown as { __railRecorder?: RailRecorder }).__railRecorder) return;
@@ -207,25 +208,23 @@ function installRailRecorder() {
     }).join(" ; ");
     return { layout, simple };
   };
-  const frame = () => {
-    const now = picture();
-    if (!now) return null;
-    const x = Math.round(document.querySelector<HTMLElement>('[data-testid="player-area-0"] [data-permanent-card="1050"]')
-      ?.getBoundingClientRect().x ?? 0);
-    return { picture: now.layout, simple: now.simple, x };
-  };
+  const position = () => Math.round(document.querySelector<HTMLElement>('[data-testid="player-area-0"] [data-permanent-card="1050"]')
+    ?.getBoundingClientRect().x ?? 0);
   const recorder: RailRecorder = {
     frames: [],
+    xs: [],
     run: 0,
     start() {
       const run = ++this.run;
       this.frames = [];
+      this.xs = [];
       const read = () => {
         if (this.run !== run) return;
-        const next = frame();
+        const next = picture();
         if (!next) return;
-        const last = this.frames[this.frames.length - 1];
-        if (!last || last.picture !== next.picture) this.frames.push(next);
+        const x = position();
+        if (this.xs[this.xs.length - 1] !== x) this.xs.push(x);
+        if (this.frames[this.frames.length - 1]?.picture !== next.layout) this.frames.push({ picture: next.layout, simple: next.simple });
       };
       read();
       const channel = new MessageChannel();
@@ -653,7 +652,7 @@ test("the frame recorder reports a row wrapping into several lines and back at c
   const simple = frames.map((frame) => frame.simple);
   console.log(`FLICK wrap: ${frames.map((frame) => frame.picture).join(" then ")}`);
   expect.soft(frames.some((frame) => /row=0 padding=[^ ]+ mode=several-lines/.test(frame.picture)), "the deliberate wrap was recorded").toBe(true);
-  expect.soft(simple.length - new Set(simple).size, `padding and first card width, the old picture: ${simple.join(" then ")}`).toBe(0);
+  expect.soft(new Set(simple).size, `padding and first card width, the old picture: ${simple.join(" then ")}`).toBe(1);
   expect.soft(frames.length - new Set(frames.map((frame) => frame.picture)).size,
     `the full picture returns to a layout: ${frames.map((frame) => frame.picture).join(" then ")}`).toBeGreaterThan(0);
 });
@@ -904,8 +903,6 @@ test("at 1024x1366 one land played, and two played 200 ms apart, never send the 
     expect.soft(seen.layouts.length - new Set(seen.layouts).size,
       `${name}: returns to a layout it left: ${seen.layouts.join(" then ")}`).toBe(0);
   }
-  await page.keyboard.press("Backquote");
-  await expect(page.getByPlaceholder("Paste GameState JSON...")).toBeHidden();
 });
 
 // A press held on a creature stays on that creature when the rail moves while the press is held: the card stands still
@@ -1049,9 +1046,8 @@ function coveredNow(page: Page) {
 
 /** The layouts in turn and the first creature's positions in turn, each without repeats in a row. */
 async function followed(page: Page) {
-  const seen = await paintedFrames(page);
-  const turns = <T,>(values: T[]) => values.filter((value, index) => index === 0 || value !== values[index - 1]);
-  return { layouts: turns(seen.map((frame) => frame.picture)), xs: turns(seen.map((frame) => frame.x)) };
+  const layouts = (await paintedFrames(page)).map((frame) => frame.picture);
+  return { layouts, xs: await page.evaluate(() => (window as unknown as { __railRecorder: RailRecorder }).__railRecorder.xs.slice()) };
 }
 
 /** Applies a state with the debug panel already open, and leaves it open. */
