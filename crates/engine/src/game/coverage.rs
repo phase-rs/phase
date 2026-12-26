@@ -15069,12 +15069,9 @@ fn audit_card_lines(oracle_text: &str, face: &CardFace) -> Vec<SemanticFinding> 
                     || effective_lower.contains("life total can't change")
                     || effective_lower.contains("life totals can't change")
             }
-            StaticMode::CantLoseTheGame => {
-                effective_lower.contains("don't lose the game")
-                    || effective_lower.contains("can't lose the game")
-            }
+            StaticMode::CantLoseTheGame => effective_lower.contains("can't lose the game"),
             StaticMode::CantWinTheGame => effective_lower.contains("can't win the game"),
-            // CR 704.5j / CR 704.5i: legend-rule and zero-loyalty exemption lines are
+            // CR 704.5j / CR 704.5i / CR 704.5a / CR 704.5b: exemption lines are
             // covered textually by action so each unified action matches only its own
             // printed predicate.
             StaticMode::RuleModExemption { action } => match action {
@@ -15083,6 +15080,14 @@ fn audit_card_lines(oracle_text: &str, face: &CardFace) -> Vec<SemanticFinding> 
                         && effective_lower.contains("doesn't apply")
                 }
                 RuleModExemptionAction::ZeroLoyalty => effective_lower.contains("0 loyalty"),
+                RuleModExemptionAction::ZeroLife => {
+                    effective_lower.contains("don't lose the game for")
+                        && effective_lower.contains("0 or less life")
+                }
+                RuleModExemptionAction::EmptyLibraryDraw => {
+                    effective_lower.contains("don't lose the game for")
+                        && effective_lower.contains("empty library")
+                }
             },
             StaticMode::CantCauseSacrificeOrExile { .. } => {
                 effective_lower.contains("triggered abilities")
@@ -22893,12 +22898,12 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
         }
     }
 
-    /// CR 704.5j / CR 704.5i: the unified `RuleModExemption` coverage arm is
-    /// action-specific — each action matches only its own printed predicate,
+    /// CR 704.5j / CR 704.5i / CR 704.5a / CR 704.5b: the unified
+    /// `RuleModExemption` coverage arm is action-specific — each action matches only its own printed predicate,
     /// and each action's registry key stays supported.
     #[test]
     fn rule_mod_exemption_coverage_text_is_action_specific() {
-        use crate::parser::oracle_static::parse_static_line;
+        use crate::parser::oracle_static::{parse_static_line, parse_static_line_multi};
 
         const LURKER_LINE: &str = "Planeswalkers you control aren't put into their owners' graveyards for having 0 loyalty.";
         const GALLERY_LINE: &str = "The \"legend rule\" doesn't apply.";
@@ -22950,6 +22955,45 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
         assert!(audit_card_lines(GALLERY_LINE, &face)
             .iter()
             .any(|finding| matches!(finding, SemanticFinding::SilentDrop { .. })));
+
+        // Player-loss actions: each printed line credits its own action, and
+        // neither the sibling action nor the broad can't-lose mode covers it.
+        const UNLIFE_LINE: &str = "You don't lose the game for having 0 or less life.";
+        const GRIMOIRE_LINE: &str =
+            "You have no maximum hand size and don't lose the game for having 0 or less life.";
+        const MINE_LINE: &str = "Players have no maximum hand size and don't lose the game for drawing from an empty library.";
+        let zero_life = StaticMode::RuleModExemption {
+            action: RuleModExemptionAction::ZeroLife,
+        };
+        let empty_draw = StaticMode::RuleModExemption {
+            action: RuleModExemptionAction::EmptyLibraryDraw,
+        };
+        for (line, mode, sibling) in [
+            (UNLIFE_LINE, &zero_life, &empty_draw),
+            (GRIMOIRE_LINE, &zero_life, &empty_draw),
+            (MINE_LINE, &empty_draw, &zero_life),
+        ] {
+            let mut defs = parse_static_line_multi(line);
+            for def in &mut defs {
+                def.description = None;
+            }
+            assert_eq!(defs.last().map(|def| &def.mode), Some(mode), "{line}");
+            face.oracle_text = Some(line.into());
+            face.static_abilities = defs.clone();
+            assert!(audit_card_lines(line, &face).is_empty(), "{line}");
+            assert!(card_face_coverage(&face).is_supported(), "{line}");
+            for wrong in [sibling, &StaticMode::CantLoseTheGame] {
+                let mut wrong_def = defs.last().expect("one exemption").clone();
+                wrong_def.mode = wrong.clone();
+                face.static_abilities = vec![wrong_def];
+                assert!(
+                    audit_card_lines(line, &face)
+                        .iter()
+                        .any(|finding| matches!(finding, SemanticFinding::SilentDrop { .. })),
+                    "{wrong} must not cover {line}"
+                );
+            }
+        }
     }
 
     #[test]
