@@ -818,6 +818,42 @@ it("holds at the origin for a waiting grow tile and gives up after GROW_READY_MA
   expect(onComplete).toHaveBeenCalledTimes(1);
 });
 
+it("keeps the heavy Classic press when Grow times out with a live aim", () => {
+  const snapshot = { ...SNAPSHOT, cardName: "Colossal Dreadmaw" };
+  const card = LANDING_CARD.named(snapshot.cardName).creature(6, 6).build();
+  useGameStore.setState({
+    gameState: buildGameState({ objects: buildObjectMap(card), derived: { mana_values: { [card.id]: 6 } } }),
+  });
+  const { battlefieldCardDisplay } = usePreferencesStore.getState();
+  usePreferencesStore.setState({ battlefieldCardDisplay: "art_crop" });
+  try {
+    const grow = makeGrowTile("wait");
+    growMock.create.mockReturnValue(grow.tile);
+    const { advance } = frames();
+    const complete = vi.fn();
+    render(<CastArcAnimation snapshot={snapshot} mode="resolve-permanent" onComplete={complete} board={growBoard()} />);
+    const shell = loadedFace().closest<HTMLElement>("[data-board-card-flight]")!;
+
+    advance(0);
+    advance(GROW_READY_MAX_MS - 1);
+    expect(grow.poll).toHaveReturnedWith("wait");
+    expect(grow.dispose).not.toHaveBeenCalled();
+    advance(GROW_READY_MAX_MS);
+    expect(grow.dispose).toHaveBeenCalledTimes(1);
+
+    advance(GROW_READY_MAX_MS + BOARD_LAND_MS + BOARD_LAND_PRESS_PEAK_MS);
+    expect(grow.paint).not.toHaveBeenCalled();
+    expect(shell.style.visibility).toBe("visible");
+    expect(shell.style.transform).toContain(`translate(${TO.x - TO.w / 2}px, ${TO.y - TO.h / 2}px)`);
+    expect(shell.style.transform).toContain("scale(1.04, 0.93)");
+    expect(complete).not.toHaveBeenCalled();
+    advance(GROW_READY_MAX_MS + BOARD_LAND_MS + BOARD_LAND_PRESS_MS);
+    expect(complete).toHaveBeenCalledTimes(1);
+  } finally {
+    usePreferencesStore.setState({ battlefieldCardDisplay });
+  }
+});
+
 it("holds at the origin until the departure face image loads", () => {
   const fake = makeGrowTile("grow");
   fake.setPaintResult("drawn");
