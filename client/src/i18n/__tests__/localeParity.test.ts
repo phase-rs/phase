@@ -187,6 +187,11 @@ const FOUR_FORM_STEMS: ReadonlyArray<{ ns: string; stem: string }> = [
   { ns: "game.json", stem: "coinFlip.keep.subtitle" },
   { ns: "game.json", stem: "stack.moreTargets" },
   { ns: "game.json", stem: "stack.paidColorsSpent" },
+  { ns: "game.json", stem: "optionalCost.cast.life" },
+  { ns: "game.json", stem: "optionalCost.cast.you.oneLife" },
+  { ns: "game.json", stem: "optionalCost.cast.you.twoLife" },
+  { ns: "game.json", stem: "optionalCost.cast.player.oneLife" },
+  { ns: "game.json", stem: "optionalCost.cast.player.twoLife" },
   { ns: "game.json", stem: "lifeTotal.creaturesLeft" },
   { ns: "draft.json", stem: "intro.quantity.packsOpened" },
   { ns: "draft.json", stem: "intro.quantity.cardsContained" },
@@ -308,6 +313,19 @@ describe("locale parity", () => {
         lng,
       ).toEqual(texts);
     }
+  });
+
+  it("inflects Polish casting payments without fallback", async () => {
+    const resources = JSON.parse(readFileSync(join(LOCALES_DIR, "pl", "game.json"), "utf8"));
+    const instance = createInstance();
+    await instance.init({ lng: "pl", fallbackLng: false, resources: { pl: { game: resources } } });
+    expect([1, 4, 12, 22].map(count => instance.t("optionalCost.cast.life", { ns: "game", count }))).toEqual([
+      "Zapłać 1 punkt życia", "Zapłać 4 punkty życia", "Zapłać 12 punktów życia", "Zapłać 22 punkty życia",
+    ]);
+    expect(instance.t("optionalCost.cast.you.twoLife", { ns: "game", count: 5, color: "niebieskie" }))
+      .toBe("Zapłać 5 punktów życia i wygnaj dwie niebieskie karty ze swojej ręki");
+    expect(instance.t("optionalCost.cast.player.oneLife", { ns: "game", count: 2, color: "niebieską", player: "Jordan" }))
+      .toBe("Zapłać 2 punkty życia i wygnaj niebieską kartę z ręki gracza Jordan");
   });
 
   it("resolves_polish_one_few_many_and_other_without_fallback", async () => {

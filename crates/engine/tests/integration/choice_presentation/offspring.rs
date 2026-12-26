@@ -427,7 +427,7 @@ fn outstanding_price() {
             let grant = card(&mut s, P0, "As Foretold", Zone::Battlefield);
             s.with_counter(grant, engine::types::counter::CounterType::Time, 1);
             let mut r = start(s, id);
-            legacy(&r);
+            super::casting_cost::zero(&r, id);
             assert_eq!(
                 *offer(&r, id).0,
                 AdditionalCost::Choice(
@@ -1306,6 +1306,7 @@ fn live_frames() -> Value {
     assert_ne!(first, r.state().active_interaction_slots[0].interaction_id);
     record("MultipleSecond", &r, id, None);
     record_legacy_frames(&mut frames);
+    super::casting_cost::record_frames(&mut frames);
     super::repeatable::record_frames(&mut frames);
     super::bargain::record_frames(&mut frames);
     super::casualty::record_frames(&mut frames);
@@ -1352,16 +1353,7 @@ fn record_legacy_frames(frames: &mut Value) {
             record(&format!("{label}Again"), &r);
         }
     }
-    for (label, name, budget) in [
-        ("GiftTreasure", "Bilbo's Gambit", "CW"),
-        ("Force", "Force of Will", "CCCUU"),
-    ] {
-        let (mut r, _, shock, _) = response(name, budget);
-        if label == "Force" {
-            super::kicker::target_if_needed(&mut r, shock);
-        }
-        record(label, &r);
-    }
+    record("GiftTreasure", &response("Bilbo's Gambit", "CW").0);
     record("Mandatory", &super::kicker::mandatory_offer().0);
     record("Behold", &behold().0);
 }
@@ -1391,10 +1383,21 @@ fn offspring_serde() {
         assert!(frame["viewers"][1 - actor]
             .get("choice_presentation")
             .is_none());
+        let election = name == "Force" || name.starts_with("Cast");
+        if election {
+            assert_eq!(
+                frame["viewers"][actor]["choice_presentation"]["question"]["type"],
+                "ChooseCastingCost",
+                "{name}"
+            );
+        }
         if let Some(view) = frame["viewers"][actor].get("choice_presentation") {
             let decoded: engine::game::derived_views::ChoicePresentation =
                 serde_json::from_value(view.clone()).unwrap();
             assert_eq!(serde_json::to_value(decoded).unwrap(), *view);
+            if election {
+                continue;
+            }
             let cost = &frame["wait"]["data"]["cost"]["data"]["cost"]["cost"];
             let family = match name.as_str() {
                 "TeamworkBeast" => super::teamwork::question(Some(1)),

@@ -4873,7 +4873,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
       const active = await adapter.getState();
       expect(active.waiting_for).toEqual(wait);
       if (interaction) expect((await adapter.getLegalActions()).viewerInteraction).toEqual(interaction);
-      expect(wait.data.player).toBe(0);
+      expect(wait.data.player).toBe(name === "CastGuest" ? 1 : 0);
       expect(active.derived?.choice_presentation).toEqual(view);
       mocks.getState.mockResolvedValueOnce(active as unknown as Awaited<ReturnType<typeof mocks.getState>>);
       mocks.getLegalActions.mockResolvedValueOnce({
@@ -7629,7 +7629,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     return { adapter, conn };
   }
 
-  it.each((["CasualtyDelegated", "TeamworkDelegated", "ConspireDelegated"] as const)
+  it.each((["CasualtyDelegated", "TeamworkDelegated", "ConspireDelegated", "CastDelegated"] as const)
     .flatMap(name => kickerActions.map(action => [name, action] as const)))(
     "sends the delegated %s answer once through the guest %j",
     async (name, action) => {

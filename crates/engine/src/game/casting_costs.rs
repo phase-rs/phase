@@ -1687,14 +1687,28 @@ fn next_offered_alternative_cost(
     pending: &PendingCast,
     declined: Option<(&AbilityCost, Option<ObjectId>)>,
 ) -> Option<PayableSpellAlternativeCost> {
-    let mut offered = pending_alternatives(state, player, pending).into_iter();
     match declined {
-        None => offered.next(),
-        Some((cost, source)) => offered
-            .by_ref()
-            .find(|alt| alt.cost == *cost && alt.once_per_turn_source == source)
-            .and_then(|_| offered.next()),
+        None => pending_alternatives(state, player, pending)
+            .into_iter()
+            .next(),
+        Some(key) => settled_offer(state, player, pending, key)?.1,
     }
+}
+
+// CR 118.9a: only one alternative cost may be applied to a spell.
+// Keep the next candidate paired with the exact offer being declined.
+fn settled_offer(
+    state: &GameState,
+    player: PlayerId,
+    pending: &PendingCast,
+    (cost, source): (&AbilityCost, Option<ObjectId>),
+) -> Option<(
+    PayableSpellAlternativeCost,
+    Option<PayableSpellAlternativeCost>,
+)> {
+    let mut offered = pending_alternatives(state, player, pending).into_iter();
+    let current = offered.find(|alt| alt.cost == *cost && alt.once_per_turn_source == source)?;
+    Some((current, offered.next()))
 }
 
 fn raise_alternative_cost_choice(
@@ -4538,6 +4552,11 @@ struct Declaration<'a> {
 
 fn declaration(state: &GameState, expected: AdditionalCostOrigin) -> Option<Declaration<'_>> {
     use crate::types::game_state::SpellAlternativeCostElection::{Legacy, Offered};
+    let d = spell_declaration(state, expected)?;
+    (!matches!(d.pending.alternative_cost_election, Offered | Legacy)).then_some(d)
+}
+
+fn spell_declaration(state: &GameState, expected: AdditionalCostOrigin) -> Option<Declaration<'_>> {
     let WaitingFor::OptionalCostChoice {
         player,
         cost,
@@ -4570,7 +4589,6 @@ fn declaration(state: &GameState, expected: AdditionalCostOrigin) -> Option<Decl
         || pending.ability.controller != *player
         || pending.ability.source_id != spell.id
         || pending.paying_additional_cost.is_some()
-        || matches!(pending.alternative_cost_election, Offered | Legacy)
     {
         return None;
     }
@@ -4610,6 +4628,60 @@ pub(super) fn unique_buyback(keywords: &[Keyword], offered: &AbilityCost) -> boo
         && instances.next().is_none()
 }
 
+fn provisional_announcement(state: &GameState, d: &Declaration<'_>) -> bool {
+    let p = d.pending;
+    let announcement = d.announcement;
+    matches!(
+        announcement.kind,
+        StackEntryKind::Spell { ability: None, actual_mana_spent: 0, casting_variant, .. }
+            if casting_variant == p.casting_variant
+    ) && state
+        .stack
+        .iter()
+        .filter(|e| e.id == p.object_id)
+        .nth(1)
+        .is_none()
+}
+
+// CR 118.9b + CR 601.2b: alternative costs are announced during casting
+// and a permission may require one. Only present a choice for voluntary offers.
+pub(super) fn casting_cost_election(
+    state: &GameState,
+) -> Option<(&AbilityCost, super::derived_views::OtherwiseCost)> {
+    use super::derived_views::OtherwiseCost;
+    use crate::types::game_state::SpellAlternativeCostElection::Offered;
+    let d = spell_declaration(state, AdditionalCostOrigin::Other)?;
+    let p = d.pending;
+    let AdditionalCost::Choice(rows) = d.cost else {
+        return None;
+    };
+    let [first, AbilityCost::Mana { .. }] = rows.as_slice() else {
+        return None;
+    };
+    // CR 118.6a + CR 601.2f: an increase or floor can change the second
+    // row's total, but cannot give the announced face a mana cost.
+    // A printed {0} remains a mana cost (CR 118.5).
+    let spell = &state.objects[&p.object_id];
+    if p.additional_cost_prompt.is_some()
+        || matches!(spell.mana_cost, ManaCost::NoCost)
+        || d.times_kicked != 0
+        || p.alternative_cost_election != Offered
+        || !provisional_announcement(state, &d)
+        || pending_requires_alternative(state, d.player, p)
+    {
+        return None;
+    }
+    let (_, next) = settled_offer(state, d.player, p, (first, p.alt_cost_grant_source))?;
+    Some((
+        first,
+        if next.is_some() {
+            OtherwiseCost::NextAlternative
+        } else {
+            OtherwiseCost::ManaCost
+        },
+    ))
+}
+
 /// CR 601.2a + CR 601.2b: an optional keyword addition belongs to one
 /// provisional spell. Callers check the alternative election separately. Kicker retains
 /// its own sequencing and announcement policy.
@@ -4623,7 +4695,7 @@ fn keyword_offer<'a>(
         cost,
         times_kicked,
         pending: p,
-        announcement,
+        announcement: _,
     } = *declaration;
     let AdditionalCost::Optional {
         cost: offered,
@@ -4638,17 +4710,7 @@ fn keyword_offer<'a>(
         || (policy.is_once() && times_kicked != 0)
         || p.additional_cost_source != SpellCostSource::Other
         || !declaration_options_match(&optional_cost_options(cost), offered)
-        || !matches!(
-            announcement.kind,
-            StackEntryKind::Spell { ability: None, actual_mana_spent: 0, casting_variant, .. }
-                if casting_variant == p.casting_variant
-        )
-        || state
-            .stack
-            .iter()
-            .filter(|e| e.id == p.object_id)
-            .nth(1)
-            .is_some()
+        || !provisional_announcement(state, declaration)
     {
         return None;
     }

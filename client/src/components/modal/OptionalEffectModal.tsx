@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { AutoMayChoice, ChoiceOutcomeLabel, ChoicePresentation, GameAction, GameState, PaymentConsequence, PlayerRef, WaitingFor } from "../../adapter/types.ts";
@@ -11,6 +11,8 @@ import { CardTextReference } from "../card/CardTextReference.tsx";
 import { RichLabel } from "../mana/RichLabel.tsx";
 import { isDisplayableManaCost, manaCostToShards } from "../../viewmodel/costLabel.ts";
 import { promptOccurrence } from "../../viewmodel/promptOccurrence.ts";
+import { fields, text, validId, validPlayer, validPlayerId } from "./choiceFields.ts";
+import { fill, slots } from "./choiceSlots.tsx";
 import { ChoiceModal } from "./ChoiceModal.tsx";
 
 function RulesPreview({ name, text }: {
@@ -62,29 +64,6 @@ interface OptionalEffectModalProps {
   promptIdentity?: string;
   objects?: GameState["objects"];
   dispatch: (action: GameAction) => void | Promise<void>;
-}
-
-function fields(value: unknown, ...keys: string[]) {
-  return value != null && typeof value === "object" && !Array.isArray(value)
-    && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
-}
-
-function text(value: unknown): value is string {
-  return typeof value === "string" && value.trim().length > 0;
-}
-
-function validId(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-}
-
-// PlayerId is a u8 on the wire. Object IDs have a separate range.
-function validPlayerId(value: unknown) {
-  return validId(value) && value <= 255;
-}
-
-function validPlayer(player: PlayerRef) {
-  return player?.type === "You" ? fields(player, "type")
-    : player?.type === "Player" && fields(player, "type", "id") && validPlayerId(player.id);
 }
 
 function validConsequence(value: PaymentConsequence | null, payer: PlayerRef, source: ChoicePresentation["source"]) {
@@ -167,21 +146,6 @@ export function OptionalEffectModalContent(input: OptionalEffectModalProps) {
   return <OptionalEffectPrompt key={occurrence} {...props} />;
 }
 
-// Translations only ever see these placeholders, never a player's name, so
-// nothing in a name can pass for the cost or for another part of the sentence.
-// <bdi> keeps direction controls in a name from reordering the text around it.
-// Its box is never wider than the label, and clips a name that cannot wrap.
-const slots = { player: "\uE000", cost: "\uE001" };
-function fill(sentence: string, player: string, cost?: ReactNode) {
-  return (
-    <span>
-      {sentence.split(/([\uE000\uE001])/).map((part, i) =>
-        part === slots.player ? <bdi key={i} className="inline-block max-w-full overflow-clip [overflow-wrap:anywhere]">{player}</bdi>
-          : part === slots.cost ? <Fragment key={i}>{cost}</Fragment> : part)}
-    </span>
-  );
-}
-
 function OptionalEffectPrompt({
   presentation,
   fallbackSource,
@@ -253,6 +217,7 @@ function OptionalEffectPrompt({
         return question.player.type === "You"
           ? t("choicePrompt.drawQuestion", { count: question.count })
           : fill(t("choicePrompt.drawPlayerQuestion", { ...slots, count: question.count }), seat(question.player.id));
+      case "ChooseCastingCost":
       case "PayKeywordCost":
       case "PayKicker":
       case "PayLifeForEntry":

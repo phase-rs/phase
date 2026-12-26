@@ -86,6 +86,10 @@ pub(super) fn keyword_view(r: &GameRunner, id: ObjectId, c: &str, keyword: &str)
     )
 }
 pub(super) fn family_view(r: &GameRunner, id: ObjectId, family: Value) -> Value {
+    binary_view(r, id, json!({"type":"PayKeywordCost","family":family}))
+}
+
+pub(super) fn binary_view(r: &GameRunner, id: ObjectId, question: Value) -> Value {
     let state = r.state();
     let obj = &state.objects[&id];
     let before = checkpoint(state);
@@ -112,7 +116,7 @@ pub(super) fn family_view(r: &GameRunner, id: ObjectId, family: Value) -> Value 
         })
     });
     let mut expected = json!({
-        "question":{"type":"PayKeywordCost","family":family},
+        "question":question,
         "source":{"name":obj.name,"object_id":id},
         "trigger_events":[], "done_steps":[], "later_steps":[],
         "default_answer":null, "outcomes":outcomes
@@ -284,7 +288,7 @@ fn foretold_four_branches() {
             let grant = card(&mut s, P0, "As Foretold", Zone::Battlefield);
             s.with_counter(grant, engine::types::counter::CounterType::Time, 1);
             let mut r = start(s, id);
-            legacy(&r);
+            super::casting_cost::zero(&r, id);
             let (cost, p) = offer(&r, id);
             assert_eq!(
                 *cost,
