@@ -14,7 +14,7 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{Effect, EffectKind};
 use engine::types::actions::GameAction;
-use engine::types::game_state::WaitingFor;
+use engine::types::game_state::{GameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -76,23 +76,29 @@ fn first_upkeep(scenario: GameScenario) -> GameRunner {
     runner
 }
 
-/// From a main phase or later, advance to P0's next upkeep and resolve its
-/// trigger, declaring no attackers.
-fn next_upkeep_of_p0(runner: &mut GameRunner) {
-    runner.advance_to_phase(Phase::PreCombatMain);
-    for _ in 0..12 {
-        runner.advance_to_upkeep();
-        if runner.state().phase == Phase::Upkeep && runner.state().active_player == P0 {
-            runner.advance_until_stack_empty();
+/// Pass priority, declaring no attackers, until `done`. Phase helpers would
+/// begin the current upkeep again and put its trigger on the stack twice.
+fn pass_until(runner: &mut GameRunner, done: impl Fn(&GameState) -> bool) {
+    for _ in 0..200 {
+        if done(runner.state()) {
             return;
         }
         if runner.waiting_for_kind() == "DeclareAttackers" {
             runner.declare_attackers(&[]).expect("declare no attackers");
         } else {
-            runner.advance_to_end_step();
+            runner.pass_holding_team().expect("pass priority");
         }
     }
-    panic!("did not reach P0's upkeep");
+    panic!("the turn did not reach the expected step");
+}
+
+/// Advance to P0's next upkeep and resolve its trigger.
+fn next_upkeep_of_p0(runner: &mut GameRunner) {
+    let turn = runner.state().turn_number;
+    pass_until(runner, |state| {
+        state.turn_number > turn && state.active_player == P0 && state.phase == Phase::Upkeep
+    });
+    runner.advance_until_stack_empty();
 }
 
 fn assert_exile_prompt(runner: &GameRunner, expected: &[ObjectId]) {
@@ -353,7 +359,7 @@ fn attached_shadow_kin_copies_the_exiled_card_not_its_host() {
     assert_complete(&runner);
     assert_eq!(face(&runner, kin).0, "Lizard Blades");
 
-    runner.advance_to_phase(Phase::PreCombatMain);
+    pass_until(&mut runner, |state| state.phase == Phase::PreCombatMain);
     for _ in 0..2 {
         runner.state_mut().add_mana_to_pool(
             P0,
