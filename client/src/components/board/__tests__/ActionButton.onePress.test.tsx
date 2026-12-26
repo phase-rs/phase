@@ -893,6 +893,30 @@ describe("one press makes one visible change", () => {
     expect(sent()).toEqual(["CancelAutoPass", "CancelAutoPass"]);
   });
 
+  it.each(["Stop passing", "Resolving Stack..."])("consumes a reported refusal from %s", (label) => {
+    const env = passTurnEnvelopes.heldOwnSeat;
+    if (label === "Stop passing") {
+      const held = { ...board(0, 1), auto_pass: envelopeAutoPass(env) };
+      act(() => useGameStore.setState({
+        gameState: held, waitingFor: held.waiting_for, viewerInteraction: env.viewerInteraction,
+      }));
+    } else {
+      commit({ ...board(1, 2), auto_pass: { 0: { type: "UntilStackEmpty", initial_stack_len: 2 } } });
+    }
+    act(() => useGameStore.setState({ gameMode: "online" }));
+    later(300);
+    const rejected = Promise.reject<void>(new Error("Stop refused"));
+    // Keep the failure local to this test when the click forgets to catch it.
+    void rejected.catch(() => undefined);
+    const catchRefusal = vi.spyOn(rejected, "catch");
+    vi.mocked(dispatchAction).mockReturnValueOnce(rejected);
+    const stop = screen.getByRole("button", { name: label });
+    fireEvent.pointerDown(stop, { clientX: 0, clientY: 0 });
+    fireEvent.click(stop, { detail: 1 });
+    expect(sent()).toEqual(["CancelAutoPass"]);
+    expect(catchRefusal).toHaveBeenCalled();
+  });
+
   it("stopping works while the buttons are held", () => {
     const run = (holder: number, stack: number): GameState => ({ ...board(holder, stack), auto_pass: { 0: { type: "UntilStackEmpty", initial_stack_len: 2 } } });
     commit(run(1, 2));

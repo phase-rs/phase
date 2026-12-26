@@ -679,7 +679,7 @@ export function ActionButton() {
   // window; this cancels the armed request (Enter does the same).
   const stopPassingButton = (
     <button {...corner("turn", "stopPassing", t("actionButton.stopPassing"), "stop")}
-      onClick={() => dispatchAction({ type: "CancelAutoPass" })}
+      onClick={() => void dispatchAction({ type: "CancelAutoPass" }).catch(() => undefined)}
       className={cornerButtonClass("stop", "secondary", false)}
     >
       <CornerLabel>{t("actionButton.stopPassing")}</CornerLabel>
@@ -693,7 +693,7 @@ export function ActionButton() {
   // Resolve All run's cancel is its own main button when nothing else is.
   const cancelAutoPassButton = isResolvingStack ? (
     <button {...corner(showPriorityPanel ? "all" : "main", "cancelRun", t("actionButton.resolvingStack"), "stop")}
-      onClick={() => dispatchAction({ type: "CancelAutoPass" })}
+      onClick={() => void dispatchAction({ type: "CancelAutoPass" }).catch(() => undefined)}
       className={cornerButtonClass("stop", showPriorityPanel ? "secondary" : "primary", false)}
     >
       <CornerLabel>{t("actionButton.resolvingStack")}</CornerLabel>

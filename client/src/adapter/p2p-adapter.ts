@@ -2499,19 +2499,20 @@ export class P2PHostAdapter implements EngineAdapter {
   }
 
   // CR 732.1 + CR 732.2a: a key edge is not a game choice (an action or a pass), so a pause that holds plays admits it.
-  private runStateAdmits(action: GameAction): boolean {
-    return this.gameRunState === "running"
-      || (action.type === "SetLoopRecordingKey" && this.gameRunState !== "terminal");
+  private runStateRefusal(action: GameAction, message: string): AdapterError | null {
+    if (this.gameRunState === "running"
+      || (action.type === "SetLoopRecordingKey" && this.gameRunState !== "terminal")) return null;
+    const code = action.type === "CancelAutoPass" && this.gameRunState !== "terminal"
+      ? AdapterErrorCode.ACTION_NOT_SENT
+      : "P2P_PAUSED";
+    return new AdapterError(code, message, true);
   }
 
   /** Whether this host may submit `action` into the engine now: `null` when it may. */
   private hostRefusal(action: GameAction): AdapterError | null {
     if (this.disposed) return hostDisposedError();
     if (!this.ownsAuthority()) return new AdapterError("P2P_ERROR", "Host session superseded", true);
-    if (!this.runStateAdmits(action)) {
-      return new AdapterError("P2P_PAUSED", `Cannot submit action while game state is ${this.gameRunState}`, true);
-    }
-    return null;
+    return this.runStateRefusal(action, `Cannot submit action while game state is ${this.gameRunState}`);
   }
 
   private assertHostAdmits(action: GameAction): void {
@@ -6785,14 +6786,11 @@ export class P2PHostAdapter implements EngineAdapter {
           }
           return;
         }
-        if (!this.runStateAdmits(msg.action)) {
+        const refusal = this.runStateRefusal(msg.action, `Game ${this.gameRunState}`);
+        if (refusal) {
           const session = this.guestSessions.get(pid);
           if (session) {
-            const message = `Game ${this.gameRunState}`;
-            const failure = msg.action.type === "CancelAutoPass" && this.gameRunState === "paused-disconnect"
-              ? new AdapterError(AdapterErrorCode.ACTION_NOT_SENT, message, true)
-              : message;
-            this.sendSayingFailure(session, msg.action, failure, requestId);
+            this.sendSayingFailure(session, msg.action, refusal, requestId);
           }
           return;
         }

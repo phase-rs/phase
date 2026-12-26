@@ -21,7 +21,7 @@ import { forgetPassPresses } from "../../../game/passPressState.ts";
 afterEach(forgetPassPresses);
 
 vi.mock("../../../game/dispatch.ts", () => ({
-  dispatchAction: vi.fn(),
+  dispatchAction: vi.fn(async () => undefined),
   dispatchResolveAll: vi.fn(),
 }));
 

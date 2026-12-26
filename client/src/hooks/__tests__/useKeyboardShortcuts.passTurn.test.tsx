@@ -28,7 +28,7 @@ afterEach(forgetPassPresses);
 
 vi.mock("../../game/dispatch", async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
-  const dispatchAction = vi.fn();
+  const dispatchAction = vi.fn(async (_action: unknown) => undefined);
   const dispatchActionWithOutcome = vi.fn(async (action: unknown) => {
     await dispatchAction(action);
     return { status: "applied" } as const;

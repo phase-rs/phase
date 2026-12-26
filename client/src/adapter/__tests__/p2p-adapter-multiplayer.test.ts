@@ -9083,12 +9083,25 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
       adapter.dispose();
     });
 
-    it("reports a guest Stop during another guest's disconnect pause as not sent", async () => {
+    it.each(["paused-disconnect", "paused-manual"])("reports the host's Stop in %s as not sent", async (pause) => {
+      const { adapter } = await hostPausedByGuestOne();
+      try {
+        if (pause === "paused-manual") adapter.holdForReconnect(1);
+        await expect(adapter.submitAction({ type: "CancelAutoPass" }, 0))
+          .rejects.toMatchObject({ code: AdapterErrorCode.ACTION_NOT_SENT });
+        expect(mockSubmitAction).not.toHaveBeenCalledWith({ type: "CancelAutoPass" }, 0);
+      } finally {
+        adapter.dispose();
+      }
+    });
+
+    it.each(["paused-disconnect", "paused-manual"])("reports a guest's Stop in %s as not sent", async (pause) => {
       const { adapter, guestB } = await hostPausedByGuestOne();
       try {
+        if (pause === "paused-manual") adapter.holdForReconnect(1);
         await guestB.simulateData({ type: "action", senderPlayerId: 2, action: { type: "CancelAutoPass" }, requestId: 71 });
         await vi.waitFor(async () => expect(await guestB.getSentMessages()).toContainEqual(expect.objectContaining({
-          type: "action_failed", message: "Game paused-disconnect", requestId: 71, delivery: "not-sent",
+          type: "action_failed", message: `Game ${pause}`, requestId: 71, delivery: "not-sent",
         })));
         expect(mockSubmitAction).not.toHaveBeenCalledWith({ type: "CancelAutoPass" }, 2);
       } finally {

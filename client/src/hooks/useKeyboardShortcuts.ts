@@ -303,7 +303,7 @@ export function useKeyboardShortcuts({
           // cancel it; otherwise set an UntilTurnBoundary session ending at the
           // current turn's end.
           if (canCancelAutoPass) {
-            dispatchAction({ type: "CancelAutoPass" });
+            void dispatchAction({ type: "CancelAutoPass" }).catch(() => undefined);
           } else if (mayArmPassTurn && !gameState?.derived?.auto_pass_refusal && !passTurnButtonOff(waitingFor?.type === "Priority")) {
             // The same engine answer as the Pass turn button, not the manual-pass one: a seat that already passed may
             // still arm its own auto-pass.
@@ -372,7 +372,7 @@ export function useKeyboardShortcuts({
           e.preventDefault();
           // The same engine-published answer as Enter.
           if (canCancelAutoPass) {
-            dispatchAction({ type: "CancelAutoPass" });
+            void dispatchAction({ type: "CancelAutoPass" }).catch(() => undefined);
           } else if (waitingFor?.type === "ManaPayment" && gameState?.allows_cancel_cast !== false) {
             dispatchAction({ type: "CancelCast" });
           } else if (waitingFor?.type === "TargetSelection") {
