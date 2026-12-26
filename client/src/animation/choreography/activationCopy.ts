@@ -8,6 +8,7 @@ import { objectBack } from "../../services/sleeves.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
+import { stackPressureFromLength } from "../../utils/stackPressure.ts";
 import { skipsDrawMotion } from "../cardFlightTiming.ts";
 import type { BoardArcRequest, ChoreographyContext } from "../presenters/types.ts";
 import { stackCardPose, stackEntryPicturePending, stackEntryShownPicture } from "../stackAnchor.ts";
@@ -60,6 +61,7 @@ function activationCopyDeparture(
   const pace = context.pace * (effect.activationCopyPacing ?? 0);
   if (event.type !== "AbilityActivated" || !(pace > 0) || context.snapshotSeq <= 0
     || context.reduceMotion || context.vfxQuality === "minimal" || skipsDrawMotion()) return;
+  if (!post || stackPressureFromLength(Math.max(pre?.stack.length ?? 0, post.stack.length)) === "Instant") return;
   const activated = activatedPermanent(event, pre, post);
   if (!activated) return;
   const { source } = activated;
@@ -88,7 +90,8 @@ export function presentActivationCopy(effect: StepEffect, context: ChoreographyC
   const entryId = entry.id;
   const face = boardFace(source);
   const back = objectBack(pre, source.id);
-  const stillThere: BoardArcRequest["stillThere"] = (game) => game?.stack.some(({ id }) => id === entryId) ?? false;
+  const stillThere: BoardArcRequest["stillThere"] = (game) => game !== null
+    && stackPressureFromLength(game.stack.length) !== "Instant" && game.stack.some(({ id }) => id === entryId);
   let mountBy: number | undefined;
   let holdBy: number | undefined;
   // How many frames in a row the place the copy aims at has held still. One is not

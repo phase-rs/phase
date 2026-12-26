@@ -4,10 +4,9 @@
 //! exactly that many, and the spell's own X text reads the same announced X.
 //!
 //! Complement (CR 602.1a + CR 107.3a + CR 702.177a): an activated ability's
-//! pre-colon cost of the same printed shape is not yet announced by the engine
-//! (`cost_needs_activation_x_announcement` has no exile arm), so the typed arm is
-//! fenced to a spell's additional cost and Winter, Cursed Rider's Exhaust
-//! activation stays legal at X=0.
+//! pre-colon cost of the same printed shape announces its X too, and Winter,
+//! Cursed Rider's Exhaust activation is legal at X=0. The activations' other X
+//! values are covered in `x_mana_graveyard_exile_cost.rs`.
 //!
 //! Oracle text is verbatim from MTGJSON `AtomicCards.json` (5.3.0+20261115).
 
@@ -348,14 +347,12 @@ fn devastating_summons_sacrifices_x_lands_and_creates_two_x_x_elementals() {
 
 /// CR 602.1a + CR 107.3a + CR 702.177a: Winter's Exhaust cost is
 /// "{2}{U}{B}, {T}, Exile X artifact cards from your graveyard". An activated
-/// ability's pre-colon cost is not announced by the engine yet
-/// (`cost_needs_activation_x_announcement` has no exile arm) — the typed arm in
-/// `oracle_cost.rs` is fenced to a spell's additional cost — so the exile leg
-/// is a 0-card cost: the activation is legal, no artifact leaves the graveyard,
-/// the {T} cost is paid, and the once-on-the-same-permanent Exhaust restriction still
+/// ability's pre-colon cost announces its X, and nothing on the card forbids 0:
+/// the activation is legal, no artifact leaves the graveyard and no exile prompt
+/// appears, the {T} cost is paid, and the once-on-the-same-permanent Exhaust restriction still
 /// refuses a second activation.
 #[test]
-fn winter_cursed_rider_exhaust_activates_at_base_x_zero() {
+fn winter_cursed_rider_exhaust_activates_at_x_zero() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let winter = scenario
@@ -387,30 +384,24 @@ fn winter_cursed_rider_exhaust_activates_at_base_x_zero() {
             ability_index: idx,
             payment_mode: CastPaymentMode::Auto,
         })
-        .expect("the base parse must make Winter's Exhaust activation legal");
+        .expect("Winter's Exhaust activation is legal");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ChooseXValue { min: 0, max: 1, .. }
+        ),
+        "one artifact card caps X at 1, got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::ChooseX { value: 0 })
+        .expect("X may be 0");
 
-    for _ in 0..8 {
-        match runner.state().waiting_for.clone() {
-            WaitingFor::PayCost {
-                kind:
-                    PayCostKind::ExileFromZone {
-                        zone: ExileCostSourceZone::Graveyard,
-                    },
-                count,
-                ..
-            } => {
-                assert_eq!(count, 0, "the activation's exile leg is a 0-card cost");
-                runner
-                    .act(GameAction::SelectCards { cards: vec![] })
-                    .expect("a zero-card selection must pay a zero-card cost");
-            }
-            WaitingFor::Priority { .. } => break,
-            other @ (WaitingFor::ChooseXValue { .. } | WaitingFor::ManaPayment { .. }) => {
-                panic!("an activation must not announce X or prompt for mana here: {other:?}")
-            }
-            other => panic!("unexpected prompt during Winter's activation: {other:?}"),
-        }
-    }
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "X=0 leaves no card to exile, so no exile prompt: {:?}",
+        runner.state().waiting_for
+    );
     assert!(
         !runner.state().stack.is_empty(),
         "the activation must commit to the stack before it resolves"

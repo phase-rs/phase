@@ -12,7 +12,7 @@ import { buildGameState, buildStackEntry } from "../../../test/factories/gameSta
 import { ACTIVATION_COPY_MS, boardFlightFrame, boardFlightMs } from "../../boardMotion.ts";
 import { normalizeEvents } from "../../eventNormalizer.ts";
 import type { BoardArcRequest, ChoreographyContext } from "../../presenters/types.ts";
-import { presentActivationCopy } from "../activationCopy.ts";
+import { hasActivationCopy, presentActivationCopy } from "../activationCopy.ts";
 
 const SOURCE = 100;
 const ENTRY = 70;
@@ -101,6 +101,26 @@ describe("activation copy", () => {
     expect(board.accepts({ ...post }, new Set([event]))).toBe(false);
     expect(board.accepts(post, new Set())).toBe(false);
     expect(board.stillThere(state([dragon()]))).toBe(false);
+  });
+
+  it.each([
+    [98, 99],
+    [99, 100],
+    [100, 99],
+  ])("applies pressure across stack depths %i → %i", (preDepth, postDepth) => {
+    const lower = Array.from({ length: 100 }, (_, i) => entry(1000 + i));
+    const pre = state([dragon()], lower.slice(0, preDepth));
+    const post = state([dragon()], [...lower.slice(0, postDepth - 1), entry()]);
+    const event = activated();
+    const willCopy = Math.max(preDepth, postDepth) < 100;
+    const [effect] = normalizeEvents([event]).flatMap((step) => step.effects);
+    // Choreography plans from the supplied snapshots, before presentation updates its stores.
+    expect(hasActivationCopy(effect, context(), pre, post)).toBe(willCopy);
+    present(event, pre, post);
+    expect(copies).toHaveLength(willCopy ? 1 : 0);
+    if (willCopy) {
+      expect(copies[0].board.stillThere(state([dragon()], [...post.stack, entry(2000)]))).toBe(false);
+    }
   });
 
   it("is still near its source a quarter of the way through its flight", () => {
