@@ -2796,8 +2796,10 @@ pub(super) fn resolve_with_arrivals(
                         face_down_in_exile: ctx.face_down_in_exile,
                         // CR 608.2c: carry the running count so the drain stamps
                         // `last_effect_count` with the full targeted-move total
-                        // when the resumed iteration completes.
-                        moved_count: Some(moved_count),
+                        // when the resumed iteration completes. A picked card
+                        // carries none, as a chosen one does: an amount paid
+                        // before the move stays "that much" after it.
+                        moved_count: picked.is_none().then_some(moved_count),
                         // CR 708.2a + CR 708.3: preserve the face-down profile so
                         // the resumed members of a paused face-down return still
                         // enter face down.
@@ -2862,8 +2864,10 @@ pub(super) fn resolve_with_arrivals(
                         face_down_in_exile: ctx.face_down_in_exile,
                         // CR 608.2c: carry the running count so the drain stamps
                         // `last_effect_count` with the full targeted-move total
-                        // when the resumed iteration completes.
-                        moved_count: Some(moved_count),
+                        // when the resumed iteration completes. A picked card
+                        // carries none, as a chosen one does: an amount paid
+                        // before the move stays "that much" after it.
+                        moved_count: picked.is_none().then_some(moved_count),
                         // CR 708.2a + CR 708.3: preserve the face-down profile so
                         // the resumed members of a paused face-down return still
                         // enter face down.

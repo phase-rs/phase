@@ -1478,7 +1478,19 @@ fn an_inline_entry_under_an_owner_is_observed_with_its_counters() {
 /// and Soul Warden with the third player. Only the first pass of Eureka's process
 /// runs: its repeat stays unimplemented, and no row depends on it.
 fn eureka_imp_board(seed: u64) -> (GameRunner, ObjectId, ObjectId, ObjectId) {
+    eureka_imp_board_holding(seed, false)
+}
+
+/// `eureka_imp_board`, with a second permanent card in P0's hand when
+/// `second_card`, so that P0 chooses Imp.
+fn eureka_imp_board_holding(
+    seed: u64,
+    second_card: bool,
+) -> (GameRunner, ObjectId, ObjectId, ObjectId) {
     let mut scenario = board3(seed);
+    if second_card {
+        scenario.add_creature_to_hand(P0, "Second Bear", 2, 2);
+    }
     scenario.add_enchantment_from_oracle(P0, "Barbarian Class", BARBARIAN_CLASS_L1);
     let warden = scenario
         .add_creature_from_oracle(P2, "Soul Warden", 1, 1, SOUL_WARDEN)
@@ -1495,6 +1507,19 @@ fn eureka_imp_tie_seed() -> u64 {
         put_until_roll(&mut runner, eureka, imp);
         tie_prompt_results(runner.state()).is_some()
     })
+}
+
+/// CR 603.2 + CR 603.3: `entrant`'s entry has been observed once: Soul Warden has
+/// triggered for it and waits to be put on the stack, and nothing is held back.
+fn assert_entry_seen_once(state: &GameState, entrant: ObjectId) {
+    assert_eq!(parked_state_of(state, entrant), None);
+    let warden = state
+        .objects
+        .values()
+        .find(|object| object.name == "Soul Warden")
+        .expect("Soul Warden")
+        .id;
+    assert_eq!(queued_or_stacked_from(state, warden), 1);
 }
 
 /// Answer the tie, leaving Imp's entry completed and P1's put open.
@@ -1537,18 +1562,16 @@ const DECLINE_ANSWERS: Answers = Answers {
 #[test]
 fn a_completed_entry_survives_its_owners_departure() {
     let seed = eureka_imp_tie_seed();
-    for owner_leaves in [true, false] {
+    for (owner_leaves, second_card) in [(true, false), (false, false), (true, true), (false, true)]
+    {
         reset_triggers_seen();
-        let (mut runner, imp, eureka, warden) = eureka_imp_board(seed);
+        let (mut runner, imp, eureka, warden) = eureka_imp_board_holding(seed, second_card);
         let before = life(runner.state(), P2);
         let mut events = put_until_roll(&mut runner, eureka, imp);
         let naturals = answer_tie(&mut runner, &mut events);
 
-        // Reach: the entry completed, is still parked, and nothing collected it.
-        assert_eq!(
-            parked_state_of(runner.state(), imp),
-            Some(ParkedEntryState::Completed)
-        );
+        // Reach: the entry completed and was seen, before P1 is asked.
+        assert_entry_seen_once(runner.state(), imp);
         assert!(
             matches!(
                 runner.state().waiting_for,
@@ -1561,7 +1584,6 @@ fn a_completed_entry_survives_its_owners_departure() {
             plus_counters(runner.state(), imp),
             survivors_total(&naturals)
         );
-        assert_eq!(queued_or_stacked_from(runner.state(), warden), 0);
 
         if owner_leaves {
             act(
@@ -1606,10 +1628,7 @@ fn the_completion_binding_survives_a_round_trip() {
     );
     *runner.state_mut() = restored;
     answer_tie(&mut runner, &mut events);
-    assert_eq!(
-        parked_state_of(runner.state(), imp),
-        Some(ParkedEntryState::Completed)
-    );
+    assert_entry_seen_once(runner.state(), imp);
     assert!(matches!(
         runner.state().waiting_for,
         WaitingFor::OptionalEffectChoice { player, .. } if player == P1
@@ -1858,10 +1877,7 @@ fn a_completed_entry_survives_a_later_seats_carrier_abandonment() {
         runner.state().waiting_for,
         WaitingFor::NamedChoice { player, .. } if player == P1
     ));
-    assert_eq!(
-        parked_state_of(runner.state(), imp),
-        Some(ParkedEntryState::Completed)
-    );
+    assert_entry_seen_once(runner.state(), imp);
     assert!(is_pending(runner.state(), peacekeeper));
 
     concede(&mut runner, P1, &mut events);
@@ -2593,10 +2609,7 @@ fn a_mid_entry_capture_keeps_another_entrants_entry() {
         &mut events,
     );
     accept_replacement(&mut runner, &mut events);
-    assert_eq!(
-        parked_state_of(runner.state(), imp),
-        Some(ParkedEntryState::Completed)
-    );
+    assert_entry_seen_once(runner.state(), imp);
     choose_copy_target(&mut runner, donor, &mut events);
     settle(&mut runner, &mut events, DECLINE_ANSWERS);
     assert_eq!(life(runner.state(), P1), before + 2);

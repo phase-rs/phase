@@ -6817,6 +6817,7 @@ mod tests {
                 controller: None,
                 enclosing_discard_receipt: None,
                 parked_entrants: Vec::new(),
+                interrupted_draw: None,
             },
             ResidentDrainPolicy::Replace,
         );
@@ -6868,6 +6869,7 @@ mod tests {
                 controller: None,
                 enclosing_discard_receipt: None,
                 parked_entrants: Vec::new(),
+                interrupted_draw: None,
             },
             ResidentDrainPolicy::Replace,
         );

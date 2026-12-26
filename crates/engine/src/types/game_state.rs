@@ -45646,6 +45646,12 @@ pub struct PostReplacementDrain {
     /// unless a retire hands it on to the drain that owns the rest of the entry.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parked_entrants: Vec<crate::types::identifiers::ObjectIncarnationRef>,
+
+    /// CR 614.11a + CR 121.6b: the draw sequence this continuation interrupted. Its
+    /// remaining draws wait until the continuation is complete. `None` when the
+    /// continuation interrupted no draw; a draw it makes itself is not named here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interrupted_draw: Option<DrawSequenceFrameId>,
 }
 
 /// CR 608.2c: where the producer tail waits for its staged population.
@@ -45781,6 +45787,7 @@ impl PostReplacementDrain {
             controller: None,
             enclosing_discard_receipt: None,
             parked_entrants: Vec::new(),
+            interrupted_draw: None,
         }
     }
 
@@ -45799,6 +45806,7 @@ impl PostReplacementDrain {
             controller: None,
             enclosing_discard_receipt: None,
             parked_entrants: vec![entrant],
+            interrupted_draw: None,
         }
     }
 
@@ -45900,6 +45908,16 @@ impl PostReplacementDrainStack {
     /// Append later approved consultation drains in order.
     pub(crate) fn append_retained(&mut self, mut other: Self) {
         self.drains.append(&mut other.drains);
+    }
+
+    /// Whether a continuation beneath the resident is still running, so the
+    /// resident's work is nested inside it.
+    pub(crate) fn has_dispatching_beneath_resident(&self) -> bool {
+        self.drains
+            .iter()
+            .rev()
+            .skip(1)
+            .any(|drain| matches!(drain.status, DrainStatus::Dispatching))
     }
 
     /// The innermost drain, whatever its status. Event-context reads (CR 615.5)
@@ -48018,6 +48036,20 @@ impl GameState {
             )
     }
 
+    /// CR 614.11a + CR 608.2c: inserts a later instruction of the interrupted draw's
+    /// own resolution outside that draw and the continuation that interrupted it.
+    pub(crate) fn insert_ability_continuation_outside_interrupted_draw(
+        &mut self,
+        pending: PendingContinuation,
+    ) -> Result<(), ResolutionStackError> {
+        let choose_zone_trigger_context = pending.trigger_context.clone();
+        self.resolution_stack
+            .insert_ability_continuation_outside_interrupted_draw(AbilityContinuationFrame {
+                pending,
+                choose_zone_trigger_context,
+            })
+    }
+
     /// Reads the continuation immediately outside an active paused
     /// post-replacement/draw pair without disturbing the pair's adjacency.
     pub fn outer_ability_continuation_of_active_post_replacement_draw(
@@ -49890,9 +49922,10 @@ impl GameState {
     /// a fresh inner PostReplacement frame.
     pub fn install_post_replacement_drain(
         &mut self,
-        drain: PostReplacementDrain,
+        mut drain: PostReplacementDrain,
         policy: ResidentDrainPolicy,
     ) -> bool {
+        drain.interrupted_draw = self.active_draw_sequence().map(|frame| frame.frame_id);
         if let Some(drains) = self.active_post_replacement_drains_mut() {
             return drains.install(drain, policy);
         }
@@ -49934,6 +49967,8 @@ impl GameState {
     /// not rewind its allocator. This is the sole general post-replacement
     /// abandonment path; it never searches through an unrelated child frame.
     pub fn abandon_active_replacement_tails(&mut self) {
+        self.resolution_stack
+            .abandon_continuations_above_interrupted_draw(|_| true);
         match self.resolution_stack.take_active_post_replacement_child() {
             Some(super::resolution::ResolutionFrame::MultiDraw(mut frame)) => {
                 self.resolution_stack
@@ -49982,10 +50017,14 @@ impl GameState {
     /// Thought Reflection's "draw two cards instead") stays in place and
     /// resumes.
     ///
-    /// It reads the same two shapes the blunt form does, the active
-    /// post-replacement frame and its one direct child, and never searches
-    /// deeper.
+    /// It reads the same shapes the blunt form does, the active post-replacement
+    /// frame and its one direct child, once the interrupting replacement's own
+    /// waiting instructions are off the draw, and never searches deeper.
     pub fn abandon_active_replacement_tails_of(&mut self, leaving: &HashSet<PlayerId>) {
+        self.resolution_stack
+            .abandon_continuations_above_interrupted_draw(|frame| {
+                leaving.contains(&frame.pending.chain.controller)
+            });
         let child = match self.resolution_stack.take_active_post_replacement_child() {
             Some(super::resolution::ResolutionFrame::MultiDraw(frame)) => Some(frame),
             Some(_) => None,
@@ -50035,10 +50074,17 @@ impl GameState {
     }
 
     /// CR 800.4a: whether the active post-replacement frame, or the one directly beneath an
-    /// active draw, holds a continuation that a leaving player controls: the two shapes
+    /// active draw (whatever else of a replacement is on top of the draw it interrupted), holds a
+    /// continuation that a leaving player controls: the shapes
     /// [`Self::abandon_active_replacement_tails_of`] reads.
     pub(crate) fn active_replacement_tail_belongs_to(&self, leaving: &HashSet<PlayerId>) -> bool {
         use super::resolution::ResolutionFrame;
+        if self
+            .resolution_stack
+            .interrupted_draw_replacement_belongs_to(leaving)
+        {
+            return true;
+        }
         let beneath_draw = usize::from(self.active_multi_draw_frame().is_some());
         let tail = self
             .resolution_stack
@@ -50820,13 +50866,12 @@ impl GameState {
             return true;
         }
 
-        // A tail park can push more than one frame above the batch, so the fixed
+        // A tail park can push more than one frame above the owner, so the fixed
         // parent/child relation is not enough; the unique-member search is.
         occurrence = None;
         let matched = if let Some(paused) = self
             .resolution_stack
-            .paused_batch_delivery_mut_for_member(member, approved_event)
-            .and_then(|owner| owner.paused_current.as_mut())
+            .paused_delivery_mut_for_member(member, approved_event)
         {
             occurrence = paused.settle_delivery(delivery_events, terminal_completion);
             true

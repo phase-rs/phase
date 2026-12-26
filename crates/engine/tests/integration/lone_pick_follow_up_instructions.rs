@@ -32,6 +32,10 @@ your hand instead. If you can't, you lose the game.\nIf a card would be put into
 from anywhere, exile that card instead.";
 const REACH_THROUGH_MISTS: &str = "Draw a card.";
 const DIVINATION: &str = "Draw two cards.";
+const NOTION_THIEF: &str =
+    "Flash\nIf an opponent would draw a card except the first one they draw \
+in each of their draw steps, instead that player skips that draw and you draw a card.";
+const CATALOG: &str = "Draw two cards, then discard a card.";
 const ROOTS_OF_WISDOM: &str = "Mill three cards, then return a land card or Elf card from your \
 graveyard to your hand. If you can't, draw a card. (To mill a card, put the top card of your \
 library into your graveyard.)";
@@ -387,9 +391,9 @@ fn completed_moves(events: &[GameEvent], source: ObjectId) -> usize {
 }
 
 /// Isamaru, Hound of Konda, P0's commander, in P0's graveyard.
-fn add_isamaru_to_graveyard(scenario: &mut GameScenario) -> ObjectId {
+fn add_isamaru_to_graveyard(scenario: &mut GameScenario, owner: PlayerId) -> ObjectId {
     scenario
-        .add_creature_to_graveyard(P0, "Isamaru, Hound of Konda", 2, 2)
+        .add_creature_to_graveyard(owner, "Isamaru, Hound of Konda", 2, 2)
         .as_legendary()
         .with_subtypes(vec!["Dog"])
         .commander()
@@ -437,7 +441,7 @@ fn crypt(spell: (&str, bool, &str, ManaCost), isamaru: bool, bears: bool) -> Cry
         .id();
     add_lands(&mut scenario, ManaColor::Blue, 3);
     scenario.with_library_top(P0, &["Library A", "Library B", "Library C"]);
-    let isamaru = isamaru.then(|| add_isamaru_to_graveyard(&mut scenario));
+    let isamaru = isamaru.then(|| add_isamaru_to_graveyard(&mut scenario, P0));
     let bears = bears.then(|| add_bears_to_graveyard(&mut scenario));
     let mut runner = scenario.build();
     if let Some(isamaru) = isamaru {
@@ -471,6 +475,10 @@ fn divination() -> (&'static str, bool, &'static str, ManaCost) {
         DIVINATION,
         cost(vec![ManaCostShard::Blue], 2),
     )
+}
+
+fn catalog() -> (&'static str, bool, &'static str, ManaCost) {
+    ("Catalog", true, CATALOG, cost(vec![ManaCostShard::Blue], 2))
 }
 
 impl Crypt {
@@ -574,6 +582,129 @@ fn forbidden_crypt_returns_a_commander_left_for_the_second_draw() {
     game.assert_survived(2);
     assert_eq!(zone(&game.runner, isamaru), Zone::Hand);
     assert_eq!(zone(&game.runner, bears), Zone::Hand);
+}
+
+/// CR 614.11a: both replaced draws finish before "then discard a card", whichever
+/// of them pauses for the commander's owner.
+#[test]
+fn forbidden_crypt_returns_both_cards_before_a_later_discard() {
+    for commander_first in [true, false] {
+        let mut game = crypt(catalog(), true, true);
+        let (isamaru, bears) = (game.isamaru.unwrap(), game.bears.unwrap());
+        let first = if commander_first { isamaru } else { bears };
+        choose_card(&mut game.runner, &[isamaru, bears], first, &mut game.events);
+        send_commander(&mut game.runner, "hand", &mut game.events);
+        match &game.runner.state().waiting_for {
+            WaitingFor::DiscardChoice {
+                player,
+                count,
+                cards,
+                ..
+            } => {
+                assert_eq!((*player, *count, cards.len()), (P0, 1, 2));
+                assert!(cards.contains(&isamaru) && cards.contains(&bears));
+            }
+            other => panic!("expected the discard, got {other:?}"),
+        }
+        act(
+            &mut game.runner,
+            GameAction::SelectCards { cards: vec![bears] },
+            &mut game.events,
+        );
+        resolve(&mut game.runner, &mut game.events);
+        game.assert_survived(2);
+        assert_eq!(zone(&game.runner, isamaru), Zone::Hand);
+        assert_eq!(zone(&game.runner, bears), Zone::Exile);
+    }
+}
+
+/// CR 614.11a: the second draw finds no card, and P0 loses before discarding.
+#[test]
+fn forbidden_crypt_loses_before_a_later_discard() {
+    let mut game = crypt(catalog(), true, false);
+    send_commander(&mut game.runner, "hand", &mut game.events);
+    resolve(&mut game.runner, &mut game.events);
+    assert_eq!(replaced_draws(&game.events, game.crypt), 2);
+    assert!(!game
+        .events
+        .iter()
+        .any(|event| matches!(event, GameEvent::Discarded { .. })));
+    assert!(eliminated(&game.runner, P0));
+    assert_done(&game.runner, P1);
+}
+
+/// CR 800.4a: P0 concedes while asked about the first draw's return. Nothing of the
+/// spell or its draws is left, and the other two play on.
+#[test]
+fn forbidden_crypt_leaves_nothing_behind_when_its_drawer_concedes() {
+    for bears in [false, true] {
+        let mut game = crypt(divination(), true, bears);
+        if let Some(bears) = game.bears {
+            let isamaru = game.isamaru.unwrap();
+            choose_card(
+                &mut game.runner,
+                &[isamaru, bears],
+                isamaru,
+                &mut game.events,
+            );
+        }
+        assert!(matches!(
+            game.runner.state().waiting_for,
+            WaitingFor::ReplacementChoice { player: P0, .. }
+        ));
+        act(
+            &mut game.runner,
+            GameAction::Concede { player_id: P0 },
+            &mut game.events,
+        );
+        assert!(eliminated(&game.runner, P0));
+        assert!(!eliminated(&game.runner, P1) && !eliminated(&game.runner, P2));
+        assert_done(&game.runner, P1);
+    }
+}
+
+/// CR 800.4a + CR 121.6b: Notion Thief gives P1 the first card of P0's Divination, and
+/// P1's Forbidden Crypt asks about P1's commander. P1 concedes; P0 draws the second.
+#[test]
+fn a_draw_survives_the_concession_of_the_player_its_first_card_went_to() {
+    let mut scenario = main_phase(FormatConfig::commander());
+    scenario
+        .add_creature(P1, "Notion Thief", 3, 1)
+        .with_subtypes(vec!["Human", "Rogue"])
+        .from_oracle_text_with_keywords(&["flash"], NOTION_THIEF);
+    scenario.add_enchantment_from_oracle(P1, "Forbidden Crypt", FORBIDDEN_CRYPT);
+    let (name, instant, text, mana_cost) = divination();
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, name, instant, text)
+        .with_mana_cost(mana_cost)
+        .id();
+    add_lands(&mut scenario, ManaColor::Blue, 3);
+    scenario.with_library_top(P0, &["Library A", "Library B"]);
+    scenario.with_library_top(P1, &["Library C", "Library D"]);
+    let isamaru = add_isamaru_to_graveyard(&mut scenario, P1);
+    let mut runner = scenario.build();
+    leave_in_graveyard(&mut runner, isamaru);
+    let mut events = Vec::new();
+    cast(&mut runner, spell, &mut events);
+    resolve(&mut runner, &mut events);
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ReplacementChoice { player: P1, .. }
+        ),
+        "{:?}",
+        runner.state().waiting_for
+    );
+    act(
+        &mut runner,
+        GameAction::Concede { player_id: P1 },
+        &mut events,
+    );
+    resolve(&mut runner, &mut events);
+    assert!(eliminated(&runner, P1));
+    assert_done(&runner, P0);
+    assert_eq!(runner.state().players[0].hand.len(), 1, "the second card");
+    assert_eq!(zone(&runner, spell), Zone::Graveyard);
 }
 
 // --- Roots of Wisdom ------------------------------------------------------------
@@ -1439,7 +1570,7 @@ fn a_lone_aura_checks_the_creature_it_entered_enchanting() {
             .add_creature_to_hand(P0, "Historian's Wisdom", 0, 0)
             .as_enchantment()
             .with_subtypes(vec!["Aura"])
-            .from_oracle_text_with_keywords(&["Enchant"], HISTORIANS_WISDOM)
+            .from_oracle_text_with_keywords(&["enchant"], HISTORIANS_WISDOM)
             .with_mana_cost(cost(vec![ManaCostShard::Green], 2))
             .id();
         add_lands(&mut scenario, ManaColor::Red, 4);

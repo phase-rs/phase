@@ -9793,6 +9793,7 @@ pub(super) fn handle_resolution_choice(
                                 ctx.face_down_in_exile,
                             );
                         let delivery_start = events.len();
+                        let answered_choice = state.waiting_for.clone();
                         let member_child_boundary = state.resolution_stack.capture_child_boundary();
                         let owner = effects::change_zone::change_zone_member_owner(
                             logical_zone_change_group.logical_group_id,
@@ -9909,12 +9910,6 @@ pub(super) fn handle_resolution_choice(
                                     library_position,
                                     true,
                                 );
-                                crate::game::triggers::append_and_collect_logical_zone_trigger_segment(
-                                    state,
-                                    &mut logical_zone_change_group,
-                                    &events[logical_group_event_start..],
-                                )
-                                .expect("paused EffectZoneChoice retains its explicit delivery prefix");
                                 let paused_current =
                                     crate::game::zone_pipeline::parked_member_boundary(
                                         state,
@@ -9923,6 +9918,19 @@ pub(super) fn handle_resolution_choice(
                                         &events[delivery_start..],
                                     )
                                     .expect("zone-change pause must retain its exact boundary");
+                                // CR 603.2c: a move made before the pause is the
+                                // paused member's, collected once by the drain.
+                                let prefix_end = if paused_current.delivery_events.is_empty() {
+                                    events.len()
+                                } else {
+                                    delivery_start
+                                };
+                                crate::game::triggers::append_and_collect_logical_zone_trigger_segment(
+                                    state,
+                                    &mut logical_zone_change_group,
+                                    &events[logical_group_event_start..prefix_end],
+                                )
+                                .expect("paused EffectZoneChoice retains its explicit delivery prefix");
                                 state.push_change_zone_iteration_after_child(
                                     crate::types::game_state::PendingChangeZoneIteration {
                                         library_reorder: None,
@@ -9974,7 +9982,12 @@ pub(super) fn handle_resolution_choice(
                                         && state.resolution_stack.active_die_roll().is_some())
                                     || (state.pending_die_roll_instruction.is_some()
                                         && matches!(state.waiting_for, WaitingFor::ReplacementChoice { .. }));
-                                if !roll_owns_wait {
+                                // CR 508.4 + CR 614.12a: a question the entry itself
+                                // asks (what it attacks) stays the live one.
+                                let entry_asked = state.pending_replacement.is_none()
+                                    && state.waiting_for != answered_choice
+                                    && !matches!(state.waiting_for, WaitingFor::Priority { .. });
+                                if !roll_owns_wait && !entry_asked {
                                     state.set_waiting_for(
                                         super::replacement::replacement_choice_waiting_for(
                                             choice_player,

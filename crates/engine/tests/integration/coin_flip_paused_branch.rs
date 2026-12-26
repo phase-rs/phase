@@ -1085,8 +1085,6 @@ fn a_run_ends_when_its_controller_leaves_at_a_copy_tokens_entry_choice() {
 enum AbundancePrompt {
     UseIt,
     LandOrNonland,
-    /// Land was chosen and the reveal is still owed: the engine gives P1 priority here.
-    RevealOwed,
     /// "Put all other cards revealed this way on the bottom of your library in any order."
     BottomOrder,
 }
@@ -1115,41 +1113,16 @@ fn p1_leaves_at_abundance(runner: &mut GameRunner, prompt: AbundancePrompt) -> V
             runner.state().waiting_for
         );
     }
-    if matches!(
-        prompt,
-        AbundancePrompt::RevealOwed | AbundancePrompt::BottomOrder
-    ) {
+    if prompt == AbundancePrompt::BottomOrder {
         runner
             .act(GameAction::ChooseOption {
                 choice: "Land".to_string(),
             })
             .expect("P1 may choose land");
     }
-    if prompt == AbundancePrompt::RevealOwed {
-        assert!(
-            matches!(
-                runner.state().waiting_for,
-                WaitingFor::Priority { player: P1 }
-            ) && !runner.state().resolution_stack.is_empty(),
-            "reach guard: the reveal is owed: {:?}",
-            runner.state().waiting_for
-        );
-    }
     if prompt == AbundancePrompt::BottomOrder {
-        // The next draw of the same instruction asks before the first one's reveal.
-        if matches!(
-            runner.state().waiting_for,
-            WaitingFor::ReplacementChoice { player: P1, .. }
-        ) {
-            runner
-                .act(GameAction::ChooseReplacement { index: 1 })
-                .expect("P1 may draw the second card as usual");
-        }
-        if matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
-            runner
-                .act(GameAction::PassPriority)
-                .expect("P1 goes on to the reveal");
-        }
+        // CR 614.11a + CR 117.2e: the reveal follows the choice, with no draw or
+        // priority in between.
         assert!(
             matches!(
                 runner.state().waiting_for,
@@ -1244,7 +1217,6 @@ fn a_run_goes_on_when_another_player_leaves_inside_its_branch() {
     for prompt in [
         AbundancePrompt::UseIt,
         AbundancePrompt::LandOrNonland,
-        AbundancePrompt::RevealOwed,
         AbundancePrompt::BottomOrder,
     ] {
         let (mut runner, spell) = cast_beside_thief_and_abundance(
@@ -1324,7 +1296,7 @@ fn a_spell_goes_on_when_another_player_leaves_inside_its_replaced_draw() {
     for prompt in [
         AbundancePrompt::UseIt,
         AbundancePrompt::LandOrNonland,
-        AbundancePrompt::RevealOwed,
+        AbundancePrompt::BottomOrder,
     ] {
         let (mut runner, spell) = cast_beside_thief_and_abundance(
             |scenario| {
@@ -1377,7 +1349,11 @@ fn a_spell_ends_when_its_controller_leaves_inside_the_draw_they_replaced() {
             "reach guard: Abundance asks P0"
         );
         assert!(
-            runner.state().active_draw_sequence().is_some(),
+            runner
+                .state()
+                .resolution_stack
+                .iter()
+                .any(|frame| matches!(frame, ResolutionFrame::MultiDraw(_))),
             "reach guard: P1's draw is in flight"
         );
         reload(&mut runner);
