@@ -90,6 +90,11 @@ if (typeof globalThis.localStorage?.setItem !== "function") {
   }
 }
 
+// Component tests have no card engine. A draft card's support badge would ask it anyway, fail, and schedule
+// retries that leak into a suite's timer counts and fake-timer runs, so by default the hook never answers.
+// A suite that tests card support opts in with `vi.unmock` on this module.
+vi.mock("./hooks/useCardSupport", () => ({ useCardSupport: () => null }));
+
 // uiStore's deferred hover clear reads `document`; cancel it before happy-dom tears the environment down.
 // Imported lazily: a setup-file import would load uiStore before test files' `vi.mock` registrations apply.
 afterEach(async () => {
