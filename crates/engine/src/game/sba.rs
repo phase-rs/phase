@@ -86,8 +86,8 @@ fn has_siege_type(obj: &crate::game::game_object::GameObject) -> bool {
 fn mid_resolution_entry_pauses_sba(state: &GameState) -> bool {
     // CR 704.4: a resolution carrier that is paused on a player prompt (an
     // "each opponent may sacrifice" fan-out waiting on the next opponent, for
-    // instance) is reached only by the player-loss safety net in
-    // `reconcile_terminal_result`. The prompt-owning SBAs below (CR 903.9a
+    // instance) is reached only by the sandbox's explicit check; the player-loss
+    // safety net in `reconcile_terminal_result` waits for it. The prompt-owning SBAs below (CR 903.9a
     // commander zone return, CR 704.5j legend rule) would overwrite that
     // paused prompt with their own, orphaning the carrier and its parked frames
     // until `start_next_turn` rejects the turn. Every deferred SBA (CR 704.3)
@@ -116,9 +116,9 @@ pub fn check_state_based_actions(state: &mut GameState, events: &mut Vec<GameEve
 }
 
 /// CR 704.3 + CR 117.2e: [`check_state_based_actions`] for the player-loss
-/// safety net, which can run while a resolution is paused on a player's
+/// safety net, which can run while other work is parked on a player's
 /// replacement choice. Reports a departure that canceled that pause, so the
-/// caller finishes the resolution before any player receives priority. The
+/// caller finishes the parked work before any player receives priority. The
 /// count is the tail of deferred triggers collected by this call's departures.
 pub(crate) fn check_state_based_actions_reporting_departure(
     state: &mut GameState,
@@ -366,11 +366,11 @@ fn run_state_based_action_iterations(
 
         // CR 704.4: state-based actions pay no attention to what happens during
         // the resolution of a spell or ability. If a replacement choice is
-        // ALREADY pending when this check runs, resolution is paused mid-event and
+        // ALREADY pending when this check runs, an event is paused midway and
         // the object-destroying SBAs below must not fire against a not-yet-settled
-        // object. The only way to reach here with `pending_replacement` set is
-        // `reconcile_terminal_result`'s player-loss safety net (engine.rs) running
-        // the loop while paused on a CR 616.1 replacement-order choice — e.g. a
+        // object. `reconcile_terminal_result`'s player-loss safety net (engine.rs,
+        // outside a resolution) or the sandbox can reach here with
+        // `pending_replacement` set, at a CR 616.1 replacement-order choice — e.g. a
         // permanent entering as a 0/0 with two order-material "+1/+1 counters" ETB
         // replacements whose application order the controller must choose. Its
         // counters have not landed yet, so running `check_zero_toughness`
@@ -851,7 +851,9 @@ fn cant_lose_active_for(state: &GameState, player_id: PlayerId) -> bool {
 /// eliminate a living player, or one of the named actors when an actor slice
 /// is present. The check shares the loss reasons and CR 810.8a departure
 /// membership with the SBA loop without applying unrelated SBAs.
-pub(crate) fn has_pending_player_loss_sba(state: &GameState, actors: Option<&[PlayerId]>) -> bool {
+/// This reads the current state only: the seat may recover before state-based
+/// actions are next checked (CR 704.3). Public so the AI can read it.
+pub fn has_pending_player_loss_sba(state: &GameState, actors: Option<&[PlayerId]>) -> bool {
     let losses = player_losses(state);
     match actors {
         None => !losses.is_empty(),
@@ -3386,7 +3388,7 @@ mod tests {
         }
     }
 
-    /// CR 704.4 + CR 903.9a: the player-loss safety net runs SBAs while a
+    /// CR 704.4 + CR 903.9a: a check run directly (the sandbox's) while a
     /// resolution is paused on an opponent's prompt (Fandaniel, Telophoroi
     /// Ascian's "each opponent may sacrifice a nontoken creature" fan-out with
     /// P2 still to answer). The dying player loses, but the commander-zone
@@ -3462,7 +3464,7 @@ mod tests {
         assert!(state.players[1].is_eliminated, "CR 704.5a still fires");
         assert_eq!(
             state.waiting_for, paused_prompt,
-            "the paused resolution prompt must survive the safety-net pass"
+            "the paused resolution prompt must survive the direct check"
         );
         assert!(state.resolving_stack_entry.is_some());
         assert_eq!(state.resolution_stack.len(), 1);
@@ -5226,8 +5228,7 @@ mod tests {
 
     #[test]
     fn sba_object_destroying_suppressed_while_replacement_choice_pending() {
-        // CR 704.4 + CR 616.1: reproduces the reconcile_terminal_result path —
-        // the player-loss safety net runs the SBA loop while resolution is paused
+        // CR 704.4 + CR 616.1: the SBA loop runs directly while an event is paused
         // mid-entry on a replacement-order choice. The concurrent player-loss SBA
         // must still fire, but the object-destroying zero-toughness SBA must NOT
         // run against a permanent still entering as a 0/0 (its counters have not

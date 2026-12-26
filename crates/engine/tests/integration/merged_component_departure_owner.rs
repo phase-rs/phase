@@ -927,26 +927,23 @@ fn concession_resume_that_ends_the_game_leaves_nothing_owed() {
     assert!(runner.state().pending_replacement.is_none());
 }
 
-/// CR 704.5a + CR 608.2n + CR 704.4 + CR 603.6c: the chooser leaves through
-/// the player-loss state-based action instead of conceding. The engine's
-/// player-loss safety net (#962) applies that loss at the prompt rather than at
-/// the next priority (CR 104.3b), so the resolution it interrupts must still be
-/// finished before anyone receives priority, and the departure's own leave
-/// triggers must still be collected. P1 is at 0 life
+/// CR 704.5a + CR 608.2n + CR 704.4 + CR 603.6c: the chooser's loss is due while
+/// the resolution asks them for a choice. They lose the next time a player would
+/// receive priority (CR 104.3b), so they answer first, the resolution finishes,
+/// and the departure's own leave triggers are collected. P1 is at 0 life
 /// with Platinum Angel and owns the merged commander pile; P1's graveyard holds
 /// the only graveyard card, and P0 controls Lord of Extinction. Rebuking
 /// Ceremony targets the pile and the Angel, and P1 arranges them (CR 401.4);
 /// the Angel moves first, Circuit Mender follows and Brokkos's CR 903.9b prompt
-/// parks the split. At that action's boundary P1 loses, which cancels the
-/// prompt; the ceremony is
-/// finished and put into P0's graveyard before the remaining state-based
+/// parks the split. P1 at 0 life is still in the game and answers it; the
+/// ceremony is finished and put into P0's graveyard before the state-based
 /// actions, so the Lord survives and nothing is parked when priority is given.
 /// P0 also has an Extractor Demon that P1 stole: P0's own Super Shredder, the
 /// unstolen observer, triggers once for each permanent that left, and the stolen
 /// Demon triggers for none, because the departure is collected once, against the
 /// observers as they were before P1 left.
 #[test]
-fn player_loss_during_the_prompt_finishes_the_resolution_before_priority() {
+fn a_losing_chooser_answers_the_prompt_and_the_resolution_finishes_before_the_loss() {
     let db = shared_card_db().expect("integration card fixture must load");
     let mut scenario = GameScenario::new_with_format(FormatConfig::commander(), 3, 7);
     scenario.at_phase(Phase::PreCombatMain);
@@ -989,6 +986,14 @@ fn player_loss_during_the_prompt_finishes_the_resolution_before_priority() {
             cards: vec![pile.mender, pile.brokkos, angel],
         })
         .expect("P1 arranges the three cards");
+
+    assert_commander_prompt(runner.state(), P1, pile.brokkos);
+    assert_eq!(runner.state().objects[&angel].zone, Zone::Library);
+    assert!(
+        !runner.state().players[1].is_eliminated,
+        "CR 704.4: P1's loss waits for the ceremony to finish"
+    );
+    answer(&mut runner, 0);
 
     assert!(
         runner.state().players[1].is_eliminated,
