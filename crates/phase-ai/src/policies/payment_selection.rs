@@ -449,8 +449,9 @@ fn payment_cost(
             ExileCostSourceZone::Hand => cost_card_value(state, obj_id) * 1.2,
             ExileCostSourceZone::Graveyard => 0.1 + cost_card_value(state, obj_id) * 0.2,
         },
-        // CR 401.4: a hand card put on top of the library is drawn again, so it
-        // costs less than one put on the bottom, which is as good as exiled.
+        // CR 121.1: a draw takes the top card, so a hand card put on top of the
+        // library comes back and costs less than one put on the bottom, which is
+        // as good as exiled.
         PayCostKind::PutIntoLibrary { zone, position } => match zone {
             ExileCostSourceZone::Hand => {
                 let weight = if position.is_top() { 0.6 } else { 1.2 };

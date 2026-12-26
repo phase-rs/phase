@@ -22837,8 +22837,8 @@ impl AbilityCost {
     /// **The structural arms are NOT CR 118.6 cases and this doc does not claim
     /// they are.** CR 118.6 is about *objects with no mana cost* — a property of
     /// the card. `Unimplemented`, an unexpanded `PerCounter`, and an `EffectCost`
-    /// shape outside both `supports_effect_cost_payment` and
-    /// `is_self_library_position_cost` are limits of **this engine's payment
+    /// shape outside `supports_effect_cost_payment`,
+    /// `is_self_library_position_cost` and `chosen_cards_to_library_cost` are limits of **this engine's payment
     /// authority**, which CR 118.6 says nothing about. What IS borrowed
     /// from CR 118.6 is only the *distinction it names* — never-payable versus a
     /// shortfall right now — and that distinction is why the variant must not be

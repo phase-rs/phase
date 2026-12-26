@@ -106,8 +106,10 @@ const PAY_LIFE_CRITICALITY_MULT: f64 = 4.0;
 const SYNERGY_COMMITMENT_FLOOR: f32 = 0.1;
 
 /// True when the ability's cost spends one of the four self-resources this gate
-/// prices. Recurses `Composite`/`OneOf`. Only `Exile` from the AI's own hand or
-/// graveyard is in scope; the `ExileMaterials` / `CollectEvidence` /
+/// prices. Recurses `Composite`/`OneOf`.
+/// `Exile` is in scope only from the AI's own hand or graveyard, and
+/// `EffectCost` only when it puts chosen cards from there into the library
+/// (Penance, Battlefield Scrounger); the `ExileMaterials` / `CollectEvidence` /
 /// `ExileWithAggregate` / `Behold` cost siblings (and every other cost variant)
 /// deliberately do not fire the gate — they are structurally different payment
 /// shapes, so the catch-all is fail-open (a new cost variant simply gets no

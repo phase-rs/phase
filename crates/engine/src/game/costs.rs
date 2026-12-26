@@ -2684,8 +2684,10 @@ fn pay_ability_cost_inner(
         // support predicate admits only deterministic source-counter, fixed-mana
         // and context-ref draw forms, so the effect shape itself asks the payer
         // nothing. The self-to-library-position arm (shape:
-        // `AbilityCost::is_self_library_position_cost`) and the `SetTapState`
-        // arm are activation-only shapes outside `supports_effect_cost_payment`.
+        // `AbilityCost::is_self_library_position_cost`), the chosen-cards arm (shape:
+        // `AbilityCost::chosen_cards_to_library_cost`, whose cards are chosen at a
+        // prompt before this payer runs) and the `SetTapState` arm are
+        // activation-only shapes outside `supports_effect_cost_payment`.
         // A replacement on the resulting event can still require a player
         // choice, which parks the payment as `Paused` in the `PutCounter`,
         // `Draw` and self-to-library-position arms below. A draw cost is one
@@ -6088,11 +6090,12 @@ mod tests {
 
     /// CR 118.3 + CR 113.6: Timestream Navigator's "Put this creature on the
     /// bottom of its owner's library" is payable at activation only while the
-    /// source is on the battlefield; shapes outside
-    /// `AbilityCost::is_self_library_position_cost` still fall to the
-    /// effect-cost catch-all.
-    /// No printed card exhibits the refused two-card, random-slot,
-    /// dynamic-depth or non-self shapes; they pin the fail-closed boundary.
+    /// source is on the battlefield; shapes outside both
+    /// `AbilityCost::is_self_library_position_cost` and
+    /// `AbilityCost::chosen_cards_to_library_cost` fall to the effect-cost
+    /// catch-all.
+    /// No printed card exhibits the refused two-card self, random-slot,
+    /// dynamic-depth or untyped (`Any`) shapes; they pin the fail-closed boundary.
     /// The nearest printed card is Timestream Navigator.
     #[test]
     fn self_library_position_cost_payable_only_from_battlefield() {

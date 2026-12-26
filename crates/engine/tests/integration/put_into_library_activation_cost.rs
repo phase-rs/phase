@@ -645,6 +645,73 @@ fn scrounger_commander_choice_pauses_and_resumes_the_payment() {
     }
 }
 
+/// CR 401.4 + CR 903.9b: a payment paused by the commander choice keeps its
+/// place on top of the library, across a save and reload: the card delivered
+/// after the pause still goes on top, and the first card chosen ends up topmost.
+///
+/// The cost is synthetic. No printed card puts two or more cards from hand on
+/// top of the library as an activation cost; Leashling (one card) is the
+/// nearest. Two are needed so that one is still undelivered at the pause.
+#[test]
+fn a_paused_payment_still_puts_the_remaining_card_on_top() {
+    let mut scenario = GameScenario::new_with_format(FormatConfig::commander(), 2, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let source = scenario
+        .add_creature_from_oracle(
+            P0,
+            "Two-Card Leashling",
+            3,
+            3,
+            "Put two cards from your hand on top of your library: Return this creature to its owner's hand.",
+        )
+        .id();
+    scenario.with_library_top(P0, &["Library Top", "Library Bottom"]);
+    let first = scenario.add_card_to_hand(P0, "First Chosen");
+    let commander = scenario.add_card_to_hand(P0, "Commander");
+    let mut runner = scenario.build();
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&commander)
+        .unwrap()
+        .is_commander = true;
+    let library_before = library(&runner, P0);
+
+    runner.act(activate_action(source)).expect("activate");
+    let (_, zone, position, _) = library_prompt(&runner, 2);
+    assert_eq!(
+        (zone, position),
+        (ExileCostSourceZone::Hand, LibraryPosition::Top)
+    );
+    pay(&mut runner, &[first, commander]);
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ReplacementChoice { player: P0, .. }
+        ),
+        "got {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(
+        runner.state().objects[&first].zone,
+        Zone::Hand,
+        "the first chosen card is delivered last, after the pause"
+    );
+
+    let mut runner = save_and_reload(&runner);
+    // Index 1 declines the command zone.
+    runner
+        .act(GameAction::ChooseReplacement { index: 1 })
+        .expect("answer the commander choice");
+    assert_eq!(
+        library(&runner, P0),
+        [&[first, commander], &library_before[..]].concat()
+    );
+    assert_eq!(runner.state().stack.len(), 1);
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().objects[&source].zone, Zone::Hand);
+}
+
 /// CR 118.11: a cost whose actions a replacement effect modifies is still paid.
 /// The redirect is synthetic; the nearest printed one is the commander
 /// replacement above, which is optional.

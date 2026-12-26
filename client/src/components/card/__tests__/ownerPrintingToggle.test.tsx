@@ -1319,9 +1319,9 @@ describe("owner printing remaining carrier surfaces (group 2)", () => {
     expect(draftCarriers).toEqual(expectedDraftCarriers);
     expect(Object.values(objectHooks).reduce((sum, count) => sum + count, 0)).toBe(19);
     expect(images).toEqual(expectedImages);
-    expect(Object.values(images).reduce((sum, count) => sum + count, 0)).toBe(52);
+    expect(Object.values(images).reduce((sum, count) => sum + count, 0)).toBe(53);
     expect(helpers).toEqual(expectedHelpers);
-    expect(Object.values(helpers).reduce((sum, count) => sum + count, 0)).toBe(40);
+    expect(Object.values(helpers).reduce((sum, count) => sum + count, 0)).toBe(41);
     expect(Object.keys(helpers)).toHaveLength(13);
     expect(exclusions).toEqual({
       "components/modal/BoosterPackModal.tsx": 1,
