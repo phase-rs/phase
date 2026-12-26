@@ -87,8 +87,8 @@ fn final_blow(
     leaver: PlayerId,
     losses: &BTreeMap<PlayerId, BTreeSet<LossReason>>,
 ) -> Option<FinalBlow> {
-    // CR 704.4: the emergency check at a prompt can take a player out during an unfinished
-    // resolution. Only a settled check can attribute the loss.
+    // The engine's emergency loss check can remove a player while resolution is paused.
+    // Attribute the loss only after resolution settles.
     if sba::mid_resolution_entry_pauses_sba(state)
         || state.pending_damage_post_loss.is_some()
         || state.pending_damage_post_counter.is_some()

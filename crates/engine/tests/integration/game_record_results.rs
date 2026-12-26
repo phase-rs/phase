@@ -4723,8 +4723,8 @@ fn conceding_during_a_scry_names_nobody() {
     assert_eq!(final_blow(state, P1), None);
 }
 
-/// CR 117.2e + CR 704.4: the emergency loss check can remove the scrying player, while
-/// an opponent at 0 life stays until the spell finishes.
+/// The engine's emergency loss check can remove the scrying player. An opponent
+/// at 0 life stays until the spell finishes.
 #[test]
 fn magma_jet_names_the_card_only_after_scry_settles() {
     for target in [P0, P1] {

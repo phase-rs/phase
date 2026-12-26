@@ -70,8 +70,8 @@ pub struct FinalBlow {
     pub controller: PlayerId,
     pub cause: BlowCause,
     /// What it did since that check, not the total: for `Damage` the damage it dealt, whatever
-    /// life that cost; for `CommanderDamage` only the damage to the player it reached the
-    /// limit on, even if it hit a teammate too.
+    /// life that cost; for `CommanderDamage` only the damage to each player it reached the
+    /// limit on, leaving out a teammate still below the limit.
     pub amount: u32,
     /// Who took that amount. Absent when several teammates did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
