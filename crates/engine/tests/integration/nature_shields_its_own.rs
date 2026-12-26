@@ -21,6 +21,7 @@
 use engine::database::synthesis::synthesize_archenemy;
 use engine::game::combat::AttackTarget;
 use engine::game::deck_loading::create_scheme_deck_card;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::parser::parse_oracle_text;
@@ -868,8 +869,16 @@ fn visitation_substitute_angel_blocks_the_attacker() {
     let angels = tokens_of_subtype(&runner, "Angel");
     assert_eq!(angels.len(), 1, "exactly one substitute Angel");
     let angel = &runner.state().objects[&angels[0]];
-    assert_eq!(angel.power, Some(4), "substituted token is 4/4");
-    assert_eq!(angel.toughness, Some(4), "substituted token is 4/4");
+    assert_eq!(
+        angel.power(Reader::Outside),
+        Some(4),
+        "substituted token is 4/4"
+    );
+    assert_eq!(
+        angel.toughness(Reader::Outside),
+        Some(4),
+        "substituted token is 4/4"
+    );
     assert!(
         angel.color.contains(&ManaColor::White),
         "substituted token is white, got {:?}",
@@ -1002,8 +1011,12 @@ fn chatterfang_additional_squirrel_blocks_the_attacker() {
     assert_eq!(plants.len(), 1, "exactly one original Plant");
     assert_eq!(squirrels.len(), 1, "exactly one additional Squirrel");
     let squirrel = &runner.state().objects[&squirrels[0]];
-    assert_eq!(squirrel.power, Some(1), "Squirrel is 1/1");
-    assert_eq!(squirrel.toughness, Some(1), "Squirrel is 1/1");
+    assert_eq!(squirrel.power(Reader::Outside), Some(1), "Squirrel is 1/1");
+    assert_eq!(
+        squirrel.toughness(Reader::Outside),
+        Some(1),
+        "Squirrel is 1/1"
+    );
     assert!(
         squirrel.color.contains(&ManaColor::Green),
         "Squirrel is green, got {:?}",

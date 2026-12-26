@@ -71,8 +71,8 @@ fn creature(state: &mut GameState, power: i32, controller: PlayerId) -> ObjectId
     );
     let obj = state.objects.get_mut(&id).unwrap();
     obj.card_types.core_types.push(CoreType::Creature);
-    obj.power = Some(power);
-    obj.toughness = Some(power.max(1));
+    obj.set_power(Some(power));
+    obj.set_toughness(Some(power.max(1)));
     id
 }
 
@@ -445,7 +445,7 @@ fn toughness_instead_of_power_contribution_is_honored() {
     // CR 702.122a "using its toughness rather than its power".
     let mut st = state();
     let body = creature(&mut st, 1, AI);
-    st.objects.get_mut(&body).unwrap().toughness = Some(4);
+    st.objects.get_mut(&body).unwrap().set_toughness(Some(4));
     attach_static(
         &mut st,
         body,

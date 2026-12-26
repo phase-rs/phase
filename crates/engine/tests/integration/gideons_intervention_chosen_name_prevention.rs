@@ -26,6 +26,7 @@
 use engine::database::card_db::CardDatabase;
 use engine::game::combat::AttackTarget;
 use engine::game::engine::EngineError;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{ChoiceType, TargetRef};
@@ -457,6 +458,7 @@ fn damage_events(
                 source_id,
                 target: victim,
                 amount,
+                ..
             } = event
             {
                 if *source_id == source && victim == target {
@@ -540,7 +542,7 @@ fn gideons_intervention_prevents_chosen_name_damage_to_its_controller() {
          combat damage is prevented"
     );
     assert_eq!(
-        runner.state().objects[&blocker].damage_marked,
+        runner.state().objects[&blocker].damage_marked(Reader::Outside),
         0,
         "the named attacker's combat damage to a permanent P0 controls is prevented"
     );

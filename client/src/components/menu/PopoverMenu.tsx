@@ -36,6 +36,8 @@ interface PopoverMenuStyle {
   width: number;
   maxHeight: number;
   contentScale: number;
+  /** Where the menu grows from: the trigger's centre, on the edge facing it. */
+  origin: string;
 }
 
 interface PopoverMenuTriggerArgs {
@@ -74,6 +76,10 @@ interface PopoverMenuProps {
   onOpenChange?: (open: boolean) => void;
   /** While true the menu closes and stays closed — e.g. its host is leaving and has gone inert. */
   dismissed?: boolean;
+  /** Keep the panel mounted for the stylesheet's fade (`--menu-exit-ms`) after closing.
+   *  Opt-in for the docked bar's menus; by default the panel leaves at once so no copy
+   *  of its live controls stays in the page. */
+  fadeOnClose?: boolean;
   /** Where focus goes from the menu when the trigger cannot take it back (disconnected, inert,
    *  or the whole menu unmounting with focus inside). Without it focus falls to the page. */
   returnFocus?: () => void;
@@ -100,6 +106,7 @@ export function PopoverMenu({
   renderTrigger,
   onOpenChange,
   dismissed = false,
+  fadeOnClose = false,
   returnFocus,
   children,
 }: PopoverMenuProps) {
@@ -118,7 +125,11 @@ export function PopoverMenu({
     width: menuWidthPx,
     maxHeight: 320,
     contentScale: 1,
+    origin: "100% 100%",
   });
+  // On the docked strip a menu pops out of its trigger and folds back into it (scale + opacity, 150ms).
+  const [closing, setClosing] = useState(false);
+  const wasOpen = useRef(false);
 
   // Single authority for open transitions so `onOpenChange` fires on every
   // path (toggle, outside-click, Escape) — never as a bare `setOpen`.
@@ -209,12 +220,31 @@ export function PopoverMenu({
       width,
       maxHeight: Math.max(0, openUp ? spaceAbove : spaceBelow),
       contentScale,
+      origin: `${Math.round(rect.left + rect.width / 2 - left)}px ${openUp ? "100%" : "0%"}`,
     });
   }, [matchTriggerScale, menuWidthPx]);
 
   useLayoutEffect(() => {
     if (open) position();
   }, [open, position]);
+
+  useLayoutEffect(() => {
+    if (open) {
+      wasOpen.current = fadeOnClose;
+      setClosing(false);
+      return;
+    }
+    if (!wasOpen.current) return;
+    wasOpen.current = false;
+    if (!fadeOnClose) return;
+    // The fade-out is the stylesheet's (`--menu-exit-ms`, 150 in the app, unset in a test DOM): with none, or with reduced
+    // motion, the menu leaves at once, in the same pass as before.
+    const exitMs = Number.parseFloat(window.getComputedStyle(document.documentElement).getPropertyValue("--menu-exit-ms"));
+    if (!(exitMs > 0) || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    setClosing(true);
+    const timer = window.setTimeout(() => setClosing(false), exitMs);
+    return () => window.clearTimeout(timer);
+  }, [fadeOnClose, open]);
 
   useLayoutEffect(() => {
     if (open && variant === "dialog") {
@@ -327,7 +357,7 @@ export function PopoverMenu({
         <button
           ref={triggerRef}
           type="button"
-          aria-haspopup="menu"
+          aria-haspopup={variant}
           aria-expanded={open}
           aria-label={ariaLabel}
           onClick={toggle}
@@ -343,10 +373,19 @@ export function PopoverMenu({
         </button>
       )}
 
-      {open &&
+      {(open || closing) &&
         createPortal(
           <div
+            key={open ? "open" : "closing"}
             ref={menuRef}
+            data-popover-menu=""
+            data-state={open ? "open" : "closing"}
+            // The fade-out shows a fresh copy of the menu: it takes no focus, no pointer and no accessibility tree entry (a
+            // selected item's focus-on-mount would otherwise pull the keyboard back into a menu that is closing, and into nothing
+            // when the copy leaves). Reopening during the fade swaps the key back, so the open copy's focus-on-mount runs again
+            // as on a first open instead of reusing the inert copy's already-mounted items.
+            inert={!open}
+            aria-hidden={open ? undefined : true}
             role={variant}
             aria-label={ariaLabel}
             tabIndex={variant === "dialog" ? -1 : undefined}
@@ -371,6 +410,7 @@ export function PopoverMenu({
               left: style.left,
               width: style.width,
               maxHeight: style.maxHeight,
+              transformOrigin: style.origin,
             }}
             className="fixed z-[120] flex flex-col overflow-y-auto overscroll-contain rounded-xl border border-white/10 bg-[#0a0f1b]/98 py-1 shadow-xl backdrop-blur-md thin-scrollbar"
           >

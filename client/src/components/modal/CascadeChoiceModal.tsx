@@ -1,6 +1,7 @@
 import { useTranslation } from "react-i18next";
 
 import type { GameAction, ManaCost, SerializedAbilityCost } from "../../adapter/types.ts";
+import { useGameDispatch } from "../../hooks/useGameDispatch.ts";
 import { useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { manaCostToShards } from "../../viewmodel/costLabel.ts";
@@ -16,7 +17,7 @@ import { DialogShell } from "./DialogShell.tsx";
 export function CascadeChoiceModal() {
   const canActForWaitingState = useCanActForWaitingState();
   const waitingFor = useGameStore((s) => s.waitingFor);
-  const dispatch = useGameStore((s) => s.dispatch);
+  const dispatch = useGameDispatch();
 
   if (waitingFor?.type !== "CastOffer") return null;
   const kind = waitingFor.data.kind;

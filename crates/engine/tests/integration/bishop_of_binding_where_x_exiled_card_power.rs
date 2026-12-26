@@ -27,6 +27,7 @@
 //! Vampire. If the where-X binding is dropped, the pump contributes nothing and
 //! the Vampire stays 2/2 — which is exactly what this asserts against.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -134,7 +135,10 @@ fn bishop_of_binding_pumps_target_vampire_by_exiled_card_power() {
     // `resolve_variable_pt` maps to `None`, so no modification was ever pushed.
     let pumped = &runner.state().objects[&vampire];
     assert_eq!(
-        (pumped.power, pumped.toughness),
+        (
+            pumped.power(Reader::Outside),
+            pumped.toughness(Reader::Outside)
+        ),
         (Some(6), Some(6)),
         "CR 607.2a: X is DEFINED as the exiled card's power (4), so the targeted \
          Vampire must be 2/2 + 4/4 = 6/6. A 2/2 here means the where-X binding was \
@@ -144,7 +148,10 @@ fn bishop_of_binding_pumps_target_vampire_by_exiled_card_power() {
     // Bishop itself is not the target — it must be untouched (scope check).
     let attacker = &runner.state().objects[&bishop];
     assert_eq!(
-        (attacker.power, attacker.toughness),
+        (
+            attacker.power(Reader::Outside),
+            attacker.toughness(Reader::Outside)
+        ),
         (Some(2), Some(2)),
         "the pump targets the Vampire only — Bishop must not be pumped"
     );

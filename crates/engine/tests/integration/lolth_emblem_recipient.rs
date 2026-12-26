@@ -1,5 +1,6 @@
 use crate::support::{assert_damage_dealt, shared_card_db};
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{DamageReceivedGrouping, TargetRef};
@@ -122,13 +123,19 @@ impl EmblemSetup {
             sweep,
             plains,
         } = self;
-        assert_eq!(runner.state().objects[&lolth].loyalty, Some(4));
+        assert_eq!(
+            runner.state().objects[&lolth].loyalty(Reader::Outside),
+            Some(4)
+        );
         tap_lands(runner, &plains);
         runner.cast(sweep).resolve();
         for victim in victims {
             assert_eq!(runner.state().objects[&victim].zone, Zone::Graveyard);
         }
-        assert_eq!(runner.state().objects[&lolth].loyalty, Some(8));
+        assert_eq!(
+            runner.state().objects[&lolth].loyalty(Reader::Outside),
+            Some(8)
+        );
         assert_eq!(runner.state().phase, Phase::PreCombatMain);
         assert!(runner.state().stack.is_empty());
         assert!(matches!(

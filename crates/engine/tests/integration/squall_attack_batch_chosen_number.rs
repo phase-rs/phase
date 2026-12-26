@@ -24,6 +24,7 @@
 //! attackers).
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zones::move_to_zone;
 use engine::game::{layers, sba};
@@ -539,13 +540,16 @@ fn pt_change_on_battlefield_removes_the_ability() {
         .objects
         .get_mut(&fixture.attacker)
         .expect("attacker exists")
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Plus1Plus1, 1);
     fixture.runner.state_mut().layers_dirty.mark_full();
     layers::evaluate_layers(fixture.runner.state_mut());
     let object = &fixture.runner.state().objects[&fixture.attacker];
     assert_eq!(
-        (object.power, object.toughness),
+        (
+            object.power(Reader::Outside),
+            object.toughness(Reader::Outside)
+        ),
         (Some(1), Some(3)),
         "post-flush P/T must no longer equal the chosen number"
     );
@@ -616,13 +620,16 @@ fn shrunk_then_dead_attacker_is_removed() {
         .objects
         .get_mut(&fixture.attacker)
         .expect("attacker exists")
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Plus1Plus1, 1);
     fixture.runner.state_mut().layers_dirty.mark_full();
     layers::evaluate_layers(fixture.runner.state_mut());
     let object = &fixture.runner.state().objects[&fixture.attacker];
     assert_eq!(
-        (object.power, object.toughness),
+        (
+            object.power(Reader::Outside),
+            object.toughness(Reader::Outside)
+        ),
         (Some(1), Some(3)),
         "post-flush P/T must no longer equal the chosen number"
     );
@@ -643,7 +650,7 @@ fn shrunk_then_dead_attacker_is_removed() {
         "the zone exit must have captured the last-battlefield snapshot"
     );
     assert_eq!(
-        fixture.runner.state().objects[&fixture.attacker].power,
+        fixture.runner.state().objects[&fixture.attacker].power(Reader::Outside),
         Some(0),
         "the live card is reverted to its printed base power"
     );
@@ -763,13 +770,16 @@ fn blinked_attacker_resolves_from_the_attacking_incarnation() {
         .objects
         .get_mut(&fixture.attacker)
         .expect("attacker exists")
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Plus1Plus1, 1);
     fixture.runner.state_mut().layers_dirty.mark_full();
     layers::evaluate_layers(fixture.runner.state_mut());
     let object = &fixture.runner.state().objects[&fixture.attacker];
     assert_eq!(
-        (object.power, object.toughness),
+        (
+            object.power(Reader::Outside),
+            object.toughness(Reader::Outside)
+        ),
         (Some(1), Some(3)),
         "the returned incarnation no longer matches the chosen number"
     );
@@ -806,13 +816,16 @@ fn blinked_attacker_is_removed_by_the_attacking_incarnations_lki() {
         .objects
         .get_mut(&fixture.attacker)
         .expect("attacker exists")
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Plus1Plus1, 1);
     fixture.runner.state_mut().layers_dirty.mark_full();
     layers::evaluate_layers(fixture.runner.state_mut());
     let object = &fixture.runner.state().objects[&fixture.attacker];
     assert_eq!(
-        (object.power, object.toughness),
+        (
+            object.power(Reader::Outside),
+            object.toughness(Reader::Outside)
+        ),
         (Some(1), Some(3)),
         "the attacking incarnation no longer matches before it leaves"
     );
@@ -831,7 +844,10 @@ fn blinked_attacker_is_removed_by_the_attacking_incarnations_lki() {
     );
     let returned = &fixture.runner.state().objects[&fixture.attacker];
     assert_eq!(
-        (returned.power, returned.toughness),
+        (
+            returned.power(Reader::Outside),
+            returned.toughness(Reader::Outside)
+        ),
         (Some(0), Some(2)),
         "the returned incarnation is back to its printed 0/2 with no counters"
     );
@@ -843,7 +859,10 @@ fn blinked_attacker_is_removed_by_the_attacking_incarnations_lki() {
         .and_then(|history| history.get(&incarnation_before))
         .expect("the attacking incarnation's exit-time snapshot exists");
     assert_eq!(
-        (pinned_lki.power, pinned_lki.toughness),
+        (
+            pinned_lki.power.read(Reader::Outside),
+            pinned_lki.toughness.read(Reader::Outside)
+        ),
         (Some(1), Some(3)),
         "the attacking incarnation's last-battlefield P/T no longer qualifies"
     );

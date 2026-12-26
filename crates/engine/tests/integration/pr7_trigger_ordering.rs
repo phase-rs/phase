@@ -75,7 +75,7 @@ fn simultaneous_targeted_dies_batch_orders_once_not_per_target() {
             .objects
             .get_mut(&id)
             .unwrap()
-            .damage_marked = 2;
+            .set_damage_marked(2);
     }
     let mut sba = Vec::new();
     engine::game::sba::check_state_based_actions(runner.state_mut(), &mut sba);

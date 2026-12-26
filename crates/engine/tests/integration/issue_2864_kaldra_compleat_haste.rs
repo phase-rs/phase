@@ -5,6 +5,7 @@
 
 use engine::game::effects::attach::attach_to;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::keywords::Keyword;
@@ -37,8 +38,8 @@ fn issue_2864_kaldra_compleat_equipped_creature_gains_haste() {
     evaluate_layers(runner.state_mut());
 
     let bearer_obj = runner.state().objects.get(&bearer).unwrap();
-    assert_eq!(bearer_obj.power, Some(6));
-    assert_eq!(bearer_obj.toughness, Some(6));
+    assert_eq!(bearer_obj.power(Reader::Outside), Some(6));
+    assert_eq!(bearer_obj.toughness(Reader::Outside), Some(6));
     for kw in [
         Keyword::FirstStrike,
         Keyword::Trample,

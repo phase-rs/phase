@@ -11,6 +11,7 @@
 //! same selection resolving from the stack.
 
 use engine::ai_support::legal_actions;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::types::ability::{ObjectSelectionCardinality, TargetFilter};
 use engine::types::actions::GameAction;
@@ -703,7 +704,7 @@ fn autogenerator_pays_spell(prior_counters: u32, spell_cost: u32) {
             .objects
             .get_mut(&autogenerator)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(charge.clone(), prior_counters);
     }
     let card_id = runner.state().objects[&spell].card_id;
@@ -739,7 +740,7 @@ fn autogenerator_pays_spell(prior_counters: u32, spell_cost: u32) {
         other => panic!("expected the any-one-color prompt, got {other:?}"),
     }
     assert_eq!(
-        runner.state().objects[&autogenerator].counters[&charge],
+        runner.state().objects[&autogenerator].counters(Reader::Outside)[&charge],
         prior_counters + 1,
         "the counter is placed before the colour choice"
     );
@@ -1135,7 +1136,7 @@ fn autogenerator_counter_order(order_index: usize) -> u32 {
 
     // Then the colour prompt, with the counters already placed.
     let counters = runner.state().objects[&autogenerator]
-        .counters
+        .counters(Reader::Outside)
         .get(&charge)
         .copied()
         .unwrap_or(0);
@@ -1290,7 +1291,7 @@ fn autogenerator_mid_payment(
             .objects
             .get_mut(&autogenerator)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Generic("charge".to_string()), counters);
     }
     let card_id = runner.state().objects[&spell].card_id;
@@ -1429,7 +1430,7 @@ fn ballista_with_autogenerator(
         .objects
         .get_mut(&autogenerator)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Generic("charge".to_string()), counters);
     let card_id = runner.state().objects[&ballista].card_id;
     runner

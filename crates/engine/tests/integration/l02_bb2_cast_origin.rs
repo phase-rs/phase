@@ -19,6 +19,7 @@
 //! pipeline. Oracle text is verbatim from `data/card-data.json`. CR 603.4
 //! (intervening-if), CR 601.2a (cast origin zone), CR 400.7 (new-object memory).
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::parser::oracle::parse_oracle_text;
 use engine::parser::oracle_ir::diagnostic::OracleDiagnostic;
@@ -205,10 +206,10 @@ fn ran_and_shaw_trigger_condition_is_cast_and_graveyard_count() {
         conditions[0],
         TriggerCondition::WasCast {
             zone: None,
-            controller: None,
+            controller: Some(engine::types::ability::ControllerRef::You),
             owner: None,
         },
-        "first conjunct is the unscoped WasCast (you cast them)"
+        "CR 109.5: first conjunct scopes caster to ControllerRef::You ('if you cast them')"
     );
     match &conditions[1] {
         TriggerCondition::QuantityComparison {
@@ -457,7 +458,7 @@ fn token_counters(state: &engine::types::game_state::GameState, subtype: &str) -
                 && o.card_types.subtypes.iter().any(|s| s == subtype)
         })
         .map(|o| {
-            o.counters
+            o.counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0)

@@ -19,6 +19,7 @@
 //! CR 712.14a: a double-faced card put onto the battlefield transformed
 //! enters with its back face up.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
@@ -179,7 +180,7 @@ fn ajani_returns_transformed_when_cat_token_sacrificed_to_outlet() {
         ajani_obj.card_types.core_types
     );
     assert!(
-        ajani_obj.loyalty.is_some(),
+        ajani_obj.loyalty(Reader::Outside).is_some(),
         "the planeswalker back face must carry loyalty"
     );
 }

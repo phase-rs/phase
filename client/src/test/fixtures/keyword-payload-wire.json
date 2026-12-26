@@ -744,7 +744,10 @@
           ],
           "type": "Cost"
         },
-        "count": 2
+        "count": {
+          "data": 2,
+          "type": "Fixed"
+        }
       }
     },
     {
@@ -1180,6 +1183,24 @@
           "type": "Cost"
         },
         "type": "Mana"
+      }
+    },
+    {
+      "Suspend": {
+        "cost": {
+          "generic": 3,
+          "shards": [
+            "X",
+            "Red"
+          ],
+          "type": "Cost"
+        },
+        "count": {
+          "data": {
+            "min": 1
+          },
+          "type": "X"
+        }
       }
     }
   ]

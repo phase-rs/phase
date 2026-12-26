@@ -3,6 +3,7 @@
 
 use engine::game::effects::attach::attach_to_with_events;
 use engine::game::game_object::AttachTarget;
+use engine::game::object_reads::Reader;
 use engine::game::quantity::resolve_quantity_with_targets;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
@@ -240,7 +241,10 @@ fn one_or_two_attachments_create_one_reflexive_with_the_hosts_power_and_lifelink
             } else {
                 3 + equipment_count as u32
             };
-            assert_eq!(runner.state().objects[&recipient].damage_marked, damage);
+            assert_eq!(
+                runner.state().objects[&recipient].damage_marked(Reader::Outside),
+                damage
+            );
             assert_eq!(runner.life(P0), life + damage as i32);
         }
     }
@@ -263,7 +267,10 @@ fn choosing_no_equipment_or_only_a_same_host_attachment_creates_no_reflexive() {
         let selected = if select_same_host { &[blade][..] } else { &[] };
         announce_attach(&mut runner, thorin, host, selected);
         assert_finished(&runner);
-        assert_eq!(runner.state().objects[&recipient].damage_marked, 0);
+        assert_eq!(
+            runner.state().objects[&recipient].damage_marked(Reader::Outside),
+            0
+        );
         assert_eq!(
             runner.state().objects[&blade].attached_to,
             select_same_host.then_some(AttachTarget::Object(host))
@@ -374,7 +381,10 @@ fn sanctuary_blade_pause_preserves_delivery_with_or_without_a_remaining_no_op() 
         choose_damage_target(&mut runner, Some(recipient));
         runner.advance_until_stack_empty();
         assert_finished(&runner);
-        assert_eq!(runner.state().objects[&recipient].damage_marked, 6);
+        assert_eq!(
+            runner.state().objects[&recipient].damage_marked(Reader::Outside),
+            6
+        );
     }
 }
 
@@ -450,13 +460,19 @@ fn replacement_ordering_collects_only_its_own_replay_or_later_member() {
         assert_eq!(runner.state().objects[&fresh].incarnation, incarnation);
         if foreign_replay {
             assert_finished(&runner);
-            assert_eq!(runner.state().objects[&recipient].damage_marked, 0);
+            assert_eq!(
+                runner.state().objects[&recipient].damage_marked(Reader::Outside),
+                0
+            );
             continue;
         }
         choose_damage_target(&mut runner, Some(recipient));
         runner.advance_until_stack_empty();
         assert_finished(&runner);
-        assert_eq!(runner.state().objects[&recipient].damage_marked, 5);
+        assert_eq!(
+            runner.state().objects[&recipient].damage_marked(Reader::Outside),
+            5
+        );
     }
 }
 
@@ -505,13 +521,16 @@ fn damage_reads_current_power_or_the_original_hosts_exit_power_and_keywords() {
             let mut legacy = state.clone();
             let history = legacy.lki_by_incarnation.remove(&host).unwrap();
             let snapshot = history[&departure].clone();
-            assert_eq!(snapshot.power, Some(6));
+            assert_eq!(snapshot.power.read(Reader::Outside), Some(6));
             legacy.lki_cache.insert(host, snapshot);
             assert_eq!(resolve_quantity_with_targets(&legacy, amount, reflexive), 0);
         }
         runner.advance_until_stack_empty();
         assert_finished(&runner);
-        assert_eq!(runner.state().objects[&recipient].damage_marked, 6);
+        assert_eq!(
+            runner.state().objects[&recipient].damage_marked(Reader::Outside),
+            6
+        );
         assert_eq!(runner.life(P0), life + 6);
     }
 }
@@ -576,5 +595,8 @@ fn an_unrelated_attach_of_the_same_selected_incarnation_cannot_create_the_reflex
         Some(AttachTarget::Object(other_host))
     );
     assert_finished(&runner);
-    assert_eq!(runner.state().objects[&recipient].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&recipient].damage_marked(Reader::Outside),
+        0
+    );
 }

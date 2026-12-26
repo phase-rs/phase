@@ -7,6 +7,7 @@
 //! Runtime rows drive the real cast pipeline with verbatim Oracle text.
 
 use engine::game::filter_state_for_viewer;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
     ControllerRef, CopyTargetPurpose, StaticDefinition, TargetFilter, TargetRef, TypedFilter,
@@ -73,7 +74,13 @@ fn assert_dragon(state: &GameState, id: ObjectId, controller: PlayerId) {
     let token = &state.objects[&id];
     assert_eq!(token.controller, controller);
     assert_eq!(token.name, "Dragon");
-    assert_eq!((token.power, token.toughness), (Some(5), Some(5)));
+    assert_eq!(
+        (
+            token.power(Reader::Outside),
+            token.toughness(Reader::Outside)
+        ),
+        (Some(5), Some(5))
+    );
     assert_eq!(token.color, vec![ManaColor::Red]);
     assert!(token.card_types.core_types.contains(&CoreType::Creature));
     assert!(
@@ -167,7 +174,10 @@ fn death_by_dragons_mystic_reflection_converts_every_seat() {
             "{player:?}'s token must enter as a copy of Grizzly Bears"
         );
         assert_eq!(
-            (token.power, token.toughness),
+            (
+                token.power(Reader::Outside),
+                token.toughness(Reader::Outside)
+            ),
             (Some(2), Some(2)),
             "{player:?}'s token must be 2/2"
         );
@@ -488,7 +498,13 @@ fn assert_bears(state: &GameState, id: ObjectId, controller: PlayerId) {
         token.name, "Grizzly Bears",
         "{controller:?}'s token must be a Bear"
     );
-    assert_eq!((token.power, token.toughness), (Some(2), Some(2)));
+    assert_eq!(
+        (
+            token.power(Reader::Outside),
+            token.toughness(Reader::Outside)
+        ),
+        (Some(2), Some(2))
+    );
 }
 
 /// Jinnie Fay's Cat branch: a 2/2 green Cat creature token with haste. The
@@ -498,7 +514,13 @@ fn assert_cat(state: &GameState, id: ObjectId, controller: PlayerId) {
     let token = &state.objects[&id];
     assert_eq!(token.controller, controller);
     assert_eq!(token.name, "Cat", "{controller:?}'s token must be a Cat");
-    assert_eq!((token.power, token.toughness), (Some(2), Some(2)));
+    assert_eq!(
+        (
+            token.power(Reader::Outside),
+            token.toughness(Reader::Outside)
+        ),
+        (Some(2), Some(2))
+    );
     assert_eq!(token.color, vec![ManaColor::Green]);
     assert!(token.card_types.core_types.contains(&CoreType::Creature));
     assert!(
@@ -517,7 +539,13 @@ fn assert_angel(state: &GameState, id: ObjectId, controller: PlayerId) {
     let token = &state.objects[&id];
     assert_eq!(token.controller, controller);
     assert_eq!(token.name, "Angel");
-    assert_eq!((token.power, token.toughness), (Some(4), Some(4)));
+    assert_eq!(
+        (
+            token.power(Reader::Outside),
+            token.toughness(Reader::Outside)
+        ),
+        (Some(4), Some(4))
+    );
     assert_eq!(token.color, vec![ManaColor::White]);
     assert!(token.card_types.core_types.contains(&CoreType::Creature));
     assert!(
@@ -662,8 +690,8 @@ fn death_by_dragons_reflection_into_automaton_asks_each_seat_independently() {
     assert_automaton_copy(state, p0_tokens[0], P0, "Elf");
     assert_eq!(
         (
-            state.objects[&p0_tokens[0]].power,
-            state.objects[&p0_tokens[0]].toughness
+            state.objects[&p0_tokens[0]].power(Reader::Outside),
+            state.objects[&p0_tokens[0]].toughness(Reader::Outside)
         ),
         (Some(2), Some(2))
     );
@@ -676,8 +704,8 @@ fn death_by_dragons_reflection_into_automaton_asks_each_seat_independently() {
     assert_automaton_copy(state, p1_tokens[0], P1, "Wizard");
     assert_eq!(
         (
-            state.objects[&p1_tokens[0]].power,
-            state.objects[&p1_tokens[0]].toughness
+            state.objects[&p1_tokens[0]].power(Reader::Outside),
+            state.objects[&p1_tokens[0]].toughness(Reader::Outside)
         ),
         (Some(2), Some(2))
     );
@@ -687,14 +715,17 @@ fn death_by_dragons_reflection_into_automaton_asks_each_seat_independently() {
     );
     assert_no_dragons(state);
     assert_eq!(
-        (state.objects[&elf].power, state.objects[&elf].toughness),
+        (
+            state.objects[&elf].power(Reader::Outside),
+            state.objects[&elf].toughness(Reader::Outside)
+        ),
         (Some(3), Some(3)),
         "P0's Elf sibling proves the copy's anthem is live"
     );
     assert_eq!(
         (
-            state.objects[&wizard].power,
-            state.objects[&wizard].toughness
+            state.objects[&wizard].power(Reader::Outside),
+            state.objects[&wizard].toughness(Reader::Outside)
         ),
         (Some(3), Some(3)),
         "P1's Wizard sibling proves the copy's anthem is live"
@@ -832,14 +863,17 @@ fn death_by_dragons_reflection_clause_excludes_first_seat_when_targeted() {
     assert_automaton_copy(state, p2_tokens[0], P2, "Wizard");
     assert_no_dragons(state);
     assert_eq!(
-        (state.objects[&elf].power, state.objects[&elf].toughness),
+        (
+            state.objects[&elf].power(Reader::Outside),
+            state.objects[&elf].toughness(Reader::Outside)
+        ),
         (Some(3), Some(3)),
         "P1's Elf sibling proves the copy's anthem is live"
     );
     assert_eq!(
         (
-            state.objects[&wizard].power,
-            state.objects[&wizard].toughness
+            state.objects[&wizard].power(Reader::Outside),
+            state.objects[&wizard].toughness(Reader::Outside)
         ),
         (Some(3), Some(3)),
         "P2's Wizard sibling proves the copy's anthem is live"
@@ -1392,7 +1426,13 @@ fn death_by_dragons_esix_empty_pool_drops_only_the_deciders_batch() {
         p1_copy.name, "Esix, Fractal Bloom",
         "P1's token must enter as a copy of the Reflection-chosen Esix"
     );
-    assert_eq!((p1_copy.power, p1_copy.toughness), (Some(6), Some(6)));
+    assert_eq!(
+        (
+            p1_copy.power(Reader::Outside),
+            p1_copy.toughness(Reader::Outside)
+        ),
+        (Some(6), Some(6))
+    );
     assert!(
         controlled_tokens(state, P2).is_empty(),
         "the targeted player creates no tokens"
@@ -1882,7 +1922,13 @@ fn assert_hill_giant(state: &GameState, id: ObjectId, controller: PlayerId) {
         token.name, "Hill Giant",
         "{controller:?}'s token must be a Hill Giant"
     );
-    assert_eq!((token.power, token.toughness), (Some(3), Some(3)));
+    assert_eq!(
+        (
+            token.power(Reader::Outside),
+            token.toughness(Reader::Outside)
+        ),
+        (Some(3), Some(3))
+    );
 }
 
 /// CR 616.1 + CR 614.5 + CR 101.4: P0's Halving Season and Primal Vigor both
@@ -2324,7 +2370,10 @@ fn death_by_dragons_season_and_reflection_into_automaton_asks_three_choices() {
     );
     for id in &p0_tokens {
         assert_eq!(
-            (state.objects[id].power, state.objects[id].toughness),
+            (
+                state.objects[id].power(Reader::Outside),
+                state.objects[id].toughness(Reader::Outside)
+            ),
             (Some(2), Some(2))
         );
     }
@@ -2333,8 +2382,8 @@ fn death_by_dragons_season_and_reflection_into_automaton_asks_three_choices() {
     assert_automaton_copy(state, p1_tokens[0], P1, "Beast");
     assert_eq!(
         (
-            state.objects[&p1_tokens[0]].power,
-            state.objects[&p1_tokens[0]].toughness
+            state.objects[&p1_tokens[0]].power(Reader::Outside),
+            state.objects[&p1_tokens[0]].toughness(Reader::Outside)
         ),
         (Some(2), Some(2))
     );

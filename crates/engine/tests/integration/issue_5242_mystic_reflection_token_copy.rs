@@ -8,6 +8,7 @@
 //! entry, so it does not use Mystic Reflection up (CR 614.3).
 
 use engine::game::game_object::GameObject;
+use engine::game::object_reads::Reader;
 use engine::game::sba::check_state_based_actions;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zones::move_to_zone;
@@ -127,7 +128,7 @@ fn tokens_of_subtype<'a>(runner: &'a GameRunner, subtype: &str) -> Vec<&'a GameO
 
 fn plus_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -171,9 +172,13 @@ fn mystic_reflection_makes_next_creature_token_copy_chosen_creature() {
         .expect("created token must exist");
 
     assert!(obj.is_token, "the entering object must still be a token");
-    assert_eq!(obj.power, Some(6), "token must copy chosen creature power");
     assert_eq!(
-        obj.toughness,
+        obj.power(Reader::Outside),
+        Some(6),
+        "token must copy chosen creature power"
+    );
+    assert_eq!(
+        obj.toughness(Reader::Outside),
         Some(6),
         "token must copy chosen creature toughness"
     );
@@ -224,8 +229,8 @@ fn mystic_reflection_copies_every_token_in_one_multi_token_entry_event() {
             .expect("each created token must exist");
         assert!(obj.is_token, "the entering object must remain a token");
         assert_eq!(obj.name, "Colossal Dreadmaw");
-        assert_eq!(obj.power, Some(6));
-        assert_eq!(obj.toughness, Some(6));
+        assert_eq!(obj.power(Reader::Outside), Some(6));
+        assert_eq!(obj.toughness(Reader::Outside), Some(6));
         assert!(
             obj.card_types.subtypes.iter().any(|s| s == "Dinosaur"),
             "every token in the entry event must copy the chosen subtype, got {:?}",
@@ -267,8 +272,8 @@ fn mystic_reflection_makes_next_nontoken_creature_enter_as_chosen_creature() {
     assert_eq!(obj.zone, Zone::Battlefield);
     assert!(!obj.is_token, "copied entering card must remain non-token");
     assert_eq!(obj.name, "Colossal Dreadmaw");
-    assert_eq!(obj.power, Some(6));
-    assert_eq!(obj.toughness, Some(6));
+    assert_eq!(obj.power(Reader::Outside), Some(6));
+    assert_eq!(obj.toughness(Reader::Outside), Some(6));
     assert!(
         obj.card_types.core_types.contains(&CoreType::Creature),
         "copied entering card must be a creature, got {:?}",
@@ -287,8 +292,8 @@ fn mystic_reflection_makes_next_nontoken_creature_enter_as_chosen_creature() {
         .get(&follow_up)
         .expect("follow-up creature must enter the battlefield");
     assert_eq!(second.name, "Silvercoat Lion");
-    assert_eq!(second.power, Some(2));
-    assert_eq!(second.toughness, Some(2));
+    assert_eq!(second.power(Reader::Outside), Some(2));
+    assert_eq!(second.toughness(Reader::Outside), Some(2));
     assert!(
         second.card_types.subtypes.iter().any(|s| s == "Cat"),
         "one-shot replacement must be consumed before the next entry"
@@ -328,8 +333,8 @@ fn mystic_reflection_makes_next_planeswalker_enter_as_chosen_creature() {
     assert_eq!(obj.zone, Zone::Battlefield);
     assert!(!obj.is_token, "copied entering card must remain non-token");
     assert_eq!(obj.name, "Colossal Dreadmaw");
-    assert_eq!(obj.power, Some(6));
-    assert_eq!(obj.toughness, Some(6));
+    assert_eq!(obj.power(Reader::Outside), Some(6));
+    assert_eq!(obj.toughness(Reader::Outside), Some(6));
     assert!(
         obj.card_types.core_types.contains(&CoreType::Creature),
         "planeswalker entry must copy creature card type, got {:?}",
@@ -345,11 +350,14 @@ fn mystic_reflection_makes_next_planeswalker_enter_as_chosen_creature() {
         obj.card_types.subtypes
     );
     assert_eq!(
-        obj.loyalty, None,
+        obj.loyalty(Reader::Outside),
+        None,
         "copied creature characteristics have no loyalty"
     );
     assert_eq!(
-        obj.counters.get(&CounterType::Loyalty).copied(),
+        obj.counters(Reader::Outside)
+            .get(&CounterType::Loyalty)
+            .copied(),
         None,
         "intrinsic planeswalker counters must be retargeted to copied characteristics"
     );
@@ -361,8 +369,8 @@ fn mystic_reflection_makes_next_planeswalker_enter_as_chosen_creature() {
         .get(&follow_up)
         .expect("follow-up creature must enter the battlefield");
     assert_eq!(second.name, "Mesa Lynx");
-    assert_eq!(second.power, Some(2));
-    assert_eq!(second.toughness, Some(1));
+    assert_eq!(second.power(Reader::Outside), Some(2));
+    assert_eq!(second.toughness(Reader::Outside), Some(1));
     assert!(
         second.card_types.subtypes.iter().any(|s| s == "Cat"),
         "one-shot replacement must be consumed before the next entry"
@@ -432,8 +440,16 @@ fn mystic_reflection_uses_lki_when_chosen_token_ceases_to_exist() {
         .get(&copied_token)
         .expect("created token must exist");
 
-    assert_eq!(obj.power, Some(3), "token must copy LKI power");
-    assert_eq!(obj.toughness, Some(3), "token must copy LKI toughness");
+    assert_eq!(
+        obj.power(Reader::Outside),
+        Some(3),
+        "token must copy LKI power"
+    );
+    assert_eq!(
+        obj.toughness(Reader::Outside),
+        Some(3),
+        "token must copy LKI toughness"
+    );
     assert!(
         obj.card_types.subtypes.iter().any(|s| s == "Elephant"),
         "token must copy LKI subtype, got {:?}",
@@ -539,7 +555,7 @@ fn mystic_reflection_waits_when_no_token_is_created() {
     let lion_obj = &runner.state().objects[&lion];
     assert_eq!(lion_obj.zone, Zone::Battlefield);
     assert_eq!(lion_obj.name, "Colossal Dreadmaw");
-    assert_eq!(lion_obj.power, Some(6));
+    assert_eq!(lion_obj.power(Reader::Outside), Some(6));
 }
 
 /// CR 616.1g + CR 614.1a: Parallel Lives doubles Raise the Alarm's two Soldiers

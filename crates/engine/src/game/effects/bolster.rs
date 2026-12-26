@@ -1,13 +1,14 @@
 use crate::game::effects::counters::{
     add_counter_with_replacement, stash_pending_counter_completion,
 };
+use crate::game::object_reads::Reader;
 use crate::game::quantity::resolve_quantity;
 use crate::types::ability::{
     Effect, EffectError, EffectKind, QuantityExpr, ResolvedAbility, TargetChoiceTiming, TargetRef,
 };
 use crate::types::counter::CounterType;
 use crate::types::events::GameEvent;
-use crate::types::game_state::{GameState, PendingContinuation, WaitingFor};
+use crate::types::game_state::GameState;
 use crate::types::identifiers::ObjectId;
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::CounterCause;
@@ -33,58 +34,57 @@ pub fn resolve(
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
     let count_expr = match &ability.effect {
-        Effect::Bolster { count } => count.clone(),
+        Effect::Bolster { count } => count,
         _ => return Ok(()),
     };
 
-    let source_id = ability.source_id;
-    let controller = ability.controller;
-
-    let n = resolve_quantity(state, &count_expr, controller, source_id).max(0) as u32;
-
-    // CR 701.39a + CR 608.2d: the controller broke a tie; the counters go on
-    // the creature they chose.
-    if let Some(chosen) = chosen_creature(ability) {
-        return put_bolster_counters(state, ability, chosen, n, events);
+    // A tie parks this instruction for the controller's choice; the resumed
+    // continuation resolves it.
+    let Ok(chosen) = choose(state, ability, count_expr) else {
+        return Ok(());
+    };
+    if let Some(creature) = chosen {
+        let n = resolve_quantity(state, count_expr, ability.controller, ability.source_id).max(0);
+        put_bolster_counters(state, ability, creature, n as u32, events)?;
     }
+    Ok(())
+}
 
-    let tied = least_toughness_creatures(state, controller);
+/// CR 701.39a + CR 608.2d: an answered tie already names the chosen
+/// creature. An inherited spell target (Pinion Feast) never does.
+pub(super) fn choose(
+    state: &mut GameState,
+    ability: &ResolvedAbility,
+    count: &QuantityExpr,
+) -> Result<Option<ObjectId>, super::ResolutionProgress> {
+    if is_resolution_choice(ability) {
+        return Ok(chosen_creature(ability));
+    }
+    let tied = least_toughness_creatures(state, ability.controller);
     match tied.as_slice() {
         // CR 701.39a: If no creatures, do nothing.
-        [] => Ok(()),
-        // CR 701.39a: Unique minimum — auto-choose and add counters.
-        [only] => put_bolster_counters(state, ability, *only, n, events),
-        // CR 701.39a: Multiple creatures tied — controller chooses. The
-        // continuation is this instruction with N fixed, so the answer handler
-        // binds the chosen creature as its object target.
+        [] => Ok(None),
+        // CR 701.39a: Unique minimum — auto-choose.
+        [only] => Ok(Some(*only)),
+        // CR 701.39a: Multiple creatures tied — the controller chooses. The
+        // continuation is this instruction with N fixed, so the answer binds
+        // the chosen creature as its object target.
         _ => {
-            let mut continuation = ResolvedAbility::new(
-                Effect::Bolster {
-                    count: QuantityExpr::Fixed { value: n as i32 },
-                },
-                vec![],
-                source_id,
-                controller,
-            );
-            // CR 701.39a + CR 608.2d: the tie is broken by a choice made while
-            // the bolster resolves. Only this continuation reads its object
-            // target as that choice; a bolster reached through a spell's
-            // chain may carry the spell's own target (Pinion Feast's
-            // destroyed flyer), which is not a creature it chose.
+            let mut continuation = ability.clone();
+            continuation.clear_targets();
             continuation.target_choice_timing = TargetChoiceTiming::Resolution;
-            state
-                .park_ability_continuation(PendingContinuation::new(Box::new(continuation), state));
-            state.waiting_for = WaitingFor::ChooseFromZoneChoice {
-                prior_choices: Default::default(),
-                player: controller,
-                cards: tied,
-                count: 1,
-                up_to: false,
-                constraint: None,
-                source_id,
-                reciprocal_role: None,
+            continuation.effect = Effect::Bolster {
+                count: QuantityExpr::Fixed {
+                    value: resolve_quantity(state, count, ability.controller, ability.source_id)
+                        .max(0),
+                },
             };
-            Ok(())
+            Err(super::park_resolution_object_choice(
+                state,
+                ability,
+                continuation,
+                tied,
+            ))
         }
     }
 }
@@ -109,10 +109,11 @@ pub(crate) fn least_toughness_creatures(state: &GameState, controller: PlayerId)
             {
                 return None;
             }
-            Some((obj_id, obj.toughness.unwrap_or(0)))
+            Some((obj_id, obj.toughness(Reader::Ability).unwrap_or(0)))
         })
         .collect();
-    let Some(min_toughness) = creatures.iter().map(|(_, t)| *t).min() else {
+    let Some(min_toughness) = crate::game::extremum::least(creatures.iter().map(|(_, t)| *t))
+    else {
         return Vec::new();
     };
     creatures
@@ -125,22 +126,18 @@ pub(crate) fn least_toughness_creatures(state: &GameState, controller: PlayerId)
 /// CR 701.39a + CR 608.2d: whether `chain` is a Bolster's tie-break still
 /// waiting for its controller to choose a creature.
 pub(crate) fn awaits_tie_break(chain: &ResolvedAbility) -> bool {
-    is_tie_break(chain) && chosen_creature(chain).is_none()
+    is_resolution_choice(chain) && chosen_creature(chain).is_none()
 }
 
-/// Whether `ability` is the tie-break continuation [`resolve`] parks: a
-/// Bolster whose choice is made during its resolution.
-fn is_tie_break(ability: &ResolvedAbility) -> bool {
+/// A bolster bound at resolution, either automatically or by the chooser.
+fn is_resolution_choice(ability: &ResolvedAbility) -> bool {
     matches!(ability.effect, Effect::Bolster { .. })
         && ability.target_choice_timing == TargetChoiceTiming::Resolution
 }
 
-/// The creature the controller chose to break a tie, bound as the tie-break
-/// continuation's object target by the answer handler. Any other bolster
-/// chooses nothing through its targets: an object target it inherited from
-/// its spell names that spell's referent, not a creature to bolster.
+/// The local choice, independent of any inherited spell target.
 fn chosen_creature(ability: &ResolvedAbility) -> Option<ObjectId> {
-    if !is_tie_break(ability) {
+    if !is_resolution_choice(ability) {
         return None;
     }
     ability.targets.iter().find_map(|target| match target {
@@ -187,6 +184,7 @@ mod tests {
     use super::*;
     use crate::game::zones;
     use crate::types::card_type::CoreType;
+    use crate::types::game_state::WaitingFor;
     use crate::types::identifiers::CardId;
     use crate::types::player::PlayerId;
     use crate::types::zones::Zone;
@@ -205,10 +203,10 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.base_power = Some(1);
-        obj.base_toughness = Some(toughness);
-        obj.power = Some(1);
-        obj.toughness = Some(toughness);
+        obj.set_copiable_base_power(Some(1));
+        obj.set_copiable_base_toughness(Some(toughness));
+        obj.set_power(Some(1));
+        obj.set_toughness(Some(toughness));
         id
     }
 
@@ -257,7 +255,12 @@ mod tests {
 
         // Counters placed on the smallest creature
         let obj = state.objects.get(&small).unwrap();
-        assert_eq!(obj.counters.get(&CounterType::Plus1Plus1).copied(), Some(2));
+        assert_eq!(
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied(),
+            Some(2)
+        );
         // Should NOT be waiting for a choice
         assert!(
             !matches!(state.waiting_for, WaitingFor::ChooseFromZoneChoice { .. }),

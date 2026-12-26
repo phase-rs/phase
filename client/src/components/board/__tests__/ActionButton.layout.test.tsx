@@ -60,7 +60,7 @@ describe("the corner panel's rows read top to bottom in DOM order", () => {
     const { container } = render(<ActionButton />);
     const rows = Array.from(container.querySelector("[data-action-button-panel]")!.children);
     expect(rows.map((row) => row.tagName === "BUTTON" ? "primary" : row.className)).toEqual(["primary", "corner-action-secondary"]);
-    expect(screen.getAllByRole("button").map((b) => b.textContent?.trim())).toEqual(["Begin CombatPass priority · Space", "Pass turn"]);
+    expect(screen.getAllByRole("button").map((b) => b.textContent?.trim())).toEqual(["Go to Combat", "End turn"]);
   });
 
   it("gives every engine offer its own full-width row above the primary, never beside Pass turn", () => {
@@ -76,22 +76,18 @@ describe("the corner panel's rows read top to bottom in DOM order", () => {
     ]);
     // The secondary row holds only Pass turn: no offer shares it.
     const secondary = within(panel.querySelector(".corner-action-secondary") as HTMLElement).getAllByRole("button");
-    expect(secondary.map((b) => b.textContent?.trim())).toEqual(["Pass turn"]);
+    expect(secondary.map((b) => b.textContent?.trim())).toEqual(["End turn"]);
     // The whole label names the button, the title repeats it, and the cost is drawn beside it.
     const calming = screen.getByRole("button", { name: /^End Calming Licid's effect/ });
     expect(calming).toHaveAttribute("title", "End Calming Licid's effect —");
     expect(calming.querySelector(".corner-action-offer-label svg, .corner-action-offer-label img")).not.toBeNull();
   });
 
-  it("keeps the dash with the word before it and the arrow with the word it follows, so neither wraps alone", () => {
+  it("keeps the dash with the word before it, so it never wraps alone", () => {
     emptyStackWindow([offer(1, "Calming Licid")]);
     render(<ActionButton />);
     const text = screen.getByRole("button", { name: /^End Calming/ }).querySelector(".corner-action-offer-text")!;
     expect(text.textContent).toBe("End Calming Licid's effect —");
-    const pass = screen.getByRole("button", { name: "Pass turn" });
-    const glued = pass.querySelector(".whitespace-nowrap")!;
-    expect(glued.textContent?.trim()).toBe("turn");
-    expect(glued.querySelector("svg")).not.toBeNull();
   });
 
   it("breaks no word in the middle: the buttons wrap on spaces only", () => {
@@ -122,8 +118,8 @@ describe("the corner panel's rows read top to bottom in DOM order", () => {
       endContinuousEffectOffers: [offer(1, "Calming Licid")], viewerInteraction: null,
     });
     render(<ActionButton />);
-    expect(screen.getAllByRole("button").map((b) => b.textContent?.replace(/[ \t\n]+/g, " ").replace("Pass priority · Space", "").trim())).toEqual([
-      "End Calming Licid's effect\u00a0—", "Resolve", "Pass turn", "Resolve All",
+    expect(screen.getAllByRole("button").map((b) => b.textContent?.replace(/[ \t\n]+/g, " ").trim())).toEqual([
+      "End Calming Licid's effect\u00a0—", "Resolve", "End turn", "Resolve all",
     ]);
   });
 });

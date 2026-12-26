@@ -8,6 +8,7 @@
 //! either (a) the trigger does not fire at upkeep, or (b) the counter quantity
 //! resolves to 0 at effect time despite counters being present.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::counter::CounterType;
@@ -45,7 +46,7 @@ fn mycoloth_upkeep_creates_saproling_tokens_equal_to_counters() {
     let mycoloth_obj = runner.state().objects.get(&mycoloth).unwrap();
     assert_eq!(
         mycoloth_obj
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -104,7 +105,11 @@ fn mycoloth_upkeep_creates_saproling_tokens_equal_to_counters() {
             .iter()
             .map(|id| {
                 let obj = runner.state().objects.get(id).unwrap();
-                (obj.name.clone(), obj.power, obj.toughness)
+                (
+                    obj.name.clone(),
+                    obj.power(Reader::Outside),
+                    obj.toughness(Reader::Outside),
+                )
             })
             .collect::<Vec<_>>()
     );

@@ -20,6 +20,7 @@
 //! CR 714.3c) and asserts the completion boundary (`Priority` with an empty
 //! stack).
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::targeting::player_is_legal_target;
 use engine::game::triggers::drain_order_triggers_with_identity;
@@ -46,7 +47,7 @@ const LEYLINE_OF_SANCTITY: &str = "If this card is in your opening hand, you may
 
 fn lore_count(runner: &GameRunner, saga: ObjectId) -> u32 {
     runner.state().objects[&saga]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Lore)
         .copied()
         .unwrap_or(0)
@@ -145,7 +146,7 @@ fn fire_chapter(
             .objects
             .get_mut(&saga)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Lore, lore_before);
     }
     {
@@ -257,7 +258,11 @@ fn plus_one_counters(runner: &GameRunner, id: ObjectId) -> u32 {
         .state()
         .objects
         .get(&id)
-        .and_then(|obj| obj.counters.get(&CounterType::Plus1Plus1).copied())
+        .and_then(|obj| {
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+        })
         .unwrap_or(0)
 }
 
@@ -660,7 +665,7 @@ fn indestructible_counters(runner: &GameRunner, id: ObjectId) -> u32 {
         .objects
         .get(&id)
         .and_then(|obj| {
-            obj.counters
+            obj.counters(Reader::Outside)
                 .get(&CounterType::Keyword(KeywordKind::Indestructible))
                 .copied()
         })
@@ -697,7 +702,7 @@ fn knights_of_round_chapter_five_counters_land_on_other_creatures_you_control() 
     );
     for (label, id) in [("bear A", bear_a), ("bear B", bear_b)] {
         assert_eq!(
-            runner.state().objects[&id].power,
+            runner.state().objects[&id].power(Reader::Outside),
             Some(4),
             "reach: {label} is in the pump set and gets +2/+2"
         );

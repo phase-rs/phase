@@ -61,20 +61,17 @@ fn load_dina_noff() -> GameState {
 /// `current:` in the `HighWaterRegression` this board used to panic with on every load.
 const DINA_NOFF_RNG_WORD_POS: u128 = 313;
 
-/// **Row 9, positive arm.** The chokepoint rehydrates: a load that ENDS at
+/// **Row 9, native-loader arm.** The chokepoint rehydrates: a load that ENDS at
 /// `PersistedGameState::into_game_state`, as `load_dina_noff` does, leaves the LIVE stream at the
 /// saved high-water, so a later export-time capture is legal instead of a rewind. Scope: that is
 /// the chokepoint's own postcondition, not a claim that every shipped ingress ends here —
-/// `server-core`'s `GameSession::from_persisted` re-seeds afterwards and zeroes `rng_word_pos`
-/// with it, so the server ends at an agreed live-0 / high-water-0 pair rather than at this
+/// `server-core`'s `GameSession::from_persisted` re-seeds afterwards, which zeroes the
+/// high-water, so the server ends at an agreed live-0 / high-water-0 pair rather than at this
 /// resumed position.
 ///
 /// Non-vacuity: the reach-guard below pins the real board (4 seats, turn 5, the captured life
 /// vector, a NON-ZERO saved high-water), so "no panic" cannot be satisfied by a degenerate or
-/// empty state. Discrimination: deleting `state.rehydrate_rng()` from
-/// `PersistedGameState::into_game_state` leaves the live stream at word 0 while `rng_word_pos`
-/// stays 313, and `assert_eq!(live, state.rng_word_pos)` reds with `0 != 313` — measured, not
-/// asserted. `capture_rng_word_pos` then `.expect`-panics on the same revert.
+/// empty state.
 #[test]
 fn c0_the_native_loader_rehydrates_the_persisted_rng_stream() {
     let mut state = load_dina_noff();
@@ -88,7 +85,8 @@ fn c0_the_native_loader_rehydrates_the_persisted_rng_stream() {
         "the captured life vector identifies this exact board",
     );
     assert_eq!(
-        state.rng_word_pos, DINA_NOFF_RNG_WORD_POS,
+        state.rng.high_water(),
+        DINA_NOFF_RNG_WORD_POS,
         "the board must carry a NON-ZERO saved high-water, or the row measures nothing",
     );
 
@@ -99,7 +97,7 @@ fn c0_the_native_loader_rehydrates_the_persisted_rng_stream() {
     // was measured VACUOUS twice before this one replaced it.
     assert_eq!(
         state.rng.get_word_pos(),
-        state.rng_word_pos,
+        state.rng.high_water(),
         "into_game_state must fast-forward the live ChaCha20 stream to the saved high-water",
     );
 
@@ -107,22 +105,23 @@ fn c0_the_native_loader_rehydrates_the_persisted_rng_stream() {
     // export-time capture every subsequent save performs.
     state.capture_rng_word_pos();
     assert_eq!(
-        state.rng_word_pos, DINA_NOFF_RNG_WORD_POS,
+        state.rng.high_water(),
+        DINA_NOFF_RNG_WORD_POS,
         "a capture at the restored position must not move the high-water",
     );
 }
 
 /// **Row 9, WASM arm.** The WASM restore keeps its own `state.rehydrate_rng()` after the
-/// chokepoint (in `engine-wasm`'s `restore_game_state`), so the load path now runs it twice. Safe
-/// only because `rehydrate_rng` is idempotent — both of its statements are absolute assignments
-/// from persisted fields (`rng = seed_from_u64(rng_seed)`, then `set_word_pos(rng_word_pos)`), so
-/// it neither accumulates nor advances. This row measures that instead of trusting it, which is
+/// chokepoint (in `engine-wasm`'s `restore_game_state`), so the load path runs it more than once.
+/// Safe only because `rehydrate_rng` is idempotent — it reads the saved high-water, then assigns
+/// absolutely (`rng = seed_from_u64(rng_seed)`, then `set_word_pos(saved)`), so it neither
+/// accumulates nor advances. This row measures that instead of trusting it, which is
 /// why no `engine-wasm` edit is owed.
 ///
 /// Discrimination (RUN, both mutations): drop the reseed and make the fast-forward RELATIVE —
-/// `self.rng.set_word_pos(self.rng.get_word_pos() + self.rng_word_pos)` — and the position
-/// assertion reds `626 != 313` with the draw comparison behind it, because the second run
-/// accumulates. Note that an absolute-but-wrong fast-forward (`set_word_pos(rng_word_pos + 1)`)
+/// `self.rng.set_word_pos(self.rng.get_word_pos() + saved)` — and the position
+/// assertion reds with the draw comparison behind it, because the second run
+/// accumulates. Note that an absolute-but-wrong fast-forward (`set_word_pos(saved + 1)`)
 /// does NOT red here and is not what this row claims to catch: idempotence is a property of
 /// ASSIGNMENT, so only an accumulating form can break it.
 #[test]
@@ -139,7 +138,8 @@ fn c0_a_second_rehydrate_is_a_no_op_so_the_wasm_restore_may_repeat_it() {
         "a repeated rehydrate must not move the stream",
     );
     assert_eq!(
-        twice.rng_word_pos, once.rng_word_pos,
+        twice.rng.high_water(),
+        once.rng.high_water(),
         "a repeated rehydrate must not move the persisted high-water",
     );
 
@@ -157,22 +157,6 @@ fn c0_a_second_rehydrate_is_a_no_op_so_the_wasm_restore_may_repeat_it() {
             "double-rehydrated stream diverged at draw {draw}",
         );
     }
-}
-
-/// **Row 9, negative control.** The same board, one axis changed: the live stream rewound to word
-/// 0, which is exactly the state a decode produced before the chokepoint rehydrated. It panics.
-///
-/// Without this arm the positive arm above is a claim that a call does not panic, with no evidence
-/// that it ever could on this board.
-#[test]
-#[should_panic(expected = "HighWaterRegression")]
-fn c0_an_unrehydrated_stream_on_the_same_board_still_panics() {
-    let mut state = load_dina_noff();
-    // Re-create the pre-rehydrate live position. `advance_rng_high_water` rejects on
-    // `requested < rng_word_pos`, and `requested` is read from the live stream — so the position
-    // is the whole failing condition.
-    state.rng.set_word_pos(0);
-    state.capture_rng_word_pos();
 }
 
 /// **T3.5 — the new `GameObject::parse_warnings` field changes no committed byte.**

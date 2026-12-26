@@ -7,6 +7,7 @@
 //! positive control that a prompt is reachable inside the dealer, and V7 covers a
 //! board with none.
 
+use engine::game::object_reads::Reader;
 use std::collections::HashMap;
 
 use engine::database::card_db::CardDatabase;
@@ -209,8 +210,10 @@ fn jace_game(db: &CardDatabase, shared: bool, pile_len: usize) -> (GameRunner, O
     let jace = sc.add_real_card(P0, "Jace, Memory Adept", Zone::Battlefield, db);
     let mut runner = start(sc, P0);
     let object = runner.state_mut().objects.get_mut(&jace).expect("jace");
-    object.loyalty = Some(7);
-    object.counters.insert(CounterType::Loyalty, 7);
+    object.set_loyalty(Some(7));
+    object
+        .counters_mut(Reader::Outside)
+        .insert(CounterType::Loyalty, 7);
     (runner, jace)
 }
 

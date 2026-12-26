@@ -26,6 +26,7 @@
 //! GameRunner::activate + CR 602 announce/pay/resolve) and asserts measured
 //! state deltas, never AST shape.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::types::counter::CounterType;
 use engine::types::mana::{ManaType, ManaUnit};
@@ -76,7 +77,11 @@ fn counters(runner: &GameRunner, id: ObjectId) -> u32 {
         .state()
         .objects
         .get(&id)
-        .and_then(|o| o.counters.get(&CounterType::Plus1Plus1).copied())
+        .and_then(|o| {
+            o.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+        })
         .unwrap_or(0)
 }
 

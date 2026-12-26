@@ -2,6 +2,7 @@
 //! the +1/+1 counter rider uses the prevented event's recipient.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::ability::{ShieldKind, TargetFilter, TargetRef};
 use engine::types::actions::GameAction;
@@ -31,6 +32,10 @@ fn vigor_thirty_blockers_complete_prevention_riders_and_reach_next_turn() {
         .add_creature(P0, "Protected attacker", 4, 4)
         .with_plus_counters(28)
         .id();
+    let other_attacker = scenario
+        .add_creature(P0, "Other protected attacker", 4, 4)
+        .id();
+    let other_blocker = scenario.add_creature(P1, "Other blocker", 3, 5).id();
     let blockers: Vec<_> = (0..30)
         .map(|index| {
             scenario
@@ -42,7 +47,10 @@ fn vigor_thirty_blockers_complete_prevention_riders_and_reach_next_turn() {
     let initial_turn = runner.state().turn_number;
     runner.advance_to_combat();
     runner
-        .declare_attackers(&[(attacker, AttackTarget::Player(P1))])
+        .declare_attackers(&[
+            (attacker, AttackTarget::Player(P1)),
+            (other_attacker, AttackTarget::Player(P1)),
+        ])
         .expect("declare protected attacker");
     for _ in 0..8 {
         if matches!(
@@ -64,6 +72,7 @@ fn vigor_thirty_blockers_complete_prevention_riders_and_reach_next_turn() {
             &blockers
                 .iter()
                 .map(|&blocker| (blocker, attacker))
+                .chain([(other_blocker, other_attacker)])
                 .collect::<Vec<_>>(),
         )
         .expect("all thirty creatures block the attacker");
@@ -104,8 +113,8 @@ fn vigor_thirty_blockers_complete_prevention_riders_and_reach_next_turn() {
         .act(assignment)
         .expect("deal the assigned combat damage");
 
-    // CR 510.2 + CR 615.5: all thirty blockers deal simultaneously; each
-    // prevention rider completes immediately using that event's recipient.
+    // CR 510.2 + CR 615.5: all blockers deal simultaneously. Vigor's
+    // single shield runs once for each damaged creature, using its own total.
     let prevented: Vec<_> = result
         .events
         .iter()
@@ -118,8 +127,8 @@ fn vigor_thirty_blockers_complete_prevention_riders_and_reach_next_turn() {
         !prevented.is_empty(),
         "combat damage was actually prevented"
     );
-    assert_eq!(prevented.iter().sum::<u32>(), 60);
-    let counters: Vec<_> = result
+    assert_eq!(prevented.iter().sum::<u32>(), 63);
+    let mut counters: Vec<_> = result
         .events
         .iter()
         .filter_map(|event| match event {
@@ -132,19 +141,20 @@ fn vigor_thirty_blockers_complete_prevention_riders_and_reach_next_turn() {
             _ => None,
         })
         .collect();
-    assert_eq!(counters.len(), 30);
-    assert!(counters
-        .iter()
-        .all(|(id, count)| *id == attacker && *count == 2));
+    counters.sort_by_key(|(id, _)| id.0);
+    assert_eq!(counters, vec![(attacker, 60), (other_attacker, 3)]);
     assert_eq!(
-        runner.state().objects[&attacker].counters[&CounterType::Plus1Plus1],
+        runner.state().objects[&attacker].counters(Reader::Outside)[&CounterType::Plus1Plus1],
         88
     );
     assert_eq!(
-        runner.state().objects[&vigor].counters[&CounterType::Plus1Plus1],
+        runner.state().objects[&vigor].counters(Reader::Outside)[&CounterType::Plus1Plus1],
         2
     );
-    assert_eq!(runner.state().objects[&attacker].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&attacker].damage_marked(Reader::Outside),
+        0
+    );
     assert!(
         runner.state().resolution_stack.is_empty(),
         "completed riders must not leave false paused drains"
@@ -171,11 +181,11 @@ fn vigor_thirty_blockers_complete_prevention_riders_and_reach_next_turn() {
     ));
     assert!(runner.state().resolution_stack.is_empty());
     assert_eq!(
-        runner.state().objects[&attacker].counters[&CounterType::Plus1Plus1],
+        runner.state().objects[&attacker].counters(Reader::Outside)[&CounterType::Plus1Plus1],
         88
     );
     assert_eq!(
-        runner.state().objects[&vigor].counters[&CounterType::Plus1Plus1],
+        runner.state().objects[&vigor].counters(Reader::Outside)[&CounterType::Plus1Plus1],
         2
     );
 }

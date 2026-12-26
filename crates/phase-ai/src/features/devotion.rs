@@ -335,7 +335,7 @@ fn collect_devotion_colors_in_effect(effect: &Effect, out: &mut Vec<DevotionColo
 /// Enumerated without a wildcard so a new `ManaProduction` variant forces this
 /// devotion scan to be reconsidered. `Fixed` / `Mixed` produce a statically
 /// sized bundle and carry no dynamic count.
-fn mana_production_count(
+pub(crate) fn mana_production_count(
     production: &engine::types::ability::ManaProduction,
 ) -> Option<&QuantityExpr> {
     use engine::types::ability::ManaProduction as MP;
@@ -436,7 +436,7 @@ fn continuous_modification_quantity(
         | CM::AddStaticMode { .. }
         | CM::GrantStaticAbility { .. }
         | CM::SwitchPowerToughness
-        | CM::AssignDamageFromToughness
+        | CM::AssignDamageFrom { .. }
         | CM::AssignDamageAsThoughUnblocked
         | CM::AssignNoCombatDamage
         | CM::ChangeController

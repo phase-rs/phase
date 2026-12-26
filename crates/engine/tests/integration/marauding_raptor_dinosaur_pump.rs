@@ -13,6 +13,7 @@
 
 use engine::database::CardDatabase;
 use engine::game::game_object::AttachTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
@@ -75,14 +76,14 @@ fn raptor_pumps_when_a_surviving_dinosaur_enters() {
     // Reach guard: the trigger really dealt 2 damage to the Dinosaur
     // (CR 120.3: damage is marked, not subtracted from base power).
     assert_eq!(
-        runner.state().objects[&dino].damage_marked,
+        runner.state().objects[&dino].damage_marked(Reader::Outside),
         2,
         "Raptor's 2 damage must be marked on the entering Dinosaur"
     );
     assert_eq!(runner.state().objects[&dino].zone, Zone::Battlefield);
     // The rider: +2/+0 until end of turn. 2 base -> 4 effective power.
     assert_eq!(
-        runner.state().objects[&raptor].power,
+        runner.state().objects[&raptor].power(Reader::Outside),
         Some(4),
         "a Dinosaur took the damage, so Marauding Raptor must be +2/+0"
     );
@@ -114,12 +115,12 @@ fn raptor_does_not_pump_for_a_non_dinosaur() {
 
     // Reach guard: the trigger really fired â€” the Dragon took the 2 damage too.
     assert_eq!(
-        runner.state().objects[&dragon].damage_marked,
+        runner.state().objects[&dragon].damage_marked(Reader::Outside),
         2,
         "the Dragon must take the same 2 damage the Dinosaur case deals"
     );
     assert_eq!(
-        runner.state().objects[&raptor].power,
+        runner.state().objects[&raptor].power(Reader::Outside),
         Some(2),
         "a non-Dinosaur took the damage, so no pump"
     );
@@ -192,15 +193,18 @@ fn raptor_does_not_pump_when_the_damage_to_the_dinosaur_is_prevented() {
     assert!(
         events.iter().any(|e| matches!(
             e,
-            GameEvent::DamagePrevented { source_id, target: TargetRef::Object(target), amount: 2 }
+            GameEvent::DamagePrevented { source_id, target: TargetRef::Object(target), amount: 2, .. }
                 if *source_id == raptor && *target == dino
         )),
         "the Raptor's 2 damage to the Dinosaur must be prevented, got {events:?}"
     );
     assert_eq!(runner.state().objects[&dino].zone, Zone::Battlefield);
-    assert_eq!(runner.state().objects[&dino].damage_marked, 0);
     assert_eq!(
-        runner.state().objects[&raptor].power,
+        runner.state().objects[&dino].damage_marked(Reader::Outside),
+        0
+    );
+    assert_eq!(
+        runner.state().objects[&raptor].power(Reader::Outside),
         Some(2),
         "no damage was dealt to the Dinosaur, so Marauding Raptor must not be pumped"
     );
@@ -221,14 +225,17 @@ fn raptor_pumps_when_the_damage_to_the_dinosaur_is_partially_prevented() {
     assert!(
         events.iter().any(|e| matches!(
             e,
-            GameEvent::DamagePrevented { source_id, target: TargetRef::Object(target), amount: 1 }
+            GameEvent::DamagePrevented { source_id, target: TargetRef::Object(target), amount: 1, .. }
                 if *source_id == raptor && *target == dino
         )),
         "Temple Altisaur must prevent all but 1 of the Raptor's damage, got {events:?}"
     );
-    assert_eq!(runner.state().objects[&dino].damage_marked, 1);
     assert_eq!(
-        runner.state().objects[&raptor].power,
+        runner.state().objects[&dino].damage_marked(Reader::Outside),
+        1
+    );
+    assert_eq!(
+        runner.state().objects[&raptor].power(Reader::Outside),
         Some(4),
         "the Dinosaur was still dealt 1 damage, so Marauding Raptor must be +2/+0"
     );
@@ -313,12 +320,12 @@ fn raptor_does_not_pump_when_the_damage_is_redirected_to_a_player() {
     assert_eq!(runner.life(P1), p1_life - 2);
     assert_eq!(runner.state().objects[&dino].zone, Zone::Battlefield);
     assert_eq!(
-        runner.state().objects[&dino].damage_marked,
+        runner.state().objects[&dino].damage_marked(Reader::Outside),
         0,
         "the redirected damage never reached the Dinosaur"
     );
     assert_eq!(
-        runner.state().objects[&raptor].power,
+        runner.state().objects[&raptor].power(Reader::Outside),
         Some(2),
         "no Dinosaur was dealt damage this way, so Marauding Raptor must not be pumped"
     );
@@ -342,9 +349,12 @@ fn raptor_does_not_pump_when_the_damage_is_redirected_to_a_non_dinosaur() {
 
     // Reach guard: the redirected 2 damage killed the 2/2 Bears.
     assert_eq!(runner.state().objects[&bears].zone, Zone::Graveyard);
-    assert_eq!(runner.state().objects[&dino].damage_marked, 0);
     assert_eq!(
-        runner.state().objects[&raptor].power,
+        runner.state().objects[&dino].damage_marked(Reader::Outside),
+        0
+    );
+    assert_eq!(
+        runner.state().objects[&raptor].power(Reader::Outside),
         Some(2),
         "a non-Dinosaur was dealt the damage, so Marauding Raptor must not be pumped"
     );
@@ -369,14 +379,17 @@ fn raptor_pumps_when_the_damage_is_redirected_onto_a_dinosaur() {
     let opposing_dino = opposing_dino.expect("P1's Dinosaur is on the battlefield");
 
     assert_eq!(runner.state().objects[&dragon].zone, Zone::Battlefield);
-    assert_eq!(runner.state().objects[&dragon].damage_marked, 0);
     assert_eq!(
-        runner.state().objects[&opposing_dino].damage_marked,
+        runner.state().objects[&dragon].damage_marked(Reader::Outside),
+        0
+    );
+    assert_eq!(
+        runner.state().objects[&opposing_dino].damage_marked(Reader::Outside),
         2,
         "the Raptor's 2 damage must be redirected onto P1's Dinosaur"
     );
     assert_eq!(
-        runner.state().objects[&raptor].power,
+        runner.state().objects[&raptor].power(Reader::Outside),
         Some(4),
         "a Dinosaur was dealt damage this way, so Marauding Raptor must be +2/+0"
     );
@@ -462,7 +475,7 @@ fn raptor_does_not_count_a_prevention_riders_reflected_damage() {
     ));
     assert!(events.iter().any(|event| matches!(
         event,
-        GameEvent::DamagePrevented { source_id, target: TargetRef::Player(P1), amount: 2 }
+        GameEvent::DamagePrevented { source_id, target: TargetRef::Player(P1), amount: 2, .. }
             if *source_id == raptor
     )));
     let dealt: Vec<_> = events
@@ -481,11 +494,17 @@ fn raptor_does_not_count_a_prevention_riders_reflected_damage() {
     let hand = &runner.state().players[P1.0 as usize].hand;
     assert_eq!(hand.len(), 2);
     assert!(hand.contains(&island) && hand.contains(&mountain));
-    assert_eq!(runner.state().objects[&dinosaur].damage_marked, 2);
-    assert_eq!(runner.state().objects[&entrant].zone, Zone::Battlefield);
-    assert_eq!(runner.state().objects[&entrant].damage_marked, 0);
     assert_eq!(
-        runner.state().objects[&raptor].power,
+        runner.state().objects[&dinosaur].damage_marked(Reader::Outside),
+        2
+    );
+    assert_eq!(runner.state().objects[&entrant].zone, Zone::Battlefield);
+    assert_eq!(
+        runner.state().objects[&entrant].damage_marked(Reader::Outside),
+        0
+    );
+    assert_eq!(
+        runner.state().objects[&raptor].power(Reader::Outside),
         Some(2),
         "damage dealt by New Way Forward must not pump Marauding Raptor"
     );
@@ -551,7 +570,10 @@ fn cast_dinosaur_through_ordering_choice(
         "the Dinosaur's controller orders the replacements"
     );
     // Reach guard: the pause is before any damage was dealt.
-    assert_eq!(runner.state().objects[&dino].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&dino].damage_marked(Reader::Outside),
+        0
+    );
     let pick = if first_is_furnace { furnace } else { shield_id };
     let index = candidates
         .iter()
@@ -596,9 +618,12 @@ fn raptor_pumps_after_a_replacement_ordering_choice_furnace_first() {
         )),
         "the resumed damage must deal 1 to the Dinosaur, got {events:?}"
     );
-    assert_eq!(runner.state().objects[&dino].damage_marked, 1);
     assert_eq!(
-        runner.state().objects[&raptor].power,
+        runner.state().objects[&dino].damage_marked(Reader::Outside),
+        1
+    );
+    assert_eq!(
+        runner.state().objects[&raptor].power(Reader::Outside),
         Some(4),
         "the Dinosaur was dealt damage this way, so Marauding Raptor must be +2/+0"
     );
@@ -615,9 +640,12 @@ fn raptor_pumps_after_a_replacement_ordering_choice_shield_first() {
     let (runner, raptor, dino, _) =
         cast_dinosaur_through_ordering_choice(db, "Temple Altisaur", false);
 
-    assert_eq!(runner.state().objects[&dino].damage_marked, 2);
     assert_eq!(
-        runner.state().objects[&raptor].power,
+        runner.state().objects[&dino].damage_marked(Reader::Outside),
+        2
+    );
+    assert_eq!(
+        runner.state().objects[&raptor].power(Reader::Outside),
         Some(4),
         "the Dinosaur was dealt damage this way, so Marauding Raptor must be +2/+0"
     );
@@ -646,9 +674,12 @@ fn raptor_does_not_pump_after_a_replacement_ordering_choice_prevents_all() {
         )),
         "the resumed damage to the Dinosaur must be prevented, got {events:?}"
     );
-    assert_eq!(runner.state().objects[&dino].damage_marked, 0);
     assert_eq!(
-        runner.state().objects[&raptor].power,
+        runner.state().objects[&dino].damage_marked(Reader::Outside),
+        0
+    );
+    assert_eq!(
+        runner.state().objects[&raptor].power(Reader::Outside),
         Some(2),
         "no Dinosaur was dealt damage this way, so Marauding Raptor must not be pumped"
     );
@@ -714,7 +745,10 @@ fn raptor_pumps_when_lifelink_pauses_on_replacement_choice_after_damage_is_dealt
     );
     // Reach guard: the 2 damage to the Dinosaur was ALREADY dealt before the
     // lifelink life-gain replacement paused.
-    assert_eq!(runner.state().objects[&dino].damage_marked, 2);
+    assert_eq!(
+        runner.state().objects[&dino].damage_marked(Reader::Outside),
+        2
+    );
     assert!(
         events.iter().any(|e| matches!(
             e,
@@ -733,9 +767,12 @@ fn raptor_pumps_when_lifelink_pauses_on_replacement_choice_after_damage_is_dealt
     drain_stack_collecting_events(&mut runner, &mut events);
 
     assert_eq!(runner.life(P0), 28, "2 lifelink * 2 * 2 = 8 life gained");
-    assert_eq!(runner.state().objects[&dino].damage_marked, 2);
     assert_eq!(
-        runner.state().objects[&raptor].power,
+        runner.state().objects[&dino].damage_marked(Reader::Outside),
+        2
+    );
+    assert_eq!(
+        runner.state().objects[&raptor].power(Reader::Outside),
         Some(4),
         "a Dinosaur was dealt damage before the lifelink pause, so Marauding Raptor must be +2/+0"
     );
@@ -841,8 +878,14 @@ fn raptor_replacement_ordering_with_harms_way_redirected_to_player_does_not_pump
             if *source_id == raptor && *player == P1
     )));
     assert_eq!(runner.life(P1), 16);
-    assert_eq!(runner.state().objects[&dino].damage_marked, 0);
-    assert_eq!(runner.state().objects[&raptor].power, Some(2));
+    assert_eq!(
+        runner.state().objects[&dino].damage_marked(Reader::Outside),
+        0
+    );
+    assert_eq!(
+        runner.state().objects[&raptor].power(Reader::Outside),
+        Some(2)
+    );
 }
 
 #[test]
@@ -859,9 +902,18 @@ fn raptor_replacement_ordering_with_harms_way_redirected_onto_dinosaur_pumps() {
     );
     let opposing_dino = opposing_dino.expect("P1's Dinosaur is on the battlefield");
 
-    assert_eq!(runner.state().objects[&dragon].damage_marked, 0);
-    assert_eq!(runner.state().objects[&opposing_dino].damage_marked, 4);
-    assert_eq!(runner.state().objects[&raptor].power, Some(4));
+    assert_eq!(
+        runner.state().objects[&dragon].damage_marked(Reader::Outside),
+        0
+    );
+    assert_eq!(
+        runner.state().objects[&opposing_dino].damage_marked(Reader::Outside),
+        4
+    );
+    assert_eq!(
+        runner.state().objects[&raptor].power(Reader::Outside),
+        Some(4)
+    );
 }
 
 /// CR 701.14a + CR 120.10 + CR 616.1: When `Effect::Fight` (The Last Agni Kai)
@@ -1156,7 +1208,7 @@ fn raptor_damage_ownership_incinerate_regeneration_controls() {
     let skeletons = &runner.state().objects[&skeletons];
     assert_eq!(skeletons.zone, Zone::Battlefield);
     assert!(skeletons.tapped);
-    assert_eq!(skeletons.damage_marked, 0);
+    assert_eq!(skeletons.damage_marked(Reader::Outside), 0);
 
     let (runner, events, [spell, skeletons, ..]) = resolve_reflection_spell(false, true);
     assert_eq!(
@@ -1176,7 +1228,10 @@ fn raptor_damage_ownership_hell_to_pay_excess_controls() {
         damage_receipts(&events),
         [(way, TargetRef::Object(victim), 2, 1)]
     );
-    assert_eq!(runner.state().objects[&original].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&original].damage_marked(Reader::Outside),
+        0
+    );
     assert_eq!(runner.state().objects[&island].zone, Zone::Hand);
     assert_eq!(runner.state().objects[&mountain].zone, Zone::Hand);
     assert!(!runner
@@ -1398,12 +1453,21 @@ fn raptor_damage_ownership_furnace_reflection_survives_save_resume() {
     );
     assert!(events.iter().any(|event| matches!(
         event,
-        GameEvent::DamagePrevented { source_id, target: TargetRef::Player(P1), amount: 2 }
+        GameEvent::DamagePrevented { source_id, target: TargetRef::Player(P1), amount: 2, .. }
             if *source_id == raptor
     )));
-    assert_eq!(runner.state().objects[&dinosaur].damage_marked, 4);
-    assert_eq!(runner.state().objects[&entrant].damage_marked, 0);
-    assert_eq!(runner.state().objects[&raptor].power, Some(2));
+    assert_eq!(
+        runner.state().objects[&dinosaur].damage_marked(Reader::Outside),
+        4
+    );
+    assert_eq!(
+        runner.state().objects[&entrant].damage_marked(Reader::Outside),
+        0
+    );
+    assert_eq!(
+        runner.state().objects[&raptor].power(Reader::Outside),
+        Some(2)
+    );
     assert_eq!(runner.state().objects[&island].zone, Zone::Hand);
     assert_eq!(runner.state().objects[&mountain].zone, Zone::Hand);
 }

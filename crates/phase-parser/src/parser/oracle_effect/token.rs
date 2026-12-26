@@ -425,14 +425,11 @@ fn split_token_except_clause<'a>(
     let mut extra_keywords = Vec::new();
     let mut additional_modifications = Vec::new();
     match super::become_copy_except::parse_except_clause(&except_lower, card_name, ctx) {
-        Some((_, modifications)) => {
-            for modification in modifications {
-                match modification {
-                    ContinuousModification::AddKeyword { keyword } => extra_keywords.push(keyword),
-                    other => additional_modifications.push(other),
-                }
-            }
-        }
+        Some((_, modifications)) => push_token_copy_exceptions(
+            modifications,
+            &mut extra_keywords,
+            &mut additional_modifications,
+        ),
         // A clause that is *only* a literal name override (no other recognised
         // body) still yields the rename — don't discard it.
         None if name_override.is_none() => return (head, Vec::new(), Vec::new()),
@@ -443,6 +440,22 @@ fn split_token_except_clause<'a>(
         additional_modifications.push(ContinuousModification::SetName { name });
     }
     (head, extra_keywords, additional_modifications)
+}
+
+/// CR 707.9a: route a token copy's exceptions into the two fields
+/// `Effect::CopyTokenOf` keeps for them: keyword grants in `extra_keywords`,
+/// everything else in `additional_modifications`.
+pub(super) fn push_token_copy_exceptions(
+    modifications: Vec<ContinuousModification>,
+    extra_keywords: &mut Vec<Keyword>,
+    additional_modifications: &mut Vec<ContinuousModification>,
+) {
+    for modification in modifications {
+        match modification {
+            ContinuousModification::AddKeyword { keyword } => extra_keywords.push(keyword),
+            other => additional_modifications.push(other),
+        }
+    }
 }
 
 /// CR 201.5c + CR 707.9b: peel a literal `"<possessive> name is <X>"`
@@ -2122,7 +2135,6 @@ fn known_named_token_identity(
         "map" => "Map",
         "powerstone" => "Powerstone",
         "junk" => "Junk",
-        "shard" => "Shard",
         "gold" => "Gold",
         "lander" => "Lander",
         "mutagen" => "Mutagen",
@@ -5186,6 +5198,62 @@ mod tests {
             assert_eq!(name, descriptor);
             assert_eq!(types, expected);
         }
+    }
+
+    /// CR 111.10e: Shard tokens fall through to `known_registry_token_identity`
+    /// (`known-tokens.toml`) rather than the inline artifact match, so both
+    /// direct identity lookup and end-to-end token clause parsing (Niko, Light
+    /// of Hope, Niko Aris, Niko, Spark of Victory, and source-less unique-body
+    /// fallback) emit Enchantment — Shard rather than Artifact — Shard.
+    #[test]
+    fn shard_token_clause_parses_as_enchantment() {
+        for source in [
+            None,
+            Some("Niko, Light of Hope"),
+            Some("Niko Aris"),
+            Some("Niko, Spark of Victory"),
+        ] {
+            let (identity_name, identity_types) = known_named_token_identity("Shard", source)
+                .expect("Shard must resolve via registry");
+            assert_eq!(identity_name, "Shard");
+            assert_eq!(
+                identity_types,
+                vec!["Enchantment".to_string(), "Shard".to_string()],
+                "CR 111.10e: Shard must resolve as Enchantment — Shard for source {source:?}"
+            );
+        }
+
+        let clause = "Create two Shard tokens.";
+        let effect = try_parse_token(&clause.to_lowercase(), clause, &mut ParseContext::default())
+            .expect("Shard token clause must parse");
+        let Effect::Token { name, types, .. } = effect else {
+            panic!("expected Effect::Token, got {effect:?}");
+        };
+        assert_eq!(name, "Shard");
+        assert_eq!(types, vec!["Enchantment".to_string(), "Shard".to_string()]);
+
+        let spark_clause =
+            "Create X Shard tokens, where X is the number of other creatures you control.";
+        let mut spark_ctx = ParseContext {
+            card_name: Some("Niko, Spark of Victory".to_string()),
+            ..ParseContext::default()
+        };
+        let spark_effect =
+            try_parse_token(&spark_clause.to_lowercase(), spark_clause, &mut spark_ctx)
+                .expect("Niko, Spark of Victory Shard token clause must parse");
+        let Effect::Token {
+            name: spark_name,
+            types: spark_types,
+            ..
+        } = spark_effect
+        else {
+            panic!("expected Effect::Token, got {spark_effect:?}");
+        };
+        assert_eq!(spark_name, "Shard");
+        assert_eq!(
+            spark_types,
+            vec!["Enchantment".to_string(), "Shard".to_string()]
+        );
     }
 }
 

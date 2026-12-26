@@ -539,7 +539,10 @@ fn a_life_only_ward_opens_no_mana_window() {
     let plains = board.lands[0];
     let selection = payer_land_selection(&board.runner, plains);
     let prompt = board.runner.state().waiting_for.clone();
-    let refused = board.runner.act(GameAction::TapLandForMana { selection });
+    let refused = board.runner.act(GameAction::TapLandForMana {
+        selection,
+        payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+    });
     assert!(
         matches!(
             &refused,
@@ -606,7 +609,10 @@ fn a_compound_ward_with_a_mana_leg_keeps_its_mana_window() {
     let selection = payer_land_selection(&board.runner, first);
     board
         .runner
-        .act(GameAction::TapLandForMana { selection })
+        .act(GameAction::TapLandForMana {
+            selection,
+            payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+        })
         .expect("CR 605.3a: a mana ability may be activated when an effect asks for mana");
     assert!(board.runner.state().objects[&first].tapped);
     let life_before = life_of(&board.runner, P1);

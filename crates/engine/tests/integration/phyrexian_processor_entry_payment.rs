@@ -4,6 +4,7 @@
 //! Matrix rows V1b/V2/V2b/V2c/V2d/V3–V8 (plan-r3). Every test drives the
 //! production cast/entry path and asserts the required prompt unconditionally.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario};
 use engine::types::ability::{
     AbilityDefinition, AbilityKind, ChosenAttribute, Effect, QuantityExpr, QuantityModification,
@@ -295,7 +296,13 @@ fn opponent_processors_keep_independent_latches() {
     let tokens = battlefield_tokens(&runner);
     assert_eq!(tokens.len(), 1, "one Minion token for A");
     let token = runner.state().objects.get(&tokens[0]).unwrap();
-    assert_eq!((token.power, token.toughness), (Some(3), Some(3)));
+    assert_eq!(
+        (
+            token.power(Reader::Outside),
+            token.toughness(Reader::Outside)
+        ),
+        (Some(3), Some(3))
+    );
 
     roll_to_p1_precombat_main(&mut runner);
     add_mana_for(&mut runner, P1, ManaType::Colorless, 8);
@@ -319,7 +326,7 @@ fn opponent_processors_keep_independent_latches() {
         .iter()
         .map(|id| {
             let o = runner.state().objects.get(id).unwrap();
-            (o.power, o.toughness)
+            (o.power(Reader::Outside), o.toughness(Reader::Outside))
         })
         .collect();
     pts.sort();
@@ -401,7 +408,10 @@ fn clone_copying_minion_pays_on_the_copy() {
         .expect("Minion answers");
     runner.advance_until_stack_empty();
     let obj = runner.state().objects.get(&minion).unwrap();
-    assert_eq!((obj.power, obj.toughness), (Some(3), Some(3)));
+    assert_eq!(
+        (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+        (Some(3), Some(3))
+    );
 
     // Clone: accept the copy, choose Minion, then the copied payment parks.
     let outcome = runner.cast(clone).resolve();
@@ -441,11 +451,23 @@ fn clone_copying_minion_pays_on_the_copy() {
     let clone_obj = runner.state().objects.get(&clone).unwrap();
     assert_eq!(clone_obj.zone, Zone::Battlefield);
     assert_eq!(clone_obj.name, "Minion of the Wastes");
-    assert_eq!((clone_obj.power, clone_obj.toughness), (Some(7), Some(7)));
+    assert_eq!(
+        (
+            clone_obj.power(Reader::Outside),
+            clone_obj.toughness(Reader::Outside)
+        ),
+        (Some(7), Some(7))
+    );
     assert_eq!(chosen_number_of(&runner, clone), Some(7));
     assert_eq!(chosen_number_of(&runner, minion), Some(3));
     let minion_obj = runner.state().objects.get(&minion).unwrap();
-    assert_eq!((minion_obj.power, minion_obj.toughness), (Some(3), Some(3)));
+    assert_eq!(
+        (
+            minion_obj.power(Reader::Outside),
+            minion_obj.toughness(Reader::Outside)
+        ),
+        (Some(3), Some(3))
+    );
 }
 
 /// V2c (liminal): an Embalm Vizier token copying Minion of the Wastes routes
@@ -573,11 +595,17 @@ fn embalm_token_copying_minion_completes_exactly_once() {
     assert_eq!(tokens.len(), 1, "the Embalm token entered");
     let token = runner.state().objects.get(&tokens[0]).unwrap();
     assert_eq!(token.name, "Minion of the Wastes");
-    assert_eq!((token.power, token.toughness), (Some(3), Some(3)));
+    assert_eq!(
+        (
+            token.power(Reader::Outside),
+            token.toughness(Reader::Outside)
+        ),
+        (Some(3), Some(3))
+    );
     assert_eq!(chosen_number_of(&runner, tokens[0]), Some(3));
     let orig = runner.state().objects.get(&minion).unwrap();
     assert_eq!(
-        (orig.power, orig.toughness),
+        (orig.power(Reader::Outside), orig.toughness(Reader::Outside)),
         (Some(5), Some(5)),
         "original untouched"
     );
@@ -1156,7 +1184,13 @@ fn processor_activation_mints_remembered_token() {
     let tokens = battlefield_tokens(&runner);
     assert_eq!(tokens.len(), 1, "one Minion token minted");
     let token = runner.state().objects.get(&tokens[0]).unwrap();
-    assert_eq!((token.power, token.toughness), (Some(6), Some(6)));
+    assert_eq!(
+        (
+            token.power(Reader::Outside),
+            token.toughness(Reader::Outside)
+        ),
+        (Some(6), Some(6))
+    );
     assert!(
         token.name.contains("Minion"),
         "token is the Phyrexian Minion, got {}",
@@ -1200,7 +1234,10 @@ fn zero_payment_mints_zero_zero_token() {
     assert_eq!(tokens.len(), 1, "0/0 token survived via the anthem");
     let token = runner.state().objects.get(&tokens[0]).unwrap();
     assert_eq!(
-        (token.power, token.toughness),
+        (
+            token.power(Reader::Outside),
+            token.toughness(Reader::Outside)
+        ),
         (Some(1), Some(1)),
         "0/0 base + anthem"
     );
@@ -1284,7 +1321,7 @@ fn minion_entry_sets_power_toughness() {
     let obj = runner.state().objects.get(&minion).unwrap();
     assert_eq!(obj.zone, Zone::Battlefield);
     assert_eq!(
-        (obj.power, obj.toughness),
+        (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
         (Some(11), Some(11)),
         "CDA reads the latch"
     );
@@ -1401,7 +1438,7 @@ fn nameless_cap_clamps_prompt_and_rejects_overcap() {
     let obj = runner.state().objects.get(&nameless).unwrap();
     assert_eq!(obj.zone, Zone::Battlefield);
     assert_eq!(
-        (obj.power, obj.toughness),
+        (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
         (Some(3), Some(3)),
         "CDA reads the capped latch"
     );
@@ -1511,9 +1548,10 @@ fn payment_first_skips_life_conditioned_counter() {
     let obj = runner.state().objects.get(&proc).unwrap();
     assert_eq!(obj.zone, Zone::Battlefield);
     assert!(
-        !obj.counters.contains_key(&CounterType::Plus1Plus1),
+        !obj.counters(Reader::Outside)
+            .contains_key(&CounterType::Plus1Plus1),
         "counter skipped after the flip, got {:?}",
-        obj.counters
+        obj.counters(Reader::Outside)
     );
     assert!(
         matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
@@ -1565,7 +1603,7 @@ fn counter_first_applies_then_payment_parks() {
     let obj = runner.state().objects.get(&proc).unwrap();
     assert_eq!(obj.zone, Zone::Battlefield);
     assert_eq!(
-        obj.counters.get(&CounterType::Plus1Plus1),
+        obj.counters(Reader::Outside).get(&CounterType::Plus1Plus1),
         Some(&1),
         "counter applied before the flip"
     );
@@ -1637,7 +1675,13 @@ fn cant_lose_life_auto_commits_without_prompt() {
     let tokens = battlefield_tokens(&runner);
     assert_eq!(tokens.len(), 1);
     let token = runner.state().objects.get(&tokens[0]).unwrap();
-    assert_eq!((token.power, token.toughness), (Some(1), Some(1)));
+    assert_eq!(
+        (
+            token.power(Reader::Outside),
+            token.toughness(Reader::Outside)
+        ),
+        (Some(1), Some(1))
+    );
 }
 
 /// B1 (round 2): Anointed Procession doubles the Embalm Vizier token; EACH
@@ -1776,7 +1820,10 @@ fn procession_doubled_embalm_tokens_each_pay_for_minion() {
         let token = runner.state().objects.get(id).unwrap();
         assert_eq!(token.name, "Minion of the Wastes");
         assert_eq!(
-            (token.power, token.toughness),
+            (
+                token.power(Reader::Outside),
+                token.toughness(Reader::Outside)
+            ),
             (Some(*amount as i32), Some(*amount as i32)),
             "token P/T reads its own latch"
         );
@@ -1784,7 +1831,7 @@ fn procession_doubled_embalm_tokens_each_pay_for_minion() {
     }
     let orig = runner.state().objects.get(&minion).unwrap();
     assert_eq!(
-        (orig.power, orig.toughness),
+        (orig.power(Reader::Outside), orig.toughness(Reader::Outside)),
         (Some(5), Some(5)),
         "original untouched"
     );
@@ -1904,7 +1951,10 @@ fn kicked_rite_copies_each_pay_their_own_entry() {
         let token = runner.state().objects.get(id).unwrap();
         assert_eq!(token.name, "Minion of the Wastes");
         assert_eq!(
-            (token.power, token.toughness),
+            (
+                token.power(Reader::Outside),
+                token.toughness(Reader::Outside)
+            ),
             (Some(*amount as i32), Some(*amount as i32)),
             "token P/T reads its own latch"
         );
@@ -1915,7 +1965,7 @@ fn kicked_rite_copies_each_pay_their_own_entry() {
     assert_eq!(seen, vec![1, 1, 2, 2, 3], "the paid distribution");
     let orig = runner.state().objects.get(&minion).unwrap();
     assert_eq!(
-        (orig.power, orig.toughness),
+        (orig.power(Reader::Outside), orig.toughness(Reader::Outside)),
         (Some(5), Some(5)),
         "original untouched"
     );
@@ -1963,7 +2013,7 @@ fn unkicked_rite_nameless_cap_zero_auto_commits_token_entry() {
     let orig = runner.state().objects.get(&nameless).unwrap();
     assert_eq!(orig.zone, Zone::Battlefield);
     assert_eq!(
-        (orig.power, orig.toughness),
+        (orig.power(Reader::Outside), orig.toughness(Reader::Outside)),
         (Some(1), Some(1)),
         "0/0 base + anthem"
     );
@@ -1992,7 +2042,10 @@ fn unkicked_rite_nameless_cap_zero_auto_commits_token_entry() {
     let token = runner.state().objects.get(&tokens[0]).unwrap();
     assert_eq!(token.name, "Nameless Race");
     assert_eq!(
-        (token.power, token.toughness),
+        (
+            token.power(Reader::Outside),
+            token.toughness(Reader::Outside)
+        ),
         (Some(1), Some(1)),
         "0/0 base + anthem"
     );
@@ -2004,7 +2057,10 @@ fn unkicked_rite_nameless_cap_zero_auto_commits_token_entry() {
     // The original is untouched and still on the battlefield.
     let orig = runner.state().objects.get(&nameless).unwrap();
     assert_eq!(orig.zone, Zone::Battlefield);
-    assert_eq!((orig.power, orig.toughness), (Some(1), Some(1)));
+    assert_eq!(
+        (orig.power(Reader::Outside), orig.toughness(Reader::Outside)),
+        (Some(1), Some(1))
+    );
     assert_eq!(chosen_number_of(&runner, nameless), Some(0));
 }
 
@@ -2111,7 +2167,7 @@ fn rite_copying_minion_replays_its_payment_latch() {
     let live = runner.state().objects.get(&token_id).unwrap();
     assert_eq!(live.zone, Zone::Battlefield);
     assert_eq!(
-        (live.power, live.toughness),
+        (live.power(Reader::Outside), live.toughness(Reader::Outside)),
         (Some(7), Some(7)),
         "live token P/T reads its own latch"
     );
@@ -2140,7 +2196,10 @@ fn rite_copying_minion_replays_its_payment_latch() {
         "replay reinstalls the latch"
     );
     assert_eq!(
-        (replayed.power, replayed.toughness),
+        (
+            replayed.power(Reader::Outside),
+            replayed.toughness(Reader::Outside)
+        ),
         (Some(7), Some(7)),
         "replayed P/T reads the reinstalled latch"
     );
@@ -2340,7 +2399,7 @@ fn ordinary_spec_birth_records_no_choices() {
     let token_id = tokens[0];
     let live = runner.state().objects.get(&token_id).unwrap();
     assert_eq!(
-        (live.power, live.toughness),
+        (live.power(Reader::Outside), live.toughness(Reader::Outside)),
         (Some(7), Some(7)),
         "live P/T reads the Processor latch"
     );
@@ -2361,7 +2420,10 @@ fn ordinary_spec_birth_records_no_choices() {
     engine::game::layers::flush_layers(&mut replay);
     let replayed = replay.objects.get(&token_id).unwrap();
     assert_eq!(
-        (replayed.power, replayed.toughness),
+        (
+            replayed.power(Reader::Outside),
+            replayed.toughness(Reader::Outside)
+        ),
         (Some(7), Some(7)),
         "replayed P/T equals live P/T"
     );
@@ -2488,7 +2550,7 @@ fn kicked_rite_replay_keeps_each_latch_on_its_own_token() {
         );
         let live = runner.state().objects.get(id).unwrap();
         assert_eq!(
-            (live.power, live.toughness),
+            (live.power(Reader::Outside), live.toughness(Reader::Outside)),
             (Some(*amount as i32), Some(*amount as i32)),
             "live token {id:?} P/T reads its own latch"
         );
@@ -2521,7 +2583,10 @@ fn kicked_rite_replay_keeps_each_latch_on_its_own_token() {
             "replayed token {id:?} keeps its own latch"
         );
         assert_eq!(
-            (replayed.power, replayed.toughness),
+            (
+                replayed.power(Reader::Outside),
+                replayed.toughness(Reader::Outside)
+            ),
             (Some(*amount as i32), Some(*amount as i32)),
             "replayed token {id:?} P/T reads its own latch"
         );
@@ -2535,7 +2600,13 @@ fn kicked_rite_replay_keeps_each_latch_on_its_own_token() {
         vec![ChosenAttribute::Number(5)],
         "replay does not touch the unrelated original"
     );
-    assert_eq!((clone_orig.power, clone_orig.toughness), (Some(5), Some(5)));
+    assert_eq!(
+        (
+            clone_orig.power(Reader::Outside),
+            clone_orig.toughness(Reader::Outside)
+        ),
+        (Some(5), Some(5))
+    );
 }
 
 /// Determined-0 (token-side): an unkicked Rite copying Nameless Race at cap 0
@@ -2596,7 +2667,7 @@ fn nameless_determined_zero_token_replays_number_zero() {
     let token_id = tokens[0];
     let live = runner.state().objects.get(&token_id).unwrap();
     assert_eq!(
-        (live.power, live.toughness),
+        (live.power(Reader::Outside), live.toughness(Reader::Outside)),
         (Some(1), Some(1)),
         "live 0/0 base + anthem"
     );
@@ -2625,7 +2696,10 @@ fn nameless_determined_zero_token_replays_number_zero() {
         "replay reinstalls the determined-0 latch (absent would be [])"
     );
     assert_eq!(
-        (replayed.power, replayed.toughness),
+        (
+            replayed.power(Reader::Outside),
+            replayed.toughness(Reader::Outside)
+        ),
         (Some(1), Some(1)),
         "replayed 0/0 base + anthem"
     );
@@ -2671,7 +2745,7 @@ fn saw_in_half_minion_copies_each_pay_for_entry() {
     assert_eq!(runner.life(P0), 15);
     let orig = runner.state().objects.get(&minion).unwrap();
     assert_eq!(
-        (orig.power, orig.toughness),
+        (orig.power(Reader::Outside), orig.toughness(Reader::Outside)),
         (Some(5), Some(5)),
         "original Minion reads its own latch"
     );
@@ -2738,7 +2812,10 @@ fn saw_in_half_minion_copies_each_pay_for_entry() {
         let token = runner.state().objects.get(id).unwrap();
         assert_eq!(token.name, "Minion of the Wastes");
         assert_eq!(
-            (token.power, token.toughness),
+            (
+                token.power(Reader::Outside),
+                token.toughness(Reader::Outside)
+            ),
             (Some(3), Some(3)),
             "token {id:?} reads the Saw halving, not its payment (CR 707.9d)"
         );
@@ -2804,7 +2881,7 @@ fn saw_in_half_nameless_cap_clamps_each_copy() {
     assert_eq!(runner.life(P0), 17);
     let orig = runner.state().objects.get(&nameless).unwrap();
     assert_eq!(
-        (orig.power, orig.toughness),
+        (orig.power(Reader::Outside), orig.toughness(Reader::Outside)),
         (Some(3), Some(3)),
         "original Nameless reads its own latch"
     );
@@ -2876,7 +2953,10 @@ fn saw_in_half_nameless_cap_clamps_each_copy() {
         let token = runner.state().objects.get(id).unwrap();
         assert_eq!(token.name, "Nameless Race");
         assert_eq!(
-            (token.power, token.toughness),
+            (
+                token.power(Reader::Outside),
+                token.toughness(Reader::Outside)
+            ),
             (Some(2), Some(2)),
             "token {id:?} reads the Saw halving, not its payment (CR 707.9d)"
         );
@@ -2935,7 +3015,7 @@ fn saw_in_half_nameless_cap_zero_auto_commits() {
     let orig = runner.state().objects.get(&nameless).unwrap();
     assert_eq!(orig.zone, Zone::Battlefield);
     assert_eq!(
-        (orig.power, orig.toughness),
+        (orig.power(Reader::Outside), orig.toughness(Reader::Outside)),
         (Some(1), Some(1)),
         "0/0 base + anthem"
     );
@@ -2968,7 +3048,10 @@ fn saw_in_half_nameless_cap_zero_auto_commits() {
         let token = runner.state().objects.get(id).unwrap();
         assert_eq!(token.name, "Nameless Race");
         assert_eq!(
-            (token.power, token.toughness),
+            (
+                token.power(Reader::Outside),
+                token.toughness(Reader::Outside)
+            ),
             (Some(2), Some(2)),
             "1/1 Saw-halved base + anthem"
         );
@@ -3038,7 +3121,7 @@ fn saw_in_half_humiliated_minion_copies_pay_nothing() {
     runner.advance_until_stack_empty();
     let orig = runner.state().objects.get(&minion).unwrap();
     assert_eq!(
-        (orig.power, orig.toughness),
+        (orig.power(Reader::Outside), orig.toughness(Reader::Outside)),
         (Some(1), Some(1)),
         "Humility makes the original a 1/1"
     );
@@ -3085,7 +3168,10 @@ fn saw_in_half_humiliated_minion_copies_pay_nothing() {
         let token = runner.state().objects.get(id).unwrap();
         assert_eq!(token.name, "Minion of the Wastes");
         assert_eq!(
-            (token.power, token.toughness),
+            (
+                token.power(Reader::Outside),
+                token.toughness(Reader::Outside)
+            ),
             (Some(1), Some(1)),
             "token {id:?} is 1/1 under Humility"
         );

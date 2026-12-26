@@ -18,6 +18,7 @@
 
 use engine::game::ability_utils::build_resolved_from_def;
 use engine::game::effects::resolve_ability_chain;
+use engine::game::object_reads::Reader;
 use engine::game::zones::create_object;
 use engine::parser::oracle_effect::parse_effect_chain;
 use engine::types::ability::{
@@ -64,8 +65,8 @@ fn spawn_creature(
     );
     let obj = state.objects.get_mut(&id).unwrap();
     obj.card_types.core_types = vec![CoreType::Creature];
-    obj.power = Some(1);
-    obj.toughness = Some(toughness);
+    obj.set_power(Some(1));
+    obj.set_toughness(Some(toughness));
     id
 }
 
@@ -145,7 +146,8 @@ fn volcanic_eruption_damages_each_creature_and_player_by_mountains_destroyed() {
     assert_eq!(state.objects[&m2].zone, Zone::Graveyard);
     // CR 120.3: each creature and each player took exactly that count.
     assert_eq!(
-        state.objects[&bystander].damage_marked, 2,
+        state.objects[&bystander].damage_marked(Reader::Outside),
+        2,
         "bystander creature must take damage == Mountains put into a graveyard this way"
     );
     assert_eq!(

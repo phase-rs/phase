@@ -14,6 +14,7 @@
 //! then no longer set the basis (CR 611.3b). Everything else is the live reading.
 
 use crate::game::game_object::GameObject;
+use crate::game::object_reads::Reader;
 use crate::game::static_abilities::{
     carrier_static_applies, check_static_ability, functioning_static_carriers, StaticCheckContext,
 };
@@ -93,9 +94,11 @@ fn lethal_damage_threshold_after(
     obj: &GameObject,
     departed: &[ObjectId],
 ) -> u32 {
+    // CR 120.6: toughness is the default lethal-damage threshold.
+    // CR 613.11: a rule-changing effect such as Zilortha's measures it by power.
     let characteristic = match lethal_damage_basis_after(state, obj.id, departed) {
-        LethalDamageBasis::Toughness => obj.toughness,
-        LethalDamageBasis::Power => obj.power,
+        LethalDamageBasis::Toughness => obj.toughness(Reader::Rule),
+        LethalDamageBasis::Power => obj.power(Reader::Rule),
     };
     characteristic.unwrap_or(0).max(0) as u32
 }
@@ -137,7 +140,8 @@ pub fn is_destroyed_by_lethal_damage(
     dealt_deathtouch_damage: bool,
     departed: &[ObjectId],
 ) -> bool {
-    obj.toughness.is_some_and(|toughness| toughness > 0)
+    obj.toughness(Reader::Rule)
+        .is_some_and(|toughness| toughness > 0)
         && (dealt_deathtouch_damage || is_lethal_damage_after(state, obj, marked, departed))
         && !obj.has_keyword(&Keyword::Indestructible)
 }
@@ -181,7 +185,8 @@ pub fn combat_lethal_damage_remaining(
     lethal_damage_still_owed(
         state,
         obj,
-        obj.damage_marked.saturating_add(assigned.from_other),
+        obj.damage_marked(Reader::Keyword)
+            .saturating_add(assigned.from_other),
         source_has_deathtouch,
         &[],
     )
@@ -390,12 +395,16 @@ mod tests {
             0,
             "deathtouch never raises the requirement above the ordinary 0"
         );
-        state.objects.get_mut(&mine).unwrap().power = Some(-1);
+        state.objects.get_mut(&mine).unwrap().set_power(Some(-1));
         assert_eq!(lethal_damage_threshold(&state, &state.objects[&mine]), 0);
-        state.objects.get_mut(&mine).unwrap().power = Some(5);
+        state.objects.get_mut(&mine).unwrap().set_power(Some(5));
         assert_eq!(lethal_damage_threshold(&state, &state.objects[&mine]), 5);
         assert_eq!(lethal_damage_threshold(&state, &state.objects[&theirs]), 4);
-        state.objects.get_mut(&theirs).unwrap().toughness = Some(0);
+        state
+            .objects
+            .get_mut(&theirs)
+            .unwrap()
+            .set_toughness(Some(0));
         assert_eq!(lethal_damage_threshold(&state, &state.objects[&theirs]), 0);
     }
 

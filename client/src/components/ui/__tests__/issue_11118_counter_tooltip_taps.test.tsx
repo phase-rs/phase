@@ -121,14 +121,13 @@ function renderExiledCard(legalActionsByObject: Record<string, GameAction[]>) {
     }),
     derived: { counter_display: { [String(EXILED_ID)]: { pills: [{ counter: "time", count: 3 }] } } },
   };
-  const dispatch = vi.fn(async () => []);
+  const dispatch = vi.mocked(dispatchAction).mockClear();
   useGameStore.setState({
     gameState,
     waitingFor: gameState.waiting_for,
     legalActions: [],
     legalActionsByObject,
     spellCosts: {},
-    dispatch,
     gameMode: "ai",
   });
   render(<ZoneViewer zone="exile" playerId={0} onClose={vi.fn()} />);

@@ -2,6 +2,7 @@
 //! targets only Zada, copy that spell for each other creature you control that
 //! the spell could target, with each copy targeting a different creature.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::types::game_state::WaitingFor;
 use engine::types::mana::{ManaType, ManaUnit};
@@ -56,17 +57,17 @@ fn zada_copies_giant_growth_onto_each_other_legal_creature() {
     let elf_b_pt = state.objects.get(&elf_b).unwrap();
 
     assert_eq!(
-        zada_pt.power,
+        zada_pt.power(Reader::Outside),
         Some(6),
         "Zada should be pumped by original spell"
     );
     assert_eq!(
-        elf_a_pt.power,
+        elf_a_pt.power(Reader::Outside),
         Some(4),
         "Elf A should be pumped by a Zada copy"
     );
     assert_eq!(
-        elf_b_pt.power,
+        elf_b_pt.power(Reader::Outside),
         Some(4),
         "Elf B should be pumped by a Zada copy"
     );

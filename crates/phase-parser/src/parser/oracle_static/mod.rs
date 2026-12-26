@@ -51,10 +51,10 @@ mod prelude {
         AbilityCost, AbilityDefinition, AbilityKind, AbilityTag, ActivationRestriction,
         AttachmentKind, BasicLandType, CardPlayMode, ChosenSubtypeKind, ColorChangeMode,
         CombatRelation, CombatRelationSubject, Comparator, ContinuousModification, ControllerRef,
-        CostCategory, CountScope, FilterProp, ObjectScope, ParsedCondition, PlayerFilter,
-        PlayerRelation, PtStat, PtValueScope, QuantityExpr, QuantityRef, RoundingMode,
-        SharedQuality, SharedQualityRelation, StaticCondition, StaticDefinition, TargetFilter,
-        TypeFilter, TypedFilter,
+        CostCategory, CountScope, DamageAssignmentBasis, FilterProp, ObjectScope, ParsedCondition,
+        PlayerFilter, PlayerRelation, PtStat, PtValueScope, QuantityExpr, QuantityRef,
+        RoundingMode, SharedQuality, SharedQualityRelation, StaticCondition, StaticDefinition,
+        TargetFilter, TypeFilter, TypedFilter,
     };
     pub(super) use crate::types::card_type::{
         noncreature_subtype_set, CoreType, SubtypeSet, Supertype,
@@ -104,10 +104,13 @@ pub(crate) use shared::parse_commander_subject_filter_prefix;
 pub(crate) use shared::peel_color_quality_prefix;
 pub(crate) use shared::{add_property, properties_allow_only_battlefield};
 
-pub(crate) use dispatch::is_lethal_damage_determined_by_power_static;
 pub(crate) use dispatch::is_speed_unlock_sentence;
+pub(crate) use dispatch::parse_damage_prevention_disabled_static;
 pub(crate) use dispatch::parse_may_look_at_face_down_filter;
 pub(crate) use dispatch::try_parse_counts_as_named_static;
+pub(crate) use dispatch::{
+    is_global_damage_result_static, is_lethal_damage_determined_by_power_static,
+};
 use dispatch::{parse_static_line_inner, InvertedAsLongAs};
 pub(crate) use keyword_grant::is_nth_qualified_spell_flash_permission;
 pub(crate) use loyalty::parse_activate_as_instant_permission_body;
@@ -117,6 +120,7 @@ pub(crate) use restriction::is_control_players_during_own_library_search;
 pub(crate) use restriction::is_graveyard_cast_permission_lead;
 pub(crate) use restriction::parse_legend_rule_exemption;
 pub(crate) use restriction::try_parse_exclusive_own_cast_permission;
+pub(crate) use restriction::try_parse_parenthesized_own_cast_zone_rule;
 
 mod support {
     pub(super) use super::anthem::{
@@ -155,7 +159,7 @@ mod support {
     pub(super) use super::shared::*;
     pub(super) use super::static_helpers::*;
     pub(super) use super::type_change::{
-        parse_additive_type_clause_modifications,
+        parse_additive_type_clause, parse_additive_type_clause_modifications,
         parse_bare_becomes_type_replacement_modifications,
         parse_becomes_type_addition_modifications, parse_enchanted_is_type,
     };
@@ -191,6 +195,7 @@ pub(crate) use mana_transform::{
 pub(crate) use restriction::parse_cant_be_activated_exemption_in_text;
 pub(crate) use restriction::parse_passive_cant_be_cast_spell_filter;
 pub(crate) use restriction::try_parse_top_of_library_cast_permission;
+pub(crate) use same_is_true::is_compound_owned_card_type_static;
 pub(crate) use shared::canonicalize_anchor_label;
 pub(crate) use shared::parse_activated_abilities_cant_be_activated;
 pub(crate) use shared::parse_block_object_filter;

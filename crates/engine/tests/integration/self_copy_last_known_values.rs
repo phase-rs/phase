@@ -12,6 +12,7 @@
 
 use engine::game::effects::{become_copy, resolve_effect, token_copy};
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::zones::{create_object, move_to_zone};
@@ -48,8 +49,8 @@ fn creature(state: &mut GameState, card_id: u64, name: &str, power: i32) -> Obje
     );
     let object = state.objects.get_mut(&id).unwrap();
     object.base_name = name.to_string();
-    object.base_power = Some(power);
-    object.base_toughness = Some(power);
+    object.set_copiable_base_power(Some(power));
+    object.set_copiable_base_toughness(Some(power));
     object.base_card_types = CardType {
         supertypes: vec![],
         core_types: vec![CoreType::Creature],
@@ -346,8 +347,14 @@ fn polyraptor_dealt_lethal_damage_still_creates_its_copy() {
         .filter(|object| object.is_token && object.name == "Polyraptor")
         .collect();
     assert_eq!(copies.len(), 1);
-    assert_eq!((copies[0].power, copies[0].toughness), (Some(5), Some(5)));
-    assert_eq!(copies[0].damage_marked, 0);
+    assert_eq!(
+        (
+            copies[0].power(Reader::Outside),
+            copies[0].toughness(Reader::Outside)
+        ),
+        (Some(5), Some(5))
+    );
+    assert_eq!(copies[0].damage_marked(Reader::Outside), 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -454,7 +461,13 @@ fn assert_embalmed_sacred_cat(state: &GameState) {
     };
     let token = &state.objects[&token];
     assert_eq!(token.name, "Sacred Cat");
-    assert_eq!((token.power, token.toughness), (Some(1), Some(1)));
+    assert_eq!(
+        (
+            token.power(Reader::Outside),
+            token.toughness(Reader::Outside)
+        ),
+        (Some(1), Some(1))
+    );
     assert!(token.card_types.subtypes.iter().any(|s| s == "Zombie"));
     assert!(token.card_types.subtypes.iter().any(|s| s == "Cat"));
     assert_eq!(token.color, vec![ManaColor::White]);
@@ -585,7 +598,13 @@ fn encore_card_that_left_exile_still_copies_its_printed_values() {
         .collect();
     assert_eq!(adepts.len(), 1, "tokens: {:?}", token_names(runner.state()));
     let token = &runner.state().objects[&adepts[0]];
-    assert_eq!((token.power, token.toughness), (Some(3), Some(4)));
+    assert_eq!(
+        (
+            token.power(Reader::Outside),
+            token.toughness(Reader::Outside)
+        ),
+        (Some(3), Some(4))
+    );
     assert!(token.has_keyword(&Keyword::Haste));
 }
 
@@ -709,7 +728,7 @@ fn flood_attacks(token: bool) -> (GameRunner, ObjectId, ObjectId, ObjectId) {
 
 fn flood_counters(state: &GameState, id: ObjectId) -> u32 {
     state.objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .iter()
         .filter(|(kind, _)| format!("{kind:?}").contains("lood"))
         .map(|(_, n)| *n)

@@ -76,7 +76,6 @@ fn cast_in(
     let mut committed = runner.cast(spell).commit();
     let state = committed.state_mut();
     state.rng_seed = seed;
-    state.rng_word_pos = 0;
     state.rng = GameRng::seed_from_u64(seed);
     let mut events = Vec::new();
     for _ in 0..4 {
@@ -396,7 +395,7 @@ fn a_row_local_publication_survives_a_choice_and_does_not_replace_the_next_dies_
             engine::types::ability::ThisWayCause::Exiled
         );
         let origin = state.tracked_set_member_origins[&set][&member];
-        assert_eq!(origin.departed_from, Zone::Battlefield);
+        assert_eq!(origin.departed_from, Some(Zone::Battlefield));
         assert_eq!(origin.departure_incarnation + 1, arrival);
     }
 

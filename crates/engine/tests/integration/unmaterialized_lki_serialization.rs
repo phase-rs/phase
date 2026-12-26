@@ -101,7 +101,7 @@ fn dies_lki_trigger_restoration_keeps_game_state_serializable() {
         .objects
         .get_mut(&dying)
         .expect("dying source exists")
-        .damage_marked = 99;
+        .set_damage_marked(99);
     let mut events = Vec::new();
     engine::game::sba::check_state_based_actions(runner.state_mut(), &mut events);
     process_triggers(runner.state_mut(), &events);
@@ -158,7 +158,7 @@ fn legacy_zone_change_trigger_records_restore_before_client_serialization() {
         .objects
         .get_mut(&dying)
         .expect("dying source exists")
-        .damage_marked = 99;
+        .set_damage_marked(99);
     let mut events = Vec::new();
     engine::game::sba::check_state_based_actions(runner.state_mut(), &mut events);
     process_triggers(runner.state_mut(), &events);
@@ -327,7 +327,7 @@ fn legacy_ceased_token_trigger_payloads_restore_after_trigger_is_stacked() {
         .objects
         .get_mut(&dying)
         .expect("token source exists")
-        .damage_marked = 99;
+        .set_damage_marked(99);
     let mut events = Vec::new();
     engine::game::sba::check_state_based_actions(runner.state_mut(), &mut events);
     process_triggers(runner.state_mut(), &events);

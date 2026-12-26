@@ -16,6 +16,7 @@
 //! compositions of supported parsed definitions, not fabricated card text.
 
 use engine::game::ability_utils::validate_targets_in_chain;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{
@@ -283,7 +284,7 @@ fn resolve_fight_copy(board: FightCopy) -> ([u32; 3], [u32; 3]) {
         objects,
         ..
     } = board;
-    let before = objects.map(|o| runner.state().objects[&o].damage_marked);
+    let before = objects.map(|o| runner.state().objects[&o].damage_marked(Reader::Outside));
     for _ in 0..16 {
         if !runner.state().stack.iter().any(|e| e.id == copy_id) {
             break;
@@ -292,7 +293,7 @@ fn resolve_fight_copy(board: FightCopy) -> ([u32; 3], [u32; 3]) {
             .act(GameAction::PassPriority)
             .expect("resolve the copy");
     }
-    let after = objects.map(|o| runner.state().objects[&o].damage_marked);
+    let after = objects.map(|o| runner.state().objects[&o].damage_marked(Reader::Outside));
     (before, after)
 }
 
@@ -735,9 +736,9 @@ fn implicit_ally_board(shroud: bool, printed: bool) -> ([u32; 2], [u32; 2], bool
         engine::game::layers::evaluate_layers(r.state_mut());
         assert!(r.state().objects[&a].has_keyword(&Keyword::Shroud), "reach");
     }
-    let before = [a, b].map(|o| r.state().objects[&o].damage_marked);
+    let before = [a, b].map(|o| r.state().objects[&o].damage_marked(Reader::Outside));
     resolve_one(&mut r, spell);
-    let after = [a, b].map(|o| r.state().objects[&o].damage_marked);
+    let after = [a, b].map(|o| r.state().objects[&o].damage_marked(Reader::Outside));
     (before, after, r.state().objects[&a].tapped)
 }
 

@@ -195,9 +195,14 @@ impl<'a> CardRoles<'a> {
 /// The ladder groups the reasons above the base floor by tier, highest first, and shows
 /// each combo once, at the highest tier that holds it. A card rule keeps every pair it
 /// counted, because they count toward its `observed`. A combo floor lists only the
-/// combos no earlier reason shows, and a floor left with none is not a step's reason. So
-/// a pair that both a card rule and a combo floor at the estimated tier count is under
-/// both reasons in `why`, and under the card rule alone in the first step.
+/// combos no earlier reason shows, and a floor left with none is not a step's reason.
+/// Mass land denial floors to B5, above the B4 combo floor, so a land-denial pair is
+/// listed under the mass-land-denial card rule; a combo floor at a lower step shows only
+/// the pairs no higher step already shows.
+///
+/// Card rules are not deduplicated against each other: a Permanent Fast Mana card is
+/// also a Game Changer, so it is listed, and cut, under both rules (see
+/// `card_rule_reason`).
 ///
 /// Cuts are sufficient per step: once a step's cuts and those of every step above it are
 /// done, the deck lands on that step's `lands_on`. One reason's cuts need not clear it on
@@ -336,6 +341,12 @@ fn combo_identity(combo: &ComboMatch) -> [&str; 2] {
 
 /// A fired card rule as a reason: the cards and combo pairs it counted, the most the
 /// tier below allows, and the fewest removals that clear it.
+///
+/// Each reason states the minimal cut that clears its own rule from the deck as it is.
+/// Permanent Fast Mana cards are also Game Changers and are deliberately NOT
+/// deduplicated out of the Game Changers rule: removing them would understate that
+/// rule's `observed`, and one Permanent Fast Mana cut lowers both axes at once. The
+/// ladder may therefore list the same card under both rules at one step.
 fn card_rule_reason(
     check: &BracketCheck,
     card_readings: &BTreeMap<BracketAxis, AxisReading>,

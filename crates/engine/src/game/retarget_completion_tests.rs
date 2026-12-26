@@ -4,6 +4,7 @@
 //! force over every complete pick vector, each judged by
 //! `engine::validate_retarget_submission`.
 
+use crate::game::object_reads::Reader;
 use std::collections::BTreeSet;
 
 use super::*;
@@ -365,7 +366,7 @@ fn counters_on_chain_root_falls_back_to_the_combined_search() {
             .objects
             .get_mut(&a)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, counters);
         let mut r = copy_walk_board(r, spell, &[a, mv0], twincast);
         // Staged carrier: the cast latches `chain_root_targets` on the root
@@ -595,7 +596,7 @@ fn counters_on_chain_root_read_at_the_root_needs_no_staging() {
             .objects
             .get_mut(&a)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, counters);
         let r = copy_walk_board(r, spell, &[a, mv0], twincast);
         let state = r.state();

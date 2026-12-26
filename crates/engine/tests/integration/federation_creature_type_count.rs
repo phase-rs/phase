@@ -28,11 +28,12 @@
 //!  * Dropping the Case 1 multiplicity carry in `fold_cast_copy_of_card_defs`
 //!    makes Infinite Diversity / Mnemonic Deluge offer a single copy.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{Effect, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
-use engine::types::game_state::{CastPaymentMode, CopyChoiceMode, StackEntryKind, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 use engine::types::mana::parse_mtgjson_mana_cost;
@@ -146,7 +147,7 @@ fn run_sarek(creatures: &[&[&str]]) -> SarekRun {
             .iter()
             .map(|id| {
                 state.objects[id]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Plus1Plus1)
                     .copied()
                     .unwrap_or(0)
@@ -397,10 +398,9 @@ fn mnemonic_deluge_targeted_copies_resume_with_independent_choices_and_targets()
     for target in [Some(P0), None, Some(P1)] {
         answer_copy_choice(&mut runner, bolt, target.is_some());
         if let Some(target) = target {
-            let WaitingFor::CopyRetarget {
+            let WaitingFor::TargetSelection {
                 player,
-                mode,
-                current_slot,
+                selection,
                 target_slots,
                 ..
             } = &runner.state().waiting_for
@@ -411,11 +411,10 @@ fn mnemonic_deluge_targeted_copies_resume_with_independent_choices_and_targets()
                 );
             };
             assert_eq!(*player, P0);
-            assert_eq!(*mode, Some(CopyChoiceMode::Announce));
-            assert_eq!(*current_slot, 0);
+            assert_eq!(selection.current_slot, 0);
             assert_eq!(target_slots.len(), 1);
             assert!(target_slots[0]
-                .legal_alternatives
+                .legal_targets
                 .contains(&TargetRef::Player(target)));
             runner
                 .act(GameAction::ChooseTarget {

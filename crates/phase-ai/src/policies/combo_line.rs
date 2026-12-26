@@ -68,7 +68,7 @@ impl TacticalPolicy for ComboLinePolicy {
     }
 
     fn verdict(&self, ctx: &PolicyContext<'_>) -> PolicyVerdict {
-        // `quick_state_hash` is a lossy 64-bit digest; `ProjectionKey` accepts the
+        // `cached_position_hash` is a lossy 64-bit digest; `ProjectionKey` accepts the
         // same exposure, while turn and active-player fields narrow it.
         let reachable =
             ctx.context
@@ -408,7 +408,7 @@ mod tests {
 
     #[test]
     fn reachable_lines_memo_holds_one_entry_per_state_and_isolates_turns() {
-        use crate::planner::quick_state_hash;
+        use crate::planner::cached_position_hash;
 
         let policy = ComboLinePolicy::new();
         let state = make_state();
@@ -439,7 +439,10 @@ mod tests {
 
         let mut changed_state = state.clone();
         changed_state.next_object_id += 1;
-        assert_ne!(quick_state_hash(&state), quick_state_hash(&changed_state));
+        assert_ne!(
+            cached_position_hash(&state),
+            cached_position_hash(&changed_state)
+        );
         let changed_ctx = make_context(&changed_state, &candidate, &decision, &config, &context);
         policy.verdict(&changed_ctx);
         assert_eq!(

@@ -16,6 +16,7 @@
 //! controller, P1 — is the damaged player whose damage redirects to itself.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::game_state::WaitingFor;
@@ -136,7 +137,7 @@ fn veteran_bodyguard_untapped_protects_controller_from_unblocked_damage() {
     // CR 614.9: the redirected damage is DEALT to the Bodyguard, not prevented.
     // Revert guard for Branch 2's redirect check — without it this is 0.
     assert_eq!(
-        runner.state().objects[&bodyguard].damage_marked,
+        runner.state().objects[&bodyguard].damage_marked(Reader::Outside),
         3,
         "the unblocked attacker's 3 damage must be redirected onto the untapped Veteran Bodyguard"
     );
@@ -185,7 +186,7 @@ fn veteran_bodyguard_tapped_does_not_redirect_unblocked_damage() {
          Bodyguard being untapped and must NOT fire while it is tapped (CR 604.2)"
     );
     assert_eq!(
-        runner.state().objects[&bodyguard].damage_marked,
+        runner.state().objects[&bodyguard].damage_marked(Reader::Outside),
         0,
         "no damage may be redirected to the tapped Veteran Bodyguard"
     );
@@ -253,7 +254,7 @@ fn veteran_bodyguard_untapped_does_not_redirect_blocked_trample_damage() {
          it and the damage is dealt to P1 normally (CR 510.1c + CR 702.19b)"
     );
     assert_eq!(
-        runner.state().objects[&bodyguard].damage_marked,
+        runner.state().objects[&bodyguard].damage_marked(Reader::Outside),
         0,
         "the untapped Bodyguard must take NO damage from the blocked trampler — its \
          shield only covers unblocked creatures"

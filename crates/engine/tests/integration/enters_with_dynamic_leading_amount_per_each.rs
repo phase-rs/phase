@@ -56,6 +56,7 @@
 //! (verbatim Oracle text).
 
 use engine::game::coverage::card_face_gaps;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::parser::oracle_ir::diagnostic::OracleDiagnostic;
 use engine::parser::parse_oracle_text;
@@ -627,7 +628,7 @@ fn fixed_amount_per_each_with_a_further_conjunct_places_its_counters() {
     outcome.assert_zone(&[hellion], Zone::Battlefield);
     assert_eq!(
         runner.state().objects[&hellion]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&5)
     );
@@ -663,7 +664,7 @@ fn dynamic_base_plus_additional_for_each_places_base_and_bonus() {
     outcome.assert_zone(&[hellion], Zone::Battlefield);
     assert_eq!(
         runner.state().objects[&hellion]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&6)
     );

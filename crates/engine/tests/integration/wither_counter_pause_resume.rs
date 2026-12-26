@@ -47,6 +47,7 @@
 use crate::support::shared_card_db as load_db;
 use engine::database::card_db::CardDatabase;
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, Outcome, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
@@ -129,7 +130,7 @@ fn counter_count(runner: &GameRunner, id: ObjectId, kind: &CounterType) -> u32 {
         .state()
         .objects
         .get(&id)
-        .and_then(|obj| obj.counters.get(kind).copied())
+        .and_then(|obj| obj.counters(Reader::Outside).get(kind).copied())
         .unwrap_or(0)
 }
 
@@ -465,7 +466,7 @@ fn combat_wither_with_inapplicable_doubling_applies_constrictor_only() {
         "CR 704.5h: the check after combat damage consumed the inline leg's deathtouch record"
     );
     assert_eq!(
-        runner.state().objects[&colossus].damage_marked,
+        runner.state().objects[&colossus].damage_marked(Reader::Outside),
         0,
         "CR 120.3d: wither damage is never marked"
     );
@@ -557,7 +558,7 @@ fn combat_wither_doubling_plus_constrictor_lands_three() {
         "reach-guard: CR 120.1 must record the combat leg exactly once"
     );
     assert_eq!(
-        runner.state().objects[&colossus].damage_marked,
+        runner.state().objects[&colossus].damage_marked(Reader::Outside),
         0,
         "CR 120.3d: wither damage is never marked"
     );
@@ -712,7 +713,7 @@ fn constrictor_only_auto_applies_with_remainder_inline() {
         "CR 704.5h: the check after combat damage consumed the leg's deathtouch record"
     );
     assert_eq!(
-        runner.state().objects[&colossus].damage_marked,
+        runner.state().objects[&colossus].damage_marked(Reader::Outside),
         0,
         "CR 120.3d: wither damage is never marked"
     );
@@ -799,7 +800,7 @@ fn puncture_blast_single_target_pause_resumes() {
         "no deathtouch source, no flag — paired with the record guard proving the leg ran"
     );
     assert_eq!(
-        runner.state().objects[&victim].damage_marked,
+        runner.state().objects[&victim].damage_marked(Reader::Outside),
         0,
         "CR 120.3d: wither damage is never marked"
     );
@@ -900,7 +901,7 @@ fn village_pillagers_etb_each_leg_pauses_and_resumes() {
             "CR 704.5h: the check after the resume consumed victim {name}'s deathtouch record"
         );
         assert_eq!(
-            runner.state().objects[&victim].damage_marked,
+            runner.state().objects[&victim].damage_marked(Reader::Outside),
             0,
             "CR 120.3d: wither damage is never marked ({name})"
         );
@@ -1110,10 +1111,18 @@ fn animate_gideon(runner: &mut GameRunner, gideon: ObjectId) {
         "CR 205.1b: Gideon must remain a planeswalker, got {:?}",
         obj.card_types.core_types
     );
-    assert_eq!(obj.power, Some(4), "animated Gideon must be 4/4");
-    assert_eq!(obj.toughness, Some(4), "animated Gideon must be 4/4");
     assert_eq!(
-        obj.loyalty,
+        obj.power(Reader::Outside),
+        Some(4),
+        "animated Gideon must be 4/4"
+    );
+    assert_eq!(
+        obj.toughness(Reader::Outside),
+        Some(4),
+        "animated Gideon must be 4/4"
+    );
+    assert_eq!(
+        obj.loyalty(Reader::Outside),
         Some(3),
         "the [0] costs no loyalty: Gideon must still sit at three"
     );
@@ -1204,7 +1213,7 @@ fn gideon_wither_inline_records_no_excess() {
     );
     // CR 120.3c: planeswalker damage removes loyalty (3 -> 1).
     assert_eq!(
-        runner.state().objects[&gideon].loyalty,
+        runner.state().objects[&gideon].loyalty(Reader::Outside),
         Some(1),
         "the 2 damage must leave Gideon at one loyalty"
     );
@@ -1408,7 +1417,7 @@ fn combat_wither_under_doubling_season_is_not_doubled() {
         "reach-guard: CR 120.1 must record the combat leg exactly once"
     );
     assert_eq!(
-        runner.state().objects[&colossus].damage_marked,
+        runner.state().objects[&colossus].damage_marked(Reader::Outside),
         0,
         "CR 120.3d: wither damage is never marked"
     );
@@ -1476,7 +1485,7 @@ fn effect_wither_under_doubling_season_still_doubles() {
         "reach-guard: CR 120.1 must record the leg exactly once"
     );
     assert_eq!(
-        runner.state().objects[&victim].damage_marked,
+        runner.state().objects[&victim].damage_marked(Reader::Outside),
         0,
         "CR 120.3d: wither damage is never marked"
     );
@@ -1531,7 +1540,7 @@ fn loyalty_cost_under_doubling_season_is_not_doubled() {
             "{label}: the activation must settle to priority, got {:?}",
             runner.state().waiting_for
         );
-        let loyalty = runner.state().objects[&gideon].loyalty;
+        let loyalty = runner.state().objects[&gideon].loyalty(Reader::Outside);
         assert!(
             loyalty.is_some_and(|l| l > 3),
             "{label} reach-guard: the [+1] must resolve and raise loyalty, got {loyalty:?}"
@@ -1593,7 +1602,7 @@ fn loyalty_cost_under_doubling_season_and_vorinclex_compounds_to_seven() {
         runner.state().stack.is_empty(),
         "the stack must be empty after the activation"
     );
-    let loyalty = runner.state().objects[&gideon].loyalty;
+    let loyalty = runner.state().objects[&gideon].loyalty(Reader::Outside);
     assert!(
         loyalty.is_some_and(|l| l > 3),
         "reach-guard: the [+1] must resolve and raise loyalty, got {loyalty:?}"
@@ -1730,11 +1739,11 @@ fn saga_lore_turn_based_action_is_not_doubled() {
                 .state()
                 .objects
                 .get(&saga)
-                .and_then(|o| o.counters.get(&CounterType::Lore).copied())
+                .and_then(|o| o.counters(Reader::Outside).get(&CounterType::Lore).copied())
                 .unwrap_or(0),
             expected,
             "{label}: the CR 714.3c turn-based action must place exactly 1 lore (2 under cause-blind Vorinclex), got {:?}",
-            runner.state().objects.get(&saga).and_then(|o| o.counters.get(&CounterType::Lore).copied())
+            runner.state().objects.get(&saga).and_then(|o| o.counters(Reader::Outside).get(&CounterType::Lore).copied())
         );
     }
 }
@@ -1872,4 +1881,355 @@ fn moved_counters_under_doubling_season_still_double() {
         4,
         "CR 122.5 + CR 614.16: the moved 2 counters must double to 4 on the destination"
     );
+}
+
+const EVERLASTING_TORMENT_ORACLE: &str = "Players can't gain life.\nDamage can't be prevented.\nAll damage is dealt as though its source had wither. (A source with wither deals damage to creatures in the form of -1/-1 counters.)";
+const SHOCK_ORACLE: &str = "Shock deals 2 damage to any target.";
+
+fn torment_board() -> GameScenario {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_enchantment_from_oracle(P0, "Everlasting Torment", EVERLASTING_TORMENT_ORACLE);
+    scenario
+}
+
+fn torment_colossus(scenario: &mut GameScenario) -> ObjectId {
+    let mut creature = scenario.add_creature(P0, "Darksteel Colossus", 11, 11);
+    creature
+        .from_oracle_text_with_keywords(&["Trample", "Indestructible"], DARKSTEEL_COLOSSUS_ORACLE);
+    creature.id()
+}
+
+fn torment_shock(scenario: &mut GameScenario) -> ObjectId {
+    scenario.with_mana_pool(P1, mana(&[(ManaType::Red, 1)]));
+    scenario
+        .add_spell_to_hand_from_oracle(P1, "Shock", true, SHOCK_ORACLE)
+        .with_mana_cost(parse_mtgjson_mana_cost("{R}"))
+        .id()
+}
+
+#[test]
+fn torment_changes_combat_damage_without_granting_wither() {
+    for native_wither in [true, false] {
+        let mut scenario = torment_board();
+        let victim = torment_colossus(&mut scenario);
+        let attacker = if native_wither {
+            let mut creature = scenario.add_creature(P1, "Sickle Ripper", 2, 1);
+            creature.from_oracle_text_with_keywords(&["Wither"], SICKLE_RIPPER_ORACLE);
+            creature.id()
+        } else {
+            scenario.add_creature(P1, "Hill Giant", 3, 3).id()
+        };
+        let mut runner = scenario.build();
+        runner.state_mut().active_player = P1;
+        assert_eq!(
+            runner.state().objects[&attacker].has_keyword(&Keyword::Wither),
+            native_wither
+        );
+        run_combat_with_blocks(
+            &mut runner,
+            &[(attacker, AttackTarget::Player(P0))],
+            &[(victim, attacker)],
+        );
+        advance_past_combat_damage(&mut runner);
+        assert_eq!(
+            counter_count(&runner, victim, &CounterType::Minus1Minus1),
+            if native_wither { 2 } else { 3 }
+        );
+        assert_eq!(
+            runner.state().objects[&victim].damage_marked(Reader::Outside),
+            0
+        );
+        assert_eq!(
+            record_count(&runner, attacker, &TargetRef::Object(victim), true),
+            1
+        );
+    }
+}
+
+#[test]
+fn torment_shock_changes_creature_damage_and_preserves_other_results() {
+    let mut scenario = torment_board();
+    let victim = torment_colossus(&mut scenario);
+    let walker = scenario
+        .add_planeswalker_from_oracle(
+            P0,
+            "Gideon of the Trials",
+            "Gideon",
+            3,
+            GIDEON_OF_THE_TRIALS_ORACLE,
+        )
+        .id();
+    let shock = torment_shock(&mut scenario);
+    let mut runner = scenario.build();
+    give_priority(&mut runner, P1);
+    let before = runner.state().clone();
+
+    runner.cast(shock).target_player(P0).resolve();
+    assert_eq!(life_of(&runner, P0), 18);
+    assert_eq!(runner.state().players[0].poison_counters, 0);
+
+    let mut runner = GameRunner::from_state(before.clone());
+    runner.cast(shock).target_object(walker).resolve();
+    assert_eq!(counter_count(&runner, walker, &CounterType::Loyalty), 1);
+
+    let mut runner = GameRunner::from_state(before);
+    runner.cast(shock).target_object(victim).resolve();
+    assert_eq!(
+        counter_count(&runner, victim, &CounterType::Minus1Minus1),
+        2
+    );
+    assert_eq!(
+        runner.state().objects[&victim].damage_marked(Reader::Outside),
+        0
+    );
+}
+
+#[test]
+fn torment_makes_preventable_damage_deal_wither_counters() {
+    // CR 615.12 + CR 120.3d: the damage gets through prevention and puts
+    // counters on the creature without marking damage.
+    for torment in [false, true] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        if torment {
+            scenario.add_enchantment_from_oracle(
+                P0,
+                "Everlasting Torment",
+                EVERLASTING_TORMENT_ORACLE,
+            );
+        }
+        let victim = scenario
+            .add_creature_from_oracle(
+                P0,
+                "Dawn Elemental",
+                3,
+                3,
+                "Flying\nPrevent all damage that would be dealt to this creature.",
+            )
+            .id();
+        let shock = torment_shock(&mut scenario);
+        let mut runner = scenario.build();
+        give_priority(&mut runner, P1);
+        let outcome = runner.cast(shock).target_object(victim).resolve();
+        assert!(matches!(
+            outcome.final_waiting_for(),
+            WaitingFor::Priority { .. }
+        ));
+        assert!(runner.state().stack.is_empty());
+        let dealt = damage_dealt_events(outcome.events(), &TargetRef::Object(victim), false);
+        assert_eq!(dealt.len(), usize::from(torment));
+        assert_eq!(
+            counter_count(&runner, victim, &CounterType::Minus1Minus1),
+            if torment { 2 } else { 0 }
+        );
+        assert_eq!(
+            runner.state().objects[&victim].damage_marked(Reader::Outside),
+            0
+        );
+    }
+}
+
+#[test]
+fn torment_shock_counter_order_round_trips_and_resumes() {
+    let mut scenario = torment_board();
+    let doubling = scenario
+        .add_enchantment_from_oracle(P0, "Doubling Season", DOUBLING_SEASON_ORACLE)
+        .id();
+    let constrictor = scenario
+        .add_creature_from_oracle(P0, "Winding Constrictor", 2, 3, WINDING_CONSTRICTOR_ORACLE)
+        .id();
+    let victim = torment_colossus(&mut scenario);
+    let shock = torment_shock(&mut scenario);
+    let mut runner = scenario.build();
+    give_priority(&mut runner, P1);
+    runner.cast(shock).target_object(victim).resolve();
+
+    let before = prompt(&runner).expect("Shock under Torment must open the counter-order prompt");
+    assert_eq!(before.0, P0);
+    assert_eq!(before.1, ReplacementChoiceKind::Order);
+    assert_eq!(
+        counter_count(&runner, victim, &CounterType::Minus1Minus1),
+        0
+    );
+    let json = serde_json::to_string(runner.state()).unwrap();
+    let restored = serde_json::from_str(&json).unwrap();
+    let mut runner = GameRunner::from_state(restored);
+    assert_eq!(prompt(&runner), Some(before));
+    answer_counter_order(&mut runner, P0, doubling, constrictor);
+    runner.advance_until_stack_empty();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(
+        counter_count(&runner, victim, &CounterType::Minus1Minus1),
+        5
+    );
+    assert_eq!(
+        runner.state().objects[&victim].damage_marked(Reader::Outside),
+        0
+    );
+    assert_eq!(
+        record_count(&runner, shock, &TargetRef::Object(victim), false),
+        1
+    );
+}
+
+#[test]
+fn torment_combat_counter_choices_follow_apnap_after_restore() {
+    let db = load_db().expect("integration card fixture must be available");
+    let p2 = PlayerId(2);
+    let mut scenario = GameScenario::new_n_player(3, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_enchantment_from_oracle(P0, "Everlasting Torment", EVERLASTING_TORMENT_ORACLE);
+    let doubler = scenario.add_real_card(P1, "Vorinclex, Monstrous Raider", Zone::Battlefield, db);
+    let mut charges = Vec::new();
+    for defender in [P0, p2] {
+        let constrictor = scenario
+            .add_creature_from_oracle(
+                defender,
+                "Winding Constrictor",
+                2,
+                3,
+                WINDING_CONSTRICTOR_ORACLE,
+            )
+            .id();
+        let blocker = scenario.add_creature(defender, "Yoked Ox", 0, 4).id();
+        let attacker = scenario.add_creature(P1, "Eager Cadet", 1, 1).id();
+        charges.push((defender, constrictor, blocker, attacker));
+    }
+
+    let mut runner = scenario.build();
+    give_priority(&mut runner, P1);
+    runner.advance_to_combat();
+    let attacks = charges
+        .iter()
+        .map(|&(defender, _, _, attacker)| (attacker, AttackTarget::Player(defender)))
+        .collect::<Vec<_>>();
+    runner.declare_attackers(&attacks).unwrap();
+
+    let mut choices = 0;
+    for _ in 0..80 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { .. } if runner.state().phase == Phase::PostCombatMain => break,
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).unwrap();
+            }
+            WaitingFor::DeclareBlockers { player, .. } => {
+                let &(_, _, blocker, attacker) = charges
+                    .iter()
+                    .find(|&&(defender, _, _, _)| defender == player)
+                    .unwrap();
+                runner.declare_blockers(&[(blocker, attacker)]).unwrap();
+            }
+            WaitingFor::ReplacementChoice { .. } => {
+                assert!(choices < 2, "only two combat counter choices are expected");
+                // P1 is active. APNAP starts with P2, even though P0's
+                // attacker was declared first.
+                let (chooser, constrictor, _, _) = charges[1 - choices];
+                let snapshot = serde_json::to_string(runner.state()).unwrap();
+                runner = GameRunner::from_state(serde_json::from_str(&snapshot).unwrap());
+                answer_counter_order(&mut runner, chooser, doubler, constrictor);
+                choices += 1;
+            }
+            other => panic!("unexpected combat prompt: {other:?}"),
+        }
+    }
+    assert_eq!(runner.state().phase, Phase::PostCombatMain);
+    assert_eq!(
+        choices, 2,
+        "both damaged creatures must prompt in APNAP order"
+    );
+    for (_, _, blocker, attacker) in charges {
+        let object = &runner.state().objects[&blocker];
+        assert_eq!(object.damage_marked(Reader::Outside), 0);
+        assert_eq!(
+            counter_count(&runner, blocker, &CounterType::Minus1Minus1),
+            3
+        );
+        assert!(!runner.state().objects[&attacker].has_keyword(&Keyword::Wither));
+        assert_eq!(
+            record_count(&runner, attacker, &TargetRef::Object(blocker), true),
+            1
+        );
+    }
+}
+
+#[test]
+fn torment_forecast_is_unknown_when_first_strike_counter_placement_pauses() {
+    use engine::game::combat_damage::combat_damage_to_defender;
+    let db = load_db().expect("card db");
+    let mut scenario = torment_board();
+    let vorinclex =
+        scenario.add_real_card(P1, "Vorinclex, Monstrous Raider", Zone::Battlefield, db);
+    let constrictor = scenario
+        .add_creature_from_oracle(P0, "Winding Constrictor", 2, 3, WINDING_CONSTRICTOR_ORACLE)
+        .id();
+    let blocker = scenario
+        .add_creature(P0, "Wall of Denial", 0, 8)
+        .from_oracle_text_with_keywords(
+            &["Defender", "Flying", "Shroud"],
+            "Defender, flying\nShroud (This creature can't be the target of spells or abilities.)",
+        )
+        .id();
+    let attacker = scenario
+        .add_creature(P1, "Zetalpa, Primal Dawn", 4, 8)
+        .from_oracle_text_with_keywords(
+            &[
+                "Flying",
+                "Double strike",
+                "Vigilance",
+                "Trample",
+                "Indestructible",
+            ],
+            "Flying, double strike, vigilance, trample, indestructible",
+        )
+        .id();
+    let mut runner = scenario.build();
+    give_priority(&mut runner, P1);
+    engine::game::layers::evaluate_layers(runner.state_mut());
+
+    assert_eq!(
+        combat_damage_to_defender(runner.state(), attacker, &[]),
+        Some(8)
+    );
+    assert_eq!(
+        combat_damage_to_defender(runner.state(), attacker, &[blocker]),
+        None
+    );
+    run_combat_with_blocks(
+        &mut runner,
+        &[(attacker, AttackTarget::Player(P0))],
+        &[(blocker, attacker)],
+    );
+    assert_eq!(life_of(&runner, P0), 20);
+    for (first, second, expected_counters) in
+        [(vorinclex, constrictor, 9), (constrictor, vorinclex, 10)]
+    {
+        let mut branch = GameRunner::from_state(runner.state().clone());
+        answer_counter_order(&mut branch, P0, first, second);
+        advance_past_combat_damage(&mut branch);
+        assert!(matches!(
+            branch.state().phase,
+            Phase::EndCombat | Phase::PostCombatMain
+        ));
+        assert_eq!(branch.state().objects[&blocker].zone, Zone::Graveyard);
+        let counters: u32 = branch
+            .state()
+            .counter_added_this_turn
+            .iter()
+            .filter(|record| {
+                record.object_id == blocker && record.counter_type == CounterType::Minus1Minus1
+            })
+            .map(|record| record.count)
+            .sum();
+        assert_eq!(counters, expected_counters);
+        assert_eq!(life_of(&branch, P0), 16);
+        assert_eq!(
+            record_count(&branch, attacker, &TargetRef::Player(P0), true),
+            1
+        );
+    }
 }

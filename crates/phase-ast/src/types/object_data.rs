@@ -68,6 +68,8 @@ pub struct DisplayIdentity {
     /// Scryfall oracle-id pointer of the source when it is a printed card.
     /// `None` when the source is a true token (then `token_image_ref` carries
     /// the routing).
+    /// Always write this key, including null: save migration uses its absence
+    /// to recognize copies written before display references were introduced.
     #[serde(default)]
     pub printed_ref: Option<PrintedCardRef>,
     /// Exact token-art pointer of the source when it is a true token.

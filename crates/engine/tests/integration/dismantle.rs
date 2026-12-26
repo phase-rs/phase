@@ -22,6 +22,7 @@
 //!      it, only how many." — the gate/count is `counter_type: None`, summing
 //!      every kind.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -78,7 +79,8 @@ fn fixture(target_counters: &[(CounterType, u32)], my_artifact_count: usize) -> 
     {
         let obj = runner.state_mut().objects.get_mut(&target).unwrap();
         for (kind, count) in target_counters {
-            obj.counters.insert(kind.clone(), *count);
+            obj.counters_mut(Reader::Outside)
+                .insert(kind.clone(), *count);
         }
     }
 
@@ -95,7 +97,7 @@ fn counters_on(runner: &GameRunner, id: ObjectId, kind: &CounterType) -> u32 {
         .state()
         .objects
         .get(&id)
-        .and_then(|obj| obj.counters.get(kind))
+        .and_then(|obj| obj.counters(Reader::Outside).get(kind))
         .copied()
         .unwrap_or(0)
 }
@@ -105,7 +107,7 @@ fn total_counters(runner: &GameRunner, id: ObjectId) -> u32 {
         .state()
         .objects
         .get(&id)
-        .map(|obj| obj.counters.values().copied().sum())
+        .map(|obj| obj.counters(Reader::Outside).values().copied().sum())
         .unwrap_or(0)
 }
 
@@ -306,11 +308,10 @@ fn zero_counter_target_gates_the_clause_closed() {
         runner.state().waiting_for
     );
     assert!(
-        runner
-            .state()
-            .objects
+        runner.state().objects.values().all(|obj| obj
+            .counters(Reader::Outside)
             .values()
-            .all(|obj| obj.counters.values().all(|count| *count == 0)),
+            .all(|count| *count == 0)),
         "no counters may be placed when the gate is false"
     );
 }
@@ -358,11 +359,10 @@ fn castable_with_no_artifact_to_receive_counters() {
         runner.state().waiting_for
     );
     assert!(
-        runner
-            .state()
-            .objects
+        runner.state().objects.values().all(|obj| obj
+            .counters(Reader::Outside)
             .values()
-            .all(|obj| obj.counters.values().all(|count| *count == 0)),
+            .all(|count| *count == 0)),
         "no counters may be placed when the controller controls no artifact"
     );
 }
@@ -453,7 +453,7 @@ fn opponent_artifacts_are_never_offered_as_recipient() {
         .objects
         .get_mut(&target)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Plus1Plus1, 1);
 
     let outcome = runner.cast(spell).target_objects(&[target]).resolve();

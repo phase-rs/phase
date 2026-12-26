@@ -20,6 +20,7 @@
 //! snapshot of the BASE parse (and does not contain this card at all), so a
 //! fixture-backed test could not observe this change.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{CastOutcome, GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -52,7 +53,6 @@ fn cast_fireball(seed: u64) -> (CastOutcome, ObjectId) {
     let mut committed = runner.cast(spell).target_object(victim).commit();
     let state = committed.state_mut();
     state.rng_seed = seed;
-    state.rng_word_pos = 0;
     state.rng = GameRng::seed_from_u64(seed);
     (committed.resolve(), victim)
 }
@@ -76,7 +76,7 @@ fn marked_damage(outcome: &CastOutcome, object: ObjectId) -> u32 {
         .objects
         .get(&object)
         .expect("the targeted creature must still exist")
-        .damage_marked
+        .damage_marked(Reader::Outside)
 }
 
 #[test]
@@ -166,7 +166,6 @@ fn fireball_onto(
         let mut committed = runner.cast(spell).target_object(victim).commit();
         let state = committed.state_mut();
         state.rng_seed = seed;
-        state.rng_word_pos = 0;
         state.rng = GameRng::seed_from_u64(seed);
         committed.events().to_vec()
     };
@@ -179,7 +178,10 @@ fn fireball_onto(
         Some(face),
         "seed {seed} must reach its pinned d20 face"
     );
-    assert_eq!(runner.state().objects[&victim].damage_marked, 5);
+    assert_eq!(
+        runner.state().objects[&victim].damage_marked(Reader::Outside),
+        5
+    );
     (runner, victim, events)
 }
 
@@ -227,7 +229,7 @@ fn life(runner: &GameRunner, id: PlayerId) -> i32 {
 
 fn counters(runner: &GameRunner, id: ObjectId, kind: &str) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Generic(kind.to_string()))
         .copied()
         .unwrap_or(0)

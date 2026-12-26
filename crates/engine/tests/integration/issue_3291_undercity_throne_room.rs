@@ -11,6 +11,7 @@ use engine::game::dungeon::{dungeon_sentinel_id, room_effects, DungeonId};
 use engine::game::effects::resolve_ability_chain;
 use engine::game::engine::apply_as_current;
 use engine::game::keywords::has_keyword;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::types::ability::{
     ContinuousModification, Effect, QuantityExpr, ResolvedAbility, TargetFilter,
@@ -173,7 +174,7 @@ fn undercity_throne_room_resolves_creature_counters_hexproof_and_shuffle() {
     );
     assert_eq!(
         runner.state().objects[&creature]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied(),
         Some(3),

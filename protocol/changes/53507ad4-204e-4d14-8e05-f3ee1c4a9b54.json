@@ -1,0 +1,8 @@
+{
+  "surfaces": [
+    "full",
+    "lobby",
+    "wire"
+  ],
+  "reason": "LoopDetectionMode gains Tournament; GameAction gains SetLoopRecordingKey; GameState gains loop_keys_held"
+}

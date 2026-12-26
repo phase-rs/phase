@@ -29,6 +29,7 @@
 
 use engine::ai_support::{auto_pass_recommended, legal_actions};
 use engine::game::combat::{AttackTarget, CombatState};
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -378,7 +379,10 @@ fn trick_between_the_steps_changes_the_second_step_of_a_blocked_double_striker()
     let (mut runner, ace, bears, _) = blocked(false);
     run_combat_first_damage_step(&mut runner, vec![ace], vec![(bears, ace)], &[]);
     assert_window_open(&runner);
-    assert_eq!(runner.state().objects[&bears].damage_marked, 1);
+    assert_eq!(
+        runner.state().objects[&bears].damage_marked(Reader::Outside),
+        1
+    );
     runner.pass_combat_damage_window();
     assert_eq!(runner.state().objects[&ace].zone, Zone::Graveyard);
     assert_eq!(
@@ -393,12 +397,12 @@ fn trick_between_the_steps_changes_the_second_step_of_a_blocked_double_striker()
     run_combat_first_damage_step(&mut runner, vec![ace], vec![(bears, ace)], &[]);
     assert_window_open(&runner);
     assert_eq!(
-        runner.state().objects[&bears].damage_marked,
+        runner.state().objects[&bears].damage_marked(Reader::Outside),
         1,
         "reach guard: the Ace's first-strike damage is marked on the Bears"
     );
     assert_eq!(
-        runner.state().objects[&ace].damage_marked,
+        runner.state().objects[&ace].damage_marked(Reader::Outside),
         0,
         "the Bears have no first strike, so the Ace has taken nothing yet"
     );
@@ -415,7 +419,10 @@ fn trick_between_the_steps_changes_the_second_step_of_a_blocked_double_striker()
         Zone::Battlefield,
         "a 4/4 survives the Bears' 2"
     );
-    assert_eq!(runner.state().objects[&ace].damage_marked, 2);
+    assert_eq!(
+        runner.state().objects[&ace].damage_marked(Reader::Outside),
+        2
+    );
 }
 
 /// N7: CR 702.4d. Giving double strike to a first striker after it dealt its
@@ -503,7 +510,7 @@ fn damage_assignment_prompt_in_the_first_step_resumes_into_the_window() {
     );
     let damaged: Vec<ObjectId> = [bear_a, bear_b]
         .into_iter()
-        .filter(|bear| runner.state().objects[bear].damage_marked == 1)
+        .filter(|bear| runner.state().objects[bear].damage_marked(Reader::Outside) == 1)
         .collect();
     assert_eq!(
         damaged.len(),
@@ -726,7 +733,10 @@ fn zero_power_first_step_still_opens_a_window_and_a_pump_changes_the_second_step
     );
     runner.activate(rumbler, 0).resolve();
     runner.activate(rumbler, 0).resolve();
-    assert_eq!(runner.state().objects[&rumbler].power, Some(1));
+    assert_eq!(
+        runner.state().objects[&rumbler].power(Reader::Outside),
+        Some(1)
+    );
     runner.pass_combat_damage_window();
     assert_eq!(
         runner.life(P1),
@@ -907,4 +917,215 @@ fn ninjutsu_in_the_window_puts_a_ninja_into_the_second_step() {
         "the Kitsune deals 2 in the regular step; the returned Ace deals no second hit"
     );
     assert_eq!(combat_damage_steps(&runner), 2);
+}
+
+mod kor_blademaster {
+    use super::*;
+    use engine::game::effects::attach::attach_to;
+
+    const KOR: &str = "Double strike\nEquipped Warriors you control have double strike.";
+    const BONESPLITTER: &str = "Equipped creature gets +2/+0.\nEquip {1}";
+    const PACIFISM: &str = "Enchant creature\nEnchanted creature can't attack or block.";
+    const GREAVES: &str = "Equipped creature has haste and shroud. (It can't be the target of spells or abilities.)\nEquip {0}";
+
+    fn goblin_piker(scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
+        scenario
+            .add_creature(player, "Goblin Piker", 2, 1)
+            .with_subtypes(vec!["Goblin", "Warrior"])
+            .id()
+    }
+
+    fn grizzly_bears(scenario: &mut GameScenario) -> ObjectId {
+        scenario
+            .add_creature(P0, "Grizzly Bears", 2, 2)
+            .with_subtypes(vec!["Bear"])
+            .id()
+    }
+
+    // CR 117.3b + CR 510.3: the active player gets priority after resolution or damage.
+    fn assert_p0_priority(runner: &GameRunner) {
+        assert!(runner.state().stack.is_empty());
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P0 }
+        ));
+    }
+
+    #[test]
+    fn only_warriors_you_control_with_equipment_gain_double_strike() {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let stolen = scenario
+            .add_creature(P1, "Elvish Warrior", 2, 3)
+            .with_subtypes(vec!["Elf", "Warrior"])
+            .controlled_by(P0)
+            .id();
+        let enchanted = goblin_piker(&mut scenario, P0);
+        let bare = goblin_piker(&mut scenario, P0);
+        let opponent = goblin_piker(&mut scenario, P1);
+        let bears = grizzly_bears(&mut scenario);
+        let aura = scenario
+            .add_enchantment_from_oracle(P0, "Pacifism", PACIFISM)
+            .with_subtypes(vec!["Aura"])
+            .from_oracle_text_with_keywords(&["Enchant"], PACIFISM)
+            .id();
+        let equipment =
+            [(P1, stolen), (P1, stolen), (P0, bears), (P1, opponent)].map(|(controller, host)| {
+                let blade = scenario
+                    .add_artifact_from_oracle(controller, "Bonesplitter", BONESPLITTER)
+                    .with_subtypes(vec!["Equipment"])
+                    .id();
+                (blade, controller, host)
+            });
+        let kor = scenario
+            .add_creature_to_hand(P0, "Kor Blademaster", 1, 1)
+            .with_subtypes(vec!["Kor", "Warrior"])
+            .from_oracle_text_with_keywords(&["Double strike"], KOR)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::White],
+                generic: 1,
+            })
+            .id();
+        scenario.add_basic_land(P0, ManaColor::White);
+        scenario.add_basic_land(P0, ManaColor::White);
+        let mut runner = scenario.build();
+        for (blade, _, host) in equipment {
+            attach_to(runner.state_mut(), blade, host);
+        }
+        attach_to(runner.state_mut(), aura, enchanted);
+
+        runner.cast(kor).resolve();
+        assert_p0_priority(&runner);
+        let objects = &runner.state().objects;
+        assert_eq!(objects[&kor].zone, Zone::Battlefield);
+        assert!(objects[&kor].attachments.is_empty());
+        assert_parsed(&runner, kor, Keyword::DoubleStrike);
+
+        // CR 109.5 + CR 301.5d: the host's controller must match Kor's,
+        // independently of both its owner and the Equipment's controller.
+        assert_eq!(objects[&kor].controller, P0);
+        assert_eq!(objects[&stolen].owner, P1);
+        assert_eq!(objects[&stolen].controller, P0);
+        assert_eq!(objects[&opponent].controller, P1);
+        for (blade, controller, host) in equipment {
+            assert_eq!(objects[&blade].controller, controller);
+            assert_eq!(objects[&blade].attached_to, Some(host.into()));
+            assert!(objects[&host].attachments.contains(&blade));
+        }
+        // CR 613.4c: both Bonesplitters still add +2/+0.
+        assert_eq!(objects[&stolen].power(Reader::Outside), Some(6));
+        assert!(objects[&stolen].has_keyword(&Keyword::DoubleStrike));
+
+        // CR 303.4b + CR 301.5a: an Aura alone leaves the Warrior unequipped.
+        assert_eq!(objects[&aura].attached_to, Some(enchanted.into()));
+        assert_eq!(objects[&enchanted].attachments, [aura]);
+        assert!(objects[&bare].attachments.is_empty());
+        for id in [enchanted, bare, opponent, bears] {
+            assert!(
+                !objects[&id].has_keyword(&Keyword::DoubleStrike),
+                "unexpected grant to {id:?}"
+            );
+        }
+    }
+
+    // CR 702.6a: choose the creature at the equip prompt and resolve on the stack.
+    fn equip_greaves(
+        runner: &mut GameRunner,
+        greaves: ObjectId,
+        host: ObjectId,
+        legal: &[ObjectId],
+    ) {
+        let action = GameAction::Equip {
+            equipment_id: greaves,
+            target_id: host,
+        };
+        runner.act(action.clone()).expect("announce equip");
+        let WaitingFor::EquipTarget {
+            player,
+            equipment_id,
+            valid_targets,
+        } = &runner.state().waiting_for
+        else {
+            panic!(
+                "expected an equip target prompt, got {:?}",
+                runner.state().waiting_for
+            );
+        };
+        assert_eq!(*player, P0);
+        assert_eq!(*equipment_id, greaves);
+        assert_eq!(valid_targets.len(), legal.len());
+        assert!(legal.iter().all(|id| valid_targets.contains(id)));
+        runner.act(action).expect("choose the host");
+        assert_eq!(runner.state().stack.len(), 1);
+        runner.pass_both_players();
+        assert_p0_priority(runner);
+        assert_eq!(
+            runner.state().objects[&greaves].attached_to,
+            Some(host.into())
+        );
+        assert!(runner.state().objects[&host].has_keyword(&Keyword::Haste));
+    }
+
+    #[test]
+    fn equipped_warrior_needs_the_grant_for_its_second_hit() {
+        for (remove_kor, expected_life) in [(false, 14), (true, 16)] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            let kor = scenario
+                .add_creature(P0, "Kor Blademaster", 1, 1)
+                .with_subtypes(vec!["Kor", "Warrior"])
+                .from_oracle_text_with_keywords(&["Double strike"], KOR)
+                .id();
+            let piker = goblin_piker(&mut scenario, P0);
+            let bears = grizzly_bears(&mut scenario);
+            let greaves = scenario
+                .add_artifact_from_oracle(P0, "Lightning Greaves", GREAVES)
+                .with_subtypes(vec!["Equipment"])
+                .id();
+            scenario.add_basic_land(P0, ManaColor::Red);
+            let bolt_id = bolt(&mut scenario, P0);
+            let mut runner = scenario.build();
+            assert_parsed(&runner, kor, Keyword::DoubleStrike);
+
+            // CR 611.3a: the grant follows the live set of equipped Warriors.
+            equip_greaves(&mut runner, greaves, piker, &[kor, piker, bears]);
+            assert!(runner.state().objects[&piker].has_keyword(&Keyword::DoubleStrike));
+            // CR 702.18a: the Piker has shroud here. It loses double strike as the Greaves move.
+            equip_greaves(&mut runner, greaves, bears, &[kor, bears]);
+            assert!(!runner.state().objects[&bears].has_keyword(&Keyword::DoubleStrike));
+            assert!(!runner.state().objects[&piker].has_keyword(&Keyword::DoubleStrike));
+            // CR 702.18a: the Bears now have shroud and cannot be targeted.
+            equip_greaves(&mut runner, greaves, piker, &[kor, piker]);
+            assert!(!runner.state().objects[&bears].has_keyword(&Keyword::Haste));
+            assert!(runner.state().objects[&piker].has_keyword(&Keyword::DoubleStrike));
+
+            run_combat_first_damage_step(&mut runner, vec![piker, bears], vec![], &[]);
+            assert_window_open(&runner);
+            // CR 510.4: only the Piker assigns damage in the first step.
+            assert_eq!(runner.life(P1), 18);
+            if remove_kor {
+                runner.cast(bolt_id).target_object(kor).resolve();
+                assert_window_open(&runner);
+                // CR 704.5g + CR 611.3b: lethal damage removes the source and ends the grant.
+                assert_eq!(runner.state().objects[&kor].zone, Zone::Graveyard);
+                assert!(combat(&runner)
+                    .attackers
+                    .iter()
+                    .any(|a| a.object_id == piker));
+                assert_eq!(
+                    runner.state().objects[&greaves].attached_to,
+                    Some(piker.into())
+                );
+                assert!(!runner.state().objects[&piker].has_keyword(&Keyword::DoubleStrike));
+            }
+
+            runner.pass_combat_damage_window();
+            assert!(combat(&runner).regular_damage_done);
+            assert_eq!(combat_damage_steps(&runner), 2);
+            assert_p0_priority(&runner);
+            // CR 510.4 + CR 702.4c: the Bears deal 2 either way. The Piker
+            // deals another 2 only if it still has double strike.
+            assert_eq!(runner.life(P1), expected_life, "remove_kor={remove_kor}");
+        }
+    }
 }

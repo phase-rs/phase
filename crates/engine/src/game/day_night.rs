@@ -100,15 +100,13 @@ pub(crate) fn record_previous_turn(state: &mut GameState) {
     } else {
         vec![active]
     };
-    let most = team
-        .into_iter()
-        .map(|player| {
-            state
-                .spells_cast_this_turn_by_player
-                .get(&player)
-                .map_or(0, |records| records.len())
-        })
-        .fold(0, usize::max);
+    let most = super::extremum::greatest(team.into_iter().map(|player| {
+        state
+            .spells_cast_this_turn_by_player
+            .get(&player)
+            .map_or(0, |records| records.len())
+    }))
+    .unwrap_or(0);
     state.most_spells_cast_by_one_previous_active_player =
         Some(u32::try_from(most).unwrap_or(u32::MAX));
 }
@@ -200,6 +198,7 @@ fn set_designation(state: &mut GameState, to: DayNight, events: &mut Vec<GameEve
 mod tests {
     use super::*;
     use crate::game::game_object::BackFaceData;
+    use crate::game::object_reads::Reader;
     use crate::game::zones::create_object;
     use crate::types::card_type::{CardType, CoreType};
     use crate::types::identifiers::CardId;
@@ -217,10 +216,10 @@ mod tests {
             Zone::Battlefield,
         );
         let obj = state.objects.get_mut(&id).unwrap();
-        obj.power = Some(2);
-        obj.toughness = Some(2);
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(2));
         obj.card_types = CardType {
             supertypes: vec![],
             core_types: vec![CoreType::Creature],
@@ -449,8 +448,8 @@ mod tests {
         let obj = &state.objects[&id];
         assert!(obj.transformed);
         assert_eq!(obj.name, "Nightbound Werewolf");
-        assert_eq!(obj.power, Some(4));
-        assert_eq!(obj.toughness, Some(4));
+        assert_eq!(obj.power(Reader::Outside), Some(4));
+        assert_eq!(obj.toughness(Reader::Outside), Some(4));
     }
 
     #[test]
@@ -475,8 +474,8 @@ mod tests {
         let obj = &state.objects[&id];
         assert!(!obj.transformed);
         assert_eq!(obj.name, "Daybound Werewolf");
-        assert_eq!(obj.power, Some(2));
-        assert_eq!(obj.toughness, Some(2));
+        assert_eq!(obj.power(Reader::Outside), Some(2));
+        assert_eq!(obj.toughness(Reader::Outside), Some(2));
     }
 
     fn transformed_events(events: &[GameEvent], id: crate::types::identifiers::ObjectId) -> usize {
@@ -779,5 +778,20 @@ mod tests {
         let mut events = Vec::new();
         check_day_night_transition(&mut state, &mut events);
         assert_eq!(state.day_night, Some(DayNight::Day));
+    }
+
+    /// CR 731.2b: the most spells one active player cast is a greatest, an extremum read.
+    #[test]
+    fn the_previous_turn_record_is_an_extremum_read() {
+        let mut state = GameState::new_two_player(42);
+        let active = state.active_player;
+        seed_spells(&mut state, active, 2);
+        let ((), read) =
+            crate::game::extremum::record_extremum_reads(|| record_previous_turn(&mut state));
+        assert_eq!(
+            state.most_spells_cast_by_one_previous_active_player,
+            Some(2)
+        );
+        assert!(read);
     }
 }

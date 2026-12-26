@@ -33,6 +33,7 @@ use engine::ai_support::{
 };
 use engine::game::engine::apply_as_current_for_simulation;
 use engine::game::mana_sources::activatable_mana_actions_for_player;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -371,7 +372,7 @@ fn saturated_unsubstantiate() -> (GameState, GameAction) {
         .expect("the board has an Island");
     let tap_island = activatable_mana_actions_for_player(&state, P0)
         .into_iter()
-        .find(|action| matches!(action, GameAction::TapLandForMana { selection } if selection.source.object_id == island))
+        .find(|action| matches!(action, GameAction::TapLandForMana { selection, .. } if selection.source.object_id == island))
         .expect("the Island taps for {U}");
     let ogre = GameAction::ActivateAbility {
         source_id: sources[0],
@@ -478,7 +479,7 @@ fn slaying_fire_after_one_ogre() -> (GameRunner, ObjectId, ObjectId, ObjectId) {
     for land in wastes {
         let tap = activatable_mana_actions_for_player(runner.state(), P0)
             .into_iter()
-            .find(|action| matches!(action, GameAction::TapLandForMana { selection } if selection.source.object_id == land))
+            .find(|action| matches!(action, GameAction::TapLandForMana { selection, .. } if selection.source.object_id == land))
             .expect("each Wastes taps for {C} at the payment step");
         runner.act(tap).expect("the Wastes pays {C}");
     }
@@ -603,7 +604,7 @@ fn adamant_continuation_stays_searchable_once_the_pass_pays() {
     resolve(&mut now);
     assert_eq!(now.state().objects[&baloth].zone, Zone::Battlefield);
     assert_eq!(
-        now.state().objects[&baloth].damage_marked,
+        now.state().objects[&baloth].damage_marked(Reader::Outside),
         3,
         "passing now spends one red: 3 damage, the Baloth survives"
     );

@@ -1,5 +1,6 @@
 use crate::support::shared_card_db;
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::card_type::CoreType;
@@ -48,7 +49,11 @@ fn attack_with_pako(runner: &mut GameRunner, pako: ObjectId) {
 fn assert_counter(runner: &GameRunner, id: ObjectId, counter: &CounterType, count: u32) {
     let object = &runner.state().objects[&id];
     assert_eq!(
-        object.counters.get(counter).copied().unwrap_or_default(),
+        object
+            .counters(Reader::Outside)
+            .get(counter)
+            .copied()
+            .unwrap_or_default(),
         count,
         "{} ({id:?}) should have {count} {counter:?} counter(s)",
         object.name

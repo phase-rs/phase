@@ -93,8 +93,9 @@ pub fn resolve(
             }
             ReplacementResult::Prevented => {}
             ReplacementResult::NeedsChoice(player) => {
-                state.waiting_for =
-                    crate::game::replacement::replacement_choice_waiting_for(player, state);
+                state.set_waiting_for(crate::game::replacement::replacement_choice_waiting_for(
+                    player, state,
+                ));
                 return Ok(());
             }
         }
@@ -298,6 +299,7 @@ pub(crate) fn complete_mill_delivery(
     // (such as Grenzo, Dungeon Warden; Cellar Door) can find them on both the
     // synchronous and resumed-after-replacement paths.
     state.last_zone_changed_ids = moved;
+    state.supersede_discard_zone_change_ledger();
     // CR 701.17c + CR 608.2c: the settling batch publishes its own results - the
     // `Milled` it just emitted, never the rest of the action's buffer - into the
     // tracked set a later clause of the instruction reads (a `player_scope`

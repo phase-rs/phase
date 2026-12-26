@@ -3,6 +3,7 @@
 //!
 //! https://github.com/phase-rs/phase/issues/3991
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::identifiers::ObjectId;
@@ -51,11 +52,11 @@ fn carnage_interpreter_gets_plus_two_plus_two_after_etb_discard() {
         "ETB discard must empty the controller's hand"
     );
     assert_eq!(
-        carnage_obj.power,
+        carnage_obj.power(Reader::Outside),
         Some(5),
         "Carnage Interpreter must be 5/5 with an empty hand (+2/+2 over 3/3)"
     );
-    assert_eq!(carnage_obj.toughness, Some(5));
+    assert_eq!(carnage_obj.toughness(Reader::Outside), Some(5));
     assert!(
         carnage_obj.keywords.contains(&Keyword::Menace),
         "Carnage Interpreter must have menace with one or fewer cards in hand"

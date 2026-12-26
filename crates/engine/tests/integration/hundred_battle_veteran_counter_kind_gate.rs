@@ -15,6 +15,7 @@
 
 use super::support::shared_card_db;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::counter::CounterType;
@@ -28,12 +29,14 @@ fn recompute(runner: &mut GameRunner) {
 }
 
 fn power(runner: &GameRunner, id: ObjectId) -> i32 {
-    runner.state().objects[&id].power.expect("creature power")
+    runner.state().objects[&id]
+        .power(Reader::Outside)
+        .expect("creature power")
 }
 
 fn toughness(runner: &GameRunner, id: ObjectId) -> i32 {
     runner.state().objects[&id]
-        .toughness
+        .toughness(Reader::Outside)
         .expect("creature toughness")
 }
 

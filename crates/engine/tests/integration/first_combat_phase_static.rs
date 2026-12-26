@@ -3,6 +3,7 @@
 use super::rules::{GameAction, GameRunner, GameScenario, ObjectId, Phase, WaitingFor, P0, P1};
 use engine::game::game_object::DisplayIdentity;
 use engine::game::layers::flush_layers;
+use engine::game::object_reads::Reader;
 use engine::game::perf_counters;
 use engine::game::printed_cards::intrinsic_copiable_values;
 use engine::types::ability::{
@@ -31,7 +32,7 @@ fn scenario() -> GameScenario {
 }
 
 fn power(r: &GameRunner, id: ObjectId) -> i32 {
-    r.state().objects[&id].power.unwrap()
+    r.state().objects[&id].power(Reader::Outside).unwrap()
 }
 
 fn fund(r: &mut GameRunner, color: ManaType, count: usize) {

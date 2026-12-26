@@ -1,3 +1,4 @@
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::counter::CounterType;
 use engine::types::game_state::GameState;
@@ -26,7 +27,7 @@ fn add_mana_value_creature(scenario: &mut GameScenario, name: &str, mana_value: 
 
 fn plus_one_counters(state: &GameState, object: ObjectId) -> u32 {
     state.objects[&object]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)

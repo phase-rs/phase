@@ -9,18 +9,20 @@
 //!   turn attacks, if it's the first combat phase of the turn, you may pay
 //!   {1}{R}{G}. If you do, after this phase, there is an additional combat
 //!   phase." (CR 603.4 + CR 500.8)
-//! - Getaway Car, Golden Argosy, Subterranean Schooner, Turtle Van: "… creature
-//!   that crewed it this turn …"
-//! - Luxurious Locomotive ("for each creature that crewed it this turn", which
-//!   counts departed crewers) and Smogbelcher Chariot ("perpetually gains your
-//!   choice of …") fail closed.
+//! - Getaway Car, Golden Argosy, Leisure Bicycle, Subterranean Schooner, Turtle
+//!   Van: "… creature that crewed it this turn …"
+//! - Luxurious Locomotive: "for each creature that crewed it this turn" counts the
+//!   crew ledger, departed crewers included (`QuantityRef::CrewHistoryCount`).
+//! - Smogbelcher Chariot ("perpetually gains your choice of …") fails closed.
 
 use engine::game::combat::AttackTarget;
 use engine::game::crew_payment::CrewHistoryPair;
 use engine::game::game_object::ObjectIncarnationRefExt;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
-    ContinuousModification, CrewRelation, Duration, Effect, FilterProp, TargetFilter, TargetRef,
+    ContinuousModification, CrewRelation, Duration, Effect, FilterProp, QuantityExpr, QuantityRef,
+    TargetFilter, TargetRef,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
@@ -45,6 +47,8 @@ const LEISURE_BICYCLE: &str = "Whenever Leisure Bicycle attacks, target creature
 const LUXURIOUS_LOCOMOTIVE: &str = "Whenever this Vehicle attacks, create a Treasure token for each creature that crewed it this turn.\nCrew 1. Activate only once each turn.";
 const SMOGBELCHER_CHARIOT: &str = "Menace, deathtouch, lifelink\nWhenever Smogbelcher Chariot attacks, target creature that crewed it this turn perpetually gains your choice of menace, deathtouch, or lifelink.\nCrew 3";
 const PLAIN_VEHICLE: &str = "Crew 1";
+const SKY_SKIFF: &str = "Flying\nCrew 1";
+const FERVOR: &str = "Creatures you control have haste.";
 const STIFLE: &str = "Counter target activated or triggered ability.";
 
 // ---------------------------------------------------------------------------
@@ -866,13 +870,207 @@ fn turtle_van_counters_a_turtle_crewer_and_doubles_them() {
     assert!(!legal.contains(&TargetRef::Object(non_crewer)));
     let counters = |id: ObjectId| {
         r.state().objects[&id]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0)
     };
     assert_eq!(counters(turtle), 2, "one counter, then doubled");
     assert_eq!(counters(bear), 0);
+}
+
+/// Leisure Bicycle: only a crewer may explore; it reveals a land, which goes to
+/// its controller's hand (CR 701.44a).
+#[test]
+fn leisure_bicycle_crewer_explores() {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let bicycle = add_vehicle(&mut s, P0, "Leisure Bicycle", LEISURE_BICYCLE, 2, 1);
+    let crewer = s.add_creature(P0, "Crewer", 1, 1).id();
+    let second_crewer = s.add_creature(P0, "Second Crewer", 1, 1).id();
+    let non_crewer = s.add_creature(P0, "Non-crewer", 1, 1).id();
+    let forest = s.add_land_to_library_top(P0, "Forest").id();
+    let mut r = s.build();
+
+    // Two crewers, so the single-target trigger asks rather than auto-targets.
+    crew(&mut r, bicycle, &[crewer, second_crewer]);
+    let log = drive_to_end_step(
+        &mut r,
+        &Script {
+            attackers: &|_| vec![bicycle],
+            accept_optional: true,
+            resolve_first: None,
+            choose_target: &|_| Some(TargetRef::Object(crewer)),
+        },
+    );
+    let legal = log
+        .target_prompts
+        .first()
+        .expect("reach: the attack trigger asked for a target");
+    assert!(legal.contains(&TargetRef::Object(crewer)));
+    assert!(!legal.contains(&TargetRef::Object(non_crewer)));
+    assert!(!legal.contains(&TargetRef::Object(bicycle)));
+    assert_eq!(
+        r.state().objects[&forest].zone,
+        Zone::Hand,
+        "the crewer explored"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Luxurious Locomotive — "for each creature that crewed it this turn"
+// ---------------------------------------------------------------------------
+
+fn add_locomotive(s: &mut GameScenario) -> ObjectId {
+    add_vehicle(s, P0, "Luxurious Locomotive", LUXURIOUS_LOCOMOTIVE, 6, 5)
+}
+
+fn treasures(r: &GameRunner) -> usize {
+    r.state()
+        .battlefield
+        .iter()
+        .filter(|id| {
+            let object = &r.state().objects[*id];
+            object.name == "Treasure" && object.controller == P0
+        })
+        .count()
+}
+
+fn attack_with(r: &mut GameRunner, attackers: Vec<ObjectId>) -> TurnLog {
+    drive_to_end_step(
+        r,
+        &Script {
+            attackers: &move |_| attackers.clone(),
+            accept_optional: true,
+            resolve_first: None,
+            choose_target: &no_targets,
+        },
+    )
+}
+
+/// Its ruling: the trigger counts each creature that crewed it this turn,
+/// including creatures no longer on the battlefield (CR 400.7).
+#[test]
+fn luxurious_locomotive_counts_departed_crewers() {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let loco = add_locomotive(&mut s);
+    let crewer_a = s.add_creature(P0, "Crewer A", 1, 1).id();
+    let crewer_b = s.add_creature(P0, "Crewer B", 1, 1).id();
+    let mut r = s.build();
+
+    crew(&mut r, loco, &[crewer_a, crewer_b]);
+    let mut events = Vec::new();
+    engine::game::zones::move_to_zone(r.state_mut(), crewer_a, Zone::Graveyard, &mut events);
+    assert_eq!(r.state().objects[&crewer_a].zone, Zone::Graveyard);
+
+    let log = attack_with(&mut r, vec![loco]);
+    assert_eq!(log.declarations[0], (1, vec![loco]), "reach: it attacked");
+    assert_eq!(treasures(&r), 2, "the departed crewer still counts");
+}
+
+/// Another Vehicle's crewers are not this Vehicle's crewers.
+#[test]
+fn luxurious_locomotive_ignores_another_vehicles_crewers() {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let loco = add_locomotive(&mut s);
+    let other = add_vehicle(&mut s, P0, "Sky Skiff", SKY_SKIFF, 2, 3);
+    let crewer_a = s.add_creature(P0, "Crewer A", 1, 1).id();
+    let crewer_b = s.add_creature(P0, "Crewer B", 1, 1).id();
+    let crewer_c = s.add_creature(P0, "Crewer C", 1, 1).id();
+    let mut r = s.build();
+
+    crew(&mut r, loco, &[crewer_a, crewer_b]);
+    crew(&mut r, other, &[crewer_c]);
+    assert_eq!(r.state().crew_history_this_turn.len(), 3, "reach");
+
+    let log = attack_with(&mut r, vec![loco, other]);
+    assert_eq!(log.declarations[0], (1, vec![loco, other]), "reach");
+    assert!(r.state().stack.is_empty(), "reach: the trigger resolved");
+    assert_eq!(treasures(&r), 2);
+}
+
+/// `relation` picks the side of the ledger the source sits on.
+/// No printed card counts the Vehicles a creature crewed; the nearest is
+/// Balthier and Fran ("Whenever a Vehicle crewed by Balthier and Fran this
+/// turn attacks, …").
+#[test]
+fn crew_history_count_reads_its_side_of_the_ledger() {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let v1 = add_vehicle(&mut s, P0, "Sky Skiff", SKY_SKIFF, 2, 3);
+    let v2 = add_vehicle(&mut s, P0, "Sky Skiff", SKY_SKIFF, 2, 3);
+    let x = s.add_creature(P0, "X", 1, 1).id();
+    let y = s.add_creature(P0, "Y", 1, 1).id();
+    let mut r = s.build();
+
+    crew(&mut r, v1, &[x]);
+    crew(&mut r, v2, &[y]);
+    let count = |relation: CrewRelation, source: ObjectId| {
+        engine::game::quantity::resolve_quantity(
+            r.state(),
+            &QuantityExpr::Ref {
+                qty: QuantityRef::CrewHistoryCount { relation },
+            },
+            P0,
+            source,
+        )
+    };
+    assert_eq!(count(CrewRelation::CrewedBySource, x), 1);
+    assert_eq!(count(CrewRelation::CrewedSource, x), 0);
+    assert_eq!(count(CrewRelation::CrewedSource, v1), 1);
+    assert_eq!(count(CrewRelation::CrewedBySource, v1), 0);
+}
+
+/// CR 113.7a: the trigger counts the crewers of the incarnation that attacked,
+/// even after it leaves the battlefield.
+#[test]
+fn luxurious_locomotive_counts_its_crewers_after_it_leaves() {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let loco = add_locomotive(&mut s);
+    let crewer_a = s.add_creature(P0, "Crewer A", 1, 1).id();
+    let crewer_b = s.add_creature(P0, "Crewer B", 1, 1).id();
+    let mut r = s.build();
+
+    crew(&mut r, loco, &[crewer_a, crewer_b]);
+    r.advance_to_combat();
+    r.declare_attackers(&[(loco, AttackTarget::Player(P1))])
+        .expect("Locomotive attacks");
+    assert!(
+        r.state().stack.iter().any(|entry| entry.source_id == loco),
+        "reach: Locomotive's attack trigger is on the stack"
+    );
+    let mut events = Vec::new();
+    engine::game::zones::move_to_zone(r.state_mut(), loco, Zone::Graveyard, &mut events);
+    r.advance_until_stack_empty();
+
+    assert_eq!(treasures(&r), 2);
+}
+
+/// CR 400.7: a blinked Locomotive is a new object; only the crewers of the
+/// incarnation that attacks count. Fervor's haste (CR 702.10b) lets the new
+/// object attack this turn.
+#[test]
+fn luxurious_locomotive_counts_only_its_current_incarnations_crewers() {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let loco = add_locomotive(&mut s);
+    let crewer_a = s.add_creature(P0, "Crewer A", 1, 1).id();
+    let crewer_b = s.add_creature(P0, "Crewer B", 1, 1).id();
+    let crewer_c = s.add_creature(P0, "Crewer C", 1, 1).id();
+    s.add_enchantment_from_oracle(P0, "Fervor", FERVOR);
+    let mut r = s.build();
+
+    crew(&mut r, loco, &[crewer_a, crewer_b]);
+    blink(&mut r, loco);
+    crew(&mut r, loco, &[crewer_c]);
+    assert_eq!(r.state().crew_history_this_turn.len(), 3, "reach");
+
+    let log = attack_with(&mut r, vec![loco]);
+    assert_eq!(log.declarations[0], (1, vec![loco]), "reach: it attacked");
+    assert_eq!(treasures(&r), 1);
 }
 
 // ---------------------------------------------------------------------------
@@ -893,7 +1091,8 @@ fn json(value: &impl serde::Serialize) -> String {
     serde_json::to_string(value).expect("serializes")
 }
 
-/// The complete turn-scoped clause reaches every target-filter carrier.
+/// The complete turn-scoped clause reaches every target-filter carrier, and the
+/// swallow audit reads that carrier as the clause's "this turn" (CR 702.122c).
 #[test]
 fn crewed_it_this_turn_lands_in_each_target_filter() {
     let crewed_source = json(&FilterProp::CrewedThisTurn {
@@ -911,6 +1110,11 @@ fn crewed_it_this_turn_lands_in_each_target_filter() {
         let trigger = json(&parsed.triggers[0]);
         assert!(trigger.contains(&crewed_source), "{name}: {trigger}");
         assert!(!trigger.contains("Unimplemented"), "{name}: {trigger}");
+        let warnings = json(&parsed.parse_warnings);
+        assert!(
+            !warnings.contains("Duration_ThisTurn"),
+            "{name}: {warnings}"
+        );
     }
 
     let parsed = engine::parser::oracle::parse_oracle_text(
@@ -927,23 +1131,82 @@ fn crewed_it_this_turn_lands_in_each_target_filter() {
             relation: CrewRelation::CrewedBySource,
         }))
     );
+    let warnings = json(&parsed.parse_warnings);
+    assert!(!warnings.contains("Duration_ThisTurn"), "{warnings}");
 }
 
-/// Luxurious Locomotive counts crewers that have since left the battlefield
-/// (its ruling); a live-membership count would undercount, so the ability is
-/// unsupported rather than wrong.
+/// Luxurious Locomotive's count is the crew ledger's, with no honesty residual.
 #[test]
-fn luxurious_locomotive_count_fails_closed() {
+fn luxurious_locomotive_count_reads_the_crew_ledger() {
     let parsed = parse("Luxurious Locomotive", LUXURIOUS_LOCOMOTIVE);
+    assert_eq!(parsed.triggers.len(), 1, "one attack trigger");
+    let execute = parsed.triggers[0]
+        .execute
+        .as_ref()
+        .expect("Locomotive's attack trigger");
+    let Effect::Token { count, .. } = &*execute.effect else {
+        panic!("expected a Treasure token effect, got {:?}", execute.effect);
+    };
+    assert_eq!(
+        *count,
+        QuantityExpr::Ref {
+            qty: QuantityRef::CrewHistoryCount {
+                relation: CrewRelation::CrewedSource,
+            },
+        }
+    );
+    let warnings = json(&parsed.parse_warnings);
+    assert!(!warnings.contains("Duration_ThisTurn"), "{warnings}");
     let all = json(&parsed);
-    assert!(
-        all.contains("crew_history_population_count"),
-        "the crewer count must be an honest gap: {all}"
+    assert!(!all.contains("crew_history_population_count"), "{all}");
+    assert!(!all.contains("ObjectCount"), "{all}");
+}
+
+/// Crew-history counts the ledger lift does not cover stay honest gaps: a
+/// filtered crewer type, an unrouted "the number of" wording, and the
+/// crewed-by side. No printed card carries these shapes; the texts edit the
+/// nearest printed cards (Luxurious Locomotive; Balthier and Fran).
+#[test]
+fn crew_history_counts_outside_the_lift_fail_closed() {
+    let balthier = engine::parser::oracle::parse_oracle_text(
+        "Whenever Balthier and Fran attacks, create a Treasure token for each creature crewed by Balthier and Fran this turn.",
+        "Balthier and Fran",
+        &[],
+        &["Creature".to_string()],
+        &["Human".to_string(), "Rabbit".to_string()],
     );
-    assert!(
-        !json(&parsed.triggers).contains("ObjectCount"),
-        "no live-membership count may remain attributed as supported"
-    );
+    let cases = [
+        (
+            "artifact creature",
+            parse(
+                "Luxurious Locomotive",
+                &LUXURIOUS_LOCOMOTIVE.replace("each creature", "each artifact creature"),
+            ),
+        ),
+        (
+            "the number of",
+            parse(
+                "Luxurious Locomotive",
+                &LUXURIOUS_LOCOMOTIVE.replace(
+                    "create a Treasure token for each creature",
+                    "you gain life equal to the number of creatures",
+                ),
+            ),
+        ),
+        ("crewed by", balthier),
+    ];
+    for (case, parsed) in cases {
+        let all = json(&parsed);
+        assert!(
+            all.contains("crew_history_population_count"),
+            "{case}: {all}"
+        );
+        assert!(!all.contains("CrewHistoryCount"), "{case}: {all}");
+        assert!(
+            !json(&parsed.triggers).contains("ObjectCount"),
+            "{case}: {all}"
+        );
+    }
 }
 
 /// Smogbelcher Chariot's grant is perpetual; no arm models a choice among

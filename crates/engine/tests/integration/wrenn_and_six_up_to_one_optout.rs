@@ -13,6 +13,7 @@
 //!
 //! These tests drive the real activation pipeline via `GameRunner::activate`.
 
+use engine::game::object_reads::Reader;
 use std::sync::Arc;
 
 use engine::game::scenario::{GameScenario, P0};
@@ -62,12 +63,13 @@ fn setup() -> (engine::game::scenario::GameRunner, ObjectId, ObjectId) {
         let obj = runner.state_mut().objects.get_mut(&wrenn_id).unwrap();
         obj.card_types.core_types = vec![CoreType::Planeswalker];
         obj.base_card_types = obj.card_types.clone();
-        obj.power = None;
-        obj.toughness = None;
-        obj.base_power = None;
-        obj.base_toughness = None;
-        obj.loyalty = Some(3);
-        obj.counters.insert(CounterType::Loyalty, 3);
+        obj.set_power(None);
+        obj.set_toughness(None);
+        obj.set_copiable_base_power(None);
+        obj.set_copiable_base_toughness(None);
+        obj.set_loyalty(Some(3));
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Loyalty, 3);
 
         let plus_one = wrenn_plus_one_definition();
         Arc::make_mut(&mut obj.abilities).push(plus_one.clone());

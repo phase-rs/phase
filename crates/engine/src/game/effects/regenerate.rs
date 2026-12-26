@@ -106,6 +106,7 @@ pub fn resolve(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::object_reads::Reader;
     use crate::game::zones::create_object;
     use crate::types::identifiers::{CardId, ObjectId};
     use crate::types::player::PlayerId;
@@ -140,10 +141,10 @@ mod tests {
                 .core_types
                 .push(crate::types::card_type::CoreType::Creature);
             obj.base_card_types = obj.card_types.clone();
-            obj.power = Some(2);
-            obj.toughness = Some(2);
-            obj.base_power = Some(2);
-            obj.base_toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
+            obj.set_copiable_base_power(Some(2));
+            obj.set_copiable_base_toughness(Some(2));
             obj.base_characteristics_initialized = true;
         }
 
@@ -550,7 +551,7 @@ mod tests {
             .objects
             .get_mut(&mamba_id)
             .unwrap()
-            .damage_marked = 3;
+            .set_damage_marked(3);
         let mut events = Vec::new();
         check_state_based_actions(runner.state_mut(), &mut events);
 
@@ -562,7 +563,8 @@ mod tests {
             mamba.zone,
         );
         assert_eq!(
-            mamba.damage_marked, 0,
+            mamba.damage_marked(Reader::Outside),
+            0,
             "regenerate must clear marked damage"
         );
         assert!(mamba.tapped, "regenerate must tap the permanent");
@@ -611,7 +613,7 @@ mod tests {
             .objects
             .get_mut(&bear_id)
             .unwrap()
-            .damage_marked = 4;
+            .set_damage_marked(4);
         let mut events = Vec::new();
         check_state_based_actions(runner.state_mut(), &mut events);
         assert!(
@@ -625,7 +627,7 @@ mod tests {
             .objects
             .get_mut(&bear_id)
             .unwrap()
-            .damage_marked = 4;
+            .set_damage_marked(4);
         let mut events2 = Vec::new();
         check_state_based_actions(runner.state_mut(), &mut events2);
         assert!(
@@ -910,7 +912,7 @@ mod tests {
             .objects
             .get_mut(&bear_id)
             .unwrap()
-            .damage_marked = 99;
+            .set_damage_marked(99);
         let mut events = Vec::new();
         check_state_based_actions(runner.state_mut(), &mut events);
 

@@ -5,6 +5,7 @@
 //! - Must fire once per attack declaration (AttackersDeclared), not once per attacker.
 //! - Stun counter target must be restricted to creatures attacking Lulu's controller.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -99,7 +100,7 @@ fn issue_2386_lulu_fires_once_and_only_targets_attackers() {
             .state()
             .objects
             .get(&attacker_a)
-            .and_then(|obj| obj.counters.get(&CounterType::Stun))
+            .and_then(|obj| obj.counters(Reader::Outside).get(&CounterType::Stun))
             .copied(),
         Some(1),
         "selected attacker should receive a stun counter"
@@ -109,7 +110,7 @@ fn issue_2386_lulu_fires_once_and_only_targets_attackers() {
             .state()
             .objects
             .get(&attacker_b)
-            .and_then(|obj| obj.counters.get(&CounterType::Stun))
+            .and_then(|obj| obj.counters(Reader::Outside).get(&CounterType::Stun))
             .is_none(),
         "unselected attacker should not receive a stun counter"
     );
@@ -118,7 +119,7 @@ fn issue_2386_lulu_fires_once_and_only_targets_attackers() {
             .state()
             .objects
             .get(&bench)
-            .and_then(|obj| obj.counters.get(&CounterType::Stun))
+            .and_then(|obj| obj.counters(Reader::Outside).get(&CounterType::Stun))
             .is_none(),
         "non-attacking creature should not receive a stun counter"
     );

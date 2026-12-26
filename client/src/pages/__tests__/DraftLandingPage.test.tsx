@@ -1,9 +1,17 @@
+import "fake-indexeddb/auto";
 import { act, cleanup, render, screen, within } from "@testing-library/react";
+import { StrictMode } from "react";
 import userEvent from "@testing-library/user-event";
+import { clear as idbClear } from "idb-keyval";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { ActiveDraftGuestMeta, ActiveDraftPodMeta } from "../../services/draftPersistence";
+import { ACTIVE_DRAFT_GUEST_KEY } from "../../constants/storage";
+import type {
+  ActiveDraftGuestMeta,
+  ActiveDraftPodMeta,
+  ActiveNativeDraftLoadResult,
+} from "../../services/draftPersistence";
 import type { ActiveQuickDraftMeta } from "../../services/quickDraftPersistence";
 import { useConnectivityStore } from "../../stores/connectivityStore";
 
@@ -11,11 +19,13 @@ const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
   loadActiveQuickDraft: vi.fn<() => ActiveQuickDraftMeta | null>(() => null),
   clearActiveQuickDraft: vi.fn(),
-  loadActiveDraftPod: vi.fn((): ActiveDraftPodMeta | null => null),
+  loadResolvedActiveDraftPod: vi.fn(async (): Promise<ActiveDraftPodMeta | null> => null),
   loadActiveDraftGuest: vi.fn<() => ActiveDraftGuestMeta | null>(() => null),
   clearActiveDraftPod: vi.fn(),
   clearActiveDraftGuest: vi.fn(),
   loadGame: vi.fn(async () => null),
+  inspectActiveNativeDraft: vi.fn((): ActiveNativeDraftLoadResult => ({ type: "absent" })),
+  onActiveDraftPodChange: vi.fn((_listener: () => void) => () => {}),
 }));
 
 vi.mock("react-router", async (importOriginal) => ({
@@ -34,10 +44,12 @@ vi.mock("../../services/quickDraftPersistence", () => ({
   clearActiveQuickDraft: mocks.clearActiveQuickDraft,
 }));
 vi.mock("../../services/draftPersistence", () => ({
-  loadActiveDraftPod: mocks.loadActiveDraftPod,
+  loadResolvedActiveDraftPod: mocks.loadResolvedActiveDraftPod,
   loadActiveDraftGuest: mocks.loadActiveDraftGuest,
   clearActiveDraftPod: mocks.clearActiveDraftPod,
   clearActiveDraftGuest: mocks.clearActiveDraftGuest,
+  inspectActiveNativeDraft: mocks.inspectActiveNativeDraft,
+  onActiveDraftPodChange: mocks.onActiveDraftPodChange,
 }));
 vi.mock("../../services/gamePersistence", () => ({ loadGame: mocks.loadGame }));
 
@@ -114,7 +126,7 @@ describe("DraftLandingPage Commander Draft entry", () => {
   beforeEach(() => {
     mocks.navigate.mockClear();
     mocks.loadActiveQuickDraft.mockReturnValue(null);
-    mocks.loadActiveDraftPod.mockReturnValue(null);
+    mocks.loadResolvedActiveDraftPod.mockResolvedValue(null);
     mocks.loadActiveDraftGuest.mockReturnValue(null);
     mocks.clearActiveQuickDraft.mockClear();
     mocks.clearActiveDraftPod.mockClear();
@@ -215,15 +227,17 @@ describe("DraftLandingPage Commander Draft entry", () => {
 
   it("keeps a persisted hosted pod resumable while offline", async () => {
     const user = userEvent.setup();
-    mocks.loadActiveDraftPod.mockReturnValue(podMeta());
+    mocks.loadResolvedActiveDraftPod.mockResolvedValue(podMeta());
     setConnectivity({ forcedOffline: true });
     renderPage();
 
-    const resume = screen.getByRole("button", { name: /Commander Pod/ });
+    const resume = await screen.findByRole("button", { name: /Commander Pod/ });
     expect(resume).toBeEnabled();
     await user.click(resume);
 
-    expect(mocks.navigate).toHaveBeenCalledWith("/draft-pod?entry=host");
+    expect(mocks.navigate).toHaveBeenCalledWith("/draft-pod?entry=host", {
+      state: { hostedPod: { id: "pod-1", roomCode: "ABCDE" } },
+    });
     expect(mocks.clearActiveDraftPod).not.toHaveBeenCalled();
   });
 
@@ -241,36 +255,36 @@ describe("DraftLandingPage Commander Draft entry", () => {
     expect(mocks.clearActiveDraftGuest).not.toHaveBeenCalled();
   });
 
-  it("labels a resumed Commander pod in prose, not as a raw enum", () => {
-    mocks.loadActiveDraftPod.mockReturnValue(podMeta({ kind: "CommanderDraft" }));
+  it("labels a resumed Commander pod in prose, not as a raw enum", async () => {
+    mocks.loadResolvedActiveDraftPod.mockResolvedValue(podMeta({ kind: "CommanderDraft" }));
     renderPage();
 
     // REVERT-FAILING: `t("landing.podLabel", { kind: meta.kind })` renders
     // "CommanderDraft Pod" — the raw wire enum — for this exact fixture.
-    expect(screen.getByText("Commander Pod")).toBeInTheDocument();
+    expect(await screen.findByText("Commander Pod")).toBeInTheDocument();
     // Paired negative — non-vacuous because the positive above proves the card
     // rendered and this exact string is what BASE produces.
     expect(screen.queryByText("CommanderDraft Pod")).toBeNull();
   });
 
-  it("still labels the pre-existing kinds from the same map", () => {
-    mocks.loadActiveDraftPod.mockReturnValue(podMeta({ kind: "Premier" }));
+  it("still labels the pre-existing kinds from the same map", async () => {
+    mocks.loadResolvedActiveDraftPod.mockResolvedValue(podMeta({ kind: "Premier" }));
     renderPage();
 
     // Sibling guard: the label map did not become Commander-specific.
-    expect(screen.getByText("Premier Pod")).toBeInTheDocument();
+    expect(await screen.findByText("Premier Pod")).toBeInTheDocument();
   });
 
   describe("the hosted pod card's pick count", () => {
     // Every assertion reads the hosted pod's resume card itself, not the page
     // around it.
-    const hostedPodCard = () => within(screen.getByRole("button", { name: /Commander Pod/ }));
+    const hostedPodCard = async () => within(await screen.findByRole("button", { name: /Commander Pod/ }));
 
-    it.each(["drafting", "review"] as const)("shows a %s pod's pick count under the drafting label", (phase) => {
-      mocks.loadActiveDraftPod.mockReturnValue(podMeta({ phase, pickCount: 3 }));
+    it.each(["drafting", "review"] as const)("shows a %s pod's pick count under the drafting label", async (phase) => {
+      mocks.loadResolvedActiveDraftPod.mockResolvedValue(podMeta({ phase, pickCount: 3 }));
       renderPage();
 
-      const podCard = hostedPodCard();
+      const podCard = await hostedPodCard();
       // Reach guard: the card rendered, under the drafting label.
       expect(podCard.getByText("Drafting")).toBeInTheDocument();
       // REVERT-FAILING for `review`: the label read as drafting while the count
@@ -284,25 +298,148 @@ describe("DraftLandingPage Commander Draft entry", () => {
       ["pairing", "Pairing"],
       ["matchInProgress", "Match In Progress"],
       ["complete", "Complete"],
-    ] as const)("shows no pick count for a %s pod", (phase, label) => {
-      mocks.loadActiveDraftPod.mockReturnValue(podMeta({ phase, pickCount: 3 }));
+    ] as const)("shows no pick count for a %s pod", async (phase, label) => {
+      mocks.loadResolvedActiveDraftPod.mockResolvedValue(podMeta({ phase, pickCount: 3 }));
       renderPage();
 
-      const podCard = hostedPodCard();
+      const podCard = await hostedPodCard();
       // Reach guard: the card rendered, under this phase's own label.
       expect(podCard.getByText(label)).toBeInTheDocument();
       // A nonzero count is saved, so its absence is the presentation's answer.
       expect(podCard.queryByText("3 cards picked")).toBeNull();
     });
 
-    it("shows no pick count for a Review pod with no picks yet", () => {
-      mocks.loadActiveDraftPod.mockReturnValue(podMeta({ phase: "review", pickCount: 0 }));
+    it("shows no pick count for a Review pod with no picks yet", async () => {
+      mocks.loadResolvedActiveDraftPod.mockResolvedValue(podMeta({ phase: "review", pickCount: 0 }));
       renderPage();
 
-      const podCard = hostedPodCard();
+      const podCard = await hostedPodCard();
       // Reach guard: the card rendered, under the drafting label.
       expect(podCard.getByText("Drafting")).toBeInTheDocument();
       expect(podCard.queryByText(/cards? picked/)).toBeNull();
     });
+  });
+
+  it("shows the hosted pod read by the mounted page when an earlier mount's read answers last", async () => {
+    // Under StrictMode the page mounts, unmounts and mounts again, so two reads
+    // are in flight; the first mount's read answers after the second's.
+    const replies: Array<(pod: ActiveDraftPodMeta | null) => void> = [];
+    const pending = () => new Promise<ActiveDraftPodMeta | null>((resolve) => { replies.push(resolve); });
+    mocks.loadResolvedActiveDraftPod.mockImplementationOnce(pending).mockImplementationOnce(pending);
+    render(
+      <StrictMode>
+        <MemoryRouter>
+          <DraftLandingPage />
+        </MemoryRouter>
+      </StrictMode>,
+    );
+    // Reach guard: both mounts started their read.
+    expect(replies).toHaveLength(2);
+
+    await act(async () => replies[1](podMeta({ roomCode: "NEWER" })));
+    const card = await screen.findByRole("button", { name: /Commander Pod/ });
+    expect(within(card).getByText("Room NEWER")).toBeInTheDocument();
+    await act(async () => replies[0](podMeta({ roomCode: "OLDER" })));
+
+    expect(within(card).getByText("Room NEWER")).toBeInTheDocument();
+    expect(screen.queryByText("Room OLDER")).toBeNull();
+  });
+
+  it("shows the newest read's pod when a read started by an announced change answers before the mount's read", async () => {
+    const replies: Array<(pod: ActiveDraftPodMeta | null) => void> = [];
+    const pending = () => new Promise<ActiveDraftPodMeta | null>((resolve) => { replies.push(resolve); });
+    mocks.loadResolvedActiveDraftPod.mockImplementationOnce(pending).mockImplementationOnce(pending);
+    const unsubscribe = vi.fn();
+    mocks.onActiveDraftPodChange.mockImplementationOnce(() => unsubscribe);
+    const { unmount } = renderPage();
+    const announce = mocks.onActiveDraftPodChange.mock.calls.at(-1)?.[0];
+    expect(announce).toBeTypeOf("function");
+    act(() => announce!());
+    // Reach guard: the mount's read and the announced read are both in flight.
+    expect(replies).toHaveLength(2);
+
+    await act(async () => replies[1](podMeta({ roomCode: "NEWER" })));
+    const card = await screen.findByRole("button", { name: /Commander Pod/ });
+    expect(within(card).getByText("Room NEWER")).toBeInTheDocument();
+    await act(async () => replies[0](podMeta({ roomCode: "OLDER" })));
+
+    expect(within(card).getByText("Room NEWER")).toBeInTheDocument();
+    expect(screen.queryByText("Room OLDER")).toBeNull();
+    unmount();
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("DraftLandingPage server-hosted seat", () => {
+  type Persistence = typeof import("../../services/draftPersistence");
+  let persistence: Persistence;
+
+  beforeEach(async () => {
+    // The real reader over real storage, so the card reads the pointer a
+    // committed native join leaves.
+    persistence = await vi.importActual<Persistence>("../../services/draftPersistence");
+    mocks.navigate.mockClear();
+    mocks.inspectActiveNativeDraft.mockImplementation(() => persistence.inspectActiveNativeDraft());
+    localStorage.clear();
+    await idbClear(persistence.getDraftStore());
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    mocks.inspectActiveNativeDraft.mockReset();
+    mocks.inspectActiveNativeDraft.mockReturnValue({ type: "absent" });
+    localStorage.clear();
+  });
+
+  /** Stores the record and pointer a committed native join leaves, and returns the pointer's text. */
+  async function storeNativeSeat(): Promise<string | null> {
+    const pointer = await persistence.saveNativeDraftCapability({
+      capabilityId: "cap-native",
+      endpoint: "ws://native.example:9374/ws",
+      draftCode: "NAT001",
+      playerToken: "tok-guest",
+      seatIndex: 3,
+      participant: "guest",
+    });
+    await persistence.publishActiveNativeDraft(pointer);
+    return localStorage.getItem(ACTIVE_DRAFT_GUEST_KEY);
+  }
+
+  it.each([
+    ["current", 0, "present"],
+    ["lapsed", 5 * 60 * 60 * 1000, "lapsed"],
+  ] as const)("offers a %s seat and reopens it through the native route, changing nothing", async (_label, age, reading) => {
+    const stored = await storeNativeSeat();
+    if (age > 0) {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(Date.now() + age);
+    }
+    // Reach guard: the stored pointer reads as this leg's classification.
+    expect(persistence.inspectActiveNativeDraft().type).toBe(reading);
+    const user = userEvent.setup();
+    renderPage();
+
+    expect(screen.getByText("Server Draft in Progress")).toBeInTheDocument();
+    expect(screen.getByText("Room NAT001")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /Server-Hosted Pod/ }));
+
+    expect(mocks.navigate).toHaveBeenCalledWith("/draft-pod?entry=native");
+    expect(localStorage.getItem(ACTIVE_DRAFT_GUEST_KEY)).toBe(stored);
+  });
+
+  it.each([
+    ["no pointer", null],
+    ["a malformed native pointer", JSON.stringify({ transport: "native", capabilityId: "" })],
+    ["a player-hosted guest pointer", JSON.stringify({ roomCode: "ABCDE", displayName: "Guest", hostPeerId: "host-peer", timestamp: Date.now() })],
+  ])("offers no server-hosted seat for %s, and changes nothing", (_label, raw) => {
+    if (raw !== null) localStorage.setItem(ACTIVE_DRAFT_GUEST_KEY, raw);
+    renderPage();
+
+    // Reach guards: the reader ran and the page rendered its tiles.
+    expect(mocks.inspectActiveNativeDraft).toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: /Commander Draft/ })).toBeInTheDocument();
+    expect(screen.queryByText("Server Draft in Progress")).toBeNull();
+    expect(localStorage.getItem(ACTIVE_DRAFT_GUEST_KEY)).toBe(raw);
   });
 });

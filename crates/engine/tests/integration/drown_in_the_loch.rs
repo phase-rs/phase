@@ -1,3 +1,4 @@
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
@@ -567,7 +568,7 @@ fn target_slot_and_nested_population_use_their_own_threshold_referents() {
     assert_eq!(zone(&runner, opponent_decoy), Zone::Battlefield);
     assert_eq!(
         runner.state().objects[&first]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&2),
     );

@@ -13,6 +13,7 @@ use engine::database::card_db::CardDatabase;
 use engine::game::interaction::{
     bind_interaction_authority, derive_viewer_interaction, interaction_action_id,
 };
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::filter_state_for_viewer;
@@ -1592,6 +1593,111 @@ fn a_spell_payment_releases_its_spare_improvise_tap() {
     assert_spare_taps_released(&runner, &artifacts, 4);
 }
 
+#[test]
+fn public_log_planar_die_has_one_timeline_row_per_face_not_its_generic_mirror() {
+    use engine::game::planechase::{active_plane, PlanarDieFace};
+    use engine::types::format::FormatConfig;
+    use engine::types::game_state::{GameRng, RandomDraw};
+    use engine::types::log::{LogCategory, LogImportance, LogSegment, LogVisibility};
+    use rand::Rng;
+
+    // CR 901.3a: the planar die has three kinds of faces, all of which are public.
+    for (natural, face, label) in [
+        (1, PlanarDieFace::Planeswalk, "planeswalk"),
+        (2, PlanarDieFace::Chaos, "chaos"),
+        (3, PlanarDieFace::Blank, "blank"),
+    ] {
+        let mut scenario = GameScenario::new_with_format(FormatConfig::planechase(), 2, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        let plane = real(&mut scenario, P0, "Ood Sphere", Zone::Command);
+        let mut runner = scenario.build();
+        runner.state_mut().planar_controller = Some(P0);
+        assert_eq!(active_plane(runner.state()), Some(plane));
+        let seed = (0..64)
+            .find(|&seed| {
+                GameRng::seed_from_u64(seed)
+                    .draw(RandomDraw::Outcome)
+                    .random_range(1..=6)
+                    == natural
+            })
+            .expect("a seed for the planar die face");
+        runner.state_mut().rng = GameRng::seed_from_u64(seed);
+
+        let result = runner
+            .act(GameAction::RollPlanarDie)
+            .expect("take the planar die action");
+        assert_eq!(
+            result
+                .events
+                .iter()
+                .filter(|event| matches!(
+                    event, GameEvent::PlanarDieRolled { player_id: P0, face: got } if *got == face
+                ))
+                .count(),
+            1
+        );
+        // CR 901.9d: the same roll also fires generic die triggers, but has no numeric result.
+        assert_eq!(
+            result
+                .events
+                .iter()
+                .filter(|event| matches!(
+                    event,
+                    GameEvent::DieRolled {
+                        player_id: P0,
+                        sides: 6,
+                        result: None,
+                        ..
+                    }
+                ))
+                .count(),
+            1
+        );
+        let rows: Vec<_> = result
+            .log_entries
+            .iter()
+            .filter(|row| {
+                row.presentation.importance != LogImportance::Detail
+                    && row.segments.iter().any(|segment| {
+                        matches!(
+                            segment, LogSegment::Text(text) if text.contains("planar die")
+                        )
+                    })
+            })
+            .collect();
+        let [row] = rows.as_slice() else {
+            panic!("expected one Timeline planar row for {label}, got {rows:?}");
+        };
+        assert_eq!(row.category, LogCategory::Special);
+        assert_eq!(row.presentation.importance, LogImportance::Context);
+        assert_eq!(row.presentation.visibility, LogVisibility::Public);
+        let player = LogSegment::PlayerName {
+            player_id: P0,
+            name: "Player 1".into(),
+        };
+        assert_eq!(
+            row.segments,
+            [
+                player.clone(),
+                LogSegment::Text(" rolls the planar die: ".into()),
+                LogSegment::Text(label.into()),
+            ]
+        );
+        let mirrors: Vec<_> = result.log_entries.iter().filter(|row| {
+            matches!(row.segments.last(), Some(LogSegment::Text(text)) if text == " rolls the planar die")
+        }).collect();
+        let [mirror] = mirrors.as_slice() else {
+            panic!("expected the generic roll only in Details, got {mirrors:?}");
+        };
+        assert_eq!(
+            mirror.segments,
+            [player, LogSegment::Text(" rolls the planar die".into())]
+        );
+        assert_eq!(mirror.category, LogCategory::Special);
+        assert_eq!(mirror.presentation.importance, LogImportance::Detail);
+    }
+}
+
 /// CR 101.2 + CR 701.67a: Waterbend cannot count a creature prohibited from tapping.
 #[test]
 fn waterbend_x_excludes_a_permanent_that_cannot_tap() {
@@ -1635,7 +1741,10 @@ fn waterbend_x_excludes_a_permanent_that_cannot_tap() {
                 assert!(katara_types.subtypes.iter().any(|ty| ty == subtype));
             }
             assert_eq!(
-                (objects[&katara].base_power, objects[&katara].base_toughness),
+                (
+                    objects[&katara].copiable_base_power(Reader::Outside),
+                    objects[&katara].copiable_base_toughness(Reader::Outside)
+                ),
                 (Some(3), Some(3)),
             );
 
@@ -1702,6 +1811,7 @@ fn waterbend_x_excludes_a_permanent_that_cannot_tap() {
                         blocker_constraints: _,
                         must_be_blocked_targets: _,
                         block_capacities: _,
+                        block_draft_rooms: _,
                     } => GameAction::DeclareBlockers {
                         assignments: vec![],
                     },

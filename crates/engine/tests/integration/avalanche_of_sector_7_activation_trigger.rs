@@ -15,6 +15,7 @@
 //!   event, before the ability's own resolution can change its source.
 
 use engine::game::effects::attach::attach_to;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zones::move_to_zone;
 use engine::parser::parse_oracle_text;
@@ -908,7 +909,9 @@ fn searblades_run(sources: &[(&str, &[&str])]) -> SearbladesRun {
         resolve_stack(&mut runner);
     }
     SearbladesRun {
-        power: runner.state().objects[&searblades].power.expect("power"),
+        power: runner.state().objects[&searblades]
+            .power(Reader::Outside)
+            .expect("power"),
         mana_per_activation,
         triggers_per_activation,
     }
@@ -1658,7 +1661,10 @@ fn assert_observed_mana_tap_is_not_undoable(route: TapRoute) {
     );
     assert!(runner.state().objects[&land].tapped);
     resolve_stack(&mut runner);
-    assert_eq!(runner.state().objects[&searblades].power, Some(3));
+    assert_eq!(
+        runner.state().objects[&searblades].power(Reader::Outside),
+        Some(3)
+    );
 }
 
 #[test]
@@ -1772,7 +1778,10 @@ fn paused_observed_activation(seed_stale_undo: bool) {
         "a submitted undo is refused"
     );
     resolve_stack(&mut runner);
-    assert_eq!(runner.state().objects[&searblades].power, Some(3));
+    assert_eq!(
+        runner.state().objects[&searblades].power(Reader::Outside),
+        Some(3)
+    );
 }
 
 #[test]

@@ -21,6 +21,7 @@
 //!
 //! https://github.com/phase-rs/phase/issues/5943
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zones::create_object;
 use engine::types::ability::{TargetRef, TriggerCondition};
@@ -205,7 +206,7 @@ fn cast_spell_action(runner: &GameRunner, spell: ObjectId) -> GameAction {
 
 fn minus_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Minus1Minus1)
         .copied()
         .unwrap_or(0)

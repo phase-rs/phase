@@ -1,3 +1,4 @@
+import "fake-indexeddb/auto";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -7,8 +8,10 @@ import {
   clearOnlineSession,
   loadActiveGame,
   saveActiveGame,
+  saveGame,
   type ActiveGameMeta,
 } from "../../services/gamePersistence";
+import { gameStateFactory } from "../../test/factories/gameStateFactory";
 import { saveWsSession, type WsSessionData } from "../../services/multiplayerSession";
 import type { P2PSessionData } from "../../services/p2pSession";
 
@@ -109,6 +112,19 @@ describe("useResumables — retained results", () => {
     act(() => result.current.resumables.viewRetainedResult());
     expect(result.current.location.pathname).toBe("/game/native-finished");
     expect(result.current.location.search).toBe("?mode=ai&difficulty=Hard&players=3");
+  });
+});
+
+describe("useResumables — resume route", () => {
+  it("writes the stored pile and first-player choice back onto the game URL", async () => {
+    await saveGame("setup-game", gameStateFactory.build());
+    saveActiveGame({ id: "setup-game", mode: "ai", difficulty: "Medium", pile: "Pile A", first: "draw" });
+
+    const { result } = renderResumables();
+    await waitFor(() => expect(result.current.resumables.match?.id).toBe("setup-game"));
+
+    act(() => result.current.resumables.resumeMatch());
+    expect(result.current.location.search).toBe("?mode=ai&difficulty=Medium&first=draw&pile=Pile%20A");
   });
 });
 

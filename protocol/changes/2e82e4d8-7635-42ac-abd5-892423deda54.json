@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "GameEvent::CounterAdded and CounterRemoved gain an optional zone (where the object was when its counters changed); an older peer ignores it and has no battlefield check for counter triggers"
+}

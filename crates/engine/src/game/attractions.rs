@@ -46,9 +46,9 @@ pub fn open_attractions(
     for opened in 0..count {
         let Some(object_id) = state
             .players
-            .iter_mut()
+            .iter()
             .find(|p| p.id == player)
-            .and_then(|p| p.attraction_deck.pop_front())
+            .and_then(|p| p.attraction_deck.front().copied())
         else {
             // CR 609.3: If the player has fewer Attractions than requested, open
             // as many as possible and ignore the impossible remainder.
@@ -102,7 +102,7 @@ pub fn open_attractions(
 /// after the Attraction's battlefield entry delivers — inline on the
 /// synchronous path, or from `BatchCompletion::AttractionOpenRemainder` when
 /// the entry parked on a CR 616.1 replacement-ordering choice and resumed.
-/// Clears the supplementary-deck membership flag and emits `AttractionOpened`
+/// Emits `AttractionOpened`
 /// (the "whenever a player opens an Attraction" trigger event, which fires only
 /// when the card actually entered the battlefield — CR 701.51c).
 pub(crate) fn finish_attraction_open(
@@ -111,9 +111,6 @@ pub(crate) fn finish_attraction_open(
     object_id: ObjectId,
     events: &mut Vec<GameEvent>,
 ) {
-    if let Some(obj) = state.objects.get_mut(&object_id) {
-        obj.in_attraction_deck = false;
-    }
     // CR 701.51c: the "opens an Attraction" trigger fires only when the card
     // actually entered the battlefield — "If an effect prevents that Attraction
     // from entering the battlefield or replaces entering the battlefield with

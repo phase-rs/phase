@@ -29,6 +29,9 @@ use engine::types::game_state::{
 use engine::types::identifiers::{CardId, ObjectId};
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
+use engine::types::resolved_commands::{
+    ResolvedPromptTransition, ResolvedRulesCommand, RulesExecutionNodeRef,
+};
 use engine::types::zones::Zone;
 
 const SELESNYA_ORACLE: &str = "If an effect would create one or more tokens, it creates twice that many of those tokens instead.\nIf an effect would put one or more counters on a permanent, it puts twice that many of those counters on that permanent instead.\nWhenever chaos ensues, until end of turn, whenever you tap a land for mana, add one mana of any type that land produced.";
@@ -143,6 +146,41 @@ fn install_active_plane(runner: &mut GameRunner) {
     // characteristic fix-up and the planar controller remain.
     debug_assert!(state.command_zone.contains(&plane));
     state.planar_controller = Some(P0);
+}
+
+/// The committed journal since `start` holds exactly one `Answer`, at `prompt`, and no prompt
+/// command after it is caused by a `Proposal` node other than the answer's.
+fn assert_answered_once_under_its_cause(runner: &GameRunner, start: usize, prompt: &WaitingFor) {
+    let prompt_commands: Vec<_> = runner
+        .state()
+        .resolved_rules_journal
+        .entries_since(start)
+        .iter()
+        .filter_map(|entry| match entry.command.as_ref() {
+            Some(ResolvedRulesCommand::PromptTransition(command)) => Some(command.clone()),
+            _ => None,
+        })
+        .collect();
+    let answers: Vec<_> = prompt_commands
+        .iter()
+        .enumerate()
+        .filter(|(_, command)| {
+            matches!(command.transition, ResolvedPromptTransition::Answer { .. })
+        })
+        .collect();
+    assert_eq!(answers.len(), 1, "one answer is journaled: {answers:?}");
+    let (at, answer) = answers[0];
+    assert!(
+        matches!(&answer.transition, ResolvedPromptTransition::Answer { prompt: answered, .. } if answered == prompt),
+        "the answer names the echo prompt: {answer:?}"
+    );
+    for later in &prompt_commands[at + 1..] {
+        assert!(
+            !matches!(later.cause, RulesExecutionNodeRef::Proposal(_))
+                || later.cause == answer.cause,
+            "{later:?}"
+        );
+    }
 }
 
 fn assert_single_color_echo_choice(runner: &GameRunner, expected: &[ManaType]) {
@@ -567,12 +605,19 @@ fn miara_composite_echo_pays_life_once_through_typed_root() {
         "the composite's life component waits for the echo choice"
     );
 
+    assert!(
+        runner.state().payment_transaction.is_some(),
+        "reach guard: the echo prompt belongs to the staged payment"
+    );
+    let echo_prompt = runner.state().waiting_for.clone();
+    let journal_start = runner.state().resolved_rules_journal.entries().len();
     let resumed = runner
         .act(GameAction::ChooseManaColor {
             choice: ManaChoice::SingleColor(ManaType::Blue),
             count: 1,
         })
         .expect("answering the echo resumes the composite payment");
+    assert_answered_once_under_its_cause(&runner, journal_start, &echo_prompt);
 
     assert_eq!(
         runner.state().players[P0.0 as usize].life,

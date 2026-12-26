@@ -10,6 +10,7 @@
 use engine::database::card_db::CardDatabase;
 use engine::game::combat::AttackTarget;
 use engine::game::coverage::card_face_gaps;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
@@ -352,7 +353,7 @@ fn jett_reno_leaving_after_a_pump_resolves_to_one_outcome() {
     let trigger_floor = runner.state().stack.len();
     cast_targeting_leaving_the_stack_below(&mut runner, growth, jett, trigger_floor);
     assert_eq!(
-        runner.state().objects[&jett].power,
+        runner.state().objects[&jett].power(Reader::Outside),
         Some(4),
         "REACH: Giant Growth resolved on her (power 4)"
     );

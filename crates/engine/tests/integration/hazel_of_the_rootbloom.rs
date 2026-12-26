@@ -40,6 +40,7 @@
 //!     rule on a different noun, effect and reach (the leading-conditional
 //!     cascade rather than the instead path).
 
+use engine::game::object_reads::Reader;
 use engine::game::sba::check_state_based_actions;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::game::triggers::process_triggers;
@@ -197,7 +198,7 @@ fn kill_and_resolve(runner: &mut GameRunner, victim: ObjectId) {
         .objects
         .get_mut(&victim)
         .expect("victim exists")
-        .damage_marked = 99;
+        .set_damage_marked(99);
     let mut events = Vec::new();
     check_state_based_actions(runner.state_mut(), &mut events);
     process_triggers(runner.state_mut(), &events);
@@ -206,7 +207,7 @@ fn kill_and_resolve(runner: &mut GameRunner, victim: ObjectId) {
 
 fn plus_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -564,15 +565,12 @@ fn jackknight_contraption_rider_still_reads_the_entering_artifact() {
 ///
 /// Asserted at the strength Unit 1 owns: that the CONDITION went live. Case A
 /// asserts the rider's `Attach` was REACHED; Case B asserts it was not.
-/// `attached_to == skydiver` is deliberately NOT asserted — Skydiver's rider
-/// body carries a SEPARATE, pre-existing defect (an equal-operand
-/// `Attach { attachment: ParentTarget, target: ParentTarget }` self-attach the
-/// engine rejects before any edit, documented at
-/// `parser/oracle_effect/lower.rs`), which this change neither fixes nor widens.
+/// The rider's full outcome (the Equipment attached to Skydiver) is asserted by
+/// `thieving_skydiver_kicked_steal`.
 ///
 /// Revert probe: restore the `artifact` noun's refusal and the gate becomes a
 /// `ZoneChangeObjectMatchesFilter` evaluating `Subtype(Equipment)` against the
-/// ENTERING Skydiver — a Human Rogue creature — so it is always false and Case
+/// ENTERING Skydiver — a Merfolk Rogue creature — so it is always false and Case
 /// A's `Attach` is never reached.
 ///
 /// This test is also the reach-guard for the open question of whether the
@@ -584,7 +582,7 @@ fn thieving_skydiver_equipment_rider_condition_becomes_live() {
         let mut scenario = GameScenario::new();
         scenario.at_phase(Phase::PreCombatMain);
         let skydiver = scenario
-            .add_creature_to_hand_from_oracle(P0, "Thieving Skydiver", 1, 1, THIEVING_SKYDIVER)
+            .add_creature_to_hand_from_oracle(P0, "Thieving Skydiver", 2, 1, THIEVING_SKYDIVER)
             .id();
         let loot = scenario
             .add_creature(engine::game::scenario::P1, "Opposing Artifact", 1, 1)
@@ -598,10 +596,10 @@ fn thieving_skydiver_equipment_rider_condition_becomes_live() {
             obj.card_types.core_types = vec![CoreType::Artifact];
             obj.card_types.subtypes = vec![subtype.to_string()];
             obj.base_card_types = obj.card_types.clone();
-            obj.power = None;
-            obj.toughness = None;
-            obj.base_power = None;
-            obj.base_toughness = None;
+            obj.set_power(None);
+            obj.set_toughness(None);
+            obj.set_copiable_base_power(None);
+            obj.set_copiable_base_toughness(None);
         }
 
         let card_id = runner.state().objects[&skydiver].card_id;

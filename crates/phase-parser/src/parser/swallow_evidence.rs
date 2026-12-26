@@ -800,8 +800,8 @@ mod tests {
     use super::*;
     use crate::parser::oracle::parse_oracle_text;
     use crate::types::ability::{
-        AbilityDefinition, AbilityKind, ActivationRestriction, CyclingHistoryWindow, Duration,
-        Effect, PlayerScope, QuantityExpr, QuantityRef, TargetFilter,
+        AbilityDefinition, AbilityKind, ActivationRestriction, Duration, Effect, HistoryWindow,
+        PlayerScope, QuantityExpr, QuantityRef, TargetFilter,
     };
     use crate::types::oracle_diagnostic::OracleDiagnostic;
 
@@ -860,7 +860,7 @@ mod tests {
         assert!(evidence.any_quantity_ref(|quantity| matches!(
             quantity,
             QuantityRef::CardsCycled {
-                window: CyclingHistoryWindow::ThisTurn,
+                window: HistoryWindow::ThisTurn,
                 ..
             }
         )));

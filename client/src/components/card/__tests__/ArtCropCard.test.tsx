@@ -252,20 +252,41 @@ describe("ArtCropCard", () => {
     expect(img!.getAttribute("src")).toBe("https://example.invalid/back.png");
   });
 
-  it("still pulses while art is genuinely resolving", () => {
-    // The companion to the case above: an in-flight lookup must NOT jump
-    // straight to the name tile, or every card flashes text before its art.
-    mockUseCardImage.mockReturnValue({
-      src: null,
-      isLoading: true,
-      isRotated: false,
-      isFlip: false,
+  it("shows the frame, power and toughness, and the card's name while art is resolving", () => {
+    mockUseCardImage.mockReturnValue({ src: null, isLoading: true, isRotated: false, isFlip: false });
+
+    render(<ArtCropCard objectId={101} />);
+
+    expect(screen.getByText("/")).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "Kuruk, the Mastodon" })).toHaveTextContent("Kuruk, the Mastodon");
+  });
+
+  it("keeps the name tile under the art until the art paints, hidden from assistive tech", () => {
+    mockUseCardImage.mockReturnValue({ src: "art.png", isLoading: false, isRotated: false, isFlip: false });
+
+    render(<ArtCropCard objectId={101} />);
+
+    const tile = screen.getByTestId("card-art-fallback");
+    const image = screen.getByAltText("Kuruk, the Mastodon");
+    expect(tile.closest("[aria-hidden=true]")).not.toBeNull();
+    expect(tile.compareDocumentPosition(image) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getAllByRole("img", { name: "Kuruk, the Mastodon" })).toEqual([image]);
+  });
+
+  it("keeps the card back, never the card's name, under a face-down marker", () => {
+    useGameStore.setState({
+      gameState: {
+        objects: { 101: { ...transformedPermanent(), face_down: true, face_down_cause: "Morph" } },
+      } as never,
     });
+    mockUseCardImage.mockReturnValue({ src: "marker.png", isLoading: false, isRotated: false, isFlip: false });
 
-    const { container } = render(<ArtCropCard objectId={101} />);
+    render(<ArtCropCard objectId={101} />);
 
-    expect(container.querySelector(".animate-pulse")).not.toBeNull();
-    expect(screen.queryByRole("img")).toBeNull();
+    const back = screen.getByAltText("Card back");
+    expect(back.closest("[aria-hidden=true]")).not.toBeNull();
+    expect(back.compareDocumentPosition(screen.getByAltText("Morph")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.queryByText("Kuruk, the Mastodon")).toBeNull();
   });
 
   // #11008: a reload of the same card elsewhere re-resolves this tile too. The

@@ -381,15 +381,19 @@ impl TakebackLedger {
     }
 
     /// While a vote is open the authoritative state must not move out from
-    /// under it; only a concession is admitted.
+    /// under it; only a concession and a loop-recording key are admitted.
     pub fn admit_action(&self, action: &GameAction) -> Result<(), ActionRejection> {
-        if matches!(action, GameAction::Concede { .. }) {
+        // CR 732.2a: the key is a player's live input, not a move of the game.
+        if matches!(
+            action,
+            GameAction::Concede { .. } | GameAction::SetLoopRecordingKey { .. }
+        ) {
             return Ok(());
         }
         self.refuse_while_pending()
     }
 
-    /// [`Self::admit_action`] without the concession exception.
+    /// [`Self::admit_action`] without its exceptions.
     pub fn refuse_while_pending(&self) -> Result<(), ActionRejection> {
         if self.pending.is_some() {
             return Err(ActionRejection::new(ActionRejectionCode::ActionNotAllowed));
@@ -581,12 +585,20 @@ impl TakebackLedger {
         // new window, so a restored Priority window never repeats a value the discarded branch
         // published.
         let replaced_window = state.priority_windows_opened;
+        // The spoken-payment allocator counter must also survive the restore so a retired
+        // payment ID is never re-minted, which would allow a delayed observation from the
+        // old payment to be accepted against the new one.
+        let replaced_next_say_payment_id = state.un_actions.next_say_payment_id;
         // Priority-passing preferences are the players' own and are not rewound.
         let mut target_state = pending.target_state;
         target_state.carry_priority_preferences_from(state);
         *state = target_state;
         state.state_revision = replaced_revision;
         state.priority_windows_opened = replaced_window;
+        state.un_actions.next_say_payment_id = state
+            .un_actions
+            .next_say_payment_id
+            .max(replaced_next_say_payment_id);
         crate::game::public_state::bump_state_revision(state);
         crate::game::public_state::advance_priority_window(state);
         crate::game::rekey_after_trusted_restore(state);
@@ -1044,6 +1056,11 @@ mod tests {
     #[test]
     fn with_every_other_human_out_the_humans_in_the_game_at_the_target_decide() {
         let (mut table, target) = quake_5();
+        assert_eq!(
+            recorded_departures(&table.state),
+            [vec![(P2, Some(5))], vec![(P0, Some(3)), (P1, Some(3))]],
+            "the Bolt, then the Earthquake"
+        );
         assert_eq!(table.request(P0), Ok(TakebackOutcome::Pending));
         assert_eq!(
             table.ledger.pending_vote(&table.state, &table.ai),
@@ -1065,6 +1082,27 @@ mod tests {
         assert_eq!(table.state.stack, target.stack);
         assert_eq!((table.life(P0), table.life(P1)), (3, 3));
         assert_eq!(table.state.eliminated_players, vec![P2]);
+        assert_eq!(recorded_departures(&table.state), [vec![(P2, Some(5))]]);
+    }
+
+    /// Who left at each recorded moment, with their place.
+    fn recorded_departures(state: &GameState) -> Vec<Vec<(PlayerId, Option<usize>)>> {
+        let record = state
+            .game_record
+            .get()
+            .as_ref()
+            .expect("a departure is recorded");
+        record
+            .departures
+            .iter()
+            .map(|departure| {
+                departure
+                    .players
+                    .iter()
+                    .map(|departed| (departed.player, departed.place))
+                    .collect()
+            })
+            .collect()
     }
 
     /// L3. No takeback after the game has ended; the identical request before

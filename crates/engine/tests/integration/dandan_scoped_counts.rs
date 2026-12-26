@@ -2,6 +2,7 @@
 //! authority and count it once, not once per seat.
 
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::counter::CounterType;
@@ -48,7 +49,10 @@ fn board(
 
 fn pt(runner: &GameRunner, id: ObjectId) -> (i32, i32) {
     let obj = &runner.state().objects[&id];
-    (obj.power.expect("power"), obj.toughness.expect("toughness"))
+    (
+        obj.power(Reader::Outside).expect("power"),
+        obj.toughness(Reader::Outside).expect("toughness"),
+    )
 }
 
 fn has_trample(runner: &GameRunner, id: ObjectId) -> bool {
@@ -304,7 +308,11 @@ fn fractal_counters(runner: &GameRunner) -> u32 {
         .objects
         .values()
         .find(|obj| obj.name == "Fractal" && obj.zone == Zone::Battlefield)
-        .and_then(|obj| obj.counters.get(&CounterType::Plus1Plus1).copied())
+        .and_then(|obj| {
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+        })
         .expect("a Fractal token with +1/+1 counters")
 }
 

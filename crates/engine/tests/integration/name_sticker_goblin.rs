@@ -63,7 +63,6 @@ fn cast_name_sticker_goblin(
     let mut committed = runner.cast(entering).commit();
     let state = committed.state_mut();
     state.rng_seed = seed;
-    state.rng_word_pos = 0;
     state.rng = GameRng::seed_from_u64(seed);
     committed.resolve()
 }
@@ -135,7 +134,6 @@ fn name_sticker_goblin_rechecks_battlefield_intervening_if_at_resolution() {
     let mut goblin_cast = runner.cast(entering).commit();
     let state = goblin_cast.state_mut();
     state.rng_seed = 0;
-    state.rng_word_pos = 0;
     state.rng = GameRng::seed_from_u64(0);
 
     // Resolve the creature spell, but stop at the ordinary priority window with

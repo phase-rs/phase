@@ -26,6 +26,7 @@ use engine::game::combat::AttackTarget;
 use engine::game::combat_damage::combat_damage_to_defender;
 use engine::game::coverage::unimplemented_mechanics;
 use engine::game::engine::EngineError;
+use engine::game::object_reads::Reader;
 use engine::game::replacement::replacement_choice_waiting_for;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::parser::oracle::parse_oracle_text;
@@ -181,7 +182,7 @@ fn zone(runner: &GameRunner, id: ObjectId) -> Zone {
 }
 
 fn marked(runner: &GameRunner, id: ObjectId) -> u32 {
-    runner.state().objects[&id].damage_marked
+    runner.state().objects[&id].damage_marked(Reader::Outside)
 }
 
 /// Attack P1 with `attackers`, declare `blocks` (`(blocker, attacker)`), then pass priority until
@@ -621,7 +622,7 @@ fn excess_damage_by_power_is_recorded_for_excess_readers() {
         .iter()
         .filter_map(|id| runner.state().objects.get(id))
         .filter(|obj| obj.id != rith && obj.name == "Dragon" && obj.controller == P0)
-        .map(|obj| (obj.power, obj.toughness))
+        .map(|obj| (obj.power(Reader::Outside), obj.toughness(Reader::Outside)))
         .collect();
     assert_eq!(
         dragons,
@@ -922,7 +923,7 @@ fn first_strike_death_of_zilortha_returns_survivors_to_toughness() {
     assert_eq!(prompt_minimum(&runner, yargle), 9, "so is Yargle's");
     assert_eq!(
         combat_damage_to_defender(runner.state(), ghalta, &[z, yargle]),
-        12,
+        Some(12),
         "the forecast drops both first-step deaths"
     );
 
@@ -960,7 +961,7 @@ fn first_strike_survivor_owes_its_toughness_after_zilortha_dies() {
     assert_eq!(prompt_minimum(&runner, ceratops), 12);
     assert_eq!(
         combat_damage_to_defender(runner.state(), ghalta, &[z, ceratops]),
-        9,
+        Some(9),
         "the forecast re-derives the survivor's remainder against toughness"
     );
 
@@ -1089,7 +1090,8 @@ fn zilortha_protected_after_blocks_stays_in_double_strike_forecast() {
     assert_eq!(zone(&runner, z), Zone::Battlefield);
     assert_eq!(zone(&runner, yargle), Zone::Graveyard);
     assert_eq!(
-        forecast, actual,
+        forecast,
+        Some(actual),
         "forecast must match the actual trample damage"
     );
 }
@@ -1181,7 +1183,10 @@ fn zilortha_combat_forecast_drops_hydra_after_prevention_removes_its_counters() 
         WaitingFor::DeclareBlockers { player: P1, .. }
     ));
     runner.declare_blockers(&[(hydra, ghalta)]).unwrap();
-    assert_eq!(runner.state().objects[&hydra].toughness, Some(12));
+    assert_eq!(
+        runner.state().objects[&hydra].toughness(Reader::Outside),
+        Some(12)
+    );
     let forecast = combat_damage_to_defender(runner.state(), ghalta, &[hydra]);
 
     runner.act(GameAction::PassPriority).unwrap();
@@ -1195,7 +1200,8 @@ fn zilortha_combat_forecast_drops_hydra_after_prevention_removes_its_counters() 
     let actual = p1_life - runner.life(P1);
     assert_eq!(actual, 12);
     assert_eq!(
-        forecast, actual,
+        forecast,
+        Some(actual),
         "forecast must match the actual trample damage"
     );
 }
@@ -1238,11 +1244,13 @@ fn zilortha_combat_forecast_drops_regenerated_blocker() {
     let actual = life_before - runner.life(P1);
     assert_eq!(actual, 20);
     assert_eq!(
-        hypothetical_forecast, actual,
+        hypothetical_forecast,
+        Some(actual),
         "forecast before declaring attackers or blockers must match the actual trample damage"
     );
     assert_eq!(
-        forecast, actual,
+        forecast,
+        Some(actual),
         "forecast must match the actual trample damage"
     );
 }
@@ -1299,7 +1307,7 @@ fn zilortha_forecast_skips_regular_step_after_double_strike_grant_dies() {
     finish_combat(&mut runner);
     let actual = life_before - runner.life(P1);
     assert_eq!(actual, 2);
-    assert_eq!(forecast, actual);
+    assert_eq!(forecast, Some(actual));
 }
 
 fn assert_zilortha_forecast_includes_first_step_trample_lifelink(regenerate: bool) {
@@ -1342,7 +1350,7 @@ fn assert_zilortha_forecast_includes_first_step_trample_lifelink(regenerate: boo
     finish_combat(&mut runner);
     let actual = life_before - runner.life(P1);
     assert_eq!(actual, 34);
-    assert_eq!(forecast, actual);
+    assert_eq!(forecast, Some(actual));
 }
 
 #[test]
@@ -1380,7 +1388,7 @@ fn zilortha_regeneration_alone_opens_first_strike_forecast() {
     finish_combat(&mut runner);
     let actual = life_before - runner.life(P1);
     assert_eq!(actual, 8);
-    assert_eq!(forecast, actual);
+    assert_eq!(forecast, Some(actual));
 }
 
 fn spider_umbra(scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
@@ -1428,11 +1436,11 @@ fn zilortha_forecast_uses_power_after_attacker_loses_umbra() {
     finish_combat(&mut runner);
     let actual = life_before - runner.life(P1);
     assert_eq!(actual, 22);
-    assert_eq!(forecast, actual);
+    assert_eq!(forecast, Some(actual));
 }
 
 #[test]
-fn zilortha_forecast_falls_back_when_destruction_replacement_needs_choice() {
+fn zilortha_forecast_is_unknown_when_destruction_replacement_needs_choice() {
     let (mut runner, ghalta, hydra, (z, yargle, umbra, regenerate)) = hydra_combat_board(
         1,
         |scenario| {
@@ -1461,8 +1469,7 @@ fn zilortha_forecast_falls_back_when_destruction_replacement_needs_choice() {
     assert_eq!(prompt_minimum(&runner, z), 8);
     assert_eq!(prompt_minimum(&runner, yargle), 9);
     let forecast = combat_damage_to_defender(runner.state(), ghalta, &[hydra, z, yargle]);
-    // The assigned-damage fallback assumes Zilortha dies, then Yargle dies with 3 marked.
-    assert_eq!(forecast, 12);
+    assert_eq!(forecast, None);
 
     assign_split(&mut runner, vec![(hydra, 1), (z, 8), (yargle, 3)], 0);
     assert!(matches!(
@@ -1540,7 +1547,11 @@ fn zilortha_forecast_skips_regular_step_after_hyena_umbra_is_destroyed() {
     finish_combat(&mut runner);
     let actual = life_before - runner.life(P1);
     assert_eq!(actual, 10);
-    assert_eq!(forecast, actual, "forecast must skip the regular step");
+    assert_eq!(
+        forecast,
+        Some(actual),
+        "forecast must skip the regular step"
+    );
 }
 
 fn unflinching_courage(scenario: &mut GameScenario) -> ObjectId {
@@ -1614,7 +1625,11 @@ fn zilortha_forecast_counts_full_lifelink_against_regenerating_wall_of_ice() {
     ));
     let actual = life_before - runner.life(P1);
     assert_eq!(actual, 59);
-    assert_eq!(forecast, actual, "forecast must include full lifelink");
+    assert_eq!(
+        forecast,
+        Some(actual),
+        "forecast must include full lifelink"
+    );
 }
 
 #[test]
@@ -1641,9 +1656,13 @@ fn zilortha_forecast_preserves_planeswalker_damage_destination() {
     let mut runner = scenario.build();
     cast_at(&mut runner, mastery, malignus);
     cast_at(&mut runner, courage, malignus);
-    let loyalty_before = runner.state().objects[&karn].counters[&CounterType::Loyalty];
+    let loyalty_before =
+        runner.state().objects[&karn].counters(Reader::Outside)[&CounterType::Loyalty];
     assert_eq!(loyalty_before, 18);
-    assert_eq!(runner.state().objects[&malignus].power, Some(12));
+    assert_eq!(
+        runner.state().objects[&malignus].power(Reader::Outside),
+        Some(12)
+    );
 
     declare_attacks_and_blocks(
         &mut runner,
@@ -1656,9 +1675,13 @@ fn zilortha_forecast_preserves_planeswalker_damage_destination() {
     assign(&mut runner, bears, 2, 10).expect("Malignus assigns 2 to Bears and 10 to Karn");
     assert_eq!(zone(&runner, bears), Zone::Graveyard);
     assert_eq!(runner.life(P1), 20);
-    let loyalty_after_first = runner.state().objects[&karn].counters[&CounterType::Loyalty];
+    let loyalty_after_first =
+        runner.state().objects[&karn].counters(Reader::Outside)[&CounterType::Loyalty];
     assert_eq!(loyalty_after_first, 8);
-    assert_eq!(runner.state().objects[&malignus].power, Some(12));
+    assert_eq!(
+        runner.state().objects[&malignus].power(Reader::Outside),
+        Some(12)
+    );
 
     let outcome = runner.combat_damage();
     let regular_damage: u32 = outcome
@@ -1680,7 +1703,7 @@ fn zilortha_forecast_preserves_planeswalker_damage_destination() {
     assert_eq!(runner.life(P1), 20);
     let actual = loyalty_before - loyalty_after_first + regular_damage;
     assert_eq!(actual, 22);
-    assert_eq!(i64::from(forecast), i64::from(actual));
+    assert_eq!(forecast.map(i64::from), Some(i64::from(actual)));
 }
 
 #[test]
@@ -1741,5 +1764,5 @@ fn zilortha_forecast_counts_trample_over_removed_planeswalker() {
     finish_combat(&mut runner);
     let actual = life_before - runner.life(P1);
     assert_eq!(actual, 12);
-    assert_eq!(forecast, actual);
+    assert_eq!(forecast, Some(actual));
 }

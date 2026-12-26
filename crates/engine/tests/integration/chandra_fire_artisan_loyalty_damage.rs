@@ -30,6 +30,7 @@
 //! fully prevented removal never reaches these triggers.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::game_state::SubjectIncarnationScope;
@@ -78,7 +79,7 @@ fn main_phase() -> GameScenario {
 
 fn loyalty(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Loyalty)
         .copied()
         .unwrap_or(0)
@@ -267,7 +268,8 @@ fn damage_to_chandra_deals_that_much_to_target_opponent() {
 }
 
 /// Row 3: two attackers deal combat damage to Chandra simultaneously. The
-/// removals are one event, so she triggers once and deals the summed 5.
+/// removals are one event, so she triggers once and deals the summed 5. Each
+/// removal names her, and so does the one summed removal her trigger keeps.
 #[test]
 fn simultaneous_combat_damage_triggers_once_for_the_sum() {
     let mut scenario = main_phase();
@@ -278,6 +280,13 @@ fn simultaneous_combat_damage_triggers_once_for_the_sum() {
     let large = scenario.add_creature(P1, "Three Power Attacker", 3, 3).id();
     let mut runner = scenario.build();
     runner.state_mut().active_player = P1;
+    // Not zero, so a missing number can't pass for hers.
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&chandra)
+        .unwrap()
+        .incarnation = 7;
     runner.advance_to_combat();
 
     let mut events = Vec::new();
@@ -288,6 +297,22 @@ fn simultaneous_combat_damage_triggers_once_for_the_sum() {
             (large, AttackTarget::Planeswalker(chandra)),
         ],
         &mut events,
+    );
+    let removal = |event: &GameEvent| {
+        let event = serde_json::to_value(event).expect("an event serializes");
+        (event["type"] == "CounterRemoved" && event["data"]["object_id"] == chandra.0).then(|| {
+            (
+                event["data"]["count"].as_u64(),
+                event["data"]["battlefield_incarnation"].as_u64(),
+            )
+        })
+    };
+    let mut raw: Vec<_> = events.iter().filter_map(removal).collect();
+    raw.sort_unstable();
+    assert_eq!(
+        raw,
+        [(Some(2), Some(7)), (Some(3), Some(7))],
+        "reach: two removals, not yet summed"
     );
     assert_eq!(
         loyalty(&runner, chandra),
@@ -300,6 +325,20 @@ fn simultaneous_combat_damage_triggers_once_for_the_sum() {
         1,
         "one removal event, one trigger"
     );
+    let held: Vec<_> = runner
+        .state()
+        .stack
+        .iter()
+        .filter_map(|entry| match &entry.kind {
+            StackEntryKind::TriggeredAbility {
+                source_id,
+                trigger_event,
+                ..
+            } if *source_id == chandra => trigger_event.as_ref().and_then(removal),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(held, [(Some(5), Some(7))], "the trigger keeps the sum");
     assert!(
         matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
         "no second trigger target prompt: {:?}",
@@ -448,7 +487,7 @@ fn singular_typed_removal_trigger_fires_only_for_its_kind() {
 
 fn plus_one_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -529,7 +568,7 @@ fn singular_removal_trigger_fires_once_per_removal_event_by_damage_prevention() 
     );
     assert_eq!(plus_one_counters(&runner, hydra), 2, "reach guard: 5 - 3");
     assert_eq!(
-        runner.state().objects[&hydra].damage_marked,
+        runner.state().objects[&hydra].damage_marked(Reader::Outside),
         0,
         "reach guard: the damage was prevented"
     );
@@ -563,7 +602,7 @@ fn singular_removal_trigger_fires_once_per_removal_event_by_damage_prevention() 
         "all the +1/+1 counters are removed"
     );
     assert_eq!(
-        runner.state().objects[&hydra].damage_marked,
+        runner.state().objects[&hydra].damage_marked(Reader::Outside),
         0,
         "the damage is still fully prevented"
     );
@@ -600,7 +639,7 @@ fn annihilation_removing_plus_one_counters_triggers_the_hydra_once() {
     assert_eq!(plus_one_counters(&runner, hydra), 1, "reach guard: 3 - 2");
     assert!(
         !runner.state().objects[&hydra]
-            .counters
+            .counters(Reader::Outside)
             .contains_key(&CounterType::Minus1Minus1),
         "reach guard: every -1/-1 counter was annihilated"
     );
@@ -633,9 +672,11 @@ fn annihilation_on_a_permanent_you_control_triggers_cloudsculpt_armorer_once() {
 
     // Reach guard: both counters were annihilated.
     assert!(
-        runner.state().objects[&bear].counters.is_empty(),
+        runner.state().objects[&bear]
+            .counters(Reader::Outside)
+            .is_empty(),
         "reach guard: CR 704.5q removed both counters: {:?}",
-        runner.state().objects[&bear].counters
+        runner.state().objects[&bear].counters(Reader::Outside)
     );
     assert_eq!(
         triggers_from(&runner, armorer),
@@ -919,7 +960,7 @@ fn snap_board(extra_p0: &[&str]) -> Option<(SnapBoard, Vec<ObjectId>)> {
             .objects
             .get_mut(&chandra)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Loyalty, 4);
     }
     assert_eq!(loyalty(&runner, chandra), 4, "reach: printed loyalty 4");
@@ -1108,7 +1149,7 @@ fn armorer_triggers_after_austere_command(
 
 fn shield_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Shield)
         .copied()
         .unwrap_or(0)

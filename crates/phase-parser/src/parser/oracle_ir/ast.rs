@@ -488,6 +488,10 @@ pub(crate) enum ContinuationAst {
         /// CR 608.2c: how the consuming clause refers to the card chosen from
         /// the revealed hand.
         binding: RevealChoiceBinding,
+        /// CR 608.2c + CR 608.2d: the printed "for each <quantity>" count of the
+        /// choice ("… a nonland card from it for each card discarded this way"
+        /// — Last Rites); `None` keeps the single-card choice.
+        choice_count: Option<QuantityExpr>,
     },
     ManaRestriction {
         restrictions: Vec<ManaSpendRestriction>,
@@ -597,6 +601,7 @@ pub(crate) enum ContinuationAst {
     ChoicePartitionDestinations {
         chosen_destination: Zone,
         rest_destination: Zone,
+        rest_enter_tapped: crate::types::zones::EtbTapState,
     },
     /// "Put those cards/the chosen cards on top ..." after a search/dig/choice
     /// producer.
@@ -815,6 +820,19 @@ pub(crate) enum ContinuationAst {
     /// creation clause — source-defined token P/T printed as a separate
     /// sentence.
     TokenSourcePowerToughness { power: PtValue, toughness: PtValue },
+    /// CR 707.9a + CR 707.9b: a sentence after a token-copy instruction that
+    /// goes on defining the token ("Its equip cost is equal to its mana cost,
+    /// and it has \"<ability>\"" — The Miniaturizer). The modifications join the
+    /// copy's own exceptions, so they are part of the token's copiable values.
+    CopyTokenExceptions {
+        modifications: Vec<ContinuousModification>,
+    },
+    /// CR 707.2 + CR 608.2c: ", and that creature becomes a copy of ~" after
+    /// "~ becomes a copy of that creature" (Kallist Rhoka). Turns the preceding
+    /// self-copy into a swap ([`CopyRecipient::Exchange`]).
+    ///
+    /// [`CopyRecipient::Exchange`]: crate::types::ability::CopyRecipient::Exchange
+    BecomeCopyExchange,
     /// "After that turn, that player takes an extra turn." after a controlled-turn effect.
     GrantExtraTurnAfterControlledTurn,
     /// CR 701.20a: "Put that card [onto the battlefield / into your hand]" after RevealUntil —
@@ -1506,12 +1524,14 @@ impl TargetedImperativeAst {
                 up_to,
                 unless_filter,
                 filter,
+                min_count,
             } => Self::Discard {
                 count: replace_fixed_quantity(count, quantity),
                 random,
                 up_to,
                 unless_filter,
                 filter,
+                min_count,
             },
             other => other,
         }
@@ -1630,6 +1650,10 @@ pub(crate) enum TargetedImperativeAst {
         /// (e.g., "discard a creature card" — Dokuchi Silencer). `None` means
         /// any card in the discarding player's hand is legal.
         filter: Option<TargetFilter>,
+        /// Fewest cards the player may choose for an `up_to` discard: 0 for
+        /// "any number of" (CR 107.1c: "any number" includes zero), 1 for "one
+        /// or more" (a minimum set by the card's own text).
+        min_count: usize,
     },
     /// CR 701.9a: Back-reference discard — "discard that card" / "discard those
     /// cards" — discards a specific card identified by the parent effect's
@@ -2047,6 +2071,9 @@ pub(crate) enum HandRevealImperativeAst {
         /// CR 608.2d + CR 107.1c: how many `card_filter` cards are selected
         /// (`AnyNumber` for "reveal any number of [type] cards").
         cardinality: crate::types::ability::ObjectSelectionCardinality,
+        /// CR 608.2c + CR 608.2d: the fused choice's printed "for each
+        /// <quantity>" count; `None` keeps `cardinality`.
+        choice_count: Option<crate::types::ability::QuantityExpr>,
     },
     /// CR 107.1c + CR 701.20a: "reveal any number of [type] cards" whose card
     /// type phrase the parser cannot read (Sacellum Godspeaker's "creature cards
@@ -2291,6 +2318,14 @@ pub(crate) enum PutImperativeAst {
         /// only for the iteration member of a per-member for-each
         /// (`ParseContext::iterated_member_ref`); lowered as an `Attach` sub.
         attach_host: Option<TargetFilter>,
+        /// CR 608.2c: the grammatical number of a tracked-set noun phrase.
+        /// `Singular` is an indefinite "a/an/one <type> card … this way" or
+        /// "… from among them/those cards" (Anzrag's Rampage: "put a creature
+        /// card exiled this way onto the battlefield"), which names ONE member
+        /// of the set, chosen as the instruction is followed. `Plural` ("put
+        /// them", "put those cards", and every non-anaphoric put) keeps the
+        /// whole-set reading the lowering gives a tracked-set target.
+        tracked_set_number: AnaphorNumber,
     },
     /// CR 400.7 + CR 110.2a: Mass put effects ("put all creature cards from all
     /// graveyards onto the battlefield") lower to `Effect::ChangeZoneAll`.
@@ -2470,11 +2505,11 @@ pub(crate) enum CostResourceImperativeAst {
     /// The Effect is already fully constructed by try_parse_damage.
     DamageEffect(Box<Effect>),
     /// CR 118.1: `pay {cost}` as an effect verb (mana, life, energy, …) carrying
-    /// the unified `AbilityCost`, plus the resolution-time multiplier when the
-    /// clause scales the cost by a player-chosen amount (`pay any amount of {R}`,
-    /// CR 107.1c + CR 107.3f): lowered to `Effect::PayCost { cost, scale, .. }`;
-    /// `scale` is `Some(Ref(Variable "X"))` only for that clause and `None` for
-    /// every other payment.
+    /// the unified `AbilityCost`, lowered to `Effect::PayCost { cost, scale, .. }`.
+    /// `scale` is the resolution-time multiplier: the bare `Variable "X"` for a
+    /// player-chosen amount (`pay any amount of {R}`, CR 107.1c), a
+    /// count for `pay {1} for each artifact they control` (CR 608.2h), and `None`
+    /// for every other payment.
     Pay {
         cost: AbilityCost,
         scale: Option<QuantityExpr>,
@@ -3199,7 +3234,7 @@ pub(crate) fn with_clause_duration(
 /// is a non-`Option` `Duration` and therefore has no unset sentinel to test. A new
 /// duration-bearing variant whose field DOES have a distinguishable sentinel must be
 /// guarded the same way. (`duration_arms_match_governed_set` pins the 9/5 split.)
-fn apply_duration_to_effect(effect: &mut Effect, duration: &Duration) {
+pub(crate) fn apply_duration_to_effect(effect: &mut Effect, duration: &Duration) {
     // Both gap outcomes are recorded here and applied AFTER the match, so the
     // borrow of `*effect` taken by the arms has ended before it is replaced.
     // CR 608.2c (#8174): the printed cast bound the selected driver cannot carry.
@@ -3335,8 +3370,9 @@ fn apply_duration_to_effect(effect: &mut Effect, duration: &Duration) {
             // `Typed`. An `Or[InZone Hand, InZone Graveyard]` grant would
             // therefore be admitted and silently lose its graveyard leg. Asking
             // `extract_zones() == [Hand]` on a `Typed` target refuses every such
-            // shape instead. No card in the corpus prints one today — the double
-            // parse moves exactly one card — so this costs nothing now, and when
+            // shape instead. No card in the corpus prints one today (the
+            // promotion covers Chandra, Flame's Catalyst and Yusri, Fortune's
+            // Flame), so this costs nothing now, and when
             // such a card appears the gate DECLINES the promotion and leaves the
             // clause on the per-object mechanism rather than lowering it wrong.
             // That is a fallback, not a CR-level refusal: the per-object mechanism

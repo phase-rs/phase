@@ -1,0 +1,118 @@
+{
+  "data": {
+    "Booster Tutor": [
+      {
+        "name": "Booster Tutor",
+        "manaCost": "{B}",
+        "colors": [
+          "B"
+        ],
+        "colorIdentity": [
+          "B"
+        ],
+        "text": "Open a sealed Magic booster pack, reveal the cards, and put one of them into your hand. (Remove that card from your deck before beginning a new game.)",
+        "layout": "normal",
+        "type": "Instant",
+        "types": [
+          "Instant"
+        ],
+        "subtypes": [],
+        "supertypes": [],
+        "manaValue": 1.0,
+        "identifiers": {
+          "scryfallOracleId": "a6eab631-77d8-4fc2-9305-a299ecf33e46"
+        }
+      }
+    ],
+    "Captain America, Living Legend": [
+      {
+        "name": "Captain America, Living Legend",
+        "manaCost": "{1}{W}{U}",
+        "colors": [
+          "U",
+          "W"
+        ],
+        "colorIdentity": [
+          "U",
+          "W"
+        ],
+        "power": "3",
+        "toughness": "4",
+        "text": "Vigilance\nWhenever a creature you control becomes tapped during your turn, if it's the first time that creature has become tapped this turn, untap it.",
+        "layout": "normal",
+        "type": "Legendary Creature — Human Soldier Hero",
+        "types": [
+          "Creature"
+        ],
+        "subtypes": [
+          "Human",
+          "Soldier",
+          "Hero"
+        ],
+        "supertypes": [
+          "Legendary"
+        ],
+        "keywords": [
+          "Vigilance"
+        ],
+        "manaValue": 3.0,
+        "identifiers": {
+          "scryfallOracleId": "67aa946d-e694-494e-ba0c-44880d5bc03e"
+        }
+      }
+    ],
+    "Dryad Arbor": [
+      {
+        "name": "Dryad Arbor",
+        "colors": [
+          "G"
+        ],
+        "colorIdentity": [
+          "G"
+        ],
+        "power": "1",
+        "toughness": "1",
+        "text": "(This land isn't a spell, it's affected by summoning sickness, and it has \"{T}: Add {G}.\")",
+        "layout": "normal",
+        "type": "Land Creature — Forest Dryad",
+        "types": [
+          "Land",
+          "Creature"
+        ],
+        "subtypes": [
+          "Forest",
+          "Dryad"
+        ],
+        "supertypes": [],
+        "manaValue": 0.0,
+        "identifiers": {
+          "scryfallOracleId": "e996cd67-739c-40f4-b276-0042acf26c71"
+        }
+      }
+    ],
+    "Tale of Katara and Toph": [
+      {
+        "name": "Tale of Katara and Toph",
+        "manaCost": "{2}{G}",
+        "colors": [
+          "G"
+        ],
+        "colorIdentity": [
+          "G"
+        ],
+        "text": "Creatures you control have \"Whenever this creature becomes tapped for the first time during each of your turns, put a +1/+1 counter on it.\"",
+        "layout": "normal",
+        "type": "Enchantment",
+        "types": [
+          "Enchantment"
+        ],
+        "subtypes": [],
+        "supertypes": [],
+        "manaValue": 3.0,
+        "identifiers": {
+          "scryfallOracleId": "7c376ea9-d50a-4cc3-ae40-7bac3a926f20"
+        }
+      }
+    ]
+  }
+}

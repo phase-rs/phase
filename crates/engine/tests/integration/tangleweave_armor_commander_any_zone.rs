@@ -23,6 +23,7 @@
 use crate::support::shared_card_db;
 use engine::database::card_db::CardDatabase;
 use engine::game::game_object::AttachTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
@@ -168,7 +169,10 @@ fn assert_germ(state: &GameState, armor: ObjectId, power_and_toughness: i32) {
         Some(AttachTarget::Object(germ))
     );
     assert_eq!(
-        (state.objects[&germ].power, state.objects[&germ].toughness),
+        (
+            state.objects[&germ].power(Reader::Outside),
+            state.objects[&germ].toughness(Reader::Outside)
+        ),
         (Some(power_and_toughness), Some(power_and_toughness))
     );
 }
@@ -462,7 +466,10 @@ fn assert_cactus_preserve_becomes(
     assert_eq!((object.owner, object.controller), (P0, activator));
     assert_eq!(object.zone, Zone::Battlefield);
     assert_eq!(
-        (object.power, object.toughness),
+        (
+            object.power(Reader::Outside),
+            object.toughness(Reader::Outside)
+        ),
         (Some(expected), Some(expected))
     );
     assert_priority(&runner, P0);

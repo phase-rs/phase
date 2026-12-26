@@ -402,14 +402,20 @@ mod tests {
             "Plain Card": entry_value(&single, None, &[], &[], false),
         })
         .to_string();
-        let db = CardDatabase::from_json_str(&export).expect("export db parses");
+        // Explicit empty lists: this synthetic export carries hand-written
+        // stamps and no curated world, so the round-trip must read stamps.
+        let db = CardDatabase::from_json_str(&export)
+            .expect("export db parses")
+            .with_bracket_lists(crate::database::BracketLists::default());
 
         let names: BTreeSet<String> = ["Rich Front", "Rich Back", "Plain Card"]
             .iter()
             .map(|s| s.to_string())
             .collect();
         let subset_json = db.export_subset_json(&names);
-        let subset = CardDatabase::from_json_str(&subset_json).expect("subset parses");
+        let subset = CardDatabase::from_json_str(&subset_json)
+            .expect("subset parses")
+            .with_bracket_lists(crate::database::BracketLists::default());
 
         // Layout: the DFC front keeps its transform layout (keyed by oracle id).
         assert_eq!(

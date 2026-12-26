@@ -48,7 +48,7 @@ fn kill_gargoyle() -> (GameRunner, ObjectId) {
         .objects
         .get_mut(&gargoyle)
         .expect("gargoyle exists")
-        .damage_marked = 99;
+        .set_damage_marked(99);
 
     let mut events = Vec::new();
     check_state_based_actions(runner.state_mut(), &mut events);

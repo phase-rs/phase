@@ -18,6 +18,7 @@
 //!    `public_revealed_cards`) must be cleared, and seated views (P0, P1) as well
 //!    as spectator views (unseated) must project those cards as hidden (`HIDDEN_CARD_NAME`).
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::triggers::process_triggers;
 use engine::game::visibility::{
@@ -114,7 +115,10 @@ fn amplifire_reorder_ends_reveal_and_hides_cards_for_all_viewers() {
     // 1. Amplifire base P/T became twice Hill Giant's P/T (3/3 -> 6/6)
     let amplifire_obj = &runner.state().objects[&amplifire];
     assert_eq!(
-        (amplifire_obj.power, amplifire_obj.toughness),
+        (
+            amplifire_obj.power(Reader::Outside),
+            amplifire_obj.toughness(Reader::Outside)
+        ),
         (Some(6), Some(6)),
         "Amplifire base P/T must become twice the revealed creature's P/T (6/6)"
     );

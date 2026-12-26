@@ -16,6 +16,7 @@
 
 use engine::game::effects::attach::attach_to_player;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::trigger_index::reindex_object_triggers;
 use engine::types::ability::{PlayerFilter, PlayerRelation, TargetRef};
@@ -114,7 +115,7 @@ fn curse_of_vengeance_fires_on_spell_cast() {
         .objects
         .get(&curse_id)
         .map(|obj| {
-            obj.counters
+            obj.counters(Reader::Outside)
                 .get(&engine::types::counter::CounterType::Generic(
                     "spite".to_string(),
                 ))

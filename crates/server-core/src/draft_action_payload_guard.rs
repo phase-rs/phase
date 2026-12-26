@@ -207,6 +207,7 @@ mod tests {
                     printings: vec![row.clone(); count],
                 },
                 request_id: crate::protocol::DraftRequestId::try_from(1).unwrap(),
+                stream_generation: None,
             };
             assert_eq!(
                 crate::client_message_wire_guard::guard_client_message_before_dispatch(

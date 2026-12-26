@@ -207,6 +207,36 @@ describe("PriorityModeChip", () => {
     expect(screen.queryByRole("menu")).toBeNull();
   });
 
+  it("focuses the selected mode again when reopened during the exit fade", () => {
+    const originalGetComputedStyle = window.getComputedStyle.bind(window);
+    const computed = vi.spyOn(window, "getComputedStyle").mockImplementation((element, pseudo) => {
+      if (element === document.documentElement) {
+        return { getPropertyValue: (name: string) => (name === "--menu-exit-ms" ? "150" : "") } as CSSStyleDeclaration;
+      }
+      return originalGetComputedStyle(element, pseudo);
+    });
+    const media = vi.spyOn(window, "matchMedia").mockImplementation((query) =>
+      ({ matches: false, media: query }) as MediaQueryList,
+    );
+    try {
+      render(<PriorityModeChip />);
+      fireEvent.click(trigger());
+      expect(screen.getByRole("menuitemradio", { name: NAMES.Standard })).toHaveFocus();
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(trigger()).toHaveFocus();
+      expect(document.querySelector('[data-popover-menu][data-state="closing"]')).not.toBeNull();
+
+      fireEvent.keyDown(trigger(), { key: "ArrowDown" });
+      expect(document.querySelector('[data-popover-menu][data-state="open"]')).not.toBeNull();
+      expect(screen.getByRole("menuitemradio", { name: NAMES.Standard })).toHaveFocus();
+      fireEvent.keyDown(screen.getByRole("menuitemradio", { name: NAMES.Standard }), { key: "ArrowDown" });
+      expect(screen.getByRole("menuitemradio", { name: NAMES.SkipLowUseWindows })).toHaveFocus();
+    } finally {
+      computed.mockRestore();
+      media.mockRestore();
+    }
+  });
+
   it("dismisses on an outside press without selecting a mode", () => {
     render(<PriorityModeChip />);
     fireEvent.click(trigger());

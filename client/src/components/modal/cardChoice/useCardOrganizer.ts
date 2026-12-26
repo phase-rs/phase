@@ -8,6 +8,7 @@ import {
   type GroupKey,
   type SortKey,
 } from "./gridSelection.ts";
+import { useManaValues } from "./useManaValues.ts";
 
 type ObjLookup = Record<ObjectId, GameObject | undefined>;
 
@@ -87,11 +88,13 @@ export function useCardOrganizer({
   const [filter, setFilter] = useControllableAxis<FilterKey>(filterBinding, "none");
   const [query, setQuery] = useControllableAxis<string>(queryBinding, "");
 
+  const manaValues = useManaValues();
+
   // Group-only edits must retain the ordered array: the selectable grid uses
   // its identity to reset shift-selection anchors when the order changes.
   const organized = useMemo(
-    () => organizeCards(cards, objects, { sort, filter, query, group: "none", playableIds }),
-    [cards, objects, sort, filter, query, playableIds],
+    () => organizeCards(cards, objects, { sort, filter, query, group: "none", playableIds, manaValues }),
+    [cards, objects, sort, filter, query, playableIds, manaValues],
   );
   const { filtered, matched, ordered } = organized;
   const groups = useMemo(

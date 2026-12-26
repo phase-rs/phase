@@ -38,6 +38,7 @@
 use engine::game::combat::AttackTarget;
 use engine::game::effects::prepare::prepare_object;
 use engine::game::game_object::BackFaceData;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zone_pipeline::{move_object_for_test, ZoneMoveRequest};
 use engine::parser::oracle::{parse_oracle_text, ParsedAbilities};
@@ -1331,7 +1332,7 @@ fn become_prepared_event_referent_yields_to_a_declared_target() {
     let outcome = runner.cast(entering).target_object(chosen).resolve();
 
     assert_eq!(
-        runner.state().objects[&chosen].power,
+        runner.state().objects[&chosen].power(Reader::Outside),
         Some(3),
         "reach guard: the trigger's declared target got +1/+1"
     );

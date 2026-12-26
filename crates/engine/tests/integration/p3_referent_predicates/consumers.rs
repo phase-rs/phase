@@ -10,6 +10,7 @@
 
 use super::fixture::*;
 use super::oracle::*;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::identifiers::ObjectId;
@@ -62,7 +63,7 @@ fn savage_swipe_pumps_only_at_power_two() {
     for (power, expected) in [(1, 1), (2, 4), (3, 3)] {
         let (runner, mine) = fight_spell(&SAVAGE_SWIPE, power);
         assert_eq!(
-            runner.state().objects[&mine].power,
+            runner.state().objects[&mine].power(Reader::Outside),
             Some(expected),
             "Savage Swipe at power {power}"
         );
@@ -165,7 +166,10 @@ fn tribute_to_the_world_tree_reads_last_known_power_of_an_entrant_killed_in_resp
         "reach guard: Ballista entered"
     );
     assert_eq!(
-        (r.state().objects[&ballista].power, r.state().stack.len()),
+        (
+            r.state().objects[&ballista].power(Reader::Outside),
+            r.state().stack.len()
+        ),
         (Some(3), 1),
         "reach guard: it entered with three counters and Tribute's trigger is on the stack"
     );

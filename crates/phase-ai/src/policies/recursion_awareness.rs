@@ -158,8 +158,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&creature).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
         obj.keywords.push(Keyword::Escape(
             engine::types::keywords::EscapeCost::NonMana(
                 engine::types::ability::AbilityCost::Composite {
@@ -241,8 +241,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&creature).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
         obj.keywords.push(Keyword::Escape(
             engine::types::keywords::EscapeCost::NonMana(
                 engine::types::ability::AbilityCost::Composite {

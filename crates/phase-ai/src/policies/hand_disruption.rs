@@ -1,6 +1,7 @@
 use engine::game::filter::{
     matches_target_filter, player_matches_target_filter_in_state, FilterContext,
 };
+use engine::game::object_reads::Reader;
 use engine::game::players;
 use engine::types::ability::{Effect, TargetFilter, TargetRef};
 use engine::types::actions::GameAction;
@@ -256,7 +257,11 @@ pub(crate) fn disruption_window_score(
 fn visible_hand_card_value(object: &engine::game::game_object::GameObject) -> f64 {
     let mana_value = object.mana_cost.mana_value() as f64;
     let type_bonus = if object.card_types.core_types.contains(&CoreType::Creature) {
-        ((object.power.unwrap_or(0) + object.toughness.unwrap_or(0)).max(0) as f64 / 12.0).min(0.18)
+        ((object.power(Reader::Outside).unwrap_or(0)
+            + object.toughness(Reader::Outside).unwrap_or(0))
+        .max(0) as f64
+            / 12.0)
+            .min(0.18)
     } else {
         0.08
     };
@@ -301,6 +306,7 @@ mod tests {
             AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::RevealHand {
+                    choice_count: None,
                     target: TargetFilter::Any,
                     card_filter: TargetFilter::Any,
                     count: None,
@@ -360,6 +366,7 @@ mod tests {
             AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::RevealHand {
+                    choice_count: None,
                     target: TargetFilter::Any,
                     card_filter: TargetFilter::Typed(TypedFilter {
                         type_filters: vec![
@@ -438,6 +445,7 @@ mod tests {
 
         let ability = ResolvedAbility::new(
             Effect::RevealHand {
+                choice_count: None,
                 target: TargetFilter::Player,
                 card_filter: TargetFilter::Any,
                 count: None,
@@ -553,6 +561,7 @@ mod tests {
 
         let ability = ResolvedAbility::new(
             Effect::RevealHand {
+                choice_count: None,
                 target: TargetFilter::Player,
                 card_filter: TargetFilter::Any,
                 count: None,
@@ -646,6 +655,7 @@ mod tests {
 
         let ability = ResolvedAbility::new(
             Effect::RevealHand {
+                choice_count: None,
                 target: TargetFilter::Player,
                 card_filter: TargetFilter::Any,
                 count: None,
@@ -711,6 +721,7 @@ mod tests {
     fn reveal_hand_target_matching_uses_player_filter_semantics() {
         let state = GameState::new_two_player(42);
         let opponent_reveal = Effect::RevealHand {
+            choice_count: None,
             target: TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::Opponent)),
             card_filter: TargetFilter::Any,
             count: None,
@@ -735,6 +746,7 @@ mod tests {
         ));
 
         let creature_reveal = Effect::RevealHand {
+            choice_count: None,
             target: TargetFilter::Typed(TypedFilter::creature()),
             card_filter: TargetFilter::Any,
             count: None,

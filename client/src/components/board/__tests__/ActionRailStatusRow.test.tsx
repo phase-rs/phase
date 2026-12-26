@@ -253,6 +253,13 @@ describe("ActionRailStatusRow", () => {
   it("lets taps through the gap between the phase chip and the mode chip on a tall landscape tablet", () => {
     // 1000x750: below the desktop breakpoint, not a short screen. The chips sit in a wrapper whose 6px gap can lie over a hand card.
     setViewport(1000, 750);
+    // The docked bar starts at 1024px wide: the test DOM's media queries must follow the viewport set above.
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query.includes("(min-width: 1024px)") ? window.innerWidth >= 1024 : false,
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }));
     const { playerHud } = mountPlayerHud();
     renderRow(playerHud);
     const wrapper = screen.getByRole("button", { name: /Current phase: Main 1\./ }).parentElement!;

@@ -1,3 +1,4 @@
+import type { CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { PlayerId } from "../../adapter/types.ts";
@@ -10,6 +11,10 @@ import { commanderDamageEntriesFor } from "../../viewmodel/commanderColumn.ts";
 interface CommanderDamageProps {
   playerId: PlayerId;
   compact?: boolean;
+  /** For the dock under an opponent's piles, whose width the seat tabs give up: below 1280px wide
+   *  the column is as narrow as the commander card (at least 4.75rem) and names each commander by
+   *  its short name. Wider screens have the room, and keep the usual column. */
+  fitCard?: boolean;
 }
 
 /**
@@ -33,7 +38,7 @@ function shortCommanderName(name: string): string {
  * the adapter attaches from the wire-format `ClientGameState.derived`
  * envelope on every state snapshot.
  */
-export function CommanderDamage({ playerId, compact = false }: CommanderDamageProps) {
+export function CommanderDamage({ playerId, compact = false, fitCard = false }: CommanderDamageProps) {
   const { t } = useTranslation("game");
   const gameState = useGameStore((s) => s.gameState);
   const playerNames = useMultiplayerStore((s) => s.playerNames);
@@ -53,7 +58,8 @@ export function CommanderDamage({ playerId, compact = false }: CommanderDamagePr
     <div
       className={compact ? "flex flex-col gap-0.5" : "flex flex-col gap-1"}
       data-testid={`commander-damage-${playerId}`}
-      style={{ zoom: "var(--screen-scale)" }}
+      // The `fitCard` column is the card's width as laid out (the zoom is divided back out), or 4.75rem.
+      style={{ zoom: "var(--screen-scale)", "--damage-column": "max(var(--card-w) / var(--screen-scale), 4.75rem)" } as CSSProperties}
     >
       {entriesForVictim.map(({ attacker, views }) => {
         const attackerId = Number(attacker) as PlayerId;
@@ -86,7 +92,7 @@ export function CommanderDamage({ playerId, compact = false }: CommanderDamagePr
                   className={compact ? "h-1 w-1 shrink-0 rounded-full" : "h-1.5 w-1.5 shrink-0 rounded-full"}
                   style={{ backgroundColor: attackerSeatColor }}
                 />
-                <span className={compact ? "max-w-[4rem] truncate" : "max-w-[7rem] truncate"}>
+                <span className={compact ? "max-w-[4rem] truncate" : `max-w-[7rem] truncate ${fitCard ? "max-xl:max-w-[calc(var(--damage-column)_-_1.25rem)]" : ""}`}>
                   {attackerLabel}
                 </span>
               </span>
@@ -94,7 +100,7 @@ export function CommanderDamage({ playerId, compact = false }: CommanderDamagePr
             {views.map((view) => {
               const obj = gameState?.objects[view.commander];
               const name = obj?.name ?? `#${view.commander}`;
-              const displayName = compact ? shortCommanderName(name) : name;
+              const shortName = shortCommanderName(name);
               const isLethal = view.damage >= threshold;
               const isWarning = view.damage >= threshold * 0.75;
               const progress = Math.min(100, Math.max(0, (view.damage / threshold) * 100));
@@ -121,12 +127,15 @@ export function CommanderDamage({ playerId, compact = false }: CommanderDamagePr
                   className={`${
                     compact
                       ? "w-[4.75rem] rounded border px-1 py-0.5 text-[9px] shadow-sm"
-                      : "w-[8.75rem] rounded-md border px-2 py-1 text-[10px] shadow-md"
+                      : `w-[8.75rem] rounded-md border px-2 py-1 text-[10px] shadow-md ${fitCard ? "max-xl:w-[calc(var(--damage-column)_-_0.375rem)] max-xl:px-1.5" : ""}`
                   } overflow-hidden ${tone.card}`}
                   title={t("player.commanderDamageFrom", { source: name, damage: view.damage, threshold })}
                 >
                   <div className={`flex min-w-0 items-center justify-between ${compact ? "gap-1" : "gap-2"}`}>
-                    <span className="min-w-0 truncate font-semibold leading-none">{displayName}</span>
+                    <span className="min-w-0 truncate font-semibold leading-none">
+                      {compact || fitCard ? shortName : name}
+                      {fitCard && <span className="max-xl:hidden">{name.slice(shortName.length)}</span>}
+                    </span>
                     <span className={`inline-flex shrink-0 items-center justify-center rounded-full font-black leading-none tabular-nums ${
                       compact ? "h-3.5 min-w-3.5 px-0.5 text-[9px]" : "h-4 min-w-4 px-1 text-[10px]"
                     } ${tone.count}`}

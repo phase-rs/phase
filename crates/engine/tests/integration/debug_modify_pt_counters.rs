@@ -1,6 +1,7 @@
 //! Click-mode P/T counter edits: the `DebugAction::ModifyCounters` shape the
 //! card menu sends for its +1/+1 and -1/-1 rows.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::types::actions::{DebugAction, GameAction};
 use engine::types::counter::CounterType;
@@ -34,9 +35,12 @@ fn debug_adds_first_plus_one_counter_from_zero() {
 
     // CR 122.1a: a +1/+1 counter adds 1 to the creature's power and toughness.
     let obj = &runner.state().objects[&creature];
-    assert_eq!(obj.counters.get(&CounterType::Plus1Plus1), Some(&1));
-    assert_eq!(obj.power, Some(3));
-    assert_eq!(obj.toughness, Some(3));
+    assert_eq!(
+        obj.counters(Reader::Outside).get(&CounterType::Plus1Plus1),
+        Some(&1)
+    );
+    assert_eq!(obj.power(Reader::Outside), Some(3));
+    assert_eq!(obj.toughness(Reader::Outside), Some(3));
 }
 
 #[test]
@@ -49,8 +53,15 @@ fn debug_staged_pt_counters_annihilate_at_next_sba_check() {
 
     // The raw debug edit runs no SBA, so both counter types are staged together.
     let obj = &runner.state().objects[&creature];
-    assert_eq!(obj.counters.get(&CounterType::Plus1Plus1), Some(&2));
-    assert_eq!(obj.counters.get(&CounterType::Minus1Minus1), Some(&1));
+    assert_eq!(
+        obj.counters(Reader::Outside).get(&CounterType::Plus1Plus1),
+        Some(&2)
+    );
+    assert_eq!(
+        obj.counters(Reader::Outside)
+            .get(&CounterType::Minus1Minus1),
+        Some(&1)
+    );
 
     runner
         .act(GameAction::PassPriority)
@@ -58,8 +69,15 @@ fn debug_staged_pt_counters_annihilate_at_next_sba_check() {
 
     // CR 704.3 + CR 704.5q: the SBA check run before the next player gets priority removes N = min(+1/+1, -1/-1) of each counter.
     let obj = &runner.state().objects[&creature];
-    assert_eq!(obj.counters.get(&CounterType::Plus1Plus1), Some(&1));
-    assert_eq!(obj.counters.get(&CounterType::Minus1Minus1), None);
-    assert_eq!(obj.power, Some(3));
-    assert_eq!(obj.toughness, Some(3));
+    assert_eq!(
+        obj.counters(Reader::Outside).get(&CounterType::Plus1Plus1),
+        Some(&1)
+    );
+    assert_eq!(
+        obj.counters(Reader::Outside)
+            .get(&CounterType::Minus1Minus1),
+        None
+    );
+    assert_eq!(obj.power(Reader::Outside), Some(3));
+    assert_eq!(obj.toughness(Reader::Outside), Some(3));
 }

@@ -43,6 +43,7 @@
 
 use engine::game::combat::AttackTarget;
 use engine::game::keywords::{effective_suspend_cost, object_has_effective_keyword_kind};
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -76,7 +77,7 @@ fn blue_mana_cost() -> ManaCost {
 /// Printed `Suspend 4—{U}` — the parameters the redundant grant used to clobber.
 fn printed_suspend_four_blue() -> Keyword {
     Keyword::Suspend {
-        count: 4,
+        count: engine::types::keywords::SuspendCount::Fixed(4),
         cost: blue_mana_cost(),
     }
 }
@@ -178,7 +179,7 @@ mod injected_target {
         );
         assert_eq!(
             runner.state().objects[&ids.exiled]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Time)
                 .copied(),
             Some(2),
@@ -214,7 +215,7 @@ mod injected_target {
         );
         assert_eq!(
             runner.state().objects[&ids.exiled]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Time)
                 .copied(),
             Some(2),
@@ -250,7 +251,7 @@ mod injected_target {
         );
         assert_eq!(
             runner.state().objects[&kang]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Time)
                 .copied()
                 .unwrap_or(0),
@@ -274,7 +275,7 @@ mod top_level_trigger_source {
 
     fn first_strike_counters(runner: &GameRunner, id: ObjectId) -> u32 {
         runner.state().objects[&id]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Keyword(KeywordKind::FirstStrike))
             .copied()
             .unwrap_or(0)
@@ -420,7 +421,7 @@ mod declared_stack_target {
         );
         assert_eq!(
             runner.state().objects[&victim]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Time)
                 .copied(),
             Some(2),
@@ -677,7 +678,7 @@ mod resolution_time_choice_disclosed_gap {
         );
         assert_eq!(
             runner.state().objects[&card]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Time)
                 .copied()
                 .unwrap_or(0),

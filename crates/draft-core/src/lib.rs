@@ -10,3 +10,4 @@ pub mod shared_stack;
 pub mod types;
 pub mod validation;
 pub mod view;
+pub mod workspace;

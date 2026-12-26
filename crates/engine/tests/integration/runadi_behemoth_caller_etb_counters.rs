@@ -38,6 +38,7 @@
 //! before it resolves.
 
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::types::actions::GameAction;
@@ -354,7 +355,7 @@ fn runadi_binds_floating_replacement_to_the_specific_triggering_spell() {
         .objects
         .get(&entered_a)
         .unwrap()
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0);
@@ -362,7 +363,7 @@ fn runadi_binds_floating_replacement_to_the_specific_triggering_spell() {
         .objects
         .get(&entered_b)
         .unwrap()
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0);

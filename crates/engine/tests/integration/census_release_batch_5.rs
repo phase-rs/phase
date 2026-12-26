@@ -14,6 +14,7 @@
 //! with an empty stack and priority (or, after a whole turn cycle, the next declare-attackers prompt).
 use engine::database::card_db::CardDatabase;
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
@@ -116,7 +117,10 @@ fn assert_next_turn_prompt(runner: &GameRunner, label: &str) {
 
 fn power_toughness(runner: &GameRunner, id: ObjectId) -> (i32, i32) {
     let o = &runner.state().objects[&id];
-    (o.power.unwrap_or(0), o.toughness.unwrap_or(0))
+    (
+        o.power(Reader::Outside).unwrap_or(0),
+        o.toughness(Reader::Outside).unwrap_or(0),
+    )
 }
 
 fn life(runner: &GameRunner, player: PlayerId) -> i32 {

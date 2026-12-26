@@ -10,6 +10,7 @@
 use engine::game::combat::{AttackTarget, AttackerInfo, CombatState};
 use engine::game::effects::counters::remove_counter_with_replacement;
 use engine::game::layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zones;
 use engine::parser::oracle::parse_oracle_text;
@@ -133,12 +134,13 @@ fn setup_kaito_on_battlefield(phase: Phase) -> (GameRunner, ObjectId) {
         obj.base_card_types = obj.card_types.clone();
 
         // Set loyalty
-        obj.loyalty = Some(4);
-        obj.counters.insert(CounterType::Loyalty, 4);
-        obj.power = None;
-        obj.toughness = None;
-        obj.base_power = None;
-        obj.base_toughness = None;
+        obj.set_loyalty(Some(4));
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Loyalty, 4);
+        obj.set_power(None);
+        obj.set_toughness(None);
+        obj.set_copiable_base_power(None);
+        obj.set_copiable_base_toughness(None);
 
         // Add Ninjutsu keyword
         let ninjutsu_cost = ManaCost::Cost {
@@ -228,11 +230,11 @@ fn kaito_ninjutsu_activation() {
         obj.card_types.core_types.clear();
         obj.card_types.core_types.push(CoreType::Planeswalker);
         obj.base_card_types = obj.card_types.clone();
-        obj.loyalty = Some(4);
-        obj.power = None;
-        obj.toughness = None;
-        obj.base_power = None;
-        obj.base_toughness = None;
+        obj.set_loyalty(Some(4));
+        obj.set_power(None);
+        obj.set_toughness(None);
+        obj.set_copiable_base_power(None);
+        obj.set_copiable_base_toughness(None);
 
         let ninjutsu_cost = ManaCost::Cost {
             shards: vec![ManaCostShard::Blue, ManaCostShard::Black],
@@ -323,10 +325,10 @@ fn kaito_emblem_creation() {
         obj.card_types.core_types.push(CoreType::Creature);
         obj.card_types.subtypes.push("Ninja".to_string());
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(2);
-        obj.toughness = Some(2);
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(2));
         obj.entered_battlefield_turn = Some(state.turn_number.saturating_sub(1));
         state.layers_dirty.mark_full();
         id
@@ -340,10 +342,10 @@ fn kaito_emblem_creation() {
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(1);
-        obj.toughness = Some(1);
-        obj.base_power = Some(1);
-        obj.base_toughness = Some(1);
+        obj.set_power(Some(1));
+        obj.set_toughness(Some(1));
+        obj.set_copiable_base_power(Some(1));
+        obj.set_copiable_base_toughness(Some(1));
         obj.entered_battlefield_turn = Some(state.turn_number.saturating_sub(1));
         state.layers_dirty.mark_full();
         id
@@ -371,7 +373,7 @@ fn kaito_emblem_creation() {
     // Kaito's loyalty should have increased by 1 (from 4 to 5)
     let kaito = &state.objects[&kaito_id];
     assert_eq!(
-        kaito.loyalty,
+        kaito.loyalty(Reader::Outside),
         Some(5),
         "Kaito loyalty should be 5 after +1 ability"
     );
@@ -379,21 +381,25 @@ fn kaito_emblem_creation() {
     // After layer evaluation, Ninja should get +1/+1 from emblem
     let ninja = &state.objects[&ninja_id];
     assert_eq!(
-        ninja.power,
+        ninja.power(Reader::Outside),
         Some(3),
         "Ninja should have 3 power (2 base + 1 emblem)"
     );
     assert_eq!(
-        ninja.toughness,
+        ninja.toughness(Reader::Outside),
         Some(3),
         "Ninja should have 3 toughness (2 base + 1 emblem)"
     );
 
     // Non-Ninja should NOT get the bonus
     let goblin = &state.objects[&non_ninja_id];
-    assert_eq!(goblin.power, Some(1), "Non-Ninja should keep base power");
     assert_eq!(
-        goblin.toughness,
+        goblin.power(Reader::Outside),
+        Some(1),
+        "Non-Ninja should keep base power"
+    );
+    assert_eq!(
+        goblin.toughness(Reader::Outside),
         Some(1),
         "Non-Ninja should keep base toughness"
     );
@@ -438,7 +444,13 @@ fn futurist_subtype_animation_retains_artifact_and_uses_own_tapped_condition() {
     let state = runner.state();
     let tapped = &state.objects[&tapped_id];
     // CR 613.4b: the active base-P/T change proves the layer path was reached.
-    assert_eq!((tapped.power, tapped.toughness), (Some(1), Some(1)));
+    assert_eq!(
+        (
+            tapped.power(Reader::Outside),
+            tapped.toughness(Reader::Outside)
+        ),
+        (Some(1), Some(1))
+    );
     assert_eq!(
         tapped.card_types.core_types,
         vec![CoreType::Creature, CoreType::Artifact]
@@ -447,7 +459,13 @@ fn futurist_subtype_animation_retains_artifact_and_uses_own_tapped_condition() {
     assert!(tapped.card_types.subtypes.iter().any(|i| i == "Citizen"));
     // CR 611.3a: the other source's tapped state cannot activate this source.
     let untapped = &state.objects[&untapped_id];
-    assert_eq!((untapped.power, untapped.toughness), (Some(3), Some(4)));
+    assert_eq!(
+        (
+            untapped.power(Reader::Outside),
+            untapped.toughness(Reader::Outside)
+        ),
+        (Some(3), Some(4))
+    );
     assert_eq!(
         untapped.card_types.core_types,
         vec![CoreType::Creature, CoreType::Artifact]
@@ -469,7 +487,13 @@ fn futurist_subtype_animation_retains_artifact_and_uses_own_tapped_condition() {
     let state = runner.state();
     for id in [tapped_id, untapped_id] {
         let object = &state.objects[&id];
-        assert_eq!((object.power, object.toughness), (Some(3), Some(4)));
+        assert_eq!(
+            (
+                object.power(Reader::Outside),
+                object.toughness(Reader::Outside)
+            ),
+            (Some(3), Some(4))
+        );
         assert_eq!(
             object.card_types.core_types,
             vec![CoreType::Creature, CoreType::Artifact]
@@ -492,12 +516,12 @@ fn kaito_animation_during_your_turn_with_loyalty() {
 
     // During your turn with loyalty counters: should be a 3/4 Ninja creature with hexproof
     assert_eq!(
-        kaito.power,
+        kaito.power(Reader::Outside),
         Some(3),
         "Kaito should be 3 power during your turn"
     );
     assert_eq!(
-        kaito.toughness,
+        kaito.toughness(Reader::Outside),
         Some(4),
         "Kaito should be 4 toughness during your turn"
     );
@@ -539,10 +563,19 @@ fn kaito_blocked_as_creature_takes_damage_without_losing_loyalty() {
     assert_eq!(kaito.card_types.subtypes, vec!["Ninja".to_string()]);
     // CR 205.4b: changing card types preserves supertypes.
     assert!(kaito.card_types.supertypes.contains(&Supertype::Legendary));
-    assert_eq!((kaito.power, kaito.toughness), (Some(3), Some(4)));
+    assert_eq!(
+        (
+            kaito.power(Reader::Outside),
+            kaito.toughness(Reader::Outside)
+        ),
+        (Some(3), Some(4))
+    );
     assert!(kaito.keywords.contains(&Keyword::Hexproof));
-    assert_eq!(kaito.loyalty, Some(4));
-    assert_eq!(kaito.counters.get(&CounterType::Loyalty), Some(&4));
+    assert_eq!(kaito.loyalty(Reader::Outside), Some(4));
+    assert_eq!(
+        kaito.counters(Reader::Outside).get(&CounterType::Loyalty),
+        Some(&4)
+    );
 
     runner.advance_to_combat();
     runner
@@ -579,9 +612,12 @@ fn kaito_blocked_as_creature_takes_damage_without_losing_loyalty() {
     let state = outcome.state();
     let kaito = &state.objects[&kaito_id];
     assert_eq!(kaito.zone, Zone::Battlefield);
-    assert_eq!(kaito.damage_marked, 2);
-    assert_eq!(kaito.loyalty, Some(4));
-    assert_eq!(kaito.counters.get(&CounterType::Loyalty), Some(&4));
+    assert_eq!(kaito.damage_marked(Reader::Outside), 2);
+    assert_eq!(kaito.loyalty(Reader::Outside), Some(4));
+    assert_eq!(
+        kaito.counters(Reader::Outside).get(&CounterType::Loyalty),
+        Some(&4)
+    );
     assert_eq!(state.objects[&blocker_id].zone, Zone::Graveyard);
     assert!(state.stack.is_empty());
     assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
@@ -626,7 +662,7 @@ fn kaito_not_animated_on_opponents_turn() {
         "Kaito should still be a planeswalker"
     );
     assert_eq!(kaito.card_types.subtypes, vec!["Kaito".to_string()]);
-    assert_eq!(kaito.loyalty, Some(4));
+    assert_eq!(kaito.loyalty(Reader::Outside), Some(4));
     assert!(!kaito.keywords.contains(&Keyword::Hexproof));
 }
 
@@ -663,8 +699,11 @@ fn kaito_layer_animation_stops_without_loyalty_counters() {
     let kaito = &runner.state().objects[&kaito_id];
     assert_eq!(kaito.card_types.core_types, vec![CoreType::Planeswalker]);
     assert_eq!(kaito.card_types.subtypes, vec!["Kaito".to_string()]);
-    assert_eq!(kaito.loyalty, Some(0));
-    assert_eq!(kaito.counters.get(&CounterType::Loyalty), Some(&0));
+    assert_eq!(kaito.loyalty(Reader::Outside), Some(0));
+    assert_eq!(
+        kaito.counters(Reader::Outside).get(&CounterType::Loyalty),
+        Some(&0)
+    );
 }
 
 // ---------------------------------------------------------------------------

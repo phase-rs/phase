@@ -30,6 +30,7 @@
 //!      `TriggerCondition::WasCast` path, proving the AbilityCondition change
 //!      cannot regress it.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::parser::oracle::{parse_oracle_text, ParsedAbilities};
 use engine::types::ability::{AbilityCondition, TargetRef, TriggerCondition};
@@ -79,7 +80,7 @@ fn spirit_counters(state: &engine::types::game_state::GameState) -> Vec<u32> {
                 && o.card_types.subtypes.iter().any(|s| s == "Spirit")
         })
         .map(|o| {
-            o.counters
+            o.counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0)

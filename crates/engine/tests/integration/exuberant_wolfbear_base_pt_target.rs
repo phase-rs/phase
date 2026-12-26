@@ -2,6 +2,7 @@
 //! and sets that Human's base power and toughness to the attacker's current P/T
 //! until end of turn.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::game_state::WaitingFor;
@@ -18,7 +19,10 @@ fn power_toughness(runner: &GameRunner, object_id: ObjectId) -> (Option<i32>, Op
         .objects
         .get(&object_id)
         .expect("test permanent must remain on the battlefield");
-    (object.power, object.toughness)
+    (
+        object.power(Reader::Outside),
+        object.toughness(Reader::Outside),
+    )
 }
 
 fn setup() -> (GameRunner, ObjectId, ObjectId, ObjectId, ObjectId) {

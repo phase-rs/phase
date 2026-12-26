@@ -12,6 +12,7 @@
 
 use engine::game::combat::AttackTarget;
 use engine::game::engine::EngineError;
+use engine::game::object_reads::Reader;
 use engine::game::players::team_life_total;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -659,7 +660,11 @@ fn counters_on(runner: &GameRunner, obj: ObjectId) -> u32 {
         .state()
         .objects
         .get(&obj)
-        .and_then(|o| o.counters.get(&CounterType::Plus1Plus1).copied())
+        .and_then(|o| {
+            o.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+        })
         .unwrap_or(0)
 }
 
@@ -927,7 +932,7 @@ fn redirected_channel_damage_from_a_discarded_card_is_prevented() {
         "reach guard: a hidden-zone departure records no exit LKI for the announced incarnation"
     );
     assert_eq!(
-        runner.state().objects[&virtue].damage_marked,
+        runner.state().objects[&virtue].damage_marked(Reader::Outside),
         3,
         "reach guard: the redirect took 1 of the 4 damage; 3 stays on the creature"
     );

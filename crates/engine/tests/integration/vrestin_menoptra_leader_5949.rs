@@ -19,6 +19,7 @@
 //! https://github.com/phase-rs/phase/issues/5949
 
 use engine::game::effects::life::apply_life_gain;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::triggers::process_triggers;
 use engine::parser::oracle::parse_oracle_text;
@@ -166,7 +167,7 @@ fn plus1_counters(runner: &GameRunner, id: ObjectId) -> u32 {
         .objects
         .get(&id)
         .expect("object exists")
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)

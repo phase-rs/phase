@@ -6,6 +6,7 @@ import type {
   ObjectCounterDisplay,
   ObjectId,
   PlayerId,
+  PublicZoneChoice,
   TapCreaturesAggregate,
   TargetRef,
   WaitingFor,
@@ -295,8 +296,9 @@ export function isObjectReportableToViewer(
  *
  * The other `ChooseTarget` variants carry `ObjectId[]` and therefore cannot name
  * a player — `CopyTargetChoice.valid_targets`, `ExploreChoice.choosable`,
- * `PopulateChoice.valid_tokens` (the engine's populate arm matches
- * `TargetRef::Object` outright). They stay in `getWaitingForObjectChoiceIds`.
+ * `PopulateChoice.valid_tokens`, `EntryBlockingAttackerChoice.valid_attackers`
+ * (their engine arms match `TargetRef::Object` outright). They stay in
+ * `getWaitingForObjectChoiceIds`.
  *
  * Prompts answered by a DIFFERENT action are dialog-only by design and stay out.
  * Each already renders its player rows in its own modal, so nothing is
@@ -418,6 +420,11 @@ export function getWaitingForObjectChoiceIds(
       return waitingFor.data.choosable;
     case "PopulateChoice":
       return waitingFor.data.valid_tokens;
+    case "EntryBlockingAttackerChoice":
+      // CR 509.4: the live legal attackers for a token put onto the battlefield
+      // blocking — the board highlights exactly these objects; the chooser
+      // answers with the existing `ChooseTarget` object pick.
+      return waitingFor.data.valid_attackers;
     case "ReturnAsAuraTarget":
       // CR 303.4 / CR 115.1: `legal_targets` is a TargetRef[] of object hosts
       // *and* players (Curse / enchant-player Auras). Only object hosts glow on
@@ -498,6 +505,7 @@ export interface BoardChoiceView {
   intent: BoardChoiceIntent;
   selection: BoardChoiceSelection;
   response: BoardChoiceResponse;
+  priorChoices?: PublicZoneChoice[];
   sourceId?: ObjectId;
   blightCounters?: number;
   affectedObject?: ObjectId | null;
@@ -634,6 +642,7 @@ export function getBoardChoiceView(
         intent,
         selection: countSelection(waitingFor.data.count, minCount),
         response: { type: "SelectCards" },
+        priorChoices: waitingFor.data.prior_choices,
         sourceId: waitingFor.data.source_id,
       };
     }
@@ -722,11 +731,12 @@ export function getBoardChoiceView(
             cancelAction,
           };
         case "TapCreatures": {
-          const { mode } = waitingFor.data.kind;
+          const { mode, direction } = waitingFor.data.kind;
           return {
             player: waitingFor.data.player,
             objectIds: waitingFor.data.choices,
-            intent: "tap",
+            // CR 701.26a/b: direction is engine-provided; never inferred here.
+            intent: direction?.type === "Untap" ? "untap" : "tap",
             selection:
               typeof mode === "object"
                 ? tapCreaturesAggregateSelection(mode.Aggregate)

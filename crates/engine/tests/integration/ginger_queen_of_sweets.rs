@@ -3,6 +3,7 @@
 //! CR 111.1 token creation, CR 111.3 token text).
 
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{AbilityCost, AbilityKind, Effect, SacrificeCost, TargetFilter};
@@ -59,9 +60,13 @@ fn ginger_creates_gingerbrute_when_you_are_monarch() {
         token.name, "Gingerbrute",
         "token carries exactly the Gingerbrute card name"
     );
-    assert_eq!(token.power, Some(1), "CR 111.3: 1/1 from the token text");
     assert_eq!(
-        token.toughness,
+        token.power(Reader::Outside),
+        Some(1),
+        "CR 111.3: 1/1 from the token text"
+    );
+    assert_eq!(
+        token.toughness(Reader::Outside),
         Some(1),
         "CR 111.3: 1/1 from the token text"
     );

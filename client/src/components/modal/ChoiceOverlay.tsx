@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useId, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { ReactElement, RefObject } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import type { MotionProps } from "framer-motion";
@@ -78,6 +78,75 @@ function ScrollEdgeFades({ canScrollUp, canScrollDown }: ScrollEdges) {
   );
 }
 
+/**
+ * Keeps focus in the dialog when the prompt itself takes the focused control
+ * away; focus that falls to the page makes the next Enter a game shortcut. A
+ * change of screen height moves the confirm between header and footer, which
+ * replaces the button; and a control switched off cannot hold focus. A press
+ * anywhere else forgets it: where focus goes then is the player's choice.
+ * Returns the dialog's ref and focus handler.
+ */
+function useFocusKeptInDialog() {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const lastFocused = useRef<{ element: Element; confirm: number } | null>(null);
+  // A control waiting to be switched on again; a confirm also by its place, as it may move meanwhile.
+  const switchedOff = useRef<{ element: Element; confirm: number } | null>(null);
+  const confirms = useCallback(() => Array.from(dialogRef.current?.querySelectorAll<HTMLElement>("[data-choice-confirm]") ?? []), []);
+  const waitingControl = useCallback(() => {
+    const waiting = switchedOff.current;
+    return waiting && (waiting.element.isConnected ? (waiting.element as HTMLElement) : confirms()[waiting.confirm]);
+  }, [confirms]);
+  const onFocus = (event: { target: Element }) => {
+    // Focus moved elsewhere in the dialog is the player's; the dialog itself is where a switched-off confirm waits.
+    if (event.target !== dialogRef.current) switchedOff.current = null;
+    lastFocused.current = { element: event.target, confirm: confirms().indexOf(event.target as HTMLElement) };
+  };
+  useEffect(() => {
+    const forget = (event: Event) => {
+      // A press on the focused control moves focus nowhere (dragged off, say, and not clicked). While the dialog
+      // holds focus, that control is the one it waits for: the dialog contains every press in the prompt.
+      const active = document.activeElement;
+      const control = active === dialogRef.current ? waitingControl() : active;
+      if (control !== document.body && control?.contains(event.target as Node)) return;
+      lastFocused.current = null;
+      switchedOff.current = null;
+    };
+    document.addEventListener("pointerdown", forget, true);
+    return () => document.removeEventListener("pointerdown", forget, true);
+  }, [waitingControl]);
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+    const active = document.activeElement;
+    if (active === dialog) {
+      const target = waitingControl();
+      if (target && !target.matches(":disabled")) {
+        switchedOff.current = null;
+        target.focus({ preventScroll: true });
+        return;
+      }
+    }
+    const last = lastFocused.current;
+    if (!last || !dialog) return;
+    const { element } = last;
+    if (element.isConnected) {
+      if (element.matches(":disabled") && (active === element || active === document.body)) {
+        switchedOff.current = last;
+        dialog.focus({ preventScroll: true });
+      }
+      return;
+    }
+    lastFocused.current = null;
+    if (active && active !== document.body) return;
+    // The same confirm in its new place; anything else leaves the dialog itself focused, also
+    // a confirm that was switched off as it moved.
+    const moved = confirms()[last.confirm];
+    const off = moved?.matches(":disabled");
+    if (off) switchedOff.current = { element: moved, confirm: last.confirm };
+    (off ? dialog : moved ?? dialog).focus({ preventScroll: true });
+  });
+  return { dialogRef, onFocus };
+}
+
 type ChoiceOverlayProps = {
   title: string;
   children: React.ReactNode;
@@ -119,6 +188,7 @@ export function ChoiceOverlay({
   const contentRef = useRef<HTMLDivElement>(null);
   const peek = useOptionalDialogPeek();
   const scrollEdges = useScrollEdges(contentRef, children);
+  const { dialogRef, onFocus } = useFocusKeptInDialog();
 
   return (
     <div
@@ -133,7 +203,10 @@ export function ChoiceOverlay({
       <div
         role="dialog"
         aria-labelledby={titleId}
-        className={`relative flex h-full flex-col lg:h-auto lg:max-h-[calc(100vh_-_3rem)] ${widthClassName} ${maxWidthClassName}`}
+        ref={dialogRef}
+        tabIndex={-1}
+        onFocus={onFocus}
+        className={`relative flex h-full flex-col outline-none lg:h-auto lg:max-h-[calc(100vh_-_3rem)] ${widthClassName} ${maxWidthClassName}`}
       >
         <motion.div
           className="card-scale-reset relative flex h-full min-h-0 flex-col overflow-hidden border-white/10 bg-[#0b1020] shadow-[0_18px_48px_rgba(0,0,0,0.48)] lg:h-auto lg:rounded-[12px] lg:border"
@@ -172,14 +245,21 @@ export function ChoiceOverlay({
               </>
             )}
           </div>
-          {/* When the peek tab is mounted it overlaps the card's right edge (~24px),
-              so reserve right clearance to keep edge-aligned interactive content
-              (e.g. the rightmost color symbol) selectable instead of under the tab. */}
+          {/* When the peek tab is mounted it covers the card's right edge: 24px
+              from `lg` up, where it hangs 12px into the gutter; below it, 36px
+              less the 12px it hangs into any gutter, and the 8px its touch box
+              adds inward when the card reaches the screen edge. Reserve the
+              worst case (36 + 8) so edge-aligned interactive content (e.g. the
+              rightmost color symbol) stays selectable instead of under the tab.
+              Below `lg` the tab also keeps inside the right safe-area inset, so the
+              reserve grows by it.
+              The footer takes the same reserve on a narrow, short screen, where it
+              stacks full-width buttons that can sit level with the tab. */}
           <div className="relative flex min-h-0 flex-1 flex-col">
             <div
               ref={contentRef}
               className={`thin-scrollbar flex min-h-0 flex-1 flex-col overflow-y-auto pl-2 pt-3 pb-2 lg:pl-5 lg:pt-5 lg:pb-5 ${
-                peek ? "pr-10 lg:pr-12" : "pr-2 lg:pr-5"
+                peek ? "pr-[calc(max(44px,2.75rem)_+_env(safe-area-inset-right,0px))] lg:pr-[max(3rem,32px)]" : "pr-2 lg:pr-5"
               }`}
             >
               {children}
@@ -187,12 +267,20 @@ export function ChoiceOverlay({
             <ScrollEdgeFades {...scrollEdges} />
           </div>
           {footer && (
-            <div className="shrink-0 border-t border-white/5 px-2 pb-3 pt-1 lg:px-5 lg:pb-5 lg:pt-2">
+            // On a short screen the open peek tab is level with the footer. The right padding keeps a
+            // footer capped at 576px (`max-w-xl`) clear of it and its inset, and is no more than that
+            // needs: a centred footer on a wide screen does not move.
+            <div
+              data-testid="choice-footer"
+              className={`shrink-0 border-t border-white/5 px-2 pb-3 pt-1 lg:px-5 lg:pb-5 lg:pt-2 ${
+                peek ? "max-lg:[@media(max-height:499px)]:pr-[max(0.5rem,min(max(44px,2.75rem)_+_env(safe-area-inset-right,0px),42.5rem_+_env(safe-area-inset-right,0px)_+_env(safe-area-inset-right,0px)_-_100%))]" : ""
+              }`}
+            >
               {footer}
             </div>
           )}
         </motion.div>
-        {peek ? <PeekButton onClick={peek.togglePeek} /> : null}
+        {peek ? <PeekButton onClick={peek.togglePeek} placement="choice" /> : null}
       </div>
     </div>
   );
@@ -241,6 +329,10 @@ export function ScrollableCardStrip({
       el.removeEventListener("scroll", updateScrollState);
     };
   }, [updateScrollState, stripRef]);
+
+  // Adding or removing cards changes how far the strip scrolls without resizing
+  // or scrolling it, so neither listener above reports it.
+  useEffect(updateScrollState, [children, updateScrollState]);
 
   const scroll = useCallback(
     (direction: -1 | 1) => {
@@ -429,6 +521,7 @@ export function ConfirmButton({
         transition={{ delay: 0.5, duration: 0.3 }}
       >
         <button
+          data-choice-confirm=""
           onClick={onClick}
           disabled={disabled}
           className={menuButtonClass({
@@ -465,6 +558,7 @@ export function ChoiceHeaderConfirm({
   return (
     <button
       type="button"
+      data-choice-confirm=""
       onClick={onClick}
       disabled={disabled}
       className={menuButtonClass({ tone: "cyan", size: "sm", disabled })}

@@ -21,6 +21,7 @@
 //! pump-and-vigilance on the same board.
 
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -100,7 +101,10 @@ fn settle(runner: &mut GameRunner) {
 
 fn pt(runner: &GameRunner, id: ObjectId) -> (i32, i32) {
     let obj = &runner.state().objects[&id];
-    (obj.power.unwrap_or(0), obj.toughness.unwrap_or(0))
+    (
+        obj.power(Reader::Outside).unwrap_or(0),
+        obj.toughness(Reader::Outside).unwrap_or(0),
+    )
 }
 
 fn has(runner: &GameRunner, id: ObjectId, keyword: &Keyword) -> bool {

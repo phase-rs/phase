@@ -39,6 +39,7 @@
 //! text), which is documented where it is defined.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{AbilityKind, TargetRef, TriggerDefinitionOccurrenceRef};
 use engine::types::actions::GameAction;
@@ -97,7 +98,7 @@ fn add_mana(runner: &mut GameRunner, color: ManaType, count: usize) {
 
 fn counters(runner: &GameRunner, id: ObjectId, kind: &str) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Generic(kind.to_string()))
         .copied()
         .unwrap_or(0)

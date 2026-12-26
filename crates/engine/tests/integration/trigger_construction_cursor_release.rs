@@ -11,6 +11,7 @@
 //! proven-inert batch gate (`stack::priority_checkpoint_is_settled`) and a
 //! sibling trigger's "that player" companion slot.
 
+use engine::game::object_reads::Reader;
 use std::collections::HashSet;
 
 use engine::game::combat::AttackTarget;
@@ -375,7 +376,10 @@ fn divided_trigger_releases_cursors_only_after_division() {
     assert_damage_dealt(&events, titan, TargetRef::Object(bear), 1, false);
     assert_damage_dealt(&events, titan, TargetRef::Object(elf), 1, false);
     assert_damage_dealt(&events, titan, TargetRef::Player(P1), 1, false);
-    assert_eq!(runner.state().objects[&bear].damage_marked, 1);
+    assert_eq!(
+        runner.state().objects[&bear].damage_marked(Reader::Outside),
+        1
+    );
     assert_eq!(runner.state().objects[&bear].zone, Zone::Battlefield);
     assert_eq!(runner.state().objects[&elf].zone, Zone::Graveyard);
     assert_eq!(runner.life(P1), 19);
@@ -414,7 +418,7 @@ fn targeted_trigger_then_identical_run_batches() {
     };
     assert_eq!(
         state.objects[&target]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied(),
         Some(1)

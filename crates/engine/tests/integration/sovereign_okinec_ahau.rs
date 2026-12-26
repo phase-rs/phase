@@ -21,6 +21,7 @@
 //! - CR 122.1a + CR 613.4c: +1/+1 counters modify a creature's power and
 //!   toughness in layer 7c.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{ContinuousModification, TargetFilter};
 use engine::types::counter::CounterType;
@@ -37,7 +38,12 @@ fn plus_one_counters(runner: &GameRunner, id: ObjectId) -> u32 {
         .state()
         .objects
         .get(&id)
-        .and_then(|object| object.counters.get(&CounterType::Plus1Plus1).copied())
+        .and_then(|object| {
+            object
+                .counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+        })
         .unwrap_or(0)
 }
 

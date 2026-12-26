@@ -21,6 +21,7 @@
 //! paired with a positive in the same test.
 
 use engine::game::game_object::AttachTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::zone_pipeline::{move_object_for_test, ZoneMoveRequest};
 use engine::types::ability::TargetRef;
@@ -215,8 +216,8 @@ fn due_diligence_trigger_without_other_creature_is_removed() {
     let _ = runner.cast(aura).target_object(host).resolve();
     runner.advance_until_stack_empty();
     let state = runner.state();
-    assert_eq!(state.objects[&host].power, Some(4));
-    assert_eq!(state.objects[&host].toughness, Some(4));
+    assert_eq!(state.objects[&host].power(Reader::Outside), Some(4));
+    assert_eq!(state.objects[&host].toughness(Reader::Outside), Some(4));
     assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
     assert!(state.stack.is_empty());
 }
@@ -260,15 +261,24 @@ fn due_diligence_trigger_targets_every_creature_you_control_but_host() {
     runner.advance_until_stack_empty();
     let state = runner.state();
     assert_eq!(
-        (state.objects[&host].power, state.objects[&host].toughness),
+        (
+            state.objects[&host].power(Reader::Outside),
+            state.objects[&host].toughness(Reader::Outside)
+        ),
         (Some(4), Some(4))
     );
     assert_eq!(
-        (state.objects[&b].power, state.objects[&b].toughness),
+        (
+            state.objects[&b].power(Reader::Outside),
+            state.objects[&b].toughness(Reader::Outside)
+        ),
         (Some(4), Some(4))
     );
     assert_eq!(
-        (state.objects[&c].power, state.objects[&c].toughness),
+        (
+            state.objects[&c].power(Reader::Outside),
+            state.objects[&c].toughness(Reader::Outside)
+        ),
         (Some(2), Some(2))
     );
 }

@@ -160,7 +160,10 @@ pub fn resolve(
 
     // CR 608.2d: two or more kinds → surface the shared interactive choice seam.
     let options: Vec<String> = kinds.iter().map(|k| k.as_str().into_owned()).collect();
-    state.waiting_for = WaitingFor::NamedChoice {
+    state.set_waiting_for(WaitingFor::NamedChoice {
+        substituted_quality: None,
+        purpose: None,
+        prior_quality_choices: vec![],
         decision_subject_id: None,
         player: ability.controller,
         free_entry: choice_type.free_entry(),
@@ -168,7 +171,7 @@ pub fn resolve(
         options,
         source,
         persist_player,
-    };
+    });
     events.push(resolved());
     Ok(())
 }
@@ -184,6 +187,7 @@ pub(crate) fn chosen_counter_kind(state: &GameState) -> Option<CounterType> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::object_reads::Reader;
     use crate::types::ability::{ControllerRef, FilterProp, TargetFilter, TargetRef, TypedFilter};
     use crate::types::card_type::CoreType;
     use crate::types::identifiers::ObjectId;
@@ -218,8 +222,9 @@ mod tests {
         );
         {
             let o = state.objects.get_mut(&obj).unwrap();
-            o.counters.insert(CounterType::Plus1Plus1, 1);
-            o.counters.insert(CounterType::Stun, 1);
+            o.counters_mut(Reader::Outside)
+                .insert(CounterType::Plus1Plus1, 1);
+            o.counters_mut(Reader::Outside).insert(CounterType::Stun, 1);
         }
         let ability = ability_with_target(obj, ObjectId(999));
         let mut events = Vec::new();
@@ -299,25 +304,25 @@ mod tests {
             .objects
             .get_mut(&controlled_stun)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Stun, 1);
         state
             .objects
             .get_mut(&controlled_plus)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
         state
             .objects
             .get_mut(&opponent)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Loyalty, 1);
         state
             .objects
             .get_mut(&downstream_target)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Generic("charge".to_string()), 1);
 
         let ability = ResolvedAbility::new(
@@ -390,19 +395,19 @@ mod tests {
             .objects
             .get_mut(&exiled_stun)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Stun, 1);
         state
             .objects
             .get_mut(&exiled_plus)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
         state
             .objects
             .get_mut(&battlefield_lore)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Lore, 1);
 
         let ability = ResolvedAbility::new(
@@ -463,7 +468,7 @@ mod tests {
             .objects
             .get_mut(&obj)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Stun, 2);
         state.waiting_for = WaitingFor::Priority {
             player: PlayerId(0),
@@ -596,7 +601,7 @@ mod tests {
 
         let counter_count = |id| {
             runner.state().objects[&id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Stun)
                 .copied()
                 .unwrap_or(0)
@@ -692,7 +697,7 @@ mod tests {
             .objects
             .get(&single)
             .unwrap()
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Stun)
             .copied()
             .unwrap_or(0);
@@ -792,7 +797,12 @@ mod tests {
 
         // The chosen kind receives exactly one additional counter; the other kind
         // on the same permanent is untouched (per-iteration isolation, CR 608.2d).
-        let two = &runner.state().objects.get(&two_kinds).unwrap().counters;
+        let two = runner
+            .state()
+            .objects
+            .get(&two_kinds)
+            .unwrap()
+            .counters(Reader::Outside);
         let stun = two.get(&CounterType::Stun).copied().unwrap_or(0);
         let p1p1 = two.get(&CounterType::Plus1Plus1).copied().unwrap_or(0);
         assert_eq!(
@@ -815,7 +825,7 @@ mod tests {
             .objects
             .get(&single)
             .unwrap()
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Loyalty)
             .copied()
             .unwrap_or(0);
@@ -896,7 +906,7 @@ mod tests {
                 .objects
                 .get(&bare)
                 .unwrap()
-                .counters
+                .counters(Reader::Outside)
                 .is_empty(),
             "no counter is added to a counterless permanent"
         );

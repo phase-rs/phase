@@ -221,7 +221,7 @@ fn bull_exiles_original_and_casts_copy_without_mana() {
     answer_copy_cast(&mut runner, bolt, true);
     assert!(matches!(
         runner.state().waiting_for,
-        WaitingFor::CopyRetarget { .. }
+        WaitingFor::TargetSelection { .. }
     ));
     runner
         .act(GameAction::ChooseTarget {

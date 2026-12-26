@@ -3,6 +3,7 @@
 //! chapters I–III (CR 607.2a) and gates the life gain on one card type
 //! (CR 205.2a) being shared by every card in it.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::types::actions::GameAction;
@@ -124,7 +125,12 @@ fn run_saga(build: impl FnOnce(&mut GameScenario) -> [ObjectId; 3]) -> i32 {
         .objects
         .values()
         .find(|obj| obj.name == "All Good Things...")
-        .map(|obj| obj.counters.get(&CounterType::Lore).copied().unwrap_or(0));
+        .map(|obj| {
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Lore)
+                .copied()
+                .unwrap_or(0)
+        });
     assert_eq!(lore, Some(3), "chapters I-III resolved");
 
     let before = runner.life(P0);

@@ -142,11 +142,13 @@ fn cast_arterial_flow(vampire: bool) -> GameRunner {
 }
 
 /// CR 109.5 + CR 608.2c: "If you control a Vampire" is checked for the caster,
-/// so the opponent (who controls no Vampire) loses 2 life. The caster's "you gain 2 life" is not asserted: the parse leaves that conjunct unconditional, a separate defect outside this fix.
+/// so the opponent (who controls no Vampire) loses 2 life. The same "if" covers
+/// "and you gain 2 life".
 #[test]
 fn arterial_flow_with_vampire_drains_each_opponent() {
     let runner = cast_arterial_flow(true);
     assert_eq!(runner.life(P1), 18);
+    assert_eq!(runner.life(P0), 22);
 }
 
 /// Negative control: no Vampire for the caster, no drain.
@@ -154,6 +156,7 @@ fn arterial_flow_with_vampire_drains_each_opponent() {
 fn arterial_flow_without_vampire_does_not_drain() {
     let runner = cast_arterial_flow(false);
     assert_eq!(runner.life(P1), 20);
+    assert_eq!(runner.life(P0), 20);
 }
 
 const LILIANAS_TRIUMPH_ORACLE: &str = "Each opponent sacrifices a creature of their choice. If you control a Liliana planeswalker, each opponent also discards a card.";

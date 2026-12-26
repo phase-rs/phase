@@ -7,6 +7,7 @@
 
 use engine::game::game_object::PhaseOutCause;
 use engine::game::layers::{evaluate_layers, flush_layers};
+use engine::game::object_reads::Reader;
 use engine::game::phasing::phase_out_object;
 use engine::game::sba::check_state_based_actions;
 use engine::game::zones::create_object;
@@ -54,10 +55,10 @@ fn setup_lumra_like_cda_creature(state: &mut GameState, controller: PlayerId) ->
     if let Some(obj) = state.objects.get_mut(&id) {
         obj.card_types.core_types = vec![CoreType::Creature];
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(0);
-        obj.toughness = Some(0);
-        obj.base_power = Some(0);
-        obj.base_toughness = Some(0);
+        obj.set_power(Some(0));
+        obj.set_toughness(Some(0));
+        obj.set_copiable_base_power(Some(0));
+        obj.set_copiable_base_toughness(Some(0));
 
         let pt = land_count_pt_expr();
         let def = StaticDefinition::continuous()
@@ -84,8 +85,8 @@ fn phased_out_star_star_cda_creature_freezes_last_computed_pt() {
 
     state.layers_dirty.mark_full();
     evaluate_layers(&mut state);
-    assert_eq!(state.objects[&creature].power, Some(3));
-    assert_eq!(state.objects[&creature].toughness, Some(3));
+    assert_eq!(state.objects[&creature].power(Reader::Outside), Some(3));
+    assert_eq!(state.objects[&creature].toughness(Reader::Outside), Some(3));
 
     let mut events = Vec::new();
     phase_out_object(&mut state, creature, PhaseOutCause::Directly, &mut events);
@@ -95,11 +96,11 @@ fn phased_out_star_star_cda_creature_freezes_last_computed_pt() {
     flush_layers(&mut state);
 
     assert_eq!(
-        state.objects[&creature].power,
+        state.objects[&creature].power(Reader::Outside),
         Some(3),
         "phased-out CDA creature must keep its last-computed P/T (CR 702.26e freeze)"
     );
-    assert_eq!(state.objects[&creature].toughness, Some(3));
+    assert_eq!(state.objects[&creature].toughness(Reader::Outside), Some(3));
 
     check_state_based_actions(&mut state, &mut events);
     assert_eq!(
@@ -132,9 +133,9 @@ fn phased_out_cda_pt_does_not_track_board_changes_while_phased_out() {
     flush_layers(&mut state);
 
     assert_eq!(
-        state.objects[&creature].power,
+        state.objects[&creature].power(Reader::Outside),
         Some(3),
         "P/T must stay frozen at phase-out value, not track new lands"
     );
-    assert_eq!(state.objects[&creature].toughness, Some(3));
+    assert_eq!(state.objects[&creature].toughness(Reader::Outside), Some(3));
 }

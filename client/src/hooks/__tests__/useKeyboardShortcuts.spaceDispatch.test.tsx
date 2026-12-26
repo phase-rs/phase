@@ -1,7 +1,7 @@
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { GameAction, GameEvent, GameState, WaitingFor } from "../../adapter/types";
+import type { GameAction, GameState, WaitingFor } from "../../adapter/types";
 import type { GameMode } from "../../stores/gameStore";
 import { useGameStore } from "../../stores/gameStore";
 import { useMultiplayerStore } from "../../stores/multiplayerStore";
@@ -14,7 +14,6 @@ import {
 import { useKeyboardShortcuts } from "../useKeyboardShortcuts";
 
 const dispatchActionMock = vi.hoisted(() => vi.fn<(action: GameAction) => Promise<void>>());
-type LegacyDispatch = (action: GameAction) => Promise<GameEvent[]>;
 
 vi.mock("../../game/dispatch", () => ({
   dispatchAction: dispatchActionMock,
@@ -40,14 +39,11 @@ function seedGame(
     activePlayerId?: number | null;
     isSpectator?: boolean;
     gameState?: GameState | null;
-    legacyDispatch?: LegacyDispatch;
   } = {},
 ) {
-  let legacyDispatch!: LegacyDispatch;
   act(() => {
-    legacyDispatch = setGameStores(gameMode, waitingFor, options);
+    setGameStores(gameMode, waitingFor, options);
   });
-  return legacyDispatch;
 }
 
 function setGameStores(
@@ -57,10 +53,8 @@ function setGameStores(
     activePlayerId?: number | null;
     isSpectator?: boolean;
     gameState?: GameState | null;
-    legacyDispatch?: LegacyDispatch;
   } = {},
-): LegacyDispatch {
-  const legacyDispatch = options.legacyDispatch ?? vi.fn<LegacyDispatch>().mockResolvedValue([]);
+): void {
   const gameState = options.gameState === undefined
     ? waitingFor ? buildGameState({ waiting_for: waitingFor }) : null
     : options.gameState;
@@ -69,15 +63,12 @@ function setGameStores(
     gameMode,
     gameState,
     waitingFor,
-    dispatch: legacyDispatch,
     stateHistory: [],
   });
   useMultiplayerStore.setState({
     activePlayerId: options.activePlayerId ?? null,
     isSpectator: options.isSpectator ?? false,
   });
-
-  return legacyDispatch;
 }
 
 function pressSpace(): void {
@@ -110,19 +101,18 @@ describe("Space priority dispatch authorization", () => {
 
   it("sends an authorized local Priority pass once through canonical dispatch only", () => {
     const waitingFor = buildPriorityWaitingFor({ data: { player: 0 } });
-    const legacyDispatch = seedGame("ai", waitingFor);
+    seedGame("ai", waitingFor);
     mountKeyboard();
 
     pressSpace();
 
     expect(dispatchActionMock).toHaveBeenCalledOnce();
     expect(dispatchActionMock).toHaveBeenCalledWith({ type: "PassPriority" });
-    expect(legacyDispatch).not.toHaveBeenCalled();
   });
 
-  it("submits neither path when another seat owns local Priority", () => {
+  it("does not pass Priority when another seat owns local Priority", () => {
     const waitingFor = buildPriorityWaitingFor({ data: { player: 1 } });
-    const legacyDispatch = seedGame("ai", waitingFor, {
+    seedGame("ai", waitingFor, {
       gameState: buildGameState({ waiting_for: waitingFor, active_player: 1, priority_player: 1 }),
     });
     mountKeyboard();
@@ -130,7 +120,6 @@ describe("Space priority dispatch authorization", () => {
     pressSpace();
 
     expect(dispatchActionMock).not.toHaveBeenCalled();
-    expect(legacyDispatch).not.toHaveBeenCalled();
   });
 
   it("allows the authorized online turn-decision controller to pass Priority", () => {
@@ -141,7 +130,7 @@ describe("Space priority dispatch authorization", () => {
       priority_player: 1,
       turn_decision_controller: 1,
     });
-    const legacyDispatch = seedGame("online", waitingFor, {
+    seedGame("online", waitingFor, {
       activePlayerId: 1,
       gameState,
     });
@@ -151,15 +140,14 @@ describe("Space priority dispatch authorization", () => {
 
     expect(dispatchActionMock).toHaveBeenCalledOnce();
     expect(dispatchActionMock).toHaveBeenCalledWith({ type: "PassPriority" });
-    expect(legacyDispatch).not.toHaveBeenCalled();
   });
 
   it.each([
     ["spectate mode", "spectate" as const, null, false],
     ["multiplayer spectator flag", "online" as const, 0, true],
-  ])("submits neither path for a spectator (%s)", (_label, gameMode, activePlayerId, isSpectator) => {
+  ])("does not pass Priority for a spectator (%s)", (_label, gameMode, activePlayerId, isSpectator) => {
     const waitingFor = buildPriorityWaitingFor({ data: { player: 0 } });
-    const legacyDispatch = seedGame(gameMode, waitingFor, {
+    seedGame(gameMode, waitingFor, {
       activePlayerId,
       isSpectator,
     });
@@ -168,40 +156,36 @@ describe("Space priority dispatch authorization", () => {
     pressSpace();
 
     expect(dispatchActionMock).not.toHaveBeenCalled();
-    expect(legacyDispatch).not.toHaveBeenCalled();
   });
 
-  it("submits neither path when the game state is missing", () => {
+  it("does not pass Priority when the game state is missing", () => {
     const waitingFor = buildPriorityWaitingFor({ data: { player: 0 } });
-    const legacyDispatch = seedGame("ai", waitingFor, { gameState: null });
+    seedGame("ai", waitingFor, { gameState: null });
     mountKeyboard();
 
     pressSpace();
 
     expect(dispatchActionMock).not.toHaveBeenCalled();
-    expect(legacyDispatch).not.toHaveBeenCalled();
   });
 
-  it("submits neither path outside Priority", () => {
+  it("does not pass Priority outside Priority", () => {
     const waitingFor = buildManaPaymentWaitingFor();
-    const legacyDispatch = seedGame("ai", waitingFor);
+    seedGame("ai", waitingFor);
     mountKeyboard();
 
     pressSpace();
 
     expect(dispatchActionMock).not.toHaveBeenCalled();
-    expect(legacyDispatch).not.toHaveBeenCalled();
   });
 
   it("tracks authorized to unauthorized to authorized changes while mounted", () => {
-    const firstLegacyDispatch = seedGame(
+    seedGame(
       "ai",
       buildPriorityWaitingFor({ data: { player: 0 } }),
     );
     mountKeyboard();
     pressSpace();
     expect(dispatchActionMock).toHaveBeenCalledTimes(1);
-    expect(firstLegacyDispatch).not.toHaveBeenCalled();
 
     resetStores();
     const unauthorizedWaitingFor = buildPriorityWaitingFor({ data: { player: 1 } });
@@ -210,7 +194,7 @@ describe("Space priority dispatch authorization", () => {
       active_player: 1,
       priority_player: 1,
     });
-    const unauthorizedLegacyDispatch = seedGame(
+    seedGame(
       "ai",
       unauthorizedWaitingFor,
       {
@@ -219,16 +203,14 @@ describe("Space priority dispatch authorization", () => {
     );
     pressSpace();
     expect(dispatchActionMock).toHaveBeenCalledTimes(1);
-    expect(unauthorizedLegacyDispatch).not.toHaveBeenCalled();
 
     resetStores();
-    const finalLegacyDispatch = seedGame(
+    seedGame(
       "ai",
       buildPriorityWaitingFor({ data: { player: 0 } }),
     );
     pressSpace();
     expect(dispatchActionMock).toHaveBeenCalledTimes(2);
-    expect(finalLegacyDispatch).not.toHaveBeenCalled();
 
     expect(dispatchActionMock).toHaveBeenNthCalledWith(1, { type: "PassPriority" });
     expect(dispatchActionMock).toHaveBeenNthCalledWith(2, { type: "PassPriority" });
@@ -244,17 +226,15 @@ describe("Space priority dispatch authorization", () => {
       active_player: 1,
       priority_player: 1,
     });
-    let legacyDispatch!: LegacyDispatch;
     let event!: KeyboardEvent;
 
     act(() => {
-      legacyDispatch = setGameStores("ai", nextWaitingFor, { gameState: currentState });
+      setGameStores("ai", nextWaitingFor, { gameState: currentState });
       event = dispatchSpaceKeydown();
       expect(dispatchActionMock).not.toHaveBeenCalled();
     });
 
     expect(dispatchActionMock).not.toHaveBeenCalled();
-    expect(legacyDispatch).not.toHaveBeenCalled();
     expect(event.defaultPrevented).toBe(false);
   });
 
@@ -271,17 +251,15 @@ describe("Space priority dispatch authorization", () => {
 
     const nextWaitingFor = buildPriorityWaitingFor({ data: { player: 0 } });
     const currentState = buildGameState({ waiting_for: nextWaitingFor, active_player: 0, priority_player: 0 });
-    let legacyDispatch!: LegacyDispatch;
     let event!: KeyboardEvent;
 
     act(() => {
-      legacyDispatch = setGameStores("ai", nextWaitingFor, { gameState: currentState });
+      setGameStores("ai", nextWaitingFor, { gameState: currentState });
       event = dispatchSpaceKeydown();
       expect(dispatchActionMock).toHaveBeenCalledExactlyOnceWith({ type: "PassPriority" });
     });
 
     expect(dispatchActionMock).toHaveBeenCalledExactlyOnceWith({ type: "PassPriority" });
-    expect(legacyDispatch).not.toHaveBeenCalled();
     expect(event.defaultPrevented).toBe(true);
   });
 
@@ -295,17 +273,15 @@ describe("Space priority dispatch authorization", () => {
     seedGame("online", waitingFor, { activePlayerId: 0, gameState });
     mountKeyboard();
 
-    let legacyDispatch!: LegacyDispatch;
     let event!: KeyboardEvent;
 
     act(() => {
-      legacyDispatch = setGameStores("online", waitingFor, { activePlayerId: 1, gameState });
+      setGameStores("online", waitingFor, { activePlayerId: 1, gameState });
       event = dispatchSpaceKeydown();
       expect(dispatchActionMock).toHaveBeenCalledExactlyOnceWith({ type: "PassPriority" });
     });
 
     expect(dispatchActionMock).toHaveBeenCalledExactlyOnceWith({ type: "PassPriority" });
-    expect(legacyDispatch).not.toHaveBeenCalled();
     expect(event.defaultPrevented).toBe(true);
   });
 
@@ -319,17 +295,15 @@ describe("Space priority dispatch authorization", () => {
     seedGame("online", waitingFor, { activePlayerId: 1, gameState });
     mountKeyboard();
 
-    let legacyDispatch!: LegacyDispatch;
     let event!: KeyboardEvent;
 
     act(() => {
-      legacyDispatch = setGameStores("online", waitingFor, { activePlayerId: 0, gameState });
+      setGameStores("online", waitingFor, { activePlayerId: 0, gameState });
       event = dispatchSpaceKeydown();
       expect(dispatchActionMock).not.toHaveBeenCalled();
     });
 
     expect(dispatchActionMock).not.toHaveBeenCalled();
-    expect(legacyDispatch).not.toHaveBeenCalled();
     expect(event.defaultPrevented).toBe(false);
   });
 
@@ -351,11 +325,10 @@ describe("Space priority dispatch authorization", () => {
     seedGame("online", waitingFor, { activePlayerId: 0, isSpectator: wasSpectator, gameState });
     mountKeyboard();
 
-    let legacyDispatch!: LegacyDispatch;
     let event!: KeyboardEvent;
 
     act(() => {
-      legacyDispatch = setGameStores("online", waitingFor, { activePlayerId: 0, isSpectator, gameState });
+      setGameStores("online", waitingFor, { activePlayerId: 0, isSpectator, gameState });
       event = dispatchSpaceKeydown();
       if (shouldDispatch) {
         expect(dispatchActionMock).toHaveBeenCalledExactlyOnceWith({ type: "PassPriority" });
@@ -371,6 +344,5 @@ describe("Space priority dispatch authorization", () => {
       expect(dispatchActionMock).not.toHaveBeenCalled();
       expect(event.defaultPrevented).toBe(false);
     }
-    expect(legacyDispatch).not.toHaveBeenCalled();
   });
 });

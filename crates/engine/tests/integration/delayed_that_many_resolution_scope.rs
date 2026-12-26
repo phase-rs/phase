@@ -10,6 +10,7 @@
 //! that delayed trigger resolves at the end step.
 
 use crate::reveal_until_that_many::pass_to_delayed_trigger;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::types::ability::{Effect, QuantityExpr, QuantityRef};
 use engine::types::actions::GameAction;
@@ -36,7 +37,7 @@ const PLUS_ZERO_PLUS_ONE: CounterType = CounterType::PowerToughness {
 
 fn plus_zero_plus_one_counters(runner: &GameRunner, object: ObjectId) -> u32 {
     runner.state().objects[&object]
-        .counters
+        .counters(Reader::Outside)
         .get(&PLUS_ZERO_PLUS_ONE)
         .copied()
         .unwrap_or(0)

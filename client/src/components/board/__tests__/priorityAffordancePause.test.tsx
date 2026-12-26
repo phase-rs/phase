@@ -21,7 +21,11 @@ import { CommandZone } from "../../zone/CommandZone.tsx";
 import { GameBoard } from "../GameBoard.tsx";
 import { PermanentCard } from "../PermanentCard.tsx";
 
-vi.mock("../../../game/dispatch.ts", () => ({ dispatchAction: vi.fn(), dispatchInteraction: vi.fn() }));
+vi.mock("../../../game/dispatch.ts", () => ({
+  dispatchAction: vi.fn(),
+  dispatchActionWithOutcome: vi.fn(async () => ({ status: "applied" })),
+  dispatchInteraction: vi.fn(),
+}));
 vi.mock("../../../hooks/useCardImage.ts", () => ({
   useCardImage: () => ({ src: "/test.png", isLoading: false }),
 }));

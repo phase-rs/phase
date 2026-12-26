@@ -65,14 +65,13 @@ pub(crate) fn destroy_approved_outer(
                             source_id: source,
                         });
                     }
-                    state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+                    state.set_waiting_for(replacement::replacement_choice_waiting_for(
+                        player, state,
+                    ));
                     return false;
                 }
             }
-            events.push(GameEvent::CreatureDestroyed {
-                object_id,
-                source_id: source,
-            });
+            events.push(GameEvent::creature_destroyed(state, object_id, source));
             true
         }
         ProposedEvent::ZoneChange { .. } => {
@@ -222,7 +221,7 @@ fn destroy_single_object_known_no_pause(
         }
         ReplacementResult::Prevented => DestroyOutcome::Completed,
         ReplacementResult::NeedsChoice(player) => {
-            state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(replacement::replacement_choice_waiting_for(player, state));
             DestroyOutcome::NeedsChoice
         }
     }
@@ -472,8 +471,11 @@ pub fn resolve_all(
     };
 
     // Collect matching object IDs that are on the battlefield and not indestructible.
-    // CR 107.3a + CR 601.2b: ability-context filter evaluation.
+    // CR 107.3a + CR 601.2b + CR 608.2h: bind created-token membership once per
+    // sweep so `DistinctFrom { LastCreated }` stays O(N + X) rather than O(N * X).
     let ctx = crate::game::filter::FilterContext::from_ability(ability);
+    let last_created = crate::game::filter::scan_last_created(state, &effective_filter, &ctx);
+    let ctx = ctx.scoped_to_last_created(&last_created);
     let matching: Vec<_> = state
         .battlefield
         .iter()
@@ -584,6 +586,7 @@ pub fn resolve_all(
 mod tests {
     use super::*;
     use crate::game::effects::resolve_ability_chain;
+    use crate::game::object_reads::Reader;
     use crate::game::zones::create_object;
     use crate::types::ability::{
         AbilityCondition, PtValue, QuantityExpr, SubAbilityLink, TargetFilter,
@@ -829,7 +832,7 @@ mod tests {
             .objects
             .get_mut(&obj_id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Shield, 2);
 
         let ability = ResolvedAbility::new(
@@ -849,7 +852,9 @@ mod tests {
             "shield counter must prevent destruction"
         );
         assert_eq!(
-            state.objects[&obj_id].counters.get(&CounterType::Shield),
+            state.objects[&obj_id]
+                .counters(Reader::Outside)
+                .get(&CounterType::Shield),
             Some(&1)
         );
 
@@ -857,7 +862,9 @@ mod tests {
         resolve(&mut state, &ability, &mut Vec::new()).unwrap();
         assert!(state.battlefield.contains(&obj_id));
         assert_eq!(
-            state.objects[&obj_id].counters.get(&CounterType::Shield),
+            state.objects[&obj_id]
+                .counters(Reader::Outside)
+                .get(&CounterType::Shield),
             None
         );
 
@@ -1055,7 +1062,7 @@ mod tests {
 
         assert!(events.iter().any(|e| matches!(
             e,
-            GameEvent::CreatureDestroyed { object_id, source_id }
+            GameEvent::CreatureDestroyed { object_id, source_id, .. }
                 if *object_id == obj_id && *source_id == Some(ObjectId(100))
         )));
     }
@@ -1138,7 +1145,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&shielded).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.counters.insert(CounterType::Shield, 1);
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Shield, 1);
         }
 
         let plain = create_object(
@@ -1172,7 +1180,9 @@ mod tests {
             "shield counter must save the creature from a board wipe"
         );
         assert_eq!(
-            state.objects[&shielded].counters.get(&CounterType::Shield),
+            state.objects[&shielded]
+                .counters(Reader::Outside)
+                .get(&CounterType::Shield),
             None,
             "the shield counter is consumed"
         );
@@ -1196,7 +1206,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&shielded).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.counters.insert(CounterType::Shield, 1);
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Shield, 1);
         }
 
         let umbra = create_object(
@@ -1265,7 +1276,9 @@ mod tests {
             ]
         );
         assert_eq!(
-            state.objects[&shielded].counters.get(&CounterType::Shield),
+            state.objects[&shielded]
+                .counters(Reader::Outside)
+                .get(&CounterType::Shield),
             Some(&1),
             "the shield counter must not be consumed before the replacement choice"
         );

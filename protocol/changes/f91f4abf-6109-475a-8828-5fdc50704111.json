@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "LifeGained quantities distinguish the originating gain from a player's turn total in serialized abilities. Older game peers cannot read the new quantity tag."
+}

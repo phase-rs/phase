@@ -33,6 +33,7 @@
 //!   - CR 122.1: a counter is a marker placed on an object.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
     AbilityDefinition, AbilityKind, ControllerRef, Effect, QuantityExpr, TargetFilter,
@@ -54,7 +55,7 @@ const MILLENNIUM_CALENDAR: &str = "Whenever you untap one or more permanents dur
 
 fn time_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Time)
         .copied()
         .unwrap_or(0)

@@ -17,6 +17,7 @@
 //! CR 115.1.
 
 use engine::game::effects::deal_damage;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::ability::{
     Effect, QuantityExpr, ResolvedAbility, ShieldKind, TargetFilter, TargetRef,
@@ -86,10 +87,11 @@ fn awe_strike_prevents_first_source_damage_once_then_lets_second_through() {
         "first b1 damage prevented AND P0 gains life equal to the prevented damage"
     );
     assert!(
-        events
-            .iter()
-            .any(|e| matches!(e, GameEvent::DamagePrevented { amount: 3, .. })),
-        "the first damage event must emit DamagePrevented(3)"
+        events.iter().any(|e| matches!(e,
+            GameEvent::DamagePrevented { amount: 3, hits, is_combat, .. }
+                if hits.get().iter().map(|hit| (hit.source_id, hit.amount)).eq([(b1, 3)])
+                    && *is_combat.get() == Some(false))),
+        "the first damage event must emit DamagePrevented(3), all of it b1's"
     );
 
     // Second event: 3 damage from b1 to P0 → goes through (no shield left).
@@ -367,7 +369,7 @@ fn awe_strike_prevents_chosen_sources_damage_to_creature_recipient() {
     )
     .expect("b1's damage to the creature resolves");
     assert_eq!(
-        runner.state().objects[&victim].damage_marked,
+        runner.state().objects[&victim].damage_marked(Reader::Outside),
         0,
         "the chosen creature's damage to a creature recipient must be prevented"
     );
@@ -475,8 +477,14 @@ fn dazzling_reflection_target_power_gain_and_that_creature_prevent() {
         runner.act(GameAction::PassPriority).expect("pass priority");
     }
     assert!(runner.state().stack.is_empty());
-    assert_eq!(runner.state().objects[&chosen].power, Some(3));
-    assert_eq!(runner.state().objects[&unchosen].power, Some(4));
+    assert_eq!(
+        runner.state().objects[&chosen].power(Reader::Outside),
+        Some(3)
+    );
+    assert_eq!(
+        runner.state().objects[&unchosen].power(Reader::Outside),
+        Some(4)
+    );
     let p0_before = runner.life(P0);
     runner
         .act(GameAction::CastSpell {
@@ -754,10 +762,16 @@ fn awe_strike_prevents_both_trample_portions_and_gains_five_life_once() {
         vec![2],
         "reach guard: the blocker's independent combat damage must be delivered"
     );
-    assert_eq!(runner.state().objects[&attacker].damage_marked, 2);
+    assert_eq!(
+        runner.state().objects[&attacker].damage_marked(Reader::Outside),
+        2
+    );
     assert_eq!(runner.life(P1), 20);
     assert_eq!(runner.state().objects[&blocker].zone, Zone::Battlefield);
-    assert_eq!(runner.state().objects[&blocker].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&blocker].damage_marked(Reader::Outside),
+        0
+    );
     assert!(damage_amounts(&events, attacker, TargetRef::Object(blocker)).is_empty());
     assert!(damage_amounts(&events, attacker, TargetRef::Player(P1)).is_empty());
 
@@ -773,6 +787,7 @@ fn awe_strike_prevents_both_trample_portions_and_gains_five_life_once() {
                 source_id,
                 target,
                 amount,
+                ..
             } => Some((*source_id, target.clone(), *amount)),
             _ => None,
         })

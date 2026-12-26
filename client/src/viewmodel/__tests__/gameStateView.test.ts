@@ -218,6 +218,21 @@ describe("getWaitingForObjectChoiceIds", () => {
     ).toEqual([10, 11]);
   });
 
+  // CR 509.4: the engine publishes the live legal attackers for the token put
+  // onto the battlefield blocking. The board pick highlights exactly these
+  // object ids; the variant carries ObjectId[], not TargetRef[], so the player
+  // axis and the click-target axis stay empty.
+  it("returns valid_attackers for EntryBlockingAttackerChoice", () => {
+    const wf = {
+      type: "EntryBlockingAttackerChoice" as const,
+      data: { player: 0, object_id: 42, valid_attackers: [10, 11] },
+    };
+
+    expect(getWaitingForObjectChoiceIds(wf)).toEqual([10, 11]);
+    expect(getWaitingForClickTargetRefs(wf)).toBeNull();
+    expect(getWaitingForPlayerChoiceIds(wf)).toEqual([]);
+  });
+
   // PairChoice is modal-resolved (PairChoiceModal dispatches ChoosePair), so it
   // must NOT seed board-clickable object glow. The engine rejects ChooseTarget
   // for PairChoice, so a board click would dead-end. Mirrors CrewVehicle /
@@ -898,6 +913,57 @@ describe("getBoardChoiceView", () => {
     });
   });
 
+  it("maps an Untap TapCreatures PayCost to the untap board-choice intent", () => {
+    const waitingFor: WaitingFor = {
+      type: "PayCost",
+      data: {
+        player: 0,
+        kind: {
+          type: "TapCreatures",
+          mode: "Fixed",
+          direction: { type: "Untap" },
+        },
+        choices: [4, 5],
+        count: 2,
+        min_count: 2,
+        resume: { type: "Resolution" },
+      },
+    };
+    const choice = getBoardChoiceView(
+      waitingFor,
+      buildObjectMap(
+        buildGameObject({ id: 4, zone: "Battlefield" }),
+        buildGameObject({ id: 5, zone: "Battlefield" }),
+      ),
+    );
+    expect(choice).toMatchObject({
+      player: 0,
+      objectIds: [4, 5],
+      intent: "untap",
+      selection: { type: "exactCount", count: 2 },
+      response: { type: "SelectCards" },
+    });
+    // The frontend submits only engine-provided choices; no client filtering.
+    expect(choice && buildBoardChoiceAction(choice, [4, 5])).toEqual({
+      type: "SelectCards",
+      data: { cards: [4, 5] },
+    });
+    const tapSibling: WaitingFor = {
+      ...waitingFor,
+      data: {
+        ...waitingFor.data,
+        kind: { type: "TapCreatures", mode: "Fixed" },
+      },
+    };
+    expect(getBoardChoiceView(
+      tapSibling,
+      buildObjectMap(
+        buildGameObject({ id: 4, zone: "Battlefield" }),
+        buildGameObject({ id: 5, zone: "Battlefield" }),
+      ),
+    )?.intent).toBe("tap");
+  });
+
   it("allows a single advertised creature for a fixed spell tap cost", () => {
     const waitingFor: WaitingFor = {
       type: "PayCost",
@@ -1312,6 +1378,7 @@ const PARTITION_FIXTURES: Record<
   MeldPairChoice: NO_TARGET_REF_LEGAL_SET,
   MeldAttackTargetChoice: NO_TARGET_REF_LEGAL_SET,
   EntryAttackTargetChoice: NO_TARGET_REF_LEGAL_SET,
+  EntryBlockingAttackerChoice: NO_TARGET_REF_LEGAL_SET,
   ActivationCostOneOfChoice: NO_TARGET_REF_LEGAL_SET,
   MulliganDecision: NO_TARGET_REF_LEGAL_SET,
   OpeningHandBottomCards: NO_TARGET_REF_LEGAL_SET,

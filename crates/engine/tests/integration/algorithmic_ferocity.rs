@@ -4,6 +4,7 @@
 //! cards once when its effect resolves, grants the resulting power boost and
 //! indestructible until end of turn, then makes the targeted creatures fight.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
@@ -73,11 +74,17 @@ fn algorithmic_ferocity_snapshots_filtered_hand_count_until_end_of_turn() {
         "expected a post-resolution action boundary, got {:?}",
         runner.state().waiting_for
     );
-    assert_eq!(runner.state().objects[&own].power, Some(4));
+    assert_eq!(runner.state().objects[&own].power(Reader::Outside), Some(4));
     assert!(runner.state().objects[&own].has_keyword(&Keyword::Indestructible));
-    assert_eq!(runner.state().objects[&own].damage_marked, 2);
+    assert_eq!(
+        runner.state().objects[&own].damage_marked(Reader::Outside),
+        2
+    );
     assert_eq!(runner.state().objects[&opponent].zone, Zone::Graveyard);
-    assert_eq!(outcome.state().objects[&own].power, Some(4));
+    assert_eq!(
+        outcome.state().objects[&own].power(Reader::Outside),
+        Some(4)
+    );
 
     // Reach the end-step priority window, then commit a real qualifying spell
     // through GameRunner. It removes one qualifying card from hand after
@@ -118,13 +125,16 @@ fn algorithmic_ferocity_snapshots_filtered_hand_count_until_end_of_turn() {
         committed.state().objects[&qualifying_spell].zone,
         Zone::Stack
     );
-    assert_eq!(committed.state().objects[&own].power, Some(4));
+    assert_eq!(
+        committed.state().objects[&own].power(Reader::Outside),
+        Some(4)
+    );
     assert!(committed.state().objects[&own].has_keyword(&Keyword::Indestructible));
     committed.resolve();
 
     runner.advance_to_end_step();
     runner.advance_to_upkeep();
     assert_empty_stack(&runner);
-    assert_eq!(runner.state().objects[&own].power, Some(2));
+    assert_eq!(runner.state().objects[&own].power(Reader::Outside), Some(2));
     assert!(!runner.state().objects[&own].has_keyword(&Keyword::Indestructible));
 }

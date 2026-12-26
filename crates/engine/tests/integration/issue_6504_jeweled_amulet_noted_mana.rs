@@ -7,6 +7,7 @@
 //! noted.
 
 use engine::game::effects::{bounce, copy_spell};
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::types::ability::{
     BounceSelection, CopyRetargetPermission, Effect, ResolvedAbility, TargetFilter, TargetRef,
@@ -31,7 +32,7 @@ fn charge_counters(runner: &engine::game::scenario::GameRunner, obj: ObjectId) -
         .state()
         .objects
         .get(&obj)
-        .and_then(|o| o.counters.get(&CHARGE()).copied())
+        .and_then(|o| o.counters(Reader::Outside).get(&CHARGE()).copied())
         .unwrap_or(0)
 }
 

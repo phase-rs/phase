@@ -18,6 +18,7 @@
 use crate::support::shared_card_db;
 use engine::database::synthesis::synthesize_archenemy;
 use engine::game::deck_loading::create_scheme_deck_card;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::triggers::drain_order_triggers_with_identity;
@@ -167,7 +168,7 @@ fn you_will_know_true_suffering_burns_commander_mv_sparing_commanders() {
         "the opponent's commander must be spared by noncommander"
     );
     assert_eq!(
-        runner.state().objects[&opponent_commander].damage_marked,
+        runner.state().objects[&opponent_commander].damage_marked(Reader::Outside),
         0,
         "the spared commander must take no damage"
     );

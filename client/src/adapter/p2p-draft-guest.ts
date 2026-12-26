@@ -10,7 +10,7 @@ import { isDraftRoomLaunchForSeat } from "../network/draftProtocol";
  * authoritative state — everything is server-said (host-said).
  */
 
-import type { DraftPlayerView, SeatPublicView, SharedStackPileDecision } from "./draft-adapter";
+import { prepareWorkspacePolicy, workspacePolicyPrepared, type DraftPlayerView, type SeatPublicView, type SharedStackPileDecision } from "./draft-adapter";
 import { DraftReconnectRejected, type DraftGuestRecoveryFailure } from "./draftGuestRecoveryFailure";
 import {
   classifyDraft27Compatibility,
@@ -283,6 +283,9 @@ export class P2PDraftGuest {
   // ── Initialization ─────────────────────────────────────────────────
 
   async initialize(signal?: AbortSignal, reconnectAttemptLimit = Number.POSITIVE_INFINITY): Promise<void> {
+    // The workspace policy answers synchronously wherever the delivered
+    // workspace is reconciled, so it is ready before any view can arrive.
+    if (!workspacePolicyPrepared()) await prepareWorkspacePolicy();
     const route = this.beginRecoveryRoute();
     // A new guest gets exactly one join attempt. Only a persisted capability
     // may use retry, and every retry waits for a complete host acknowledgement.

@@ -234,6 +234,7 @@ fn create_gift_token(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::object_reads::Reader;
     use crate::game::zones;
     use crate::types::card_type::CoreType;
     use crate::types::identifiers::{CardId, ObjectId};
@@ -467,8 +468,8 @@ mod tests {
             panic!("one Fish token for the opponent, got {tokens:?}");
         };
         assert_eq!(token.controller, PlayerId(1));
-        assert_eq!(token.power, Some(1));
-        assert_eq!(token.toughness, Some(1));
+        assert_eq!(token.power(Reader::Outside), Some(1));
+        assert_eq!(token.toughness(Reader::Outside), Some(1));
         assert!(token.tapped, "Fish should enter tapped");
         assert!(token.color.contains(&ManaColor::Blue));
         assert!(token

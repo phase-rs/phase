@@ -23,6 +23,7 @@ use engine::ai_support::{
     candidate_actions, legal_actions, witness_targeted_cast_offer, TargetedCastVerdict,
     PAYMENT_CONTINUATION_MAX_REDUCER_ATTEMPTS, TARGETED_CAST_OFFER_MAX_REDUCER_ATTEMPTS,
 };
+use engine::game::object_reads::Reader;
 use engine::game::perf_counters;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
@@ -577,7 +578,8 @@ fn arc_trail_two_slots_two_ogres_share_one_life_total() {
     assert_eq!(s.players[0].life, 1);
     assert_eq!(s.players[1].life, 18, "2 damage to the first target, P1");
     assert_eq!(
-        s.objects[&bear].damage_marked, 1,
+        s.objects[&bear].damage_marked(Reader::Outside),
+        1,
         "1 damage to the other target, the creature"
     );
 }

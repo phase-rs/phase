@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Simultaneous damage now offers per-source finite prevention choices and automatically resolves fully covered independent hits. Older full-game and P2P peers recompute different parked damage decisions and reject the saved prompt as stale."
+}

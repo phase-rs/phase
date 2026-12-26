@@ -12,7 +12,7 @@ import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts"
 import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 import { CardChoiceModal } from "../CardChoiceModal.tsx";
-import { ChoiceCards, ChoiceHeaderConfirm, type ChoiceCardEntry } from "../ChoiceOverlay.tsx";
+import { ChoiceCards, ChoiceHeaderConfirm, type ChoiceCardEntry, ChoiceOverlay, ConfirmButton } from "../ChoiceOverlay.tsx";
 
 // Issue #11063: on a landscape phone (about 390 CSS px tall) the Search Library
 // prompt and the effect-zone prompts ("Choose 1 card to exile", put on top or
@@ -223,7 +223,11 @@ function topdeckChoiceState() {
 
 /** These prompts wrap each card in a plain button, so find it from the card's label. */
 function cardButton(name: string): HTMLElement {
-  return screen.getByLabelText(new RegExp(name)).closest("button")!;
+  const button = screen.getAllByLabelText(new RegExp(name))
+    .map((element) => element.closest("button"))
+    .find((candidate) => candidate !== null);
+  if (!button) throw new Error(`No selection button for ${name}`);
+  return button;
 }
 
 /** Whether the named card is drawn in the phone's grid, in a cell of its own, and not in a strip. */
@@ -349,6 +353,157 @@ describe("Search Library on a landscape phone", () => {
     expect(within(cardButton("India")).getByText("Choose")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
     expect(dispatchMock).toHaveBeenCalledWith({ type: "SelectCards", data: { cards: [9] } });
+  });
+});
+
+describe("focus when the screen height changes under a prompt", () => {
+  const turn = (viewport: Viewport) => act(() => {
+    setViewport(viewport);
+    window.dispatchEvent(new Event("resize"));
+  });
+
+  it("follows Confirm into the footer and back into the header", () => {
+    turn(LANDSCAPE_PHONE);
+    showPrompt(tableState().searchChoice({ player: 0, cards: LIBRARY_IDS, count: 2, up_to: true }).build());
+    const inHeader = screen.getByRole("button", { name: "Confirm" });
+    act(() => inHeader.focus());
+
+    turn(PORTRAIT_PHONE);
+    const inFooter = screen.getByRole("button", { name: "Confirm" });
+    expect(inFooter).not.toBe(inHeader);
+    expect(inFooter).toHaveFocus();
+
+    turn(LANDSCAPE_PHONE);
+    expect(screen.getByRole("button", { name: "Confirm" })).toHaveFocus();
+  });
+
+  /** A prompt whose Confirm sits in the header (`compact`) or the footer. */
+  const overlay = (compact: boolean, disabled: boolean) => compact
+    ? <ChoiceOverlay title="Choose a card" headerActions={<ChoiceHeaderConfirm onClick={vi.fn()} disabled={disabled} />}><span>cards</span></ChoiceOverlay>
+    : <ChoiceOverlay title="Choose a card" footer={<ConfirmButton onClick={vi.fn()} disabled={disabled} />}><span>cards</span></ChoiceOverlay>;
+
+  it("holds focus in the dialog while Confirm is off, and gives it back", () => {
+    const { rerender } = render(overlay(false, false));
+    const confirm = screen.getByRole("button", { name: "Confirm" });
+    act(() => confirm.focus());
+
+    rerender(overlay(false, true));
+    expect(screen.getByRole("dialog")).toHaveFocus();
+
+    rerender(overlay(false, false));
+    expect(confirm).toHaveFocus();
+  });
+
+  it("does not jump to a Confirm switched on after a press on the prompt's text", () => {
+    const { rerender } = render(overlay(false, false));
+    act(() => screen.getByRole("button", { name: "Confirm" }).focus());
+    rerender(overlay(false, true));
+    expect(screen.getByRole("dialog")).toHaveFocus();
+
+    fireEvent.pointerDown(screen.getByText("Choose a card"));
+    rerender(overlay(false, false));
+
+    expect(screen.getByRole("dialog")).toHaveFocus();
+  });
+
+  it("still waits for a Confirm that moved while off and was pressed there", () => {
+    const { rerender } = render(overlay(false, false));
+    act(() => screen.getByRole("button", { name: "Confirm" }).focus());
+    rerender(overlay(false, true));
+    rerender(overlay(true, true));
+
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Confirm" }));
+    rerender(overlay(true, false));
+
+    expect(screen.getByRole("button", { name: "Confirm" })).toHaveFocus();
+  });
+
+  it("follows the same one of two confirms", () => {
+    const two = (compact: boolean) => compact
+      ? <ChoiceOverlay title="Choose a pile" headerActions={<><ChoiceHeaderConfirm onClick={vi.fn()} label="Pile A" /><ChoiceHeaderConfirm onClick={vi.fn()} label="Pile B" /></>}><span>cards</span></ChoiceOverlay>
+      : <ChoiceOverlay title="Choose a pile" footer={<><ConfirmButton onClick={vi.fn()} label="Pile A" /><ConfirmButton onClick={vi.fn()} label="Pile B" /></>}><span>cards</span></ChoiceOverlay>;
+    const { rerender } = render(two(false));
+    act(() => screen.getByRole("button", { name: "Pile B" }).focus());
+
+    rerender(two(true));
+
+    expect(screen.getByRole("button", { name: "Pile B" })).toHaveFocus();
+  });
+
+  it("stops waiting for Confirm once the player has moved to another control", () => {
+    const withFilter = (disabled: boolean) => (
+      <ChoiceOverlay title="Choose a card" footer={<ConfirmButton onClick={vi.fn()} disabled={disabled} />}>
+        <input aria-label="Filter" />
+      </ChoiceOverlay>
+    );
+    const { rerender } = render(withFilter(false));
+    act(() => screen.getByRole("button", { name: "Confirm" }).focus());
+    rerender(withFilter(true));
+    act(() => screen.getByRole("textbox", { name: "Filter" }).focus());
+    // Back on the dialog itself, as after a script's or a screen reader's move.
+    act(() => screen.getByRole("dialog").focus());
+
+    rerender(withFilter(false));
+
+    expect(screen.getByRole("dialog")).toHaveFocus();
+  });
+
+  it("holds focus in the dialog when Confirm moves and is switched off at once", () => {
+    const { rerender } = render(overlay(false, false));
+    act(() => screen.getByRole("button", { name: "Confirm" }).focus());
+
+    rerender(overlay(true, true));
+    expect(screen.getByRole("dialog")).toHaveFocus();
+
+    rerender(overlay(true, false));
+    expect(screen.getByRole("button", { name: "Confirm" })).toHaveFocus();
+  });
+
+  it("gives focus to a Confirm that moved while it was off, once it is on again", () => {
+    const { rerender } = render(overlay(false, false));
+    act(() => screen.getByRole("button", { name: "Confirm" }).focus());
+
+    rerender(overlay(false, true));
+    rerender(overlay(true, true));
+    rerender(overlay(true, false));
+
+    expect(screen.getByRole("button", { name: "Confirm" })).toHaveFocus();
+  });
+
+  it("does not take focus back after the player clicked away", () => {
+    turn(LANDSCAPE_PHONE);
+    showPrompt(tableState().searchChoice({ player: 0, cards: LIBRARY_IDS, count: 2, up_to: true }).build());
+    const confirm = screen.getByRole("button", { name: "Confirm" });
+    act(() => confirm.focus());
+    // A click outside the dialog drops focus to the page.
+    fireEvent.pointerDown(document.body);
+    act(() => confirm.blur());
+
+    turn(PORTRAIT_PHONE);
+
+    expect(document.body).toHaveFocus();
+  });
+
+  it("still follows a Confirm that was pressed and not clicked", () => {
+    turn(LANDSCAPE_PHONE);
+    showPrompt(tableState().searchChoice({ player: 0, cards: LIBRARY_IDS, count: 2, up_to: true }).build());
+    const confirm = screen.getByRole("button", { name: "Confirm" });
+    act(() => confirm.focus());
+    fireEvent.pointerDown(confirm);
+
+    turn(PORTRAIT_PHONE);
+
+    expect(screen.getByRole("button", { name: "Confirm" })).toHaveFocus();
+  });
+
+  it("leaves focus alone when nothing focused was replaced", () => {
+    turn(LANDSCAPE_PHONE);
+    showPrompt(tableState().searchChoice({ player: 0, cards: LIBRARY_IDS, count: 1 }).build());
+    const filter = screen.getByRole("searchbox", { name: "Filter cards by name" });
+    act(() => filter.focus());
+
+    turn(PORTRAIT_PHONE);
+    expect(filter).toHaveFocus();
   });
 });
 

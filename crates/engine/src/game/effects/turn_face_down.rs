@@ -2,7 +2,7 @@ use crate::types::ability::{
     Effect, EffectError, EffectKind, FaceDownCause, FaceDownProfile, ResolvedAbility,
 };
 use crate::types::events::GameEvent;
-use crate::types::game_state::GameState;
+use crate::types::game_state::{CardIdentityRules, GameState};
 
 /// CR 708.2a + CR 708.2b + CR 712.16: Turn the face-up permanent(s) selected by
 /// the resolving ability's `target` slot face down via a spell or ability
@@ -73,6 +73,7 @@ pub(crate) fn turn_permanent_face_down(
     profile: &FaceDownProfile,
     events: &mut Vec<GameEvent>,
 ) -> bool {
+    let rules = state.card_identity_rules;
     let Some(obj) = state.objects.get_mut(&object_id) else {
         return false;
     };
@@ -105,10 +106,12 @@ pub(crate) fn turn_permanent_face_down(
     // Tenderfoot. Keep the flip stash; `zones::apply_zone_exit_cleanup`
     // runs the CR 708.9 face-down restore BEFORE the CR 710.4 flip revert
     // precisely so this single slot serves both.
-    let snapshot = match &obj.back_face {
-        Some(flip_stash) if obj.flipped => flip_stash.clone(),
-        _ => crate::game::printed_cards::snapshot_object_base_face(obj),
-    };
+    // CR 730.2f: an already face-down component keeps its own printed face.
+    let keeps_own_face = obj.is_face_down_component() && rules == CardIdentityRules::Kept;
+    if !(keeps_own_face || obj.flipped && obj.back_face.is_some()) {
+        obj.back_face = Some(crate::game::printed_cards::snapshot_object_base_face(obj));
+    }
+    obj.record_what_everyone_saw();
     // CR 708.2a + CR 205.1a: Apply the effect-specified (or default vanilla
     // 2/2) face-down body.
     crate::game::morph::apply_face_down_creature_characteristics(obj, profile);
@@ -117,7 +120,6 @@ pub(crate) fn turn_permanent_face_down(
     // same field for an ENTERING face-down permanent; this authority turns a
     // permanent already on the battlefield, so it stamps its own.
     obj.face_down_cause = Some(profile.cause);
-    obj.back_face = Some(snapshot);
     events.push(GameEvent::TurnedFaceDown { object_id });
     // CR 613: the new face-down copiable characteristics (Layer 1) require a
     // full layer re-derive (mirrors the turn-face-up path).
@@ -128,6 +130,7 @@ pub(crate) fn turn_permanent_face_down(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::object_reads::Reader;
     use crate::game::zones::create_object;
     use crate::types::ability::{
         FaceDownBody, FilterProp, MultiTargetSpec, TargetFilter, TypedFilter,
@@ -148,10 +151,10 @@ mod tests {
             Zone::Battlefield,
         );
         let obj = state.objects.get_mut(&id).unwrap();
-        obj.power = Some(2);
-        obj.toughness = Some(2);
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(2));
         obj.card_types = CardType {
             supertypes: vec![],
             core_types: vec![CoreType::Creature],
@@ -203,8 +206,8 @@ mod tests {
         let obj = state.objects.get(&id).unwrap();
         assert!(obj.face_down);
         assert_eq!(obj.name, "");
-        assert_eq!(obj.power, Some(2));
-        assert_eq!(obj.toughness, Some(2));
+        assert_eq!(obj.power(Reader::Outside), Some(2));
+        assert_eq!(obj.toughness(Reader::Outside), Some(2));
         assert_eq!(
             obj.card_types.core_types,
             vec![CoreType::Creature, CoreType::Artifact]
@@ -230,8 +233,8 @@ mod tests {
 
         let obj = state.objects.get(&id).unwrap();
         assert!(obj.face_down);
-        assert_eq!(obj.power, Some(2));
-        assert_eq!(obj.toughness, Some(2));
+        assert_eq!(obj.power(Reader::Outside), Some(2));
+        assert_eq!(obj.toughness(Reader::Outside), Some(2));
         assert_eq!(obj.card_types.core_types, vec![CoreType::Creature]);
         assert!(obj.card_types.subtypes.is_empty());
     }
@@ -330,8 +333,8 @@ mod tests {
         // Simulate a continuous +1/+1 effect: live fields inflated but base unchanged.
         {
             let obj = state.objects.get_mut(&id).unwrap();
-            obj.power = Some(3);
-            obj.toughness = Some(3);
+            obj.set_power(Some(3));
+            obj.set_toughness(Some(3));
             // base_power / base_toughness remain Some(2) as set by setup_face_up_creature.
         }
 
@@ -373,12 +376,12 @@ mod tests {
         let obj = &state.objects[&id];
         assert!(!obj.face_down, "must be face up after restoration");
         assert_eq!(
-            obj.base_power,
+            obj.copiable_base_power(Reader::Outside),
             Some(2),
             "restored base_power must be the printed 2/2, not 3/3"
         );
         assert_eq!(
-            obj.base_toughness,
+            obj.copiable_base_toughness(Reader::Outside),
             Some(2),
             "restored base_toughness must be the printed 2/2, not 3/3"
         );

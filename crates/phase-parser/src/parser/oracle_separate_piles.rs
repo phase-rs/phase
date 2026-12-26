@@ -25,13 +25,15 @@
 use nom::branch::alt;
 use nom::bytes::complete::{tag, tag_no_case};
 use nom::combinator::{opt, value};
+use nom::sequence::{preceded, terminated};
 use nom::Parser;
 
-use crate::parser::oracle_nom::error::OracleError;
+use crate::parser::oracle_nom::error::{OracleError, OracleResult};
 use crate::parser::oracle_nom::primitives::parse_number;
 use crate::parser::oracle_nom::target::{controller_phrase_among_mixed_case, ControllerPhrase};
 use crate::types::ability::{
-    AbilityDefinition, AbilityKind, ControllerRef, Effect, PileSource, PlayerScope, QuantityExpr,
+    AbilityDefinition, AbilityKind, ControllerRef, Effect, LibraryPosition, LibraryTopDisclosure,
+    PileChooser, PileFaceAssignment, PileSeparator, PileSource, PlayerScope, QuantityExpr,
     TargetFilter, TypeFilter, TypedFilter, VoterScope,
 };
 use crate::types::zones::{EtbTapState, Zone};
@@ -49,7 +51,7 @@ use super::oracle_ir::trigger::PileIr;
 /// three-sentence chain is consumed as a single unit rather than parsed into
 /// three Unimplemented chunks.
 ///
-/// Supports two shape families:
+/// Supports battlefield partitions, public library reveals, and private library looks:
 /// 1. **Battlefield partition** (Make an Example): "Each opponent separates the
 ///    creatures they control into two piles. For each opponent, you choose one
 ///    of their piles. Each opponent sacrifices the creatures in their chosen pile."
@@ -57,11 +59,19 @@ use super::oracle_ir::trigger::PileIr;
 ///    library. An opponent separates those cards into two piles. Put one pile
 ///    into your hand and the other into your graveyard." The disposition seam
 ///    also accepts the sibling wording "the rest".
-pub(crate) fn parse_separate_into_piles_ir(
-    text: &str,
+/// 3. **Private library look** with an optional tail after the disposition.
+pub(crate) fn parse_separate_into_piles_ir<'a>(
+    text: &'a str,
     kind: AbilityKind,
     ctx: &ParseContext,
-) -> Option<PileIr> {
+) -> Option<(PileIr, &'a str)> {
+    if let Ok((tail, effect)) = parse_private_library_piles(text, kind) {
+        let source = text[..text.len() - tail.len()].trim_end();
+        return Some((
+            PileIr::new(effect).with_source(source).with_context(ctx),
+            tail,
+        ));
+    }
     // Try the reveal-from-library shape first (Fact or Fiction family).
     let mut history = Vec::new();
     let effect = try_parse_reveal_separate(text, kind).or_else(|| {
@@ -108,6 +118,9 @@ pub(crate) fn parse_separate_into_piles_ir(
 
         Some(Effect::SeparateIntoPiles {
             partition_subject,
+            separator: None,
+            pile_chooser: None,
+            pile_faces: None,
             // CR 700.3: Make an Example partitions creatures specifically;
             // the Liliana −6 follow-up will pass a wider filter. Defaulting
             // to the parsed subject filter is a future extension — for now
@@ -120,12 +133,13 @@ pub(crate) fn parse_separate_into_piles_ir(
         })
     })?;
 
-    Some(
+    Some((
         PileIr::new(effect)
             .with_history(history)
             .with_source(text)
             .with_context(ctx),
-    )
+        "",
+    ))
 }
 
 /// CR 700.3 + CR 700.3a: Consume the "Each opponent separates the creatures
@@ -206,6 +220,136 @@ fn rewrite_sub_effect_target_to_parent(effect: &mut Effect) {
     }
 }
 
+/// CR 700.3 + CR 701.20e: Look privately, partition, then dispose of the two piles.
+/// Returns the first instruction after the disposition.
+pub(super) fn parse_private_library_piles(
+    input: &str,
+    kind: AbilityKind,
+) -> OracleResult<'_, Effect> {
+    let (rest, separator) = parse_private_pile_separator_head(input)?;
+    let rest = match separator {
+        PileSeparator::ElectedOpponent => {
+            preceded(pile_sentence_boundary, tag_no_case("they look at the top "))
+                .parse(rest)?
+                .0
+        }
+        PileSeparator::Controller | PileSeparator::TargetOpponent { .. } => rest,
+    };
+    let (rest, count) = parse_number(rest)?;
+    let (rest, _) = (
+        alt((tag_no_case(" cards"), tag_no_case(" card"))),
+        tag_no_case(" of your library and separate"),
+    )
+        .parse(rest)?;
+    let (rest, _) = match separator {
+        PileSeparator::TargetOpponent { .. } => tag_no_case("s").parse(rest)?,
+        PileSeparator::Controller | PileSeparator::ElectedOpponent => (rest, ""),
+    };
+    let (rest, _) = terminated(
+        tag_no_case(" them into a face-down pile and a face-up pile"),
+        pile_sentence_boundary,
+    )
+    .parse(rest)?;
+
+    let (rest, (chooser, other_effect)) = match separator {
+        PileSeparator::Controller => {
+            let (rest, _) = terminated(
+                (
+                    tag_no_case("an opponent chooses one of "),
+                    alt((tag_no_case("the"), tag_no_case("those"))),
+                    tag_no_case(" piles"),
+                ),
+                pile_sentence_boundary,
+            )
+            .parse(rest)?;
+            let (rest, effect) = preceded(
+                (
+                    tag_no_case("put "),
+                    alt((
+                        tag_no_case("the cards in that pile"),
+                        tag_no_case("that pile"),
+                    )),
+                    tag_no_case(" into your hand and "),
+                ),
+                alt((
+                    value(
+                        make_change_zone_effect(Zone::Graveyard),
+                        tag_no_case("the other into your graveyard"),
+                    ),
+                    // CR 401.4: The library owner arranges the bottom pile.
+                    value(
+                        Effect::PutAtLibraryPosition {
+                            target: TargetFilter::ParentTarget,
+                            count: QuantityExpr::Fixed { value: 1 },
+                            position: LibraryPosition::Bottom,
+                            arranger: None,
+                        },
+                        tag_no_case("the rest on the bottom of your library in any order"),
+                    ),
+                )),
+            )
+            .parse(rest)?;
+            (rest, (PileChooser::ElectedOpponent, effect))
+        }
+        PileSeparator::ElectedOpponent | PileSeparator::TargetOpponent { .. } => {
+            let (rest, _) = (
+                tag_no_case("put one pile into your hand and "),
+                tag_no_case("the other into your graveyard"),
+            )
+                .parse(rest)?;
+            (
+                rest,
+                (
+                    PileChooser::Controller,
+                    make_change_zone_effect(Zone::Graveyard),
+                ),
+            )
+        }
+    };
+    let (tail, _) = alt((pile_sentence_boundary, nom::combinator::eof)).parse(rest)?;
+    Ok((
+        tail,
+        Effect::SeparateIntoPiles {
+            partition_subject: VoterScope::AnOpponent,
+            separator: Some(separator),
+            pile_chooser: Some(chooser),
+            pile_faces: Some(PileFaceAssignment::FaceDownFirst),
+            object_filter: TargetFilter::Any,
+            chooser: PlayerScope::Controller,
+            chosen_pile_effect: Box::new(AbilityDefinition::new(
+                kind,
+                make_change_zone_effect(Zone::Hand),
+            )),
+            pile_source: PileSource::RevealedFromLibraryTop {
+                count,
+                disclosure: LibraryTopDisclosure::LookedAtBySeparator,
+            },
+            unchosen_pile_effect: Some(Box::new(AbilityDefinition::new(kind, other_effect))),
+        },
+    ))
+}
+
+pub(super) fn parse_private_pile_separator_head(input: &str) -> OracleResult<'_, PileSeparator> {
+    alt((
+        value(PileSeparator::Controller, tag_no_case("look at the top ")),
+        value(
+            PileSeparator::TargetOpponent {
+                target: TargetFilter::Opponent,
+            },
+            tag_no_case("target opponent looks at the top "),
+        ),
+        value(
+            PileSeparator::ElectedOpponent,
+            tag_no_case("choose an opponent"),
+        ),
+    ))
+    .parse(input)
+}
+
+fn pile_sentence_boundary(input: &str) -> OracleResult<'_, &str> {
+    preceded(tag("."), nom::character::complete::multispace0).parse(input)
+}
+
 /// CR 700.3 + CR 701.20a: Parse the "Reveal the top N cards ... An opponent
 /// separates ... Put one pile into [zone] and the other into [zone]" shape.
 /// Builds for the class: any reveal-top-N → opponent-separates → zone-routing
@@ -235,12 +379,18 @@ fn try_parse_reveal_separate(text: &str, kind: AbilityKind) -> Option<Effect> {
 
     Some(Effect::SeparateIntoPiles {
         partition_subject,
+        separator: None,
+        pile_chooser: None,
+        pile_faces: None,
         // CR 700.3: revealed cards are the objects being separated —
         // no battlefield filter applies.
         object_filter: TargetFilter::Any,
         chooser: PlayerScope::Controller,
         chosen_pile_effect,
-        pile_source: PileSource::RevealedFromLibraryTop { count },
+        pile_source: PileSource::RevealedFromLibraryTop {
+            count,
+            disclosure: LibraryTopDisclosure::Revealed,
+        },
         unchosen_pile_effect,
     })
 }
@@ -390,6 +540,9 @@ pub(crate) fn try_parse_mid_chain_opponent_separates(
             kind,
             Effect::SeparateIntoPiles {
                 partition_subject,
+                separator: None,
+                pile_chooser: None,
+                pile_faces: None,
                 object_filter: TargetFilter::Any,
                 chooser: PlayerScope::Controller,
                 chosen_pile_effect: Box::new(chosen_effect),
@@ -413,6 +566,9 @@ pub(crate) fn try_parse_mid_chain_opponent_separates(
             kind,
             Effect::SeparateIntoPiles {
                 partition_subject,
+                separator: None,
+                pile_chooser: None,
+                pile_faces: None,
                 object_filter: TargetFilter::Any,
                 chooser: PlayerScope::Controller,
                 chosen_pile_effect,
@@ -559,6 +715,263 @@ mod tests {
         }
     }
 
+    const PRIVATE_PARTITION: &str = " at the top four cards of your library and separate";
+    const PRIVATE_FACES: &str = " them into a face-down pile and a face-up pile.";
+    const CONTROLLER_DISPOSITION: &str =
+        " Put one pile into your hand and the other into your graveyard.";
+    const OPPONENT_DISPOSITION: &str =
+        " An opponent chooses one of the piles. Put that pile into your hand and the other into your graveyard.";
+    const BOTTOM_DISPOSITION: &str =
+        " An opponent chooses one of those piles. Put the cards in that pile into your hand and the rest on the bottom of your library in any order.";
+    const RING: &str = "The Ring tempts you.";
+
+    #[test]
+    fn parses_private_library_pile_roles_and_destinations() {
+        for (opener, verb_suffix, disposition, separator, chooser, bottom) in [
+            (
+                "Target opponent looks",
+                "s",
+                CONTROLLER_DISPOSITION,
+                PileSeparator::TargetOpponent {
+                    target: TargetFilter::Opponent,
+                },
+                PileChooser::Controller,
+                false,
+            ),
+            (
+                "Choose an opponent. They look",
+                "",
+                CONTROLLER_DISPOSITION,
+                PileSeparator::ElectedOpponent,
+                PileChooser::Controller,
+                false,
+            ),
+            (
+                "Look",
+                "",
+                OPPONENT_DISPOSITION,
+                PileSeparator::Controller,
+                PileChooser::ElectedOpponent,
+                false,
+            ),
+            (
+                "Look",
+                "",
+                BOTTOM_DISPOSITION,
+                PileSeparator::Controller,
+                PileChooser::ElectedOpponent,
+                true,
+            ),
+        ] {
+            let text =
+                format!("{opener}{PRIVATE_PARTITION}{verb_suffix}{PRIVATE_FACES}{disposition}");
+            let (pile, tail) =
+                parse_separate_into_piles_ir(&text, AbilityKind::Spell, &ParseContext::default())
+                    .unwrap_or_else(|| panic!("{text}"));
+            assert!(tail.is_empty());
+            let chain = pile.effect_chain(AbilityKind::Spell);
+            let effect = &chain.clauses[0].parsed.effect;
+            assert_eq!(
+                effect.target_filter(),
+                match &separator {
+                    PileSeparator::TargetOpponent { target } => Some(target),
+                    PileSeparator::Controller | PileSeparator::ElectedOpponent => None,
+                },
+            );
+            let Effect::SeparateIntoPiles {
+                separator: actual_separator,
+                pile_chooser,
+                pile_faces,
+                pile_source,
+                chosen_pile_effect,
+                unchosen_pile_effect,
+                ..
+            } = effect
+            else {
+                panic!("{effect:?}")
+            };
+            assert_eq!(actual_separator.as_ref(), Some(&separator));
+            assert_eq!(*pile_chooser, Some(chooser));
+            assert_eq!(*pile_faces, Some(PileFaceAssignment::FaceDownFirst));
+            assert_eq!(
+                *pile_source,
+                PileSource::RevealedFromLibraryTop {
+                    count: 4,
+                    disclosure: LibraryTopDisclosure::LookedAtBySeparator,
+                },
+            );
+            assert!(matches!(
+                chosen_pile_effect.effect.as_ref(),
+                Effect::ChangeZone {
+                    destination: Zone::Hand,
+                    target: TargetFilter::ParentTarget,
+                    ..
+                }
+            ));
+            let other = unchosen_pile_effect.as_ref().unwrap().effect.as_ref();
+            if bottom {
+                assert!(matches!(
+                    other,
+                    Effect::PutAtLibraryPosition {
+                        position: LibraryPosition::Bottom,
+                        ..
+                    }
+                ));
+            } else {
+                assert!(matches!(
+                    other,
+                    Effect::ChangeZone {
+                        destination: Zone::Graveyard,
+                        ..
+                    }
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn declines_out_of_scope_private_pile_grammar() {
+        let base = format!(
+            "Target opponent looks{PRIVATE_PARTITION}s{PRIVATE_FACES}{CONTROLLER_DISPOSITION}"
+        );
+        for (old, new) in [
+            ("Target opponent looks", "An opponent looks"),
+            ("Target opponent looks", "They look"),
+            ("top four", "top X"),
+            ("separates them", "separate them"),
+            (
+                "a face-down pile and a face-up pile",
+                "a face-up pile and a face-down pile",
+            ),
+            ("your graveyard.", "your exile."),
+            ("your graveyard.", "your graveyard and draw a card."),
+        ] {
+            let text = base.replace(old, new);
+            assert!(
+                parse_separate_into_piles_ir(&text, AbilityKind::Spell, &ParseContext::default())
+                    .is_none(),
+                "{text}",
+            );
+        }
+    }
+
+    #[test]
+    fn private_piles_leave_ring_tail_for_spell_and_trigger_chains() {
+        use crate::parser::oracle::parse_oracle_text;
+        use crate::types::ability::SubAbilityLink;
+
+        let body = format!(
+            "Choose an opponent. They look{PRIVATE_PARTITION}{PRIVATE_FACES}{CONTROLLER_DISPOSITION} {RING}"
+        );
+        let (_, tail) =
+            parse_separate_into_piles_ir(&body, AbilityKind::Spell, &ParseContext::default())
+                .expect("pile prefix");
+        assert_eq!(tail, RING);
+
+        for (text, card_type, is_trigger) in [
+            (body.clone(), "Instant", false),
+            (
+                format!("When this creature enters, {body}"),
+                "Creature",
+                true,
+            ),
+            (format!("Draw a card. {body}"), "Instant", false),
+        ] {
+            let parsed = parse_oracle_text(&text, "Pile test", &[], &[card_type.into()], &[]);
+            let first = if is_trigger {
+                parsed.triggers[0]
+                    .execute
+                    .as_deref()
+                    .expect("trigger effect")
+            } else {
+                &parsed.abilities[0]
+            };
+            let pile = if matches!(first.effect.as_ref(), Effect::Draw { .. }) {
+                first.sub_ability.as_deref().expect("pile after draw")
+            } else {
+                first
+            };
+            assert!(
+                matches!(
+                    pile.effect.as_ref(),
+                    Effect::SeparateIntoPiles {
+                        separator: Some(PileSeparator::ElectedOpponent),
+                        ..
+                    }
+                ),
+                "{text}: {first:?}"
+            );
+            let ring = pile.sub_ability.as_deref().expect("Ring sibling");
+            assert_eq!(ring.sub_link, SubAbilityLink::SequentialSibling, "{text}");
+            assert!(
+                matches!(ring.effect.as_ref(), Effect::RingTemptsYou),
+                "{text}: {ring:?}"
+            );
+            assert!(ring.sub_ability.is_none(), "{text}");
+        }
+    }
+
+    #[test]
+    fn private_pile_targets_and_bottom_disposition_survive_public_parser_entries() {
+        use crate::parser::oracle::parse_oracle_text;
+        use crate::types::ability::extract_target_filter_from_effect;
+
+        let targeted = format!(
+            "Target opponent looks{PRIVATE_PARTITION}s{PRIVATE_FACES}{CONTROLLER_DISPOSITION}"
+        );
+        let spell = parse_oracle_text(&targeted, "Fortune's Favor", &[], &["Instant".into()], &[]);
+        let etb = parse_oracle_text(
+            &format!("When this creature enters, {targeted}"),
+            "Pile test",
+            &[],
+            &["Creature".into()],
+            &[],
+        );
+        for effect in [
+            spell.abilities[0].effect.as_ref(),
+            etb.triggers[0].execute.as_deref().unwrap().effect.as_ref(),
+        ] {
+            assert!(matches!(effect, Effect::SeparateIntoPiles { .. }));
+            assert_eq!(
+                extract_target_filter_from_effect(effect),
+                Some(&TargetFilter::Opponent)
+            );
+        }
+
+        let scheme = parse_oracle_text(
+            &format!("When you set this scheme in motion, look{PRIVATE_PARTITION}{PRIVATE_FACES}{BOTTOM_DISPOSITION}"),
+            "Choose Your Demise", &[], &["Scheme".into()], &[],
+        );
+        let effect = scheme.triggers[0]
+            .execute
+            .as_deref()
+            .unwrap()
+            .effect
+            .as_ref();
+        let Effect::SeparateIntoPiles {
+            unchosen_pile_effect: Some(bottom),
+            ..
+        } = effect
+        else {
+            panic!("{effect:?}");
+        };
+        assert!(matches!(
+            bottom.effect.as_ref(),
+            Effect::PutAtLibraryPosition {
+                position: LibraryPosition::Bottom,
+                ..
+            }
+        ));
+        assert!(extract_target_filter_from_effect(effect).is_none());
+    }
+
+    #[test]
+    fn legacy_library_disclosure_round_trips_without_new_fields() {
+        let source = r#"{"type":"RevealedFromLibraryTop","data":{"count":5}}"#;
+        let decoded: PileSource = serde_json::from_str(source).unwrap();
+        assert_eq!(serde_json::to_string(&decoded).unwrap(), source);
+    }
+
     /// CR 700.3: Make-an-Example body parses to a single
     /// `Effect::SeparateIntoPiles` with `EachOpponent` partition,
     /// `Controller` chooser, and a Sacrifice sub-effect.
@@ -567,8 +980,9 @@ mod tests {
         let text = "Each opponent separates the creatures they control into two piles. \
                     For each opponent, you choose one of their piles. \
                     Each opponent sacrifices the creatures in their chosen pile.";
-        let pile = parse_separate_into_piles_ir(text, AbilityKind::Spell, &ParseContext::default())
-            .expect("Make an Example body parses");
+        let (pile, _) =
+            parse_separate_into_piles_ir(text, AbilityKind::Spell, &ParseContext::default())
+                .expect("Make an Example body parses");
         let chain = pile.effect_chain(AbilityKind::Spell);
         match &chain.clauses[0].parsed.effect {
             Effect::SeparateIntoPiles {
@@ -598,8 +1012,9 @@ mod tests {
         let text = "Reveal the top five cards of your library. \
                     An opponent separates those cards into two piles. \
                     Put one pile into your hand and the other into your graveyard.";
-        let pile = parse_separate_into_piles_ir(text, AbilityKind::Spell, &ParseContext::default())
-            .expect("Fact or Fiction body parses");
+        let (pile, _) =
+            parse_separate_into_piles_ir(text, AbilityKind::Spell, &ParseContext::default())
+                .expect("Fact or Fiction body parses");
         let chain = pile.effect_chain(AbilityKind::Spell);
         match &chain.clauses[0].parsed.effect {
             Effect::SeparateIntoPiles {
@@ -616,7 +1031,13 @@ mod tests {
                 );
                 assert!(matches!(chooser, PlayerScope::Controller));
                 assert!(
-                    matches!(pile_source, PileSource::RevealedFromLibraryTop { count: 5 }),
+                    matches!(
+                        pile_source,
+                        PileSource::RevealedFromLibraryTop {
+                            count: 5,
+                            disclosure: LibraryTopDisclosure::Revealed
+                        }
+                    ),
                     "expected RevealedFromLibraryTop {{ count: 5 }}, got {pile_source:?}"
                 );
                 assert!(
@@ -764,7 +1185,7 @@ mod parent_controller_population_tests {
             "each other creature with the same controller",
         ] {
             let text = format!("Each opponent separates the creatures they control into two piles. For each opponent, you choose one of their piles. ~ deals 2 damage to target creature and 1 damage to {population}.");
-            let pile =
+            let (pile, _) =
                 parse_separate_into_piles_ir(&text, AbilityKind::Spell, &ParseContext::default())
                     .expect("partition's trailing-body entry");
             let chain = pile.effect_chain(AbilityKind::Spell);

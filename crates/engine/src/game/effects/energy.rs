@@ -102,7 +102,7 @@ fn add_energy_core(
         }
         ReplacementResult::Execute(_) | ReplacementResult::Prevented => Ok(true),
         ReplacementResult::NeedsChoice(player) => {
-            state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(replacement::replacement_choice_waiting_for(player, state));
             Ok(false)
         }
     }

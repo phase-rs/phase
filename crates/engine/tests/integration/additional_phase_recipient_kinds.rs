@@ -12,6 +12,7 @@
 //! trigger, whose event names the player who gets the step.
 
 use engine::game::effects::attach::attach_to_player;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::static_abilities::player_has_hexproof;
 use engine::game::trigger_index::reindex_object_triggers;
@@ -168,7 +169,7 @@ fn a_lost_player_target_is_not_replaced_by_the_controller() {
         }
         let outcome = committed.resolve();
         assert_eq!(
-            outcome.state().objects[&creature].power,
+            outcome.state().objects[&creature].power(Reader::Outside),
             Some(3),
             "target {target:?}: the creature target was pumped"
         );

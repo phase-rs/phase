@@ -12,6 +12,7 @@
 //! control does.
 
 use engine::game::game_object::{AttachTarget, GameObject};
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{EffectKind, TargetRef};
 use engine::types::actions::GameAction;
@@ -147,8 +148,8 @@ fn aura_spell_attached_to_your_creature_creates_a_soldier() {
     let tokens = soldiers(&runner, P0);
     assert_eq!(tokens.len(), 1, "one attach, one Soldier");
     let token = tokens[0];
-    assert_eq!(token.power, Some(1));
-    assert_eq!(token.toughness, Some(1));
+    assert_eq!(token.power(Reader::Outside), Some(1));
+    assert_eq!(token.toughness(Reader::Outside), Some(1));
     assert_eq!(token.color, vec![ManaColor::White]);
     assert!(token.card_types.core_types.contains(&CoreType::Creature));
     assert!(token.card_types.subtypes.iter().any(|s| s == "Human"));

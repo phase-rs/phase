@@ -9,6 +9,7 @@
 
 use engine::game::combat::{can_block_pair, AttackTarget};
 use engine::game::effects::attach::attach_to;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -170,7 +171,7 @@ fn enchanted_host_controls_and_resolves_the_granted_connive_trigger() {
     );
     assert_eq!(
         runner.state().objects[&host]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),

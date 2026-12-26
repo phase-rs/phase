@@ -16,6 +16,7 @@
 //! Technique is cast from hand. Each row ends at `WaitingFor::Priority` with
 //! an empty stack.
 
+use engine::game::object_reads::Reader;
 use std::collections::{HashMap, HashSet};
 
 use engine::ai_support::legal_actions;
@@ -104,7 +105,7 @@ fn on_battlefield_under(runner: &GameRunner, id: ObjectId, controller: PlayerId)
 
 fn plus_one_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)

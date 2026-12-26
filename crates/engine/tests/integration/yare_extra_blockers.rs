@@ -37,10 +37,10 @@ fn create_creature(
     let obj = state.objects.get_mut(&id).unwrap();
     obj.card_types.core_types = vec![CoreType::Creature];
     obj.base_card_types = obj.card_types.clone();
-    obj.power = Some(power);
-    obj.toughness = Some(toughness);
-    obj.base_power = Some(power);
-    obj.base_toughness = Some(toughness);
+    obj.set_power(Some(power));
+    obj.set_toughness(Some(toughness));
+    obj.set_copiable_base_power(Some(power));
+    obj.set_copiable_base_toughness(Some(toughness));
     obj.summoning_sick = false;
     id
 }

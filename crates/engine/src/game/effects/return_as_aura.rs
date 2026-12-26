@@ -167,13 +167,13 @@ pub fn resolve(
     }
 
     // CR 303.4g + CR 115.1: Multiple legal candidates — install the picker.
-    state.waiting_for = WaitingFor::ReturnAsAuraTarget {
+    state.set_waiting_for(WaitingFor::ReturnAsAuraTarget {
         player: ability.controller,
         source_id: ability.source_id,
         returned_id,
         legal_targets: candidates.into_iter().map(TargetRef::Object).collect(),
         pending_effect: Box::new(ability.clone()),
-    };
+    });
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::ReturnAsAura,
         source_id: ability.source_id,

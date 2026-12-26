@@ -26,6 +26,7 @@
 //! CR 301.5: Equipment can be attached only to creatures (its host is always a
 //! creature), so the "bigger body" comparison is over creatures you control.
 
+use engine::game::object_reads::Reader;
 use engine::types::ability::Effect;
 use engine::types::ability::EffectKind;
 use engine::types::ability::TargetRef;
@@ -61,12 +62,12 @@ fn is_upgrade_host(state: &GameState, current_host: ObjectId, creature_id: Objec
     let host_base = state
         .objects
         .get(&current_host)
-        .and_then(|o| o.base_power)
+        .and_then(|o| o.copiable_base_power(Reader::Outside))
         .unwrap_or(0);
     let target_base = state
         .objects
         .get(&creature_id)
-        .and_then(|o| o.base_power)
+        .and_then(|o| o.copiable_base_power(Reader::Outside))
         .unwrap_or(0);
     target_base > host_base
 }
@@ -86,7 +87,7 @@ fn best_other_creature_base(
             if o.controller != ai_player || !o.card_types.core_types.contains(&CoreType::Creature) {
                 return None;
             }
-            o.base_power
+            o.copiable_base_power(Reader::Outside)
         })
         .max()
 }
@@ -203,7 +204,7 @@ impl TacticalPolicy for EquipmentPriorityPolicy {
             .state
             .objects
             .get(&host_id)
-            .and_then(|o| o.base_power)
+            .and_then(|o| o.copiable_base_power(Reader::Outside))
             .unwrap_or(0);
         match best_other_creature_base(ctx.state, ctx.ai_player, host_id) {
             Some(best_other_base) if best_other_base > host_base => {
@@ -256,10 +257,10 @@ mod tests {
         let id = create_object(state, CardId(2), AI, "Bear".to_string(), Zone::Battlefield);
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.base_power = Some(base_power);
-        obj.power = Some(base_power);
-        obj.base_toughness = Some(base_power);
-        obj.toughness = Some(base_power);
+        obj.set_copiable_base_power(Some(base_power));
+        obj.set_power(Some(base_power));
+        obj.set_copiable_base_toughness(Some(base_power));
+        obj.set_toughness(Some(base_power));
         id
     }
 
@@ -269,7 +270,7 @@ mod tests {
     fn attach(state: &mut GameState, equip: ObjectId, host: ObjectId, live_buff: i32) {
         state.objects.get_mut(&equip).unwrap().attached_to = Some(AttachTarget::Object(host));
         let h = state.objects.get_mut(&host).unwrap();
-        h.power = Some(h.power.unwrap_or(0) + live_buff);
+        h.set_power(Some(h.power(Reader::Outside).unwrap_or(0) + live_buff));
     }
 
     fn policy_verdict(state: &GameState, action: GameAction) -> PolicyVerdict {

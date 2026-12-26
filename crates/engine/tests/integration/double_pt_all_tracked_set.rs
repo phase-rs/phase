@@ -11,6 +11,7 @@
 //! was not doubled).
 
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario};
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{ContinuousModification, Effect, TargetFilter};
@@ -33,7 +34,7 @@ fn free_cost() -> ManaCost {
 }
 
 fn power(runner: &GameRunner, id: ObjectId) -> Option<i32> {
-    runner.state().objects[&id].power
+    runner.state().objects[&id].power(Reader::Outside)
 }
 
 fn has_haste(runner: &GameRunner, id: ObjectId) -> bool {

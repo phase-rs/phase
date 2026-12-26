@@ -18,6 +18,8 @@ use engine::types::resolution::{FlipBranchContext, PendingCoinFlipKind, Resoluti
 use engine::types::zones::Zone;
 use rand::Rng;
 
+use crate::support::coin_sets;
+
 const P2: PlayerId = PlayerId(2);
 const KRARK: &str = "If you would flip a coin, instead flip two coins and ignore one.";
 const TWO_CHOICES: &str = "Choose a creature you control and an opponent. Choose a player. Flip a coin. If you lose the flip, that player gains control of that creature.";
@@ -161,16 +163,16 @@ impl Game {
         let seed = seed_for(outcomes);
         let state = self.runner.state_mut();
         state.rng_seed = seed;
-        state.rng_word_pos = 0;
         state.rng = GameRng::seed_from_u64(seed);
     }
 
     fn keep(&mut self, won: bool, kind: PendingCoinFlipKind, chosen: &[PlayerId]) {
-        let WaitingFor::CoinFlipKeepChoice {
-            player,
-            results,
-            keep_count,
-        } = &self.runner.state().waiting_for
+        self.keep_each(&[won], kind, chosen);
+    }
+
+    /// Answer one keep prompt that offers a mixed pair for each flip in `won`.
+    fn keep_each(&mut self, won: &[bool], kind: PendingCoinFlipKind, chosen: &[PlayerId]) {
+        let WaitingFor::CoinFlipKeepChoice { player, sets, .. } = &self.runner.state().waiting_for
         else {
             panic!(
                 "required Krark prompt: {:?}",
@@ -178,10 +180,17 @@ impl Game {
             );
         };
         assert_eq!(*player, P1);
-        assert_eq!(*keep_count, 1);
-        assert_eq!(results.len(), 2);
-        assert_ne!(results[0], results[1], "reach: the pinned pair is mixed");
-        let index = results.iter().position(|&result| result == won).unwrap();
+        let sets = coin_sets(sets);
+        assert_eq!(sets.len(), won.len(), "one set of coins per flip");
+        let keep_indices = sets
+            .iter()
+            .zip(won)
+            .map(|(coins, want)| {
+                assert_eq!(coins.len(), 2);
+                assert_ne!(coins[0], coins[1], "reach: the pinned pair is mixed");
+                coins.iter().position(|coin| coin == want).unwrap()
+            })
+            .collect();
         let frame = self
             .runner
             .state()
@@ -190,9 +199,7 @@ impl Game {
         assert_eq!(frame.kind, kind);
         assert_eq!(frame.source_id, self.spell);
         assert_eq!(frame.branch_context.chosen_players, chosen);
-        self.act(GameAction::SelectCoinFlips {
-            keep_indices: vec![index],
-        });
+        self.act(GameAction::SelectCoinFlips { keep_indices });
     }
 
     fn finish(&mut self, outcomes: &[bool], recipient: PlayerId) {
@@ -211,7 +218,7 @@ impl Game {
             .events
             .iter()
             .filter_map(|event| match event {
-                GameEvent::CoinFlipped { player_id, won } => Some((*player_id, *won)),
+                GameEvent::CoinFlipped { player_id, won, .. } => Some((*player_id, *won)),
                 _ => None,
             })
             .collect();
@@ -374,7 +381,7 @@ fn second_chosen_player_receives_the_creature_inline() {
 
 #[test]
 fn second_chosen_player_receives_the_creature_after_krark() {
-    // REVERT: FlipRun::park frame capture / resume_after_keep context forwarding,
+    // REVERT: FlipRun::frame capture / resume_after_keep context forwarding,
     // or the parser's enclosing scope, loses or misindexes the second answer.
     let mut game = two_choices(true);
     let context = game
@@ -437,6 +444,7 @@ fn multi_flip(until_lose: bool, thumb: bool) {
             flips:
                 CoinFlipRun::Exactly {
                     count: QuantityExpr::Fixed { value: 2 },
+                    ..
                 },
             win_effect: Some(branch),
             lose_effect: None,
@@ -472,19 +480,20 @@ fn multi_flip(until_lose: bool, thumb: bool) {
     };
     game.pin(&draws);
     game.choose_player(ChoiceType::opponent(), &["0", "2"], P2);
-    if thumb {
+    if thumb && until_lose {
         for (index, &won) in outcomes.iter().enumerate() {
-            let kind = if until_lose {
-                PendingCoinFlipKind::UntilLoss {
-                    wins_so_far: index as u32,
-                }
-            } else {
-                PendingCoinFlipKind::Exactly {
-                    remaining: (outcomes.len() - index - 1) as u32,
-                }
+            let kind = PendingCoinFlipKind::UntilLoss {
+                wins_so_far: index as u32,
             };
             game.keep(won, kind, &[P2]);
         }
+    } else if thumb {
+        // CR 705.1: both flips are on the table at the one prompt.
+        game.keep_each(
+            outcomes,
+            PendingCoinFlipKind::Exactly { remaining: 0 },
+            &[P2],
+        );
     }
     game.finish(outcomes, P2);
 }
@@ -496,15 +505,15 @@ fn n_flip_branch_reads_chosen_player_inline() {
 }
 
 #[test]
-fn n_flip_branch_reads_chosen_player_after_second_krark_prompt() {
-    // REVERT: flip_coin.rs FlipRun::park capture of an Exactly run,
-    // resume_after_keep or re-park context.
+fn n_flip_branch_reads_chosen_player_after_the_krark_prompt() {
+    // REVERT: flip_coin.rs FlipRun::frame capture of an Exactly run or
+    // resume_after_keep context.
     multi_flip(false, true);
 }
 
 #[test]
 fn until_lose_branch_reads_chosen_player_inline() {
-    // REVERT: flip_coin.rs resolve -> complete_run reward branch context.
+    // REVERT: flip_coin.rs resolve -> drive_flip_run reward branch context.
     multi_flip(true, false);
 }
 
@@ -723,7 +732,7 @@ fn thumb_incoming_references_restore_without_repinning_and_reject_missing_pins()
                     .events
                     .iter()
                     .filter_map(|event| match event {
-                        GameEvent::CoinFlipped { player_id, won } => Some((*player_id, *won)),
+                        GameEvent::CoinFlipped { player_id, won, .. } => Some((*player_id, *won)),
                         _ => None,
                     })
                     .collect();

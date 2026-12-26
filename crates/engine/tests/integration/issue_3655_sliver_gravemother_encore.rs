@@ -13,7 +13,7 @@ use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
-use engine::types::statics::StaticMode;
+use engine::types::statics::{RuleModExemptionAction, StaticMode};
 use engine::types::zones::Zone;
 
 const GRAVEMOTHER_ORACLE: &str = "The \"legend rule\" doesn't apply to Slivers you control.\n\
@@ -47,9 +47,12 @@ fn sliver_gravemother_parses_inline_encore_grant() {
         "encore grant must carry an affected filter"
     );
     assert!(
-        obj.static_definitions
-            .iter_unchecked()
-            .any(|d| matches!(d.mode, StaticMode::LegendRuleDoesntApply)),
+        obj.static_definitions.iter_unchecked().any(|d| matches!(
+            d.mode,
+            StaticMode::RuleModExemption {
+                action: RuleModExemptionAction::LegendRule,
+            }
+        )),
         "legend-rule exemption static must parse"
     );
 }

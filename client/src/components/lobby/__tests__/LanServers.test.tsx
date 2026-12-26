@@ -11,7 +11,10 @@ vi.mock("../../../services/lan", async (importOriginal) => ({
   startLanServer: vi.fn(), stopLanServer: vi.fn(), discoverLanServers: vi.fn(),
   canUseLanBridge: () => false, isLanEndpoint: () => false,
 }));
-vi.mock("../../../services/nativeEngine", () => ({ nativeEngineKeyForCurrentOrigin: () => ({ release: { version: "test" } }) }));
+vi.mock("../../../services/nativeEngine", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../../services/nativeEngine")>(),
+  nativeEngineKeyForCurrentOrigin: () => ({ release: { version: "test" } }),
+}));
 
 const url = "ws://192.168.1.2:9374/ws";
 const stopped = { running: false, addresses: [], key: null };

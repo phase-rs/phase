@@ -1,3 +1,4 @@
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::ability::Duration;
 use engine::types::game_state::WaitingFor;
@@ -22,14 +23,17 @@ fn code_of_constraint_cast_during_main_phase_taps_and_locks_untap() {
     let mut runner = scenario.build();
     let initial_hand = runner.state().players[P0.0 as usize].hand.len();
     assert!(!runner.state().objects[&target_creature].tapped);
-    assert_eq!(runner.state().objects[&target_creature].power, Some(1));
+    assert_eq!(
+        runner.state().objects[&target_creature].power(Reader::Outside),
+        Some(1)
+    );
 
     // Cast during P0's own main phase (Addendum condition met)
     runner.cast(spell).target_object(target_creature).resolve();
 
     // -4/-0 resolves
     assert_eq!(
-        runner.state().objects[&target_creature].power,
+        runner.state().objects[&target_creature].power(Reader::Outside),
         Some(-3),
         "target creature gets -4/-0 until end of turn"
     );
@@ -90,14 +94,17 @@ fn code_of_constraint_cast_outside_main_phase_does_not_tap_or_lock() {
     let mut runner = scenario.build();
     let initial_hand = runner.state().players[P0.0 as usize].hand.len();
     assert!(!runner.state().objects[&target_creature].tapped);
-    assert_eq!(runner.state().objects[&target_creature].power, Some(1));
+    assert_eq!(
+        runner.state().objects[&target_creature].power(Reader::Outside),
+        Some(1)
+    );
 
     // Cast outside main phase (Addendum condition NOT met)
     runner.cast(spell).target_object(target_creature).resolve();
 
     // -4/-0 and draw resolve
     assert_eq!(
-        runner.state().objects[&target_creature].power,
+        runner.state().objects[&target_creature].power(Reader::Outside),
         Some(-3),
         "target creature gets -4/-0 even when cast outside main phase"
     );
@@ -150,14 +157,17 @@ fn code_of_constraint_cast_during_opponent_main_phase_does_not_tap_or_lock() {
 
     let initial_hand = runner.state().players[P0.0 as usize].hand.len();
     assert!(!runner.state().objects[&target_creature].tapped);
-    assert_eq!(runner.state().objects[&target_creature].power, Some(1));
+    assert_eq!(
+        runner.state().objects[&target_creature].power(Reader::Outside),
+        Some(1)
+    );
 
     // P0 casts during P1's main phase (NOT "your main phase", so Addendum condition NOT met)
     runner.cast(spell).target_object(target_creature).resolve();
 
     // -4/-0 and draw resolve
     assert_eq!(
-        runner.state().objects[&target_creature].power,
+        runner.state().objects[&target_creature].power(Reader::Outside),
         Some(-3),
         "target creature gets -4/-0 when cast during opponent main phase"
     );

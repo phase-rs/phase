@@ -15,6 +15,7 @@
 
 use engine::game::keywords::has_keyword;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zones::move_to_zone;
 use engine::types::identifiers::ObjectId;
@@ -34,8 +35,9 @@ fn recalc(runner: &mut GameRunner) {
 fn pt(runner: &GameRunner, id: ObjectId) -> (i32, i32) {
     let obj = &runner.state().objects[&id];
     (
-        obj.power.expect("creature has power"),
-        obj.toughness.expect("creature has toughness"),
+        obj.power(Reader::Outside).expect("creature has power"),
+        obj.toughness(Reader::Outside)
+            .expect("creature has toughness"),
     )
 }
 

@@ -14,6 +14,7 @@
 //! Oracle text for The Immortal Sun, Pithing Needle, and City of Solitude is
 //! verbatim from MTGJSON `AtomicCards.json` / `data/card-data.json`.
 
+use engine::game::object_reads::Reader;
 use std::sync::Arc;
 
 use engine::game::derived::derive_display_state;
@@ -390,8 +391,9 @@ fn immortal_sun_blocks_loyalty_only() {
         let pw = runner.state_mut().objects.get_mut(&walker).unwrap();
         pw.card_types.core_types.push(CoreType::Planeswalker);
         pw.base_card_types = pw.card_types.clone();
-        pw.loyalty = Some(5);
-        pw.counters.insert(CounterType::Loyalty, 5);
+        pw.set_loyalty(Some(5));
+        pw.counters_mut(Reader::Outside)
+            .insert(CounterType::Loyalty, 5);
         pw.abilities = Arc::new(vec![loyalty_ability()]);
         pw.base_abilities = Arc::new(vec![loyalty_ability()]);
     }

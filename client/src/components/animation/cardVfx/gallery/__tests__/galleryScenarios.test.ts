@@ -40,6 +40,37 @@ describe("gallery scenarios", () => {
     );
   });
 
+  it("stamps the cast and resolve story's cast and battlefield entry like the engine", () => {
+    const state = galleryBoard();
+    const stackState = structuredClone(state);
+    const castEvents = GALLERY_SCENARIOS.castAndResolve.batches[0](stackState);
+    const cast = castEvents.find((event) => event.type === "SpellCast");
+    const elves = Object.values(stackState.objects).find((object) => object.name === "Llanowar Elves")!;
+    expect(cast?.type === "SpellCast" && cast.data.cast_incarnation).toBe(elves.incarnation);
+    expect(elves.incarnation).toBe((state.objects[elves.id].incarnation ?? 0) + 1);
+
+    const resolvedState = structuredClone(stackState);
+    const resolveEvents = GALLERY_SCENARIOS.castAndResolve.batches[1](resolvedState);
+    const move = resolveEvents.find((event) => event.type === "ZoneChanged");
+    const landed = resolvedState.objects[elves.id];
+    expect(landed.zone).toBe("Battlefield");
+    expect(landed.incarnation).toBe((elves.incarnation ?? 0) + 1);
+    expect(move?.type === "ZoneChanged" && move.data.record?.entered_incarnation).toBe(landed.incarnation);
+  });
+
+  it("stamps the played land story's entry incarnation and origin", () => {
+    const state = galleryBoard();
+    const forest = Object.values(state.objects).find((object) => object.name === "Forest" && object.zone === "Hand")!;
+    const next = structuredClone(state);
+    const events = GALLERY_SCENARIOS.playLand.batches[0](next);
+    const move = events.find((event) => event.type === "ZoneChanged");
+    const landed = next.objects[forest.id];
+    expect(landed.zone).toBe("Battlefield");
+    expect(landed.played_from_zone).toBe("Hand");
+    expect(landed.incarnation).toBe((forest.incarnation ?? 0) + 1);
+    expect(move?.type === "ZoneChanged" && move.data.record?.entered_incarnation).toBe(landed.incarnation);
+  });
+
   it.each(Object.entries(GALLERY_SCENARIOS))("%s keeps every card in exactly its zone's list after each update", (_, scenario) => {
     let state = galleryBoard();
     for (const batch of scenario.batches) {

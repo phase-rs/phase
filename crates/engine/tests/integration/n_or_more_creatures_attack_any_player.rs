@@ -38,6 +38,7 @@
 //! Cyclops (opponent-scoped subject, controller-scoped gate) never fired.
 
 use engine::game::combat::can_block_pair;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zone_pipeline::{move_object_for_test, ZoneMoveRequest};
 use engine::types::ability::TargetRef;
@@ -160,7 +161,7 @@ fn has_double_strike(runner: &GameRunner, id: ObjectId) -> bool {
 
 fn oil_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Generic("oil".to_string()))
         .copied()
         .unwrap_or(0)

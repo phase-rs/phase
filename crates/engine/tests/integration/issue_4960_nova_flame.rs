@@ -49,6 +49,7 @@
 //! This test drives the real `parse_oracle_text` + cast/resolve pipeline (not
 //! a synthetic AST), so it fails end-to-end on a revert of the fix.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
@@ -106,7 +107,7 @@ fn nova_flame_deals_boosted_power_to_each_other_creature() {
         .objects
         .get(&boosted)
         .and_then(|o| {
-            o.counters
+            o.counters(Reader::Outside)
                 .get(&engine::types::counter::CounterType::Plus1Plus1)
         })
         .copied()
@@ -116,20 +117,20 @@ fn nova_flame_deals_boosted_power_to_each_other_creature() {
         "X=6 must put 6 +1/+1 counters on the targeted creature; got {counters}"
     );
 
-    let boosted_power = state.objects[&boosted].power.unwrap_or(0);
+    let boosted_power = state.objects[&boosted].power(Reader::Outside).unwrap_or(0);
     assert_eq!(
         boosted_power, 8,
         "the counter'd creature's power must be 8 (2 base + 6 counters); got {boosted_power}"
     );
 
-    let boosted_damage = state.objects[&boosted].damage_marked;
+    let boosted_damage = state.objects[&boosted].damage_marked(Reader::Outside);
     assert_eq!(
         boosted_damage, 0,
         "the counter'd creature is the damage SOURCE (CR 120.1), not a recipient \
          of its own sweep — it must take 0; got {boosted_damage}"
     );
 
-    let bystander_damage = state.objects[&own_bystander].damage_marked;
+    let bystander_damage = state.objects[&own_bystander].damage_marked(Reader::Outside);
     assert_eq!(
         bystander_damage, 8,
         "#4960: P0's OTHER creature must take the boosted creature's POST-counter \
@@ -138,7 +139,7 @@ fn nova_flame_deals_boosted_power_to_each_other_creature() {
          CR 608.2h ordering bug); got {bystander_damage}"
     );
 
-    let foe_damage = state.objects[&foe].damage_marked;
+    let foe_damage = state.objects[&foe].damage_marked(Reader::Outside);
     assert_eq!(
         foe_damage, 8,
         "#4960: the opponent's creature must also take 8 damage from the \

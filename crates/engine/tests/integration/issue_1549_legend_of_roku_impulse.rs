@@ -10,6 +10,7 @@
 use engine::game::ability_utils::build_resolved_from_def;
 use engine::game::casting::{exile_lands_playable_by_permission, spell_objects_available_to_cast};
 use engine::game::effects::resolve_ability_chain;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::game::zones::create_object;
 use engine::parser::oracle_effect::parse_effect_chain;
@@ -45,7 +46,8 @@ fn legend_of_roku_chapter_one_grants_play_from_exile_on_exiled_cards() {
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Enchantment);
         obj.card_types.subtypes.push("Saga".to_string());
-        obj.counters.insert(CounterType::Lore, 1);
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Lore, 1);
         id
     };
 

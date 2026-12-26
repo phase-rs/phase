@@ -30,6 +30,7 @@
 
 use engine::game::combat::AttackTarget;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::types::ability::TargetRef;
@@ -88,7 +89,7 @@ fn relayer(runner: &mut GameRunner) {
 
 fn plus_one_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -257,10 +258,10 @@ fn borg_cube_exiles_when_it_cannot_assimilate_then_assimilates_that_card() {
         let obj = runner.state_mut().objects.get_mut(&cube).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(6);
-        obj.toughness = Some(6);
-        obj.base_power = Some(6);
-        obj.base_toughness = Some(6);
+        obj.set_power(Some(6));
+        obj.set_toughness(Some(6));
+        obj.set_copiable_base_power(Some(6));
+        obj.set_copiable_base_toughness(Some(6));
     }
     attack_with(&mut runner, cube);
 
@@ -360,7 +361,7 @@ fn gift_of_perfection_assimilates_one_revealed_creature_and_bottoms_the_rest() {
 
 fn lore_count(runner: &GameRunner, saga: ObjectId) -> u32 {
     runner.state().objects[&saga]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Lore)
         .copied()
         .unwrap_or(0)

@@ -77,11 +77,11 @@ pub fn resolve(
 
     // CR 702.60a: "you **may** reveal the top N cards of your library." Offer
     // that decision before anything is revealed or published.
-    state.waiting_for = WaitingFor::RippleRevealChoice {
+    state.set_waiting_for(WaitingFor::RippleRevealChoice {
         player: controller,
         source_id: ability.source_id,
         count: available as u32,
-    };
+    });
     Ok(())
 }
 
@@ -134,7 +134,7 @@ pub(crate) fn perform_reveal_and_offer(
         open_bottom_order_or_place(state, source_id, controller, revealed_misses, None, events);
     } else {
         let hit_card = hits.remove(0);
-        state.waiting_for = WaitingFor::CastOffer {
+        state.set_waiting_for(WaitingFor::CastOffer {
             player: controller,
             kind: CastOfferKind::Ripple {
                 hit_card,
@@ -142,7 +142,7 @@ pub(crate) fn perform_reveal_and_offer(
                 revealed_misses,
                 source_id,
             },
-        };
+        });
     }
 }
 
@@ -161,12 +161,12 @@ pub(crate) fn open_bottom_order_or_place(
     events: &mut Vec<GameEvent>,
 ) -> BatchMoveResult {
     if cards.len() >= 2 {
-        state.waiting_for = WaitingFor::RippleBottomOrder {
+        state.set_waiting_for(WaitingFor::RippleBottomOrder {
             player: controller,
             source_id,
             cards,
             final_cast,
-        };
+        });
         return BatchMoveResult::Done;
     }
     place_on_library_bottom(state, source_id, controller, &cards, final_cast, events)

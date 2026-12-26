@@ -52,13 +52,15 @@ pub struct CardMetadata {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub source_printing_ids: Vec<String>,
     /// Alchemy "spellbook" — the fixed list of card names this card can draft
-    /// from (MTGJSON `relatedCards.spellbook`). Copied onto a game object's
-    /// `spellbook` so the `DraftFromSpellbook` resolver can present the list.
+    /// from (MTGJSON `relatedCards.spellbook`). Reading the face from the card data
+    /// copies it into the face's `DraftFromSpellbook` instructions.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub spellbook: Vec<String>,
-    /// CR 202.3d + CR 709.4b: The card's OFF-STACK mana value when it differs from
-    /// this face's own `mana_cost.mana_value()` — i.e. the COMBINED mana value of
-    /// both halves for a SPLIT card (Fire // Ice is MV 4, not one half's 2).
+    /// CR 202.3d + CR 709.4b + CR 712.8a: The card's OFF-STACK mana value when it
+    /// differs from this face's own `mana_cost.mana_value()` — the COMBINED mana
+    /// value of both halves for a SPLIT card (Fire // Ice is MV 4, not one half's
+    /// 2), or the front face's for a card named by another face (Bala Ged
+    /// Sanctuary is MV 3, its front Bala Ged Recovery's).
     /// Precomputed at deck-load time (`deck_loading::resolve_names`, where the
     /// `CardDatabase` is available) so runtime deck checks that have only a single
     /// `CardFace` — notably companion validation, which has no database — can read
@@ -67,15 +69,37 @@ pub struct CardMetadata {
     /// so no `CardFace`/`DeckEntry` construction site needs to change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub off_stack_mana_value_override: Option<u32>,
-    /// CR 709.4b: Each half's own mana cost for a SPLIT card, in face order,
+    /// CR 709.4b + CR 712.8a: The card's OFF-STACK mana costs when they differ
+    /// from this face's own `mana_cost` — each half's own cost for a SPLIT card,
+    /// in face order, or the front face's cost for a card named by another face —
     /// stamped alongside `off_stack_mana_value_override` by
     /// `DeckEntry::from_resolved_face`. An effect that refers to the symbols in a
     /// split card's mana cost sees the separate symbols of every half rather than
     /// the whole mana cost (Jegantha sees {1} twice in Fire // Ice), and a
-    /// deck-level check has only one `CardFace`. Empty for every non-split card
-    /// (read the face's own `mana_cost`).
+    /// deck-level check has only one `CardFace`. Empty when this face's own
+    /// `mana_cost` is the off-stack one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub off_stack_mana_costs: Vec<crate::types::mana::ManaCost>,
+    /// CR 709.4c: A SPLIT card's combined OFF-STACK type line — a split card
+    /// "has each card type specified on either of its halves", so Cease // Desist
+    /// is an instant and a sorcery whichever half this face is. Stamped by
+    /// `DeckEntry::from_resolved_face` when it differs from this half's own
+    /// `card_type`. A card named by another face of a double-faced, flip or
+    /// adventurer card carries its front face in `off_stack_face` instead.
+    /// `None` means use `DeckEntry::off_stack_face().card_type`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub off_stack_card_type: Option<crate::types::card_type::CardType>,
+    /// CR 712.8a + CR 710.2 + CR 715.4: The card's recorded FRONT face when this
+    /// face is another face of a double-faced, flip or adventurer card — the face
+    /// whose characteristics (types, abilities, keywords, statics) the whole card
+    /// has off the battlefield and stack. Stamped by
+    /// `DeckEntry::from_resolved_face` so deck-level checks (companion
+    /// conditions) read the whole card while the entry keeps the face it was
+    /// named by. `None` when this face is already the off-stack face (a front
+    /// face, a single-faced card, or a split card half, whose combined
+    /// characteristics are the other `off_stack_*` fields).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub off_stack_face: Option<Box<CardFace>>,
     /// Curated support classification only; never projected onto a game object.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirmed_misparse: Option<MisparseClass>,
@@ -92,6 +116,8 @@ impl CardMetadata {
             && self.spellbook.is_empty()
             && self.off_stack_mana_value_override.is_none()
             && self.off_stack_mana_costs.is_empty()
+            && self.off_stack_card_type.is_none()
+            && self.off_stack_face.is_none()
             && self.confirmed_misparse.is_none()
     }
 }

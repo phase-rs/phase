@@ -12,13 +12,16 @@
 //! never consult `legal_actions`, so they could not see this gap.
 
 use engine::game::game_object::AttachTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
 use engine::types::game_state::{
-    AlternativeCastKeyword, CastingVariant, StackEntryKind, WaitingFor,
+    AlternativeCastKeyword, CastPaymentMode, CastingVariant, GameState, PersistedGameState,
+    PersistedRestoreFinalization, StackEntryKind, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
@@ -154,7 +157,7 @@ fn balemurk_with_only_the_impending_cost_is_offered_and_cast_for_it() {
     assert_eq!(state.objects[&balemurk].zone, Zone::Battlefield);
     assert_eq!(
         state.objects[&balemurk]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Time)
             .copied(),
         Some(5),
@@ -318,7 +321,7 @@ fn mistmoors_with_four_plains_is_cast_for_impending_and_makes_two_insects() {
     assert_eq!(state.objects[&mistmoors].zone, Zone::Battlefield);
     assert_eq!(
         state.objects[&mistmoors]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Time)
             .copied(),
         Some(4)
@@ -466,7 +469,13 @@ fn granted_blitz_and_impending_menu_keeps_the_printed_cost_cast() {
 
     let object = &runner.state().objects[&balemurk];
     assert_eq!(object.zone, Zone::Battlefield);
-    assert_eq!(object.counters.get(&CounterType::Time).copied(), None);
+    assert_eq!(
+        object
+            .counters(Reader::Outside)
+            .get(&CounterType::Time)
+            .copied(),
+        None
+    );
     assert!(is_creature(&runner, balemurk));
     assert!(
         !object.keywords.iter().any(|k| matches!(k, Keyword::Haste)),
@@ -497,7 +506,7 @@ fn granted_blitz_and_impending_menu_drops_the_unaffordable_printed_cost() {
     assert_eq!(variant, CastingVariant::Impending);
     assert_eq!(
         runner.state().objects[&balemurk]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Time)
             .copied(),
         Some(5)
@@ -523,7 +532,10 @@ fn arcane_proxy_with_only_the_prototype_cost_is_offered_and_prototyped() {
     let obj = &state.objects[&proxy];
     assert_eq!(obj.zone, Zone::Battlefield);
     assert!(obj.prototype_form.is_some(), "cast prototyped");
-    assert_eq!((obj.power, obj.toughness), (Some(2), Some(1)));
+    assert_eq!(
+        (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+        (Some(2), Some(1))
+    );
     assert_eq!(pool_total(&runner), 0);
 }
 
@@ -761,7 +773,10 @@ fn synthetic_awaken_with_only_the_awaken_cost_is_offered_and_awakens() {
     let awakened = runner.state().objects.values().any(|o| {
         o.zone == Zone::Battlefield
             && o.card_types.core_types.contains(&CoreType::Land)
-            && o.counters.get(&CounterType::Plus1Plus1).copied() == Some(3)
+            && o.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+                == Some(3)
     });
     assert!(
         awakened,
@@ -858,4 +873,951 @@ fn mulldrifter_evoke_stays_offered_with_only_the_evoke_cost() {
     let mut runner = build(scenario);
     add_mana(&mut runner, ManaType::Blue, 2);
     assert!(offered_cast(&runner, mulldrifter).is_none());
+}
+
+// ---------------------------------------------------------------------------
+// V11: Granted Warp (issue #10973). Printed cards throughout:
+// - Tannuk, Steadfast Second: "Artifact cards and red creature cards in your hand
+//   have warp {2}{R}."
+// - Sliver Weftwinder: "Sliver cards in your hand have warp {3}."
+// ---------------------------------------------------------------------------
+
+/// P0's main phase with `grantors` in play, `card` in hand, one mana unit per
+/// color letter in `pool`, and enough library cards for the turns below.
+fn granted_warp_board(grantors: &[&str], card: &str, pool: &str) -> (GameRunner, ObjectId) {
+    let db = load_db().expect("integration fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for grantor in grantors {
+        scenario.add_real_card(P0, grantor, Zone::Battlefield, db);
+    }
+    let card = scenario.add_real_card(P0, card, Zone::Hand, db);
+    for n in 0..8 {
+        scenario.add_card_to_library_top(P0, &format!("P0 library {n}"));
+        scenario.add_card_to_library_top(P1, &format!("P1 library {n}"));
+    }
+    let mut runner = build(scenario);
+    add_colors(&mut runner, pool);
+    (runner, card)
+}
+
+fn add_colors(runner: &mut GameRunner, pool: &str) {
+    for letter in pool.chars() {
+        let mana = match letter {
+            'W' => ManaType::White,
+            'U' => ManaType::Blue,
+            'R' => ManaType::Red,
+            other => panic!("no mana letter {other}"),
+        };
+        add_mana(runner, mana, 1);
+    }
+}
+
+fn red_warp(generic: u32) -> Keyword {
+    Keyword::Warp(cost(generic, vec![ManaCostShard::Red]))
+}
+
+/// Start the offered cast of `card` and answer the election menu with `variant`,
+/// paid for `keyword` when the variant names an instance.
+fn elect_offered_cast(
+    runner: &mut GameRunner,
+    card: ObjectId,
+    variant: CastingVariant,
+    keyword: Option<&Keyword>,
+) {
+    let offered = offered_cast(runner, card).expect("legal_actions must offer the cast");
+    runner.act(offered).expect("the offered cast is accepted");
+    let WaitingFor::CastingVariantChoice { options, .. } = &runner.state().waiting_for else {
+        panic!(
+            "expected the election menu, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    let index = options
+        .iter()
+        .position(|option| {
+            option.variant == variant && option.alternative_cost_keyword.as_ref() == keyword
+        })
+        .unwrap_or_else(|| panic!("{variant:?} for {keyword:?} must be offered: {options:?}"));
+    runner
+        .act(GameAction::ChooseCastingVariant { index })
+        .expect("the elected cast is accepted");
+    assert_eq!(stacked_variant(runner, card), Some(variant));
+}
+
+/// Play on, attacking with nothing, until `phase` of a turn that is `turns` later.
+fn advance_turns(runner: &mut GameRunner, turns: u32, phase: Phase) {
+    let target = runner.state().turn_number + turns;
+    for _ in 0..200 {
+        if runner.state().turn_number == target && runner.state().phase == phase {
+            return;
+        }
+        if matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareAttackers { .. }
+        ) {
+            runner.declare_attackers(&[]).expect("no attackers");
+        } else {
+            runner.pass_both_players();
+        }
+    }
+    panic!("never reached {phase:?}: {:?}", runner.state().waiting_for);
+}
+
+/// The zone `card` is in once the triggers of this turn's end step have resolved.
+fn zone_after_end_step(runner: &mut GameRunner, card: ObjectId) -> Zone {
+    advance_turns(runner, 0, Phase::End);
+    runner.advance_until_stack_empty();
+    runner.state().objects[&card].zone
+}
+
+/// CR 702.185a, the issue's card pair and the whole warp cycle. Fury Sliver
+/// ({5}{R}, no printed warp) under Tannuk: nothing is offered below {2}{R}; at
+/// exactly {2}{R} the offered cast is accepted and pays it; the permanent, which
+/// has no warp of its own, is still exiled at the next end step; and its owner may
+/// cast it from exile for its mana cost once that turn has ended, to stay.
+/// Vedalken Orrery ("You may cast spells as though they had flash.") makes an end
+/// step a legal time to cast it, so only the turn it was exiled in is refused.
+#[test]
+fn fury_sliver_is_cast_for_tannuks_warp_exiled_and_recast() {
+    let tannuk = &["Tannuk, Steadfast Second", "Vedalken Orrery"];
+    let (runner, fury) = granted_warp_board(tannuk, "Fury Sliver", "RR");
+    assert!(
+        offered_cast(&runner, fury).is_none(),
+        "{{R}}{{R}} is short of the granted {{2}}{{R}}"
+    );
+    let (runner, fury) = granted_warp_board(&[], "Fury Sliver", "RRR");
+    assert!(offered_cast(&runner, fury).is_none(), "no grant, no warp");
+
+    let (mut runner, fury) = granted_warp_board(tannuk, "Fury Sliver", "RRR");
+    let variant = perform_offered_cast(&mut runner, fury);
+    assert_eq!(variant, CastingVariant::Warp);
+    assert_eq!(pool_total(&runner), 0, "exactly {{2}}{{R}} is spent");
+    assert_eq!(runner.state().objects[&fury].zone, Zone::Battlefield);
+    assert!(
+        !runner.state().objects[&fury]
+            .keywords
+            .iter()
+            .any(|k| matches!(k, Keyword::Warp(_))),
+        "reach-guard: Tannuk grants warp only to cards in hand"
+    );
+
+    assert_eq!(zone_after_end_step(&mut runner, fury), Zone::Exile);
+    assert_eq!(
+        (runner.state().phase, runner.state().priority_player),
+        (Phase::End, P0)
+    );
+    add_colors(&mut runner, "RRRRRR");
+    assert!(
+        offered_cast(&runner, fury).is_none(),
+        "not castable before the current turn has ended"
+    );
+
+    // Paired positive: the same step and mana one turn later, so neither timing
+    // nor payment is what refused the cast above.
+    advance_turns(&mut runner, 1, Phase::End);
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+    assert_eq!(
+        (runner.state().phase, runner.state().priority_player),
+        (Phase::End, P0)
+    );
+    add_colors(&mut runner, "RRRRRR");
+    assert!(
+        offered_cast(&runner, fury).is_some(),
+        "castable at an end step once that turn has ended"
+    );
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes into its own turn");
+
+    advance_turns(&mut runner, 0, Phase::PreCombatMain);
+    assert_eq!(runner.state().active_player, P0);
+    add_colors(&mut runner, "RRR");
+    assert!(
+        offered_cast(&runner, fury).is_none(),
+        "from exile it costs its mana cost, not the granted warp cost"
+    );
+    add_colors(&mut runner, "RRR");
+    let variant = perform_offered_cast(&mut runner, fury);
+    assert_eq!(variant, CastingVariant::Normal);
+    assert_eq!(pool_total(&runner), 0, "{{5}}{{R}} is spent");
+    assert_eq!(
+        zone_after_end_step(&mut runner, fury),
+        Zone::Battlefield,
+        "a cast for the mana cost stays"
+    );
+}
+
+/// CR 113.2c + CR 118.9b: Mechanozoa ({4}{U}{U}, printed Warp {2}{U}) under Tannuk
+/// has two warp costs. Whichever one is payable alone is offered and paid.
+#[test]
+fn mechanozoa_sole_payable_warp_cost_is_offered_and_paid() {
+    use engine::game::casting::announced_cast_payable_by_some_option;
+    let tannuk = &["Tannuk, Steadfast Second"];
+    // {2}{R} is the granted cost, {2}{U} the printed one; {W}s pay only generic.
+    for pool in ["RRR", "WWR", "UUU", "WWU"] {
+        let (mut runner, card) = granted_warp_board(tannuk, "Mechanozoa", pool);
+        assert!(
+            announced_cast_payable_by_some_option(runner.state(), P0, card, None),
+            "{pool}: the AI payability gate sees the payable instance"
+        );
+        let variant = perform_offered_cast(&mut runner, card);
+        assert_eq!(variant, CastingVariant::Warp, "{pool}");
+        assert_eq!(pool_total(&runner), 0, "{pool}");
+        assert_eq!(
+            zone_after_end_step(&mut runner, card),
+            Zone::Exile,
+            "{pool}"
+        );
+    }
+    for pool in ["RR", "UU", "WWW"] {
+        let (runner, card) = granted_warp_board(tannuk, "Mechanozoa", pool);
+        assert!(offered_cast(&runner, card).is_none(), "{pool}");
+        assert!(
+            !announced_cast_payable_by_some_option(runner.state(), P0, card, None),
+            "{pool}"
+        );
+    }
+}
+
+/// CR 601.2b: with all three costs payable each is its own election and pays its
+/// own cost; only the warp casts are exiled at the end step.
+#[test]
+fn mechanozoa_each_cost_can_be_elected() {
+    let blue_warp = Keyword::Warp(cost(2, vec![ManaCostShard::Blue]));
+    let red_warp = red_warp(2);
+    for (variant, keyword, left, end_zone) in [
+        (CastingVariant::Normal, None, 0, Zone::Battlefield),
+        (CastingVariant::Warp, Some(&blue_warp), 3, Zone::Exile),
+        (CastingVariant::Warp, Some(&red_warp), 3, Zone::Exile),
+    ] {
+        let (mut runner, card) =
+            granted_warp_board(&["Tannuk, Steadfast Second"], "Mechanozoa", "RUUUUU");
+        elect_offered_cast(&mut runner, card, variant, keyword);
+        assert_eq!(pool_total(&runner), left, "{variant:?} {keyword:?}");
+        let red_left = runner.state().players[0]
+            .mana_pool
+            .units()
+            .any(|unit| unit.color == ManaType::Red);
+        assert!(
+            !(red_left && keyword == Some(&red_warp)),
+            "the granted cost spends the {{R}}"
+        );
+        runner.advance_until_stack_empty();
+        assert_eq!(
+            zone_after_end_step(&mut runner, card),
+            end_zone,
+            "{variant:?} {keyword:?}"
+        );
+    }
+}
+
+/// CR 113.2c: Cloudshredder Sliver ({R}{W}) under Tannuk and Sliver Weftwinder has
+/// two granted warp costs, both above its mana cost. `Normal` pays {R}{W} and is
+/// cast without warp; when it is the only payable cost, there is no menu.
+#[test]
+fn cloudshredder_sliver_normal_cast_pays_its_mana_cost_beside_two_grants() {
+    let grantors = &["Tannuk, Steadfast Second", "Sliver Weftwinder"];
+    let red_warp = red_warp(2);
+    let generic_warp = Keyword::Warp(cost(3, vec![]));
+    for (variant, keyword, left) in [
+        (CastingVariant::Normal, None, 1),
+        (CastingVariant::Warp, Some(&red_warp), 0),
+        (CastingVariant::Warp, Some(&generic_warp), 0),
+    ] {
+        let (mut runner, card) = granted_warp_board(grantors, "Cloudshredder Sliver", "RRW");
+        elect_offered_cast(&mut runner, card, variant, keyword);
+        assert_eq!(pool_total(&runner), left, "{variant:?} {keyword:?}");
+    }
+
+    let (mut runner, card) = granted_warp_board(grantors, "Cloudshredder Sliver", "RW");
+    let offered = offered_cast(&runner, card).expect("the mana cost is payable");
+    runner.act(offered).expect("accepted");
+    assert_eq!(stacked_variant(&runner, card), Some(CastingVariant::Normal));
+    assert_eq!(pool_total(&runner), 0);
+}
+
+/// CR 118.9b: warp is optional, so one warp grant doesn't take the mana cost away.
+/// Cloudshredder Sliver costs {R}{W}, which pays neither Tannuk's {2}{R} nor Sliver
+/// Weftwinder's {3}: it is offered, cast for its mana cost, and stays.
+#[test]
+fn cloudshredder_sliver_is_castable_for_its_mana_cost_beside_one_grant() {
+    for grantor in ["Tannuk, Steadfast Second", "Sliver Weftwinder"] {
+        for pool in ["R", "RR", "WW"] {
+            let (runner, card) = granted_warp_board(&[grantor], "Cloudshredder Sliver", pool);
+            assert!(offered_cast(&runner, card).is_none(), "{grantor}: {pool}");
+        }
+        let (mut runner, card) = granted_warp_board(&[grantor], "Cloudshredder Sliver", "RW");
+        assert_eq!(
+            perform_offered_cast(&mut runner, card),
+            CastingVariant::Normal,
+            "{grantor}"
+        );
+        assert_eq!(pool_total(&runner), 0, "{grantor}: {{R}}{{W}} is spent");
+        assert_eq!(
+            zone_after_end_step(&mut runner, card),
+            Zone::Battlefield,
+            "{grantor}"
+        );
+    }
+}
+
+/// CR 601.2g-h: the offer is classified by the cost the cast pays, so Tannuk's
+/// unpayable warp cost doesn't change it. With {R} in the pool and Lotus Petal in
+/// play, Goblin Guide's {R} is paid from the pool, while Cloudshredder Sliver's {W}
+/// has to come from the Petal.
+#[test]
+fn printed_cost_offer_beside_granted_warp_keeps_its_payment_mode() {
+    for (card, expected) in [
+        ("Goblin Guide", CastPaymentMode::Auto),
+        (
+            "Cloudshredder Sliver",
+            CastPaymentMode::AutoExceptSacrificialMana,
+        ),
+    ] {
+        for board in [
+            &["Lotus Petal"][..],
+            &["Lotus Petal", "Tannuk, Steadfast Second"],
+        ] {
+            let (runner, id) = granted_warp_board(board, card, "R");
+            match offered_cast(&runner, id) {
+                Some(GameAction::CastSpell { payment_mode, .. }) => {
+                    assert_eq!(payment_mode, expected, "{card} beside {board:?}");
+                }
+                other => panic!("{card} beside {board:?}: offered {other:?}"),
+            }
+        }
+    }
+}
+
+/// CR 601.2g-h + CR 720.3a: a card that only its other face can be cast for is
+/// classified by that face's cost. Stormshriek Feral ({4}{R}) with Lotus Petal can be
+/// cast only as Flush Out ({1}{R}): {R}{R} in the pool pays for it, {R} needs the Petal.
+#[test]
+fn omen_only_offer_takes_its_payment_mode_from_the_omens_cost() {
+    for (pool, expected) in [
+        ("RR", CastPaymentMode::Auto),
+        ("R", CastPaymentMode::AutoExceptSacrificialMana),
+    ] {
+        let (runner, feral) = granted_warp_board(&["Lotus Petal"], "Stormshriek Feral", pool);
+        match offered_cast(&runner, feral) {
+            Some(GameAction::CastSpell { payment_mode, .. }) => {
+                assert_eq!(payment_mode, expected, "{pool}");
+            }
+            other => panic!("{pool}: offered {other:?}"),
+        }
+    }
+}
+
+/// CR 715.3 + CR 118.9b: a creature face cast from hand elects its cost like any
+/// other cast. Bonecrusher Giant's mana cost and Tannuk's warp are both {2}{R}, so
+/// `Normal` must be the cast that stays and `Alternative` the one that is exiled.
+#[test]
+fn bonecrusher_giant_creature_face_asks_between_mana_cost_and_granted_warp() {
+    use engine::types::actions::AlternativeCastDecision;
+    for (choice, variant, end_zone) in [
+        (
+            AlternativeCastDecision::Normal,
+            CastingVariant::Normal,
+            Zone::Battlefield,
+        ),
+        (
+            AlternativeCastDecision::Alternative,
+            CastingVariant::Warp,
+            Zone::Exile,
+        ),
+    ] {
+        let (mut runner, giant) =
+            granted_warp_board(&["Tannuk, Steadfast Second"], "Bonecrusher Giant", "RRR");
+        let offered = offered_cast(&runner, giant).expect("offered");
+        runner.act(offered).expect("accepted");
+        runner
+            .act(GameAction::ChooseAdventureFace { creature: true })
+            .expect("the creature face is castable");
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::AlternativeCastChoice {
+                    keyword: AlternativeCastKeyword::Warp,
+                    ..
+                }
+            ),
+            "got {:?}",
+            runner.state().waiting_for
+        );
+        runner
+            .act(GameAction::ChooseAlternativeCast { choice })
+            .expect("the elected cast is accepted");
+        assert_eq!(stacked_variant(&runner, giant), Some(variant));
+        assert_eq!(pool_total(&runner), 0);
+        runner.advance_until_stack_empty();
+        assert_eq!(zone_after_end_step(&mut runner, giant), end_zone);
+    }
+}
+
+/// Take the offered cast of the Adventure-family card `card` to its face prompt and
+/// return the faces `legal_actions` offers there: `true` for the creature.
+fn open_face_choice(runner: &mut GameRunner, card: ObjectId) -> Vec<bool> {
+    let offered = offered_cast(runner, card).expect("legal_actions must offer the cast");
+    runner.act(offered).expect("the offered cast is accepted");
+    let mut faces: Vec<bool> = engine::ai_support::legal_actions(runner.state())
+        .into_iter()
+        .filter_map(|action| match action {
+            GameAction::ChooseAdventureFace { creature } => Some(creature),
+            _ => None,
+        })
+        .collect();
+    faces.sort_unstable();
+    faces
+}
+
+fn choose_face(runner: &mut GameRunner, creature: bool) {
+    runner
+        .act(GameAction::ChooseAdventureFace { creature })
+        .expect("the offered face is castable");
+}
+
+/// CR 715.3a + CR 601.2h: once the creature face is chosen, its cost menu holds only
+/// costs that face can be cast for. Rimrock Knight ({1}{R}) under Tannuk is castable
+/// for {R} as Boulder Rush (Tannuk is a legal target), which must not make the warp
+/// cost {2}{R} look payable.
+#[test]
+fn rimrock_knight_creature_face_offers_only_costs_it_can_pay() {
+    use engine::types::actions::AlternativeCastDecision;
+    let tannuk = &["Tannuk, Steadfast Second"];
+
+    let (mut runner, knight) = granted_warp_board(tannuk, "Rimrock Knight", "R");
+    assert_eq!(open_face_choice(&mut runner, knight), [false]);
+
+    let (mut runner, knight) = granted_warp_board(tannuk, "Rimrock Knight", "RR");
+    assert_eq!(open_face_choice(&mut runner, knight), [false, true]);
+    choose_face(&mut runner, true);
+    assert_eq!(
+        stacked_variant(&runner, knight),
+        Some(CastingVariant::Normal),
+        "the mana cost is the only payable one: {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(pool_total(&runner), 0);
+    runner.advance_until_stack_empty();
+    assert_eq!(zone_after_end_step(&mut runner, knight), Zone::Battlefield);
+
+    for (choice, variant, left, end_zone) in [
+        (
+            AlternativeCastDecision::Normal,
+            CastingVariant::Normal,
+            1,
+            Zone::Battlefield,
+        ),
+        (
+            AlternativeCastDecision::Alternative,
+            CastingVariant::Warp,
+            0,
+            Zone::Exile,
+        ),
+    ] {
+        let (mut runner, knight) = granted_warp_board(tannuk, "Rimrock Knight", "RRR");
+        assert_eq!(open_face_choice(&mut runner, knight), [false, true]);
+        choose_face(&mut runner, true);
+        runner
+            .act(GameAction::ChooseAlternativeCast { choice })
+            .expect("both costs are payable");
+        assert_eq!(stacked_variant(&runner, knight), Some(variant));
+        assert_eq!(pool_total(&runner), left, "{variant:?}");
+        runner.advance_until_stack_empty();
+        assert_eq!(zone_after_end_step(&mut runner, knight), end_zone);
+    }
+}
+
+/// CR 715.2a + CR 601.2f: the face prompt and the cost menu price the creature face
+/// alike. Beluna Grandsquall ("Permanent spells you cast that have an Adventure cost
+/// {1} less to cast.") makes Rimrock Knight cost {R} and its warp cost {1}{R}.
+#[test]
+fn rimrock_knight_creature_face_is_priced_as_a_card_with_an_adventure() {
+    let grantors = &["Tannuk, Steadfast Second", "Beluna Grandsquall"];
+
+    let (mut runner, knight) = granted_warp_board(grantors, "Rimrock Knight", "R");
+    assert_eq!(open_face_choice(&mut runner, knight), [false, true]);
+    choose_face(&mut runner, true);
+    assert_eq!(
+        stacked_variant(&runner, knight),
+        Some(CastingVariant::Normal)
+    );
+    assert_eq!(pool_total(&runner), 0);
+
+    let (mut runner, knight) = granted_warp_board(grantors, "Rimrock Knight", "RR");
+    open_face_choice(&mut runner, knight);
+    choose_face(&mut runner, true);
+    match &runner.state().waiting_for {
+        WaitingFor::AlternativeCastChoice {
+            keyword: AlternativeCastKeyword::Warp,
+            normal_cost,
+            alternative_cost,
+            ..
+        } => {
+            assert_eq!(*normal_cost, cost(0, vec![ManaCostShard::Red]));
+            assert_eq!(*alternative_cost, Some(cost(1, vec![ManaCostShard::Red])));
+        }
+        other => panic!("both costs are payable, got {other:?}"),
+    }
+}
+
+/// Cast `card`'s creature face for Tannuk's warp and let the end step exile it.
+fn warp_creature_face_into_exile(runner: &mut GameRunner, card: ObjectId) {
+    open_face_choice(runner, card);
+    choose_face(runner, true);
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::AlternativeCastChoice { .. }
+    ) {
+        runner
+            .act(GameAction::ChooseAlternativeCast {
+                choice: engine::types::actions::AlternativeCastDecision::Alternative,
+            })
+            .expect("warp elected");
+    }
+    assert_eq!(stacked_variant(runner, card), Some(CastingVariant::Warp));
+    runner.advance_until_stack_empty();
+    assert_eq!(zone_after_end_step(runner, card), Zone::Exile);
+}
+
+/// CR 702.185a + CR 715.3: "Its owner may cast this card after the current turn has
+/// ended", as the creature or as its Adventure. Bonecrusher Giant is warped and
+/// exiled, then cast as Stomp for exactly {1}{R}; the card Stomp exiles as it
+/// resolves can be cast only as the creature (CR 715.3d).
+#[test]
+fn warped_bonecrusher_giant_is_cast_from_exile_as_stomp() {
+    let (mut runner, giant) =
+        granted_warp_board(&["Tannuk, Steadfast Second"], "Bonecrusher Giant", "RRR");
+    warp_creature_face_into_exile(&mut runner, giant);
+    add_colors(&mut runner, "RR");
+    assert!(
+        offered_cast(&runner, giant).is_none(),
+        "Stomp is an instant, but the turn hasn't ended"
+    );
+
+    advance_turns(&mut runner, 2, Phase::PreCombatMain);
+    assert_eq!(runner.state().active_player, P0);
+    add_colors(&mut runner, "R");
+    assert!(offered_cast(&runner, giant).is_none(), "{{R}} pays neither");
+    add_colors(&mut runner, "R");
+    assert_eq!(open_face_choice(&mut runner, giant), [false]);
+    choose_face(&mut runner, false);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::TargetSelection { .. }
+    ));
+
+    // CR 733.1: backing out leaves the warped card in exile, still castable.
+    runner.act(GameAction::CancelCast).expect("cancelled");
+    let exiled = &runner.state().objects[&giant];
+    assert_eq!(
+        (exiled.zone, exiled.name.as_str()),
+        (Zone::Exile, "Bonecrusher Giant")
+    );
+    assert_eq!(open_face_choice(&mut runner, giant), [false]);
+    choose_face(&mut runner, false);
+
+    let life = runner.state().players[1].life;
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P1)),
+        })
+        .expect("Stomp targets the opponent");
+    assert_eq!(
+        stacked_variant(&runner, giant),
+        Some(CastingVariant::Adventure)
+    );
+    assert_eq!(pool_total(&runner), 0, "{{1}}{{R}} is spent");
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().players[1].life, life - 2);
+    assert_eq!(runner.state().objects[&giant].zone, Zone::Exile);
+
+    add_colors(&mut runner, "RR");
+    assert!(
+        offered_cast(&runner, giant).is_none(),
+        "an Adventure's own exile doesn't allow the Adventure again"
+    );
+    add_colors(&mut runner, "R");
+    assert_eq!(
+        perform_offered_cast(&mut runner, giant),
+        CastingVariant::Normal
+    );
+    assert_eq!(runner.state().objects[&giant].zone, Zone::Battlefield);
+}
+
+/// CR 702.185a + CR 715.3a: with {2}{R} the exiled Giant can be cast either way, and
+/// the creature is cast for its mana cost, to stay. Stomp is an instant, so it is
+/// also castable on the opponent's turn, when the creature is not.
+#[test]
+fn warped_bonecrusher_giant_offers_each_face_when_it_is_castable() {
+    let (mut runner, giant) =
+        granted_warp_board(&["Tannuk, Steadfast Second"], "Bonecrusher Giant", "RRR");
+    warp_creature_face_into_exile(&mut runner, giant);
+
+    advance_turns(&mut runner, 1, Phase::End);
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+    let mut response = GameRunner::from_state(runner.state().clone());
+    add_colors(&mut response, "RRR");
+    assert_eq!(open_face_choice(&mut response, giant), [false]);
+    runner.act(GameAction::PassPriority).expect("P0 passes");
+
+    advance_turns(&mut runner, 0, Phase::PreCombatMain);
+    assert_eq!(runner.state().active_player, P0);
+    add_colors(&mut runner, "RRR");
+    assert_eq!(open_face_choice(&mut runner, giant), [false, true]);
+    choose_face(&mut runner, true);
+    assert_eq!(
+        stacked_variant(&runner, giant),
+        Some(CastingVariant::Normal)
+    );
+    assert_eq!(pool_total(&runner), 0);
+    runner.advance_until_stack_empty();
+    assert_eq!(zone_after_end_step(&mut runner, giant), Zone::Battlefield);
+}
+
+/// CR 702.185a + CR 720.3: the same permission casts an omen card as its Omen.
+/// Stormshriek Feral ({4}{R}) is warped and exiled, then cast as Flush Out for
+/// {1}{R}, which shuffles it into its owner's library (CR 720.3d).
+#[test]
+fn warped_stormshriek_feral_is_cast_from_exile_as_its_omen() {
+    let (mut runner, feral) =
+        granted_warp_board(&["Tannuk, Steadfast Second"], "Stormshriek Feral", "RRR");
+    warp_creature_face_into_exile(&mut runner, feral);
+    advance_turns(&mut runner, 2, Phase::PreCombatMain);
+    add_colors(&mut runner, "RR");
+    assert_eq!(open_face_choice(&mut runner, feral), [false]);
+    choose_face(&mut runner, false);
+    assert_eq!(stacked_variant(&runner, feral), Some(CastingVariant::Omen));
+    assert_eq!(pool_total(&runner), 0);
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().objects[&feral].zone, Zone::Library);
+}
+
+/// CR 601.2b + CR 702.37c: Canyon Lurkers ({4}{R}, Morph) under Tannuk with {R}{R}{R}
+/// can be cast for warp {2}{R} or face down for {3}; neither hides the other.
+#[test]
+fn canyon_lurkers_granted_warp_and_morph_are_both_offered() {
+    let red_warp = red_warp(2);
+    for (variant, keyword) in [
+        (CastingVariant::Warp, Some(&red_warp)),
+        (CastingVariant::FaceDown, None),
+    ] {
+        let (mut runner, card) =
+            granted_warp_board(&["Tannuk, Steadfast Second"], "Canyon Lurkers", "RRR");
+        elect_offered_cast(&mut runner, card, variant, keyword);
+        assert_eq!(pool_total(&runner), 0);
+        runner.advance_until_stack_empty();
+        assert_eq!(
+            runner.state().objects[&card].face_down,
+            variant == CastingVariant::FaceDown
+        );
+    }
+}
+
+/// CR 118.6a: Lotus Bloom has no mana cost, which only an alternative cost can
+/// replace. Tannuk's warp does.
+#[test]
+fn lotus_bloom_without_a_mana_cost_is_castable_for_granted_warp() {
+    let tannuk = &["Tannuk, Steadfast Second"];
+    let (runner, bloom) = granted_warp_board(tannuk, "Lotus Bloom", "RR");
+    assert!(offered_cast(&runner, bloom).is_none());
+    let (runner, bloom) = granted_warp_board(&[], "Lotus Bloom", "RRR");
+    assert!(offered_cast(&runner, bloom).is_none());
+
+    let (mut runner, bloom) = granted_warp_board(tannuk, "Lotus Bloom", "RRR");
+    assert_eq!(
+        perform_offered_cast(&mut runner, bloom),
+        CastingVariant::Warp
+    );
+    assert_eq!(pool_total(&runner), 0);
+    assert_eq!(zone_after_end_step(&mut runner, bloom), Zone::Exile);
+}
+
+/// CR 702.185a on the resumed resolution path: Phyrexian Metamorph pauses on its
+/// enter-as-copy choice and becomes a creature with no warp. The paid warp cost
+/// still exiles it, through exactly one delayed trigger (CR 603.7a).
+#[test]
+fn phyrexian_metamorph_warped_as_a_copy_is_exiled_once() {
+    let (mut runner, metamorph) = granted_warp_board(
+        &["Tannuk, Steadfast Second", "Ornithopter"],
+        "Phyrexian Metamorph",
+        "RRR",
+    );
+    // {3}{U/P} is payable with {3} and 2 life too, so the cast asks which.
+    let offered = offered_cast(&runner, metamorph).expect("offered");
+    runner.act(offered).expect("accepted");
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::AlternativeCastChoice { .. }
+    ) {
+        runner
+            .act(GameAction::ChooseAlternativeCast {
+                choice: engine::types::actions::AlternativeCastDecision::Alternative,
+            })
+            .expect("warp elected");
+    }
+    assert_eq!(
+        stacked_variant(&runner, metamorph),
+        Some(CastingVariant::Warp)
+    );
+    runner.advance_until_stack_empty();
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::ReplacementChoice { .. }
+    ) {
+        runner
+            .act(GameAction::ChooseReplacement { index: 0 })
+            .expect("enter as a copy");
+    }
+    let ornithopter = runner
+        .state()
+        .objects
+        .values()
+        .find(|o| o.name == "Ornithopter")
+        .expect("Ornithopter")
+        .id;
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::CopyTargetChoice { .. }
+        ),
+        "reach-guard: the resolution pauses, got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(ornithopter)),
+        })
+        .expect("copy Ornithopter");
+    runner.advance_until_stack_empty();
+    let state = runner.state();
+    assert_eq!(state.objects[&metamorph].name, "Ornithopter");
+    assert_eq!(state.objects[&metamorph].zone, Zone::Battlefield);
+    assert_eq!(
+        state
+            .delayed_triggers
+            .iter()
+            .filter(|trigger| trigger.source_id == metamorph)
+            .count(),
+        1,
+        "one warp cast, one delayed exile"
+    );
+    assert_eq!(zone_after_end_step(&mut runner, metamorph), Zone::Exile);
+}
+
+/// CR 118.9a: Rishkar's Expertise casts a spell "without paying its
+/// mana cost", the one alternative cost of that cast. Phyrexian Metamorph has
+/// Tannuk's warp in hand, but no warp cost is paid, so it isn't exiled.
+#[test]
+fn metamorph_cast_free_beside_granted_warp_is_not_warped() {
+    let db = load_db().expect("integration fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P0, "Tannuk, Steadfast Second", Zone::Battlefield, db);
+    let expertise = scenario.add_real_card(P0, "Rishkar's Expertise", Zone::Hand, db);
+    let metamorph = scenario.add_real_card(P0, "Phyrexian Metamorph", Zone::Hand, db);
+    for n in 0..8 {
+        scenario.add_card_to_library_top(P0, &format!("P0 library {n}"));
+    }
+    let mut runner = build(scenario);
+    add_mana(&mut runner, ManaType::Green, 6);
+
+    let offered = offered_cast(&runner, expertise).expect("Rishkar's Expertise is offered");
+    runner.act(offered).expect("cast Rishkar's Expertise");
+    runner.advance_until_stack_empty();
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("accept the free cast");
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![metamorph],
+        })
+        .expect("cast Phyrexian Metamorph");
+
+    assert_eq!(
+        stacked_variant(&runner, metamorph),
+        Some(CastingVariant::Normal),
+        "waiting_for = {:?}",
+        runner.state().waiting_for
+    );
+}
+
+// ---------------------------------------------------------------------------
+// V12: v0.149.0 saves of a hand card with warp, parked at the two-way cost prompt.
+// Frozen (`fixtures/legacy_saves/v0_149_0.provenance`): never regenerate with a newer
+// engine. Tannuk, Steadfast Second is on P0's battlefield in each.
+// ---------------------------------------------------------------------------
+
+/// Mechanozoa, five Islands and a Mountain: the warp prompt over two warp costs.
+const V0149_MECHANOZOA_WARP_PROMPT: &[u8] =
+    include_bytes!("../fixtures/legacy_saves/v0_149_0/mechanozoa_warp_prompt_two_warps.json.gz");
+/// Cloudshredder Sliver, two Mountains and a Plains: the warp prompt over one.
+const V0149_CLOUDSHREDDER_WARP_PROMPT: &[u8] =
+    include_bytes!("../fixtures/legacy_saves/v0_149_0/cloudshredder_warp_prompt_one_warp.json.gz");
+/// Reckless Bushwhacker, three Mountains, Ornithopter already cast: the surge prompt.
+const V0149_BUSHWHACKER_SURGE_PROMPT: &[u8] =
+    include_bytes!("../fixtures/legacy_saves/v0_149_0/bushwhacker_surge_prompt_one_warp.json.gz");
+/// Mechanozoa as above, warp elected, parked at its manual mana payment.
+const V0149_MECHANOZOA_MANA_PAYMENT: &[u8] = include_bytes!(
+    "../fixtures/legacy_saves/v0_149_0/mechanozoa_warp_mana_payment_two_warps.json.gz"
+);
+
+fn decode_save<T: serde::de::DeserializeOwned>(save: &[u8]) -> T {
+    serde_json::from_reader(flate2::read::GzDecoder::new(save)).expect("decode the released save")
+}
+
+/// The prompt v0.149.0 wrote, before anything is restored.
+fn saved_prompt(save: &[u8]) -> WaitingFor {
+    let json: serde_json::Value = decode_save(save);
+    serde_json::from_value(json["state"]["waiting_for"].clone()).expect("the saved prompt decodes")
+}
+
+/// The restore a host with a card database runs.
+fn restore_save(save: &[u8]) -> GameState {
+    use engine::game::printed_cards::{
+        rehydrate_game_from_card_db_with_finalization, CardDbRehydrationFinalization,
+    };
+    let db = load_db().expect("integration fixture");
+    decode_save::<PersistedGameState>(save)
+        .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+        .and_then(|prepared| {
+            prepared.finalize_after_rehydration(|state| {
+                rehydrate_game_from_card_db_with_finalization(
+                    state,
+                    db,
+                    CardDbRehydrationFinalization::Defer,
+                );
+                Ok(())
+            })
+        })
+        .expect("the save restores")
+}
+
+fn hand_card(state: &GameState, name: &str) -> ObjectId {
+    state
+        .objects
+        .values()
+        .find(|obj| obj.name == name && matches!(obj.zone, Zone::Hand | Zone::Stack))
+        .unwrap_or_else(|| panic!("the save holds {name}"))
+        .id
+}
+
+/// CR 113.2c + CR 118.9b: every answer of a restored cost menu casts the card for
+/// exactly that cost. Mechanozoa's saved prompt had one "warp" button for two warp
+/// costs; Reckless Bushwhacker's surge prompt had no warp button, and its "mana
+/// cost" button cast it for warp.
+#[test]
+fn v0_149_0_prompts_restore_to_a_cost_menu_whose_every_answer_works() {
+    for (save, name, saved_keyword, expected) in [
+        (
+            V0149_MECHANOZOA_WARP_PROMPT,
+            "Mechanozoa",
+            AlternativeCastKeyword::Warp,
+            vec![
+                CastingVariant::Normal,
+                CastingVariant::Warp,
+                CastingVariant::Warp,
+            ],
+        ),
+        (
+            V0149_BUSHWHACKER_SURGE_PROMPT,
+            "Reckless Bushwhacker",
+            AlternativeCastKeyword::Surge,
+            vec![
+                CastingVariant::Normal,
+                CastingVariant::Surge,
+                CastingVariant::Warp,
+            ],
+        ),
+    ] {
+        assert!(
+            matches!(
+                saved_prompt(save),
+                WaitingFor::AlternativeCastChoice { keyword, .. } if keyword == saved_keyword
+            ),
+            "reach-guard: {name} was saved at the two-way prompt"
+        );
+        let restored = restore_save(save);
+        let card = hand_card(&restored, name);
+        let WaitingFor::CastingVariantChoice { options, .. } = restored.waiting_for.clone() else {
+            panic!("{name}: restored to {:?}", restored.waiting_for);
+        };
+        let variants: Vec<_> = options.iter().map(|option| option.variant).collect();
+        assert_eq!(variants, expected, "{name}");
+        for (index, option) in options.iter().enumerate() {
+            let mut runner = GameRunner::from_state(restored.clone());
+            runner
+                .act(GameAction::ChooseCastingVariant { index })
+                .unwrap_or_else(|error| panic!("{name} {option:?}: {error:?}"));
+            assert_eq!(stacked_variant(&runner, card), Some(option.variant));
+            let tapped = runner
+                .state()
+                .battlefield
+                .iter()
+                .filter(|id| runner.state().objects[id].tapped)
+                .count();
+            assert_eq!(
+                tapped as u32,
+                option.mana_cost.mana_value(),
+                "{name} {option:?}: exactly its cost is paid"
+            );
+        }
+    }
+}
+
+/// CR 118.9b: with one warp cost the saved prompt was already answerable. It comes
+/// back as the same prompt, and both answers cast the card.
+#[test]
+fn v0_149_0_prompt_over_one_warp_cost_restores_unchanged() {
+    use engine::types::actions::AlternativeCastDecision;
+    let restored = restore_save(V0149_CLOUDSHREDDER_WARP_PROMPT);
+    let card = hand_card(&restored, "Cloudshredder Sliver");
+    assert_eq!(
+        restored.waiting_for,
+        saved_prompt(V0149_CLOUDSHREDDER_WARP_PROMPT)
+    );
+    for (choice, variant) in [
+        (AlternativeCastDecision::Normal, CastingVariant::Normal),
+        (AlternativeCastDecision::Alternative, CastingVariant::Warp),
+    ] {
+        let mut runner = GameRunner::from_state(restored.clone());
+        runner
+            .act(GameAction::ChooseAlternativeCast { choice })
+            .expect("the answer is accepted");
+        assert_eq!(stacked_variant(&runner, card), Some(variant));
+    }
+}
+
+/// CR 601.2f: past the prompt the total cost is locked, so a save parked at the mana
+/// payment of a warp cast finishes that cast although the card has two warp costs.
+#[test]
+fn v0_149_0_warp_cast_parked_at_payment_completes() {
+    let restored = restore_save(V0149_MECHANOZOA_MANA_PAYMENT);
+    let card = hand_card(&restored, "Mechanozoa");
+    let mut runner = GameRunner::from_state(restored);
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }),
+        "got {:?}",
+        runner.state().waiting_for
+    );
+    for _ in 0..3 {
+        let selection =
+            engine::game::mana_sources::activatable_mana_source_selections(runner.state(), P0)
+                .into_iter()
+                .find(|selection| selection.mana_type == ManaType::Blue)
+                .expect("an Island offers its mana");
+        runner
+            .act(GameAction::TapLandForMana {
+                selection,
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("the Island is tapped");
+    }
+    runner
+        .act(GameAction::PassPriority)
+        .expect("{2}{U} is paid");
+    assert_eq!(stacked_variant(&runner, card), Some(CastingVariant::Warp));
+    runner.advance_until_stack_empty();
+    assert_eq!(zone_after_end_step(&mut runner, card), Zone::Exile);
 }

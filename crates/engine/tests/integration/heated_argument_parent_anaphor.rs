@@ -8,6 +8,7 @@
 //! object projections, a library search, the choice selection as antecedent,
 //! fail-closed shapes); none claims support for a printed card.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{
@@ -194,7 +195,7 @@ fn zone_of(runner: &GameRunner, id: ObjectId) -> Zone {
 
 fn counters(runner: &GameRunner, id: ObjectId, counter: CounterType) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&counter)
         .copied()
         .unwrap_or(0)
@@ -257,7 +258,10 @@ fn heated_argument_exile_damages_target_creatures_controller() {
     choose_zone_card(runner, board.chosen);
     assert_resolved(runner);
 
-    assert_eq!(runner.state().objects[&board.victim].damage_marked, 6);
+    assert_eq!(
+        runner.state().objects[&board.victim].damage_marked(Reader::Outside),
+        6
+    );
     assert_eq!(zone_of(runner, board.chosen), Zone::Exile);
     assert_eq!(zone_of(runner, board.kept), Zone::Graveyard);
     assert_eq!(
@@ -289,7 +293,10 @@ fn heated_argument_decline_deals_no_controller_damage() {
     decide_optional(runner, false);
     assert_resolved(runner);
 
-    assert_eq!(runner.state().objects[&board.victim].damage_marked, 6);
+    assert_eq!(
+        runner.state().objects[&board.victim].damage_marked(Reader::Outside),
+        6
+    );
     assert_eq!(zone_of(runner, board.chosen), Zone::Graveyard);
     assert_eq!(zone_of(runner, board.kept), Zone::Graveyard);
     assert_eq!(life(runner, P1) - p1_before, 0);
@@ -308,7 +315,10 @@ fn heated_argument_controller_not_owner_three_players() {
     choose_zone_card(runner, board.chosen);
     assert_resolved(runner);
 
-    assert_eq!(runner.state().objects[&board.victim].damage_marked, 6);
+    assert_eq!(
+        runner.state().objects[&board.victim].damage_marked(Reader::Outside),
+        6
+    );
     assert_eq!(zone_of(runner, board.chosen), Zone::Exile);
     assert_eq!(life(runner, P1) - before[1], -2, "controller takes 2");
     assert_eq!(life(runner, P2) - before[2], 0, "owner takes nothing");
@@ -350,7 +360,10 @@ fn owner_anaphor_across_graveyard_exile_reads_target_owner() {
     choose_zone_card(runner, board.chosen);
     assert_resolved(runner);
 
-    assert_eq!(runner.state().objects[&board.victim].damage_marked, 6);
+    assert_eq!(
+        runner.state().objects[&board.victim].damage_marked(Reader::Outside),
+        6
+    );
     assert_eq!(zone_of(runner, board.chosen), Zone::Exile);
     assert_eq!(life(runner, P2) - before[2], -2, "owner loses 2");
     assert_eq!(life(runner, P1) - before[1], 0);
@@ -436,7 +449,10 @@ fn sacrifice_between_target_and_controller_anaphor_is_unchanged() {
     decide_optional(&mut runner, true);
     assert_resolved(&runner);
 
-    assert_eq!(runner.state().objects[&victim].damage_marked, 6);
+    assert_eq!(
+        runner.state().objects[&victim].damage_marked(Reader::Outside),
+        6
+    );
     assert_eq!(life(&runner, P1) - p1_before, -2);
     assert_eq!(life(&runner, P0) - p0_before, 0);
 }
@@ -607,7 +623,10 @@ fn search_between_target_and_controller_anaphor_reads_target() {
     choose_search_card(&mut runner, lib_card);
     assert_resolved(&runner);
 
-    assert_eq!(runner.state().objects[&victim].damage_marked, 6);
+    assert_eq!(
+        runner.state().objects[&victim].damage_marked(Reader::Outside),
+        6
+    );
     assert_eq!(zone_of(&runner, lib_card), Zone::Hand);
     assert_eq!(life(&runner, P1) - p1_before, -2);
     assert_eq!(life(&runner, P0) - p0_before, 0);
@@ -635,7 +654,10 @@ fn optional_search_decline_deals_no_controller_damage() {
     decide_optional(&mut runner, false);
     assert_resolved(&runner);
 
-    assert_eq!(runner.state().objects[&victim].damage_marked, 6);
+    assert_eq!(
+        runner.state().objects[&victim].damage_marked(Reader::Outside),
+        6
+    );
     assert_eq!(zone_of(&runner, lib_card), Zone::Library);
     assert_eq!(life(&runner, P1) - p1_before, 0);
     assert_eq!(life(&runner, P0) - p0_before, 0);
@@ -736,7 +758,10 @@ fn heated_argument_single_graveyard_card_exiles_without_prompt() {
     );
     assert_resolved(&runner);
 
-    assert_eq!(runner.state().objects[&victim].damage_marked, 6);
+    assert_eq!(
+        runner.state().objects[&victim].damage_marked(Reader::Outside),
+        6
+    );
     assert_eq!(zone_of(&runner, only), Zone::Exile);
     assert_eq!(
         life(&runner, P1) - p1_before,

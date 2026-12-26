@@ -19,6 +19,7 @@
 
 use engine::game::keywords::has_keyword;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -148,7 +149,7 @@ fn no_oil_counter_means_no_reflexive_trigger_and_no_keyword() {
     let mut board = board_with_oil(0);
     assert_eq!(
         board.runner.state().objects[&board.skitterfang]
-            .counters
+            .counters(Reader::Outside)
             .get(&oil())
             .copied()
             .unwrap_or(0),
@@ -187,7 +188,7 @@ fn one_oil_counter_still_removes_it_and_grants_the_chosen_keyword() {
     );
     assert_eq!(
         board.runner.state().objects[&board.skitterfang]
-            .counters
+            .counters(Reader::Outside)
             .get(&oil())
             .copied()
             .unwrap_or(0),
@@ -229,7 +230,7 @@ fn declining_the_removal_fires_no_reflexive_and_keeps_the_counter() {
     );
     assert_eq!(
         board.runner.state().objects[&board.skitterfang]
-            .counters
+            .counters(Reader::Outside)
             .get(&oil())
             .copied()
             .unwrap_or(0),

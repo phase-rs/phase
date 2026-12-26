@@ -82,7 +82,10 @@ fn float_land_mana(runner: &mut GameRunner, land: ObjectId, color: ManaType) {
             .find(|selection| selection.source.object_id == land && selection.mana_type == color)
             .unwrap_or_else(|| panic!("{land:?} offers {color:?}: no production row"));
     runner
-        .act(GameAction::TapLandForMana { selection })
+        .act(GameAction::TapLandForMana {
+            selection,
+            payment_mode: CastPaymentMode::Auto,
+        })
         .unwrap_or_else(|error| panic!("{land:?}'s {color:?} production is accepted: {error:?}"));
 }
 

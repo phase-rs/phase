@@ -1,14 +1,16 @@
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 
-import type { GameAction, WaitingFor } from "../../adapter/types.ts";
-import { additionalCostChoices } from "../../viewmodel/costLabel.ts";
+import type { AutoMayChoice, ChoicePresentation, GameAction, KickerFamily, ManaCost, WaitingFor } from "../../adapter/types.ts";
+import { additionalCostChoices, isDisplayableManaCost, manaCostToShards } from "../../viewmodel/costLabel.ts";
 import { ChoiceModal } from "./ChoiceModal.tsx";
 
 type OptionalCostWaitingFor = Extract<WaitingFor, { type: "OptionalCostChoice" }>;
 
 interface OptionalCostModalProps {
   waitingFor: OptionalCostWaitingFor;
+  presentation?: ChoicePresentation;
+  opportunity?: string;
   dispatch: (action: GameAction) => void | Promise<void>;
 }
 
@@ -31,21 +33,209 @@ function giftKindLabel(
   }
 }
 
-/**
- * Modal for `WaitingFor::OptionalCostChoice` — kicker / multikicker / Casualty
- * / Gift / "or pay" additional-cost prompts.
- *
- * The decline option is an explicit, descriptively-labelled primary button
- * (`pay: false` → finish the cast), kept distinct from the X / backdrop abort
- * affordance (`CancelCast` → cancel the cast, CR 601.2). For repeatable
- * multikicker (CR 702.33c/d) the `times_kicked` count drives the title and
- * the "Done — finish casting (kicked N×)" decline label.
- */
+const declarationIndex = { Accept: 0, Decline: 1 } satisfies Record<AutoMayChoice["type"], number>;
+
+function symbols(cost: ManaCost) {
+  return manaCostToShards(cost).map((s) => `{${s}}`).join("") || "{0}";
+}
+
+function matchesCost(a: ManaCost, b: unknown) {
+  return isDisplayableManaCost(a) && isDisplayableManaCost(b) && a.generic === b.generic
+    && a.shards.length === b.shards.length && a.shards.every((s, i) => s !== "X" && s === b.shards[i]);
+}
+
+function matchesFamily(a: KickerFamily, b: KickerFamily) {
+  switch (a?.type) {
+    case "Single": return b?.type === "Single";
+    case "Repeatable": return b?.type === "Repeatable" && a.declared === b.declared
+      && Number.isInteger(a.declared) && a.declared >= 0
+      && a.next_total === b.next_total && Number.isInteger(a.next_total) && a.next_total > 0;
+    case "Independent": return b?.type === "Independent" && a.position === b.position
+      && (a.position === "First" || a.position === "Second")
+      && (a.retained === null ? b.retained === null : matchesCost(a.retained, b.retained));
+  }
+}
+
+function damageAmount(value: unknown): number | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)
+    || Object.keys(value).length !== 1 || !Object.hasOwn(value, "amount") || !("amount" in value)) return;
+  const { amount } = value;
+  if (typeof amount === "number" && Number.isInteger(amount) && amount > 0 && amount <= 0x7fffffff) return amount;
+}
+
+function keywordOptions(
+  { cost, pending_cast, origin, gift_kind, times_kicked }: OptionalCostWaitingFor["data"],
+  view: ChoicePresentation,
+  opportunity: string | undefined,
+  t: TFunction<"game">,
+) {
+  const { question, source, outcomes, interaction_id: id } = view;
+  if (question?.type !== "PayKeywordCost" || cost.type !== "Optional"
+    || !cost.data?.cost || "cost" in question
+    || cost.data.printed_additional_cost_ordinal != null
+    || gift_kind != null
+    || (opportunity !== undefined && opportunity !== id)
+    || (source != null && (typeof source.name !== "string" || !source.name.trim()))
+    || (source?.object_id != null && (!Number.isSafeInteger(source.object_id)
+      || source.object_id <= 0 || source.object_id !== pending_cast?.object_id))
+    || view.default_answer != null || !Array.isArray(outcomes) || outcomes.length !== 2
+    || outcomes[0]?.answer?.type === outcomes[1]?.answer?.type
+    || !outcomes.every((row) => row?.tone === "neutral" && row.remembered_label == null
+      && (row.answer?.type === "Accept" || row.answer?.type === "Decline")
+      && row.label?.type === row.answer.type)) return;
+
+  const { family } = question;
+  function prompt(title: string, labels: Record<AutoMayChoice["type"], string>, description?: string) {
+    return {
+      title,
+      options: outcomes.map(({ answer, tone }) => ({ id: answer.type, label: labels[answer.type], tone,
+        description: answer.type === "Accept" ? description : undefined,
+        separateDescription: answer.type === "Accept" && description !== undefined,
+      })),
+    };
+  }
+  switch (family?.type) {
+    case "Once": {
+      if (times_kicked !== 0 || (cost.data.repeatable !== undefined && cost.data.repeatable !== false)
+        || "declared" in family || "next_total" in family || "keyword" in family) return;
+      const operand = family.cost;
+      if (operand?.type === "Casualty" || operand?.type === "Teamwork") {
+        const { power } = operand;
+        if (origin !== operand.type || !Number.isSafeInteger(power) || power <= 0 || power > 2147483647
+          || Object.keys(question).length !== 2 || Object.keys(family).length !== 2
+          || Object.keys(operand).length !== 2) return;
+        if (operand.type === "Teamwork") return prompt(t("optionalCost.teamwork.question", { power }), {
+          Accept: t("optionalCost.teamwork.pay", { power }), Decline: t("optionalCost.teamwork.without"),
+        }, t("optionalCost.teamwork.description", { power }));
+        return prompt(t("optionalCost.casualty.question", { power }), {
+          Accept: t("optionalCost.casualty.pay", { power }), Decline: t("optionalCost.casualty.without"),
+        }, t("optionalCost.casualty.description", { power }));
+      }
+      if (operand?.type === "Conspire") {
+        if (origin !== "Conspire" || Object.keys(operand).length !== 1
+          || Object.keys(question).length !== 2 || Object.keys(family).length !== 2) return;
+        return prompt(t("optionalCost.conspire.question"), {
+          Accept: t("optionalCost.conspire.pay"), Decline: t("optionalCost.conspire.without"),
+        }, t("optionalCost.conspire.description"));
+      }
+      if (operand?.type === "Bargain") {
+        if (origin !== "Bargain" || Object.keys(operand).length !== 1
+          || Object.keys(question).length !== 2 || Object.keys(family).length !== 2) return;
+        return prompt(t("optionalCost.bargain.question"), {
+          Accept: t("optionalCost.bargain.pay"), Decline: t("optionalCost.bargain.without"),
+        }, t("optionalCost.bargain.description"));
+      }
+      if (cost.data.cost.type !== "Mana" || !matchesCost(operand?.cost, cost.data.cost.cost)) return;
+      const current = { cost: symbols(operand.cost) };
+      const key = operand.type === "Buyback" && (origin == null || origin === "Other") ? "buyback"
+        : operand.type === "Offspring" && origin === "Offspring" ? "offspring" : undefined;
+      if (!key) return;
+      return prompt(t(`optionalCost.${key}.question`, current), {
+        Accept: t(`optionalCost.${key}.pay`), Decline: t(`optionalCost.${key}.without`),
+      });
+    }
+    case "Repeatable": {
+      const { keyword, declared, next_total } = family;
+      if (cost.data.cost.type !== "Mana" || !matchesCost(family.cost, cost.data.cost.cost)
+        || cost.data.repeatable !== true || (keyword !== "Squad" && keyword !== "Replicate")
+        || origin !== keyword || declared !== times_kicked
+        || !Number.isInteger(declared) || declared < 0 || declared > 0xffffffff
+        || !Number.isInteger(next_total) || next_total <= 0 || next_total > 0xffffffff) return;
+      const current = { cost: symbols(family.cost) };
+      const key = keyword === "Squad" ? "squad" : "replicate";
+      return declared === 0
+        ? prompt(t(`optionalCost.repeat.${key}.question`, current), {
+            Accept: t(`optionalCost.repeat.${key}.once`), Decline: t(`optionalCost.repeat.${key}.without`),
+          })
+        : prompt(t(`optionalCost.repeat.${key}.again`, current), {
+            Accept: t("optionalCost.repeat.more", { total: next_total }),
+            Decline: t("optionalCost.repeat.stop", { declared }),
+          });
+    }
+  }
+}
+
+function kickerOptions(
+  { cost, pending_cast, origin, gift_kind }: OptionalCostWaitingFor["data"],
+  view: ChoicePresentation,
+  t: TFunction<"game">,
+) {
+  const { question, outcomes, source } = view;
+  if (question?.type !== "PayKicker" || cost.type !== "Kicker" || gift_kind
+    || (origin != null && origin !== "Other")) return;
+  const { family } = question;
+  const [offer] = cost.data.costs;
+  if (cost.data.costs.length !== 1 || offer?.type !== "Mana" || !matchesCost(question.cost, offer.cost)
+    || (source != null && (typeof source.name !== "string" || !source.name.trim()))
+    || (source?.object_id != null && (!Number.isSafeInteger(source.object_id) || source.object_id <= 0 || source.object_id !== pending_cast.object_id))
+    || !Array.isArray(outcomes) || outcomes.length !== 2
+    || outcomes[0]?.answer?.type === outcomes[1]?.answer?.type
+    || !outcomes.every((row) => row?.tone === "neutral" && (
+      (row.answer?.type === "Accept" && row.label?.type === "Kick")
+      || (row.answer?.type === "Decline" && row.label?.type === "DeclineKicker")
+    ) && matchesFamily(family, row.label.family))) return;
+
+  const current = { cost: symbols(question.cost) };
+  const title = family.type === "Repeatable"
+    ? t("optionalCost.kicker.multi", current) : t("optionalCost.kicker.question", current);
+  const labels = () => {
+    switch (family.type) {
+      case "Single":
+        return { Accept: t("optionalCost.kicker.kick"), Decline: t("optionalCost.kicker.without") };
+      case "Independent":
+        return family.retained
+          ? { Accept: t("optionalCost.kicker.too", current),
+              Decline: t("optionalCost.kicker.keep", { cost: symbols(family.retained) }) }
+          : { Accept: t("optionalCost.kicker.choose", current), Decline: t("optionalCost.kicker.skip") };
+      case "Repeatable":
+        return family.declared === 0
+          ? { Accept: t("optionalCost.kicker.once"), Decline: t("optionalCost.kicker.without") }
+          : { Accept: t("optionalCost.kicker.more", { count: family.next_total }),
+              Decline: t("optionalCost.kicker.stop", { count: family.declared }) };
+    }
+  };
+  const text = labels();
+  const amounts = outcomes.map(({ label }) =>
+    label.type === "Kick" || label.type === "DeclineKicker" ? damageAmount(label.damage_instruction) : undefined);
+  const showDamage = family.type === "Single" && source?.object_id != null
+    && amounts.every((amount) => amount !== undefined);
+  return { title, options: outcomes.map(({ answer, tone }, index) => ({
+    description: showDamage ? t("optionalCost.kicker.damage", { count: amounts[index] }) : undefined,
+    separateDescription: showDamage,
+    id: answer.type, label: text[answer.type], tone,
+  })) };
+}
+
 export function OptionalCostModalContent({
   waitingFor,
+  presentation,
+  opportunity,
   dispatch,
 }: OptionalCostModalProps) {
   const { t } = useTranslation("game");
+  if (presentation && (!opportunity || !presentation.interaction_id || opportunity === presentation.interaction_id)) {
+    const fixedKeyword = presentation.question?.type === "PayKeywordCost";
+    const prompt = fixedKeyword
+      ? keywordOptions(waitingFor.data, presentation, opportunity, t)
+      : kickerOptions(waitingFor.data, presentation, t);
+    const source = fixedKeyword && presentation.source?.object_id == null ? null : presentation.source;
+    if (prompt) return (
+      <ChoiceModal
+        {...prompt}
+        suppressHeldKeyRepeat
+        trapFocus={false}
+        header={source ? { sourceName: source.name } : undefined}
+        previewCardName={source?.object_id == null ? undefined : source.name}
+        previewObjectId={source?.object_id ?? undefined}
+        onChoose={(id) => {
+          if (id === "Accept" || id === "Decline") {
+            dispatch({ type: "DecideOptionalCost", data: { index: declarationIndex[id] } });
+          }
+        }}
+        onClose={() => dispatch({ type: "CancelCast" })}
+      />
+    );
+  }
   const { cost, times_kicked, origin, gift_kind } = waitingFor.data;
   // CR 702.174a: Gift promise copy is engine-identified via origin/gift_kind;
   // localize here so chrome strings go through `t()` (not card/Oracle text).

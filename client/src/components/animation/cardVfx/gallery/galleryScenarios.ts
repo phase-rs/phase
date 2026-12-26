@@ -164,19 +164,29 @@ function move(state: GameState, id: ObjectId, to: Zone, { visible = true } = {})
       );
       break;
   }
-  state.objects[id] = { ...object, zone: to, display_visible_to_viewer: visible };
+  const from = object.zone;
+  const incarnation = (object.incarnation ?? 0) + (to === "Battlefield" || from !== to ? 1 : 0);
+  state.objects[id] = { ...object, zone: to, incarnation, display_visible_to_viewer: visible };
 }
 
-const zoneChanged = (object_id: ObjectId, from: Zone | null, to: Zone): GameEvent => ({
+const zoneChanged = (object_id: ObjectId, from: Zone | null, to: Zone, entered_incarnation?: number): GameEvent => ({
   type: "ZoneChanged",
-  data: { object_id, from, to },
+  data: {
+    object_id, from, to,
+    ...(entered_incarnation !== undefined && { record: { entered_incarnation } }),
+  },
 });
 
 /** Casting `id` from its owner's hand: it goes to the stack, face up. */
 function cast(id: ObjectId, controller: number): GalleryBatch {
   return (state) => {
     move(state, id, "Stack");
-    return [{ type: "SpellCast", data: { card_id: id, controller, object_id: id } }, zoneChanged(id, "Hand", "Stack")];
+    return [
+      { type: "SpellCast", data: {
+        card_id: id, controller, object_id: id, cast_incarnation: state.objects[id].incarnation ?? 0,
+      } },
+      zoneChanged(id, "Hand", "Stack"),
+    ];
   };
 }
 
@@ -186,7 +196,8 @@ function moveAll(ids: ObjectId[], from: Zone, to: Zone, event?: (id: ObjectId) =
   return (state) =>
     ids.flatMap((id) => {
       move(state, id, to);
-      return event ? [zoneChanged(id, from, to), event(id)] : [zoneChanged(id, from, to)];
+      const entered = to === "Battlefield" ? state.objects[id].incarnation : undefined;
+      return event ? [zoneChanged(id, from, to, entered), event(id)] : [zoneChanged(id, from, to, entered)];
     });
 }
 
@@ -288,10 +299,14 @@ export const GALLERY_SCENARIOS: Record<string, GalleryScenario> = {
     title: "Play a land",
     description: "A Forest goes straight from hand to the battlefield.",
     batches: [
-      moveAll([FOREST_IN_HAND], "Hand", "Battlefield", (object_id) => ({
-        type: "LandPlayed",
-        data: { object_id, player_id: YOU, from_zone: "Hand" },
-      })),
+      (state) => {
+        const events = moveAll([FOREST_IN_HAND], "Hand", "Battlefield", (object_id) => ({
+          type: "LandPlayed",
+          data: { object_id, player_id: YOU, from_zone: "Hand" },
+        }))(state);
+        state.objects[FOREST_IN_HAND] = { ...state.objects[FOREST_IN_HAND], played_from_zone: "Hand" };
+        return events;
+      },
     ],
   },
   draw: {

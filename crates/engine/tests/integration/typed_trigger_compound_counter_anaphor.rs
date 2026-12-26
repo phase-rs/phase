@@ -24,6 +24,7 @@
 
 use engine::game::combat::AttackTarget;
 use engine::game::game_object::AttachTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{EffectKind, TargetRef};
 use engine::types::actions::GameAction;
@@ -40,7 +41,7 @@ const MJOLNIR_STORM_HAMMER: &str = "When Mjölnir enters, attach it to target le
 
 fn stun(state: &GameState, id: ObjectId) -> u32 {
     state.objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Stun)
         .copied()
         .unwrap_or(0)

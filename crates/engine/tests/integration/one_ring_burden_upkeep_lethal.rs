@@ -15,6 +15,7 @@
 //!   CR 104.2a — a player wins when all opponents have left the game.
 //!   CR 603.6a — enters-the-battlefield trigger reindex on battlefield entry.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::counter::CounterType;
@@ -66,7 +67,7 @@ fn setup(db: &engine::database::CardDatabase, burden: u32) -> (GameRunner, Objec
     // Reach-guard: the counter authority actually placed exactly `burden`.
     assert_eq!(
         runner.state().objects[&ring]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Generic("burden".to_string()))
             .copied()
             .unwrap_or(0),

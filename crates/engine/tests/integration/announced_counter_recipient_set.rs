@@ -25,6 +25,7 @@
 //! either card.
 
 use engine::game::combat::{build_declare_attackers_waiting_for, AttackTarget};
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::types::ability::{EffectKind, TargetRef};
@@ -80,7 +81,7 @@ fn drain_stack_collecting_events(runner: &mut GameRunner) -> Vec<GameEvent> {
 
 fn counters(runner: &GameRunner, id: ObjectId, kind: CounterType) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&kind)
         .copied()
         .unwrap_or(0)
@@ -552,7 +553,7 @@ fn chong_and_lily_mode_one_places_lore_on_each_declared_saga_only() {
         );
     }
     assert_eq!(
-        board.runner.state().objects[&board.chong].power,
+        board.runner.state().objects[&board.chong].power(Reader::Outside),
         Some(3),
         "mode two did not apply, so Chong's power must be unchanged"
     );
@@ -2062,7 +2063,10 @@ fn kenku_artificer_declared_artifact_becomes_the_creature() {
         "the declared artifact carries the three +1/+1 counters"
     );
     assert_eq!(
-        (declared.power, declared.toughness),
+        (
+            declared.power(Reader::Outside),
+            declared.toughness(Reader::Outside)
+        ),
         (Some(3), Some(3)),
         "base 0/0 plus three +1/+1 counters is 3/3"
     );
@@ -2243,7 +2247,7 @@ fn magitek_scythe_declined_attach_grants_nothing() {
         "CR 118.12: a declined gate installs no continuous effect"
     );
     assert_eq!(
-        live(&board.runner, c2).power,
+        live(&board.runner, c2).power(Reader::Outside),
         Some(2),
         "the creature is unchanged"
     );
@@ -2291,7 +2295,7 @@ fn neyith_if_you_do_that_creature_must_be_blocked_is_the_target() {
         "CR 608.2c + CR 509.1c: so does the must-be-blocked requirement"
     );
     assert_eq!(
-        live(&runner, c2).power,
+        live(&runner, c2).power(Reader::Outside),
         Some(4),
         "reach guard: the payment happened, so the declared creature's power doubled"
     );
@@ -2495,7 +2499,7 @@ fn rootwise_survivor_it_gains_haste_is_the_declared_land() {
         "reach guard: the counters were placed on the declared land"
     );
     assert_eq!(
-        (land.power, land.toughness),
+        (land.power(Reader::Outside), land.toughness(Reader::Outside)),
         (Some(3), Some(3)),
         "base 0/0 plus three +1/+1 counters is 3/3"
     );
@@ -2583,7 +2587,7 @@ fn legion_leadership_it_gains_first_strike_is_the_target() {
         "the spell card gains nothing"
     );
     assert_eq!(
-        live(&runner, fixtures.c1).power,
+        live(&runner, fixtures.c1).power(Reader::Outside),
         Some(4),
         "reach guard: the declared creature's power was doubled"
     );
@@ -2802,7 +2806,7 @@ fn cast_novel_nunchaku(mine_refuses: bool) -> NunchakuOutcome {
         attach_resolutions,
         fights,
         attached: live(&runner, nunchaku).attached_to.is_some(),
-        theirs_damage: live(&runner, theirs).damage_marked,
+        theirs_damage: live(&runner, theirs).damage_marked(Reader::Outside),
     }
 }
 
@@ -2884,7 +2888,7 @@ fn cast_novel_nunchaku_without_a_host() -> NunchakuOutcome {
         attach_resolutions,
         fights,
         attached: live(&runner, nunchaku).attached_to.is_some(),
-        theirs_damage: live(&runner, theirs).damage_marked,
+        theirs_damage: live(&runner, theirs).damage_marked(Reader::Outside),
     }
 }
 

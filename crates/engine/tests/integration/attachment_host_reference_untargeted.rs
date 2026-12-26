@@ -16,6 +16,7 @@
 
 use engine::game::combat::AttackTarget;
 use engine::game::game_object::AttachTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{AbilityDefinition, Effect, TargetChoiceTiming};
 use engine::types::actions::GameAction;
@@ -294,7 +295,8 @@ fn fatal_attraction_etb_damage_does_not_retrigger_ward() {
     );
     assert_eq!(d.ward_triggers(), 1, "ward triggers exactly once");
     assert_eq!(
-        s.objects[&host].damage_marked, 2,
+        s.objects[&host].damage_marked(Reader::Outside),
+        2,
         "the ETB deals 2 damage to the enchanted creature"
     );
 }
@@ -454,7 +456,7 @@ fn junk_jet_doubles_its_shrouded_equipped_creatures_power() {
         "reach: the artifact was sacrificed"
     );
     assert_eq!(
-        s.objects[&host].power,
+        s.objects[&host].power(Reader::Outside),
         Some(6),
         "the equipped creature's power doubled"
     );
@@ -950,7 +952,7 @@ fn ephara_s_enlightenment_bounced_in_response_still_counters_its_host() {
     assert_eq!(s.objects[&aura].zone, Zone::Hand, "reach: the Aura left");
     assert_eq!(
         s.objects[&host]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -1127,7 +1129,7 @@ fn krasis_incubation_returned_as_cost_counters_nothing() {
     );
     assert_eq!(
         runner.state().objects[&host]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -1248,7 +1250,7 @@ fn bind_the_monster_host_blinked_deals_nothing() {
         "reach: the ETB trigger is on the stack"
     );
     assert_eq!(
-        runner.state().objects[&host].power,
+        runner.state().objects[&host].power(Reader::Outside),
         Some(5),
         "reach: the host is 5/5 as the trigger waits"
     );
@@ -1265,7 +1267,7 @@ fn bind_the_monster_host_blinked_deals_nothing() {
     }
     let s = runner.state();
     assert_eq!(
-        s.objects[&host].power,
+        s.objects[&host].power(Reader::Outside),
         Some(2),
         "reach: the returned creature is a new 2/2"
     );
@@ -2306,7 +2308,7 @@ fn chained_etb(shape: ChainedEtb, fate: HostFate) -> EtbOutcome {
             .filter(|id| s.objects[id].is_token && s.objects[id].name == "Treasure")
             .count(),
         counters: s.objects[&host]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -2552,7 +2554,11 @@ fn p1_responds(runner: &mut GameRunner, spell: ObjectId, target: ObjectId) {
 }
 
 fn counter_count(state: &GameState, id: ObjectId, kind: &CounterType) -> u32 {
-    state.objects[&id].counters.get(kind).copied().unwrap_or(0)
+    state.objects[&id]
+        .counters(Reader::Outside)
+        .get(kind)
+        .copied()
+        .unwrap_or(0)
 }
 
 /// PAIRED POSITIVE CONTROL for
@@ -2595,7 +2601,7 @@ fn venarian_gold_etb_places_x_sleep_counters_on_a_live_host() {
         counter_count(s, host, &sleep),
         2,
         "X=2 puts two sleep counters on a live host: {:?}",
-        s.objects[&host].counters
+        s.objects[&host].counters(Reader::Outside)
     );
     assert!(s.objects[&host].tapped, "and taps it");
 }
@@ -2655,9 +2661,12 @@ fn venarian_gold_with_its_host_phased_out_puts_sleep_counters_on_nothing() {
     drive_until(&mut runner, gold, false, stack_settled);
     let s = runner.state();
     assert!(
-        s.objects[&gold].counters.values().all(|n| *n == 0),
+        s.objects[&gold]
+            .counters(Reader::Outside)
+            .values()
+            .all(|n| *n == 0),
         "the Aura gets no counters: {:?}",
-        s.objects[&gold].counters
+        s.objects[&gold].counters(Reader::Outside)
     );
     assert_eq!(counter_count(s, host, &sleep), 0, "no sleep counters");
     assert_eq!(
@@ -2704,9 +2713,12 @@ fn honest_work_taps_and_clears_a_host_given_hexproof_in_response() {
     let s = runner.state();
     assert!(s.objects[&host].tapped, "the enchanted creature is tapped");
     assert!(
-        s.objects[&host].counters.values().all(|n| *n == 0),
+        s.objects[&host]
+            .counters(Reader::Outside)
+            .values()
+            .all(|n| *n == 0),
         "all its counters are removed: {:?}",
-        s.objects[&host].counters
+        s.objects[&host].counters(Reader::Outside)
     );
 }
 
@@ -3068,7 +3080,11 @@ fn orcish_mine_damages_a_phased_out_lands_controller() {
     assert_eq!(runner.state().active_player, P0, "reach: P0's upkeep");
     for _ in 0..64 {
         let s = runner.state();
-        let ore_left = s.objects[&mine].counters.get(&ore).copied().unwrap_or(0);
+        let ore_left = s.objects[&mine]
+            .counters(Reader::Outside)
+            .get(&ore)
+            .copied()
+            .unwrap_or(0);
         if ore_left == 0
             && trigger_on_stack(s, mine)
             && matches!(s.waiting_for, WaitingFor::Priority { player } if player == P0)

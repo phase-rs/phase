@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { configure, act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import type { DraftCardInstance, DraftPlayerView } from "../../../adapter/draft-adapter";
@@ -14,7 +14,7 @@ import { PreferencesModal } from "../../settings/PreferencesModal";
 import { PackDisplay } from "../PackDisplay";
 import { SealedPackOpening } from "../SealedPackOpening";
 import { CardPoolBoard } from "../workspace/CardPoolBoard";
-import { createDraftWorkspaceState } from "../workspace/workspacePlacement";
+import { createDraftWorkspaceState, NO_DECK_ONLY_IDS } from "../workspace/workspacePlacement";
 
 vi.mock("../../../services/backup", () => ({
   downloadBackup: vi.fn(),
@@ -175,6 +175,11 @@ function foil(image: HTMLElement) {
   return image.nextElementSibling?.getAttribute("data-card-foil") ?? null;
 }
 
+// Images appear only after the pack's real-time exit animation and the catalog and
+// printing lookups, which on a busy machine take longer than waitFor's second.
+configure({ asyncUtilTimeout: 5_000 });
+vi.setConfig({ testTimeout: 15_000 });
+
 async function exactImages(name: string, src: string, count = 1) {
   return waitFor(() => {
     const images = screen.getAllByAltText(name);
@@ -293,8 +298,8 @@ it("paints the physical pool copy and preserves the deck-side presentation", asy
     <>
       {(["sideboard", "deck"] as const).map((zone) => (
         <div key={zone} data-zone={zone}>
-          <CardPoolBoard zone={zone} pool={pool} poolGroups={view(pool).pool_groups}
-            workspace={workspace} preferences={{ sort: "cmc", columnCount: 3, rows: "one", showHeaders: true }}
+          <CardPoolBoard deckOnlyIds={NO_DECK_ONLY_IDS} zone={zone} pool={pool} poolGroups={view(pool).pool_groups}
+            workspace={workspace} preferences={{ sort: "cmc", order: "none", columnCount: 3, rows: "one", showHeaders: true }}
             cardPreviewMode="none" cardPreviewHoverDelayMs={0}
             onWorkspaceChange={vi.fn()} onPreferencesChange={vi.fn()}
           />

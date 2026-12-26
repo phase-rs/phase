@@ -50,6 +50,7 @@
 //! the seam; the counter tail park above covers the class.
 
 use engine::game::effects::reveal_until;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{Effect, QuantityExpr, ResolvedAbility, TargetFilter, TypedFilter};
 use engine::types::actions::GameAction;
@@ -102,10 +103,10 @@ fn configure_kept_creature(state: &mut GameState, kept: ObjectId) {
     let obj = state.objects.get_mut(&kept).unwrap();
     obj.card_types.core_types = vec![CoreType::Creature];
     obj.base_card_types = obj.card_types.clone();
-    obj.power = Some(2);
-    obj.toughness = Some(2);
-    obj.base_power = Some(2);
-    obj.base_toughness = Some(2);
+    obj.set_power(Some(2));
+    obj.set_toughness(Some(2));
+    obj.set_copiable_base_power(Some(2));
+    obj.set_copiable_base_toughness(Some(2));
 }
 
 fn reveal_until_ability(source: ObjectId) -> ResolvedAbility {
@@ -221,7 +222,7 @@ fn plus_one_counters(state: &GameState, object: ObjectId) -> u32 {
         .objects
         .get(&object)
         .expect("the object is live")
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)

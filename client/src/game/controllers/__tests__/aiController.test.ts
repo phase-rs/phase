@@ -41,6 +41,7 @@ let storeState: {
     getAiActionProposal?: (difficulty: string, playerId: number) => Promise<AiActionProposal | null>;
     getAiTacticalActionProposal?: (difficulty: string, playerId: number) => Promise<AiActionProposal | null>;
     getSnapshot?: () => Promise<{ state: GameState }>;
+    getAiLoopKeyProposal?: (seats: readonly number[]) => Promise<AiActionProposal | null>;
   } | null;
   gameSessionGeneration: number;
   pendingUndoId: number | null;
@@ -167,6 +168,41 @@ describe("AI proposal controller", () => {
     await runOnce();
 
     // Revert-probe target: without the derived-bindings branch the parked
+    // local holder idles the controller and no proposal is requested.
+    expect(getAiActionProposal).toHaveBeenCalledWith("Medium", 1);
+    expect(dispatchAiActionProposal).toHaveBeenCalledTimes(1);
+    controller.dispose();
+  });
+
+  it("drives an AI teammate while the attack declaration is parked on the local representative (CR 805.10b)", async () => {
+    const attack = {
+      type: "DeclareAttackers",
+      data: { attacks: [], bands: [] },
+    } as unknown as GameAction;
+    const issued = proposal(attack);
+    const getAiActionProposal = vi.fn(async () => issued);
+    dispatchAiActionProposal.mockResolvedValue({ status: "applied" });
+    const parked = { type: "DeclareAttackers", data: { player: 0 } } as WaitingFor;
+    const state = buildGameState({
+      waiting_for: parked,
+      priority_player: 0,
+      stack: [],
+      derived: {
+        declare_attackers_decision_bindings: [
+          { semantic_owner: 0, authorized_actor: 0 },
+          { semantic_owner: 1, authorized_actor: 1 },
+        ],
+      },
+    });
+    storeState.gameState = state;
+    storeState.waitingFor = parked;
+    storeState.adapter = { getAiActionProposal };
+
+    const controller = createAIController({ seats: [{ playerId: 1, difficulty: "Medium" }] });
+    controller.start();
+    await runOnce();
+
+    // Revert-probe target: without the attack-bindings branch the parked
     // local holder idles the controller and no proposal is requested.
     expect(getAiActionProposal).toHaveBeenCalledWith("Medium", 1);
     expect(dispatchAiActionProposal).toHaveBeenCalledTimes(1);
@@ -903,5 +939,150 @@ describe("engine prompt fence and exact legacy fallback", () => {
     } finally {
       controller.dispose();
     }
+  });
+});
+
+describe("AI loop-recording key under Tournament", () => {
+  const RELEASE = { type: "SetLoopRecordingKey", data: { key: "Released" } } as GameAction;
+
+  function tournament(state: GameState, mode: "Tournament" | "Interactive" = "Tournament"): GameState {
+    return { ...state, loop_detection: { type: mode } } as GameState;
+  }
+
+  it("reports a due key before it looks for the seat's decision", async () => {
+    const calls: string[] = [];
+    const key = proposal(RELEASE);
+    const getAiLoopKeyProposal = vi
+      .fn<(seats: readonly number[]) => Promise<AiActionProposal | null>>()
+      .mockImplementationOnce(async () => {
+        calls.push("key-proposal");
+        return key;
+      })
+      .mockImplementation(async () => {
+        calls.push("key-null");
+        return null;
+      });
+    const getAiActionProposal = vi.fn(async () => {
+      calls.push("decision-proposal");
+      return proposal(PASS);
+    });
+    dispatchAiActionProposal.mockImplementation(async (sent) => {
+      calls.push(`dispatch:${sent.action.type}`);
+      return { status: "applied" };
+    });
+    storeState.gameState = tournament(priorityState());
+    storeState.adapter = { getAiActionProposal, getAiLoopKeyProposal };
+
+    const controller = createAIController({ seats: [{ playerId: 1, difficulty: "Medium" }] });
+    controller.start();
+    await runOnce();
+    await runOnce();
+
+    expect(calls.slice(0, 5)).toEqual([
+      "key-proposal",
+      "dispatch:SetLoopRecordingKey",
+      "key-null",
+      "decision-proposal",
+      "dispatch:PassPriority",
+    ]);
+    controller.dispose();
+  });
+
+  it("reports an AI seat's key while a human owns the decision", async () => {
+    const getAiLoopKeyProposal = vi
+      .fn<(seats: readonly number[]) => Promise<AiActionProposal | null>>()
+      .mockResolvedValueOnce(proposal(RELEASE))
+      .mockResolvedValue(null);
+    const getAiActionProposal = vi.fn(async () => proposal(PASS));
+    dispatchAiActionProposal.mockResolvedValue({ status: "applied" });
+    const human = buildGameState({
+      waiting_for: { type: "Priority", data: { player: 0 } } as WaitingFor,
+      priority_player: 0,
+      stack: [],
+    });
+    storeState.gameState = tournament(human);
+    storeState.waitingFor = human.waiting_for;
+    storeState.adapter = { getAiActionProposal, getAiLoopKeyProposal };
+
+    const controller = createAIController({ seats: [{ playerId: 1, difficulty: "Medium" }] });
+    controller.start();
+    await runOnce();
+
+    expect(getAiLoopKeyProposal).toHaveBeenCalledWith([1]);
+    expect(dispatchAiActionProposal).toHaveBeenCalledWith(proposal(RELEASE));
+    expect(getAiActionProposal).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it("recovers an engine the key check found lost instead of deciding on it", async () => {
+    const getAiLoopKeyProposal = vi.fn(async () => {
+      throw new AdapterError(AdapterErrorCode.STATE_LOST, "engine state lost", true);
+    });
+    const getAiActionProposal = vi.fn(async () => proposal(PASS));
+    storeState.gameState = tournament(priorityState());
+    storeState.adapter = { getAiActionProposal, getAiLoopKeyProposal };
+
+    const controller = createAIController({ seats: [{ playerId: 1, difficulty: "Medium" }] });
+    controller.start();
+    await runOnce();
+
+    expect(getAiLoopKeyProposal).toHaveBeenCalledOnce();
+    expect(attemptStateRehydrate).toHaveBeenCalledOnce();
+    expect(notifyEngineLost).toHaveBeenCalledWith("ai-loopKey");
+    expect(getAiActionProposal).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it("routes an engine panic in the key check to the panic recovery", async () => {
+    const panic = new AdapterError(AdapterErrorCode.ENGINE_PANIC, "engine panicked", false, "key check panic");
+    isEnginePanic.mockImplementation((error) => error === panic);
+    const getAiLoopKeyProposal = vi.fn(async () => {
+      throw panic;
+    });
+    const getAiActionProposal = vi.fn(async () => proposal(PASS));
+    storeState.gameState = tournament(priorityState());
+    storeState.adapter = { getAiActionProposal, getAiLoopKeyProposal };
+
+    const controller = createAIController({ seats: [{ playerId: 1, difficulty: "Medium" }] });
+    controller.start();
+    await runOnce();
+
+    expect(routePanic).toHaveBeenCalledExactlyOnceWith("ai-loopKey-panic", "key check panic");
+    expect(getAiActionProposal).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it("goes on to the seat's decision after a key check error that is not an engine loss", async () => {
+    const getAiLoopKeyProposal = vi.fn(async () => {
+      throw new Error("worker busy");
+    });
+    const getAiActionProposal = vi.fn(async () => proposal(PASS));
+    dispatchAiActionProposal.mockResolvedValue({ status: "applied" });
+    storeState.gameState = tournament(priorityState());
+    storeState.adapter = { getAiActionProposal, getAiLoopKeyProposal };
+
+    const controller = createAIController({ seats: [{ playerId: 1, difficulty: "Medium" }] });
+    controller.start();
+    await runOnce();
+
+    expect(attemptStateRehydrate).not.toHaveBeenCalled();
+    expect(getAiActionProposal).toHaveBeenCalledWith("Medium", 1);
+    controller.dispose();
+  });
+
+  it("asks for no key outside Tournament", async () => {
+    const getAiLoopKeyProposal = vi.fn(async () => proposal(RELEASE));
+    const getAiActionProposal = vi.fn(async () => proposal(PASS));
+    dispatchAiActionProposal.mockResolvedValue({ status: "applied" });
+    storeState.gameState = tournament(priorityState(), "Interactive");
+    storeState.adapter = { getAiActionProposal, getAiLoopKeyProposal };
+
+    const controller = createAIController({ seats: [{ playerId: 1, difficulty: "Medium" }] });
+    controller.start();
+    await runOnce();
+
+    expect(getAiLoopKeyProposal).not.toHaveBeenCalled();
+    expect(getAiActionProposal).toHaveBeenCalledWith("Medium", 1);
+    controller.dispose();
   });
 });

@@ -24,6 +24,7 @@
 use super::rules::{GameScenario, Phase, P0, P1};
 use engine::game::combat::AttackTarget;
 use engine::game::engine::{loop_entry_point_verdicts_for_tests, LoopEntryPointVerdicts};
+use engine::game::object_reads::Reader;
 use engine::game::scenario::GameRunner;
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
@@ -282,7 +283,7 @@ fn deal_combat_damage_and_hold_priority(runner: &mut GameRunner, viper: ObjectId
     }
     panic!(
         "combat damage never installed a delayed trigger (damage marked: {})",
-        runner.state().objects[&wall].damage_marked
+        runner.state().objects[&wall].damage_marked(Reader::Outside)
     );
 }
 

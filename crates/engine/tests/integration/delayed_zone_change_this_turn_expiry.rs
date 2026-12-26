@@ -36,6 +36,7 @@
 //! whether it died due to having 0 toughness or something else."
 
 use engine::game::game_object::BackFaceData;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -288,7 +289,7 @@ fn scintillating_encore_board() -> (GameRunner, ObjectId, ObjectId) {
     let mut runner = scenario.build();
     cast_at(&mut runner, encore, bears);
     assert_eq!(
-        runner.state().objects[&bears].power,
+        runner.state().objects[&bears].power(Reader::Outside),
         Some(4),
         "reach-guard: the perpetual +2/+0 must have resolved"
     );

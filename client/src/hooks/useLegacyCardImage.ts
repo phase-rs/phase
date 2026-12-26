@@ -19,6 +19,7 @@ import {
   resolveOracleIdSync,
   resolvePrintingImageUrl,
 } from "../services/scryfall.ts";
+import { ownTokenArt } from "../services/ownTokenArt.ts";
 import type { ImageSize, PrintingEntry, TokenSearchFilters } from "../services/scryfall.ts";
 import type { CardImageAsset } from "../services/scryfall.ts";
 import { applyChain } from "../services/artSelection.ts";
@@ -672,7 +673,6 @@ function imagePresentationKey(
   // stay language-neutral on purpose: which printing wins is a function of the
   // user's art preferences, not of their language.
   language: string,
-  repositoryRevision: string,
   sourcePrinting: SourcePrinting | undefined,
   explicitPrintingId: string,
   artChainKey: string,
@@ -694,7 +694,6 @@ function imagePresentationKey(
     filterKeywords,
     tokenImageRefKey,
     language,
-    repositoryRevision,
     sourcePrinting ? `${sourcePrinting.setCode.toLowerCase()}:${sourcePrinting.collectorNumber}` : "",
     explicitPrintingId,
     artChainKey,
@@ -744,12 +743,11 @@ function imageRequestKey(
     resolvedOracleId,
     resolvedFaceIndex,
     language,
-    repositoryRevision,
     sourcePrinting,
     explicitPrintingId,
     artChainKey,
     effectiveOffline,
-  )}|${artLocaleKey}|${invalidationGeneration}`;
+  )}|${repositoryRevision}|${artLocaleKey}|${invalidationGeneration}`;
 }
 
 function releaseCachedImageSrc(key: string): void {
@@ -815,6 +813,10 @@ async function acquireCachedImageSrc(
         keywords: filterKeywords
           ? decodeTokenFilterKeywords(filterKeywords)
           : undefined,
+      }).catch((error: unknown) => {
+        const own = ownTokenArt(cardName, filterPower, filterHasAbilities);
+        if (!own) throw error;
+        return own;
       });
       asset = remoteAsset(
         remoteSrc,
@@ -1022,7 +1024,6 @@ export function useCardImage(
     resolvedOracleId,
     resolvedFaceIndex,
     language,
-    repositoryRevision,
     stableSourcePrinting,
     explicitPrintingId,
     artChainKey,
@@ -1081,11 +1082,12 @@ export function useCardImage(
       setIsFlip(cachedPresentation.isFlip);
       setIsLoading(cachedPresentation.isLoading);
     } else {
-      setSrc(stablePresentationCache.get(presentationKey) ?? null);
+      const seed = stablePresentationCache.get(presentationKey) ?? null;
+      setSrc(seed);
       setSources([]);
       setSourceIndex(0);
-      setIsRotated(false);
-      setIsFlip(false);
+      setIsRotated(seed !== null && isCardImageRotatedSync(resolvedOracleId, cardName, resolvedFaceIndex));
+      setIsFlip(seed !== null && isCardImageFlipLayoutSync(resolvedOracleId, cardName));
       setIsLoading(true);
     }
 
@@ -1110,6 +1112,7 @@ export function useCardImage(
       setIsRotated(nextIsRotated);
       setIsFlip(nextIsFlip);
       setIsLoading(!settled);
+      if (settled && nextSrc === null) stablePresentationCache.delete(presentationKey);
       cacheStablePresentation(presentationKey, nextSrc);
       cacheResolvedPresentation(requestKey, {
         invalidationScope: resolvedOracleId,
@@ -1290,6 +1293,13 @@ export function useCardImage(
       ));
       const nextSources = viable.length > 0 ? viable : fallback;
       const installed = nextSources.some((source) => source.kind === "installed");
+      // Offline, no lookup runs, and our own picture ships with the app.
+      const own = !installed && effectiveOffline && isToken ? ownTokenArt(cardName, filterPower, filterHasAbilities) : null;
+      if (own && !failedSources.current.values.has(own)) {
+        const asset = remoteAsset(own, size, { faceIndex: resolvedFaceIndex, alias: cardName.toLowerCase() }, false);
+        publish([asset.source, ...fallback], asset);
+        return;
+      }
       const settled = installed || effectiveOffline || !canResolveRemotely;
       publish(nextSources, undefined, settled);
       if (installed && !isToken && !effectiveOffline) {
@@ -1454,7 +1464,7 @@ export function useCardImage(
   // intentionally keep one mounted component while scrubbing; gate the result
   // by request identity until the new generation's local or remote stage
   // publishes its own source. A new request for the same presentation can only
-  // be an invalidation (the card reloaded, a printings fetch); it falls through
+  // be an invalidation (the card reloaded, a printings fetch, a visual-pack revision); it falls through
   // to that presentation's last good art, so a surface showing art keeps it.
   if (stateRequestKey !== requestKey) {
     if (presentationChanged) {
@@ -1483,7 +1493,9 @@ export function useCardImage(
     }
     const presentationSeed = stablePresentationCache.get(presentationKey) ?? null;
     return {
-      src: presentationSeed, isLoading: true, isRotated: false, isFlip: false,
+      src: presentationSeed, isLoading: true,
+      isRotated: presentationSeed !== null && isCardImageRotatedSync(resolvedOracleId, cardName, resolvedFaceIndex),
+      isFlip: presentationSeed !== null && isCardImageFlipLayoutSync(resolvedOracleId, cardName),
       source: null, advanceFailedSource, reload: offeredReload, cardArtFailed,
     };
   }

@@ -40,6 +40,7 @@
 use engine::game::combat::AttackTarget;
 use engine::game::game_object::ExileSupplier;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zones::create_object;
 use engine::types::ability::{AbilityProvenance, Effect, TargetRef};
@@ -210,10 +211,10 @@ fn granted_exile_is_not_assimilated(exile_before_attack: bool) {
         bear.base_card_types = bear.card_types.clone();
         bear.mana_cost = cost(&[ManaCostShard::Green], 1);
         bear.base_mana_cost = bear.mana_cost.clone();
-        bear.power = Some(2);
-        bear.toughness = Some(2);
-        bear.base_power = Some(2);
-        bear.base_toughness = Some(2);
+        bear.set_power(Some(2));
+        bear.set_toughness(Some(2));
+        bear.set_copiable_base_power(Some(2));
+        bear.set_copiable_base_toughness(Some(2));
     }
 
     // CR 603.12: the Cauldron exiles the donor first, then the reflexive
@@ -253,7 +254,7 @@ fn granted_exile_is_not_assimilated(exile_before_attack: bool) {
     ));
     assert_eq!(
         runner.state().objects[&assessor]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&1)
     );
@@ -328,7 +329,12 @@ fn granted_exile_is_not_assimilated(exile_before_attack: bool) {
     let assimilated = &runner.state().objects[&etb_exile];
     assert_eq!(assimilated.zone, Zone::Battlefield);
     assert_eq!(assimilated.controller, P0);
-    assert_eq!(assimilated.counters.get(&CounterType::Plus1Plus1), Some(&1));
+    assert_eq!(
+        assimilated
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1),
+        Some(&1)
+    );
     assert_eq!(runner.state().objects[&granted_exile].zone, Zone::Exile);
     assert!(matches!(supplier, Some(ExileSupplier::Granted)));
 }
@@ -553,7 +559,7 @@ fn volrath_as_borg_cube_does_not_assimilate_a_card_exiled_by_another_copiable_se
     // and Volrath's own charge counters (not copied) make its Cube copy a creature.
     for id in [cube, volrath] {
         let obj = runner.state_mut().objects.get_mut(&id).unwrap();
-        obj.counters
+        obj.counters_mut(Reader::Outside)
             .insert(CounterType::Generic("charge".to_string()), 12);
     }
     runner

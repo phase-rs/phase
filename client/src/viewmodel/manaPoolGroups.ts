@@ -127,7 +127,21 @@ export function manaGroupTooltip(
   group: Pick<ManaPoolGroup, "restrictions" | "grants" | "special">,
 ): string | undefined {
   if (!group.special) return undefined;
-  const parts = group.restrictions.map((restriction) => {
+  // The two restrictions AND together, so together they mean abilities of that type's sources.
+  const ofTypeSources = group.restrictions.includes("OnlyForActivation")
+    ? group.restrictions.find(
+        (restriction): restriction is Extract<ManaRestriction, { OnlyForTypeSpellsOrAbilities: unknown }> =>
+          typeof restriction === "object" &&
+          "OnlyForTypeSpellsOrAbilities" in restriction &&
+          restriction.OnlyForTypeSpellsOrAbilities.ability === "OfSpellType",
+      )
+    : undefined;
+  const labelled = ofTypeSources
+    ? group.restrictions.filter(
+        (restriction) => restriction !== "OnlyForActivation" && restriction !== ofTypeSources,
+      )
+    : group.restrictions;
+  const parts = labelled.map((restriction) => {
     if (typeof restriction === "object" && "OnlyForTypeSpellsOrAbilities" in restriction) {
       const { ability, spell_type } = restriction.OnlyForTypeSpellsOrAbilities;
       if (ability === "AnyNonSpellPayment") {
@@ -138,6 +152,13 @@ export function manaGroupTooltip(
     }
     return translate(RESTRICTION_LABEL_KEYS[restrictionTag(restriction)]);
   });
+  if (ofTypeSources) {
+    parts.unshift(
+      translate("gamePage.manaRestrictions.onlyForActivationOfTypeSources", {
+        spellType: ofTypeSources.OnlyForTypeSpellsOrAbilities.spell_type,
+      }),
+    );
+  }
   for (const grant of group.grants) {
     parts.push(
       grant === "CantBeCountered"

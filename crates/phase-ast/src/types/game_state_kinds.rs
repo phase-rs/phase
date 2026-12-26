@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::ability::{Comparator, ObjectProperty, QuantityExpr, SharedQualityRelation, TargetRef};
+use super::card_type::CoreType;
 use super::identifiers::ObjectId;
 use super::keywords::{Keyword, KeywordKind};
 use super::player::PlayerId;
@@ -55,6 +56,11 @@ pub enum TargetSelectionConstraint {
         comparator: Comparator,
         value: QuantityExpr,
     },
+    /// CR 115.1 + CR 205.2a + CR 300.1 + CR 601.2c: The chosen object targets
+    /// must admit an injective assignment to distinct card types from the
+    /// listed categories (e.g. "up to one target nonland card of each card
+    /// type"). Multi-type cards may satisfy any one of their card types.
+    DistinctCardTypes { categories: Vec<CoreType> },
 }
 
 #[derive(Deserialize)]
@@ -77,6 +83,9 @@ enum TargetSelectionConstraintWire {
     TotalManaValue {
         comparator: Comparator,
         value: QuantityExpr,
+    },
+    DistinctCardTypes {
+        categories: Vec<CoreType>,
     },
 }
 
@@ -102,6 +111,9 @@ impl From<TargetSelectionConstraintWire> for TargetSelectionConstraint {
                 comparator,
                 value,
             },
+            TargetSelectionConstraintWire::DistinctCardTypes { categories } => {
+                Self::DistinctCardTypes { categories }
+            }
         }
     }
 }
@@ -753,5 +765,25 @@ mod tests {
             let decoded: TargetSelectionConstraint = serde_json::from_value(json).expect("decodes");
             assert_eq!(decoded, constraint);
         }
+    }
+
+    #[test]
+    fn distinct_card_types_target_constraint_round_trips() {
+        let constraint = TargetSelectionConstraint::DistinctCardTypes {
+            categories: vec![
+                CoreType::Artifact,
+                CoreType::Battle,
+                CoreType::Creature,
+                CoreType::Enchantment,
+                CoreType::Instant,
+                CoreType::Kindred,
+                CoreType::Planeswalker,
+                CoreType::Sorcery,
+            ],
+        };
+        let json = serde_json::to_value(&constraint).expect("encodes");
+        assert_eq!(json["type"], "DistinctCardTypes");
+        let decoded: TargetSelectionConstraint = serde_json::from_value(json).expect("decodes");
+        assert_eq!(decoded, constraint);
     }
 }

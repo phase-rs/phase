@@ -14,6 +14,7 @@
 //! Oracle text: mana cost {0}, so the cast needs no mana.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::players::linked_exile_cards_for_source;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::turns::start_next_turn;
@@ -129,7 +130,10 @@ fn attack_trigger_on_stack(runner: &GameRunner, source: ObjectId) -> bool {
 
 fn power_toughness(runner: &GameRunner, id: ObjectId) -> (Option<i32>, Option<i32>) {
     let object = &runner.state().objects[&id];
-    (object.power, object.toughness)
+    (
+        object.power(Reader::Outside),
+        object.toughness(Reader::Outside),
+    )
 }
 
 /// K1a. CR 118.8b + CR 601.2b: the printed line offers its optional cost.

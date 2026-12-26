@@ -21,6 +21,7 @@
 //! `gate_fails_and_the_independent_draw_still_resolves` (the condition is
 //! dropped → the Giant becomes 1/1).
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::parser::parse_oracle_text;
 use engine::types::ability::{
@@ -50,7 +51,7 @@ const P2: PlayerId = PlayerId(2);
 
 fn pt(runner: &GameRunner, id: ObjectId) -> (Option<i32>, Option<i32>) {
     let obj = &runner.state().objects[&id];
-    (obj.power, obj.toughness)
+    (obj.power(Reader::Outside), obj.toughness(Reader::Outside))
 }
 
 fn zone(runner: &GameRunner, id: ObjectId) -> Zone {

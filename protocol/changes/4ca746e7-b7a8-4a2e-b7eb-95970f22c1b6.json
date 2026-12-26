@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "DerivedViews gains mana_values, the engine-reported nonzero mana values (CR 202.3) of objects the viewer projection leaves face up, with the engine's existing gaps for battlefield Room doors, melded permanents, spells cast with disturb and aftermath cards. The client reads only this map for the card-choice/hand mana value sort and the Collect Evidence badge and total, so an older server or P2P peer that omits it sorts every card as 0 and leaves Collect Evidence's confirm disabled; full-game and P2P move in lockstep"
+}

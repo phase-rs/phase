@@ -3,6 +3,7 @@
 //! Production adapters consume this projection while the existing action UI
 //! remains the exposed authority until its separately reviewed cutover.
 
+use crate::game::object_reads::Reader;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
@@ -17,6 +18,8 @@ use crate::analysis::decision_template::{
     DecisionTemplate, IterationCount, PinnedDecision, Ranking, ReplayMode, TargetPin,
     TargetSchedule,
 };
+use crate::analysis::resource::PeriodObjects;
+use crate::game::ability_utils::DistributionCoverage;
 use crate::types::ability::{
     AggregateFunction, ChoiceType, ChooseFromZoneConstraint, Comparator, CounterCostSelection,
     DoorLockOp, EffectKind, LibraryPosition, ObjectProperty, SearchSelectionConstraint,
@@ -34,8 +37,8 @@ use crate::types::game_state::{
     ActionResult, AutoMayChoice, CastPaymentMode, CastingVariant, CombatDamageAssignmentMode,
     ConvokeMode, CounterCostChoice, CounterMoveChoice, CounterRemovalBudget,
     CounterRemovalResponse, GameState, ManaChoice, ManaChoiceContext, ManaChoicePrompt,
-    MayTriggerAutoChoiceScope, OutsideGameChoiceSource, PayCostKind, PileSide, PtDirection,
-    ShardChoice, ShardOptions, TargetEffectDetail, WaitingFor,
+    MayTriggerAutoChoiceScope, OutsideGameChoiceSource, PayCostKind, PendingCast, PileSide,
+    PtDirection, ShardChoice, ShardOptions, TargetEffectDetail, WaitingFor,
 };
 use crate::types::identifiers::ObjectId;
 use crate::types::interaction::{
@@ -53,13 +56,15 @@ use crate::types::interaction::{
     InteractionPreviewStatus, InteractionProgress, InteractionReasonCode,
     InteractionRelationConstraint, InteractionRelationSourceConstraint, InteractionResponse,
     InteractionResponseSpec, InteractionRoleCode, InteractionSessionId,
-    InteractionShortcutCountSpec, InteractionShortcutDecision, InteractionShortcutOutcome,
-    InteractionShortcutOutcomeKind, InteractionShortcutPin, InteractionShortcutPoint,
-    InteractionShortcutPointKind, InteractionShortcutPreview, InteractionShortcutPreviewEntry,
-    InteractionShortcutPreviewFamily, InteractionShortcutReply, InteractionShortcutResponseCode,
-    InteractionSlotKind, InteractionSubmission, InteractionSummaryCode, InteractionWaitingForCode,
-    InteractionWaitingForKind, InteractionZoneCode, SelectionConstraint, SimultaneousDecisionKind,
-    ViewerInteraction, MAX_INTERACTION_LIST_LEN, MAX_SHORTCUT_PREVIEW_ELEMENTS,
+    InteractionShortcutCountSpec, InteractionShortcutDecision, InteractionShortcutObjectChange,
+    InteractionShortcutObjectChangeKind, InteractionShortcutOutcome,
+    InteractionShortcutOutcomeKind, InteractionShortcutPeriod, InteractionShortcutPin,
+    InteractionShortcutPoint, InteractionShortcutPointKind, InteractionShortcutPreview,
+    InteractionShortcutPreviewEntry, InteractionShortcutPreviewFamily, InteractionShortcutReply,
+    InteractionShortcutResponseCode, InteractionSlotKind, InteractionSubmission,
+    InteractionSummaryCode, InteractionWaitingForCode, InteractionWaitingForKind,
+    InteractionZoneCode, SelectionConstraint, SimultaneousDecisionKind, ViewerInteraction,
+    MAX_INTERACTION_LIST_LEN, MAX_SHORTCUT_PREVIEW_ELEMENTS,
 };
 use crate::types::mana::{
     AbilityActivationScope, ManaColor, ManaCost, ManaPipId, ManaPool, ManaRestriction, ManaType,
@@ -157,7 +162,8 @@ enum HumanResponseModel {
     AmountAssignments,
     DamageAssignments,
     TriggerOrder,
-    CoinFlipSequence,
+    CoinKeepGroups,
+    DieIgnoreSequence,
     TargetSequence,
     CategorySelection,
     CombatRelations(CombatRelationAction),
@@ -173,6 +179,21 @@ enum HumanResponseModel {
     LoopShortcut,
 }
 
+/// CR 602.2b: a crew, saddle or station prompt that lists no creature can't be
+/// paid, so canceling is the only answer to it. A restored prompt gets here when
+/// split second (CR 702.61a) forbids the activation; see
+/// `engine::withdraw_prohibited_tap_payment_offer`. The response model and the
+/// selection projection both ask this, so what is published can be submitted.
+fn tap_payment_prompt_has_no_payers(waiting_for: &WaitingFor) -> bool {
+    matches!(
+        waiting_for,
+        WaitingFor::CrewVehicle { eligible_creatures, .. }
+        | WaitingFor::SaddleMount { eligible_creatures, .. }
+        | WaitingFor::StationTarget { eligible_creatures, .. }
+            if eligible_creatures.is_empty()
+    )
+}
+
 /// Exhaustive authority boundary for human responses. Only variants in
 /// `ExactCandidates` may consult the AI candidate generator; every family
 /// whose AI producer intentionally prunes its search space is either projected
@@ -180,13 +201,15 @@ enum HumanResponseModel {
 fn human_response_model(waiting_for: &WaitingFor, semantic_owner: PlayerId) -> HumanResponseModel {
     match waiting_for {
         WaitingFor::GameOver { .. } => HumanResponseModel::Terminal,
+        _ if tap_payment_prompt_has_no_payers(waiting_for) => {
+            HumanResponseModel::ExactCandidates(AuditedExactCandidates)
+        }
         WaitingFor::LibraryTopArrangement { .. } => HumanResponseModel::LibraryTopArrangement,
         WaitingFor::OrderTriggers { .. } => HumanResponseModel::TriggerOrder,
-        // CR 705.1 / CR 706.6: both are "pick exactly K of N" sequences; the
-        // materializer forks on the variant to produce the right action.
-        WaitingFor::CoinFlipKeepChoice { .. } | WaitingFor::DieKeepChoice { .. } => {
-            HumanResponseModel::CoinFlipSequence
-        }
+        // CR 705.1: keep one coin of each flip's set. CR 706.6: ignore exactly K of
+        // the tied-lowest rolls.
+        WaitingFor::CoinFlipKeepChoice { .. } => HumanResponseModel::CoinKeepGroups,
+        WaitingFor::DieKeepChoice { .. } => HumanResponseModel::DieIgnoreSequence,
         WaitingFor::ChooseXValue { .. } => {
             HumanResponseModel::NumberRange(NumberResponseAction::ChooseX)
         }
@@ -312,6 +335,7 @@ fn human_response_model(waiting_for: &WaitingFor, semantic_owner: PlayerId) -> H
         | WaitingFor::MeldPairChoice { .. }
         | WaitingFor::MeldAttackTargetChoice { .. }
         | WaitingFor::EntryAttackTargetChoice { .. }
+        | WaitingFor::EntryBlockingAttackerChoice { .. }
         | WaitingFor::MulliganDecision { .. }
         | WaitingFor::AssistChoosePlayer { .. }
         | WaitingFor::ExertChoice { .. }
@@ -403,6 +427,11 @@ fn human_response_model(waiting_for: &WaitingFor, semantic_owner: PlayerId) -> H
 fn classify_waiting_for(waiting_for: &WaitingFor) -> WaitingClassification {
     let (code, simultaneous, slot_kind) = match waiting_for {
         WaitingFor::GameOver { .. } => (InteractionWaitingForCode::Terminal, None, None),
+        _ if tap_payment_prompt_has_no_payers(waiting_for) => (
+            InteractionWaitingForCode::Choose,
+            None,
+            Some(InteractionSlotKind::Single),
+        ),
         WaitingFor::MulliganDecision { .. } => (
             InteractionWaitingForCode::Mulligan,
             Some(SimultaneousDecisionKind::Mulligan),
@@ -581,6 +610,7 @@ fn classify_waiting_for(waiting_for: &WaitingFor) -> WaitingClassification {
         | WaitingFor::MeldPairChoice { .. }
         | WaitingFor::MeldAttackTargetChoice { .. }
         | WaitingFor::EntryAttackTargetChoice { .. }
+        | WaitingFor::EntryBlockingAttackerChoice { .. }
         | WaitingFor::ChooseXValue { .. }
         | WaitingFor::UntapChoice { .. }
         | WaitingFor::ExertChoice { .. }
@@ -673,7 +703,6 @@ fn waiting_for_kind(waiting_for: &WaitingFor) -> InteractionWaitingForKind {
         simultaneous: classification.simultaneous,
         terminal: classification.slot_kind.is_none(),
         code: classification.code,
-        preferences_frozen: super::engine::shortcut_window_open(waiting_for),
     }
 }
 
@@ -717,6 +746,10 @@ fn semantic_slots(state: &GameState) -> Vec<(PlayerId, InteractionSlotKind)> {
         // special action when their team has priority. The priority window is
         // parked on the team's representative, but every living member needs
         // their own interaction slot so each teammate can submit.
+        // CR 805.10b: the combined attack declaration is likewise
+        // team-owned — derive its slots from the shared decision-owner
+        // authority so the ally is not published `can_submit: false`
+        // while the reducer accepts their submission.
         _ => {
             if let WaitingFor::Priority { player } = &state.waiting_for {
                 if super::topology::side_takes_shared_turn(state, *player) {
@@ -725,6 +758,12 @@ fn semantic_slots(state: &GameState) -> Vec<(PlayerId, InteractionSlotKind)> {
                         .map(|member| (member, slot_kind))
                         .collect();
                 }
+            }
+            if matches!(&state.waiting_for, WaitingFor::DeclareAttackers { .. }) {
+                return turn_control::decision_owners(state)
+                    .into_iter()
+                    .map(|owner| (owner, slot_kind))
+                    .collect();
             }
             state
                 .waiting_for
@@ -808,7 +847,15 @@ pub(crate) fn scry_prompt_id_for_viewer(
     let WaitingFor::ScryChoice { player, .. } = &state.waiting_for else {
         return None;
     };
-    if interaction_submitter_for_owner(state, *player) != viewer
+    single_prompt_id_for_viewer(state, *player, viewer)
+}
+
+pub(crate) fn single_prompt_id_for_viewer(
+    state: &GameState,
+    player: PlayerId,
+    viewer: PlayerId,
+) -> Option<InteractionId> {
+    if interaction_submitter_for_owner(state, player) != viewer
         || state
             .interaction_session_id
             .as_ref()
@@ -826,7 +873,17 @@ pub(crate) fn scry_prompt_id_for_viewer(
         .map(|slot| slot.interaction_id.clone())
 }
 
-fn increment_decimal(value: &str) -> Option<String> {
+/// A local game may be unbound. A bound prompt needs exactly the current
+/// slots and a usable occurrence, even when first-match lookup succeeds.
+pub(super) fn valid_single_prompt_binding(state: &GameState, id: Option<&InteractionId>) -> bool {
+    if state.interaction_session_id.is_none() {
+        return state.active_interaction_slots.is_empty();
+    }
+    slots_describe_current_decision(state, &state.active_interaction_slots)
+        && id.is_some_and(|id| !id.0.trim().is_empty() && id.0.len() <= MAX_INTERACTION_STRING_LEN)
+}
+
+pub(crate) fn increment_decimal(value: &str) -> Option<String> {
     if !interaction_serial_is_valid(value) {
         return None;
     }
@@ -958,6 +1015,44 @@ pub(crate) fn preserve_interaction_slots(
     debug_assert_interaction_consistency(state);
 }
 
+/// Whether `slots` bind exactly the decisions the state is waiting on now: one slot per
+/// (semantic owner, slot kind) the current wait names, and no other.
+fn slots_describe_current_decision(state: &GameState, slots: &[ActiveInteractionSlot]) -> bool {
+    let expected = semantic_slots(state);
+    expected.len() == slots.len()
+        && expected.iter().all(|(owner, kind)| {
+            slots
+                .iter()
+                .any(|slot| slot.semantic_owner == owner.0 && slot.slot_kind == *kind)
+        })
+}
+
+/// Whether an action classified `Preserve` really left the same decision open once the boundary
+/// settled: the slots it would keep still describe the current wait, and a declaration prompt
+/// (whose standing-preference installs are `Preserve`) is the very prompt it was. Terminal
+/// reconciliation can replace the wait (a pending loss ends the game, a seat leaves and the
+/// declaration moves to the next defender) without the auto-pass loop having advanced anything.
+pub(crate) fn preserved_decision_stands(
+    state: &GameState,
+    previous_waiting: &WaitingFor,
+    previous_slots: &[ActiveInteractionSlot],
+) -> bool {
+    // A state with no interaction session carries no slots at all (see
+    // `ensure_interaction_authority`): there are no ids to keep or to rotate, so the only way to
+    // tell the decision changed is the wait itself. A malformed session can mint nothing, and
+    // rebinding it fails, which would roll the settled boundary back; its preferences stay put.
+    match state.interaction_session_id.as_ref() {
+        None => return state.waiting_for == *previous_waiting,
+        Some(session) if !interaction_session_is_valid(session) => return true,
+        Some(_) => {}
+    }
+    slots_describe_current_decision(state, previous_slots)
+        && (!matches!(
+            previous_waiting,
+            WaitingFor::DeclareAttackers { .. } | WaitingFor::DeclareBlockers { .. }
+        ) || state.waiting_for == *previous_waiting)
+}
+
 /// Reconcile the current slots only after trusted code has explicitly bound a
 /// session. Legacy and pre-contract states remain safely unbound.
 pub(crate) fn ensure_interaction_authority(state: &mut GameState) {
@@ -973,15 +1068,7 @@ pub(crate) fn ensure_interaction_authority(state: &mut GameState) {
         state.active_interaction_slots.clear();
         return;
     }
-    let expected = semantic_slots(state);
-    let matches = expected.len() == state.active_interaction_slots.len()
-        && expected.iter().all(|(owner, kind)| {
-            state
-                .active_interaction_slots
-                .iter()
-                .any(|slot| slot.semantic_owner == owner.0 && slot.slot_kind == *kind)
-        });
-    if !matches {
+    if !slots_describe_current_decision(state, &state.active_interaction_slots) {
         let bound = bind_all_current_slots(state);
         debug_assert!(bound);
         debug_assert_interaction_consistency(state);
@@ -1001,10 +1088,12 @@ pub(crate) fn semantic_owner_for_actor(state: &GameState, actor: PlayerId) -> Op
 pub(crate) enum InteractionContinuity {
     /// A new decision: ids rebound; opens a new Priority window if it ends in one and published a
     /// decision (a private SetAutoPass that moves nothing publishes none even though it applied a
-    /// preference).
+    /// preference). Pass turn armed at a declaration prompt is `Preserve` instead (see
+    /// [`standing_preference_continuity`]).
     Fresh,
     /// Same Priority window, ids rotate (legal-action indices may move, CR 402.3 hand order):
-    /// rebound, no new window.
+    /// rebound, no new window. A declaration or coin keep prompt doesn't name hand positions, so
+    /// a hand reorder there is `Preserve` (see [`same_window_continuity`]).
     SameWindow,
     /// Same window, same ids: the open interaction stands.
     Preserve,
@@ -1027,10 +1116,10 @@ pub(crate) enum KindContinuity {
 /// ids rotate because exact-choice indices follow hand order, CR 402.3), plus the two
 /// debug-permission writes. The `UnAction` payloads (`SetEnabled` is an actor-scoped
 /// preference, `PerformTell` preserves, `TouchObject` outside Priority preserves) are
-/// classified by [`un_action_continuity`]. Not [`GameAction::is_submitter_scoped`], which asks
-/// whether an action may skip the seat check; every non-`Fresh` continuity implies it, and
-/// every [`GameAction::is_actor_scoped_preference`] action is non-`Fresh` (both pinned by
-/// `continuity_table_is_exhaustive_and_exact`).
+/// classified by [`un_action_continuity`]. `continuity_table_is_exhaustive_and_exact` checks
+/// that non-`Fresh` kind entries are [`GameAction::is_submitter_scoped`] and that
+/// [`GameAction::is_actor_scoped_preference`] actions have non-`Fresh` entries. Declaration
+/// context can preserve `SetAutoPass` from a `Fresh` entry while keeping the normal seat check.
 pub(crate) fn kind_continuity(kind: GameActionKind) -> KindContinuity {
     match kind {
         GameActionKind::CancelAutoPass
@@ -1040,6 +1129,7 @@ pub(crate) fn kind_continuity(kind: GameActionKind) -> KindContinuity {
         | GameActionKind::SetMayTriggerAutoChoice
         | GameActionKind::SetReplacementAutoChoice
         | GameActionKind::SetTriggerOrderTemplate
+        | GameActionKind::SetLoopRecordingKey
         | GameActionKind::GrantDebugPermission
         | GameActionKind::RevokeDebugPermission => KindContinuity::Preserve,
         // CR 402.3: hand order is the player's to rearrange; the window is the same but
@@ -1124,6 +1214,7 @@ pub(crate) fn kind_continuity(kind: GameActionKind) -> KindContinuity {
         | GameActionKind::RespondToSpliceOffer
         | GameActionKind::DecideOptionalEffectAndRemember
         | GameActionKind::PayUnlessCost
+        | GameActionKind::SayPhrase
         | GameActionKind::ChooseUnlessCostBranch
         | GameActionKind::ChooseActivationCostBranch
         | GameActionKind::PayCombatTax
@@ -1202,6 +1293,40 @@ fn un_action_continuity(state: &GameState, action: &UnAction) -> InteractionCont
     }
 }
 
+/// CR 402.3: a hand reorder rotates the ids where the decision's choices index into hand order
+/// (a Priority window's legal-action list, a discard choice). A declaration names objects and a
+/// coin keep choice names flipped coins, not hand positions, so the decision stands exactly as
+/// it was and keeps its ids: a partial answer staged against it (the declare-blockers draft, the
+/// coins picked so far) survives a reorder by either seat.
+fn same_window_continuity(waiting_for: &WaitingFor) -> InteractionContinuity {
+    match waiting_for {
+        WaitingFor::DeclareAttackers { .. }
+        | WaitingFor::DeclareBlockers { .. }
+        | WaitingFor::CoinFlipKeepChoice { .. } => InteractionContinuity::Preserve,
+        _ => InteractionContinuity::SameWindow,
+    }
+}
+
+/// CR 509.1 + CR 508.1: arming Pass turn while a declaration prompt is open installs a standing
+/// preference and, unless the install moves the game on, hands back the very same prompt: the
+/// declaration is still the player's to make. The decision then stands exactly as it was, so it
+/// keeps its ids and a partial answer staged against it survives. Everywhere else `SetAutoPass`
+/// is a new decision. This is the ingress reading only: the caller overrides it to `Fresh` when
+/// the auto-pass loop advanced the game or the settled state no longer holds the same decision
+/// ([`preserved_decision_stands`]).
+fn standing_preference_continuity(
+    waiting_for: &WaitingFor,
+    action: &GameAction,
+) -> InteractionContinuity {
+    match (action, waiting_for) {
+        (
+            GameAction::SetAutoPass { .. },
+            WaitingFor::DeclareAttackers { .. } | WaitingFor::DeclareBlockers { .. },
+        ) => InteractionContinuity::Preserve,
+        _ => InteractionContinuity::Fresh,
+    }
+}
+
 /// Classify an action's continuity through [`kind_continuity`] (exhaustive over every action
 /// kind) and, for `UnAction`, [`un_action_continuity`] (exhaustive over every payload).
 pub(crate) fn action_interaction_continuity(
@@ -1209,8 +1334,8 @@ pub(crate) fn action_interaction_continuity(
     action: &GameAction,
 ) -> InteractionContinuity {
     match kind_continuity(GameActionKind::from(action)) {
-        KindContinuity::Fresh => InteractionContinuity::Fresh,
-        KindContinuity::SameWindow => InteractionContinuity::SameWindow,
+        KindContinuity::Fresh => standing_preference_continuity(&state.waiting_for, action),
+        KindContinuity::SameWindow => same_window_continuity(&state.waiting_for),
         KindContinuity::Preserve => InteractionContinuity::Preserve,
         KindContinuity::ByPayload => {
             let GameAction::UnAction { action } = action else {
@@ -1367,43 +1492,30 @@ struct TriggerOrderProjection {
     count: usize,
 }
 
-/// The "pick exactly K distinct items out of N" presentation shape shared by
-/// CR 705.1 coin-flip keep choices and CR 706.6 die-roll ignore choices. The two
-/// rules differ in what a picked item MEANS — a flip kept vs. a roll ignored —
-/// which is resolved by the materializer's action type, not here.
+/// CR 705.1 + CR 614.1a: a Krark's Thumb keep choice, one coin of each flip's set.
+/// Candidates are the coins of every set in flip order.
 #[derive(Debug, Clone)]
-struct CoinFlipProjection {
-    candidate_count: usize,
-    /// How many choice-ids the client must submit. For `CoinFlipKeepChoice`
-    /// this is `keep_count` (CR 705.1 — flips KEPT); for `DieKeepChoice` it is
-    /// `ignore_count` (CR 706.6 — rolls IGNORED).
-    pick_count: usize,
-    /// CR 706.6: indices the player may legally pick. `None` = every index is
-    /// legal (coin flip). `Some(set)` = only these — for "ignore the lowest
-    /// roll", only the rolls tied for the lowest natural. Without this the
-    /// Sequence spec would not constrain submissions and a client could ignore a
-    /// non-lowest roll.
-    selectable_indices: Option<Vec<usize>>,
+struct CoinKeepProjection {
+    /// One group per set, exactly one coin each.
+    groups: Vec<InteractionGroupConstraint>,
+    candidates: Vec<CoinKeepCandidate>,
 }
 
-impl CoinFlipProjection {
-    /// The candidate indices, in presentation order, that the client may pick.
-    fn selectable(&self) -> Vec<usize> {
-        match &self.selectable_indices {
-            Some(indices) => indices.clone(),
-            None => (0..self.candidate_count).collect(),
-        }
-    }
+#[derive(Debug, Clone, Copy)]
+struct CoinKeepCandidate {
+    set: usize,
+    /// The coin's position in its set.
+    index: usize,
+}
 
-    /// The choice-id tag: CR 705.1 flips and CR 706.6 rolls mint distinct ids so
-    /// a stale id from one prompt cannot be replayed against the other.
-    fn tag(&self) -> char {
-        if self.selectable_indices.is_some() {
-            'd'
-        } else {
-            'f'
-        }
-    }
+/// CR 706.6: ignore exactly `pick_count` of the rolls in `selectable_indices`.
+#[derive(Debug, Clone)]
+struct DieIgnoreProjection {
+    pick_count: usize,
+    /// The indices the player may legally pick: for "ignore the lowest roll", only the
+    /// rolls tied for the lowest natural. Without this the Sequence spec would not
+    /// constrain submissions and a client could ignore a non-lowest roll.
+    selectable_indices: Vec<usize>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1434,21 +1546,20 @@ struct AssignmentCandidate {
 }
 
 #[derive(Debug, Clone, Copy)]
-enum AmountAssignmentAction {
+enum AmountAssignmentAction<'a> {
     BlockerDamage,
-    DistributeAmong,
+    DistributeAmong(DistributionCoverage<'a>),
     MoveCounters,
     RemoveCounters { optionality: AnswerOptionality },
 }
 
 #[derive(Debug, Clone)]
-struct AmountAssignmentProjection {
+struct AmountAssignmentProjection<'a> {
     candidates: Vec<AssignmentCandidate>,
     min_total: u32,
     max_total: u32,
     exact_total: Option<u32>,
-    require_all: bool,
-    action: AmountAssignmentAction,
+    action: AmountAssignmentAction<'a>,
 }
 
 #[derive(Debug, Clone)]
@@ -1617,7 +1728,7 @@ struct DeclaredSequence {
     segments: Vec<Vec<u32>>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 enum LoopShortcutCandidateValue {
     Target(TargetRef),
     ConvokeObject(ObjectId),
@@ -1649,8 +1760,9 @@ struct LoopShortcutProjection {
     per_cycle: Option<crate::analysis::resource::PeriodSignature>,
     points: Vec<LoopShortcutPointProjection>,
     candidates: Vec<LoopShortcutCandidateValue>,
-    /// The offer's `ShortcutDecisionSchema::suggested_declaration`, which every published count
-    /// and an empty-pin completion are stated from when present.
+    /// The offer's `ShortcutDecisionSchema::suggestion` — the declaration a `template: None`
+    /// declare resolves to — which every published count and an empty-pin completion are stated
+    /// from when present.
     suggestion: Option<crate::analysis::decision_template::DecisionTemplate>,
     /// The offer's `ShortcutDecisionSchema::leading_aims`.
     leading_aims: Vec<(crate::analysis::decision_template::DecisionSlot, PlayerId)>,
@@ -2081,6 +2193,7 @@ fn mana_route_projection(
 fn mana_group_projection(
     waiting_for: &WaitingFor,
     expected_action: ManaGroupAction,
+    external_pending: Option<&PendingCast>,
 ) -> Result<Option<ManaGroupProjection>, InteractionReasonCode> {
     let projection = match waiting_for {
         WaitingFor::PayManaAbilityMana {
@@ -2217,7 +2330,7 @@ fn mana_group_projection(
                     .collect(),
                 candidates,
                 max_batch: 1,
-                allow_cancel: true,
+                allow_cancel: waiting_for.allows_cancel_cast(external_pending),
                 source_id: Some(*spell_object),
             }
         }
@@ -2272,6 +2385,7 @@ fn mode_sequence_projection(
             modal.max_choices.min(indices.len())
         }
     } else if modal.allow_repeat_modes {
+        #[expect(clippy::disallowed_methods, reason = "printed pawprint weights")]
         let minimum_weight = indices
             .iter()
             .map(|index| modal.mode_pawprints[*index] as usize)
@@ -2592,7 +2706,12 @@ fn mana_payment_direct_actions(
         return Err(InteractionReasonCode::PayloadTooLarge);
     }
     actions.push(GameAction::PassPriority);
-    actions.push(GameAction::CancelCast);
+    if state
+        .waiting_for
+        .allows_cancel_cast(state.pending_cast.as_deref())
+    {
+        actions.push(GameAction::CancelCast);
+    }
     let mut undo_seen = HashSet::with_capacity(tapped_for_mana.len());
     actions.extend(
         tapped_for_mana
@@ -2721,6 +2840,7 @@ fn pool_pin_actions<'a>(
 fn direct_choice_projection(
     waiting_for: &WaitingFor,
     state: &GameState,
+    authoritative_state: &GameState,
     semantic_owner: PlayerId,
 ) -> Result<Option<DirectChoiceProjection>, InteractionReasonCode> {
     let actions = match waiting_for {
@@ -2795,6 +2915,7 @@ fn direct_choice_projection(
             ]
         }
         WaitingFor::RespondToPrecastCopyShortcut {
+            player,
             epoch,
             breakpoint_ids,
             ..
@@ -2804,18 +2925,26 @@ fn direct_choice_projection(
             {
                 return Err(InteractionReasonCode::PayloadTooLarge);
             }
+            // CR 732.2b: offer a Shorten only where the reducer accepts it (the same gate, asked on
+            // the authoritative state: the private route and the responder's real hand are not on
+            // a viewer-filtered copy). Only the responder's own opportunity is built from this, so
+            // the answer reaches no other seat.
+            let admitted = super::precast_copy_shortcut::admitted_shorten_breakpoints(
+                authoritative_state,
+                *player,
+                *epoch,
+                breakpoint_ids,
+            );
             std::iter::once(GameAction::PrecastCopyShortcut {
                 epoch: *epoch,
                 response: PrecastCopyShortcutResponse::Accept,
             })
             .chain(
-                breakpoint_ids
-                    .iter()
+                admitted
+                    .into_iter()
                     .map(|breakpoint_id| GameAction::PrecastCopyShortcut {
                         epoch: *epoch,
-                        response: PrecastCopyShortcutResponse::Shorten {
-                            breakpoint_id: *breakpoint_id,
-                        },
+                        response: PrecastCopyShortcutResponse::Shorten { breakpoint_id },
                     }),
             )
             .collect()
@@ -2941,7 +3070,7 @@ fn attack_target_ref(target: &AttackTarget) -> TargetRef {
 
 fn amount_assignment_projection(
     waiting_for: &WaitingFor,
-) -> Result<Option<AmountAssignmentProjection>, InteractionReasonCode> {
+) -> Result<Option<AmountAssignmentProjection<'_>>, InteractionReasonCode> {
     let projection = match waiting_for {
         WaitingFor::AssignBlockerDamage {
             total_damage,
@@ -2959,7 +3088,6 @@ fn amount_assignment_projection(
             min_total: *total_damage,
             max_total: *total_damage,
             exact_total: Some(*total_damage),
-            require_all: false,
             action: AmountAssignmentAction::BlockerDamage,
         },
         WaitingFor::DistributeAmong {
@@ -2967,26 +3095,32 @@ fn amount_assignment_projection(
             targets,
             scope,
             ..
-        } => AmountAssignmentProjection {
-            candidates: targets
-                .iter()
-                .cloned()
-                .map(|target| AssignmentCandidate {
-                    kind: AssignmentCandidateKind::Target(target),
-                    available: *total,
-                })
-                .collect(),
-            min_total: *total,
-            max_total: *total,
-            exact_total: Some(*total),
-            // CR 601.2d: every announced target receives at least one; CR 608.2d:
-            // a resolution-time division is among any number of the candidates.
-            require_all: match scope {
-                crate::types::game_state::DistributionScope::AnnouncedTargets => true,
-                crate::types::game_state::DistributionScope::ResolutionCandidates { .. } => false,
-            },
-            action: AmountAssignmentAction::DistributeAmong,
-        },
+        } => {
+            let coverage = DistributionCoverage::of(scope);
+            let candidates = match coverage {
+                DistributionCoverage::Occurrences(rows) => rows
+                    .iter()
+                    .map(|row| AssignmentCandidate {
+                        kind: AssignmentCandidateKind::Target(row.recipient.clone()),
+                        available: row.max,
+                    })
+                    .collect(),
+                DistributionCoverage::EveryRecipient | DistributionCoverage::AnySubset => targets
+                    .iter()
+                    .map(|target| AssignmentCandidate {
+                        kind: AssignmentCandidateKind::Target(target.clone()),
+                        available: *total,
+                    })
+                    .collect(),
+            };
+            AmountAssignmentProjection {
+                candidates,
+                min_total: *total,
+                max_total: *total,
+                exact_total: Some(*total),
+                action: AmountAssignmentAction::DistributeAmong(coverage),
+            }
+        }
         WaitingFor::MoveCountersDistribution {
             available,
             destinations,
@@ -3021,13 +3155,13 @@ fn amount_assignment_projection(
                 min_total: 0,
                 max_total,
                 exact_total: None,
-                require_all: false,
                 action: AmountAssignmentAction::MoveCounters,
             }
         }
         WaitingFor::RemoveCountersChoice {
             available,
             max_total,
+            min_total,
             optionality,
             ..
         } => {
@@ -3047,10 +3181,11 @@ fn amount_assignment_projection(
                         available: row.count,
                     })
                     .collect(),
-                min_total: 0,
+                // CR 608.2d: the prompt's published minimum, the same value the
+                // reducer enforces.
+                min_total: *min_total,
                 max_total: max_total.unwrap_or(available_total),
                 exact_total: None,
-                require_all: false,
                 action: AmountAssignmentAction::RemoveCounters {
                     optionality: *optionality,
                 },
@@ -3139,51 +3274,59 @@ fn trigger_order_projection(
     }))
 }
 
-fn coin_flip_projection(
+fn coin_keep_projection(
     waiting_for: &WaitingFor,
-) -> Result<Option<CoinFlipProjection>, InteractionReasonCode> {
-    let projection = match waiting_for {
-        // CR 705.1: keep K of N flips; every flip is a legal keep.
-        WaitingFor::CoinFlipKeepChoice {
-            results,
-            keep_count,
-            ..
-        } => {
-            if results.len() > MAX_INTERACTION_LIST_LEN || *keep_count > results.len() {
-                return Err(InteractionReasonCode::PayloadTooLarge);
-            }
-            CoinFlipProjection {
-                candidate_count: results.len(),
-                pick_count: *keep_count,
-                selectable_indices: None,
-            }
-        }
-        // CR 706.6: ignore K of N rolls, but only from the tied-lowest set the
-        // engine already narrowed — the client must not decide which roll is
-        // lowest.
-        WaitingFor::DieKeepChoice {
-            results,
-            ignorable_indices,
-            ignore_count,
-            ..
-        } => {
-            if results.len() > MAX_INTERACTION_LIST_LEN
-                || *ignore_count > ignorable_indices.len()
-                || ignorable_indices
-                    .iter()
-                    .any(|index| *index >= results.len())
-            {
-                return Err(InteractionReasonCode::PayloadTooLarge);
-            }
-            CoinFlipProjection {
-                candidate_count: results.len(),
-                pick_count: *ignore_count,
-                selectable_indices: Some(ignorable_indices.clone()),
-            }
-        }
-        _ => return Ok(None),
+) -> Result<Option<CoinKeepProjection>, InteractionReasonCode> {
+    let WaitingFor::CoinFlipKeepChoice { sets, .. } = waiting_for else {
+        return Ok(None);
     };
-    Ok(Some(projection))
+    if sets.iter().map(Vec::len).sum::<usize>() > MAX_INTERACTION_LIST_LEN {
+        return Err(InteractionReasonCode::PayloadTooLarge);
+    }
+    Ok(Some(CoinKeepProjection {
+        groups: (0..sets.len())
+            .map(|set| InteractionGroupConstraint {
+                group: set as u32,
+                min: 1,
+                max: 1,
+            })
+            .collect(),
+        candidates: sets
+            .iter()
+            .enumerate()
+            .flat_map(|(set, coins)| {
+                (0..coins.len()).map(move |index| CoinKeepCandidate { set, index })
+            })
+            .collect(),
+    }))
+}
+
+fn die_ignore_projection(
+    waiting_for: &WaitingFor,
+) -> Result<Option<DieIgnoreProjection>, InteractionReasonCode> {
+    // CR 706.6: ignore K of N rolls, but only from the tied-lowest set the engine
+    // already narrowed — the client must not decide which roll is lowest.
+    let WaitingFor::DieKeepChoice {
+        results,
+        ignorable_indices,
+        ignore_count,
+        ..
+    } = waiting_for
+    else {
+        return Ok(None);
+    };
+    if results.len() > MAX_INTERACTION_LIST_LEN
+        || *ignore_count > ignorable_indices.len()
+        || ignorable_indices
+            .iter()
+            .any(|index| *index >= results.len())
+    {
+        return Err(InteractionReasonCode::PayloadTooLarge);
+    }
+    Ok(Some(DieIgnoreProjection {
+        pick_count: *ignore_count,
+        selectable_indices: ignorable_indices.clone(),
+    }))
 }
 
 fn number_projection(waiting_for: &WaitingFor) -> Option<NumberProjection> {
@@ -3390,24 +3533,24 @@ fn shortcut_preview_counts(count: &InteractionShortcutCountSpec) -> Vec<u32> {
 }
 
 /// CR 732.2a + CR 601.2c: the allocation the offer's SUGGESTION states at `count` — its prefix
-/// over repetitions `1..=count`, segment by segment: segment `k` of the suggestion's `Piecewise`
-/// pin on the domain point's slot takes `min(count, start_{k+1}) - start_k` of them (none below),
-/// on the choice id of its seat, and a zero segment is dropped. `None` — the caller falls back to
-/// [`canonical_allocation`] — with no suggestion, no such pin, or a segment whose seat has no
-/// choice id on the point.
+/// over repetitions `1..=count`, segment by segment: step `k` of the suggestion's scheduled pin
+/// (`scheduled_announcements`) on the domain point's slot takes `min(count, start_{k+1}) - start_k`
+/// of them (none below), on the choice id of its subject among the point's `candidates`, and a
+/// zero segment is dropped. `None` — the caller falls back to [`canonical_allocation`] — with no
+/// suggestion, no such pin, a step whose subject has no choice id on the point, or a `Constant`
+/// pin whose allocation `basis` splits.
 ///
 /// Every count's prefix is admitted at that count: the departures that precede a landing inside
 /// the prefix are produced by the repetitions before it, which the prefix and the whole schedule
 /// share, so a prefix violating the aim conjunct would make the whole suggestion violate it.
 fn suggested_allocation(
     domain: &ShortcutAllocationDomain<'_>,
+    basis: &ShortcutPreviewBasis<'_>,
+    candidates: &[LoopShortcutCandidateValue],
     suggestion: Option<&crate::analysis::decision_template::DecisionTemplate>,
     count: u32,
 ) -> Option<Vec<AmountAssignment>> {
-    use crate::analysis::decision_template::{
-        AnnouncementSubject, PinnedDecision, TargetPin, TargetSchedule,
-    };
-    let seats = domain.seats.as_ref()?;
+    use crate::analysis::decision_template::{PinnedDecision, TargetPin, TargetSchedule};
     let pins = suggestion?
         .decisions
         .iter()
@@ -3417,32 +3560,30 @@ fn suggested_allocation(
             }
             _ => None,
         })?;
-    // The witness mints `Piecewise` alone; every other shape states no suggested split.
-    let segments = match pins.as_slice() {
-        [TargetPin::Scheduled(schedule)] => match schedule {
-            TargetSchedule::Piecewise(segments) => segments,
-            TargetSchedule::Constant(_) | TargetSchedule::RoundRobin(_) => return None,
-        },
+    let (schedule, (subjects, starts)) = match pins.as_slice() {
+        [TargetPin::Scheduled(schedule)] => (schedule, scheduled_announcements(schedule)?),
         [TargetPin::ByIdentity(_) | TargetPin::Player(_)] | [] | [_, _, ..] => return None,
     };
-    let mut allocation = Vec::with_capacity(segments.len());
-    for (k, (start, ranking)) in segments.iter().enumerate() {
-        let end = segments.get(k + 1).map_or(u32::MAX, |(next, _)| *next);
+    let mut allocation = Vec::with_capacity(subjects.len());
+    for (k, (start, subject)) in starts.iter().zip(&subjects).enumerate() {
+        let end = starts.get(k + 1).copied().unwrap_or(u32::MAX);
         let amount = count.min(end).saturating_sub(*start);
         if amount == 0 {
             continue;
         }
-        let seat = match ranking.head() {
-            AnnouncementSubject::Seat(seat) => seat,
-            AnnouncementSubject::Object(_) => return None,
-        };
-        let index = seats.iter().position(|candidate| candidate == seat)?;
+        let value = subject_candidate(subject)?;
+        let index = (domain.point.candidate_indices.iter())
+            .position(|&at| candidates.get(at) == Some(&value))?;
         allocation.push(AmountAssignment {
             choice_id: domain.ids.get(index)?.clone(),
             amount,
         });
     }
-    Some(allocation)
+    // CR 704.5a: a split charges every repetition to a constant's one seat, which can lose before
+    // the count ends, so a constant stands only where no split attributes the charge.
+    let constant_split = matches!(schedule, TargetSchedule::Constant(_))
+        && basis.victim_split(&allocation).is_some();
+    (!constant_split).then_some(allocation)
 }
 
 /// CR 732.2a + CR 601.2c: the even split of one element's `count` over the announced choices
@@ -3600,8 +3741,31 @@ impl VictimSplit {
     }
 }
 
-/// CR 601.2c: the announced-target point the allocation is stated over — the FIRST one in
-/// published order.
+/// The wire kind of a point whose answer is a list of targets, by the choice its slot names.
+fn targets_point_kind(
+    slot: &crate::analysis::decision_template::DecisionSlot,
+) -> InteractionShortcutPointKind {
+    use crate::analysis::decision_template::ChoicePoint;
+    match slot.point {
+        // CR 508.1b + CR 115.1: a defender is chosen, not targeted.
+        ChoicePoint::AttackTarget => InteractionShortcutPointKind::Defender,
+        ChoicePoint::AnnouncedTarget
+        | ChoicePoint::MayGate
+        | ChoicePoint::TriggerOrder
+        | ChoicePoint::TapCost
+        | ChoicePoint::ProliferateSet
+        | ChoicePoint::ResolutionSet
+        | ChoicePoint::ManaColor
+        | ChoicePoint::ConvokeTaps
+        | ChoicePoint::Mode
+        | ChoicePoint::UnlessBreak
+        | ChoicePoint::ReplacementOrder
+        | ChoicePoint::CleanupDiscard => InteractionShortcutPointKind::Targets,
+    }
+}
+
+/// CR 601.2c + CR 508.1b: the announced-target or defender point the allocation is stated over —
+/// the FIRST one in published order.
 ///
 /// "First" rather than "the": nothing forbids an offer publishing two `Targets` points, and
 /// a per-point allocation carrier is a separate design. A candidate-less first point is NOT
@@ -3615,10 +3779,12 @@ impl VictimSplit {
 fn allocation_point<'a>(
     points: impl IntoIterator<Item = &'a LoopShortcutPointProjection>,
 ) -> Option<(u32, &'a LoopShortcutPointProjection)> {
-    let (index, point) = points
-        .into_iter()
-        .enumerate()
-        .find(|(_, point)| point.kind == InteractionShortcutPointKind::Targets)?;
+    let (index, point) = points.into_iter().enumerate().find(|(_, point)| {
+        matches!(
+            point.kind,
+            InteractionShortcutPointKind::Targets | InteractionShortcutPointKind::Defender
+        )
+    })?;
     Some((u32::try_from(index).ok()?, point))
 }
 
@@ -3707,9 +3873,7 @@ fn shortcut_preview_basis<'a>(
     projection: &'a LoopShortcutProjection,
 ) -> Option<ShortcutPreviewBasis<'a>> {
     let signature = projection.per_cycle.as_ref()?;
-    let (crate::analysis::resource::PeriodSignature::EveryRepetition(periodic)
-    | crate::analysis::resource::PeriodSignature::OneRepetition(periodic)) = signature;
-    if shortcut_preview_entries(periodic, 1, None).is_empty() {
+    if shortcut_preview_entries(&signature.period, 1, None).is_empty() {
         return None;
     }
     let (group, ids, seats, charge, lead) =
@@ -3740,6 +3904,23 @@ fn shortcut_preview_basis<'a>(
     })
 }
 
+impl ShortcutPreviewBasis<'_> {
+    fn victim_split(&self, allocation: &[AmountAssignment]) -> Option<VictimSplit> {
+        self.charge
+            .as_ref()
+            .zip(self.seats.as_deref())
+            .and_then(|(charge, seats)| {
+                VictimSplit::new(charge, &self.ids, seats, allocation, self.lead)
+            })
+    }
+
+    /// CR 601.2c + CR 119.3: a declaration's magnitudes are this basis's only where a
+    /// `VictimSplit` attributes the period's charge over the allocation.
+    fn declared(&self, allocation: &[AmountAssignment]) -> Option<&Self> {
+        self.victim_split(allocation).map(|_| self)
+    }
+}
+
 /// CR 732.2a: one previewed element — the basis multiplied by `count`, re-attributed over the
 /// allocation this element states.
 ///
@@ -3757,17 +3938,13 @@ fn shortcut_preview_element(
     allocation: Vec<AmountAssignment>,
 ) -> InteractionShortcutPreview {
     let entries = basis
-        .map(|basis| match basis.signature {
-            crate::analysis::resource::PeriodSignature::EveryRepetition(periodic) => {
-                let split = basis.charge.as_ref().zip(basis.seats.as_deref()).and_then(
-                    |(charge, seats)| {
-                        VictimSplit::new(charge, &basis.ids, seats, &allocation, basis.lead)
-                    },
-                );
+        .map(|basis| match basis.signature.every_repetition() {
+            Some(periodic) => {
+                let split = basis.victim_split(&allocation);
                 shortcut_preview_entries(periodic, count, split.as_ref())
             }
             // The count's consequence is the take's replay, which nothing here performs.
-            crate::analysis::resource::PeriodSignature::OneRepetition(_) => Vec::new(),
+            None => Vec::new(),
         })
         .unwrap_or_default();
     InteractionShortcutPreview {
@@ -3799,7 +3976,13 @@ fn loop_shortcut_preview(
         .map(|count| {
             let allocation = shortcut_allocation_domain(interaction_id, projection)
                 .and_then(|domain| {
-                    suggested_allocation(&domain, projection.suggestion.as_ref(), count)
+                    suggested_allocation(
+                        &domain,
+                        &basis,
+                        &projection.candidates,
+                        projection.suggestion.as_ref(),
+                        count,
+                    )
                 })
                 .unwrap_or_else(|| canonical_allocation(&basis.ids, count));
             shortcut_preview_element(Some(&basis), count, allocation)
@@ -3870,7 +4053,7 @@ fn completed_shortcut_declaration(
     };
     // The offer publishes a sampled element list at all: without a basis it publishes none, and
     // there is no published split for a nothing-naming pin to defer to.
-    shortcut_preview_basis(interaction_id, projection)?;
+    let basis = shortcut_preview_basis(interaction_id, projection)?;
     let domain = shortcut_allocation_domain(interaction_id, projection)?;
     let sole_point = allocation_point(
         projection
@@ -3886,8 +4069,14 @@ fn completed_shortcut_declaration(
     if !pin.choice_ids.is_empty() || !pin.amounts.is_empty() {
         return None;
     }
-    let allocation = suggested_allocation(&domain, projection.suggestion.as_ref(), count)
-        .unwrap_or_else(|| canonical_allocation(&domain.ids, count));
+    let allocation = suggested_allocation(
+        &domain,
+        &basis,
+        &projection.candidates,
+        projection.suggestion.as_ref(),
+        count,
+    )
+    .unwrap_or_else(|| canonical_allocation(&domain.ids, count));
     if allocation.is_empty() {
         return None;
     }
@@ -3912,8 +4101,8 @@ fn completed_shortcut_declaration(
     })
 }
 
-/// CR 732.2a: the previewed element for the declaration this response states — the same
-/// arithmetic the published list carries, over the allocation the player authored.
+/// CR 732.2a: the previewed element for the declaration this response states — its partition,
+/// with magnitudes where `ShortcutPreviewBasis::declared` attributes them.
 ///
 /// CR 732.1b: the sequence is deliberately never performed, so this is `n x delta` and reaches
 /// no `GameState`.
@@ -3963,7 +4152,11 @@ fn declared_shortcut_preview(
     if amounts.is_empty() {
         return None;
     }
-    Some(shortcut_preview_element(Some(&basis), count, amounts))
+    Some(shortcut_preview_element(
+        basis.declared(&amounts),
+        count,
+        amounts,
+    ))
 }
 
 /// CR 400.7: a live object's identity is incarnation-keyed and names something to surface;
@@ -4076,17 +4269,26 @@ fn declared_targets_statement(
     };
     let values = subjects
         .iter()
-        .map(|subject| match subject {
-            // CR 115.10a vs CR 601.2c: the two seat classes are two legality questions, and this
-            // publishes neither. A seat surface states who was NAMED, never whether they are
-            // still a legal target.
-            AnnouncementSubject::Seat(seat) => {
-                Some(LoopShortcutCandidateValue::Target(TargetRef::Player(*seat)))
-            }
-            AnnouncementSubject::Object(source) => declared_object_candidate(source),
-        })
+        .map(subject_candidate)
         .collect::<Option<Vec<_>>>()?;
     Some((values, declared_segments(&starts, declared_count)?))
+}
+
+/// The candidate value an announcement subject names; `None` for a card identity naming no live
+/// object.
+fn subject_candidate(
+    subject: &crate::analysis::decision_template::AnnouncementSubject,
+) -> Option<LoopShortcutCandidateValue> {
+    use crate::analysis::decision_template::AnnouncementSubject;
+    match subject {
+        // CR 601.2c vs CR 508.1b + CR 115.1: a seat is a target or a chosen defender by the point
+        // its slot answers, and this publishes neither legality question. A seat surface states who
+        // was NAMED, never whether they are still a legal target or defender.
+        AnnouncementSubject::Seat(seat) => {
+            Some(LoopShortcutCandidateValue::Target(TargetRef::Player(*seat)))
+        }
+        AnnouncementSubject::Object(source) => declared_object_candidate(source),
+    }
 }
 
 /// CR 616.1: the replacement effects one order names, in the order the affected player applies
@@ -4181,7 +4383,7 @@ fn declared_shortcut_projection(waiting_for: &WaitingFor) -> Option<DeclaredSequ
                 published.push((
                     LoopShortcutPointProjection {
                         slot: slot.clone(),
-                        kind: InteractionShortcutPointKind::Targets,
+                        kind: targets_point_kind(slot),
                         min: 0,
                         max: 0,
                         unique: true,
@@ -4240,7 +4442,7 @@ fn declared_shortcut_projection(waiting_for: &WaitingFor) -> Option<DeclaredSequ
             PinnedDecision::ManaColor { .. } => {}
             // Its own doc records that the concrete creatures are re-bound LIVE each iteration
             // and no per-iteration creature is latched, so the pin states no answer to publish.
-            PinnedDecision::ConvokeTaps { .. } => {}
+            PinnedDecision::ConvokeTaps { .. } | PinnedDecision::CleanupDiscard { .. } => {}
             // CR 616.1 + CR 732.2b: the order a declaration names for a replacement prompt is
             // stated to every responder, chooser or not, once, at place 0.
             PinnedDecision::Order { slot, pos: 0 }
@@ -4302,8 +4504,7 @@ fn declared_shortcut_projection(waiting_for: &WaitingFor) -> Option<DeclaredSequ
 }
 
 /// CR 732.2a: the previewed element for the declaration a responder is being asked to accept —
-/// the same arithmetic the offer's published list carries, over the allocation the proposer
-/// declared.
+/// its partition, with magnitudes where `ShortcutPreviewBasis::declared` attributes them.
 ///
 /// CR 732.1b: the sequence is deliberately never performed, so this is `n x delta` and reaches
 /// no game state.
@@ -4349,52 +4550,10 @@ fn declared_sequence_preview(
         })
         .collect();
 
-    // CR 119.3: the period charges this announced slot's life to whoever the DECLARATION names.
-    //
-    // `victim_charge` refuses for FOUR reasons: no `victim_slot` entry for this point's slot; a
-    // life map naming zero or several losing seats; a losing seat the seats-in-hand do not name;
-    // and a per-period loss no negation can state. Only the THIRD is about this call site's
-    // narrower domain — `basis.seats` here is the declaration's announced subjects, a subset of
-    // the offer's candidate domain. On the other three the offer's own element refuses in
-    // exactly the same way, so both sides fold the period's seat keys.
-    //
-    // So re-ask the SAME landed rule over the life map's OWN KEYS. That domain satisfies the
-    // third conjunct by construction (the seat it tests is drawn from that very map), leaving the
-    // other three deciding — a charge it resolves that `basis.seats` does not name is a seat this
-    // declaration never announces. Folding it without a split would key the whole drain on the
-    // seat the period was MEASURED on, so state NO MAGNITUDE rather than one the responder would
-    // judge their accept-or-shorten answer on. The partition is published either way.
-    //
-    // The `basis.seats` wrapper covers the remaining case: a declaration whose announced subjects
-    // are OBJECTS has no seat domain at all, so nothing narrowed and the offer's own fold over
-    // the period's seat keys applies to it unchanged.
-    //
-    // The `per_cycle` conjunct re-reads a value `shortcut_preview_basis` already required, so it
-    // is `Some` on every basis that resolved; were it not, the zip would drop the magnitudes,
-    // which is the direction this guard already fails in.
     let basis = shortcut_preview_basis(interaction_id, &declared.projection);
-    let charge_escapes_declaration = basis
-        .as_ref()
-        .zip(
-            declared
-                .projection
-                .per_cycle
-                .as_ref()
-                .and_then(crate::analysis::resource::PeriodSignature::every_repetition),
-        )
-        .is_some_and(|(basis, periodic)| {
-            basis.seats.as_deref().is_some_and(|announced| {
-                let life_seats: Vec<PlayerId> = periodic.delta.life.keys().copied().collect();
-                victim_charge(periodic, domain.point, &life_seats)
-                    .is_some_and(|charge| !announced.contains(&charge.seat))
-            })
-        });
+    let declared_basis = basis.as_ref().and_then(|basis| basis.declared(&allocation));
     Some((
-        shortcut_preview_element(
-            basis.as_ref().filter(|_| !charge_escapes_declaration),
-            count,
-            allocation,
-        ),
+        shortcut_preview_element(declared_basis, count, allocation),
         domain.group,
     ))
 }
@@ -4408,16 +4567,13 @@ fn loop_shortcut_projection(
         schema,
         certificate,
         period,
+        declaration,
         ..
     } = waiting_for
     else {
         return Err(InteractionReasonCode::UnsupportedResponse);
     };
-    if schema.headroom == crate::analysis::decision_template::RepresentableHeadroom::Unmeasured
-        && certificate.per_cycle.is_none()
-        && period.is_empty()
-        && schema.iteration_count != crate::analysis::decision_template::IterationCount::WithoutEnd
-    {
+    if crate::analysis::loop_check::offer_proves_no_count(schema, certificate, period) {
         return Err(InteractionReasonCode::InvalidAuthorityState);
     }
     if schema.points.len() > MAX_INTERACTION_LIST_LEN {
@@ -4491,13 +4647,8 @@ fn loop_shortcut_projection(
         }
     };
     // CR 732.2a: carry the measured per-period signature forward so the picker's numbers can
-    // state their consequence instead of standing alone. It is published by
-    // `bounded_offer_tail`, for a recorded loss period, and by
-    // `counted_offer`, whose signature states one repetition and so no count's magnitude; every
-    // other mint carries `None`, as does every save written before the field existed. The other
-    // authority the magnitudes need — a FINITE count — is `count` above, and the two coincide by
-    // construction rather than by luck: each producer mints a `Fixed` VARIANT, which is what
-    // selects the finite arm.
+    // state their consequence instead of standing alone. The other authority the magnitudes
+    // need — a FINITE count — is `count` above.
     let per_cycle = certificate.per_cycle.clone();
     let mut candidates = Vec::new();
     let mut points = Vec::with_capacity(schema.points.len());
@@ -4526,7 +4677,7 @@ fn loop_shortcut_projection(
                         .map(LoopShortcutCandidateValue::Target),
                 );
                 (
-                    InteractionShortcutPointKind::Targets,
+                    targets_point_kind(&point.slot),
                     *min_targets,
                     *max_targets,
                     false,
@@ -4644,6 +4795,16 @@ fn loop_shortcut_projection(
                 }
                 (InteractionShortcutPointKind::Order, 0, 0, true, true, true)
             }
+            // CR 514.1 + CR 401.2: stated read-only, with no candidate, since its cards are
+            // chosen live.
+            DecisionPointKind::CleanupDiscard => (
+                InteractionShortcutPointKind::CleanupDiscard,
+                0,
+                0,
+                true,
+                false,
+                true,
+            ),
         };
         if candidates.len() > MAX_INTERACTION_LIST_LEN {
             return Err(InteractionReasonCode::PayloadTooLarge);
@@ -4665,10 +4826,75 @@ fn loop_shortcut_projection(
         per_cycle,
         points,
         candidates,
-        suggestion: schema.suggested_declaration.clone(),
+        suggestion: schema.suggestion(declaration.as_ref()).cloned(),
         leading_aims: schema.leading_aims.clone(),
         outcome,
     })
+}
+
+/// CR 732.2a: one repetition's net change — a signature stating every repetition gives its
+/// published count-1 element, else itself folded once; any other gives the repetition the
+/// statement's objects describe, folded once; `None` when neither states one.
+fn loop_shortcut_net_change(
+    projection: &LoopShortcutProjection,
+    objects: &PeriodObjects,
+    preview: &[InteractionShortcutPreview],
+) -> Option<Vec<InteractionShortcutPreviewEntry>> {
+    match projection.per_cycle.as_ref()?.every_repetition() {
+        Some(period) => Some(match preview.iter().find(|element| element.count == 1) {
+            Some(element) => element.entries.clone(),
+            None => shortcut_preview_entries(period, 1, None),
+        }),
+        None => (objects.delta.as_ref()).map(|delta| shortcut_preview_entries(delta, 1, None)),
+    }
+}
+
+/// CR 732.2a: the statement of one repetition, its objects minted from `filtered_state`, which
+/// skips any whose identity the viewer may not see; `None` when it states nothing or exceeds its
+/// own budget.
+fn loop_shortcut_period(
+    filtered_state: &GameState,
+    objects: &PeriodObjects,
+    entries: Option<Vec<InteractionShortcutPreviewEntry>>,
+) -> Option<InteractionShortcutPeriod> {
+    use crate::analysis::resource::ObjectChange;
+    let amount = |amount: i64| amount.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+    let changes: Vec<_> = (objects.changes.iter())
+        .filter_map(|changed| {
+            Some(InteractionShortcutObjectChange {
+                object: object_surface(
+                    filtered_state,
+                    changed.object,
+                    InteractionRoleCode::Changed,
+                )?,
+                change: match &changed.change {
+                    ObjectChange::DamageMarked { amount: marked } => {
+                        InteractionShortcutObjectChangeKind::DamageMarked {
+                            amount: amount(*marked),
+                        }
+                    }
+                    ObjectChange::Counters {
+                        counter_type,
+                        amount: moved,
+                    } => InteractionShortcutObjectChangeKind::Counters {
+                        counter_type: counter_type.as_str().into_owned(),
+                        amount: amount(*moved),
+                    },
+                    ObjectChange::Remade => InteractionShortcutObjectChangeKind::Remade,
+                },
+            })
+        })
+        .collect();
+    let sources: Vec<_> = (objects.sources.iter())
+        .filter_map(|&id| object_surface(filtered_state, id, InteractionRoleCode::Source))
+        .collect();
+    (entries.is_some() || !changes.is_empty() || !sources.is_empty())
+        .then_some(InteractionShortcutPeriod {
+            entries,
+            changes,
+            sources,
+        })
+        .filter(|period| bound_shortcut_period(period).is_ok())
 }
 
 /// The projection-layer code for a loop's classified outcome. Exhaustive, so a new `WinKind`
@@ -4958,7 +5184,10 @@ fn pay_cost_intent(kind: &PayCostKind) -> InteractionIntentCode {
         | PayCostKind::ExileAggregate { .. } => InteractionIntentCode::Exile,
         PayCostKind::UnattachFrom { .. } => InteractionIntentCode::Choose,
         PayCostKind::RemoveCounter { .. } => InteractionIntentCode::Pay,
-        PayCostKind::TapCreatures { .. } => InteractionIntentCode::Tap,
+        PayCostKind::TapCreatures { direction, .. } => match direction {
+            crate::types::ability::TapStateChange::Tap => InteractionIntentCode::Tap,
+            crate::types::ability::TapStateChange::Untap => InteractionIntentCode::Untap,
+        },
     }
 }
 
@@ -4971,6 +5200,9 @@ fn selection_projection(
     state: &GameState,
     semantic_owner: PlayerId,
 ) -> Result<Option<SelectionProjection>, InteractionReasonCode> {
+    if tap_payment_prompt_has_no_payers(waiting_for) {
+        return Ok(None);
+    }
     let candidate_count = match waiting_for {
         WaitingFor::OpeningHandBottomCards { .. } | WaitingFor::MulliganDecision { .. } => state
             .players
@@ -5163,6 +5395,7 @@ fn selection_projection(
             let constraint = match kind {
                 PayCostKind::TapCreatures {
                     mode: TapCreaturesSelectionMode::Aggregate(aggregate),
+                    ..
                 } => match aggregate.stat {
                     TapCreaturesAggregateStat::TotalPower => SelectionConstraint::Aggregate {
                         function: InteractionAggregateFunction::Sum,
@@ -5188,6 +5421,7 @@ fn selection_projection(
                 // already encoded in the bounds the registration site published.
                 PayCostKind::TapCreatures {
                     mode: TapCreaturesSelectionMode::Fixed | TapCreaturesSelectionMode::VariableX,
+                    ..
                 }
                 | PayCostKind::Discard
                 | PayCostKind::Reveal { shared_quality: _ }
@@ -5508,11 +5742,13 @@ fn selection_projection(
             count,
             source_id,
             up_to: true,
+            min_count,
             unless_filter: None,
             ..
         } => Some(SelectionProjection {
             object_ids: cards.clone(),
-            constraint: count_constraint(0, *count),
+            // An up-to discard ranges `min_count..=count`: 0 for "any number" (CR 107.1c), 1 for "one or more" (from the card text).
+            constraint: count_constraint(*min_count, *count),
             confirm: ConfirmSemantics::Explicit,
             intent: InteractionIntentCode::Choose,
             action: SelectionAction::SelectCards,
@@ -5630,6 +5866,7 @@ fn selection_projection(
         | WaitingFor::MeldPairChoice { .. }
         | WaitingFor::MeldAttackTargetChoice { .. }
         | WaitingFor::EntryAttackTargetChoice { .. }
+        | WaitingFor::EntryBlockingAttackerChoice { .. }
         | WaitingFor::ManaPayment { .. }
         | WaitingFor::ManaSourceSelection { .. }
         | WaitingFor::ManaAbilityManaPayment { .. }
@@ -5972,7 +6209,7 @@ fn object_surface(
         name: identity_visible.then(|| object.name.clone()),
         zone: Some(zone_code(object.zone)),
         controller: Some(object.controller.0),
-        power: object.power,
+        power: object.power(Reader::Outside),
         tapped: Some(object.tapped),
     })
 }
@@ -6113,6 +6350,8 @@ fn interaction_mana_spell_property(property: SpellProperty) -> InteractionManaSp
         SpellProperty::NotOwnedByCaster => InteractionManaSpellProperty::NotOwnedByCaster,
         SpellProperty::NoAbilities => InteractionManaSpellProperty::NoAbilities,
         SpellProperty::WithoutXInManaCost => InteractionManaSpellProperty::WithoutXInManaCost,
+        SpellProperty::Noncreature => InteractionManaSpellProperty::Noncreature,
+        SpellProperty::Kicked => InteractionManaSpellProperty::Kicked,
     }
 }
 
@@ -6564,7 +6803,10 @@ fn project_action_payload(
         | GameAction::RollPlanarDie
         | GameAction::CompanionToHand
         | GameAction::CancelAutoPass
-        | GameAction::PassParadigmOffer => {}
+        | GameAction::PassParadigmOffer
+        // The saying's payment identity and host stamps distinguish one
+        // observation from another, but carry no game object surface.
+        | GameAction::SayPhrase { .. } => {}
         GameAction::ChooseMeldPair { partner_id, .. } => {
             push_object_surface(surfaces, state, *partner_id, InteractionRoleCode::Partner)
         }
@@ -6574,7 +6816,22 @@ fn project_action_payload(
         // Each mana action is labelled through the same authority that will
         // execute it: `mana_sources::produced_mana_for_action` pairs each with
         // its own reducer's resolver (issue #6944, City of Brass).
-        GameAction::TapLandForMana { .. } | GameAction::ActivateManaSource { .. } => {
+        GameAction::TapLandForMana { payment_mode, .. } => {
+            push_produced_mana_surfaces(surfaces, state, action);
+            // The mode surface exists only to tell a costed land's Auto and
+            // Manual siblings apart. A land tap with no mana in its cost, or one
+            // paid automatically because its cost is not generic only (a filter
+            // land, Arena of Glory), gets no Manual sibling, so its lone choice
+            // carries no mode — the same predicate that withholds that sibling.
+            if !super::casting::rules_out_manual_mana_payment(state, action) {
+                push_value_surface(
+                    surfaces,
+                    InteractionRoleCode::PaymentMode,
+                    cast_payment_mode_code(*payment_mode),
+                );
+            }
+        }
+        GameAction::ActivateManaSource { .. } => {
             push_produced_mana_surfaces(surfaces, state, action)
         }
         GameAction::PlayLand { .. }
@@ -6736,8 +6993,12 @@ fn project_action_payload(
             }
         }
         GameAction::SelectCoinFlips { keep_indices } => {
-            for index in keep_indices {
-                push_value_surface(surfaces, InteractionRoleCode::CoinFlipIndex, index);
+            for (set, index) in keep_indices.iter().enumerate() {
+                push_value_surface(
+                    surfaces,
+                    SurfaceRole::indexed(InteractionRoleCode::CoinFlipIndex, set),
+                    index,
+                );
             }
         }
         // CR 706.6: the ignored roll indices. Reuses the flip-index role — the
@@ -6847,7 +7108,11 @@ fn project_action_payload(
                 )
             }
         }
-        GameAction::TurnFaceUp { x, .. } => push_value_surface(surfaces, InteractionRoleCode::X, x),
+        GameAction::TurnFaceUp { x, .. } => {
+            if let Some(x) = x {
+                push_value_surface(surfaces, InteractionRoleCode::X, x);
+            }
+        }
         GameAction::SubmitSideboard { main, sideboard } => {
             for card in main {
                 push_value_surface(
@@ -7132,7 +7397,8 @@ fn project_action_payload(
         | GameAction::SetMayTriggerAutoChoice { .. }
         | GameAction::SetReplacementAutoChoice { .. }
         | GameAction::UnAction { .. }
-        | GameAction::SetTriggerOrderTemplate { .. } => {}
+        | GameAction::SetTriggerOrderTemplate { .. }
+        | GameAction::SetLoopRecordingKey { .. } => {}
         GameAction::AssignCombatDamage {
             assignments,
             trample_damage,
@@ -7591,6 +7857,7 @@ fn action_code(action: &GameAction) -> InteractionActionCode {
             InteractionActionCode::DecideOptionalEffectAndRemember
         }
         GameAction::PayUnlessCost { .. } => InteractionActionCode::PayUnlessCost,
+        GameAction::SayPhrase { .. } => InteractionActionCode::SayPhrase,
         GameAction::ChooseUnlessCostBranch { .. } => InteractionActionCode::ChooseUnlessCostBranch,
         GameAction::ChooseActivationCostBranch { .. } => {
             InteractionActionCode::ChooseActivationCostBranch
@@ -7635,6 +7902,7 @@ fn action_code(action: &GameAction) -> InteractionActionCode {
         GameAction::SetTriggerOrderTemplate { .. } => {
             InteractionActionCode::SetTriggerOrderTemplate
         }
+        GameAction::SetLoopRecordingKey { .. } => InteractionActionCode::SetLoopRecordingKey,
         GameAction::AssignCombatDamage { .. } => InteractionActionCode::AssignCombatDamage,
         GameAction::AssignBlockerDamage { .. } => InteractionActionCode::AssignBlockerDamage,
         GameAction::DistributeAmong { .. } => InteractionActionCode::DistributeAmong,
@@ -7743,10 +8011,9 @@ fn actor_candidates(
     let manual_cast_candidates = candidates
         .iter()
         .filter_map(|candidate| {
-            // CR 605.3a: a mana ability with no mana in its cost has no payment to
-            // make by hand.
-            if super::casting::activates_mana_ability_without_mana_payment(state, &candidate.action)
-            {
+            // CR 605.3a: no Manual sibling for a mana ability with no mana in its
+            // cost, or for a land mana ability whose cost is not generic only.
+            if super::casting::rules_out_manual_mana_payment(state, &candidate.action) {
                 return None;
             }
             let mut manual = candidate.clone();
@@ -8115,29 +8382,59 @@ fn trigger_order_choices(
         .collect()
 }
 
-fn coin_flip_choices(
+/// Each coin names its set (the surface's `index`) and its position in it (`value`), as
+/// the submitted `SelectCoinFlips` does. The choice-id tag differs from the one CR 706.6
+/// rolls use, so a stale id from one prompt cannot be replayed against the other.
+fn coin_keep_choices(
     interaction_id: &InteractionId,
-    projection: &CoinFlipProjection,
+    projection: &CoinKeepProjection,
 ) -> Vec<InteractionChoice> {
-    let tag = projection.tag();
     projection
-        .selectable()
-        .into_iter()
-        .map(|index| InteractionChoice {
-            id: interaction_choice_id(interaction_id, tag, index),
-            surfaces: vec![
-                InteractionPresentationSurface::Summary {
-                    code: InteractionSummaryCode::Candidate,
-                },
-                InteractionPresentationSurface::Value {
-                    role: InteractionRoleCode::CoinFlipIndex,
-                    index: Some(index as u32),
-                    value: index.to_string(),
-                },
-            ],
-            status: InteractionChoiceStatus::Available,
+        .candidates
+        .iter()
+        .enumerate()
+        .map(|(position, coin)| {
+            pick_choice(
+                interaction_choice_id(interaction_id, 'f', position),
+                coin.set,
+                coin.index,
+            )
         })
         .collect()
+}
+
+fn die_ignore_choices(
+    interaction_id: &InteractionId,
+    projection: &DieIgnoreProjection,
+) -> Vec<InteractionChoice> {
+    projection
+        .selectable_indices
+        .iter()
+        .map(|&index| {
+            pick_choice(
+                interaction_choice_id(interaction_id, 'd', index),
+                index,
+                index,
+            )
+        })
+        .collect()
+}
+
+fn pick_choice(id: InteractionChoiceId, index: usize, value: usize) -> InteractionChoice {
+    InteractionChoice {
+        id,
+        surfaces: vec![
+            InteractionPresentationSurface::Summary {
+                code: InteractionSummaryCode::Candidate,
+            },
+            InteractionPresentationSurface::Value {
+                role: InteractionRoleCode::CoinFlipIndex,
+                index: Some(index as u32),
+                value: value.to_string(),
+            },
+        ],
+        status: InteractionChoiceStatus::Available,
+    }
 }
 
 fn target_sequence_choices(
@@ -8300,6 +8597,22 @@ fn combat_relation_constraints(
         .collect()
 }
 
+fn cancel_choice(interaction_id: &InteractionId) -> InteractionChoice {
+    InteractionChoice {
+        id: interaction_choice_id(interaction_id, 'e', 0),
+        surfaces: vec![
+            InteractionPresentationSurface::Summary {
+                code: InteractionSummaryCode::Cancel,
+            },
+            InteractionPresentationSurface::Action {
+                code: InteractionActionCode::CancelCast,
+                action_id: Some(interaction_action_id(&GameAction::CancelCast)),
+            },
+        ],
+        status: InteractionChoiceStatus::Available,
+    }
+}
+
 fn mana_group_choices(
     interaction_id: &InteractionId,
     projection: &ManaGroupProjection,
@@ -8346,19 +8659,7 @@ fn mana_group_choices(
         })
         .collect::<Vec<_>>();
     if projection.allow_cancel {
-        choices.push(InteractionChoice {
-            id: interaction_choice_id(interaction_id, 'e', 0),
-            surfaces: vec![
-                InteractionPresentationSurface::Summary {
-                    code: InteractionSummaryCode::Cancel,
-                },
-                InteractionPresentationSurface::Action {
-                    code: InteractionActionCode::CancelCast,
-                    action_id: Some(interaction_action_id(&GameAction::CancelCast)),
-                },
-            ],
-            status: InteractionChoiceStatus::Available,
-        });
+        choices.push(cancel_choice(interaction_id));
     }
     choices
 }
@@ -8398,19 +8699,7 @@ fn mode_sequence_choices(
         })
         .collect::<Vec<_>>();
     if projection.allow_cancel {
-        choices.push(InteractionChoice {
-            id: interaction_choice_id(interaction_id, 'e', 0),
-            surfaces: vec![
-                InteractionPresentationSurface::Summary {
-                    code: InteractionSummaryCode::Cancel,
-                },
-                InteractionPresentationSurface::Action {
-                    code: InteractionActionCode::CancelCast,
-                    action_id: Some(interaction_action_id(&GameAction::CancelCast)),
-                },
-            ],
-            status: InteractionChoiceStatus::Available,
-        });
+        choices.push(cancel_choice(interaction_id));
     }
     choices
 }
@@ -8528,25 +8817,33 @@ fn selection_power(
                 .copied()
                 .zip(contributions.iter().copied())
                 .collect();
-            selected
-                .iter()
-                .map(|object_id| contribution_by_id.get(object_id).copied().unwrap_or(0))
-                .sum()
+            // CR 702.122a + CR 702.171a: Crew N and Saddle N are paid by tapping
+            // creatures "with total power N or greater"; the selection's total is
+            // the sum of each tapped creature's captured contribution.
+            crate::game::arithmetic::sum_saturating_i32(
+                selected
+                    .iter()
+                    .map(|object_id| contribution_by_id.get(object_id).copied().unwrap_or(0)),
+            )
         }
-        WaitingFor::KeepWithinTotalPowerChoice { .. } => selected
-            .iter()
-            .filter_map(|object_id| filtered_state.objects.get(object_id))
-            .filter_map(|object| object.power)
-            .sum(),
+        WaitingFor::KeepWithinTotalPowerChoice { .. } => {
+            crate::game::arithmetic::sum_saturating_i32(
+                selected
+                    .iter()
+                    .filter_map(|object_id| filtered_state.objects.get(object_id))
+                    .filter_map(|object| object.power(Reader::Ability)),
+            )
+        }
         WaitingFor::WardSacrificeChoice { .. } => {
             super::sacrifice::selected_total_power(filtered_state, selected)
         }
-        _ => selected
-            .iter()
-            .filter_map(|object_id| filtered_state.objects.get(object_id))
-            .filter_map(|object| object.power)
-            .map(|power| power.max(0))
-            .sum(),
+        _ => crate::game::arithmetic::sum_saturating_i32(
+            selected
+                .iter()
+                .filter_map(|object_id| filtered_state.objects.get(object_id))
+                .filter_map(|object| object.power(Reader::Ability))
+                .map(|power| power.max(0)),
+        ),
     }
 }
 
@@ -8982,14 +9279,46 @@ fn opportunity_for_slot(
                 InteractionAvailability::InputRequired,
             )
         }
-        HumanResponseModel::CoinFlipSequence => {
-            let projection = match coin_flip_projection(&filtered_state.waiting_for) {
+        HumanResponseModel::CoinKeepGroups => {
+            let projection = match coin_keep_projection(&filtered_state.waiting_for) {
                 Ok(Some(projection)) => projection,
-                Ok(None) => unreachable!("coin-flip model requires coin-flip projection"),
+                Ok(None) => unreachable!("coin-keep model requires coin-keep projection"),
+                Err(_) => return payload_too_large_opportunity(&slot.interaction_id),
+            };
+            let required = projection.groups.len() as u32;
+            (
+                InteractionOpportunity {
+                    interaction_id: slot.interaction_id.clone(),
+                    response: InteractionOpportunityResponse::Schema {
+                        spec: InteractionResponseSpec::GroupedSequence {
+                            groups: projection.groups.clone(),
+                            unique: true,
+                            confirm: ConfirmSemantics::Explicit,
+                        },
+                        candidates: coin_keep_choices(&slot.interaction_id, &projection),
+                    },
+                    surfaces: vec![InteractionPresentationSurface::Summary {
+                        code: InteractionSummaryCode::Decision,
+                    }],
+                    progress: InteractionProgress {
+                        selected: 0,
+                        minimum: required,
+                        maximum: Some(required),
+                        aggregate: None,
+                        confirmable: required == 0,
+                    },
+                },
+                InteractionAvailability::InputRequired,
+            )
+        }
+        HumanResponseModel::DieIgnoreSequence => {
+            let projection = match die_ignore_projection(&filtered_state.waiting_for) {
+                Ok(Some(projection)) => projection,
+                Ok(None) => unreachable!("die-ignore model requires die-ignore projection"),
                 Err(_) => return payload_too_large_opportunity(&slot.interaction_id),
             };
             let pick_count = projection.pick_count as u32;
-            let selectable_count = projection.selectable().len();
+            let selectable_count = projection.selectable_indices.len();
             (
                 InteractionOpportunity {
                     interaction_id: slot.interaction_id.clone(),
@@ -9003,7 +9332,7 @@ fn opportunity_for_slot(
                             escape: None,
                             confirm: ConfirmSemantics::Explicit,
                         },
-                        candidates: coin_flip_choices(&slot.interaction_id, &projection),
+                        candidates: die_ignore_choices(&slot.interaction_id, &projection),
                     },
                     surfaces: vec![InteractionPresentationSurface::Summary {
                         code: InteractionSummaryCode::Decision,
@@ -9172,12 +9501,15 @@ fn opportunity_for_slot(
             )
         }
         HumanResponseModel::ManaGroups(expected_action) => {
-            let projection =
-                match mana_group_projection(&filtered_state.waiting_for, expected_action) {
-                    Ok(Some(projection)) => projection,
-                    Ok(None) => unreachable!("mana model requires mana projection"),
-                    Err(_) => return payload_too_large_opportunity(&slot.interaction_id),
-                };
+            let projection = match mana_group_projection(
+                &filtered_state.waiting_for,
+                expected_action,
+                filtered_state.pending_cast.as_deref(),
+            ) {
+                Ok(Some(projection)) => projection,
+                Ok(None) => unreachable!("mana model requires mana projection"),
+                Err(_) => return payload_too_large_opportunity(&slot.interaction_id),
+            };
             let required = projection.groups.iter().map(|group| group.min).sum();
             let escape = projection
                 .allow_cancel
@@ -9411,6 +9743,7 @@ fn opportunity_for_slot(
             let projection = match direct_choice_projection(
                 &filtered_state.waiting_for,
                 filtered_state,
+                authoritative_state,
                 semantic_owner,
             ) {
                 Ok(Some(projection)) => projection,
@@ -9530,7 +9863,12 @@ fn opportunity_for_slot(
                             max: projection.max,
                             confirm: ConfirmSemantics::Explicit,
                         },
-                        candidates: Vec::new(),
+                        candidates: filtered_state
+                            .waiting_for
+                            .is_turn_face_up_announcement()
+                            .then(|| cancel_choice(&slot.interaction_id))
+                            .into_iter()
+                            .collect(),
                     },
                     surfaces: vec![
                         InteractionPresentationSurface::Summary {
@@ -9572,12 +9910,23 @@ fn opportunity_for_slot(
                     );
                 }
             };
+            // CR 732.2a: the viewer's state carries no statement, so it is read from the offer.
+            let WaitingFor::LoopShortcut { certificate, .. } = &authoritative_state.waiting_for
+            else {
+                unreachable!("loop-shortcut model matched the wrong authoritative waiting state")
+            };
+            let objects = &certificate.period_objects;
             let candidates =
                 loop_shortcut_choices(&slot.interaction_id, &projection, filtered_state);
             let points = loop_shortcut_points(&slot.interaction_id, &projection);
             // AFTER the point projection, deliberately: the allocation speaks the very
             // choice ids that loop runs over.
             let preview = loop_shortcut_preview(&slot.interaction_id, &projection);
+            let period = loop_shortcut_period(
+                filtered_state,
+                objects,
+                loop_shortcut_net_change(&projection, objects, &preview),
+            );
             let pin_minimum = projection
                 .points
                 .iter()
@@ -9600,6 +9949,7 @@ fn opportunity_for_slot(
                             allow_decline: true,
                             preview,
                             outcome: projection.outcome,
+                            period,
                             confirm: ConfirmSemantics::Explicit,
                         },
                         candidates,
@@ -9918,6 +10268,7 @@ pub fn derive_viewer_interaction(
                 auto_pass_recommended: false,
                 pass_turn_response_to: None,
                 pass_turn_cancel_seats: pass_turn_cancel_seats.clone(),
+                interaction_ids: Vec::new(),
                 opportunities: Vec::new(),
                 attachment_fans: BTreeMap::new(),
                 attachment_views: BTreeMap::new(),
@@ -9931,7 +10282,16 @@ pub fn derive_viewer_interaction(
     if !can_submit {
         return finalize_viewer_interaction(
             ViewerInteraction {
-                waiting_for_kind: kind,
+                // CR 708.5: a turn-up announcement is private, so its kind is too.
+                // Derived from the authoritative wait: a caller may pass it as the filtered one.
+                waiting_for_kind: match &authoritative_state.waiting_for {
+                    wait @ WaitingFor::PayAmountChoice { player, .. }
+                        if wait.is_turn_face_up_announcement() =>
+                    {
+                        waiting_for_kind(&WaitingFor::Priority { player: *player })
+                    }
+                    _ => kind,
+                },
                 authorized_submitters: authorized_submitters
                     .into_iter()
                     .map(|player| player.0)
@@ -9940,6 +10300,7 @@ pub fn derive_viewer_interaction(
                 auto_pass_recommended: false,
                 pass_turn_response_to: None,
                 pass_turn_cancel_seats: pass_turn_cancel_seats.clone(),
+                interaction_ids: Vec::new(),
                 opportunities: Vec::new(),
                 attachment_fans: BTreeMap::new(),
                 attachment_views: BTreeMap::new(),
@@ -9964,6 +10325,7 @@ pub fn derive_viewer_interaction(
                 auto_pass_recommended: false,
                 pass_turn_response_to: None,
                 pass_turn_cancel_seats: pass_turn_cancel_seats.clone(),
+                interaction_ids: Vec::new(),
                 opportunities: Vec::new(),
                 attachment_fans: BTreeMap::new(),
                 attachment_views: BTreeMap::new(),
@@ -9986,6 +10348,7 @@ pub fn derive_viewer_interaction(
                 auto_pass_recommended: false,
                 pass_turn_response_to: None,
                 pass_turn_cancel_seats: pass_turn_cancel_seats.clone(),
+                interaction_ids: Vec::new(),
                 opportunities: Vec::new(),
                 attachment_fans: BTreeMap::new(),
                 attachment_views: BTreeMap::new(),
@@ -10017,6 +10380,7 @@ pub fn derive_viewer_interaction(
                 auto_pass_recommended: false,
                 pass_turn_response_to: None,
                 pass_turn_cancel_seats: pass_turn_cancel_seats.clone(),
+                interaction_ids: Vec::new(),
                 opportunities: Vec::new(),
                 attachment_fans: BTreeMap::new(),
                 attachment_views: BTreeMap::new(),
@@ -10027,6 +10391,12 @@ pub fn derive_viewer_interaction(
             attachment_views.clone(),
         );
     }
+    // The decision's own identity travels outside the bounded opportunity list, so the
+    // aggregate budget in `finalize_viewer_interaction` cannot take it away.
+    let interaction_ids: Vec<InteractionId> = slots
+        .iter()
+        .map(|slot| slot.interaction_id.clone())
+        .collect();
     let mut opportunities = Vec::with_capacity(slots.len());
     let mut attachment_fans = BTreeMap::new();
     let mut first_progress = None;
@@ -10091,6 +10461,7 @@ pub fn derive_viewer_interaction(
             auto_pass_recommended,
             pass_turn_response_to: pass_turn_response_to.map(|id| id.0),
             pass_turn_cancel_seats,
+            interaction_ids,
             opportunities,
             attachment_fans,
             attachment_views: BTreeMap::new(),
@@ -10103,7 +10474,8 @@ pub fn derive_viewer_interaction(
 /// The single exit of [`derive_viewer_interaction`]: every projection the engine
 /// hands outward — terminal, unauthorized, unbound-authority, invalid-serial,
 /// oversized-slot and the derived one alike — leaves through here, so one
-/// aggregate budget governs the whole payload. Membership is built before the
+/// aggregate budget governs the whole payload but a shortcut's statement, which
+/// `bound_shortcut_period` bounds alone. Membership is built before the
 /// authorization and session gates, so an early return carries just as much of
 /// it as the derived path does; charging it only on the derived path would leave
 /// the other five able to serialize an unbounded attachment tree.
@@ -10216,7 +10588,8 @@ fn attachment_fans_for_slot(
         | HumanResponseModel::AmountAssignments
         | HumanResponseModel::DamageAssignments
         | HumanResponseModel::TriggerOrder
-        | HumanResponseModel::CoinFlipSequence
+        | HumanResponseModel::CoinKeepGroups
+        | HumanResponseModel::DieIgnoreSequence
         | HumanResponseModel::CategorySelection
         | HumanResponseModel::CombatRelations(_)
         | HumanResponseModel::ManaGroups(_)
@@ -10638,6 +11011,31 @@ fn bound_outbound_choices(
     Ok(())
 }
 
+/// A shortcut's repetition statement is display-only, so it is charged to a budget of its own and
+/// can never crowd out the count and pins it accompanies.
+fn bound_shortcut_period(period: &InteractionShortcutPeriod) -> Result<(), InteractionReasonCode> {
+    let budget = &mut OutboundBudget::default();
+    if let Some(entries) = &period.entries {
+        budget.list(entries.len())?;
+    }
+    budget.list(period.changes.len())?;
+    for changed in &period.changes {
+        bound_outbound_surface(&changed.object, budget)?;
+        match &changed.change {
+            InteractionShortcutObjectChangeKind::Counters { counter_type, .. } => {
+                budget.string(counter_type)?;
+            }
+            InteractionShortcutObjectChangeKind::DamageMarked { .. }
+            | InteractionShortcutObjectChangeKind::Remade => {}
+        }
+    }
+    budget.list(period.sources.len())?;
+    for source in &period.sources {
+        bound_outbound_surface(source, budget)?;
+    }
+    Ok(())
+}
+
 fn bound_outbound_spec(
     spec: &InteractionResponseSpec,
     budget: &mut OutboundBudget,
@@ -10673,7 +11071,10 @@ fn bound_outbound_spec(
             }
         }
         InteractionResponseSpec::Shortcut {
-            points, preview, ..
+            points,
+            preview,
+            period,
+            ..
         } => {
             budget.list(points.len())?;
             for point in points {
@@ -10689,6 +11090,9 @@ fn bound_outbound_spec(
             for element in preview {
                 budget.list(element.entries.len())?;
                 budget.list(element.allocation.len())?;
+            }
+            if let Some(period) = period {
+                bound_shortcut_period(period)?;
             }
         }
         // CR 732.2b: the responder's copy of the declaration is the same shape of outbound list
@@ -10989,81 +11393,89 @@ fn materialize_trigger_order_response(
     ))
 }
 
-/// Resolve submitted choice-ids back to candidate indices, shared by the CR
-/// 705.1 keep and CR 706.6 ignore materializers.
-///
-/// Ids are matched only against `projection.selectable()`, so a die-roll
-/// submission naming a roll that is not tied for the lowest yields
-/// `UnknownChoice` rather than being silently accepted, and the per-rule tag
-/// makes a coin-flip id unusable on a die prompt.
-fn resolve_pick_indices(
+/// CR 705.1 + CR 614.1a: materialize a Krark's Thumb keep choice: exactly one coin of
+/// each set, in any submission order.
+fn materialize_coin_keep_response(
     interaction_id: &InteractionId,
-    projection: &CoinFlipProjection,
+    projection: &CoinKeepProjection,
     response: &InteractionResponse,
-) -> Result<Vec<usize>, InteractionReasonCode> {
+) -> Result<(GameAction, InteractionProgress), InteractionReasonCode> {
+    let InteractionResponse::Sequence { choice_ids } = response else {
+        return Err(InteractionReasonCode::MalformedResponse);
+    };
+    if choice_ids.len() != projection.groups.len() {
+        return Err(InteractionReasonCode::ConstraintUnsatisfied);
+    }
+    // Indexed once: a batch may hold thousands of coins.
+    let coins: HashMap<InteractionChoiceId, CoinKeepCandidate> = projection
+        .candidates
+        .iter()
+        .enumerate()
+        .map(|(position, coin)| (interaction_choice_id(interaction_id, 'f', position), *coin))
+        .collect();
+    let mut kept = vec![None; projection.groups.len()];
+    for choice_id in choice_ids {
+        let coin = coins
+            .get(choice_id)
+            .ok_or(InteractionReasonCode::UnknownChoice)?;
+        if kept[coin.set].replace(coin.index).is_some() {
+            return Err(InteractionReasonCode::ConstraintUnsatisfied);
+        }
+    }
+    let keep_indices = kept
+        .into_iter()
+        .collect::<Option<Vec<_>>>()
+        .ok_or(InteractionReasonCode::ConstraintUnsatisfied)?;
+    let progress = pick_progress(keep_indices.len());
+    Ok((GameAction::SelectCoinFlips { keep_indices }, progress))
+}
+
+fn pick_progress(picks: usize) -> InteractionProgress {
+    InteractionProgress {
+        selected: picks as u32,
+        minimum: picks as u32,
+        maximum: Some(picks as u32),
+        aggregate: None,
+        confirmable: true,
+    }
+}
+
+/// CR 706.6: materialize a die-roll ignore choice. `SelectDieRolls` names the rolls
+/// IGNORED, where `SelectCoinFlips` names the coins KEPT.
+///
+/// Ids are matched only against `projection.selectable_indices`, so a submission naming
+/// a roll that is not tied for the lowest yields `UnknownChoice` rather than being
+/// silently accepted.
+fn materialize_die_ignore_response(
+    interaction_id: &InteractionId,
+    projection: &DieIgnoreProjection,
+    response: &InteractionResponse,
+) -> Result<(GameAction, InteractionProgress), InteractionReasonCode> {
     let InteractionResponse::Sequence { choice_ids } = response else {
         return Err(InteractionReasonCode::MalformedResponse);
     };
     if choice_ids.len() != projection.pick_count {
         return Err(InteractionReasonCode::ConstraintUnsatisfied);
     }
-    let selectable = projection.selectable();
-    let tag = projection.tag();
     let mut seen = HashSet::with_capacity(choice_ids.len());
-    choice_ids
+    let ignore_indices = choice_ids
         .iter()
         .map(|choice_id| {
-            let index = selectable
+            let index = projection
+                .selectable_indices
                 .iter()
                 .copied()
-                .find(|index| interaction_choice_id(interaction_id, tag, *index) == *choice_id)
+                .find(|index| interaction_choice_id(interaction_id, 'd', *index) == *choice_id)
                 .ok_or(InteractionReasonCode::UnknownChoice)?;
             if !seen.insert(index) {
                 return Err(InteractionReasonCode::ConstraintUnsatisfied);
             }
             Ok(index)
         })
-        .collect()
-}
-
-fn pick_progress(projection: &CoinFlipProjection) -> InteractionProgress {
-    InteractionProgress {
-        selected: projection.pick_count as u32,
-        minimum: projection.pick_count as u32,
-        maximum: Some(projection.pick_count as u32),
-        aggregate: None,
-        confirmable: true,
-    }
-}
-
-fn materialize_coin_flip_response(
-    interaction_id: &InteractionId,
-    projection: &CoinFlipProjection,
-    response: &InteractionResponse,
-) -> Result<(GameAction, InteractionProgress), InteractionReasonCode> {
-    let keep_indices = resolve_pick_indices(interaction_id, projection, response)?;
-    Ok((
-        GameAction::SelectCoinFlips { keep_indices },
-        pick_progress(projection),
-    ))
-}
-
-/// CR 706.6: materialize a die-roll ignore choice.
-///
-/// Structurally identical to the CR 705.1 keep response, but produces a
-/// different `GameAction`: `SelectCoinFlips` names the flips KEPT while
-/// `SelectDieRolls` names the rolls IGNORED. Same presentation shape, opposite
-/// meaning — which is why the dispatch below keys on the `WaitingFor` variant
-/// rather than on the shared `HumanResponseModel`.
-fn materialize_die_roll_response(
-    interaction_id: &InteractionId,
-    projection: &CoinFlipProjection,
-    response: &InteractionResponse,
-) -> Result<(GameAction, InteractionProgress), InteractionReasonCode> {
-    let ignore_indices = resolve_pick_indices(interaction_id, projection, response)?;
+        .collect::<Result<Vec<_>, _>>()?;
     Ok((
         GameAction::SelectDieRolls { ignore_indices },
-        pick_progress(projection),
+        pick_progress(projection.pick_count),
     ))
 }
 
@@ -11769,6 +12181,11 @@ fn materialize_loop_shortcut_response(
                         slot: point.slot.clone(),
                     });
                 }
+                InteractionShortcutPointKind::CleanupDiscard => {
+                    decisions.push(PinnedDecision::CleanupDiscard {
+                        slot: point.slot.clone(),
+                    });
+                }
                 InteractionShortcutPointKind::ManaColor => {
                     let [candidate_index] = point.candidate_indices.as_slice() else {
                         return Err(InteractionReasonCode::InvalidAuthorityState);
@@ -11804,6 +12221,7 @@ fn materialize_loop_shortcut_response(
                     decisions.push(answer.clone());
                 }
                 InteractionShortcutPointKind::Targets
+                | InteractionShortcutPointKind::Defender
                 | InteractionShortcutPointKind::Mode
                 | InteractionShortcutPointKind::UnlessBreak => {
                     return Err(InteractionReasonCode::InvalidAuthorityState);
@@ -11825,11 +12243,10 @@ fn materialize_loop_shortcut_response(
         // can only be a `Fixed` partition" in the type instead of in a comment.
         let sequenced_partition: Option<u32> = if sequenced {
             match (&count, &point.kind) {
-                (IterationCount::Fixed(declared), InteractionShortcutPointKind::Targets)
-                    if point.max == 1 =>
-                {
-                    Some(*declared)
-                }
+                (
+                    IterationCount::Fixed(declared),
+                    InteractionShortcutPointKind::Targets | InteractionShortcutPointKind::Defender,
+                ) if point.max == 1 => Some(*declared),
                 _ => return Err(InteractionReasonCode::ConstraintUnsatisfied),
             }
         } else {
@@ -11862,7 +12279,7 @@ fn materialize_loop_shortcut_response(
             })
             .collect::<Result<Vec<_>, _>>()?;
         match point.kind {
-            InteractionShortcutPointKind::Targets => {
+            InteractionShortcutPointKind::Targets | InteractionShortcutPointKind::Defender => {
                 let subjects = candidate_indices
                     .iter()
                     .map(|index| {
@@ -11936,7 +12353,8 @@ fn materialize_loop_shortcut_response(
             InteractionShortcutPointKind::ConvokeTaps
             | InteractionShortcutPointKind::ManaColor
             | InteractionShortcutPointKind::MayChoice
-            | InteractionShortcutPointKind::Order => {
+            | InteractionShortcutPointKind::Order
+            | InteractionShortcutPointKind::CleanupDiscard => {
                 return Err(InteractionReasonCode::InvalidAuthorityState);
             }
         }
@@ -12029,16 +12447,18 @@ fn materialize_loop_shortcut_response(
     ))
 }
 
-/// CR 601.2c: the announcement subject one `Targets`-point candidate names.
+/// CR 601.2c + CR 508.1b: the announcement subject one `Targets`- or `Defender`-point candidate
+/// names.
 ///
 /// THE ONE PLACE THIS MODULE NAMES AN ANNOUNCEMENT SUBJECT. The per-position pin and the
 /// sequenced pin both speak through it, so one announcement cannot acquire two spellings
-/// depending on which shape carried it. A candidate on a `Targets` point is an announced
-/// TARGET, so a seat takes the TARGET class — judged by `targeting::player_is_legal_target`
-/// (CR 702.11c hexproof / CR 702.18a shroud / CR 702.16b protection) — and never the
-/// CR 115.10a CHOICE class `TargetPin::Player`, whose authority is existence alone. Emitting
-/// that spelling here would select the authority by WHO SUBMITTED the answer rather than by
-/// WHAT IT IS.
+/// depending on which shape carried it. A seat always takes the `AnnouncementSubject::Seat`
+/// spelling, and the slot's point selects its authority: on a `Targets` point it is an announced
+/// TARGET, judged by `targeting::player_is_legal_target` (CR 702.11c hexproof / CR 702.18a shroud
+/// / CR 702.16b protection); on a `Defender` point it is a defender the attacking player chose
+/// (CR 115.1), judged by existence alone. It is never the choice-class `TargetPin::Player`:
+/// emitting that spelling here would select the authority by WHO SUBMITTED the answer rather than
+/// by WHAT IT IS.
 fn shortcut_announcement_subject(
     candidate: &LoopShortcutCandidateValue,
     state: &GameState,
@@ -12172,12 +12592,13 @@ fn amount_assignment_capacity(
     Ok((total, remaining))
 }
 
-/// Control state for an amount editor with a zero minimum and optional shared cap.
+/// Control state for an amount editor with a shared minimum and optional shared cap.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AmountAssignmentControls {
     pub remaining: Option<u32>,
     pub confirmable: bool,
+    pub exact_confirmable: bool,
     pub rows: Vec<AmountAssignmentRowControls>,
 }
 
@@ -12188,27 +12609,32 @@ pub struct AmountAssignmentRowControls {
     pub can_decrement: bool,
 }
 
-/// Project the controls against the published row limits and shared cap.
-/// Both the opaque amount interaction and the raw removal prompt carry these
-/// bounds. This stateless projection never submits or mutates a game action.
+/// Project the controls against the published row limits, shared minimum and
+/// shared cap. Both the opaque amount interaction and the raw removal prompt
+/// carry these bounds. A draft below `min_total` stays editable but is not
+/// confirmable. This stateless projection never submits or mutates a game action.
 pub fn project_amount_assignment_controls(
     rows: &[(u32, u32)],
+    min_total: u32,
     max_total: Option<u32>,
 ) -> AmountAssignmentControls {
-    let capacity = amount_assignment_capacity(
+    let assigned = amount_assignment_capacity(
         rows.iter().map(|(_, amount)| *amount),
         max_total.unwrap_or(u32::MAX),
     )
-    .ok()
-    .map(|(_, remaining)| remaining);
-    let confirmable = capacity.is_some() && rows.iter().all(|(max, amount)| amount <= max);
+    .ok();
+    let capacity = assigned.map(|(_, remaining)| remaining);
+    let within_limits = capacity.is_some() && rows.iter().all(|(max, amount)| amount <= max);
+    let confirmable = within_limits && assigned.is_some_and(|(total, _)| total >= min_total);
+    let remaining = max_total.and(capacity);
     AmountAssignmentControls {
-        remaining: max_total.and(capacity),
+        remaining,
         confirmable,
+        exact_confirmable: confirmable && remaining == Some(0),
         rows: rows
             .iter()
             .map(|(max, amount)| AmountAssignmentRowControls {
-                can_increment: confirmable && *amount < *max && capacity.is_some_and(|n| n > 0),
+                can_increment: within_limits && *amount < *max && capacity.is_some_and(|n| n > 0),
                 can_decrement: *amount > 0,
             })
             .collect(),
@@ -12217,7 +12643,7 @@ pub fn project_amount_assignment_controls(
 
 fn amount_assignment_decline_choice(
     interaction_id: &InteractionId,
-    action: AmountAssignmentAction,
+    action: AmountAssignmentAction<'_>,
 ) -> Option<InteractionChoiceId> {
     match action {
         AmountAssignmentAction::RemoveCounters {
@@ -12227,14 +12653,14 @@ fn amount_assignment_decline_choice(
             optionality: AnswerOptionality::Mandatory,
         }
         | AmountAssignmentAction::BlockerDamage
-        | AmountAssignmentAction::DistributeAmong
+        | AmountAssignmentAction::DistributeAmong(_)
         | AmountAssignmentAction::MoveCounters => None,
     }
 }
 
 fn materialize_amount_assignment_response(
     interaction_id: &InteractionId,
-    projection: &AmountAssignmentProjection,
+    projection: &AmountAssignmentProjection<'_>,
     response: &InteractionResponse,
 ) -> Result<(GameAction, InteractionProgress), InteractionReasonCode> {
     if let InteractionResponse::Choose { choice_id } = response {
@@ -12259,7 +12685,11 @@ fn materialize_amount_assignment_response(
         return Err(InteractionReasonCode::MalformedResponse);
     };
     let decoded = decode_amount_assignments(interaction_id, &projection.candidates, assignments)?;
-    if projection.require_all && decoded.len() != projection.candidates.len() {
+    if matches!(
+        projection.action,
+        AmountAssignmentAction::DistributeAmong(DistributionCoverage::EveryRecipient)
+    ) && decoded.len() != projection.candidates.len()
+    {
         return Err(InteractionReasonCode::ConstraintUnsatisfied);
     }
     let (total, _) = amount_assignment_capacity(
@@ -12279,7 +12709,19 @@ fn materialize_amount_assignment_response(
                 })
                 .collect::<Result<_, _>>()?,
         },
-        AmountAssignmentAction::DistributeAmong => GameAction::DistributeAmong {
+        // CR 614.9: the opaque reply names only positive shares. Restore the
+        // published positions so repeated recipients remain distinguishable.
+        AmountAssignmentAction::DistributeAmong(DistributionCoverage::Occurrences(rows)) => {
+            let mut distribution: Vec<_> =
+                rows.iter().map(|row| (row.recipient.clone(), 0)).collect();
+            for &(index, amount) in &decoded {
+                distribution[index].1 = amount;
+            }
+            GameAction::DistributeAmong { distribution }
+        }
+        AmountAssignmentAction::DistributeAmong(
+            DistributionCoverage::EveryRecipient | DistributionCoverage::AnySubset,
+        ) => GameAction::DistributeAmong {
             distribution: decoded
                 .iter()
                 .map(
@@ -12488,18 +12930,15 @@ fn materialize_response(
                 .ok_or(InteractionReasonCode::UnsupportedResponse)?;
             return materialize_trigger_order_response(interaction_id, &projection, response);
         }
-        HumanResponseModel::CoinFlipSequence => {
-            let projection = coin_flip_projection(&filtered_state.waiting_for)?
+        HumanResponseModel::CoinKeepGroups => {
+            let projection = coin_keep_projection(&filtered_state.waiting_for)?
                 .ok_or(InteractionReasonCode::UnsupportedResponse)?;
-            // Dispatch on the STATE, not the model: `CoinFlipSequence` names a
-            // presentation shape shared by two rules (CR 705.1 keep / CR 706.6
-            // ignore), and each produces a DIFFERENT `GameAction`.
-            return match &filtered_state.waiting_for {
-                WaitingFor::DieKeepChoice { .. } => {
-                    materialize_die_roll_response(interaction_id, &projection, response)
-                }
-                _ => materialize_coin_flip_response(interaction_id, &projection, response),
-            };
+            return materialize_coin_keep_response(interaction_id, &projection, response);
+        }
+        HumanResponseModel::DieIgnoreSequence => {
+            let projection = die_ignore_projection(&filtered_state.waiting_for)?
+                .ok_or(InteractionReasonCode::UnsupportedResponse)?;
+            return materialize_die_ignore_response(interaction_id, &projection, response);
         }
         HumanResponseModel::TargetSequence => {
             let projection = target_sequence_projection(&filtered_state.waiting_for)?
@@ -12518,8 +12957,12 @@ fn materialize_response(
             return materialize_combat_relation_response(interaction_id, &projection, response);
         }
         HumanResponseModel::ManaGroups(expected_action) => {
-            let projection = mana_group_projection(&filtered_state.waiting_for, expected_action)?
-                .ok_or(InteractionReasonCode::UnsupportedResponse)?;
+            let projection = mana_group_projection(
+                &filtered_state.waiting_for,
+                expected_action,
+                filtered_state.pending_cast.as_deref(),
+            )?
+            .ok_or(InteractionReasonCode::UnsupportedResponse)?;
             return materialize_mana_group_response(
                 interaction_id,
                 &projection,
@@ -12551,6 +12994,7 @@ fn materialize_response(
             let projection = direct_choice_projection(
                 &filtered_state.waiting_for,
                 filtered_state,
+                authoritative_state,
                 semantic_owner,
             )?
             .ok_or(InteractionReasonCode::UnsupportedResponse)?;
@@ -12566,6 +13010,12 @@ fn materialize_response(
             let projection = number_projection(&filtered_state.waiting_for)
                 .filter(|projection| projection.action == expected_action)
                 .ok_or(InteractionReasonCode::UnsupportedResponse)?;
+            if filtered_state.waiting_for.is_turn_face_up_announcement()
+                && matches!(response, InteractionResponse::Choose { choice_id }
+                    if *choice_id == interaction_choice_id(interaction_id, 'e', 0))
+            {
+                return Ok((GameAction::CancelCast, InteractionProgress::default()));
+            }
             return materialize_number_response(projection, response);
         }
         HumanResponseModel::LoopShortcut => {
@@ -12957,14 +13407,23 @@ pub fn submit_interaction(
 
 /// Submits an opaque interaction with stable rejection metadata. The legacy
 /// [`submit_interaction`] result remains unchanged for existing transports.
+///
+/// `submitted_at_ms` is the host's trusted ingress instant for this submission,
+/// in the epoch-millisecond domain. Un-card (no CR entry): a projected spoken
+/// saying carries no instant of its own (the projection never reads a clock),
+/// so the host's ingress time is stamped onto the materialized action here,
+/// after the opaque choice was matched against current state and before the
+/// reducer judges it — the same stamp a direct `SayPhrase` receives.
 pub fn submit_interaction_with_rejection(
     state: &mut GameState,
     actor: PlayerId,
     submission: InteractionSubmission,
+    submitted_at_ms: u64,
 ) -> Result<AppliedInteraction, ActionRejection> {
     record_submitted_answer(state, actor, &submission);
     let action = resolve_interaction_response(state, actor, &submission)
-        .map_err(|error| action_rejection_for_interaction_reason(error.code))?;
+        .map_err(|error| action_rejection_for_interaction_reason(error.code))?
+        .stamped_by_host(submitted_at_ms);
     let semantic_owner = PlayerId(
         slot_for_submission(state, actor, &submission.interaction_id)
             .map_err(action_rejection_for_interaction_reason)?
@@ -13016,6 +13475,37 @@ mod tests {
         }
     }
 
+    /// Phase's withdrawal policy: the mana-payment direct action window offers
+    /// CancelCast only while the pending root has not committed an activation
+    /// cost. A cost component commits once it is paid during the activation's
+    /// total-cost payment (CR 601.2h + CR 602.2b).
+    #[test]
+    fn mana_payment_direct_actions_offer_cancel_only_before_activation_commit() {
+        let build = |committed: bool| {
+            let mut state = GameState::new_two_player(1);
+            state.waiting_for = WaitingFor::ManaPayment {
+                player: PlayerId(0),
+                convoke_mode: None,
+            };
+            let mut pending = PendingCast::new(
+                ObjectId(1),
+                crate::types::identifiers::CardId(1),
+                ResolvedAbility::new(Effect::NoOp, Vec::new(), ObjectId(1), PlayerId(0)),
+                crate::types::mana::ManaCost::NoCost,
+            );
+            pending.activation_cost_committed = committed;
+            state.pending_cast = Some(Box::new(pending));
+            state
+        };
+        for (committed, expect_cancel) in [(false, true), (true, false)] {
+            let state = build(committed);
+            let actions = mana_payment_direct_actions(&state, PlayerId(0), None)
+                .expect("empty board mana payment projects");
+            assert!(actions.contains(&GameAction::PassPriority));
+            assert_eq!(actions.contains(&GameAction::CancelCast), expect_cancel);
+        }
+    }
+
     /// V5i: CR 608.2d — a resolution-time division is among ANY number of its
     /// candidates, so a response assigning the whole total to a strict subset
     /// materializes; CR 601.2d — the announce-time sibling still requires every
@@ -13052,10 +13542,10 @@ mod tests {
             }],
         };
 
-        let resolution =
-            amount_assignment_projection(&wait(DistributionScope::ResolutionCandidates {
-                pending_effect: Box::new(pending),
-            }))
+        let resolution_wait = wait(DistributionScope::ResolutionCandidates {
+            pending_effect: Box::new(pending),
+        });
+        let resolution = amount_assignment_projection(&resolution_wait)
             .expect("projection")
             .expect("DistributeAmong projects amount assignments");
         let (action, _) =
@@ -13068,7 +13558,8 @@ mod tests {
             }
         );
 
-        let announced = amount_assignment_projection(&wait(DistributionScope::AnnouncedTargets))
+        let announced_wait = wait(DistributionScope::AnnouncedTargets);
+        let announced = amount_assignment_projection(&announced_wait)
             .expect("projection")
             .expect("DistributeAmong projects amount assignments");
         assert_eq!(
@@ -13398,6 +13889,7 @@ mod tests {
             preview,
             outcome: None,
             confirm: ConfirmSemantics::Explicit,
+            period: None,
         };
         let element = |count: u32, allocation: Vec<AmountAssignment>| InteractionShortcutPreview {
             count,
@@ -13473,6 +13965,88 @@ mod tests {
             Err(InteractionReasonCode::PayloadTooLarge),
             "CR 601.2c: each element's allocation is a third published list and is charged \
              separately from its entries"
+        );
+    }
+
+    /// CR 732.2a: the period statement is bounded on a budget of its own, entries and bytes alike,
+    /// and charges nothing to the response it accompanies.
+    #[test]
+    fn the_shortcut_period_statement_has_its_own_budget() {
+        let surface = |role| InteractionPresentationSurface::Object {
+            role,
+            index: None,
+            reference: "7".to_string(),
+            name: None,
+            zone: Some(InteractionZoneCode::Battlefield),
+            controller: Some(0),
+            power: None,
+            tapped: None,
+        };
+        let counters = |bytes: usize| InteractionShortcutObjectChange {
+            object: surface(InteractionRoleCode::Changed),
+            change: InteractionShortcutObjectChangeKind::Counters {
+                counter_type: "c".repeat(bytes),
+                amount: 1,
+            },
+        };
+        // Each change is one entry and, with its one-byte reference, exactly one string's worth of
+        // bytes, so a full list fills both ceilings at once.
+        let full = || InteractionShortcutPeriod {
+            entries: None,
+            changes: vec![counters(MAX_INTERACTION_STRING_LEN - 1); MAX_INTERACTION_LIST_LEN],
+            sources: Vec::new(),
+        };
+        let refused = Err(InteractionReasonCode::PayloadTooLarge);
+
+        assert_eq!(bound_shortcut_period(&full()), Ok(()));
+        let mut one_entry_more = full();
+        one_entry_more.entries = Some(vec![InteractionShortcutPreviewEntry {
+            family: InteractionShortcutPreviewFamily::Mana,
+            player: None,
+            amount: 1,
+        }]);
+        assert_eq!(bound_shortcut_period(&one_entry_more), refused);
+        let mut one_byte_more = full();
+        one_byte_more.changes[0] = counters(MAX_INTERACTION_STRING_LEN);
+        assert_eq!(bound_shortcut_period(&one_byte_more), refused);
+        let remade = || InteractionShortcutPeriod {
+            entries: None,
+            changes: vec![
+                InteractionShortcutObjectChange {
+                    object: surface(InteractionRoleCode::Changed),
+                    change: InteractionShortcutObjectChangeKind::Remade,
+                };
+                MAX_INTERACTION_LIST_LEN
+            ],
+            sources: Vec::new(),
+        };
+        assert_eq!(bound_shortcut_period(&remade()), Ok(()));
+        let mut one_source_more = remade();
+        one_source_more.sources = vec![surface(InteractionRoleCode::Source)];
+        assert_eq!(bound_shortcut_period(&one_source_more), refused);
+
+        let spec = InteractionResponseSpec::Shortcut {
+            count: InteractionShortcutCountSpec::WithoutEnd,
+            points: Vec::new(),
+            allow_decline: true,
+            preview: Vec::new(),
+            outcome: None,
+            period: Some(InteractionShortcutPeriod {
+                entries: None,
+                changes: vec![counters("charge".len())],
+                sources: vec![surface(InteractionRoleCode::Source)],
+            }),
+            confirm: ConfirmSemantics::Explicit,
+        };
+        let ceiling_bytes = MAX_INTERACTION_LIST_LEN * MAX_INTERACTION_STRING_LEN;
+        let mut shared = OutboundBudget {
+            entries: MAX_INTERACTION_LIST_LEN,
+            string_bytes: ceiling_bytes,
+        };
+        assert_eq!(bound_outbound_spec(&spec, &mut shared), Ok(()));
+        assert_eq!(
+            (shared.entries, shared.string_bytes),
+            (MAX_INTERACTION_LIST_LEN, ceiling_bytes)
         );
     }
 
@@ -13638,6 +14212,82 @@ mod tests {
     ///
     /// REVERT-PROBE: key ⓒ's arm on `is_bounded()` instead of on the variant ⇒ ⓒ publishes a
     /// finite ceiling and FAILS.
+    /// CR 805.10b: on a shared attack declaration parked on the
+    /// representative, every living teammate gets a typed interaction slot
+    /// with the attack opportunity — while opponents get neither
+    /// `can_submit` nor an opportunity. Pre-fix the slots fell back to the
+    /// holder alone, so the ally was published `can_submit: false` even
+    /// though the reducer accepts their submission.
+    #[test]
+    fn shared_attack_declaration_slots_cover_the_whole_team() {
+        use crate::game::zones::create_object;
+        use crate::types::card_type::CoreType;
+        use crate::types::format::FormatConfig;
+        use crate::types::game_state::{GameState, WaitingFor};
+        use crate::types::identifiers::CardId;
+        use crate::types::phase::Phase;
+        use crate::types::player::PlayerId;
+        use crate::types::zones::Zone;
+
+        let rep = PlayerId(0);
+        let ally = PlayerId(1);
+        let foe = PlayerId(2);
+        let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+        state.phase = Phase::DeclareAttackers;
+        state.active_player = rep;
+        let bear = create_object(
+            &mut state,
+            CardId(1),
+            rep,
+            "Grizzly Bears".to_string(),
+            Zone::Battlefield,
+        );
+        let obj = state.objects.get_mut(&bear).unwrap();
+        obj.card_types.core_types.push(CoreType::Creature);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
+        obj.summoning_sick = false;
+        state.waiting_for = WaitingFor::DeclareAttackers {
+            player: rep,
+            valid_attacker_ids: vec![bear],
+            valid_attack_targets: vec![crate::game::combat::AttackTarget::Player(foe)],
+            valid_attack_targets_by_attacker: None,
+            attacker_constraints: Default::default(),
+        };
+        bind_interaction_authority(&mut state, InteractionSessionId("team-attack".into()))
+            .expect("a valid interaction authority binding");
+
+        for (name, viewer) in [("representative", rep), ("ally", ally)] {
+            let filtered = crate::game::visibility::filter_state_for_viewer(&state, viewer);
+            let view = derive_viewer_interaction(&state, &filtered, viewer);
+            assert!(
+                view.can_submit,
+                "teammate {name} must be able to submit the shared declaration"
+            );
+            assert!(
+                view.opportunities.iter().any(|opportunity| matches!(
+                    opportunity.response,
+                    InteractionOpportunityResponse::Schema {
+                        spec: InteractionResponseSpec::Relations { .. },
+                        ..
+                    }
+                )),
+                "teammate {name} must receive the attack opportunity"
+            );
+        }
+
+        let filtered = crate::game::visibility::filter_state_for_viewer(&state, foe);
+        let view = derive_viewer_interaction(&state, &filtered, foe);
+        assert!(
+            !view.can_submit,
+            "an opponent must not submit the team's declaration"
+        );
+        assert!(
+            view.opportunities.is_empty(),
+            "an opponent must receive no attack opportunity"
+        );
+    }
+
     #[test]
     fn the_picker_publishes_the_deliverable_capacity_and_never_the_measured_threshold() {
         use crate::analysis::decision_template::{RepetitionBound, ShortcutDecisionSchema};
@@ -13658,6 +14308,7 @@ mod tests {
                     mandatory: false,
                     residual_board_delta: BoardDelta::default(),
                     per_cycle: None,
+                    period_objects: Default::default(),
                 },
                 schema: ShortcutDecisionSchema {
                     iteration_count,
@@ -13857,6 +14508,7 @@ mod continuity_tests {
             | GameActionKind::SetMayTriggerAutoChoice
             | GameActionKind::SetReplacementAutoChoice
             | GameActionKind::SetTriggerOrderTemplate
+            | GameActionKind::SetLoopRecordingKey
             | GameActionKind::GrantDebugPermission
             | GameActionKind::RevokeDebugPermission => Expected::Preserve,
             GameActionKind::ReorderHand => Expected::SameWindow,
@@ -13939,6 +14591,7 @@ mod continuity_tests {
             | GameActionKind::RespondToSpliceOffer
             | GameActionKind::DecideOptionalEffectAndRemember
             | GameActionKind::PayUnlessCost
+            | GameActionKind::SayPhrase
             | GameActionKind::ChooseUnlessCostBranch
             | GameActionKind::ChooseActivationCostBranch
             | GameActionKind::PayCombatTax
@@ -14050,6 +14703,11 @@ mod continuity_tests {
             GameAction::SetTriggerOrderTemplate {
                 op: TriggerOrderTemplateOp::ClearAll,
             },
+            GameAction::SetLoopRecordingKey {
+                key: crate::types::game_state::LoopRecordingKey::Held {
+                    scope: crate::types::phase::PhaseStopScope::AllTurns,
+                },
+            },
             GameAction::GrantDebugPermission {
                 player_id: PlayerId(1),
             },
@@ -14084,6 +14742,7 @@ mod continuity_tests {
             }),
             GameAction::TapLandForMana {
                 selection: selection(),
+                payment_mode: CastPaymentMode::Auto,
             },
             GameAction::ActivateManaSource {
                 selection: selection(),
@@ -14116,8 +14775,8 @@ mod continuity_tests {
         ]
     }
 
-    /// CR 402.3: the Preserve / SameWindow sets are exactly the expected ones, in
-    /// both directions, and every non-Fresh continuity is submitter-scoped.
+    /// CR 402.3: the Preserve / SameWindow kind sets are exactly the expected ones, in
+    /// both directions, and every non-Fresh kind entry is submitter-scoped.
     #[test]
     fn continuity_table_is_exhaustive_and_exact() {
         let mut priority = GameState::new_two_player(0);
@@ -14125,7 +14784,7 @@ mod continuity_tests {
             player: PlayerId(0),
         };
         let mut prompt = GameState::new_two_player(0);
-        // Any non-Priority wait: the classifier reads only whether the wait is Priority.
+        // A non-Priority wait without a declaration-context override.
         prompt.waiting_for = WaitingFor::GameOver { winner: None };
         let table = table();
         let mut kinds = 0;
@@ -14257,6 +14916,136 @@ mod continuity_tests {
 }
 
 #[cfg(test)]
+mod decision_identity_tests {
+    use super::*;
+
+    /// The decision's id is outside the bounded lists: a projection whose combined size fails the
+    /// aggregate budget (each list within its own limit, the sum over it) drops its opportunities
+    /// and still tells the viewer which decision this is.
+    #[test]
+    fn failing_the_combined_budget_keeps_the_decision_ids() {
+        let viewer = PlayerId(0);
+        let mut state = GameState::new_two_player(42);
+        bind_interaction_authority(&mut state, InteractionSessionId("budget-ids".into()))
+            .expect("a valid interaction authority binding");
+        let filtered = crate::game::visibility::filter_state_for_viewer(&state, viewer);
+        let view = derive_viewer_interaction(&state, &filtered, viewer);
+        let slot_ids: Vec<InteractionId> = state
+            .active_interaction_slots
+            .iter()
+            .map(|slot| slot.interaction_id.clone())
+            .collect();
+        assert!(!slot_ids.is_empty(), "the bound state has an open decision");
+        assert_eq!(
+            view.interaction_ids, slot_ids,
+            "the ids are the open slots'"
+        );
+        assert!(
+            bound_outbound_view(&view).is_ok(),
+            "the projection fits the budget on its own"
+        );
+
+        // Visible attachment views that fit their own list limit but push the whole payload over.
+        let attachment_views: BTreeMap<u64, InteractionAttachmentView> = (0
+            ..MAX_INTERACTION_LIST_LEN as u64)
+            .map(|host_id| {
+                (
+                    host_id,
+                    InteractionAttachmentView {
+                        host_id,
+                        cards: Vec::new(),
+                    },
+                )
+            })
+            .collect();
+        let mut combined = view.clone();
+        combined.attachment_views = attachment_views.clone();
+        assert_eq!(
+            bound_outbound_view(&combined),
+            Err(InteractionReasonCode::PayloadTooLarge),
+            "the combined payload is over the aggregate budget"
+        );
+
+        let overflowed = finalize_viewer_interaction(view, Ok(attachment_views));
+        assert!(overflowed.opportunities.is_empty());
+        assert!(matches!(
+            overflowed.availability,
+            InteractionAvailability::Unsupported {
+                reason: InteractionReasonCode::PayloadTooLarge
+            }
+        ));
+        assert_eq!(
+            overflowed.interaction_ids, slot_ids,
+            "the decision id survives the overflow"
+        );
+    }
+    /// A `Preserve` only stands if the settled wait is still the same decision: a declaration
+    /// prompt must be the very prompt it was (a same-owner replacement with other targets is a new
+    /// decision), the slots must still describe the wait once a session is bound, and a state with
+    /// no bound session has no slots to compare, so an unchanged wait stands there.
+    #[test]
+    fn a_preserved_decision_must_be_the_same_decision_once_the_boundary_settles() {
+        let declaration = |target: u64| -> WaitingFor {
+            serde_json::from_value(serde_json::json!({
+                "type": "DeclareBlockers",
+                "data": {
+                    "player": 1,
+                    "valid_blocker_ids": [10],
+                    "valid_block_targets": { "10": [target] }
+                }
+            }))
+            .expect("a minimal blocker prompt deserializes")
+        };
+        let priority = WaitingFor::Priority {
+            player: PlayerId(0),
+        };
+        let mut state = GameState::new_two_player(7);
+
+        state.waiting_for = declaration(20);
+        assert!(
+            preserved_decision_stands(&state, &declaration(20), &[]),
+            "an unchanged declaration stands where no session is bound"
+        );
+        assert!(
+            !preserved_decision_stands(&state, &declaration(21), &[]),
+            "a same-owner declaration with other targets is a new decision"
+        );
+
+        state.waiting_for = priority.clone();
+        assert!(
+            preserved_decision_stands(&state, &priority, &[]),
+            "an unbound Priority preference write has no slots to compare and stands"
+        );
+        assert!(
+            !preserved_decision_stands(
+                &state,
+                &WaitingFor::Priority {
+                    player: PlayerId(1)
+                },
+                &[]
+            ),
+            "an unbound priority handoff to another seat is a new decision"
+        );
+        state.interaction_session_id = Some(InteractionSessionId(String::new()));
+        assert!(
+            preserved_decision_stands(&state, &declaration(20), &[]),
+            "a malformed session can mint nothing: its preferences stay put rather than rebind"
+        );
+        state.interaction_session_id = None;
+
+        bind_interaction_authority(&mut state, InteractionSessionId("settled".into()))
+            .expect("a valid interaction authority binding");
+        let bound = state.active_interaction_slots.clone();
+        assert!(!bound.is_empty());
+        assert!(preserved_decision_stands(&state, &priority, &bound));
+        assert!(
+            !preserved_decision_stands(&state, &priority, &[]),
+            "slots that no longer describe the wait do not stand"
+        );
+    }
+}
+
+#[cfg(test)]
 mod counter_removal_projection_tests {
     use super::*;
     use crate::game::zones::create_object;
@@ -14279,7 +15068,7 @@ mod counter_removal_projection_tests {
                 .objects
                 .get_mut(&object_id)
                 .unwrap()
-                .counters
+                .counters_mut(Reader::Outside)
                 .insert(CounterType::Plus1Plus1, 2);
             CounterCostChoice {
                 object_id,
@@ -14297,6 +15086,7 @@ mod counter_removal_projection_tests {
                 })
                 .collect(),
             max_total: Some(3),
+            min_total: 0,
             optionality: Default::default(),
             result_producer: None,
             pending_effect: Box::new(ResolvedAbility::new(
@@ -14364,15 +15154,58 @@ mod counter_removal_projection_tests {
         );
         assert_eq!(
             state.objects[&left.object_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&left.counter_type),
             Some(&1)
         );
         assert_eq!(
             state.objects[&right.object_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&right.counter_type),
             None
         );
+    }
+
+    /// An up-to `DiscardChoice` projects its floor as the count minimum
+    /// ("discard one or more" = 1, a minimum set by the card's own text);
+    /// floor 0 keeps the "any number" range (CR 107.1c).
+    #[test]
+    fn up_to_discard_choice_projects_its_floor() {
+        let mut state = GameState::new_two_player(42);
+        let prompt = |min_count: usize| WaitingFor::DiscardChoice {
+            player: PlayerId(0),
+            count: 2,
+            cards: vec![ObjectId(1), ObjectId(2)],
+            source_id: ObjectId(100),
+            effect_kind: crate::types::ability::EffectKind::Discard,
+            up_to: true,
+            min_count,
+            unless_filter: None,
+            discard_frame: None,
+            occurrence_owner: None,
+            noun: Some(crate::types::game_state::DiscardNoun::Unrestricted),
+        };
+        for (min_count, min) in [(1, 1), (0, 0)] {
+            state.waiting_for = prompt(min_count);
+            let constraint = selection_projection(&state.waiting_for, &state, PlayerId(0))
+                .unwrap()
+                .expect("the discard prompt projects a selection")
+                .constraint;
+            assert_eq!(constraint, SelectionConstraint::Count { min, max: 2 });
+        }
+    }
+
+    #[test]
+    fn pay_cost_intent_distinguishes_tap_and_untap_tap_creatures() {
+        let tap = PayCostKind::TapCreatures {
+            mode: crate::types::ability::TapCreaturesSelectionMode::Fixed,
+            direction: crate::types::ability::TapStateChange::Tap,
+        };
+        let untap = PayCostKind::TapCreatures {
+            mode: crate::types::ability::TapCreaturesSelectionMode::Fixed,
+            direction: crate::types::ability::TapStateChange::Untap,
+        };
+        assert_eq!(pay_cost_intent(&tap), InteractionIntentCode::Tap);
+        assert_eq!(pay_cost_intent(&untap), InteractionIntentCode::Untap);
     }
 }

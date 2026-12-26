@@ -33,6 +33,7 @@
 //!   row — see its own doc for what it does and does not pin.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{DelayedTriggerCondition, Effect, EffectKind, TargetRef};
 use engine::types::actions::GameAction;
@@ -115,8 +116,8 @@ fn wall_tokens_of(state: &GameState, player: PlayerId) -> Vec<ObjectId> {
                 obj.is_token
                     && obj.controller == player
                     && obj.name == "Wall"
-                    && obj.power == Some(0)
-                    && obj.toughness == Some(2)
+                    && obj.power(Reader::Outside) == Some(0)
+                    && obj.toughness(Reader::Outside) == Some(2)
                     && obj.has_keyword(&Keyword::Defender)
             })
         })

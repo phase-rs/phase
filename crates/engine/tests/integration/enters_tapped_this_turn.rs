@@ -69,8 +69,8 @@ fn lifted_replacement(
         } = effect
         {
             assert_eq!(
-                *target,
-                TargetFilter::None,
+                target.filter(),
+                Some(&TargetFilter::None),
                 "the lift must use the no-per-target-binding mode (CR 611.2a)"
             );
             return (**replacement).clone();

@@ -328,7 +328,7 @@
     "anonymous": "匿名",
     "joining": "参加中",
     "joinNeedsServer": "ゲームに参加する前にサーバーを選択してください。",
-    "serverDraftJoinUnsupported": "サーバーホストのドラフトポッドにはロビーから参加できません。",
+    "serverDraftHostUnavailable": "現在、ドラフト卓をホストできる専用サーバーがありません。",
     "p2pDraftSpectateUnsupported": "プレイヤーホストのドラフトポッドは観戦できません。",
     "alreadyInDraftPod": "すでにドラフトポッドに参加しています。別のポッドに参加する前に退出してください。",
     "invalidGameLink": "このゲームリンクは無効か、不完全です。",
@@ -368,6 +368,7 @@
   "p2pHordeNoAiRun_few": "Hordeゲームを開始できません。Horde用の{{count}}つの連続したAI座席がありません。Hordeは人間の座席を使用できません。{{count}}つの座席をAIに切り替えるか、AI用の追加座席を用意してホストし直してください。",
   "p2pHordeNoAiRun_many": "Hordeゲームを開始できません。Horde用の{{count}}つの連続したAI座席がありません。Hordeは人間の座席を使用できません。{{count}}つの座席をAIに切り替えるか、AI用の追加座席を用意してホストし直してください。",
   "p2pHordeNoAiRun_other": "Hordeゲームを開始できません。Horde用の{{count}}つの連続したAI座席がありません。Hordeは人間の座席を使用できません。{{count}}つの座席をAIに切り替えるか、AI用の追加座席を用意してホストし直してください。",
+  "p2pPlayerLeftDuringStart": "ゲームの開始中にプレイヤーが退出しました",
   "terminalRecovery": {
     "finalViewsUnpublished": "投了により Full の終了状態に達しましたが、ネイティブの最終ビューを公開できませんでした。",
     "concedeUnreconciled": "投了の結果を照合できませんでした。この席はロックされたままです。",

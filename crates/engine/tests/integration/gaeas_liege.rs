@@ -4,6 +4,7 @@ use super::rules::{
     AttackTarget, GameAction, GameEvent, GameRunner, GameScenario, ObjectId, Phase, WaitingFor,
     Zone, P0, P1,
 };
+use engine::game::object_reads::Reader;
 use engine::types::ability::{ChosenAttribute, EffectKind, TargetRef};
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
@@ -58,8 +59,8 @@ fn pt(r: &GameRunner, id: ObjectId, n: i32) {
     assert_eq!(r.state().objects[&id].zone, Zone::Battlefield);
     assert_eq!(
         (
-            r.state().objects[&id].power,
-            r.state().objects[&id].toughness
+            r.state().objects[&id].power(Reader::Outside),
+            r.state().objects[&id].toughness(Reader::Outside)
         ),
         (Some(n), Some(n))
     );
@@ -364,13 +365,14 @@ fn gaeas_liege_all_defender_scopes_and_per_source_binding() {
         obj.card_types.core_types = vec![CoreType::Battle];
         obj.card_types.subtypes = vec!["Siege".to_string()];
         obj.base_card_types = obj.card_types.clone();
-        obj.power = None;
-        obj.toughness = None;
-        obj.base_power = None;
-        obj.base_toughness = None;
-        obj.defense = Some(10);
+        obj.set_power(None);
+        obj.set_toughness(None);
+        obj.set_copiable_base_power(None);
+        obj.set_copiable_base_toughness(None);
+        obj.set_defense(Some(10));
         obj.base_defense = Some(10);
-        obj.counters.insert(CounterType::Defense, 10);
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Defense, 10);
         obj.chosen_attributes.push(ChosenAttribute::Player(P2));
         r.advance_to_combat();
         pt(&r, id, 4);

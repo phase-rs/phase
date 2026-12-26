@@ -15,6 +15,7 @@
 //! legal-target set), never AST-internal flags.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::parser::parse_oracle_text;
 use engine::types::ability::{
@@ -144,7 +145,11 @@ fn counters(runner: &GameRunner, id: ObjectId) -> u32 {
         .state()
         .objects
         .get(&id)
-        .and_then(|o| o.counters.get(&CounterType::Plus1Plus1).copied())
+        .and_then(|o| {
+            o.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+        })
         .unwrap_or(0)
 }
 
@@ -202,8 +207,12 @@ fn etb_creates_three_typed_tokens_and_records_chosen_type() {
     ] {
         let id = find_token(&runner, name);
         let obj = &runner.state().objects[&id];
-        assert_eq!(obj.power, Some(1), "{name} token power");
-        assert_eq!(obj.toughness, Some(1), "{name} token toughness");
+        assert_eq!(obj.power(Reader::Outside), Some(1), "{name} token power");
+        assert_eq!(
+            obj.toughness(Reader::Outside),
+            Some(1),
+            "{name} token toughness"
+        );
         assert!(
             obj.color.contains(&color),
             "{name} token must be {color:?}, colors = {:?}",
@@ -275,11 +284,15 @@ fn matching_attacker_gains_three_counters_and_deathtouch_post_sacrifice() {
     );
     let obj = &runner.state().objects[&goblin];
     assert_eq!(
-        obj.power,
+        obj.power(Reader::Outside),
         Some(4),
         "Goblin token becomes 4/4 with 3 counters"
     );
-    assert_eq!(obj.toughness, Some(4), "Goblin token becomes 4/4");
+    assert_eq!(
+        obj.toughness(Reader::Outside),
+        Some(4),
+        "Goblin token becomes 4/4"
+    );
     assert!(
         has_deathtouch(&runner, goblin),
         "matching attacker must gain Deathtouch until end of turn"
@@ -542,7 +555,7 @@ fn parse_shape_matches_corrected_ast() {
                 panic!("gate filter must be Typed, got {filter:?}");
             };
             assert!(
-                tf.properties.contains(&FilterProp::IsChosenCreatureType),
+                tf.properties.contains(&FilterProp::CHOSEN_CREATURE_TYPE),
                 "gate must carry IsChosenCreatureType, got {:?}",
                 tf.properties
             );

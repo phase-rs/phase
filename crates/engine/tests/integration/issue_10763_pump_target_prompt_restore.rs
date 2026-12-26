@@ -10,6 +10,7 @@
 //! Oracle text (Scryfall-verified): Disfigure. Hill Giant and Grizzly Bears are
 //! vanilla.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{EffectKind, TargetRef};
 use engine::types::actions::GameAction;
@@ -135,9 +136,9 @@ fn disfigure_target_prompt_survives_save_and_restore_and_resolves() {
     );
     assert_eq!(state.objects[&disfigure].zone, Zone::Graveyard);
     // CR 613.4c: -2/-2 applies to the chosen creature's power and toughness.
-    assert_eq!(state.objects[&giant].power, Some(1));
-    assert_eq!(state.objects[&giant].toughness, Some(1));
+    assert_eq!(state.objects[&giant].power(Reader::Outside), Some(1));
+    assert_eq!(state.objects[&giant].toughness(Reader::Outside), Some(1));
     // The untargeted creature is unchanged.
-    assert_eq!(state.objects[&bears].power, Some(2));
-    assert_eq!(state.objects[&bears].toughness, Some(2));
+    assert_eq!(state.objects[&bears].power(Reader::Outside), Some(2));
+    assert_eq!(state.objects[&bears].toughness(Reader::Outside), Some(2));
 }

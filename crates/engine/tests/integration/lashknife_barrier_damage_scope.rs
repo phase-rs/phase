@@ -26,6 +26,7 @@
 
 use engine::database::CardDatabase;
 use engine::game::effects::attach::attach_to;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{
@@ -157,7 +158,8 @@ fn lashknife_barrier_combat_reduces_own_creature_damage_not_opponents() {
         "P0's creature survives with reduced damage"
     );
     assert_eq!(
-        p0_obj.damage_marked, 1,
+        p0_obj.damage_marked(Reader::Outside),
+        1,
         "CR 614.1a: P0's creature damage must be reduced from 2 to 1"
     );
 
@@ -201,7 +203,7 @@ fn lashknife_barrier_spell_damage_reduces_own_not_opponents() {
         .objects
         .get(&p0_creature)
         .unwrap()
-        .damage_marked;
+        .damage_marked(Reader::Outside);
     assert_eq!(
         p0_marked, 2,
         "CR 614.1a: 3 damage to P0's creature must be reduced minus 1 to 2"
@@ -215,7 +217,7 @@ fn lashknife_barrier_spell_damage_reduces_own_not_opponents() {
         .objects
         .get(&p1_creature)
         .unwrap()
-        .damage_marked;
+        .damage_marked(Reader::Outside);
     assert_eq!(
         p1_marked, 3,
         "CR 109.5: 3 damage to P1's creature must NOT be reduced (remains 3)"
@@ -385,7 +387,7 @@ fn goldnight_castigator_doubles_damage_to_itself_not_other_creatures() {
         .target_object(goldnight)
         .resolve();
     assert_eq!(
-        runner.state().objects[&goldnight].damage_marked,
+        runner.state().objects[&goldnight].damage_marked(Reader::Outside),
         6,
         "CR 120.3e + CR 614.1a: 3 damage to Goldnight Castigator is doubled to 6"
     );

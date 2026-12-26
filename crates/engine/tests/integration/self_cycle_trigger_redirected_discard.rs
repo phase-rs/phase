@@ -34,6 +34,7 @@
 //! Whenever you cycle or discard a card, you may pay {1}. If you do, create a 2/2 blue Drake creature token with flying.
 
 use engine::ai_support::legal_actions_full;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{AbilityTag, TargetRef};
 use engine::types::actions::GameAction;
@@ -230,7 +231,7 @@ fn choose_rex_target(
 
 fn trample_counters(runner: &GameRunner, creature: ObjectId) -> u32 {
     runner.state().objects[&creature]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Keyword(KeywordKind::Trample))
         .copied()
         .unwrap_or_default()
@@ -383,7 +384,11 @@ fn shark_typhoon_cycled_under_rest_in_peace_reads_x() {
         panic!("expected one Shark, got {}", sharks.len())
     };
     assert_eq!(
-        (shark.controller, shark.power, shark.toughness),
+        (
+            shark.controller,
+            shark.power(Reader::Outside),
+            shark.toughness(Reader::Outside)
+        ),
         (P0, Some(2), Some(2))
     );
 }

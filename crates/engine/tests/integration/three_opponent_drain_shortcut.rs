@@ -29,13 +29,13 @@ use engine::types::game_state::{GameState, LoopDetectionMode, WaitingFor};
 use engine::types::interaction::{
     AmountAssignment, InteractionChoiceId, InteractionId, InteractionOpportunityResponse,
     InteractionReasonCode, InteractionResponse, InteractionResponseSpec, InteractionSessionId,
-    InteractionShortcutCountSpec, InteractionShortcutDecision, InteractionShortcutPin,
-    InteractionShortcutPreview, InteractionSubmission,
+    InteractionShortcutCountSpec, InteractionShortcutDecision, InteractionShortcutPeriod,
+    InteractionShortcutPin, InteractionShortcutPreview, InteractionSubmission,
 };
 use engine::types::phase::Phase;
 use engine::types::PlayerId;
 
-use crate::loop_shortcut::{gunzip_dump, restore_dump};
+use crate::loop_shortcut::{gunzip_dump, restore_dump, taken_both_ways};
 
 const P0: PlayerId = PlayerId(0);
 const P1: PlayerId = PlayerId(1);
@@ -70,8 +70,8 @@ fn drive_to_offer(mut state: GameState, answers: &[PlayerId], min_answers: usize
     play_to_offer(state, answers, min_answers, false)
 }
 
-/// `drive_to_offer` without S's decline: every lifelinker attacks P1, who blocks each with one
-/// of its creatures iff `blocked`, and simultaneous triggers keep their offered order.
+/// `drive_to_offer` without S's decline: every Child of Night attacks P1, who blocks each with
+/// one of its Walls of Stone iff `blocked`, and simultaneous triggers keep their offered order.
 fn play_to_offer(
     mut state: GameState,
     answers: &[PlayerId],
@@ -95,7 +95,7 @@ fn play_to_offer(
                     .battlefield
                     .iter()
                     .copied()
-                    .filter(|id| state.objects[id].name.starts_with("Lifelinker"))
+                    .filter(|id| state.objects[id].name == "Child of Night")
                     .map(|id| (id, AttackTarget::Player(P1)))
                     .collect();
                 apply(
@@ -106,7 +106,7 @@ fn play_to_offer(
                         bands: vec![],
                     },
                 )
-                .expect("the lifelinkers attack");
+                .expect("the Children of Night attack");
             }
             WaitingFor::DeclareBlockers { player, .. } => {
                 let attackers: Vec<_> = state
@@ -252,6 +252,7 @@ struct Dialog {
     group: u32,
     count: InteractionShortcutCountSpec,
     preview: Vec<InteractionShortcutPreview>,
+    period: Option<InteractionShortcutPeriod>,
 }
 
 impl Dialog {
@@ -305,6 +306,7 @@ fn dialog(state: &mut GameState) -> Dialog {
                 count,
                 points,
                 preview,
+                period,
                 ..
             },
         ..
@@ -323,6 +325,7 @@ fn dialog(state: &mut GameState) -> Dialog {
         group: point.group,
         count,
         preview,
+        period,
     }
 }
 
@@ -497,6 +500,7 @@ const ROWS: &[Row] = &[
 /// and the suggestion, the candidate-order declaration and the AI candidate each end the game.
 #[test]
 fn every_answer_pattern_offers_the_card_count_and_each_take_eliminates_every_opponent() {
+    let mut takes = Vec::new();
     for row in ROWS {
         let label = row.label;
         let state = drive_to_offer(load_s(), row.answers, row.min_answers);
@@ -546,14 +550,16 @@ fn every_answer_pattern_offers_the_card_count_and_each_take_eliminates_every_opp
             "{label}: projected window"
         );
 
-        assert_game_over(
-            &accept_suggested(&state),
-            &format!("{label} AcceptSuggested"),
-        );
+        let (taken, (), records) = taken_both_ways(&state, |s| *s = accept_suggested(s));
+        assert_game_over(&taken, &format!("{label} AcceptSuggested"));
+        takes.extend(records);
 
         let order = candidate_order(&state);
-        let taken = declare_fixed(&state, &order).expect("the candidate-order count is admitted");
+        let (taken, (), records) = taken_both_ways(&state, |s| {
+            *s = declare_fixed(s, &order).expect("the candidate-order count is admitted")
+        });
         assert_game_over(&taken, &format!("{label} candidate order"));
+        takes.extend(records);
 
         let mut over = order.clone();
         over[0].1 += 1;
@@ -578,10 +584,17 @@ fn every_answer_pattern_offers_the_card_count_and_each_take_eliminates_every_opp
             },
             "{label}: the AI declares the suggestion"
         );
-        let mut by_ai = state.clone();
-        assert!(take(&mut by_ai, candidate.clone(), accept) > 0);
+        let (by_ai, (), records) = taken_both_ways(&state, |s| {
+            assert!(take(s, candidate.clone(), accept) > 0);
+        });
         assert_game_over(&by_ai, &format!("{label} AI"));
+        takes.extend(records);
     }
+    // Reach: a count-8 take applies a stretch, so a both-ways leg compares a batched take.
+    assert!(
+        takes.iter().any(|take| take.count == 8 && take.applied > 0),
+        "{takes:?}"
+    );
 }
 
 /// R0's offer, with the alternating history, publishes the observed answer at its own count and
@@ -609,7 +622,7 @@ fn the_alternating_offer_publishes_its_observation_and_an_eliminating_suggestion
     let mut fc = load_fc();
     assert_eq!(opponents_life(&fc), [13, 9, 1]);
     // F-C stands one repetition earlier, so only its board-dependent schema, declaration, period
-    // and the count its win is named at differ from this offer.
+    // and the count its win is named at differ from this offer, besides its repetition statement.
     let (
         WaitingFor::LoopShortcut {
             schema,
@@ -629,9 +642,18 @@ fn the_alternating_offer_publishes_its_observation_and_an_eliminating_suggestion
     else {
         panic!("both stand at an offer");
     };
+    // Enduring Tenacity: "Whenever you gain life, target opponent loses that much life."
+    // Exquisite Blood: "Whenever an opponent loses life, you gain that much life."
+    let sources: Vec<_> = (r0_certificate.period_objects.sources.iter())
+        .map(|id| r0.objects[id].name.as_str())
+        .collect();
+    assert_eq!(sources, ["Enduring Tenacity", "Exquisite Blood"]);
+    assert!(r0_certificate.period_objects.changes.is_empty());
     (*schema, *declaration, *period) =
         (r0_schema.clone(), r0_declaration.clone(), r0_period.clone());
     certificate.win_kind_at = r0_certificate.win_kind_at;
+    // F-C is a save written before the certificate had `period_objects`.
+    certificate.period_objects = r0_certificate.period_objects.clone();
     assert_eq!(
         fc.waiting_for, r0.waiting_for,
         "F-C carries the rest of this offer"
@@ -792,8 +814,8 @@ fn a_responder_shortening_the_eliminating_order_stops_at_its_iteration() {
     assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
 }
 
-/// The drain with `lifelinkers` 2/2 lifelinkers, each with a 0/5 of P1's to block it; the
-/// opponents start at 9/6/3 and each repetition moves 2.
+/// The drain with `lifelinkers` copies of Child of Night, each with a Wall of Stone of P1's to
+/// block it; the opponents start at 9/6/3 and each repetition moves 2.
 fn combat_board(lifelinkers: usize) -> GameState {
     let mut scenario = GameScenario::new_n_player(4, 7);
     scenario.at_phase(Phase::PreCombatMain);
@@ -812,11 +834,9 @@ fn combat_board(lifelinkers: usize) -> GameState {
         3,
         "Whenever you gain life, target opponent loses that much life.",
     );
-    for i in 0..lifelinkers {
-        scenario
-            .add_creature(P0, &format!("Lifelinker {i}"), 2, 2)
-            .lifelink();
-        scenario.add_vanilla(P1, 0, 5);
+    for _ in 0..lifelinkers {
+        scenario.add_creature_from_oracle(P0, "Child of Night", 2, 1, "Lifelink");
+        scenario.add_creature_from_oracle(P1, "Wall of Stone", 0, 8, "Defender");
     }
     let mut runner = scenario.build();
     runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
@@ -924,4 +944,46 @@ fn latched_triggers_buried_under_the_chain_do_not_lead() {
     assert_eq!(at(1), vec![(1, -2)], "the in-drive announcement hits P1");
     assert_eq!(at(7), vec![(1, -4), (2, -6), (3, -4)]);
     assert_every_opponent_eliminated(&accept_suggested(&state), "buried");
+}
+
+/// CR 601.2c + CR 119.3: a draft moving the count's one repetition to P2 states its own recipient
+/// while the published statement names the suggested P1; on the blocked board the Tenacity trigger
+/// already on the stack targeting P1 resolves first (CR 603.3d + CR 405.5), so P2's announcement
+/// never resolves.
+#[test]
+fn a_draft_states_its_own_recipient_beside_the_suggested_statement() {
+    use crate::period_confirm_rows::{life_entry, Draft};
+
+    let buried = play_to_offer(combat_board(2), &[P3, P1, P1], 0, false);
+    let lead = play_to_offer(combat_board(1), &[P1, P1], 0, true);
+    for (label, offer, drain, before, after) in [
+        ("buried", &buried, P2, [26, 3, 6, 3], [28, 3, 4, 3]),
+        ("lead", &lead, P1, [24, 7, 6, 3], [26, 5, 6, 3]),
+    ] {
+        let mut probe = offer.clone();
+        let dialog = dialog(&mut probe);
+        assert_eq!(
+            dialog
+                .period
+                .as_ref()
+                .and_then(|period| period.entries.clone()),
+            Some(vec![life_entry(P0, 2), life_entry(P1, -2)]),
+            "{label}: the statement is the suggested P1's"
+        );
+        assert_eq!(dialog.seats[1], P2, "{label}");
+        let draft = Draft::at(offer, 1, &[(1, 1)]);
+        let element = draft.element();
+        assert_eq!(element.allocation[0].choice_id, draft.ids[1], "{label}");
+        assert_eq!(
+            element.entries,
+            vec![life_entry(P0, 2), life_entry(drain, -2)],
+            "{label}"
+        );
+        let lives = |state: &GameState| -> [i32; 4] {
+            std::array::from_fn(|seat| state.players[seat].life)
+        };
+        assert_eq!(lives(offer), before, "{label}");
+        let (_, _, taken) = draft.take();
+        assert_eq!(lives(&taken), after, "{label}");
+    }
 }

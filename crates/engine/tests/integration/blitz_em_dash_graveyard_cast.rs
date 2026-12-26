@@ -15,6 +15,7 @@
 //! These tests drive the real parser output into a scenario, so they exercise
 //! parser -> keyword extraction -> casting-variant selection -> cost payment.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::TargetRef;
@@ -567,11 +568,14 @@ fn blitz_from_graveyard_keeps_the_permissions_enters_with_counter_rider() {
     let entered = &runner.state().objects[&blitzer];
     assert_eq!(entered.zone, Zone::Battlefield);
     assert_eq!(
-        entered.counters.get(&CounterType::Finality).copied(),
+        entered
+            .counters(Reader::Outside)
+            .get(&CounterType::Finality)
+            .copied(),
         Some(1),
         "Leonardo's finality-counter rider must apply to a blitz cast it admits, \
          counters: {:?}",
-        entered.counters
+        entered.counters(Reader::Outside)
     );
 }
 
@@ -1598,7 +1602,7 @@ fn counters_after_casting_under_a_transient_permission(
             runner.resolve_top();
             let entered = &runner.state().objects[&bears];
             assert_eq!(entered.zone, Zone::Battlefield, "the creature must resolve");
-            entered.counters.clone()
+            entered.counters(Reader::Outside).clone()
         })
         .expect("spawn 256MB test thread")
         .join()

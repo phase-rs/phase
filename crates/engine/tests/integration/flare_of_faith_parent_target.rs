@@ -1,6 +1,7 @@
 //! Regression for Flare of Faith's conditional `instead` override.
 
 use engine::game::keywords::has_keyword;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::types::keywords::Keyword;
 use engine::types::mana::ManaCost;
@@ -31,19 +32,34 @@ fn flare_of_faith_human_target_gets_the_override_and_leaves_decoy_unchanged() {
     let human_after = &state.objects[&human];
     let decoy_after = &state.objects[&non_human_decoy];
 
-    assert_eq!(human_after.power.expect("Human remains a creature") - 7, 3);
     assert_eq!(
-        human_after.toughness.expect("Human remains a creature") - 5,
+        human_after
+            .power(Reader::Outside)
+            .expect("Human remains a creature")
+            - 7,
+        3
+    );
+    assert_eq!(
+        human_after
+            .toughness(Reader::Outside)
+            .expect("Human remains a creature")
+            - 5,
         3
     );
     assert!(has_keyword(human_after, &Keyword::Indestructible));
     assert_eq!(
-        decoy_after.power.expect("decoy remains a creature") - 11,
+        decoy_after
+            .power(Reader::Outside)
+            .expect("decoy remains a creature")
+            - 11,
         0,
         "only the selected target receives the override"
     );
     assert_eq!(
-        decoy_after.toughness.expect("decoy remains a creature") - 13,
+        decoy_after
+            .toughness(Reader::Outside)
+            .expect("decoy remains a creature")
+            - 13,
         0,
         "only the selected target receives the override"
     );
@@ -74,21 +90,33 @@ fn flare_of_faith_nonhuman_target_gets_base_pump_without_indestructible() {
     let decoy_after = &state.objects[&human_decoy];
 
     assert_eq!(
-        target_after.power.expect("target remains a creature") - 9,
+        target_after
+            .power(Reader::Outside)
+            .expect("target remains a creature")
+            - 9,
         2
     );
     assert_eq!(
-        target_after.toughness.expect("target remains a creature") - 4,
+        target_after
+            .toughness(Reader::Outside)
+            .expect("target remains a creature")
+            - 4,
         2
     );
     assert!(!has_keyword(target_after, &Keyword::Indestructible));
     assert_eq!(
-        decoy_after.power.expect("decoy remains a creature") - 3,
+        decoy_after
+            .power(Reader::Outside)
+            .expect("decoy remains a creature")
+            - 3,
         0,
         "the Human condition checks the selected target, not another creature"
     );
     assert_eq!(
-        decoy_after.toughness.expect("decoy remains a creature") - 12,
+        decoy_after
+            .toughness(Reader::Outside)
+            .expect("decoy remains a creature")
+            - 12,
         0,
         "the Human condition checks the selected target, not another creature"
     );

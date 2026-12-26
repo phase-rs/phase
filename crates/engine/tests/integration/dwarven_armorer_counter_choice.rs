@@ -2,6 +2,7 @@
 //! branches after its target and costs have been committed.
 
 use crate::support::shared_card_db;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
@@ -19,7 +20,7 @@ fn counter_count(runner: &GameRunner, object: ObjectId, counter: CounterType) ->
         .state()
         .objects
         .get(&object)
-        .and_then(|card| card.counters.get(&counter).copied())
+        .and_then(|card| card.counters(Reader::Outside).get(&counter).copied())
         .unwrap_or(0)
 }
 

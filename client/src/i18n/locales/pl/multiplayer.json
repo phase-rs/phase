@@ -328,7 +328,7 @@
     "anonymous": "Anonimowy",
     "joining": "Dołączanie",
     "joinNeedsServer": "Wybierz serwer, zanim dołączysz do gry.",
-    "serverDraftJoinUnsupported": "Nie można dołączyć z lobby do grup draftu hostowanych na serwerze.",
+    "serverDraftHostUnavailable": "Obecnie żaden serwer dedykowany nie może hostować poda draftowego.",
     "p2pDraftSpectateUnsupported": "Nie można oglądać grup draftu hostowanych przez gracza.",
     "alreadyInDraftPod": "Jesteś już w grupie draftu. Opuść ją, zanim dołączysz do innej.",
     "invalidGameLink": "Ten link do gry jest nieprawidłowy lub niekompletny.",
@@ -368,6 +368,7 @@
   "p2pHordeNoAiRun_few": "Nie można rozpocząć gry Hordy: nie ma {{count}} sąsiadujących miejsc SI dla Hordy — Horda nie może zająć ludzkiego miejsca. Przełącz {{count}} miejsca na SI albo hostuj ponownie z dodatkowymi miejscami dla SI.",
   "p2pHordeNoAiRun_many": "Nie można rozpocząć gry Hordy: nie ma {{count}} sąsiadujących miejsc SI dla Hordy — Horda nie może zająć ludzkiego miejsca. Przełącz {{count}} miejsc na SI albo hostuj ponownie z dodatkowymi miejscami dla SI.",
   "p2pHordeNoAiRun_other": "Nie można rozpocząć gry Hordy: nie ma {{count}} sąsiadujących miejsc SI dla Hordy — Horda nie może zająć ludzkiego miejsca. Przełącz {{count}} miejsc na SI albo hostuj ponownie z dodatkowymi miejscami dla SI.",
+  "p2pPlayerLeftDuringStart": "Gracz wyszedł podczas uruchamiania gry",
   "terminalRecovery": {
     "finalViewsUnpublished": "Poddanie osiągnęło stan końcowy Full, ale nie udało się opublikować natywnych widoków końcowych.",
     "concedeUnreconciled": "Nie udało się uzgodnić wyniku poddania; miejsce pozostaje zablokowane.",

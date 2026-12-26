@@ -15,7 +15,9 @@ import { GENERATION_IO_TIMEOUT_MS, VIEW_TIMEOUT_MS } from "../crossTabTransactio
 import { withSavedDeckLibrary } from "../savedDeckTransaction";
 import {
   ActiveDraftPointerUnavailableError,
+  bindNativeDraftMatch,
   canonicalNativeDraftEndpoint,
+  clearPendingNativeDraftCommand,
   clearActiveDraftGuest,
   clearActiveDraftGuestIfCurrent,
   clearActiveNativeDraftIfCurrent,
@@ -31,13 +33,17 @@ import {
   loadDraftGuestCapability,
   loadDraftGuestSession,
   loadNativeDraftCapability,
+  loadNativeDraftMatch,
+  loadPendingNativeDraftCommand,
   publishActiveNativeDraft,
+  releaseNativeDraftMatch,
   republishActiveDraftGuest,
   republishActiveNativeDraft,
   saveActiveDraftGuest,
   saveDraftDeckSubmission,
   saveDraftGuestSession,
   saveNativeDraftCapability,
+  savePendingNativeDraftCommand,
   withActiveDraftPointer,
 } from "../draftPersistence";
 import type {
@@ -45,7 +51,10 @@ import type {
   ActiveNativeDraftPointer,
   DraftGuestCapability,
   DraftGuestCapabilityOwner,
+  NativeDraftCapabilityHold,
   NativeDraftCapabilityRecord,
+  NativeDraftCommand,
+  NativeDraftMatchCredential,
   NativeDraftPointerCapture,
 } from "../draftPersistence";
 
@@ -58,6 +67,7 @@ const HOST1 = "phase2-HOST1";
 const HOST2 = "phase2-HOST2";
 const POINTER_KEY = "phase-active-draft-guest";
 const FIVE_HOURS_MS = 5 * 60 * 60 * 1000;
+const TWENTY_FIVE_HOURS_MS = 25 * 60 * 60 * 1000;
 
 /** A capability whose records carry a name. */
 type NamedCapability = DraftGuestCapability & { capabilityId: string };
@@ -738,17 +748,36 @@ describe("guest recovery records", () => {
       expect(inspectActiveNativeDraft()).toMatchObject({ type: "invalid" });
     });
 
+    it("an aged native pointer is lapsed, not invalid", () => {
+      const aged = nativePointer({ timestamp: Date.now() - FIVE_HOURS_MS });
+      const legs: [string, string][] = [
+        [JSON.stringify(aged), "lapsed"],
+        [JSON.stringify({ transport: "native", capabilityId: "cap-C", timestamp: aged.timestamp }), "invalid"],
+        [JSON.stringify(nativePointer()), "present"],
+      ];
+      for (const [raw, outcome] of legs) {
+        localStorage.setItem(POINTER_KEY, raw);
+        const active = inspectActiveNativeDraft();
+        expect(active.type).toBe(outcome);
+        expect(active).toMatchObject({ capture: { raw } });
+        if (outcome === "lapsed") expect(active).toEqual({ type: "lapsed", pointer: aged, capture: { raw } });
+        expect(localStorage.getItem(POINTER_KEY)).toBe(raw);
+      }
+    });
+
     it("native loads never mutate storage", async () => {
-      const legs: [Record<string, unknown>, string][] = [
-        [{ ...capC, timestamp: Date.now() - FIVE_HOURS_MS }, "invalid"],
-        [{ ...capC, playerToken: "", timestamp: Date.now() }, "invalid"],
-        [{ ...capC, draftCode: "NAT999", timestamp: Date.now() }, "mismatch"],
+      const legs: [Record<string, unknown>, Record<string, unknown>][] = [
+        [{ ...capC, timestamp: Date.now() - TWENTY_FIVE_HOURS_MS }, { type: "present" }],
+        [{ ...capC, playerToken: "", timestamp: Date.now() }, { type: "invalid" }],
+        [{ ...capC, draftCode: "NAT999", timestamp: Date.now() }, { type: "mismatch" }],
       ];
       for (const [record, outcome] of legs) {
         await set(nativeKey("cap-C"), record, getDraftStore());
         const before = await storedNative("cap-C");
 
-        await expect(loadNativeDraftCapability(nativePointer())).resolves.toEqual({ type: outcome });
+        const loaded = await loadNativeDraftCapability(nativePointer());
+        expect(loaded).toMatchObject(outcome);
+        if (loaded.type === "present") expect(loaded.record).toEqual(record);
 
         await expect(storedNative("cap-C")).resolves.toEqual(before);
       }
@@ -777,6 +806,19 @@ describe("guest recovery records", () => {
       await clearNativeDraftCapability(hold);
       await expect(storedNative("cap-C")).resolves.toMatchObject({ playerToken: "tok-X" });
       expect(localStorage.getItem(POINTER_KEY)).toBeNull();
+
+      // Its aged record and the lapsed pointer naming it go; another
+      // token's aged record stays.
+      const aged = Date.now() - TWENTY_FIVE_HOURS_MS;
+      await set(nativeKey("cap-C"), { ...capC, timestamp: aged }, getDraftStore());
+      localStorage.setItem(POINTER_KEY, JSON.stringify(nativePointer({ timestamp: aged })));
+      expect(inspectActiveNativeDraft().type).toBe("lapsed");
+      await clearNativeDraftCapability(hold);
+      await expect(storedNative("cap-C")).resolves.toBeUndefined();
+      expect(localStorage.getItem(POINTER_KEY)).toBeNull();
+      await set(nativeKey("cap-C"), { ...capC, playerToken: "tok-X", timestamp: aged }, getDraftStore());
+      await clearNativeDraftCapability(hold);
+      await expect(storedNative("cap-C")).resolves.toMatchObject({ playerToken: "tok-X" });
     });
 
     it("a native republication writes only over the pointer it captured", async () => {
@@ -876,6 +918,98 @@ describe("guest recovery records", () => {
       localStorage.removeItem(POINTER_KEY);
       await expect(republishActiveDraftGuest(standsOn, publication)).resolves.toBeNull();
       expect(localStorage.getItem(POINTER_KEY)).toBeNull();
+    });
+
+    describe("a seat's match credential", () => {
+      const HOLD_C: NativeDraftCapabilityHold = {
+        capabilityId: "cap-C", endpoint: ENDPOINT, draftCode: "NAT001", playerToken: "tok-C",
+      };
+      const FIRST_MATCH: NativeDraftMatchCredential = { fullKey: { game_code: "GAME-FIRST_MATCH", generation: 1 }, fullToken: "full-m1" };
+      const NEXT_MATCH: NativeDraftMatchCredential = { fullKey: { game_code: "GAME-NEXT_MATCH", generation: 1 }, fullToken: "full-m2" };
+
+      /** Makes every write of cap-C's record throw; returns the spy. */
+      function refuseRecordWrites() {
+        const put = IDBObjectStore.prototype.put;
+        return vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (
+          this: IDBObjectStore,
+          value: unknown,
+          key?: IDBValidKey,
+        ) {
+          if (key === nativeKey("cap-C")) throw new DOMException("refused", "UnknownError");
+          return put.call(this, value, key);
+        });
+      }
+
+      it("keeps a seat's match credential only for its own record", async () => {
+        await saveNativeDraftCapability(capC);
+        await expect(bindNativeDraftMatch(HOLD_C, FIRST_MATCH)).resolves.toBeUndefined();
+        await expect(loadNativeDraftMatch(HOLD_C)).resolves.toEqual(FIRST_MATCH);
+
+        // Another seat's hold changes nothing and reads nothing.
+        const held = await storedNative("cap-C");
+        await bindNativeDraftMatch({ ...HOLD_C, playerToken: "tok-other" }, NEXT_MATCH);
+        await bindNativeDraftMatch({ ...HOLD_C, draftCode: "OTHER1" }, null);
+        await expect(storedNative("cap-C")).resolves.toEqual(held);
+        await expect(loadNativeDraftMatch({ ...HOLD_C, playerToken: "tok-other" })).resolves.toBeNull();
+
+        // A malformed stored credential reads as none, and the seat stays recoverable.
+        await set(nativeKey("cap-C"), {
+          ...(held as object), matchCredential: { fullKey: { game_code: "", generation: 1 }, fullToken: "full-m1" },
+        }, getDraftStore());
+        await expect(loadNativeDraftMatch(HOLD_C)).resolves.toBeNull();
+        await expect(loadNativeDraftCapability(nativePointer())).resolves.toMatchObject({ type: "present" });
+      });
+
+      it("a bind whose write fails resolves and keeps the stored record", async () => {
+        await saveNativeDraftCapability(capC);
+        await bindNativeDraftMatch(HOLD_C, FIRST_MATCH);
+        const held = await storedNative("cap-C");
+        const putSpy = refuseRecordWrites();
+        await expect(bindNativeDraftMatch(HOLD_C, NEXT_MATCH)).resolves.toBeUndefined();
+        // Reach: the write was attempted at the record's key.
+        expect(putSpy).toHaveBeenCalledWith(expect.anything(), nativeKey("cap-C"));
+        vi.restoreAllMocks();
+        await expect(storedNative("cap-C")).resolves.toEqual(held);
+      });
+
+      it("releases only the exact lifetime", async () => {
+        await saveNativeDraftCapability(capC);
+        await bindNativeDraftMatch(HOLD_C, FIRST_MATCH);
+        await releaseNativeDraftMatch(HOLD_C, NEXT_MATCH.fullKey);
+        await releaseNativeDraftMatch(HOLD_C, { ...FIRST_MATCH.fullKey, generation: 2 });
+        await expect(loadNativeDraftMatch(HOLD_C)).resolves.toEqual(FIRST_MATCH);
+
+        // A later match's credential outlives the earlier match's release.
+        await bindNativeDraftMatch(HOLD_C, NEXT_MATCH);
+        await releaseNativeDraftMatch(HOLD_C, FIRST_MATCH.fullKey);
+        await releaseNativeDraftMatch({ ...HOLD_C, playerToken: "tok-other" }, NEXT_MATCH.fullKey);
+        await expect(loadNativeDraftMatch(HOLD_C)).resolves.toEqual(NEXT_MATCH);
+
+        await releaseNativeDraftMatch(HOLD_C, NEXT_MATCH.fullKey);
+        await expect(loadNativeDraftMatch(HOLD_C)).resolves.toBeNull();
+        const released = await storedNative("cap-C") as Record<string, unknown>;
+        expect(Object.keys(released)).not.toContain("matchCredential");
+        expect(released).toMatchObject(capC);
+      });
+
+      it("a release whose write fails resolves and keeps the stored record", async () => {
+        await saveNativeDraftCapability(capC);
+        await bindNativeDraftMatch(HOLD_C, FIRST_MATCH);
+        const held = await storedNative("cap-C");
+        const putSpy = refuseRecordWrites();
+        await expect(releaseNativeDraftMatch(HOLD_C, FIRST_MATCH.fullKey)).resolves.toBeUndefined();
+        // Reach: the write was attempted at the record's key.
+        expect(putSpy).toHaveBeenCalledWith(expect.anything(), nativeKey("cap-C"));
+        vi.restoreAllMocks();
+        await expect(storedNative("cap-C")).resolves.toEqual(held);
+      });
+
+      it("writes a credential only when there is one", async () => {
+        await saveNativeDraftCapability({ ...capC, matchCredential: FIRST_MATCH });
+        await expect(storedNative("cap-C")).resolves.toMatchObject({ matchCredential: FIRST_MATCH });
+        await saveNativeDraftCapability(capC);
+        expect(Object.keys(await storedNative("cap-C") as object)).not.toContain("matchCredential");
+      });
     });
 
     describe("the cross-tab recovery-pointer transaction", () => {
@@ -1085,13 +1219,13 @@ describe("guest recovery records", () => {
             return () => clearActiveNativeDraftIfCurrent(capture);
           },
         },
-        "clearUnusableNativeDraft (an expired native pointer)": {
+        "clearUnusableNativeDraft (a lapsed native pointer)": {
           comparisonRead: 1,
           stage: async () => {
             await saveNativeDraftCapability(capC);
             localStorage.setItem(POINTER_KEY, JSON.stringify(nativePointer({ timestamp: Date.now() - FIVE_HOURS_MS })));
             const active = inspectActiveNativeDraft();
-            if (active.type !== "invalid") throw new Error("expected an expired native pointer");
+            if (active.type !== "lapsed") throw new Error("expected a lapsed native pointer");
             return () => clearUnusableNativeDraft(active.capture);
           },
         },
@@ -1282,7 +1416,7 @@ describe("guest recovery records", () => {
           await saveNativeDraftCapability(capC);
           localStorage.setItem(POINTER_KEY, JSON.stringify(nativePointer({ timestamp: Date.now() - FIVE_HOURS_MS })));
           const active = inspectActiveNativeDraft();
-          if (active.type !== "invalid") throw new Error("expected an expired native pointer");
+          if (active.type !== "lapsed") throw new Error("expected a lapsed native pointer");
           return () => clearUnusableNativeDraft(active.capture);
         }),
         clearNativeDraftCapability: removedLeg(async () => {
@@ -2208,6 +2342,225 @@ describe("guest recovery records", () => {
           release();
           uninstallWebLocks();
         }
+      });
+    });
+  });
+
+  describe("pending native draft commands", () => {
+    const ENDPOINT = "wss://native.example/ws";
+    const SEAT = { endpoint: ENDPOINT, draftCode: "NAT001", seatIndex: 2, playerToken: "tok-seat-2" };
+    const KEY = `phase-native-draft-command:${JSON.stringify([ENDPOINT, "NAT001", 2])}`;
+    const PICK = { type: "Pick", data: { seat: 2, card_instance_ids: ["a"] } };
+    /** Rejects or resolves within the bound, or reports the promise still pending. */
+    const BOUND_MS = 1000;
+
+    function frame(generation: number, requestId: number, draftCode = "NAT001"): string {
+      return JSON.stringify({
+        type: "DraftAction",
+        data: { draft_code: draftCode, action: PICK, request_id: requestId, stream_generation: generation },
+      });
+    }
+
+    function command(generation: number, requestId: number, playerToken = SEAT.playerToken): NativeDraftCommand {
+      return { ...SEAT, playerToken, generation, requestId, frame: frame(generation, requestId) };
+    }
+
+    function stored(): Promise<unknown> {
+      return get(KEY, getDraftStore());
+    }
+
+    async function settledWithinBound(promise: Promise<unknown>): Promise<unknown> {
+      return Promise.race([
+        promise.then((value) => ({ resolvedWith: value }), (error: unknown) => ({ rejectedWith: error })),
+        new Promise((resolve) => setTimeout(() => resolve("pending"), BOUND_MS)),
+      ]);
+    }
+
+    /** Spies on the store's writes and reads; every call passes through unless `fail` names it. */
+    function watchStore(fail: { put?: "throw" | "abort"; get?: true; delete?: true } = {}) {
+      const put = IDBObjectStore.prototype.put;
+      const read = IDBObjectStore.prototype.get;
+      const remove = IDBObjectStore.prototype.delete;
+      const putSpy = vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (
+        this: IDBObjectStore,
+        value: unknown,
+        key?: IDBValidKey,
+      ) {
+        if (key !== KEY || fail.put === undefined) return put.call(this, value, key);
+        if (fail.put === "throw") throw new DOMException("refused", "UnknownError");
+        const request = put.call(this, value, key);
+        this.transaction.abort();
+        return request;
+      });
+      const getSpy = vi.spyOn(IDBObjectStore.prototype, "get").mockImplementation(function (
+        this: IDBObjectStore,
+        key: IDBValidKey | IDBKeyRange,
+      ) {
+        if (key === KEY && fail.get === true) throw new DOMException("unavailable", "UnknownError");
+        return read.call(this, key);
+      });
+      const deleteSpy = vi.spyOn(IDBObjectStore.prototype, "delete").mockImplementation(function (
+        this: IDBObjectStore,
+        key: IDBValidKey | IDBKeyRange,
+      ) {
+        if (key === KEY && fail.delete === true) throw new DOMException("refused", "UnknownError");
+        return remove.call(this, key);
+      });
+      return { putSpy, getSpy, deleteSpy };
+    }
+
+    describe("saves", () => {
+      it("stores a valid command and rejects invalid input before any transaction", async () => {
+        await expect(savePendingNativeDraftCommand(command(3, 7))).resolves.toBe("saved");
+        await expect(stored()).resolves.toMatchObject({ ...command(3, 7), timestamp: expect.any(Number) });
+
+        await clear(getDraftStore());
+        const { putSpy, getSpy } = watchStore();
+        for (const invalid of [
+          { ...command(3, 7), generation: 0 },
+          { ...command(3, 7), requestId: 1.5 },
+          { ...command(3, 7), endpoint: null },
+          { ...command(3, 7), endpoint: "wss://native.example/ws?x=1" },
+          { ...command(3, 7), frame: frame(3, 8) },
+          { ...command(3, 7), frame: frame(3, 7, "OTHER1") },
+          { ...command(3, 7), frame: "{" },
+        ]) {
+          await expect(savePendingNativeDraftCommand(invalid)).rejects.toThrow("Invalid native draft command record");
+        }
+        expect(putSpy).not.toHaveBeenCalled();
+        expect(getSpy).not.toHaveBeenCalled();
+        await expect(stored()).resolves.toBeUndefined();
+      });
+
+      it.each(["throw", "abort"] as const)("rejects with an error when its write fails (%s) and keeps what was stored", async (shape) => {
+        await savePendingNativeDraftCommand(command(2, 4));
+        const before = await stored();
+        const { putSpy } = watchStore({ put: shape });
+        const outcome = await settledWithinBound(savePendingNativeDraftCommand(command(3, 7)));
+        // Reach: the write was attempted at the record's key.
+        expect(putSpy).toHaveBeenCalledWith(expect.anything(), KEY);
+        expect(outcome).toEqual({ rejectedWith: expect.any(Error) });
+        vi.restoreAllMocks();
+        await expect(stored()).resolves.toEqual(before);
+      });
+
+      it("rejects when the store cannot be read", async () => {
+        const { getSpy, putSpy } = watchStore({ get: true });
+        await expect(settledWithinBound(savePendingNativeDraftCommand(command(3, 7))))
+          .resolves.toEqual({ rejectedWith: expect.any(Error) });
+        expect(getSpy).toHaveBeenCalledWith(KEY);
+        expect(putSpy).not.toHaveBeenCalled();
+      });
+
+      it("keeps the same token's newer generation and replaces everything else", async () => {
+        await savePendingNativeDraftCommand(command(4, 2));
+        const newer = await stored();
+        const { putSpy } = watchStore();
+        await expect(savePendingNativeDraftCommand(command(3, 9))).resolves.toBe("superseded");
+        expect(putSpy).not.toHaveBeenCalled();
+        await expect(stored()).resolves.toEqual(newer);
+
+        // The same token at an equal and at an older-or-equal generation replaces it.
+        await expect(savePendingNativeDraftCommand(command(4, 3))).resolves.toBe("saved");
+        await expect(stored()).resolves.toMatchObject({ generation: 4, requestId: 3 });
+        await expect(savePendingNativeDraftCommand(command(5, 1))).resolves.toBe("saved");
+        await expect(stored()).resolves.toMatchObject({ generation: 5, requestId: 1 });
+
+        // Another token's newer record and an invalid record are replaced.
+        await expect(savePendingNativeDraftCommand(command(9, 1, "tok-other"))).resolves.toBe("saved");
+        await expect(savePendingNativeDraftCommand(command(2, 1))).resolves.toBe("saved");
+        await expect(stored()).resolves.toMatchObject({ generation: 2, playerToken: SEAT.playerToken });
+        await set(KEY, { generation: 99, playerToken: SEAT.playerToken }, getDraftStore());
+        await expect(savePendingNativeDraftCommand(command(1, 1))).resolves.toBe("saved");
+        await expect(stored()).resolves.toMatchObject({ generation: 1, requestId: 1 });
+      });
+    });
+
+    describe("loads", () => {
+      it("classifies what is stored and never writes", async () => {
+        const { putSpy, deleteSpy, getSpy } = watchStore();
+        await expect(loadPendingNativeDraftCommand(SEAT)).resolves.toEqual({ type: "absent" });
+        // Reach: the load read the record's key.
+        expect(getSpy).toHaveBeenCalledWith(KEY);
+        vi.restoreAllMocks();
+
+        await savePendingNativeDraftCommand(command(3, 7));
+        const record = await stored();
+        const spies = watchStore();
+        await expect(loadPendingNativeDraftCommand(SEAT)).resolves.toEqual({ type: "present", record });
+        // Another token's record is not this seat's to ask about.
+        await expect(loadPendingNativeDraftCommand({ ...SEAT, playerToken: "tok-other" }))
+          .resolves.toEqual({ type: "absent" });
+        // A seat with no canonical endpoint reads nothing.
+        spies.getSpy.mockClear();
+        await expect(loadPendingNativeDraftCommand({ ...SEAT, endpoint: null })).resolves.toEqual({ type: "absent" });
+        expect(spies.getSpy).not.toHaveBeenCalled();
+
+        // A record's age does not make it stale: one saved five hours ago is the seat's to ask about.
+        const valid = record as Record<string, unknown>;
+        const aged = { ...valid, timestamp: Date.now() - FIVE_HOURS_MS };
+        await set(KEY, aged, getDraftStore());
+        await expect(loadPendingNativeDraftCommand(SEAT)).resolves.toEqual({ type: "present", record: aged });
+
+        for (const invalid of [
+          { malformed: true },
+          { ...valid, frame: frame(3, 8) },
+          { ...valid, seatIndex: 3 },
+        ]) {
+          await set(KEY, invalid, getDraftStore());
+          spies.putSpy.mockClear();
+          spies.deleteSpy.mockClear();
+          await expect(loadPendingNativeDraftCommand(SEAT)).resolves.toEqual({ type: "invalid" });
+          // Only the load ran since the record was written: it wrote nothing.
+          expect(spies.putSpy).not.toHaveBeenCalled();
+          expect(spies.deleteSpy).not.toHaveBeenCalled();
+          await expect(stored()).resolves.toEqual(invalid);
+        }
+        expect(putSpy).not.toHaveBeenCalled();
+        expect(deleteSpy).not.toHaveBeenCalled();
+      });
+
+      it("reports a read failure", async () => {
+        await savePendingNativeDraftCommand(command(3, 7));
+        const { getSpy } = watchStore({ get: true });
+        await expect(loadPendingNativeDraftCommand(SEAT))
+          .resolves.toEqual({ type: "readFailure", error: expect.any(Error) });
+        expect(getSpy).toHaveBeenCalledWith(KEY);
+      });
+    });
+
+    describe("clears", () => {
+      it("removes only the exact command", async () => {
+        await savePendingNativeDraftCommand(command(3, 7));
+        const record = await stored();
+        await clearPendingNativeDraftCommand(command(3, 8));
+        await clearPendingNativeDraftCommand(command(2, 7));
+        await clearPendingNativeDraftCommand(command(3, 7, "tok-other"));
+        await expect(stored()).resolves.toEqual(record);
+        await clearPendingNativeDraftCommand(command(3, 7));
+        await expect(stored()).resolves.toBeUndefined();
+      });
+
+      it("keeps the record when the store cannot be read", async () => {
+        await savePendingNativeDraftCommand(command(3, 7));
+        const record = await stored();
+        const { getSpy } = watchStore({ get: true });
+        await expect(settledWithinBound(clearPendingNativeDraftCommand(command(3, 7))))
+          .resolves.toEqual({ resolvedWith: undefined });
+        expect(getSpy).toHaveBeenCalledWith(KEY);
+        vi.restoreAllMocks();
+        await expect(stored()).resolves.toEqual(record);
+      });
+
+      it("settles and keeps the record when its delete throws", async () => {
+        await savePendingNativeDraftCommand(command(3, 7));
+        const record = await stored();
+        const { deleteSpy } = watchStore({ delete: true });
+        await expect(settledWithinBound(clearPendingNativeDraftCommand(command(3, 7))))
+          .resolves.toEqual({ resolvedWith: undefined });
+        expect(deleteSpy).toHaveBeenCalledWith(KEY);
+        vi.restoreAllMocks();
+        await expect(stored()).resolves.toEqual(record);
       });
     });
   });

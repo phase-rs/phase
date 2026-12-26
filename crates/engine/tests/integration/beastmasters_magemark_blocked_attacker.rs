@@ -19,6 +19,7 @@
 //! stay 5/3 and the Wall changes, flipping both assertions below.
 
 use engine::game::game_object::AttachTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
@@ -44,13 +45,13 @@ fn sync_layers(runner: &mut GameRunner) {
 
 fn power(runner: &GameRunner, id: ObjectId) -> i32 {
     runner.state().objects[&id]
-        .power
+        .power(Reader::Outside)
         .expect("a creature has power")
 }
 
 fn toughness(runner: &GameRunner, id: ObjectId) -> i32 {
     runner.state().objects[&id]
-        .toughness
+        .toughness(Reader::Outside)
         .expect("a creature has toughness")
 }
 

@@ -1,4 +1,5 @@
 //! Payment belongs to the entering object, including during a later recheck.
+use engine::game::object_reads::Reader;
 use std::collections::HashSet;
 
 use crate::support::shared_card_db;
@@ -139,7 +140,13 @@ fn token_run(name: &str, paid: bool, doubled: bool, blink: bool) {
             for token in tokens {
                 assert_eq!(token.controller, P0);
                 if name == JOSU {
-                    assert_eq!((token.power, token.toughness), (Some(2), Some(2)));
+                    assert_eq!(
+                        (
+                            token.power(Reader::Outside),
+                            token.toughness(Reader::Outside)
+                        ),
+                        (Some(2), Some(2))
+                    );
                     assert_eq!(token.color, [ManaColor::Black]);
                     assert!(["Zombie", "Knight"].iter().all(|ty| token
                         .card_types
@@ -149,7 +156,13 @@ fn token_run(name: &str, paid: bool, doubled: bool, blink: bool) {
                     assert!(token.has_keyword(&Keyword::Menace));
                 } else {
                     assert_eq!(token.name, "Karox Bladewing");
-                    assert_eq!((token.power, token.toughness), (Some(4), Some(4)));
+                    assert_eq!(
+                        (
+                            token.power(Reader::Outside),
+                            token.toughness(Reader::Outside)
+                        ),
+                        (Some(4), Some(4))
+                    );
                     assert!(token.has_keyword(&Keyword::Flying));
                 }
             }

@@ -64,6 +64,7 @@
 
 use engine::game::filter::{matches_target_filter, FilterContext};
 use engine::game::keywords::{has_flash, has_keyword};
+use engine::game::object_reads::Reader;
 use engine::game::quantity::resolve_quantity;
 use engine::types::ability::{
     ContinuousModification, Duration, Effect, EffectScope, QuantityExpr, ShieldKind,
@@ -905,7 +906,7 @@ fn adapt_redundancy(state: &GameState, source_id: ObjectId) -> Option<(f64, i64,
     let counters = state
         .objects
         .get(&source_id)
-        .and_then(|obj| obj.counters.get(&CounterType::Plus1Plus1))
+        .and_then(|obj| obj.counters(Reader::Outside).get(&CounterType::Plus1Plus1))
         .copied()
         .unwrap_or(0);
     if counters == 0 {
@@ -957,7 +958,7 @@ fn regenerate_redundancy(
 /// True iff the object carries a regeneration shield that has not been used up.
 /// Mirrors the engine's own read (`combat_damage.rs::combatant_has_regeneration_shield`)
 /// and adds the CR 701.19a "the NEXT time" lifetime check via `is_consumed`.
-fn object_has_live_regen_shield(obj: &engine::game::game_object::GameObject) -> bool {
+pub(super) fn object_has_live_regen_shield(obj: &engine::game::game_object::GameObject) -> bool {
     obj.replacement_definitions
         .iter_unchecked()
         .any(|replacement| {
@@ -1385,7 +1386,7 @@ fn redundancy_static_mode(modification: &ContinuousModification) -> Option<&Stat
         | ContinuousModification::SetColor { .. }
         | ContinuousModification::AddColor { .. }
         | ContinuousModification::SwitchPowerToughness
-        | ContinuousModification::AssignDamageFromToughness
+        | ContinuousModification::AssignDamageFrom { .. }
         | ContinuousModification::AssignDamageAsThoughUnblocked
         | ContinuousModification::AssignNoCombatDamage
         | ContinuousModification::ChangeController
@@ -1417,8 +1418,10 @@ fn quoted_static_mode_supports_redundancy(mode: &StaticMode) -> bool {
         // Exhaustive: classify each new StaticMode explicitly here to decide
         // whether it supports redundancy.
         StaticMode::Continuous
+        | StaticMode::DamagePreventionDisabled { combat_scope: _ }
         | StaticMode::DamageNotRemovedDuringCleanup
         | StaticMode::LethalDamageDeterminedByPower
+        | StaticMode::DamageAsThoughSourceHad { .. }
         | StaticMode::CantAttack
         | StaticMode::CantAttackOrBlock
         | StaticMode::AttackOnlyNeighbor
@@ -1520,7 +1523,7 @@ fn quoted_static_mode_supports_redundancy(mode: &StaticMode) -> bool {
         | StaticMode::CantHaveKeyword { .. }
         | StaticMode::CantWinTheGame
         | StaticMode::CantLoseTheGame
-        | StaticMode::LegendRuleDoesntApply
+        | StaticMode::RuleModExemption { .. }
         | StaticMode::SpeedCanIncreaseBeyondFour
         | StaticMode::DefilerCostReduction { .. }
         | StaticMode::SkipStep { .. }
@@ -2404,7 +2407,7 @@ mod tests {
             .objects
             .get_mut(&obj_id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
 
         assert_eq!(

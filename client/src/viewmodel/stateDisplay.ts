@@ -61,6 +61,7 @@ export const DECISION_BY_VARIANT: Record<WaitingFor["type"], DecisionId> = {
   MeldPairChoice: "castOrEnter",
   MeldAttackTargetChoice: "targets",
   EntryAttackTargetChoice: "targets",
+  EntryBlockingAttackerChoice: "targets",
   ActivationCostOneOfChoice: "payCost",
   MulliganDecision: "mulligan",
   OpeningHandBottomCards: "bottomCards",
@@ -509,7 +510,7 @@ type TurnDisplay = Pick<StateDisplay, "turn" | "turnTone" | "turnOwner" | "turnS
  * the rendered perspective. With no view, or a view with no owner, no seat is
  * marked: the client never names a turn from `active_player`.
  */
-function turnDisplayFor(
+export function turnDisplayFor(
   gameState: GameState | null,
   perspective: PlayerId,
   spectating: boolean,

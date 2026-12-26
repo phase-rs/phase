@@ -36,6 +36,7 @@
 
 use engine::game::engine::EngineError;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::zones::create_object;
 use engine::types::actions::GameAction;
@@ -122,12 +123,12 @@ fn aven_heartstabber_gets_bonus_with_five_distinct_mana_values() {
 
     let obj = &runner.state().objects[&aven];
     assert_eq!(
-        obj.power,
+        obj.power(Reader::Outside),
         Some(3),
         "1 (printed) + 2 (bonus) power with 5 distinct mana values in graveyard"
     );
     assert_eq!(
-        obj.toughness,
+        obj.toughness(Reader::Outside),
         Some(3),
         "1 (printed) + 2 (bonus) toughness with 5 distinct mana values in graveyard"
     );
@@ -179,12 +180,12 @@ fn aven_heartstabber_no_bonus_with_four_distinct_values_despite_more_cards() {
 
     let obj = &runner.state().objects[&aven];
     assert_eq!(
-        obj.power,
+        obj.power(Reader::Outside),
         Some(1),
         "printed power only — P0's 4 distinct mana values (despite P1 having 5) must not trigger the bonus"
     );
     assert_eq!(
-        obj.toughness,
+        obj.toughness(Reader::Outside),
         Some(1),
         "printed toughness only — P0's 4 distinct mana values must not trigger the bonus"
     );
@@ -206,7 +207,7 @@ fn aven_heartstabber_no_bonus_with_four_distinct_values_despite_more_cards() {
     evaluate_layers(runner.state_mut());
     let obj = &runner.state().objects[&aven];
     assert_eq!(
-        obj.power,
+        obj.power(Reader::Outside),
         Some(3),
         "reach-guard: a 5th distinct mana value must turn the bonus on, proving the prior \
          assertions exercised a false condition rather than a parse failure"
@@ -249,7 +250,7 @@ fn aven_heartstabber_counts_owned_creature_that_died_under_opponent_control() {
     runner.state_mut().layers_dirty.mark_full();
     evaluate_layers(runner.state_mut());
     assert_eq!(
-        runner.state().objects[&aven].power,
+        runner.state().objects[&aven].power(Reader::Outside),
         Some(1),
         "only 4 distinct mana values before the owner-scoped 5th arrives"
     );
@@ -288,13 +289,13 @@ fn aven_heartstabber_counts_owned_creature_that_died_under_opponent_control() {
 
     let obj = &runner.state().objects[&aven];
     assert_eq!(
-        obj.power,
+        obj.power(Reader::Outside),
         Some(3),
         "a creature P0 OWNS must count toward P0's 'your graveyard' distinct-mana-value \
          query even though its stale `controller` field reads P1 — ownership, not stale \
          controller, is authoritative for graveyard membership (CR 400.3)"
     );
-    assert_eq!(obj.toughness, Some(3));
+    assert_eq!(obj.toughness(Reader::Outside), Some(3));
     assert!(
         obj.keywords.contains(&Keyword::Deathtouch),
         "deathtouch must be granted once the owner-scoped 5th distinct value is present, \
@@ -326,7 +327,7 @@ fn aven_heartstabber_bonus_tracks_live_as_graveyard_changes() {
     runner.state_mut().layers_dirty.mark_full();
     evaluate_layers(runner.state_mut());
     assert_eq!(
-        runner.state().objects[&aven].power,
+        runner.state().objects[&aven].power(Reader::Outside),
         Some(1),
         "only 4 distinct mana values — bonus must be off before the fifth arrives"
     );
@@ -338,7 +339,7 @@ fn aven_heartstabber_bonus_tracks_live_as_graveyard_changes() {
 
     let obj = &runner.state().objects[&aven];
     assert_eq!(
-        obj.power,
+        obj.power(Reader::Outside),
         Some(3),
         "bonus must turn ON once a 5th distinct mana value enters the graveyard"
     );
@@ -361,10 +362,10 @@ fn scenario_add_creature_to_graveyard_post_build(
     let obj = state.objects.get_mut(&id).unwrap();
     obj.card_types.core_types.push(CoreType::Creature);
     obj.base_card_types = obj.card_types.clone();
-    obj.power = Some(1);
-    obj.toughness = Some(1);
-    obj.base_power = Some(1);
-    obj.base_toughness = Some(1);
+    obj.set_power(Some(1));
+    obj.set_toughness(Some(1));
+    obj.set_copiable_base_power(Some(1));
+    obj.set_copiable_base_toughness(Some(1));
     obj.mana_cost = mana_cost.clone();
     obj.base_mana_cost = mana_cost;
     id

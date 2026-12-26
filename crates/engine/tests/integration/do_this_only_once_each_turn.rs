@@ -14,6 +14,7 @@
 //! Every fixture drives the real pipeline (cast → trigger → `apply`) and uses the
 //! printed Oracle text (verified against MTGJSON).
 
+use engine::game::object_reads::Reader;
 use std::collections::HashSet;
 
 use engine::game::game_object::BackFaceData;
@@ -46,9 +47,9 @@ const GRAHA: &str = "Lifelink\nThrow Wide the Gates \u{2014} Whenever you cast a
 const ROAMING_THRONE: &str = "Ward {2}\nAs this creature enters, choose a creature type.\nThis creature is the chosen type in addition to its other types.\nIf a triggered ability of another creature you control of the chosen type triggers, it triggers an additional time.";
 
 /// Turn Against (an instant), cast by P1 during P0's turn. Donate's targeted
-/// `GiveControl` recipient has no player slot today (see
-/// `gain_control_multi_target_6205.rs`), so the control change uses the working
-/// `GainControl` path instead.
+/// `GiveControl` recipient announces as a player slot since #8057; this test
+/// keeps the working `GainControl` path instead (Turn Against has no donate
+/// shape to exercise).
 const TURN_AGAINST: &str = "Devoid (This card has no color.)\nGain control of target creature until end of turn. Untap that creature. It gains haste until end of turn.";
 
 // ---------------------------------------------------------------------------
@@ -741,7 +742,7 @@ fn graha_unaffordable_life_payment_is_not_offered_and_does_not_spend_the_limit()
     assert_eq!(heroes.len(), 1, "the paid trigger creates a Hero");
     assert_eq!(
         runner.state().objects[&heroes[0]]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),

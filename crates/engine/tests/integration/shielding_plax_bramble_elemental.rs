@@ -11,6 +11,7 @@
 use engine::game::engine::EngineError;
 use engine::game::game_object::AttachTarget;
 use engine::game::keywords::has_keyword;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{FilterProp, StaticDefinition, TargetFilter};
@@ -68,8 +69,8 @@ fn saproling_count(runner: &GameRunner, player: PlayerId) -> usize {
         .filter(|obj| {
             obj.controller == player
                 && obj.card_types.subtypes.iter().any(|s| s == "Saproling")
-                && obj.power == Some(1)
-                && obj.toughness == Some(1)
+                && obj.power(Reader::Outside) == Some(1)
+                && obj.toughness(Reader::Outside) == Some(1)
         })
         .count()
 }
@@ -196,12 +197,12 @@ fn compound_aura_grants_pt_and_cant_be_targeted_to_enchanted_creature() {
     // Grizzly Bears gets +1/+1
     let bear_obj = &runner.state().objects[&bear];
     assert_eq!(
-        bear_obj.power,
+        bear_obj.power(Reader::Outside),
         Some(3),
         "Grizzly Bears should get +1/+1 (power 3)"
     );
     assert_eq!(
-        bear_obj.toughness,
+        bear_obj.toughness(Reader::Outside),
         Some(3),
         "Grizzly Bears should get +1/+1 (toughness 3)"
     );
@@ -529,7 +530,7 @@ fn equipment_attachment_single_trigger_and_same_host_noop() {
         "Blade must be attached to Bear 1"
     );
     assert_eq!(
-        runner.state().objects[&bear1].power,
+        runner.state().objects[&bear1].power(Reader::Outside),
         Some(6),
         "Bear 1 must have +4/+0 (power 6)"
     );
@@ -571,12 +572,12 @@ fn equipment_attachment_single_trigger_and_same_host_noop() {
         Some(AttachTarget::Object(bear2))
     );
     assert_eq!(
-        runner.state().objects[&bear1].power,
+        runner.state().objects[&bear1].power(Reader::Outside),
         Some(2),
         "Bear 1 loses P/T bonus after equipment is moved"
     );
     assert_eq!(
-        runner.state().objects[&bear2].power,
+        runner.state().objects[&bear2].power(Reader::Outside),
         Some(6),
         "Bear 2 gets +4/+0"
     );
@@ -674,12 +675,12 @@ fn grafted_wargear_unattached_sacrifices_former_host_not_equipment() {
         "Grafted Wargear must be attached to Bear 1"
     );
     assert_eq!(
-        runner.state().objects[&bear1].power,
+        runner.state().objects[&bear1].power(Reader::Outside),
         Some(5),
         "Bear 1 gets +3/+2 (power 5)"
     );
     assert_eq!(
-        runner.state().objects[&bear1].toughness,
+        runner.state().objects[&bear1].toughness(Reader::Outside),
         Some(4),
         "Bear 1 gets +3/+2 (toughness 4)"
     );
@@ -721,12 +722,12 @@ fn grafted_wargear_unattached_sacrifices_former_host_not_equipment() {
         "Bear 2 must remain on the battlefield"
     );
     assert_eq!(
-        runner.state().objects[&bear2].power,
+        runner.state().objects[&bear2].power(Reader::Outside),
         Some(5),
         "Bear 2 gets +3/+2 (power 5)"
     );
     assert_eq!(
-        runner.state().objects[&bear2].toughness,
+        runner.state().objects[&bear2].toughness(Reader::Outside),
         Some(4),
         "Bear 2 gets +3/+2 (toughness 4)"
     );
@@ -1937,8 +1938,9 @@ fn ground_seal_does_not_protect_battlefield_creatures() {
 /// Rewrites every serialized `CantBeTargeted` static to the shape a v0.125.0
 /// writer persisted: the bare unit string for the mode and the historical
 /// `SelfRef` subject its parser bound for "Cards in graveyards can't be the
-/// targets of spells or abilities." (the card is a recorded `wrong_object`
-/// misparse). Returns how many statics were rewritten.
+/// targets of spells or abilities." (Ground Seal was a recorded
+/// `wrong_object` misparse when that writer shipped). Returns how many
+/// statics were rewritten.
 fn downgrade_cant_be_targeted_to_released_form(value: &mut serde_json::Value) -> usize {
     match value {
         serde_json::Value::Object(map) => {

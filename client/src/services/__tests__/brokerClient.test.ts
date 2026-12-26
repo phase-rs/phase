@@ -15,6 +15,7 @@ import {
   MIN_LOBBY_PROTOCOL_FOR_COMMANDER_CONFIG_RULES,
   MIN_LOBBY_PROTOCOL_FOR_FREEFORM_FORMATS,
   MIN_LOBBY_PROTOCOL_FOR_HORDE,
+  MIN_LOBBY_PROTOCOL_FOR_TOURNAMENT_LOOP_DETECTION,
   PROTOCOL_VERSION,
   type ServerInfo,
 } from "../../adapter/ws-adapter";
@@ -637,6 +638,31 @@ describe("registerHost lobby-capability floor", () => {
 
     expect(ws.send).toHaveBeenCalledTimes(sends ? 1 : 0);
     if (!sends) expect(await registration).toBeInstanceOf(LobbyCapabilityError);
+  });
+
+  it("gates a Tournament loop-detection config on its own floor", async () => {
+    const commander = formatMetadata("Commander")!.default_config;
+    const below = MIN_LOBBY_PROTOCOL_FOR_TOURNAMENT_LOOP_DETECTION - 1;
+    const request = (type: "Interactive" | "Tournament"): RegisterHostRequest => ({
+      ...baseRequest(commander),
+      matchConfig: { match_type: "Bo1", loop_detection: { type } },
+    });
+
+    const refused = new MockWebSocket();
+    const refusal = makeBrokerClient(makePhaseSocket(refused, { lobbyProtocolVersion: below }))
+      .registerHost(request("Tournament"))
+      .catch((e: unknown) => e);
+    expect(refused.send).not.toHaveBeenCalled();
+    const err = await refusal;
+    expect(err).toBeInstanceOf(LobbyCapabilityError);
+    expect(err).toEqual(expect.objectContaining({
+      neededLobbyVersion: MIN_LOBBY_PROTOCOL_FOR_TOURNAMENT_LOOP_DETECTION,
+    }));
+
+    const admitted = new MockWebSocket();
+    void makeBrokerClient(makePhaseSocket(admitted, { lobbyProtocolVersion: below }))
+      .registerHost(request("Interactive"));
+    expect(admitted.send).toHaveBeenCalledTimes(1);
   });
 
   it("sends Commander below the commander-config floor (the floor is scoped)", async () => {

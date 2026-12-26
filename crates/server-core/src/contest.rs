@@ -204,6 +204,12 @@ impl GameSession {
         self.contest.last_progress = None;
     }
 
+    /// Whether this session's contest driver holds its claim: from a claim
+    /// until its release, through the driver's terminal retries.
+    pub fn contest_driver_claimed(&self) -> bool {
+        self.contest.driver_running
+    }
+
     /// Submit a click from the seat that owns `player_token`. The sender is
     /// resolved from the authenticated token and the instant from the server
     /// clock — nothing about timing or identity is taken from the payload.
@@ -461,9 +467,16 @@ impl GameSession {
     /// A restored session cannot continue a contest: its clock epoch is gone.
     /// Cancel it so the game resumes instead of waiting on a timer that no longer
     /// means anything.
-    pub fn cancel_contest_after_restore(&mut self) {
+    ///
+    /// # Errors
+    /// Rejects the candidate if its journal lacks restore capacity before or
+    /// after settlement. Discard the session on error.
+    pub fn cancel_contest_after_restore(&mut self) -> Result<(), String> {
+        self.state
+            .refuse_exhausted_rules_journal()
+            .map_err(|error| error.to_string())?;
         if !self.contest_active() {
-            return;
+            return Ok(());
         }
         let now = self.contest.clock.now_ms();
         let mut events = Vec::new();
@@ -474,10 +487,14 @@ impl GameSession {
             now,
             &mut events,
         );
+        self.state
+            .refuse_exhausted_rules_journal()
+            .map_err(|error| error.to_string())?;
         self.publish_contest_step(step, events);
         // Nobody is attached to receive this transition; a reconnecting client is
         // sent the full state instead.
         self.contest.outbox.clear();
+        Ok(())
     }
 
     /// Turn a contest step into a broadcastable transition. `Unchanged` steps and
@@ -1681,7 +1698,9 @@ mod tests {
         let session = only_session(&mut mgr);
         session.ai_seats.insert(PlayerId(1));
 
+        assert!(!session.contest_driver_claimed(), "no claim before one");
         assert!(session.claim_contest_driver());
+        assert!(session.contest_driver_claimed(), "the claim is held");
         assert!(!session.claim_contest_driver(), "one driver per contest");
 
         start_active_contest(session);
@@ -1697,6 +1716,10 @@ mod tests {
 
         session.release_contest_driver();
         assert!(
+            !session.contest_driver_claimed(),
+            "the release ends the claim"
+        );
+        assert!(
             session.claim_contest_driver(),
             "released claims can be retaken"
         );
@@ -1708,7 +1731,9 @@ mod tests {
         let session = only_session(&mut mgr);
         session.tick_contest();
 
-        session.cancel_contest_after_restore();
+        session
+            .cancel_contest_after_restore()
+            .expect("the journal admits settlement");
 
         assert!(!session.contest_active());
         assert!(matches!(
@@ -1719,6 +1744,68 @@ mod tests {
             session.drain_contest_outbox().transitions.is_empty(),
             "nobody is attached to receive it"
         );
+    }
+
+    fn persisted_contest_session() -> GameSession {
+        use engine::database::{CardDatabase, ComboTable};
+        let mut mgr = session_with_contest(fast_policy());
+        let session = only_session(&mut mgr);
+        start_active_contest(session);
+        let restored = GameSession::from_persisted(
+            session.to_persisted(),
+            &std::sync::Arc::new(CardDatabase::default()),
+            &ComboTable::default(),
+        )
+        .expect("the active contest survives persistence");
+        assert_eq!(phase(&restored), ContestPhase::Active);
+        restored
+    }
+
+    #[test]
+    fn restore_session_refuses_exhaustion_before_indexing_a_contest() {
+        let limit = u64::MAX - engine::types::resolved_commands::RESTORE_ORDINAL_RESERVE;
+        for ordinal in [limit, u64::MAX] {
+            let mut session = persisted_contest_session();
+            let code = session.game_code.clone();
+            let mut journal = serde_json::to_value(&session.state.resolved_rules_journal).unwrap();
+            journal["next_command_ordinal"] = ordinal.into();
+            session.state.resolved_rules_journal = serde_json::from_value(journal).unwrap();
+            assert_eq!(
+                session.state.refuse_exhausted_rules_journal().is_ok(),
+                ordinal == limit
+            );
+
+            let mut manager = SessionManager::new();
+            let error = manager
+                .restore_session(session)
+                .expect_err("cannot install this contest");
+            assert!(
+                error.contains("persisted resolved-rules journal is exhausted"),
+                "{error}"
+            );
+            assert!(manager.session(&code).is_none());
+            assert_eq!(manager.game_for_token(HOST), None);
+            assert_eq!(manager.game_for_token(GUEST), None);
+        }
+    }
+
+    #[test]
+    fn restore_session_indexes_a_settled_contest_with_room_to_continue() {
+        let session = persisted_contest_session();
+        let code = session.game_code.clone();
+        let mut manager = SessionManager::new();
+        manager
+            .restore_session(session)
+            .expect("the settled contest can be installed");
+        assert_eq!(manager.game_for_token(HOST), Some(code.as_str()));
+        assert_eq!(manager.game_for_token(GUEST), Some(code.as_str()));
+        let restored = manager.session_exclusive(&code).unwrap();
+        assert!(matches!(
+            restored.state.waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+        restored.state.refuse_exhausted_rules_journal().unwrap();
+        assert!(restored.drain_contest_outbox().transitions.is_empty());
     }
 
     /// CR 704.3 + CR 704.5a: the server host publishes a contest step with its

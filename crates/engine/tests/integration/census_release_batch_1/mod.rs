@@ -2,6 +2,7 @@
 //! the public cast/activate/combat pipeline and behaves as printed. Lines that are not the cited clause (reminder text,
 //! Cycling, Scavenge, other triggers) are omitted from the test cards.
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::Duration;
 use engine::types::actions::GameAction;
@@ -324,7 +325,11 @@ fn prevent_all_combat_damage_covers_creatures_but_not_noncombat_damage() {
     for id in [blocked, blocker] {
         let o = &r.state().objects[&id];
         assert_eq!(o.zone, Zone::Battlefield, "blocked pair survives");
-        assert_eq!(o.damage_marked, 0, "no combat damage to creatures");
+        assert_eq!(
+            o.damage_marked(Reader::Outside),
+            0,
+            "no combat damage to creatures"
+        );
     }
     assert_eq!(r.life(P1), 20, "no combat damage to the player");
     pass_to(&mut r, |w| matches!(w, WaitingFor::Priority { .. }));
@@ -677,7 +682,7 @@ fn printed_rider(
     }
     r.advance_until_stack_empty();
     let o = &r.state().objects[&victim];
-    let (zone, damage) = (o.zone, o.damage_marked);
+    let (zone, damage) = (o.zone, o.damage_marked(Reader::Outside));
     let graveyard = r.state().players[1].graveyard.len();
     (
         zone,

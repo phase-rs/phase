@@ -15,6 +15,7 @@
 use crate::support::shared_card_db;
 use engine::game::game_object::ObjectIncarnationRefExt;
 use engine::game::layers::flush_layers;
+use engine::game::object_reads::Reader;
 use engine::game::printed_cards::{
     rehydrate_game_from_card_db_with_finalization, CardDbRehydrationFinalization,
 };
@@ -86,7 +87,10 @@ fn cast_prohibition_assert_proxy(state: &GameState, id: ObjectId, prototype: boo
     // while the printed baseline remains the normal form.
     assert_eq!(object.prototype_form.is_some(), prototype);
     assert_eq!(
-        (object.power, object.toughness),
+        (
+            object.power(Reader::Outside),
+            object.toughness(Reader::Outside)
+        ),
         if prototype {
             (Some(2), Some(1))
         } else {
@@ -116,7 +120,10 @@ fn cast_prohibition_assert_proxy(state: &GameState, id: ObjectId, prototype: boo
         }
     );
     assert_eq!(
-        (object.base_power, object.base_toughness),
+        (
+            object.copiable_base_power(Reader::Outside),
+            object.copiable_base_toughness(Reader::Outside)
+        ),
         (Some(4), Some(3))
     );
     assert_eq!(
@@ -240,12 +247,12 @@ fn cast_prohibition_paid_proxy_with(
         .is_some_and(|reference| db.get_face_by_printed_ref(reference).is_some()));
     let (_, _, grouped) = engine::ai_support::legal_actions_full(runner.state());
     let action = grouped.get(&cavern).into_iter().flatten().find(|action| matches!(action,
-        GameAction::TapLandForMana { selection }
+        GameAction::TapLandForMana { selection, .. }
             if selection.restrictions == vec![ManaRestriction::OnlyForCreatureType("Wizard".to_string())]
                 && selection.mana_type == ManaType::Blue
                 && selection.output == ManaSourceOutput::Concrete(ManaType::Blue)
     )).expect("engine must issue Cavern's colored, chosen-type-restricted operation").clone();
-    let GameAction::TapLandForMana { selection } = &action else {
+    let GameAction::TapLandForMana { selection, .. } = &action else {
         unreachable!()
     };
     let source = &runner.state().objects[&cavern];
@@ -344,7 +351,10 @@ fn cast_prohibition_paid_proxy_with(
     );
     assert_eq!(object.prototype_form.is_some(), prototype);
     assert_eq!(
-        (object.power, object.toughness),
+        (
+            object.power(Reader::Outside),
+            object.toughness(Reader::Outside)
+        ),
         if prototype {
             (Some(2), Some(1))
         } else {
@@ -496,8 +506,8 @@ fn cast_prohibition_restore_cavern_wizard(trusted: bool) {
     );
     assert_eq!(
         (
-            restored.objects[&proxy].power,
-            restored.objects[&proxy].toughness
+            restored.objects[&proxy].power(Reader::Outside),
+            restored.objects[&proxy].toughness(Reader::Outside)
         ),
         (Some(2), Some(1))
     );
@@ -554,7 +564,7 @@ fn cast_prohibition_restore_prototype_characteristics_raw_trusted_immediate_defe
                     .as_ref()
                     .is_some_and(|reference| db.get_face_by_printed_ref(reference).is_some()));
                 object.name = "stale display".to_string();
-                object.base_power = Some(99);
+                object.set_copiable_base_power(Some(99));
             }
             let mut restored = if immediate {
                 let persisted = if trusted {
@@ -695,8 +705,8 @@ fn cast_prohibition_restore_replayed_prototype_departure_has_printed_characteris
                 let prestate = &pre_state.objects[&proxy];
                 departed.prototype_form = prestate.prototype_form.clone();
                 departed.mana_cost = prestate.mana_cost.clone();
-                departed.power = prestate.power;
-                departed.toughness = prestate.toughness;
+                departed.set_power(prestate.power(Reader::Outside));
+                departed.set_toughness(prestate.toughness(Reader::Outside));
                 departed.color = prestate.color.clone();
             }
             assert!(
@@ -1008,7 +1018,13 @@ fn graveyard_prowler_with_stickers(kinds: &[StickerKind], hand: &[&str]) -> (Gam
     let card = &runner.state().objects[&prowler];
     assert!(!card.base_keywords.contains(&Keyword::Flying));
     assert_eq!(card.name, "Marang River Prowler");
-    assert_eq!((card.base_power, card.base_toughness), (Some(2), Some(1)));
+    assert_eq!(
+        (
+            card.copiable_base_power(Reader::Outside),
+            card.copiable_base_toughness(Reader::Outside)
+        ),
+        (Some(2), Some(1))
+    );
 
     for kind in kinds {
         let pick: &dyn Fn(&AppliedSticker) -> bool = match kind {
@@ -1064,7 +1080,13 @@ fn copy_of_a_stickered_spell_has_none_of_its_stickers() {
         assert_eq!(object.stickers.len(), 3);
         assert_eq!(object.name, "Ancestral Marang River Prowler");
         assert!(object.keywords.contains(&Keyword::Flying));
-        assert_eq!((object.power, object.toughness), (Some(1), Some(4)));
+        assert_eq!(
+            (
+                object.power(Reader::Outside),
+                object.toughness(Reader::Outside)
+            ),
+            (Some(1), Some(4))
+        );
     };
     assert_stickered(runner.state(), prowler);
 
@@ -1099,7 +1121,10 @@ fn copy_of_a_stickered_spell_has_none_of_its_stickers() {
         assert_eq!(object.name, "Marang River Prowler", "{context}");
         assert!(!object.keywords.contains(&Keyword::Flying), "{context}");
         assert_eq!(
-            (object.power, object.toughness),
+            (
+                object.power(Reader::Outside),
+                object.toughness(Reader::Outside)
+            ),
             (Some(2), Some(1)),
             "{context}"
         );
@@ -1430,7 +1455,13 @@ fn cast_copy_of_a_stickered_card_has_none_of_its_stickers() {
 fn cast_prohibition_assert_spell_form(state: &GameState, id: ObjectId) {
     let object = &state.objects[&id];
     assert!(object.prototype_form.is_some());
-    assert_eq!((object.power, object.toughness), (Some(2), Some(1)));
+    assert_eq!(
+        (
+            object.power(Reader::Outside),
+            object.toughness(Reader::Outside)
+        ),
+        (Some(2), Some(1))
+    );
     assert_eq!(
         object.mana_cost,
         ManaCost::Cost {
@@ -1721,12 +1752,15 @@ fn cast_prohibition_restore_current_spell_authority_and_exact_definition_isolati
                         .as_ref()
                         .is_some_and(|reference| db.get_face_by_printed_ref(reference).is_some()));
                     object.name = "stale display".to_string();
-                    object.base_power = Some(99);
+                    object.set_copiable_base_power(Some(99));
                     assert_eq!(cast_prohibition_count(&state, proxy), 1);
                     for _ in 0..2 {
                         rehydrate_game_from_card_db_with_finalization(&mut state, db, mode);
                         assert_eq!(state.objects[&proxy].name, "Arcane Proxy");
-                        assert_eq!(state.objects[&proxy].base_power, Some(4));
+                        assert_eq!(
+                            state.objects[&proxy].copiable_base_power(Reader::Outside),
+                            Some(4)
+                        );
                         assert_eq!(
                             ObjectIncarnationRef::from_object(&state.objects[&proxy]),
                             occurrence
@@ -1828,7 +1862,7 @@ fn cast_prohibition_restore_plain_colorless_and_unspent_mana_are_counterable() {
             .unwrap();
         if let Some(color) = selected_color {
             let (_, _, grouped) = engine::ai_support::legal_actions_full(runner.state());
-            let action = grouped[&cavern].iter().find(|action| matches!(action, GameAction::TapLandForMana { selection }
+            let action = grouped[&cavern].iter().find(|action| matches!(action, GameAction::TapLandForMana { selection, .. }
                 if selection.mana_type == color && selection.output == ManaSourceOutput::Concrete(color)
                     && (color != ManaType::Colorless || selection.restrictions.is_empty())))
                 .expect("real selected Cavern operation").clone();
@@ -2008,7 +2042,10 @@ fn assert_creature_card_grist(state: &engine::types::game_state::GameState, id: 
         obj.card_types.subtypes,
         vec!["Grist".to_string(), "Insect".to_string()]
     );
-    assert_eq!((obj.power, obj.toughness), (Some(1), Some(1)));
+    assert_eq!(
+        (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+        (Some(1), Some(1))
+    );
 }
 
 fn assert_only_a_planeswalker(state: &engine::types::game_state::GameState, id: ObjectId) {
@@ -2017,8 +2054,16 @@ fn assert_only_a_planeswalker(state: &engine::types::game_state::GameState, id: 
     assert_eq!(obj.card_types.core_types, vec![CoreType::Planeswalker]);
     assert_eq!(obj.card_types.subtypes, vec!["Grist".to_string()]);
     assert!(obj.card_types.supertypes.contains(&Supertype::Legendary));
-    assert_eq!((obj.power, obj.toughness), (None, None));
-    assert_eq!(obj.counters.get(&CounterType::Loyalty).copied(), Some(3));
+    assert_eq!(
+        (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+        (None, None)
+    );
+    assert_eq!(
+        obj.counters(Reader::Outside)
+            .get(&CounterType::Loyalty)
+            .copied(),
+        Some(3)
+    );
 }
 
 /// I1: Grist in hand is a creature card; Duress cannot take her (CR 113.6c).
@@ -2374,14 +2419,20 @@ fn declared_zone_static_lapses_when_the_forest_leaves() {
         obj.card_types.core_types,
         vec![CoreType::Planeswalker, CoreType::Creature]
     );
-    assert_eq!((obj.power, obj.toughness), (Some(1), Some(1)));
+    assert_eq!(
+        (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+        (Some(1), Some(1))
+    );
 
     let mut events = Vec::new();
     move_to_zone(runner.state_mut(), forest, Zone::Graveyard, &mut events);
     flush_layers_full(&mut runner);
     let obj = &runner.state().objects[&card];
     assert_eq!(obj.card_types.core_types, vec![CoreType::Planeswalker]);
-    assert_eq!((obj.power, obj.toughness), (None, None));
+    assert_eq!(
+        (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+        (None, None)
+    );
 }
 
 /// I11: when Painter's Servant leaves, a hand card goes back to its own colour
@@ -2469,7 +2520,7 @@ fn prototype_cast_spell_keeps_its_prototype_characteristics_under_painters_serva
             "pass {pass}"
         );
         assert_eq!(
-            (obj.power, obj.toughness),
+            (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
             (Some(2), Some(1)),
             "pass {pass}"
         );
@@ -2493,7 +2544,10 @@ fn tickets(state: &GameState) -> u32 {
 }
 
 fn pt(state: &GameState, id: ObjectId) -> (Option<i32>, Option<i32>) {
-    (state.objects[&id].power, state.objects[&id].toughness)
+    (
+        state.objects[&id].power(Reader::Outside),
+        state.objects[&id].toughness(Reader::Outside),
+    )
 }
 
 /// card-test completion: Priority, empty stack and resolution stack, and no

@@ -7,6 +7,7 @@
 //! parser regression fails these tests. Rows follow the card's rulings.
 
 use engine::game::game_object::AttachTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
@@ -147,7 +148,7 @@ fn opponents_aura_on_your_creature_saves_it_from_destroy() {
         Zone::Battlefield,
         "umbra armor saved the creature"
     );
-    assert_eq!(host.damage_marked, 0, "all damage removed");
+    assert_eq!(host.damage_marked(Reader::Outside), 0, "all damage removed");
     assert!(!host.tapped, "umbra armor is not regeneration: no tap");
     assert_eq!(
         zone(&runner, aura),
@@ -373,7 +374,10 @@ fn deathtouch_fight_damage_is_replaced_once() {
 
     cast_at(&mut runner, P0, rancor, &[bears]);
     assert!(has_umbra_armor(&runner, rancor));
-    assert_eq!(runner.state().objects[&bears].power, Some(4));
+    assert_eq!(
+        runner.state().objects[&bears].power(Reader::Outside),
+        Some(4)
+    );
 
     give_turn_to(&mut runner, P0);
     let outcome = runner
@@ -388,7 +392,7 @@ fn deathtouch_fight_damage_is_replaced_once() {
     assert_eq!(zone(&runner, nighthawk), Zone::Graveyard);
     let host = &runner.state().objects[&bears];
     assert_eq!(host.zone, Zone::Battlefield);
-    assert_eq!(host.damage_marked, 0);
+    assert_eq!(host.damage_marked(Reader::Outside), 0);
     assert_eq!(zone(&runner, rancor), Zone::Hand, "Rancor's own trigger");
     assert_eq!(battlefield_departures(&events, rancor), 1);
 }
@@ -447,7 +451,10 @@ fn zero_toughness_is_not_replaced_by_umbra_armor() {
 
     cast_at(&mut runner, P0, holy, &[bears]);
     cast_at(&mut runner, P0, first, &[bears]);
-    assert_eq!(runner.state().objects[&bears].toughness, Some(2));
+    assert_eq!(
+        runner.state().objects[&bears].toughness(Reader::Outside),
+        Some(2)
+    );
     assert!(has_umbra_armor(&runner, holy) && has_umbra_armor(&runner, first));
 
     cast_at(&mut runner, P0, second, &[bears]);

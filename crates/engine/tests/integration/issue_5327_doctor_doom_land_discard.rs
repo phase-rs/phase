@@ -38,6 +38,7 @@ fn discard_one_card_chain(
             selection: CardSelectionMode::Chosen,
             unless_filter: None,
             filter: None,
+            min_count: 0,
         },
         vec![],
         source_id,

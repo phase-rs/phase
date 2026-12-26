@@ -2,6 +2,7 @@
 
 use crate::support::shared_card_db;
 use engine::game::layers::flush_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::stickers::{
@@ -403,7 +404,10 @@ fn retained_sticker_transition_replays_exact_locator_stamps_and_allocator() {
     assert_eq!(live.next_timestamp, object_stamp + 6);
     // CR 123.8: the newest P/T sticker (the 4/4) wins.
     assert_eq!(
-        (live.objects[&id].power, live.objects[&id].toughness),
+        (
+            live.objects[&id].power(Reader::Outside),
+            live.objects[&id].toughness(Reader::Outside)
+        ),
         (Some(4), Some(4))
     );
     let wire = serde_json::to_value(&live.resolved_rules_journal).unwrap();
@@ -435,7 +439,13 @@ fn retained_sticker_transition_replays_exact_locator_stamps_and_allocator() {
             assert!(replayed.stickers.contains(sticker), "{sticker:?}");
         }
         assert_eq!(replayed.stickers.len(), original.stickers.len());
-        assert_eq!((replayed.power, replayed.toughness), (Some(4), Some(4)));
+        assert_eq!(
+            (
+                replayed.power(Reader::Outside),
+                replayed.toughness(Reader::Outside)
+            ),
+            (Some(4), Some(4))
+        );
         assert_eq!(replay.zone_changes_this_turn, live.zone_changes_this_turn);
         assert_eq!(replay.next_timestamp(), expected_next);
     }
@@ -706,7 +716,13 @@ fn hidden_destination_replay_clears_stickers_and_same_zone_reorder_draws_none() 
     assert!(object.stickers.is_empty());
     assert_eq!(object.name, "Journal Sticker Carrier");
     assert_eq!(object.abilities.len(), object.base_abilities.len());
-    assert_eq!((object.power, object.toughness), (Some(2), Some(2)));
+    assert_eq!(
+        (
+            object.power(Reader::Outside),
+            object.toughness(Reader::Outside)
+        ),
+        (Some(2), Some(2))
+    );
     assert_eq!(replay.next_timestamp, timestamp);
 }
 
@@ -764,8 +780,8 @@ fn unsummon_commander_replacement_reapplies_retained_sticker_after_reset() {
     flush_layers(runner.state_mut());
     assert_eq!(
         (
-            runner.state().objects[&commander].power,
-            runner.state().objects[&commander].toughness,
+            runner.state().objects[&commander].power(Reader::Outside),
+            runner.state().objects[&commander].toughness(Reader::Outside),
         ),
         (Some(3), Some(2)),
         "reach guard: the real commander has the Sassy Gremlin Blood sticker before Unsummon"
@@ -820,7 +836,13 @@ fn unsummon_commander_replacement_reapplies_retained_sticker_after_reset() {
     flush_layers(runner.state_mut());
     let object = &runner.state().objects[&commander];
     assert_eq!(object.zone, Zone::Command);
-    assert_eq!((object.power, object.toughness), (Some(3), Some(2)));
+    assert_eq!(
+        (
+            object.power(Reader::Outside),
+            object.toughness(Reader::Outside)
+        ),
+        (Some(3), Some(2))
+    );
     assert!(matches!(
         object.stickers.as_slice(),
         [AppliedSticker::PowerToughness {
@@ -892,7 +914,10 @@ fn real_cremate_records_retained_metadata_that_replays_the_exact_transition() {
     assert_eq!(rows[0].prior_timestamp, timestamp);
     assert_eq!(rows[0].timestamp, command.entry_timestamp.unwrap() + 1);
     assert_eq!(
-        (live.objects[&target].power, live.objects[&target].toughness),
+        (
+            live.objects[&target].power(Reader::Outside),
+            live.objects[&target].toughness(Reader::Outside)
+        ),
         (Some(1), Some(5))
     );
     let mut replay = before;
@@ -900,8 +925,8 @@ fn real_cremate_records_retained_metadata_that_replays_the_exact_transition() {
     flush_layers(&mut replay);
     assert_eq!(
         (
-            replay.objects[&target].power,
-            replay.objects[&target].toughness
+            replay.objects[&target].power(Reader::Outside),
+            replay.objects[&target].toughness(Reader::Outside)
         ),
         (Some(1), Some(5))
     );

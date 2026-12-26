@@ -9,6 +9,7 @@
 
 use engine::ai_support::{candidate_actions, legal_actions};
 use engine::game::game_object::BackFaceData;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::zones;
@@ -715,8 +716,12 @@ fn bonecrusher_full_flow() {
         Zone::Battlefield,
         "Bonecrusher Giant should be on battlefield"
     );
-    assert_eq!(obj.power, Some(4), "Should have 4 power");
-    assert_eq!(obj.toughness, Some(3), "Should have 3 toughness");
+    assert_eq!(obj.power(Reader::Outside), Some(4), "Should have 4 power");
+    assert_eq!(
+        obj.toughness(Reader::Outside),
+        Some(3),
+        "Should have 3 toughness"
+    );
 
     // AdventureCreature permission should be cleared (cleared on zone change from exile)
     assert!(
@@ -761,8 +766,8 @@ fn garenbrig_squire_triggers_only_for_adventure_creature_casts() {
         .expect("ordinary creature cast must be recorded");
     assert!(!ordinary_record.has_adventure);
     let squire_after_ordinary = runner.state().objects.get(&squire).unwrap();
-    assert_eq!(squire_after_ordinary.power, Some(2));
-    assert_eq!(squire_after_ordinary.toughness, Some(2));
+    assert_eq!(squire_after_ordinary.power(Reader::Outside), Some(2));
+    assert_eq!(squire_after_ordinary.toughness(Reader::Outside), Some(2));
 
     runner
         .cast(adventure_creature)
@@ -777,8 +782,11 @@ fn garenbrig_squire_triggers_only_for_adventure_creature_casts() {
         .expect("Adventure spell cast must be recorded");
     assert!(!adventure_spell_record.has_adventure);
     let squire_after_adventure_spell = runner.state().objects.get(&squire).unwrap();
-    assert_eq!(squire_after_adventure_spell.power, Some(2));
-    assert_eq!(squire_after_adventure_spell.toughness, Some(2));
+    assert_eq!(squire_after_adventure_spell.power(Reader::Outside), Some(2));
+    assert_eq!(
+        squire_after_adventure_spell.toughness(Reader::Outside),
+        Some(2)
+    );
 
     runner.cast(adventure_creature).resolve();
     let adventure_record = runner
@@ -789,8 +797,8 @@ fn garenbrig_squire_triggers_only_for_adventure_creature_casts() {
         .expect("Adventure creature cast must be recorded");
     assert!(adventure_record.has_adventure);
     let squire_after_adventure = runner.state().objects.get(&squire).unwrap();
-    assert_eq!(squire_after_adventure.power, Some(3));
-    assert_eq!(squire_after_adventure.toughness, Some(3));
+    assert_eq!(squire_after_adventure.power(Reader::Outside), Some(3));
+    assert_eq!(squire_after_adventure.toughness(Reader::Outside), Some(3));
 }
 
 // ---------------------------------------------------------------------------

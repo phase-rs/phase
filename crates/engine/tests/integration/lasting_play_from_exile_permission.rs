@@ -46,9 +46,8 @@
 //! Fix (second half): `ExileWithAltCost` gains `source_id`, stamped in
 //! `record_lingering_permissions` and `grant_permission::resolve` exactly where
 //! the `PlayFromExile` land companion already stamped its own; and
-//! `layers::prune_host_left_casting_permissions` revokes both halves from the
-//! battlefield-exit lifecycle in `zones::apply_zone_exit_cleanup`, beside the
-//! existing `prune_host_left_effects` call.
+//! `layers::prune_host_left_casting_permissions` revokes both halves at the
+//! host's battlefield exit (`zones::zone_exit_bookkeeping`).
 //!
 //! THIRD DEFECT SET, same class again: recording and enforcing ONE lifetime is
 //! not enough while each prune keeps its own hand-written variant list. Three
@@ -204,14 +203,8 @@
 //! card). Separate defects upstream of this seam; #7132 is open on the first and
 //! stays open.
 //!
-//! The PLURAL members are a third such case, and the reason a plural grant is a
-//! different FORM rather than a different anaphor ("cards exiled this way …
-//! their mana costs" on Dream Harvest, "those cards … their mana costs" on
-//! Ugin, Eye of the Storms):
-//! `driver_free_cast` binds a single object. Driven through `GameRunner` with
-//! the degrade and without it, Dream Harvest exiles its cards and records a
-//! permission on NONE of them either way — unchanged, like the hand pool below.
-//! Ugin, Eye of the Storms prints the same plural.
+//! Ugin, Eye of the Storms' plural "those cards … their mana costs" grant is not
+//! driven in this module.
 //!
 //! Their parse side is pinned in
 //! `parser::oracle_effect::tests::a_free_cast_grant_with_a_stated_lifetime_is_a_lingering_permission`.
@@ -299,7 +292,7 @@ fn can_play_land(runner: &GameRunner, id: ObjectId) -> bool {
 const DESTROY_TARGET_CREATURE: &str = "Destroy target creature.";
 
 /// Remove `victim` from the battlefield by casting and resolving a removal
-/// spell, so the battlefield-exit lifecycle in `zones::apply_zone_exit_cleanup`
+/// spell, so the battlefield-exit bookkeeping in `zones::zone_exit_bookkeeping`
 /// actually runs. CR 701.8a: to destroy a permanent is to "move it from the
 /// battlefield to its owner's graveyard", done here during the removal spell's
 /// own resolution; CR 701.8b lists the only other route as the state-based
@@ -1113,7 +1106,7 @@ const MASTER_THIEF: &str =
 ///
 /// The battlefield-exit pass cannot deliver that, and this is the reachable hole
 /// it leaves: `layers::prune_host_left_casting_permissions` runs from
-/// `zones::apply_zone_exit_cleanup`, so if the host leaves BEFORE the granting
+/// `zones::zone_exit_bookkeeping`, so if the host leaves BEFORE the granting
 /// ability resolves, the pass has already run and the permission it would have
 /// revoked does not exist yet. Nothing revokes it afterwards — the permission
 /// then lasts forever, which is the outcome CR 611.2b names in its last

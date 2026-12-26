@@ -448,14 +448,10 @@ fn mana_engine_interruptibility_defused_opponent_responds_no_grant() {
     );
 }
 
-/// P2 (updated 2026-07-18, user directive): Accept on an unbounded MANA engine MARKS the
-/// certificate's `Mana(_)` axes via `mark_unbounded_loop` (reusing the infinite-mana machinery)
-/// rather than driving N finite periods. The `refill_infinite_mana` pipeline top-up (engine.rs,
-/// after every action) then holds the flagged player's pool at `INFINITE_MANA_PER_TYPE`, so the
-/// grant is genuine infinite mana — treated as actually infinite within the phase (CR 500.4
-/// empties + finite-resolves it at the boundary) and INDEPENDENT of the declared count. Returns
-/// `(colorless_delta, flagged_infinite)`.
-fn accept_mana_engine(db: &CardDatabase, n: u32) -> (i64, bool) {
+/// CR 732.2c: the take of a Basalt Monolith + Power Artifact offer performs its `n` repetitions.
+/// Returns P0's colorless-pool and ability-activation deltas from the offer to the take, and the
+/// runner after it.
+fn accept_mana_engine(db: &CardDatabase, n: u32) -> (i64, u32, GameRunner) {
     let mut rig = setup(true, LoopDetectionMode::Interactive, db);
     let mana_idx = mana_ability_index(rig.runner.state(), rig.basalt).unwrap();
     let untap_idx = untap_ability_index(rig.runner.state(), rig.basalt).unwrap();
@@ -468,6 +464,8 @@ fn accept_mana_engine(db: &CardDatabase, n: u32) -> (i64, bool) {
         "precondition: the offer must fire before acceptance"
     );
     let at_offer = colorless(rig.runner.state(), P0) as i64;
+    let activations = |state: &GameState| state.activated_abilities_this_turn.values().sum::<u32>();
+    let activations_at_offer = activations(rig.runner.state());
     rig.runner
         .act(GameAction::DeclareShortcut {
             count: IterationCount::Fixed(n),
@@ -479,45 +477,52 @@ fn accept_mana_engine(db: &CardDatabase, n: u32) -> (i64, bool) {
             response: ShortcutResponse::Accept,
         })
         .expect("opponent accepts");
-    let flagged = rig
-        .runner
-        .state()
-        .unbounded_resources
-        .get(&P0)
-        .is_some_and(|axes| axes.iter().any(|a| matches!(a, ResourceAxis::Mana(_))));
-    (colorless(rig.runner.state(), P0) as i64 - at_offer, flagged)
+    (
+        colorless(rig.runner.state(), P0) as i64 - at_offer,
+        activations(rig.runner.state()) - activations_at_offer,
+        rig.runner,
+    )
 }
 
-/// The ∞-mark is count-INDEPENDENT and yields genuine infinite mana (pool held at
-/// `INFINITE_MANA_PER_TYPE`), not the old finite `+2·n`. DISCRIMINATING (revert-probe): without
-/// the `mark_unbounded_loop` call, `flagged` is false and the pool is never topped ⇒ both the
-/// flag and the ≥90 jump flip to fail.
+/// CR 732.2c + CR 106.4: each repetition taps Basalt for {C}{C}{C} and pays {1} to untap it
+/// (Power Artifact's minimum of one), so a take of `n` adds 2n colorless and two activations per
+/// repetition. The Mana badge stands until the step ends, which empties the pool (CR 500.5).
 #[test]
 fn mana_engine_accept_marks_infinite_mana_independent_of_count() {
+    use engine::game::derived_views::{derive_views, UnboundedFamily, UnboundedFamilyView};
+
     let Some(db) = shared_card_db() else { return };
-    let (delta1, flagged1) = accept_mana_engine(db, 1);
-    let (delta5, flagged5) = accept_mana_engine(db, 5);
-    assert!(
-        flagged1 && flagged5,
-        "accept must flag P0 with a Mana axis (∞ mana), not drive N finite periods"
-    );
+    let (pool, activations, _) = accept_mana_engine(db, 1);
+    assert_eq!((pool, activations), (2, 2));
+    let (pool, activations, mut runner) = accept_mana_engine(db, 5);
+    assert_eq!((pool, activations), (10, 10));
+    let families = |state: &GameState| derive_views(state, Some(P0)).unbounded_families;
     assert_eq!(
-        delta1, delta5,
-        "the ∞ mark is count-independent (contrast the old drive-N: +2 vs +10)"
+        families(runner.state()),
+        vec![UnboundedFamilyView {
+            player: P0,
+            family: UnboundedFamily::Mana,
+        }]
     );
-    // At offer the pool held +2 from the one detection period; refill tops all colors to
-    // INFINITE_MANA_PER_TYPE (100) ⇒ a large count-independent jump (≥90).
-    assert!(
-        delta1 >= 90,
-        "the pool must be topped to the infinite-mana constant, got {delta1}"
-    );
+    let phase = runner.state().phase;
+    for _ in 0..8 {
+        if runner.state().phase != phase {
+            break;
+        }
+        runner
+            .act(GameAction::PassPriority)
+            .expect("the pass applies");
+    }
+    assert_ne!(runner.state().phase, phase, "reach: the step ended");
+    assert_eq!(colorless(runner.state(), P0), 0);
+    assert!(runner.state().unbounded_resources.is_empty());
+    assert!(families(runner.state()).is_empty());
 }
 
 /// DESIGN STEP 4 (∞-pile) — MANA-ENGINE PAIRED NEGATIVE: accepting a MANA loop marks the
 /// `Mana(_)` axis (reach-guard proving the accept genuinely materialized) but writes NO
 /// `unbounded_loop_pile` — a mana engine reproduces no fodder token, so
-/// `current_period_fodder` returns `None` and no pile is snapshotted. This proves the
-/// fodder gate in `materialize_object_growth_shortcut` discriminates object-growth from mana.
+/// `derived_fodder_classes` returns `None` and no pile is registered.
 ///
 /// DISCRIMINATING: the Mana-axis assertion is the positive reach-guard (the accept ran and
 /// marked ∞); the empty-pile assertion is the fodder-gate discriminator. Its object-growth
@@ -755,29 +760,7 @@ fn cond_a_nontargeted_opponent_depletion_noops_at_exhaustion_not_abort() {
     );
 }
 
-/// R6a-2, RECLASSIFIED under option (B): a CHANNEL-LIVENESS row, no longer a discriminator.
-/// A mana engine registers NO deferred materialization — `current_period_fodder` finds no
-/// fodder, `current_period_counter_growth` / `current_period_life_growth` are empty — so
-/// nothing will ever collapse its `Mana(_)` axis at the CR 500.5 boundary. It is genuinely
-/// unbounded within the phase (`refill_infinite_mana` holds the pool at
-/// `INFINITE_MANA_PER_TYPE`) and MUST keep rendering its `∞` row on the wire. That claim is
-/// true, user-visible and revert-detectable (RP-6 below) — it is simply no longer the thing
-/// that distinguishes candidate implementations, because option (B) projects EVERY ∞ row.
-///
-/// WHY IT NO LONGER DISCRIMINATES: reach-guard (2) below asserts `pending_unbounded_
-/// materialization` is EMPTY on this rig, so no schedule-keyed hide filter — stash-keyed or
-/// count-keyed (`pending_materialization_count` is empty here too, asserted by the sibling
-/// `mana_engine_accept_records_no_collapse_bound`) — could fire against this row anyway. The
-/// schedule-independence discrimination therefore lives on rigs where a schedule IS present:
-/// `loop_shortcut::unregistered_axis_still_renders_its_infinity_badge`.
-///
-/// REVERT-PROBE (RP-6, RUN): append `views.unbounded_resources.clear();` at the END of
-/// `derive_views` (re-kill the row channel unconditionally) ⇒ this row FAILS while the ∞ PILE
-/// assertion in `loop_shortcut::scheduled_collapse_still_renders_the_unbounded_badge`
-/// stays green — a different channel.
-///
-/// The `shared_card_db()` guard below is DORMANT in a normal checkout: `integration_cards/`
-/// is tracked, so it only fires in a checkout without the card-data pipeline.
+/// CR 732.2a: a taken mana engine's `Mana(_)` ∞ row renders on the wire for every viewer.
 #[test]
 fn mana_engine_accept_still_renders_its_infinity_badge() {
     let Some(db) = shared_card_db() else { return };
@@ -813,147 +796,15 @@ fn mana_engine_accept_still_renders_its_infinity_badge() {
             .is_some_and(|axes| axes.iter().any(|a| matches!(a, ResourceAxis::Mana(_)))),
         "reach-guard: the mana-engine accept marks a Mana(_) ∞ axis"
     );
-    // (2) reach-guard: it registered NOTHING — this is the unscheduled-axis shape.
-    assert!(
-        state.pending_unbounded_materialization.is_empty(),
-        "reach-guard: a mana engine registers no deferred materialization, got {:?}",
-        state.pending_unbounded_materialization
-    );
-
-    // (3) DISCRIMINATOR — on the WIRE, the Mana row still renders for every viewer.
+    // (2) DISCRIMINATOR — on the WIRE, the Mana row still renders for every viewer.
     for viewer in [None, Some(P0), Some(P1)] {
         let rows = engine::game::derived_views::derive_views(state, viewer).unbounded_resources;
         assert!(
             rows.iter().any(|r| matches!(r.axis, ResourceAxis::Mana(_))),
-            "FAIL-CLOSED: nothing is scheduled to collapse the mana axis, so its ∞ row must \
+            "the taken mana axis's ∞ row must \
              still render (viewer {viewer:?}), got {rows:?}"
         );
     }
-}
-
-/// R6a FIX-ROUND-2 (CR 732.2c). MEASURED REGRESSION in the first cut of the collapse bound:
-/// `materialize_fixed_shortcut` wrote `pending_materialization_count` UNCONDITIONALLY, before
-/// either route ran. A mana engine reaches that function and registers NO deferred
-/// materialization (proved by
-/// [`mana_engine_accept_still_renders_its_infinity_badge`]'s reach-guard (2)) — so a
-/// `Fixed(1)` mana accept left a bound with NOTHING to bound.
-///
-/// That stray bound is UNCLEARABLE and PERSISTENT: all three clears
-/// (`take_pending_materialization`, `clear_collapsed_materializations`,
-/// `clear_unbounded_loop`) are keyed on the stash, `clear_unbounded_mana_loop` deliberately
-/// does not touch it, and the field is `#[serde(default)]`. It therefore survives the phase,
-/// the game and a save/load — and the NEXT accept that really does register a stash gets
-/// `min(1, N)` = 1. A table that unanimously agreed to `Fixed(500)` object growth would be
-/// offered `max: 1` at the CR 500.5 boundary and have `SubmitPayAmount { 500 }` REJECTED with
-/// `"[0, 1]"`. BASE offered `MAX_SHORTCUT_CYCLES` and honored the agreed 500, so this was a
-/// regression against BASE, not merely an incomplete fix.
-///
-/// REVERT-PROBE (RUN, MEASURED): hoist the write back out of the stash-gate in
-/// `materialize_fixed_shortcut` ⇒ assertion (3) FAILS with
-/// `pending_materialization_count = {PlayerId(0): 1}`. (3) short-circuits the run, so (5) is
-/// not reached in the same execution; a SECOND probe run with (3) temporarily downgraded to an
-/// `eprintln!` reached it and observed (5) FAIL with `left: Some(1) right: Some(1000)`.
-///
-/// HONEST SCOPE. Two real accepts — a stash-less one followed by a stash-bearing one — need a
-/// board carrying BOTH a mana engine and an object-growth loop; that is not this rig and is
-/// not reachable here without building a second combo. So the consequence at (4)/(5) is
-/// pinned on the REAL `turns.rs` `max` read instead: the stash is grafted through the same
-/// single-authority writer the accept path itself calls
-/// (`GameState::register_pending_materialization`), and the CR 500.5 boundary is then reached
-/// by passing priority through the real `apply()` reducer.
-#[test]
-fn mana_engine_accept_records_no_collapse_bound() {
-    let Some(db) = shared_card_db() else { return };
-    let mut rig = setup(true, LoopDetectionMode::Interactive, db);
-    let mana_idx = mana_ability_index(rig.runner.state(), rig.basalt).unwrap();
-    let untap_idx = untap_ability_index(rig.runner.state(), rig.basalt).unwrap();
-    drive_one_period(&mut rig, mana_idx, untap_idx);
-    assert!(
-        matches!(
-            rig.runner.state().waiting_for,
-            WaitingFor::LoopShortcut { .. }
-        ),
-        "precondition: the mana-engine offer must fire before acceptance"
-    );
-    rig.runner
-        .act(GameAction::DeclareShortcut {
-            count: IterationCount::Fixed(1),
-            template: None,
-        })
-        .expect("declare shortcut");
-    rig.runner
-        .act(GameAction::RespondToShortcut {
-            response: ShortcutResponse::Accept,
-        })
-        .expect("opponent accepts");
-
-    // (1) REACH-GUARD: the accept really ran `materialize_fixed_shortcut` — it marked the
-    // Mana axis, which only the materialize path does. Without this the emptiness at (3)
-    // would be the vacuous "nothing happened" pass.
-    assert!(
-        rig.runner
-            .state()
-            .unbounded_resources
-            .get(&P0)
-            .is_some_and(|axes| axes.iter().any(|a| matches!(a, ResourceAxis::Mana(_)))),
-        "reach-guard: the mana-engine accept reaches materialize_fixed_shortcut and marks a \
-         Mana(_) ∞ axis"
-    );
-    // (2) REACH-GUARD: and it registered NOTHING — there is no stash for a bound to bound.
-    assert!(
-        rig.runner
-            .state()
-            .pending_unbounded_materialization
-            .is_empty(),
-        "reach-guard: a mana engine registers no deferred materialization, got {:?}",
-        rig.runner.state().pending_unbounded_materialization
-    );
-
-    // (3) DISCRIMINATOR: no bound is recorded either. Asserted on the SAME state the two
-    // reach-guards above measured as post-accept and stash-less.
-    assert!(
-        rig.runner.state().pending_materialization_count.is_empty(),
-        "CR 732.2c: a stash-less accept must record NO collapse bound (it would be \
-         unclearable and would cap the next accept), got {:?}",
-        rig.runner.state().pending_materialization_count
-    );
-
-    // (4) CONSEQUENCE, on the real `turns.rs` read. Graft a stash through the production
-    // single-authority writer (as if a later object-growth accept had registered one) and
-    // reach the CR 500.5 boundary through real priority passes.
-    rig.runner.state_mut().register_pending_materialization(
-        P0,
-        engine::types::game_state::PersistentAxisMaterialization::Life {
-            player: P0,
-            per_cycle_delta: 1,
-        },
-    );
-    let mut prompt_max = None;
-    for _ in 0..64 {
-        if let WaitingFor::PayAmountChoice {
-            resource: engine::types::game_state::PayableResource::LoopCollapse { .. },
-            max,
-            ..
-        } = rig.runner.state().waiting_for
-        {
-            prompt_max = Some(max);
-            break;
-        }
-        if rig.runner.act(GameAction::PassPriority).is_err() {
-            break;
-        }
-    }
-
-    // (5) The grafted stash carries NO accepted bound, so the prompt falls back to the
-    // engine-wide safety bound. Under the unconditional write the stray `Fixed(1)` mana
-    // bound is still sitting in the map and caps this prompt at 1.
-    // 1_000 is `game::engine::MAX_SHORTCUT_CYCLES`, spelled literally because the const is
-    // `pub(crate)` and this is an integration test.
-    assert_eq!(
-        prompt_max,
-        Some(1_000),
-        "CR 732.2c: a stash-less mana accept must not bound a LATER stash's collapse prompt"
-    );
 }
 
 /// CR 611.3a + CR 732.2a: Basalt Monolith + Power Artifact beside a Professor

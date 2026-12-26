@@ -4,6 +4,7 @@
 //! earlier successful parses and independent container/effect routes remain outside
 //! this guarantee. All issue fixtures below are synthetic grammar witnesses.
 use engine::game::coverage::card_face_gaps;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::parser::parse_oracle_text;
 use engine::types::ability::Effect;
@@ -53,7 +54,10 @@ fn counters(runner: &GameRunner, id: ObjectId) -> std::collections::BTreeMap<Cou
         "reach guard: {} resolved",
         obj.name
     );
-    obj.counters.iter().map(|(k, v)| (k.clone(), *v)).collect()
+    obj.counters(Reader::Outside)
+        .iter()
+        .map(|(k, v)| (k.clone(), *v))
+        .collect()
 }
 
 fn count(runner: &GameRunner, id: ObjectId, kind: &CounterType) -> Option<u32> {
@@ -144,7 +148,7 @@ fn unread_placements_place_nothing_and_surface_a_gap() {
         assert!(
             counters(&runner, *id).is_empty(),
             "{name}: no partial counter list, got {:?}",
-            runner.state().objects[id].counters
+            runner.state().objects[id].counters(Reader::Outside)
         );
         assert!(
             has_unimplemented_ability(&runner, *id),
@@ -240,7 +244,7 @@ fn distributive_choice_gives_the_source_no_counters() {
         assert!(
             counters(&runner, id).is_empty(),
             "{distributive}: the source is not in its own subset: got {:?}",
-            runner.state().objects[&id].counters
+            runner.state().objects[&id].counters(Reader::Outside)
         );
         assert!(has_unimplemented_ability(&runner, id), "{distributive}");
     }

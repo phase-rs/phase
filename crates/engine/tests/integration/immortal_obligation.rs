@@ -45,6 +45,7 @@ use crate::support::shared_card_db;
 use engine::game::combat::{build_declare_attackers_waiting_for, AttackTarget};
 use engine::game::filter::{matches_target_filter, FilterContext};
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::zones::move_to_zone;
@@ -190,7 +191,12 @@ fn refresh(runner: &mut GameRunner) {
 }
 
 fn set_duty(runner: &mut GameRunner, id: ObjectId, count: Option<u32>) {
-    let counters = &mut runner.state_mut().objects.get_mut(&id).unwrap().counters;
+    let counters = runner
+        .state_mut()
+        .objects
+        .get_mut(&id)
+        .unwrap()
+        .counters_mut(Reader::Outside);
     match count {
         Some(n) => {
             counters.insert(duty(), n);
@@ -204,7 +210,7 @@ fn set_duty(runner: &mut GameRunner, id: ObjectId, count: Option<u32>) {
 
 fn duty_count(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&duty())
         .copied()
         .unwrap_or(0)
@@ -489,7 +495,9 @@ fn returned_creature_cannot_attack_the_casters_battle() {
     });
     let battle = board.runner.state_mut().objects.get_mut(&siege).unwrap();
     battle.chosen_attributes.push(ChosenAttribute::Player(P2));
-    battle.counters.insert(CounterType::Defense, 3);
+    battle
+        .counters_mut(Reader::Outside)
+        .insert(CounterType::Defense, 3);
 
     let ret = cast(&mut board);
     let p1c = board.p1c;

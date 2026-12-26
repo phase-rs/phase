@@ -17,12 +17,13 @@ use engine::game::combat::{build_declare_attackers_waiting_for, AttackTarget};
 use engine::game::derived::derive_display_state;
 use engine::game::effects::attach::attach_to;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::counter::{parse_counter_type, CounterType};
-use engine::types::game_state::{CastPaymentMode, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, PersistedGameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -73,7 +74,7 @@ fn set_pool(runner: &mut GameRunner, player: PlayerId, types: &[ManaType]) {
 
 fn counters(runner: &GameRunner, id: ObjectId, kind: &CounterType) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(kind)
         .copied()
         .unwrap_or(0)
@@ -85,14 +86,17 @@ fn add_counters(runner: &mut GameRunner, id: ObjectId, kind: CounterType, n: u32
         .objects
         .get_mut(&id)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .entry(kind)
         .or_insert(0) += n;
 }
 
 fn power_toughness(runner: &GameRunner, id: ObjectId) -> (i32, i32) {
     let obj = &runner.state().objects[&id];
-    (obj.power.unwrap_or(0), obj.toughness.unwrap_or(0))
+    (
+        obj.power(Reader::Outside).unwrap_or(0),
+        obj.toughness(Reader::Outside).unwrap_or(0),
+    )
 }
 
 fn hand_len(runner: &GameRunner, player: PlayerId) -> usize {
@@ -1170,6 +1174,242 @@ fn copied_acolyte_keeps_its_entry_counters_when_humility_co_enters() {
                 && state.resolution_stack.is_empty(),
             "{label}"
         );
+    }
+}
+
+const EERIE_ULTIMATUM: &str = "Return any number of permanent cards with different names from your graveyard to the battlefield.";
+const SCULPTING_STEEL: &str =
+    "You may have this artifact enter as a copy of any artifact on the battlefield.";
+const BANNER_OF_KINSHIP: &str = "As this artifact enters, choose a creature type. This artifact enters with a fellowship counter on it for each creature you control of the chosen type.\nCreatures you control of the chosen type get +1/+1 for each fellowship counter on this artifact.";
+
+/// The two ways a staged batch puts P0's cards onto the battlefield together.
+#[derive(Clone, Copy, Debug)]
+enum BatchRoute {
+    /// A Dig: `entrants` wait on top of the library, in delivery order.
+    GenesisUltimatum,
+    /// A `ChangeZone` return: `entrants` wait in the graveyard.
+    EerieUltimatum,
+}
+
+/// What a batch with an as-enters copy did on its way to priority.
+struct CopyBatchRun {
+    runner: GameRunner,
+    /// "As this enters, choose ..." prompts the copied card raised.
+    copied_choices: usize,
+}
+
+/// Save the paused game and load it back, as a player closing the client at
+/// this prompt does.
+fn save_and_load(runner: GameRunner) -> GameRunner {
+    let wire = serde_json::to_string(&PersistedGameState::capture(runner.state().clone()))
+        .expect("the paused game saves");
+    GameRunner::from_state(
+        serde_json::from_str::<PersistedGameState>(&wire)
+            .expect("the save deserializes")
+            .into_game_state()
+            .expect("the save restores"),
+    )
+}
+
+/// Resolve `route` over `entrants`, copying `donor`. A choice acquired from the
+/// copied card is answered with `copied_choice`, after a save and load at that
+/// prompt when `save_at_copied_choice`.
+fn run_copy_batch(
+    mut scenario: GameScenario,
+    route: BatchRoute,
+    entrants: &[ObjectId],
+    donor: ObjectId,
+    copied_choice: Option<&str>,
+    save_at_copied_choice: bool,
+) -> CopyBatchRun {
+    let (name, oracle) = match route {
+        BatchRoute::GenesisUltimatum => ("Genesis Ultimatum", GENESIS_ULTIMATUM),
+        BatchRoute::EerieUltimatum => ("Eerie Ultimatum", EERIE_ULTIMATUM),
+    };
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, name, false, oracle)
+        .with_mana_cost(ManaCost::default())
+        .id();
+    let mut runner = scenario.build();
+    if let BatchRoute::GenesisUltimatum = route {
+        for id in entrants.iter().copied().rev() {
+            let state = runner.state_mut();
+            state.players[P0.0 as usize].graveyard.retain(|&o| o != id);
+            state.players[P0.0 as usize].library.push_front(id);
+            state.objects.get_mut(&id).unwrap().zone = Zone::Library;
+        }
+    }
+    let card_id = runner.state().objects[&spell].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: spell,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("free cast must be accepted");
+    let mut copied_choices = 0;
+    for _ in 0..64 {
+        if save_at_copied_choice
+            && matches!(runner.state().waiting_for, WaitingFor::NamedChoice { .. })
+        {
+            runner = save_and_load(runner);
+        }
+        let action = match runner.state().waiting_for.clone() {
+            WaitingFor::DigChoice { .. } | WaitingFor::ChooseFromZoneChoice { .. } => {
+                GameAction::SelectCards {
+                    cards: entrants.to_vec(),
+                }
+            }
+            WaitingFor::ReplacementChoice { .. } => GameAction::ChooseReplacement { index: 0 },
+            WaitingFor::CopyTargetChoice { valid_targets, .. } => {
+                assert!(valid_targets.contains(&donor));
+                GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(donor)),
+                }
+            }
+            WaitingFor::NamedChoice { options, .. } => {
+                copied_choices += 1;
+                let choice = copied_choice.expect("the donor has no as-enters choice");
+                assert!(options.iter().any(|option| option == choice), "{options:?}");
+                GameAction::ChooseOption {
+                    choice: choice.to_string(),
+                }
+            }
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            other => panic!("{route:?}: unexpected prompt: {other:?}"),
+        };
+        runner
+            .act(action)
+            .unwrap_or_else(|e| panic!("{route:?}: the answer must be accepted: {e:?}"));
+    }
+    let state = runner.state();
+    for id in entrants {
+        assert_eq!(state.objects[id].zone, Zone::Battlefield, "{route:?}");
+    }
+    assert!(
+        state.active_pre_entry_battlefield_snapshot().is_none()
+            && state.resolution_stack.is_empty(),
+        "{route:?}: no snapshot outlives the batch"
+    );
+    CopyBatchRun {
+        runner,
+        copied_choices,
+    }
+}
+
+/// Whether `first` was delivered before `second`.
+fn entered_before(runner: &GameRunner, first: ObjectId, second: ObjectId) -> bool {
+    let position = |id| runner.state().battlefield.iter().position(|&o| o == id);
+    position(first) < position(second)
+}
+
+/// CR 707.5 + CR 614.12: the `ChangeZone` sibling of
+/// `copy_acquired_population_replacement_excludes_co_entrants`. Eerie Ultimatum
+/// returns Clone and Iron Apprentice; the copied Ascendant Acolyte counts the
+/// 1 + 2 counters already on the battlefield, never the Apprentice's own.
+#[test]
+fn copied_acolyte_ignores_co_entrants_in_a_graveyard_return() {
+    for clone_first in [true, false] {
+        let label = format!("clone_first={clone_first}");
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let donor = scenario
+            .add_creature_from_oracle(P0, "Ascendant Acolyte", 1, 1, ASCENDANT_ACOLYTE)
+            .id();
+        scenario.with_counter(donor, CounterType::Plus1Plus1, 1);
+        let ally = scenario.add_creature(P0, "Ally", 2, 2).id();
+        scenario.with_counter(ally, CounterType::Plus1Plus1, 2);
+        let clone = scenario
+            .add_creature_to_graveyard(P0, "Clone", 0, 0)
+            .from_oracle_text(CLONE)
+            .id();
+        let apprentice = scenario
+            .add_creature_to_graveyard(P0, "Iron Apprentice", 0, 0)
+            .as_artifact_creature()
+            .with_subtypes(vec!["Construct"])
+            .from_oracle_text(IRON_APPRENTICE)
+            .id();
+        let entrants = if clone_first {
+            [clone, apprentice]
+        } else {
+            [apprentice, clone]
+        };
+        let run = run_copy_batch(
+            scenario,
+            BatchRoute::EerieUltimatum,
+            &entrants,
+            donor,
+            None,
+            false,
+        );
+        assert_eq!(
+            entered_before(&run.runner, clone, apprentice),
+            clone_first,
+            "{label}: reach"
+        );
+        assert_eq!(
+            run.runner.state().objects[&clone].name,
+            "Ascendant Acolyte",
+            "{label}"
+        );
+        assert_eq!(
+            counters(&run.runner, clone, &CounterType::Plus1Plus1),
+            3,
+            "{label}"
+        );
+    }
+}
+
+/// CR 707.5 + CR 614.12 + CR 607.2d: Sculpting Steel enters beside a Llanowar
+/// Elves and copies Banner of Kinship. The copied "as this artifact enters,
+/// choose a creature type" pauses delivery; the counters that read its answer
+/// are still counted on the pre-entry board, also after a save at that prompt:
+/// the one resident Elf, not the arriving one, once.
+#[test]
+fn copied_linked_choice_counts_the_pre_entry_board_and_survives_a_save() {
+    let fellowship = parse_counter_type("fellowship");
+    for route in [BatchRoute::GenesisUltimatum, BatchRoute::EerieUltimatum] {
+        for steel_first in [true, false] {
+            for save in [false, true] {
+                let label = format!("{route:?} steel_first={steel_first} save={save}");
+                let mut scenario = GameScenario::new();
+                scenario.at_phase(Phase::PreCombatMain);
+                let donor = scenario
+                    .add_artifact_from_oracle(P0, "Banner of Kinship", BANNER_OF_KINSHIP)
+                    .id();
+                scenario
+                    .add_creature(P0, "Elvish Mystic", 1, 1)
+                    .with_subtypes(vec!["Elf", "Druid"]);
+                let steel = scenario
+                    .add_artifact_to_graveyard(P0, "Sculpting Steel")
+                    .from_oracle_text(SCULPTING_STEEL)
+                    .id();
+                let elves = scenario
+                    .add_creature_to_graveyard(P0, "Llanowar Elves", 1, 1)
+                    .with_subtypes(vec!["Elf", "Druid"])
+                    .id();
+                let entrants = if steel_first {
+                    [steel, elves]
+                } else {
+                    [elves, steel]
+                };
+                let run = run_copy_batch(scenario, route, &entrants, donor, Some("Elf"), save);
+                assert_eq!(
+                    entered_before(&run.runner, steel, elves),
+                    steel_first,
+                    "{label}: reach"
+                );
+                assert_eq!(run.copied_choices, 1, "{label}: one copied choice");
+                assert_eq!(
+                    run.runner.state().objects[&steel].name,
+                    "Banner of Kinship",
+                    "{label}"
+                );
+                assert_eq!(counters(&run.runner, steel, &fellowship), 1, "{label}");
+            }
+        }
     }
 }
 

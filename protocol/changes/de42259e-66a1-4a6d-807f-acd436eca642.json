@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "DerivedViews gains own_touch (target and from_revision), published only to the player who touched and only while the resulting board revision is current. Full-game WebSocket and P2P require matching protocol versions, so mixed versions across this bump are rejected at admission. If an admitted snapshot omits own_touch, the press stays on its original decision and is refused if that decision changed."
+}

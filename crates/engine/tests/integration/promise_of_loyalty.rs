@@ -15,6 +15,7 @@
 //! removing the counter lifts the restriction.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zones::create_object;
 use engine::types::ability::{
@@ -81,10 +82,10 @@ fn spawn_creature(state: &mut GameState, player: PlayerId, name: &str) -> Object
     let object = state.objects.get_mut(&id).expect("spawned object exists");
     object.card_types.core_types.push(CoreType::Creature);
     object.base_card_types = object.card_types.clone();
-    object.base_power = Some(2);
-    object.base_toughness = Some(2);
-    object.power = Some(2);
-    object.toughness = Some(2);
+    object.set_copiable_base_power(Some(2));
+    object.set_copiable_base_toughness(Some(2));
+    object.set_power(Some(2));
+    object.set_toughness(Some(2));
     object.summoning_sick = false;
     state.layers_dirty.mark_full();
     id
@@ -95,7 +96,7 @@ fn vow_counters(runner: &GameRunner, id: ObjectId) -> u32 {
         .state()
         .objects
         .get(&id)
-        .and_then(|object| object.counters.get(&VOW()).copied())
+        .and_then(|object| object.counters(Reader::Outside).get(&VOW()).copied())
         .unwrap_or(0)
 }
 
@@ -457,7 +458,7 @@ fn promise_of_loyalty_keeper_attacks_after_vow_counter_removed() {
             .objects
             .get_mut(&p1_keeper)
             .expect("keeper exists")
-            .counters
+            .counters_mut(Reader::Outside)
             .entry(VOW())
             .or_insert(0) += 1;
         assert_eq!(vow_counters(&runner, p1_keeper), 2);
@@ -466,7 +467,7 @@ fn promise_of_loyalty_keeper_attacks_after_vow_counter_removed() {
             .objects
             .get_mut(&p1_keeper)
             .expect("keeper exists")
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(VOW(), 1);
         advance_to_declare_attackers_for(&mut runner, P1);
         assert!(
@@ -489,7 +490,7 @@ fn promise_of_loyalty_keeper_attacks_after_vow_counter_removed() {
         .objects
         .get_mut(&p1_keeper)
         .expect("keeper exists")
-        .counters
+        .counters_mut(Reader::Outside)
         .remove(&VOW());
 
     // Cross-seat control: the caster's own keeper ("Caster Keeper") still carries
@@ -556,7 +557,7 @@ fn vow_counter_on_unchosen_creature_does_not_restrict_it() {
         .objects
         .get_mut(&latecomer)
         .expect("latecomer exists")
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(VOW(), 1);
 
     advance_to_declare_attackers_for(&mut runner, P1);
@@ -1053,7 +1054,7 @@ fn planetary_annihilation_deals_six_to_each_surviving_creature() {
         "the trailing damage must still be dealt"
     );
     assert_eq!(
-        runner.state().objects[&survivor].damage_marked,
+        runner.state().objects[&survivor].damage_marked(Reader::Outside),
         6,
         "each creature takes the printed six damage"
     );

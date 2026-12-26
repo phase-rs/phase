@@ -21,6 +21,7 @@
 use engine::analysis::resource::loop_states_equal_modulo_resources;
 use engine::game::game_object::AttachTarget;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::trigger_index::reindex_object_triggers;
 use engine::game::triggers::{drain_order_triggers_with_identity, process_triggers};
@@ -163,7 +164,7 @@ fn real_charm_untap(
     assert!(runner.state().objects[&host].tapped);
     assert!(!runner.state().objects[&forest].tapped);
     let counters_before = runner.state().objects[&host]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0);
@@ -196,7 +197,7 @@ fn real_charm_untap(
     outcome.assert_hand_drawn(P0, 0);
     assert_eq!(
         outcome.state().objects[&host]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -464,7 +465,7 @@ fn loop_relational_well_rested_real_untaps_distinguish_current_spent_from_retire
     assert_eq!(runner.life(P1), 24);
     assert_eq!(
         runner.state().objects[&host]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&4)
     );

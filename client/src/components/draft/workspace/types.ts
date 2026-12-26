@@ -1,4 +1,4 @@
-import type { DraftPoolGroupKind } from "../../../adapter/draft-adapter";
+import type { DraftPlayerView, DraftPoolGroupKind } from "../../../adapter/draft-adapter";
 import type { DraftBoardSort } from "./workspacePreferences";
 
 export const DRAFT_WORKSPACE_SCHEMA_VERSION = 1 as const;
@@ -214,4 +214,41 @@ export function validateWorkspaceState(
   } catch {
     return { error: "workspace state could not be inspected" };
   }
+}
+
+export interface WorkspaceEditBaseline {
+  view: DraftPlayerView;
+  workspace: DraftWorkspaceState;
+}
+
+export function workspaceStatesEqual(
+  left: DraftWorkspaceState,
+  right: DraftWorkspaceState,
+): boolean {
+  const leftPlacements = Object.entries(left.placements);
+  const rightPlacements = Object.entries(right.placements);
+  return left.schemaVersion === right.schemaVersion
+    && (["deck", "sideboard"] as const).every((zone) => {
+      const a = left.recordedSortLayouts?.[zone];
+      const b = right.recordedSortLayouts?.[zone];
+      if (a === b) return true;
+      return a !== undefined && b !== undefined
+        && a.sort === b.sort && a.columnCount === b.columnCount
+        && Object.keys(a.columns).length === Object.keys(b.columns).length
+        && Object.entries(a.columns).every(([kind, column]) => b.columns[kind as keyof typeof b.columns] === column);
+    })
+    && leftPlacements.length === rightPlacements.length
+    && leftPlacements.every(([instanceId, placement]) => {
+      const candidate = right.placements[instanceId];
+      return candidate !== undefined
+        && candidate.zone === placement.zone
+        && candidate.row === placement.row
+        && candidate.column === placement.column
+        && candidate.order === placement.order;
+    })
+    && left.virtualBasics.length === right.virtualBasics.length
+    && left.virtualBasics.every((basic, index) => {
+      const candidate = right.virtualBasics[index];
+      return candidate.instanceId === basic.instanceId && candidate.name === basic.name;
+    });
 }

@@ -31,6 +31,7 @@ use engine::game::deck_loading::DeckEntry;
 use engine::game::effects::attach::attach_to;
 use engine::game::game_object::AttachTarget;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::targeting::find_legal_targets;
 use engine::types::ability::{ChosenAttribute, TargetFilter, TargetRef, TypedFilter};
@@ -278,16 +279,18 @@ fn assert_zap_legality(board: &Board, protected: &[ManaColor]) {
 fn assert_sweep_damage(board: &mut Board, protected: &[ManaColor]) {
     give_turn_to(&mut board.runner, P1);
     for (sweep, color) in board.sweeps.into_iter().zip(ManaColor::ALL) {
-        let bear_before = board.state().objects[&board.bear].damage_marked;
-        let foe_before = board.state().objects[&board.foe].damage_marked;
+        let bear_before = board.state().objects[&board.bear].damage_marked(Reader::Outside);
+        let foe_before = board.state().objects[&board.foe].damage_marked(Reader::Outside);
         let outcome = board.runner.cast(sweep).resolve();
         assert!(
             matches!(outcome.final_waiting_for(), WaitingFor::Priority { .. }),
             "the {color:?} sweep must finish at priority, got {:?}",
             outcome.final_waiting_for()
         );
-        let bear_delta = board.state().objects[&board.bear].damage_marked - bear_before;
-        let foe_delta = board.state().objects[&board.foe].damage_marked - foe_before;
+        let bear_delta =
+            board.state().objects[&board.bear].damage_marked(Reader::Outside) - bear_before;
+        let foe_delta =
+            board.state().objects[&board.foe].damage_marked(Reader::Outside) - foe_before;
         assert_eq!(
             foe_delta, 1,
             "reach guard: the {color:?} sweep must deal 1 damage to the unprotected Foe"
@@ -305,7 +308,7 @@ fn assert_sweep_damage(board: &mut Board, protected: &[ManaColor]) {
 fn assert_plus_three(board: &Board) {
     let bear = &board.state().objects[&board.bear];
     assert_eq!(
-        (bear.power, bear.toughness),
+        (bear.power(Reader::Outside), bear.toughness(Reader::Outside)),
         (Some(4), Some(13)),
         "the Plate's +3/+3 must apply (1/10 -> 4/13)"
     );
@@ -403,7 +406,7 @@ fn re_equipping_moves_the_protection_to_the_new_host() {
     );
     let bear = &board.state().objects[&board.bear];
     assert_eq!(
-        (bear.power, bear.toughness),
+        (bear.power(Reader::Outside), bear.toughness(Reader::Outside)),
         (Some(1), Some(10)),
         "the previous host loses the +3/+3"
     );

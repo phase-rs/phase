@@ -8,13 +8,13 @@ import type { AiDeckCandidate } from "../../services/aiDeckCatalog";
 import { useAiDeckCatalog, type UseAiDeckCatalogResult } from "../../services/aiDeckCatalog";
 import {
   resolveBracketDrawBase,
-  resolveEffectiveAiRandomPool,
   restrictAiPoolByBracket,
 } from "../../services/aiRandomPool";
 import {
   summarizePoolSelection,
   withCatalogSavedNames,
 } from "../../services/randomPoolSelection";
+import { useAiRandomPoolPreview } from "../../hooks/useAiRandomPoolPreview";
 import { usePoolFolderIndex } from "../../hooks/usePoolFolderIndex";
 import { isCommanderFamilyFormat } from "../../types/bracket";
 import {
@@ -163,31 +163,10 @@ export function AiOpponentConfig({
   // preferences with draw-pool fallback — through the same authority game
   // start uses, so the preview matches what seats can actually draw. The raw
   // bracket pool above stays separate for the empty-bracket diagnostic below.
-  const filteredDecks = useMemo(
-    () =>
-      resolveEffectiveAiRandomPool(
-        withCatalogSavedNames(candidates),
-        {
-          bracketFilter,
-          cedhMode,
-          selectedFormat: selectedFormat ?? null,
-          poolSelection: aiPoolSelection,
-          archetypeFilter,
-          coverageFloor,
-        },
-        poolFolderIndex,
-      ),
-    [
-      candidates,
-      bracketFilter,
-      cedhMode,
-      selectedFormat,
-      aiPoolSelection,
-      archetypeFilter,
-      coverageFloor,
-      poolFolderIndex,
-    ],
-  );
+  const filteredDecks = useAiRandomPoolPreview(candidates, {
+    selectedFormat: selectedFormat ?? null,
+    cedhMode,
+  });
   // The tree lists the full legal catalog (the curation is format-global),
   // but reports playable counts against the draw base — the same base
   // `pickAiSeatDecks` draws from — so a selection the bracket filter empties

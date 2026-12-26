@@ -20,6 +20,7 @@
 //! * CR 117.3b + CR 800.4j: after an ability's batch is settled by a
 //!   departure, the active player receives priority.
 
+use engine::game::object_reads::Reader;
 use std::collections::HashSet;
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -813,7 +814,10 @@ fn a_departure_that_settles_a_living_choosers_ordering_keeps_the_batch_simultane
             Zone::Exile,
             "{owner}'s Voidwalker is exiled by its opponent's co-sacrificed Voidwalker"
         );
-        assert_eq!(object.counters.get(&void).copied(), Some(1));
+        assert_eq!(
+            object.counters(Reader::Outside).get(&void).copied(),
+            Some(1)
+        );
     }
     assert_eq!(zone(&runner, blood), Zone::Graveyard);
     assert_eq!(stack_resolved_count(&events, blood), 1);
@@ -872,7 +876,10 @@ fn a_departure_that_resumes_a_paused_batch_discards_the_departed_players_selecti
         assert_eq!(sacrificed_count(&events, walker), 1);
         let object = &runner.state().objects[&walker];
         assert_eq!(object.zone, Zone::Exile);
-        assert_eq!(object.counters.get(&void).copied(), Some(1));
+        assert_eq!(
+            object.counters(Reader::Outside).get(&void).copied(),
+            Some(1)
+        );
     }
     assert_eq!(zone(&runner, blood), Zone::Graveyard);
     assert_eq!(stack_resolved_count(&events, blood), 1);
@@ -1622,7 +1629,7 @@ fn grave_pact_board(board: GravePactBoard) -> GravePactRun {
 
 fn plus_one_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)

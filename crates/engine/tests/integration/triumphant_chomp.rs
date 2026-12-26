@@ -17,6 +17,7 @@
 //!   as the spell resolves.
 //! CR 120.3: damage dealt to a creature is marked on it.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -106,7 +107,7 @@ fn run_chomp(dino_power: Option<i32>) -> u32 {
     }
     assert!(targeted, "the target-selection prompt must have fired");
 
-    runner.state().objects[&target_id].damage_marked
+    runner.state().objects[&target_id].damage_marked(Reader::Outside)
 }
 
 /// max(2, 4) = 4 — the Dinosaur's power exceeds the floor, so it wins.

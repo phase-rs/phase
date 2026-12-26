@@ -13,6 +13,7 @@
 //! Every test drives verbatim printed Oracle text through the live parser and
 //! answers the production prompts with public `GameAction`s.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::visibility::filter_state_for_viewer;
 use engine::types::ability::AbilityCost;
@@ -508,7 +509,7 @@ fn mauler_simultaneous_sacrifice_preserves_dauthi_voidwalker_replacement() {
     );
     assert_eq!(
         runner.state().objects[&p1_mauler]
-            .counters
+            .counters(Reader::Outside)
             .get(&engine::types::counter::CounterType::Generic(
                 "void".to_string()
             ))
@@ -568,7 +569,7 @@ fn mauler_simultaneous_sacrifice_with_rip_and_voidwalker_suspends_and_resumes_on
     assert_eq!(zone(&runner, p1_mauler), Zone::Exile);
     assert_eq!(
         runner.state().objects[&p1_mauler]
-            .counters
+            .counters(Reader::Outside)
             .get(&engine::types::counter::CounterType::Generic(
                 "void".to_string()
             ))
@@ -606,7 +607,7 @@ fn choose_replacement_from(runner: &mut GameRunner, chooser: PlayerId, source: O
 
 fn void_counters(runner: &GameRunner, id: ObjectId) -> Option<u32> {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&engine::types::counter::CounterType::Generic(
             "void".to_string(),
         ))

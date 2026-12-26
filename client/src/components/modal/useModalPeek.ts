@@ -1,5 +1,7 @@
 import { useState } from "react";
 
+import { useUiStore } from "../../stores/uiStore.ts";
+import { peekSlide } from "./peekTabGeometry.ts";
 import { useIsNarrowViewport } from "./DialogHost.tsx";
 
 export interface ModalPeekState {
@@ -27,11 +29,8 @@ export interface ModalPeekState {
 export function useModalPeek(): ModalPeekState {
   const [peeked, setPeeked] = useState(false);
   const isNarrow = useIsNarrowViewport();
-  const slideTransform = peeked
-    ? isNarrow
-      ? { x: 0, y: "calc(100vh - 64px)" }
-      : { x: "calc(100vw - 32px)", y: 0 }
-    : { x: 0, y: 0 };
+  const logOpen = useUiStore((s) => s.logPanelOpen);
+  const slideTransform = peeked ? peekSlide(isNarrow, logOpen) : { x: 0, y: 0 };
 
   return {
     peeked,

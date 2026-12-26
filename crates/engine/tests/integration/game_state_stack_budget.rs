@@ -1,10 +1,8 @@
 //! Stack-budget regression for `GameState`'s inline size.
 //!
-//! `phase-server` moves `GameState` **by value** through the action + AI path:
-//! `pre_action_state` (`server-core/session.rs`) and `boundary_snapshot`
-//! (`game/engine.rs`, inside `apply_action_boundary_with_stack_limit`) are live
-//! simultaneously, and the AI planner adds one live `Option<GameState>` per
-//! search ply. A single `apply()` on a four-player Commander table therefore
+//! `phase-server` moves `GameState` **by value** through the action + AI path,
+//! and the AI planner adds one live `Option<GameState>` per search ply. A
+//! single `apply()` on a four-player Commander table therefore
 //! keeps many `GameState` values alive on one frame chain, and inline size is
 //! multiplied by every live slot.
 //!

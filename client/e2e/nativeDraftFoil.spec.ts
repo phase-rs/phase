@@ -149,28 +149,52 @@ test("native draft confirmation sends the selected physical twin", async ({ page
   });
 
   await page.goto("/draft-pod?entry=native");
-  const deck = page.locator('[data-zone="deck"]');
-  const nonfoil = deck.locator('[data-instance-id="corpse-nonfoil"] button');
-  const foil = deck.locator('[data-instance-id="corpse-foil"] button');
-  await expect(nonfoil).toBeVisible();
-  await expect(foil).toBeVisible();
-  await expect(nonfoil.getByRole("img", { name: "Walking Corpse" })).toBeVisible();
-  await expect(foil.getByRole("img", { name: "Walking Corpse" })).toBeVisible();
-  const sideboard = page.locator('[data-zone="sideboard"]');
-  await sideboard.getByRole("button", { name: "Show sideboard (0 cards)" }).click();
-  const sideboardNonfoil = sideboard.locator('[data-instance-id="corpse-nonfoil"] button');
-  const sideboardFoil = sideboard.locator('[data-instance-id="corpse-foil"] button');
-  await nonfoil.press("Control+Shift+ArrowDown");
-  await expect(nonfoil).toHaveCount(0);
-  await foil.press("Control+Shift+ArrowDown");
-  await expect(foil).toHaveCount(0);
-  await expect(sideboardNonfoil.getByRole("img", { name: "Walking Corpse" })).toBeVisible();
-  await expect(sideboardFoil.locator('[data-card-foil="standard"]')).toBeVisible();
-  await expect(sideboardNonfoil.locator("[data-card-foil]")).toHaveCount(0);
+  const builder = page.locator('[data-responsive-builder-layout="desktop"]');
+  const pool = builder.locator('[data-zone="sideboard"]');
+  const deck = builder.locator('[data-zone="deck"]');
+  // Drafted cards open in the Pool: every exact physical copy is there and the
+  // Deck starts empty.
+  const physicalIds = [...twins, ...swamps].map((card) => card.instance_id);
+  await expect(pool.locator('[data-instance-id="corpse-nonfoil"] button')).toBeVisible();
+  for (const id of physicalIds) await expect(pool.locator(`[data-instance-id="${id}"]`)).toHaveCount(1);
+  await expect(deck.locator("[data-instance-id]")).toHaveCount(0);
+  const poolNonfoil = pool.locator('[data-instance-id="corpse-nonfoil"] button');
+  const poolFoil = pool.locator('[data-instance-id="corpse-foil"] button');
+  await expect(poolNonfoil.getByRole("img", { name: "Walking Corpse" })).toBeVisible();
+  await expect(poolFoil.getByRole("img", { name: "Walking Corpse" })).toBeVisible();
+  await expect(poolFoil.locator('[data-card-foil="standard"]')).toBeVisible();
+  await expect(poolNonfoil.locator("[data-card-foil]")).toHaveCount(0);
 
-  await sideboardFoil.press("Control+Shift+ArrowUp");
-  await expect(sideboardFoil).toHaveCount(0);
-  await expect(foil).toBeVisible();
+  // Build the Deck through the real Pool cards: each exact copy is clicked on
+  // the part of it the stack leaves exposed, and lands in the Deck by identity.
+  for (const id of [...swamps.map((card) => card.instance_id), "corpse-foil"]) {
+    const activation = pool.locator(`[data-instance-id="${id}"] > button`);
+    await activation.scrollIntoViewIfNeeded();
+    // Park the mouse off the board: a hovered stack card lifts above its
+    // neighbours and would cover the copy being addressed.
+    await page.mouse.move(0, 0);
+    // The first point of the card the stack leaves exposed to hit testing.
+    const point = await activation.evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      const top = Math.max(0, rect.top);
+      const bottom = Math.min(window.innerHeight, rect.bottom);
+      for (let y = top + 2; y < bottom; y += 3) {
+        for (const x of [rect.left + 12, rect.left + rect.width / 2, rect.right - 12]) {
+          if (element.contains(document.elementFromPoint(x, y))) return { x, y };
+        }
+      }
+      return null;
+    });
+    if (point === null) throw new Error(`Pool copy ${id} exposes no clickable area`);
+    await page.mouse.click(point.x, point.y);
+    await expect(deck.locator(`[data-instance-id="${id}"]`)).toHaveCount(1);
+  }
+  await expect(deck.locator("[data-instance-id]")).toHaveCount(40);
+  for (const card of swamps) await expect(deck.locator(`[data-instance-id="${card.instance_id}"]`)).toHaveCount(1);
+  await expect(deck.locator('[data-instance-id="corpse-foil"]')).toHaveCount(1);
+  await expect(deck.locator('[data-instance-id="corpse-nonfoil"]')).toHaveCount(0);
+  await expect(pool.locator("[data-instance-id]")).toHaveCount(1);
+  await expect(pool.locator('[data-instance-id="corpse-nonfoil"]')).toHaveCount(1);
 
   const submit = page.getByRole("button", { name: "Submit Deck", exact: true });
   await submit.click();

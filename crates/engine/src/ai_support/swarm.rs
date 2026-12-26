@@ -1,26 +1,47 @@
 //! Reducer-backed combat witness for a bounded, two-player swarm attack.
 //!
 //! This facade deliberately certifies only the narrow path it can replay through
-//! the normal engine reducer without making a choice for either player. Every
-//! omitted combat branch returns [`SwarmWitnessResult::Indeterminate`].
+//! the normal engine reducer without making any choice that can change whether
+//! the attack is lethal. An attack is lethal only when every bounded legal block
+//! declaration ends the game with the attacking player as the winner (CR 104.2a);
+//! a defending player at 0 or less life whom an effect says can't lose the game
+//! is still in it (CR 101.2). The witness makes only the attacking player's
+//! CR 510.1c division among blockers in the last combat damage step. That damage
+//! is dealt simultaneously (CR 510.2), none of it reaches the defending player,
+//! and state-based actions check the defending player before any ability it
+//! triggers is put on the stack (CR 117.5, CR 704.5a). The division can change
+//! which blockers leave the battlefield in that check (CR 704.5f, CR 704.5g,
+//! CR 704.5h), so the witness declines it while an effect says the defending
+//! player can't lose the game: a blocker that leaves can end that protection
+//! before the next check (CR 704.3). Every omitted combat branch the replay
+//! reaches returns [`SwarmWitnessResult::Indeterminate`], as does a replay the
+//! caller's search deadline cuts short. The replay stops at the first block
+//! declaration after which the defending player is still in the game, since the
+//! attack is then not lethal.
 
+use crate::game::object_reads::Reader;
 use std::ops::ControlFlow;
 
 use crate::game::combat::{self, AttackTarget};
+use crate::game::combat_damage::{lethal_first_split, pending_combat_damage_sub_step, ExcessRoute};
 use crate::game::engine::apply_as_current_for_simulation;
 use crate::game::functioning_abilities::active_static_definitions;
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::replacement::{find_applicable_replacements, replacement_registry};
+use crate::game::sba::player_has_cant_lose;
 use crate::types::ability::TargetRef;
 use crate::types::actions::GameAction;
 use crate::types::events::GameEvent;
-use crate::types::game_state::{GameState, WaitingFor};
+use crate::types::game_state::{
+    CombatDamageAssignmentMode, CombatDamageSubStep, GameState, WaitingFor,
+};
 use crate::types::identifiers::ObjectIncarnationRef;
 use crate::types::keywords::Keyword;
 use crate::types::phase::Phase;
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::ProposedEvent;
 use crate::types::statics::StaticMode;
+use crate::util::Deadline;
 
 /// Bound the declaration cartesian product before cloning reducer states.
 pub const SWARM_WITNESS_MAX_DECLARATIONS: usize = 4_096;
@@ -37,9 +58,18 @@ pub enum SwarmWitnessIndeterminate {
     DamageChoice,
     CostOrPrompt,
     TriggerOrReplacement,
+    /// The caller's search deadline expired before every bounded legal block
+    /// declaration was replayed.
+    DeadlineExpired,
 }
 
-/// Exact, reducer-observed worst legal block declaration for one player attack.
+/// Reducer-observed answer to whether one player attack ends the game against
+/// every bounded legal block declaration. A lethal witness replayed every such
+/// declaration; `worst_declaration` is the one with the least life loss. A
+/// non-lethal witness stopped at `worst_declaration`, the first declaration in
+/// replay order after which the defending player is still in the game. It proves
+/// the attack is not lethal, but it need not be the defending player's best
+/// block.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SwarmCombatWitness {
     pub attacking_player: PlayerId,
@@ -49,9 +79,17 @@ pub struct SwarmCombatWitness {
     pub declaration: Vec<(ObjectIncarnationRef, PlayerId)>,
     pub attackers: Vec<ObjectIncarnationRef>,
     pub blocker_candidates: Vec<ObjectIncarnationRef>,
+    /// When `is_lethal`, the legal block declaration with the least life loss.
+    /// Otherwise, the first replayed declaration after which the defending player
+    /// is still in the game.
     pub worst_declaration: Vec<(ObjectIncarnationRef, ObjectIncarnationRef)>,
     pub defending_life_before: i32,
+    /// The defending player's life loss under `worst_declaration`; when
+    /// `is_lethal`, the least over every bounded legal declaration. A diagnostic:
+    /// the game's result, not this loss, decides `is_lethal`.
     pub resulting_life_loss: u32,
+    /// True only when every bounded legal declaration was replayed and each ended
+    /// the game with the attacking player as the winner (CR 104.2a).
     pub is_lethal: bool,
 }
 
@@ -93,20 +131,25 @@ pub struct SwarmWitnessCounters {
     pub candidate_clone_applies: usize,
 }
 
-/// CR 508.1 / CR 509.1 / CR 510.1: replay one exact attack through every bounded
-/// legal blocker declaration and retain the declaration that minimizes the
-/// defending player's actual life loss.
+/// CR 508.1 / CR 509.1 / CR 510.1: replay one exact attack through the bounded
+/// legal blocker declarations to decide whether each of them ends the game with
+/// the attacking player as the winner. The replay stops at the first declaration
+/// after which the defending player is still in the game, and abstains when
+/// `deadline` expires first.
 ///
 /// The witness is intentionally narrower than combat itself: two individual
-/// players, player-only attack targets, no trample, no extra-block capacity,
-/// no triggered/replacement continuation, and no damage-assignment choice.
+/// players, player-only attack targets, no extra-block capacity, no
+/// triggered/replacement continuation, no trample, as-though-unblocked,
+/// banding-division, or first-strike-step-division damage assignment, and no
+/// division while the defending player can't lose the game.
 /// Those exclusions are soundness boundaries, not heuristic shortcuts.
 pub fn adversarial_swarm_witness(
     state: &GameState,
     attacking_player: PlayerId,
     attacks: &[(crate::types::identifiers::ObjectId, AttackTarget)],
+    deadline: Deadline,
 ) -> SwarmWitnessResult {
-    swarm_witness_inner(state, attacking_player, attacks, None)
+    swarm_witness_inner(state, attacking_player, attacks, deadline, None)
 }
 
 #[cfg(feature = "test-support")]
@@ -114,15 +157,17 @@ pub fn adversarial_swarm_witness_with_counters(
     state: &GameState,
     attacking_player: PlayerId,
     attacks: &[(crate::types::identifiers::ObjectId, AttackTarget)],
+    deadline: Deadline,
     counters: &mut SwarmWitnessCounters,
 ) -> SwarmWitnessResult {
-    swarm_witness_inner(state, attacking_player, attacks, Some(counters))
+    swarm_witness_inner(state, attacking_player, attacks, deadline, Some(counters))
 }
 
 fn swarm_witness_inner(
     state: &GameState,
     attacking_player: PlayerId,
     attacks: &[(crate::types::identifiers::ObjectId, AttackTarget)],
+    deadline: Deadline,
     #[allow(unused_mut, unused_variables)] mut counters: Option<&mut SwarmWitnessCounters>,
 ) -> SwarmWitnessResult {
     if state.players.len() != 2 || state.format_config.team_based {
@@ -243,7 +288,8 @@ fn swarm_witness_inner(
     }
     let defending_life_before = player_life(&after_attack, defending_player);
 
-    let mut worst: Option<(u32, Vec<(ObjectIncarnationRef, ObjectIncarnationRef)>)> = None;
+    let mut least_winning: Option<(u32, Vec<(ObjectIncarnationRef, ObjectIncarnationRef)>)> = None;
+    let mut surviving: Option<(u32, Vec<(ObjectIncarnationRef, ObjectIncarnationRef)>)> = None;
     let mut failure = None;
     let mut scratch = Vec::new();
     let _ = stream_declarations(
@@ -252,6 +298,14 @@ fn swarm_witness_inner(
         0,
         &mut scratch,
         &mut |declaration| {
+            // The replay is one uninterruptible call for its caller (search quiescence
+            // checks its clock only between calls), so it checks the caller's search
+            // deadline before each declaration and abstains rather than certify from
+            // part of the declarations.
+            if deadline.expired() {
+                failure = Some(SwarmWitnessIndeterminate::DeadlineExpired);
+                return ControlFlow::Break(());
+            }
             #[cfg(feature = "test-support")]
             if let Some(counters) = &mut counters {
                 counters.raw_leaves += 1;
@@ -290,10 +344,15 @@ fn swarm_witness_inner(
                 return ControlFlow::Break(());
             }
             let life_before = player_life(&branch, defending_player);
-            if let Err(reason) = advance_to_damage_completion(&mut branch, attacking_player) {
-                failure = Some(reason);
-                return ControlFlow::Break(());
-            }
+            let combat_result =
+                match advance_to_damage_completion(&mut branch, attacking_player, defending_player)
+                {
+                    Ok(combat_result) => combat_result,
+                    Err(reason) => {
+                        failure = Some(reason);
+                        return ControlFlow::Break(());
+                    }
+                };
             let life_loss = life_before
                 .saturating_sub(player_life(&branch, defending_player))
                 .max(0) as u32;
@@ -311,21 +370,37 @@ fn swarm_witness_inner(
                     ObjectIncarnationRef::from_object(attacker),
                 ));
             }
-            if worst
-                .as_ref()
-                .is_none_or(|(least_loss, _)| life_loss < *least_loss)
-            {
-                worst = Some((life_loss, bound_declaration));
+            // CR 104.2a: the game's own result decides each declaration, not the
+            // defending player's life total (CR 101.2: a "can't lose" effect takes
+            // precedence over CR 704.5a). Once the defending player is still in the game
+            // after one declaration, the attack is not lethal, and a later unsupported
+            // declaration could only turn this answer into an abstention: stop with no
+            // failure recorded.
+            match combat_result {
+                CombatResult::AttackingPlayerWon => {
+                    if least_winning
+                        .as_ref()
+                        .is_none_or(|(least_loss, _)| life_loss < *least_loss)
+                    {
+                        least_winning = Some((life_loss, bound_declaration));
+                    }
+                    ControlFlow::Continue(())
+                }
+                CombatResult::DefendingPlayerRemains => {
+                    surviving = Some((life_loss, bound_declaration));
+                    ControlFlow::Break(())
+                }
             }
-            ControlFlow::Continue(())
         },
     );
     if let Some(reason) = failure {
         return indeterminate(reason);
     }
 
-    let Some((resulting_life_loss, worst_declaration)) = worst else {
-        return indeterminate(SwarmWitnessIndeterminate::InvalidAttack);
+    let (is_lethal, (resulting_life_loss, worst_declaration)) = match (surviving, least_winning) {
+        (Some(surviving), _) => (false, surviving),
+        (None, Some(least_winning)) => (true, least_winning),
+        (None, None) => return indeterminate(SwarmWitnessIndeterminate::InvalidAttack),
     };
     SwarmWitnessResult::Certified(SwarmCombatWitness {
         attacking_player,
@@ -336,8 +411,17 @@ fn swarm_witness_inner(
         worst_declaration,
         defending_life_before,
         resulting_life_loss,
-        is_lethal: defending_life_before > 0 && resulting_life_loss >= defending_life_before as u32,
+        is_lethal,
     })
+}
+
+/// The game's own result once a replayed declaration's combat damage is done.
+enum CombatResult {
+    /// CR 104.2a: the defending player left the game, so the attacking player won.
+    AttackingPlayerWon,
+    /// The defending player is still in the game, whatever their life total
+    /// (CR 101.2: a "can't lose" effect takes precedence over CR 704.5a).
+    DefendingPlayerRemains,
 }
 
 fn indeterminate(reason: SwarmWitnessIndeterminate) -> SwarmWitnessResult {
@@ -439,14 +523,15 @@ fn advance_to_blocker_declaration(
 fn advance_to_damage_completion(
     state: &mut GameState,
     attacking_player: PlayerId,
-) -> Result<(), SwarmWitnessIndeterminate> {
+    defending_player: PlayerId,
+) -> Result<CombatResult, SwarmWitnessIndeterminate> {
     for _ in 0..SWARM_WITNESS_MAX_REDUCER_STEPS {
         // CR 104.1 / CR 104.2a: A combat terminal state completes this bounded
         // replay only when the attacking player is the reducer-declared winner.
         // A draw or any other winner never authorizes a life-loss certificate.
         if matches!(state.waiting_for, WaitingFor::GameOver { winner: Some(winner) } if winner == attacking_player)
         {
-            return Ok(());
+            return Ok(CombatResult::AttackingPlayerWon);
         }
         if state
             .combat
@@ -455,8 +540,18 @@ fn advance_to_damage_completion(
         {
             return (state.stack.is_empty()
                 && matches!(state.waiting_for, WaitingFor::Priority { .. }))
-            .then_some(())
+            .then_some(CombatResult::DefendingPlayerRemains)
             .ok_or(SwarmWitnessIndeterminate::DamageChoice);
+        }
+        if let Some(division) = attacker_damage_division(state, attacking_player, defending_player)
+        {
+            let Ok(result) = apply_as_current_for_simulation(state, division) else {
+                return Err(SwarmWitnessIndeterminate::DamageChoice);
+            };
+            if has_unmodeled_combat_event(&result.events) {
+                return Err(SwarmWitnessIndeterminate::TriggerOrReplacement);
+            }
+            continue;
         }
         if !matches!(state.waiting_for, WaitingFor::Priority { .. }) || !state.stack.is_empty() {
             return Err(SwarmWitnessIndeterminate::DamageChoice);
@@ -491,28 +586,112 @@ fn has_applicable_combat_damage_replacement(state: &GameState) -> bool {
         let Some(attacker_object) = state.objects.get(&attacker.object_id) else {
             return true;
         };
-        let damage = attacker_object.power.unwrap_or(0).max(0) as u32;
+        let damage = attacker_object.power(Reader::Outside).unwrap_or(0).max(0) as u32;
         let blockers = combat
             .blocker_assignments
             .get(&attacker.object_id)
-            .filter(|blockers| !blockers.is_empty());
-        let attacker_target = match blockers {
-            None if !attacker.blocked => TargetRef::Player(attacker.defending_player),
-            Some(blockers) if blockers.len() == 1 => TargetRef::Object(blockers[0]),
-            _ => return true,
-        };
-        replacement_applies(state, attacker.object_id, attacker_target, damage)
-            || blockers.is_some_and(|blockers| {
-                let blocker_id = blockers[0];
-                state.objects.get(&blocker_id).is_none_or(|blocker| {
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        match blockers {
+            [] if !attacker.blocked => replacement_applies(
+                state,
+                attacker.object_id,
+                TargetRef::Player(attacker.defending_player),
+                damage,
+            ),
+            [] => true,
+            // CR 510.1c + CR 510.1d: a multi-blocked attacker's damage may be assigned to any
+            // of its blockers, and each blocker assigns its own damage to that attacker;
+            // CR 614.1a / CR 615.1a: a replacement or prevention effect in either direction,
+            // for any blocker, is a reducer boundary the witness declines.
+            blockers => blockers.iter().any(|&blocker_id| {
+                replacement_applies(
+                    state,
+                    attacker.object_id,
+                    TargetRef::Object(blocker_id),
+                    damage,
+                ) || state.objects.get(&blocker_id).is_none_or(|blocker| {
                     replacement_applies(
                         state,
                         blocker_id,
                         TargetRef::Object(attacker.object_id),
-                        blocker.power.unwrap_or(0).max(0) as u32,
+                        blocker.power(Reader::Outside).unwrap_or(0).max(0) as u32,
                     )
                 })
-            })
+            }),
+        }
+    })
+}
+
+/// The attacking player's answer to its own `AssignCombatDamage` prompt, when no
+/// division can change whether the attack is lethal; `None` leaves the prompt as
+/// a damage choice the witness declines.
+///
+/// CR 510.1c: a blocked creature assigns its combat damage only to its blockers,
+/// divided as its controller chooses, so none of it reaches the defending player.
+/// CR 510.2: in the last combat damage step all damage is dealt simultaneously and
+/// no later step follows, so the division cannot change the defending player's life
+/// before state-based actions check it (CR 117.5, CR 704.5a). An ability the damage
+/// triggers, such as Wall of Essence's "Whenever this creature is dealt combat
+/// damage, you gain that much life.", waits on the stack, where the witness abstains.
+/// The division changes which blockers have damage marked on them, or get -1/-1
+/// counters from wither or infect (CR 120.3d, CR 120.3e), and so which of them leave
+/// the battlefield in that check (CR 704.5f, CR 704.5g, CR 704.5h). That decides
+/// nothing unless an effect stops the defending player from losing.
+fn attacker_damage_division(
+    state: &GameState,
+    attacking_player: PlayerId,
+    defending_player: PlayerId,
+) -> Option<GameAction> {
+    // CR 702.19b: trample lets damage reach the player, so it stays a choice.
+    let WaitingFor::AssignCombatDamage {
+        player,
+        total_damage,
+        blockers,
+        assignment_modes,
+        trample: None,
+        ..
+    } = &state.waiting_for
+    else {
+        return None;
+    };
+    // CR 702.22j: under banding the defending player divides, not the attacking player.
+    if *player != attacking_player {
+        return None;
+    }
+    // CR 609.4: an as-though-unblocked mode (e.g. Lone Wolf: "You may have this
+    // creature assign its combat damage as though it weren't blocked.") is a choice
+    // whose damage can reach the defending player.
+    if !matches!(
+        assignment_modes.as_slice(),
+        [CombatDamageAssignmentMode::Normal]
+    ) {
+        return None;
+    }
+    // CR 510.4 + CR 702.15b: in the first-strike step the division decides which
+    // blockers survive to deal regular damage, and a surviving lifelinker changes
+    // the defending player's life, so only the regular step's division is made.
+    let combat = state.combat.as_ref()?;
+    let first_strike_participants = combat.first_strike_participants.as_ref()?;
+    if pending_combat_damage_sub_step(combat, first_strike_participants)
+        != CombatDamageSubStep::Regular
+    {
+        return None;
+    }
+    // CR 101.2 + CR 704.5f + CR 704.5g + CR 704.5h: while an effect says the
+    // defending player can't lose the game, the division can decide whether a
+    // blocker that is that effect's source leaves the battlefield (Platinum Angel:
+    // "You can't lose the game and your opponents can't win the game."), and so
+    // whether the game ends, so it stays a choice.
+    if player_has_cant_lose(state, defending_player) {
+        return None;
+    }
+    let split = lethal_first_split(*total_damage, blockers, ExcessRoute::ToBlockers);
+    Some(GameAction::AssignCombatDamage {
+        mode: CombatDamageAssignmentMode::Normal,
+        assignments: split.assignments,
+        trample_damage: split.trample_damage,
+        controller_damage: split.controller_damage,
     })
 }
 
@@ -552,8 +731,108 @@ fn player_life(state: &GameState, player: PlayerId) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::scenario::{GameScenario, P0, P1};
+    use crate::game::scenario_db::GameScenarioDbExt;
     use crate::types::identifiers::ObjectId;
+    use crate::types::zones::Zone;
     use std::collections::HashMap;
+
+    /// Which two creatures double-block Boggart Brute, in declaration order.
+    enum DoubleBlock {
+        FogBankFirst,
+        FogBankSecond,
+        FillerThenBearsUnderGratuitousViolence,
+        BearsThenHillGiant,
+    }
+
+    /// Declares Boggart Brute ("Menace (This creature can't be blocked except by two
+    /// or more creatures.)") as the only attacker, double-blocks it with `board`'s two
+    /// creatures in order, and returns the replacement boundary's verdict once the
+    /// declare-blockers step gives priority.
+    fn double_block_boundary_verdict(board: DoubleBlock) -> bool {
+        let db = crate::test_support::shared_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let brute = scenario.add_real_card(P0, "Boggart Brute", Zone::Battlefield, db);
+        let mut real = |name: &str| scenario.add_real_card(P1, name, Zone::Battlefield, db);
+        let (first, second) = match board {
+            DoubleBlock::FogBankFirst => (real("Fog Bank"), real("Grizzly Bears")),
+            DoubleBlock::FogBankSecond => (real("Grizzly Bears"), real("Fog Bank")),
+            DoubleBlock::FillerThenBearsUnderGratuitousViolence => {
+                // Textless 0/2 filler: a 0-power blocker deals no damage for Gratuitous
+                // Violence to double, so only the second blocker can trip the boundary.
+                let filler = scenario.add_creature(P1, "Filler", 0, 2).id();
+                let bears = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+                scenario.add_real_card(P1, "Gratuitous Violence", Zone::Battlefield, db);
+                (filler, bears)
+            }
+            DoubleBlock::BearsThenHillGiant => (real("Grizzly Bears"), real("Hill Giant")),
+        };
+        let mut runner = scenario.build();
+        runner.advance_to_combat();
+        runner
+            .declare_attackers(&[(brute, AttackTarget::Player(P1))])
+            .expect("Boggart Brute attacks");
+        for _ in 0..SWARM_WITNESS_MAX_REDUCER_STEPS {
+            if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+                break;
+            }
+            runner
+                .act(GameAction::PassPriority)
+                .expect("pass priority into the declare-blockers step");
+        }
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::DeclareBlockers { .. }
+            ),
+            "fixture must reach the defending player's block declaration"
+        );
+        runner
+            .act(GameAction::DeclareBlockers {
+                assignments: vec![(first, brute), (second, brute)],
+            })
+            .expect("CR 702.111b: two creatures may block a creature with menace");
+        let state = runner.state();
+        assert_eq!(
+            state
+                .combat
+                .as_ref()
+                .unwrap()
+                .blocker_assignments
+                .get(&brute),
+            Some(&vec![first, second]),
+            "both blockers must be assigned, in declaration order"
+        );
+        assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+        has_applicable_combat_damage_replacement(state)
+    }
+
+    /// CR 510.1c + CR 510.1d + CR 614.1a / CR 615.1a: every blocker of a multi-blocked
+    /// attacker is checked in both damage directions, and an ordinary double block is
+    /// not a replacement boundary. Fog Bank: "Prevent all combat damage that would be
+    /// dealt to and dealt by this creature." Gratuitous Violence: "If a creature you
+    /// control would deal damage to a permanent or player, it deals double that damage
+    /// instead."
+    #[test]
+    fn damage_replacement_boundary_covers_every_blocker_in_both_directions() {
+        assert!(
+            double_block_boundary_verdict(DoubleBlock::FogBankFirst),
+            "prevention of the attacker's damage to the first blocker is a boundary"
+        );
+        assert!(
+            double_block_boundary_verdict(DoubleBlock::FogBankSecond),
+            "prevention of the attacker's damage to the second blocker is a boundary"
+        );
+        assert!(
+            double_block_boundary_verdict(DoubleBlock::FillerThenBearsUnderGratuitousViolence),
+            "a replacement of the second blocker's damage to the attacker is a boundary"
+        );
+        assert!(
+            !double_block_boundary_verdict(DoubleBlock::BearsThenHillGiant),
+            "a double block with no applicable replacement is not a boundary"
+        );
+    }
 
     /// The refusal is `count > SWARM_WITNESS_MAX_DECLARATIONS`, so a product landing exactly on
     /// the cap is affordable and must be admitted. The integration fixture only exercises a

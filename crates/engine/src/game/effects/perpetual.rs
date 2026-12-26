@@ -27,8 +27,9 @@ pub(in crate::game) fn parent_object_from_trigger_event(
 ) -> Option<crate::types::identifiers::ObjectId> {
     match event? {
         GameEvent::Stationed { creature_id, .. } => Some(*creature_id),
-        GameEvent::VehicleCrewed { vehicle_id, .. } => Some(*vehicle_id),
-        GameEvent::Saddled { mount_id, .. } => Some(*mount_id),
+        event @ (GameEvent::VehicleCrewed { .. } | GameEvent::Saddled { .. }) => {
+            event.crew_or_saddle_source().map(|source| source.object_id)
+        }
         // CR 608.2k: "it" on a SpellCast trigger is the cast spell
         // (one-time boons: "when you cast a creature spell, it perpetually
         // gets …" — Rothga, Bonded Engulfer; Dragonborn Immolator; Mephit's
@@ -285,6 +286,7 @@ pub fn resolve(
 #[cfg(test)]
 mod tests {
     use crate::game::effects::resolve_ability_chain;
+    use crate::game::object_reads::Reader;
     use crate::game::scenario::GameRunner;
     use crate::game::zones::create_object;
     use crate::types::ability::{
@@ -308,8 +310,16 @@ mod tests {
             "Three Tree Battalion Duplicate".to_string(),
             Zone::Battlefield,
         );
-        state.objects.get_mut(&id).unwrap().base_power = Some(5);
-        state.objects.get_mut(&id).unwrap().base_toughness = Some(5);
+        state
+            .objects
+            .get_mut(&id)
+            .unwrap()
+            .set_copiable_base_power(Some(5));
+        state
+            .objects
+            .get_mut(&id)
+            .unwrap()
+            .set_copiable_base_toughness(Some(5));
 
         let modification = PerpetualModification::SetBasePowerToughness {
             power: 1,
@@ -328,8 +338,8 @@ mod tests {
         super::resolve(&mut state, &ability, &mut events).unwrap();
 
         let obj = state.objects.get(&id).unwrap();
-        assert_eq!(obj.base_power, Some(1));
-        assert_eq!(obj.base_toughness, Some(1));
+        assert_eq!(obj.copiable_base_power(Reader::Outside), Some(1));
+        assert_eq!(obj.copiable_base_toughness(Reader::Outside), Some(1));
         assert!(obj.perpetual_mods.contains(&modification));
     }
 
@@ -349,13 +359,16 @@ mod tests {
         );
         {
             let obj = state.objects.get_mut(&id).unwrap();
-            obj.base_power = Some(2);
-            obj.base_toughness = Some(2);
+            obj.set_copiable_base_power(Some(2));
+            obj.set_copiable_base_toughness(Some(2));
         }
         // Establish the pre-effect live P/T through the normal layer pass.
         crate::game::layers::mark_layers_full(&mut state);
         crate::game::layers::flush_layers(&mut state);
-        assert_eq!(state.objects.get(&id).unwrap().power, Some(2));
+        assert_eq!(
+            state.objects.get(&id).unwrap().power(Reader::Outside),
+            Some(2)
+        );
 
         let ability = ResolvedAbility::new(
             Effect::ApplyPerpetual {
@@ -375,8 +388,8 @@ mod tests {
         // The resolver must have dirtied layers; flushing recomputes live P/T.
         crate::game::layers::flush_layers(&mut state);
         let obj = state.objects.get(&id).unwrap();
-        assert_eq!(obj.power, Some(4));
-        assert_eq!(obj.toughness, Some(1));
+        assert_eq!(obj.power(Reader::Outside), Some(4));
+        assert_eq!(obj.toughness(Reader::Outside), Some(1));
     }
 
     #[test]
@@ -391,8 +404,8 @@ mod tests {
         );
         {
             let obj = state.objects.get_mut(&id).unwrap();
-            obj.base_power = Some(1);
-            obj.base_toughness = Some(1);
+            obj.set_copiable_base_power(Some(1));
+            obj.set_copiable_base_toughness(Some(1));
         }
         crate::game::layers::mark_layers_full(&mut state);
         crate::game::layers::flush_layers(&mut state);
@@ -415,10 +428,10 @@ mod tests {
 
         crate::game::layers::flush_layers(&mut state);
         let obj = state.objects.get(&id).unwrap();
-        assert_eq!(obj.base_power, Some(4));
-        assert_eq!(obj.base_toughness, Some(4));
-        assert_eq!(obj.power, Some(4));
-        assert_eq!(obj.toughness, Some(4));
+        assert_eq!(obj.copiable_base_power(Reader::Outside), Some(4));
+        assert_eq!(obj.copiable_base_toughness(Reader::Outside), Some(4));
+        assert_eq!(obj.power(Reader::Outside), Some(4));
+        assert_eq!(obj.toughness(Reader::Outside), Some(4));
     }
 
     #[test]
@@ -1278,8 +1291,8 @@ mod tests {
         );
         {
             let obj = state.objects.get_mut(&duplicate).unwrap();
-            obj.base_power = Some(5);
-            obj.base_toughness = Some(5);
+            obj.set_copiable_base_power(Some(5));
+            obj.set_copiable_base_toughness(Some(5));
         }
 
         let ability = ResolvedAbility::new(
@@ -1298,9 +1311,16 @@ mod tests {
         super::resolve(&mut state, &ability, &mut events).unwrap();
 
         let obj = state.objects.get(&duplicate).unwrap();
-        assert_eq!(obj.base_power, Some(2));
-        assert_eq!(obj.base_toughness, Some(2));
-        assert_eq!(state.objects.get(&source).unwrap().base_power, None);
+        assert_eq!(obj.copiable_base_power(Reader::Outside), Some(2));
+        assert_eq!(obj.copiable_base_toughness(Reader::Outside), Some(2));
+        assert_eq!(
+            state
+                .objects
+                .get(&source)
+                .unwrap()
+                .copiable_base_power(Reader::Outside),
+            None
+        );
     }
 
     #[test]
@@ -1441,14 +1461,15 @@ mod tests {
             .find(|&id| id != source && state.objects[&id].name == "Grizzly Bears")
             .expect("conjured Grizzly Bears must enter the battlefield");
         let conjured = state.objects.get(&conjured_id).unwrap();
-        assert_eq!(conjured.base_power, Some(2));
-        assert_eq!(conjured.base_toughness, Some(2));
-        assert_eq!(conjured.power, Some(2));
-        assert_eq!(conjured.toughness, Some(2));
+        assert_eq!(conjured.copiable_base_power(Reader::Outside), Some(2));
+        assert_eq!(conjured.copiable_base_toughness(Reader::Outside), Some(2));
+        assert_eq!(conjured.power(Reader::Outside), Some(2));
+        assert_eq!(conjured.toughness(Reader::Outside), Some(2));
 
         let spell = state.objects.get(&source).unwrap();
         assert!(
-            spell.base_power != Some(2) || spell.base_toughness != Some(2),
+            spell.copiable_base_power(Reader::Outside) != Some(2)
+                || spell.copiable_base_toughness(Reader::Outside) != Some(2),
             "spell source must not receive the perpetual base P/T edit"
         );
         assert!(
@@ -1487,8 +1508,8 @@ mod tests {
             .id();
         {
             let obj = scenario.state.objects.get_mut(&library_creature).unwrap();
-            obj.base_power = Some(2);
-            obj.base_toughness = Some(2);
+            obj.set_copiable_base_power(Some(2));
+            obj.set_copiable_base_toughness(Some(2));
         }
 
         let spell_id = scenario
@@ -1557,8 +1578,8 @@ mod tests {
 
         let original = state.objects.get(&library_creature).unwrap();
         assert_eq!(original.zone, Zone::Battlefield);
-        assert_eq!(original.base_power, Some(2));
-        assert_eq!(original.base_toughness, Some(2));
+        assert_eq!(original.copiable_base_power(Reader::Outside), Some(2));
+        assert_eq!(original.copiable_base_toughness(Reader::Outside), Some(2));
 
         let duplicate_id = state
             .battlefield
@@ -1567,10 +1588,10 @@ mod tests {
             .find(|&id| id != library_creature && state.objects[&id].name == "Grizzly Bears")
             .expect("conjured duplicate must be on the battlefield");
         let duplicate = state.objects.get(&duplicate_id).unwrap();
-        assert_eq!(duplicate.base_power, Some(1));
-        assert_eq!(duplicate.base_toughness, Some(1));
-        assert_eq!(duplicate.power, Some(1));
-        assert_eq!(duplicate.toughness, Some(1));
+        assert_eq!(duplicate.copiable_base_power(Reader::Outside), Some(1));
+        assert_eq!(duplicate.copiable_base_toughness(Reader::Outside), Some(1));
+        assert_eq!(duplicate.power(Reader::Outside), Some(1));
+        assert_eq!(duplicate.toughness(Reader::Outside), Some(1));
         assert!(duplicate.perpetual_mods.iter().any(|m| matches!(
             m,
             PerpetualModification::SetBasePowerToughness {
@@ -1581,7 +1602,8 @@ mod tests {
 
         let spell = state.objects.get(&spell_id).unwrap();
         assert!(
-            spell.base_power != Some(1) || spell.base_toughness != Some(1),
+            spell.copiable_base_power(Reader::Outside) != Some(1)
+                || spell.copiable_base_toughness(Reader::Outside) != Some(1),
             "spell must not receive the duplicate's perpetual base P/T edit"
         );
         assert!(
@@ -1683,8 +1705,8 @@ mod tests {
             obj.card_types.core_types.push(CoreType::Creature);
             obj.card_types.subtypes.push("Pig".to_string());
             obj.base_card_types = obj.card_types.clone();
-            obj.base_power = Some(2);
-            obj.base_toughness = Some(2);
+            obj.set_copiable_base_power(Some(2));
+            obj.set_copiable_base_toughness(Some(2));
         }
         crate::game::layers::mark_layers_full(&mut state);
         crate::game::layers::flush_layers(&mut state);
@@ -1724,8 +1746,8 @@ mod tests {
             .subtypes
             .iter()
             .any(|s| s.eq_ignore_ascii_case("Pig")));
-        assert_eq!(obj.power, Some(4));
-        assert_eq!(obj.toughness, Some(4));
+        assert_eq!(obj.power(Reader::Outside), Some(4));
+        assert_eq!(obj.toughness(Reader::Outside), Some(4));
         assert!(obj.has_keyword(&Keyword::Flying));
         assert!(obj.perpetual_mods.contains(&modification));
     }

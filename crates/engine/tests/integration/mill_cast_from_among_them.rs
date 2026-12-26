@@ -1,5 +1,6 @@
 //! Production-path tests for casting a spell from the cards just milled.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{TargetRef, ThisWayCause};
@@ -273,7 +274,7 @@ fn summons_mills_and_offers_one_spell(accept: bool) {
             obj.zone == Zone::Battlefield
                 && obj.is_token
                 && obj
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&engine::types::counter::CounterType::Plus1Plus1)
                     == Some(&4)
         }),

@@ -387,7 +387,7 @@ export default defineConfig(({ mode }) => {
     VitePWA({
       registerType: "autoUpdate",
       manifest: false, // Use public/manifest.json
-      includeAssets: ["**/*.mp3", "**/*.m4a"],
+      includeAssets: ["**/*.mp3", "**/*.m4a", "token-art/*.webp"],
       workbox: {
         additionalManifestEntries: [{ url: `/${offlineShellMarkerFilename}`, revision: buildHash }],
         ignoreURLParametersMatching: [/^utm_/, /^fbclid$/, /^phase-precache-probe$/],

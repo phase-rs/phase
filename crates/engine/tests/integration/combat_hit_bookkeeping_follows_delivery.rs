@@ -9,6 +9,7 @@
 
 use engine::game::combat::AttackTarget;
 use engine::game::effects::attach::attach_to;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::ReplacementMode;
 use engine::types::actions::GameAction;
@@ -150,7 +151,10 @@ fn redirected_commander_hit_is_not_commander_damage_to_the_player() {
     let mut runner = scenario.build();
     attack_as_level_four_ring_bearer(&mut runner, commander, None);
     assert_eq!(runner.life(P1), 20, "the hit never reached the player");
-    assert_eq!(runner.state().objects[&turtle].damage_marked, 5);
+    assert_eq!(
+        runner.state().objects[&turtle].damage_marked(Reader::Outside),
+        5
+    );
     assert_eq!(
         commander_damage_to(&runner, P1),
         0,
@@ -243,8 +247,8 @@ fn lifelink_gain_choices_follow_the_gaining_seats_apnap_order() {
                 runner.state().phase,
                 runner.life(P0),
                 runner.life(P1),
-                runner.state().objects[&p0_rhox].damage_marked,
-                runner.state().objects[&p1_rhox].damage_marked,
+                runner.state().objects[&p0_rhox].damage_marked(Reader::Outside),
+                runner.state().objects[&p1_rhox].damage_marked(Reader::Outside),
                 runner.state().objects[&p0_rhox].has_keyword(&engine::types::keywords::Keyword::Lifelink)
             );
         };
@@ -394,14 +398,18 @@ fn redirected_leg_yields_its_next_choice_to_an_earlier_seats_outstanding_choice(
     );
     assert_eq!(runner.life(P1), 20, "the redirected hit never reached P1");
     assert_eq!(
-        runner.state().objects[&karn].loyalty,
+        runner.state().objects[&karn].loyalty(Reader::Outside),
         Some(14 - 8),
         "Karn takes P1's own answer, once"
     );
     let host = &runner.state().objects[&host];
-    assert_eq!(host.damage_marked, 0, "Vigor prevented the redirected hit");
     assert_eq!(
-        host.counters
+        host.damage_marked(Reader::Outside),
+        0,
+        "Vigor prevented the redirected hit"
+    );
+    assert_eq!(
+        host.counters(Reader::Outside)
             .get(&engine::types::counter::CounterType::Plus1Plus1)
             .copied(),
         Some(10),
@@ -535,9 +543,13 @@ fn redirect_reveals_the_earlier_seats_choice_before_a_later_seats_prompt_is_publ
     );
     assert_eq!(runner.life(P2), 20, "Pariah redirected the hit");
     let host = &runner.state().objects[&host];
-    assert_eq!(host.damage_marked, 0, "Vigor prevented the redirected hit");
     assert_eq!(
-        host.counters
+        host.damage_marked(Reader::Outside),
+        0,
+        "Vigor prevented the redirected hit"
+    );
+    assert_eq!(
+        host.counters(Reader::Outside)
             .get(&engine::types::counter::CounterType::Plus1Plus1)
             .copied(),
         Some(3),
@@ -644,13 +656,13 @@ fn parked_choice_drops_a_replacement_whose_owner_conceded() {
         "CR 800.4a: P3's Furnace of Rath left the game, so P2 is not offered it: {p2_prompt:?}"
     );
     assert_eq!(
-        runner.state().objects[&karn].loyalty,
+        runner.state().objects[&karn].loyalty(Reader::Outside),
         Some(14 - 5),
         "Karn takes Torbran's 3 + 2 and no doubling"
     );
     let host = &runner.state().objects[&host];
     assert_eq!(
-        host.counters
+        host.counters(Reader::Outside)
             .get(&engine::types::counter::CounterType::Plus1Plus1)
             .copied(),
         Some(5),
@@ -763,9 +775,13 @@ fn a_choice_free_leg_does_not_hide_a_later_legs_earlier_chooser() {
     );
     assert_eq!(runner.life(P2), 20, "Pariah redirected the hit on P2");
     let host = &runner.state().objects[&host];
-    assert_eq!(host.damage_marked, 0, "Vigor prevented the redirected hit");
     assert_eq!(
-        host.counters
+        host.damage_marked(Reader::Outside),
+        0,
+        "Vigor prevented the redirected hit"
+    );
+    assert_eq!(
+        host.counters(Reader::Outside)
             .get(&engine::types::counter::CounterType::Plus1Plus1)
             .copied(),
         Some(3),
@@ -873,12 +889,13 @@ fn surfaced_chooser_conceding_re_proposes_the_event_to_the_surviving_recipient()
     let courser = &runner.state().objects[&courser];
     assert_eq!(courser.controller, P2, "CR 800.4a: Control Magic ended");
     assert_eq!(
-        courser.damage_marked, 0,
+        courser.damage_marked(Reader::Outside),
+        0,
         "the shield prevented the redirected hit, doubled or not"
     );
     assert_eq!(
         courser
-            .counters
+            .counters(Reader::Outside)
             .get(&engine::types::counter::CounterType::Shield)
             .copied()
             .unwrap_or(0),

@@ -4,6 +4,7 @@
 //! https://github.com/phase-rs/phase/issues/3252
 
 use engine::game::effects::resolve_ability_chain;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{
@@ -141,7 +142,7 @@ fn rhythm_of_the_wild_grants_riot_on_library_to_battlefield_put() {
             .objects
             .get(&wurm)
             .and_then(|o| o
-                .counters
+                .counters(Reader::Outside)
                 .get(&engine::types::counter::CounterType::Plus1Plus1))
             .copied(),
         Some(1),

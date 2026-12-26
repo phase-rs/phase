@@ -22,6 +22,7 @@
 //!      down (a permanent static CDA, recomputed each layer pass).
 
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::zones::remove_from_zone;
 use engine::types::mana::{ManaCost, ManaCostShard};
@@ -89,12 +90,12 @@ fn umbra_stalker_pt_equals_black_symbols_in_your_graveyard() {
     // (wrong zone) and the opponent's graveyard card (wrong owner) are excluded,
     // and the owned-but-opponent-controlled card IS included (owner scoping).
     assert_eq!(
-        runner.state().objects[&stalker].power,
+        runner.state().objects[&stalker].power(Reader::Outside),
         Some(3),
         "power equals black mana symbols in YOUR graveyard (3), not the printed value"
     );
     assert_eq!(
-        runner.state().objects[&stalker].toughness,
+        runner.state().objects[&stalker].toughness(Reader::Outside),
         Some(3),
         "toughness equals black mana symbols in YOUR graveyard (3)"
     );
@@ -108,12 +109,12 @@ fn umbra_stalker_pt_equals_black_symbols_in_your_graveyard() {
     evaluate_layers(runner.state_mut());
 
     assert_eq!(
-        runner.state().objects[&stalker].power,
+        runner.state().objects[&stalker].power(Reader::Outside),
         Some(1),
         "power tracks down to the remaining black symbol ({{B}}{{U}}) after a card leaves the graveyard"
     );
     assert_eq!(
-        runner.state().objects[&stalker].toughness,
+        runner.state().objects[&stalker].toughness(Reader::Outside),
         Some(1),
         "toughness tracks down to 1 after a card leaves the graveyard"
     );

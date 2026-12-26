@@ -12,6 +12,7 @@
 
 use engine::game::keywords::has_keyword;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::parser::parse_oracle_text;
 use engine::types::ability::{ContinuousModification, Effect, TargetFilter, TargetRef};
@@ -227,7 +228,7 @@ fn quick_draw_strips_opponent_keywords_until_end_of_turn() {
     {
         let obj = &runner.state().objects[&my_creature];
         assert_eq!(
-            (obj.power, obj.toughness),
+            (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
             (Some(3), Some(3)),
             "my 2/2 must be a 3/3 after +1/+1"
         );

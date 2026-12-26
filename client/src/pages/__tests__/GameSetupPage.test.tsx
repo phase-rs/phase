@@ -23,6 +23,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 
 import { ACTIVE_DECK_KEY, STORAGE_KEY_PREFIX } from "../../constants/storage";
+import { loadActiveGame } from "../../services/gamePersistence";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { deckSupplyForFormat } from "../../services/engineRuntime";
 import { GameSetupPage } from "../GameSetupPage";
@@ -225,7 +226,7 @@ describe("GameSetupPage — cEDH bracket warning chip", () => {
   });
 
   it("shows the warning chip when the human deck is non-cEDH and cEDH mode is on", async () => {
-    // Deck with bracket 2 (Core) — not cEDH-legal.
+    // Deck with bracket 2 (Battlecruiser) — not cEDH-legal.
     seedDeck("My Deck", 2);
     setActiveDeck("My Deck");
 
@@ -323,6 +324,7 @@ describe("GameSetupPage — cEDH bracket warning chip", () => {
       return {
         off: within(label).getByText("Off", { selector: "button" }),
         interactive: within(label).getByText("Interactive", { selector: "button" }),
+        tournament: within(label).getByText("Tournament", { selector: "button" }),
       };
     }
 
@@ -343,6 +345,26 @@ describe("GameSetupPage — cEDH bracket warning chip", () => {
       const user = userEvent.setup();
       await user.click(await screen.findByRole("button", { name: /^Start Match/ }));
       expect((await screen.findByTestId("game-route")).textContent ?? "").toContain("loop=interactive");
+    });
+
+    it("offers Tournament for an AI game and carries it into the game URL", async () => {
+      act(() => {
+        usePreferencesStore.setState({ lastFormat: "Momir", lastPlayerCount: 2 });
+      });
+      renderGameSetupPage();
+      const user = userEvent.setup();
+
+      const { tournament } = await comboDetectorSegments();
+      expect(tournament).toBeEnabled();
+      expect(tournament).toHaveAttribute(
+        "title",
+        "Hold Ctrl (⌘ on Mac) from your loop's first play until its last step resolves; only loops you play while holding it are offered to you. Mandatory loops end automatically only while a player is holding the key. An AI player holds it through each of its own turns.",
+      );
+      await user.click(tournament);
+      expect(usePreferencesStore.getState().lastLoopDetection).toEqual({ type: "Tournament" });
+
+      await user.click(await screen.findByRole("button", { name: /^Start Match/ }));
+      expect((await screen.findByTestId("game-route")).textContent ?? "").toContain("loop=tournament");
     });
 
     it("persists each toggle, the last one written winning", async () => {
@@ -403,6 +425,18 @@ describe("GameSetupPage — cEDH bracket warning chip", () => {
       await userEvent.setup().selectOptions(await screen.findByRole("combobox", { name: "Pile" }), "Pile A");
       await waitFor(() => expect(screen.getByRole("button", { name: /^Start Match/ })).toBeEnabled());
       expect(await start()).toContain("pile=Pile%20A");
+      expect(loadActiveGame()).toMatchObject({ pile: "Pile A" });
+      expect(loadActiveGame()?.first).toBeUndefined();
+    });
+
+    it("a play/draw choice rides the URL and the resume pointer", async () => {
+      renderGameSetupPage("/game-setup?format=Dandan");
+      const label = (await screen.findByText("Who Goes First")).closest("label");
+      if (!label) throw new Error("the play/draw segments sit inside a label");
+      await userEvent.setup().click(within(label).getByText("Draw", { selector: "button" }));
+      expect(await start()).toContain("first=draw");
+      expect(loadActiveGame()).toMatchObject({ first: "draw" });
+      expect(loadActiveGame()?.pile).toBeUndefined();
     });
 
     it("changing format drops a named pile", async () => {

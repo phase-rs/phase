@@ -6,6 +6,7 @@
 //! target creatures."
 
 use super::rules::{run_combat, GameScenario, Phase, WaitingFor, P0, P1};
+use engine::game::object_reads::Reader;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -37,7 +38,7 @@ fn p1p1_counters(runner: &super::rules::GameRunner, id: ObjectId) -> u32 {
         .objects
         .get(&id)
         .expect("object still present")
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)

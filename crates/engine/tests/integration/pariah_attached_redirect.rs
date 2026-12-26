@@ -20,6 +20,7 @@ use super::rules::damage_ability;
 use engine::game::effects::attach::attach_to;
 use engine::game::effects::deal_damage;
 use engine::game::game_object::AttachTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -106,7 +107,7 @@ fn pariah_redirects_controller_damage_onto_the_enchanted_creature() {
     .expect("damage to Pariah's controller resolves");
 
     assert_eq!(
-        runner.state().objects[&host].damage_marked,
+        runner.state().objects[&host].damage_marked(Reader::Outside),
         6,
         "the damage must be redirected onto the enchanted creature, not deleted"
     );
@@ -116,7 +117,7 @@ fn pariah_redirects_controller_damage_onto_the_enchanted_creature() {
         "the controller takes none of it — redirected, not dealt twice"
     );
     assert_eq!(
-        runner.state().objects[&aura].damage_marked,
+        runner.state().objects[&aura].damage_marked(Reader::Outside),
         0,
         "the Aura itself is not the recipient"
     );
@@ -147,7 +148,10 @@ fn pariahs_shield_redirects_controller_damage_onto_the_equipped_creature() {
     )
     .expect("damage to Pariah's Shield's controller resolves");
 
-    assert_eq!(runner.state().objects[&host].damage_marked, 4);
+    assert_eq!(
+        runner.state().objects[&host].damage_marked(Reader::Outside),
+        4
+    );
     assert_eq!(runner.life(P0), p0_life_before);
 }
 
@@ -175,7 +179,7 @@ fn self_recipient_sibling_still_redirects_onto_itself() {
     .expect("damage to the Archangel's controller resolves");
 
     assert_eq!(
-        runner.state().objects[&archangel].damage_marked,
+        runner.state().objects[&archangel].damage_marked(Reader::Outside),
         3,
         "a `~` recipient still redirects onto the shield host itself"
     );
@@ -209,7 +213,10 @@ fn attachment_recipient_is_live_not_latched() {
         &mut events,
     )
     .expect("first damage event resolves");
-    assert_eq!(runner.state().objects[&host_a].damage_marked, 2);
+    assert_eq!(
+        runner.state().objects[&host_a].damage_marked(Reader::Outside),
+        2
+    );
 
     // Move the Aura. CR 701.3a: `attach_to` performs the detach from the old
     // host itself, so the fixture no longer re-implements it inline.
@@ -228,12 +235,12 @@ fn attachment_recipient_is_live_not_latched() {
     .expect("second damage event resolves");
 
     assert_eq!(
-        runner.state().objects[&host_b].damage_marked,
+        runner.state().objects[&host_b].damage_marked(Reader::Outside),
         5,
         "the second event must follow the Aura to its new host"
     );
     assert_eq!(
-        runner.state().objects[&host_a].damage_marked,
+        runner.state().objects[&host_a].damage_marked(Reader::Outside),
         2,
         "the old host keeps only the first event's damage"
     );
@@ -307,12 +314,12 @@ fn chosen_aura_binds_its_own_host_not_a_shared_controller_value() {
             (host_b, host_a)
         };
         assert_eq!(
-            runner.state().objects[&expected_host].damage_marked,
+            runner.state().objects[&expected_host].damage_marked(Reader::Outside),
             7,
             "the CHOSEN Aura's own host must take the damage (choose_pariah={choose_pariah})"
         );
         assert_eq!(
-            runner.state().objects[&other_host].damage_marked,
+            runner.state().objects[&other_host].damage_marked(Reader::Outside),
             0,
             "the other Aura's host must be untouched (choose_pariah={choose_pariah})"
         );
@@ -322,8 +329,14 @@ fn chosen_aura_binds_its_own_host_not_a_shared_controller_value() {
             "the controller takes none of it"
         );
         // Reach guard: neither Aura marks itself.
-        assert_eq!(runner.state().objects[&pariah].damage_marked, 0);
-        assert_eq!(runner.state().objects[&great_power].damage_marked, 0);
+        assert_eq!(
+            runner.state().objects[&pariah].damage_marked(Reader::Outside),
+            0
+        );
+        assert_eq!(
+            runner.state().objects[&great_power].damage_marked(Reader::Outside),
+            0
+        );
     }
 }
 
@@ -360,8 +373,14 @@ fn unattached_aura_redirect_does_nothing_and_damage_hits_the_controller() {
         p0_life_before - 4,
         "with no attachment host the redirection does nothing — the damage is NOT prevented"
     );
-    assert_eq!(runner.state().objects[&host].damage_marked, 0);
-    assert_eq!(runner.state().objects[&aura].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&host].damage_marked(Reader::Outside),
+        0
+    );
+    assert_eq!(
+        runner.state().objects[&aura].damage_marked(Reader::Outside),
+        0
+    );
 }
 
 /// CR 614.9: "…or is no longer a battle, creature, or planeswalker when the
@@ -404,7 +423,10 @@ fn illegal_attachment_host_makes_redirect_do_nothing() {
         p0_life_before - 4,
         "an illegal recipient makes the redirection do nothing — damage is not prevented"
     );
-    assert_eq!(runner.state().objects[&host].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&host].damage_marked(Reader::Outside),
+        0
+    );
 }
 
 /// The live-bug guard. Treacherous Link's "…is dealt to its controller instead"

@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { WaitingFor } from "../../../adapter/types.ts";
+import { getPlayerDisplayName, useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
@@ -66,6 +67,34 @@ afterEach(() => {
 });
 
 describe("NamedChoiceModal", () => {
+  it("explains that the selected teammate answers next", ({ onTestFinished }) => {
+    const { playerNames } = useMultiplayerStore.getState();
+    onTestFinished(() => {
+      useMultiplayerStore.setState({ playerNames });
+    });
+    useMultiplayerStore.setState({ playerNames: new Map() });
+
+    const data: NamedChoiceData = {
+      player: 0,
+      purpose: "PerPlayerChoiceOrder",
+      choice_type: "Player",
+      options: ["0", "1"],
+    };
+    render(<NamedChoiceModal data={data} />);
+
+    expect(screen.getByText("Choose Next Player")).toBeInTheDocument();
+    expect(screen.getByText("Choose whose selection comes next.")).toBeInTheDocument();
+    const teammate = screen.getByRole("button", { name: "Seat 2" });
+    expect(teammate).toHaveTextContent("Seat 2");
+    expect(screen.queryByText("Opp 2")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Opp 2" })).not.toBeInTheDocument();
+    fireEvent.click(teammate);
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    expect(dispatchMock).toHaveBeenCalledExactlyOnceWith({
+      type: "ChooseOption", data: { choice: "1" },
+    });
+  });
+
   describe("creature type suggestions", () => {
     const options = ["Bear", "Dragon", "Druid", "Elf", "Faerie", "Goblin", "Human", "Merfolk", "Rogue", "Scout", "Shapeshifter", "Warrior", "Wizard"];
     const data: NamedChoiceData = {
@@ -168,6 +197,46 @@ describe("NamedChoiceModal", () => {
     expect(dispatchMock).toHaveBeenCalledWith({
       type: "ChooseOption",
       data: { choice: "Blue" },
+    });
+  });
+
+  it("requires a fresh color selection after answering for another seat", () => {
+    const data: NamedChoiceData = {
+      player: 2,
+      persist_player: 1,
+      choice_type: { Color: { excluded: [] } },
+      options: ["White", "Blue", "Black", "Red", "Green"],
+    };
+    setGameStoreForTest({
+      gameState: buildGameState({ derived: { waiting_for_identity: "color-for-player-1" } }),
+    });
+    const { rerender } = render(<NamedChoiceModal data={data} />);
+    const delegated = `Choose for ${getPlayerDisplayName(1, undefined, "seat")}.`;
+    expect(screen.getByText(delegated)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "White" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    expect(dispatchMock).toHaveBeenNthCalledWith(1, {
+      type: "ChooseOption", data: { choice: "White" },
+    });
+
+    setGameStoreForTest({
+      gameState: buildGameState({ derived: { waiting_for_identity: "color-for-player-2" } }),
+    });
+    rerender(
+      <NamedChoiceModal
+        data={{ ...data, persist_player: 2, prior_quality_choices: [[1, "White"]] }}
+      />,
+    );
+    expect(screen.queryByText(delegated)).not.toBeInTheDocument();
+    expect(screen.getByText("Select one option")).toBeInTheDocument();
+    const confirm = screen.getByRole("button", { name: "Confirm" });
+    expect(confirm).toBeDisabled();
+    fireEvent.click(confirm);
+    expect(dispatchMock).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Green" }));
+    fireEvent.click(confirm);
+    expect(dispatchMock).toHaveBeenNthCalledWith(2, {
+      type: "ChooseOption", data: { choice: "Green" },
     });
   });
 

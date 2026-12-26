@@ -8,6 +8,7 @@
 //! `Debug` text, and the wire shape (absent when empty, wire-transparent when present, omitted
 //! by the rules projection), plus that a restored game keeps every printing it was given.
 
+use engine::game::object_reads::Reader;
 use std::fmt::Debug;
 
 use engine::analysis::resource::loop_states_equal_modulo_resources;
@@ -97,7 +98,7 @@ fn context_with(
     let mut context = record_with(state, id, printing)
         .trigger_source_context
         .expect("a real record carries its source context");
-    context.lki.power = Some(power);
+    context.lki.power = (Some(power)).into();
     context
 }
 
@@ -129,9 +130,9 @@ fn search_view_with(printing: &Option<SharedPrinting>) -> LibrarySearchCardView 
         colors: object.color.clone(),
         card_type: object.card_types.clone(),
         keywords: object.keywords.clone(),
-        power: object.power,
-        toughness: object.toughness,
-        loyalty: object.loyalty,
+        power: object.power(Reader::Outside),
+        toughness: object.toughness(Reader::Outside),
+        loyalty: object.loyalty(Reader::Outside),
         printed_ref: None,
     };
     LibrarySearchCardView {

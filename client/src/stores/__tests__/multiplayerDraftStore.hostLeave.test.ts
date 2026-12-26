@@ -35,6 +35,8 @@ const probe = vi.hoisted(() => ({
   sendCommanderLaunches: 0,
 }));
 
+vi.mock("@wasm/draft", () => ({ default: vi.fn(async () => {}) }));
+
 vi.mock("../../network/connection", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../network/connection")>()),
   hostRoom: vi.fn(async (_signal: unknown, opts?: { preferredRoomCode?: string }) => {
@@ -61,17 +63,33 @@ vi.mock("../../adapter/p2p-draft-host", async (importOriginal) => {
   class FakeP2PDraftHost {
     persistenceId?: string;
     roomCode?: string;
+    private storageOwner: import("../../services/draftPersistence").DraftHostSessionOwner | null = null;
+    private retired = false;
+    private blocked = false;
     listeners: Array<(e: unknown) => void> = [];
+    get installedStorageOwner() { return this.storageOwner; }
+    get storageId() { return this.persistenceId ?? null; }
+    get canResumeInstallation() { return !this.retired && !this.blocked; }
     dispose = vi.fn(async () => {
       probe.hostDisposeEntered += 1;
       if (probe.hostDisposeGate) await probe.hostDisposeGate;
+      if (this.storageOwner) {
+        persistence.releaseDraftHostSession(this.storageOwner);
+        this.storageOwner = null;
+      }
     });
     // Models p2p-draft-host.ts::terminateDraft's durable half: it clears the
     // host record under its own persistence id, then disposes.
     terminateDraft = vi.fn(async () => {
       probe.hostTerminateEntered += 1;
       if (probe.hostTerminateGate) await probe.hostTerminateGate;
-      if (this.persistenceId) await persistence.clearDraftHostSession(this.persistenceId);
+      if (this.storageOwner) {
+        await persistence.clearOwnedDraftHostSession(this.storageOwner);
+        persistence.releaseDraftHostSession(this.storageOwner);
+        this.storageOwner = null;
+      } else if (this.persistenceId) {
+        await persistence.clearDraftHostSession(this.persistenceId);
+      }
       await this.dispose();
     });
     sendCommanderLaunches = vi.fn(async (
@@ -101,11 +119,17 @@ vi.mock("../../adapter/p2p-draft-host", async (importOriginal) => {
       this.listeners.push(l);
       return () => { this.listeners = this.listeners.filter((x) => x !== l); };
     }
-    async initialize() {
+    async prepareProcedure() {}
+    async quiesceInstallation() {}
+    async captureInstallation() {}
+    async prepareInstallation(
+      _lease: unknown,
+      transfer: import("../../services/draftPersistence").DraftHostSessionTransfer | null,
+    ) {
       probe.hostInitializeEntered += 1;
       if (probe.hostInitializeGate) await probe.hostInitializeGate;
-      if (!this.persistenceId) return;
-      await persistence.saveDraftHostSession(this.persistenceId, {
+      if (!this.persistenceId || !transfer) return null;
+      await transfer.save({
         persistenceId: this.persistenceId,
         roomCode: this.roomCode!,
         kind: "Premier",
@@ -121,7 +145,30 @@ vi.mock("../../adapter/p2p-draft-host", async (importOriginal) => {
         draftSessionJson: null,
         poolInput: { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } },
       } as never);
+      return null;
     }
+    activateInstallation(owner: import("../../services/draftPersistence").DraftHostSessionOwner | null) {
+      this.storageOwner = owner;
+    }
+    publishInstallation() {}
+    resumeInstallation(owner: import("../../services/draftPersistence").DraftHostSessionOwner | null) {
+      this.storageOwner = owner;
+    }
+    retireInstallation() {
+      this.retired = true;
+      if (this.storageOwner) {
+        persistence.releaseDraftHostSession(this.storageOwner);
+        this.storageOwner = null;
+      }
+    }
+    blockInstallation() {
+      this.blocked = true;
+      if (this.storageOwner) {
+        persistence.releaseDraftHostSession(this.storageOwner);
+        this.storageOwner = null;
+      }
+    }
+    async initialize() {}
     async restoreFromPersisted() { return null; }
     getHostWorkspaceState() { return null; }
     async commanderSeatDecks() {

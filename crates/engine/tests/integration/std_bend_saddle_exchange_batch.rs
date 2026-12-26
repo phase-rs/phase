@@ -31,7 +31,9 @@
 use engine::game::ability_utils::build_resolved_from_def_with_targets;
 use engine::game::effects::resolve_ability_chain;
 use engine::game::filter::{matches_target_filter, FilterContext};
+use engine::game::game_object::ObjectIncarnationRefExt;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::triggers::{trigger_matcher, trigger_source_context_for_latch};
 use engine::parser::oracle::parse_oracle_text;
@@ -41,6 +43,7 @@ use engine::types::ability::{
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
+use engine::types::identifiers::ObjectIncarnationRef;
 use engine::types::phase::Phase;
 use engine::types::triggers::TriggerMode;
 
@@ -127,10 +130,10 @@ fn fatal_fissure_earthbend_animates_land_with_four_counters() {
         let obj = runner.state_mut().objects.get_mut(&land).unwrap();
         obj.card_types.core_types = vec![CoreType::Land];
         obj.base_card_types = obj.card_types.clone();
-        obj.power = None;
-        obj.toughness = None;
-        obj.base_power = None;
-        obj.base_toughness = None;
+        obj.set_power(None);
+        obj.set_toughness(None);
+        obj.set_copiable_base_power(None);
+        obj.set_copiable_base_toughness(None);
     }
 
     let resolved =
@@ -150,7 +153,7 @@ fn fatal_fissure_earthbend_animates_land_with_four_counters() {
         "earthbent land is still a land"
     );
     let plus = obj
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0);
@@ -470,12 +473,13 @@ fn saddled_source_filter_matches_only_creatures_that_saddled_the_source() {
     let saddler = scenario.add_creature(P0, "Saddler", 3, 3).id();
     let bystander = scenario.add_creature(P0, "Bystander", 3, 3).id();
     let mut runner = scenario.build();
+    let saddler_ref = ObjectIncarnationRef::from_object(&runner.state().objects[&saddler]);
     runner
         .state_mut()
         .objects
         .get_mut(&mount)
         .unwrap()
-        .saddled_by = vec![saddler];
+        .saddled_by = vec![saddler_ref];
 
     let filter =
         TargetFilter::Typed(TypedFilter::creature().properties(vec![FilterProp::SaddledSource]));

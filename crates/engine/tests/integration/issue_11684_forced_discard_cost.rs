@@ -29,6 +29,7 @@
 //! Windfall, Metalworker and Ashnod's Altar.
 
 use engine::ai_support::legal_actions;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::counter::CounterType;
@@ -137,7 +138,7 @@ fn pool_of(runner: &GameRunner, mana: ManaType) -> usize {
 
 fn plus_one_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -760,7 +761,7 @@ fn turn_face_up(runner: &mut GameRunner, raiders: ObjectId) {
     runner
         .act(GameAction::TurnFaceUp {
             object_id: raiders,
-            x: 0,
+            x: Some(0),
         })
         .expect("the Raiders can be turned face up");
 }

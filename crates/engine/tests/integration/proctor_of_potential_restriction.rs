@@ -5,6 +5,7 @@
 //! (`can_activate_ability_now`), not just that it parses.
 
 use engine::ai_support::legal_actions;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -102,7 +103,7 @@ fn proctor_activation_resolves_after_surveil() {
     outcome.assert_zone(&[proctor], Zone::Battlefield);
     assert_eq!(
         *outcome.state().objects[&proctor]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Finality)
             .unwrap_or(&0),
         1,
@@ -136,7 +137,7 @@ fn proctor_activation_resolves_after_scry() {
     outcome.assert_zone(&[proctor], Zone::Battlefield);
     assert_eq!(
         *outcome.state().objects[&proctor]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Finality)
             .unwrap_or(&0),
         1,

@@ -23,6 +23,7 @@ pub mod reanimator_payoff;
 pub mod removal_lethality;
 pub mod reveal_until_name_choice;
 pub mod sac_outlet_drain_repro;
+pub mod sac_outlet_payment;
 pub mod score_contract_lint;
 pub mod self_bounce_target;
 pub mod vehicle_deployment;

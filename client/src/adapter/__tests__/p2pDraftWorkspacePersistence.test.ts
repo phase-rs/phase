@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { projectWorkspaceMainDeck } from "../../components/draft/workspace/workspaceProjection";
 import type {
   ActiveDraftPointerTxn,
   loadDraftGuestCapability,
@@ -23,6 +24,8 @@ const persistenceMocks = vi.hoisted(() => ({
 
 vi.mock("../../services/draftPersistence", () => persistenceMocks);
 vi.mock("../draft-adapter", async (importOriginal) => ({
+  // draft-core's workspace operations: contract-faithful fakes.
+  ...(await import("../../test/helpers/draftWorkspaceEngineFake")).draftWorkspaceEngineFakeExports,
   draftViewPresentation: (await importOriginal<typeof import("../draft-adapter")>()).draftViewPresentation,
   isSharedStackDistribution: (await importOriginal<typeof import("../draft-adapter")>()).isSharedStackDistribution,
   DraftAdapter: vi.fn().mockImplementation(function () {
@@ -73,6 +76,8 @@ function view(...instanceIds: string[]): DraftPlayerView {
     launch_capability: "None",
     commanders_required: 0,
     distribution: "PickAndPass",
+    // Required at the decoder as every engine view publishes it (empty here).
+    addable_cards: [],
     pool: instanceIds.map(card),
   } as unknown as DraftPlayerView;
 }
@@ -146,7 +151,6 @@ type PrivateHost = {
   perSeatWorkspaceSnapshots: Map<number, DraftWorkspaceState>;
   mutationQueue: Promise<void>;
   persistQueue: Promise<void>;
-  persistSession: () => void;
   persistSessionStrict: () => Promise<void>;
   runDetachedMutation: (label: string, operation: () => Promise<unknown>) => void;
   handleGuestSessionMessage: (seat: number, message: DraftP2PMessage, session: SessionStub) => void;
@@ -156,7 +160,7 @@ type PrivateHost = {
   handleNewGuest: (session: SessionStub, displayName: string) => Promise<void>;
   handleReconnect: (session: SessionStub, token: string) => Promise<void>;
   seatTokens: Map<number, string>;
-  disconnectedSeats: Map<number, { disconnectedAt: number; timer: ReturnType<typeof setTimeout> | null }>;
+  disconnectedSeats: Map<number, { deadlineAt: number; timer: ReturnType<typeof setTimeout> | null }>;
   draftStarted: boolean;
   guestSessions: Map<number, SessionStub>;
 };
@@ -625,8 +629,8 @@ describe("P2P draft workspace persistence", () => {
       {
         kept: { zone: "sideboard", row: 1, column: 4, order: 7 },
         collision: { zone: "deck", row: 0, column: 0, order: 3 },
-        missing: { zone: "deck", row: 0, column: 0, order: 4 },
-        virtual: { zone: "deck", row: 0, column: 0, order: 5 },
+        missing: { zone: "sideboard", row: 0, column: 0, order: 0 },
+        virtual: { zone: "deck", row: 0, column: 0, order: 4 },
       },
       [{ instanceId: "virtual", name: "Island" }],
     ));
@@ -638,7 +642,7 @@ describe("P2P draft workspace persistence", () => {
     const privateHost = host as unknown as PrivateHost;
     const importedView = deferred<DraftPlayerView>();
     privateHost.adapter = { importSession: vi.fn(() => importedView.promise), getViewForSeat: vi.fn() };
-    privateHost.persistSession = vi.fn();
+    privateHost.persistSessionStrict = vi.fn(async () => {});
     privateHost.recoverSettlementOutbox = vi.fn(async () => {});
     const recordedSortLayouts = { deck: { sort: "color", columnCount: 2, columns: { colorless: 1 } } } as const;
     const restore = host.restoreFromPersisted(persisted({
@@ -653,11 +657,34 @@ describe("P2P draft workspace persistence", () => {
     importedView.resolve(view("fresh"));
     await expect(restore).resolves.toBeDefined();
     expect(host.getHostWorkspaceState()?.placements).toEqual({
-      fresh: { zone: "deck", row: 0, column: 0, order: 0 },
+      fresh: { zone: "sideboard", row: 0, column: 0, order: 0 },
     });
     expect(host.getHostWorkspaceState()?.recordedSortLayouts).toEqual(recordedSortLayouts);
     expect(privateHost.perSeatWorkspaceSnapshots.has(1)).toBe(true);
-    expect(privateHost.persistSession).toHaveBeenCalledOnce();
+    expect(privateHost.persistSessionStrict).toHaveBeenCalledOnce();
+  });
+
+  it("repairs a retained Pool grant without moving its same-name physical copy", async () => {
+    const host = makeHost();
+    const privateHost = host as unknown as PrivateHost;
+    const piper = "The Prismatic Piper";
+    const initial = view("drafted");
+    const imported = {
+      ...initial,
+      pool: initial.pool.map((card) => ({ ...card, name: piper })),
+      grantable_commander_fillers: [{ card_name: piper, max_copies: 2 }],
+    };
+    privateHost.adapter = { importSession: vi.fn(async () => imported), getViewForSeat: vi.fn() };
+    privateHost.persistSessionStrict = vi.fn(async () => {});
+    privateHost.recoverSettlementOutbox = vi.fn(async () => {});
+    const drafted = { zone: "sideboard", row: 1, column: 3, order: 7 } as const;
+    const kept = { zone: "deck", row: 0, column: 0, order: 0 } as const;
+
+    await host.restoreFromPersisted(persisted({ 0: workspace({
+      drafted, displaced: { ...drafted, order: 8 }, kept,
+    }, [{ instanceId: "displaced", name: piper }, { instanceId: "kept", name: piper }]) }));
+    expect(host.getHostWorkspaceState()).toEqual(workspace({ drafted, kept }, [{ instanceId: "kept", name: piper }]));
+    expect(privateHost.persistSessionStrict).toHaveBeenCalledOnce();
   });
 
   it("leaves unchanged and missing seat-zero restores unpersisted", async () => {
@@ -672,11 +699,11 @@ describe("P2P draft workspace persistence", () => {
         importSession: vi.fn(async () => view(...("0" in snapshots ? ["kept"] : []))),
         getViewForSeat: vi.fn(),
       };
-      privateHost.persistSession = vi.fn();
+      privateHost.persistSessionStrict = vi.fn(async () => {});
       privateHost.recoverSettlementOutbox = vi.fn(async () => {});
 
       await host.restoreFromPersisted(persisted(snapshots));
-      expect(privateHost.persistSession).not.toHaveBeenCalled();
+      expect(privateHost.persistSessionStrict).not.toHaveBeenCalled();
       expect(host.getHostWorkspaceState()).toEqual("0" in snapshots ? snapshots[0] : null);
     }
   });
@@ -688,7 +715,7 @@ describe("P2P draft workspace persistence", () => {
       importSession: vi.fn(async () => view()),
       getViewForSeat: vi.fn(),
     };
-    privateHost.persistSession = vi.fn();
+    privateHost.persistSessionStrict = vi.fn(async () => {});
     privateHost.recoverSettlementOutbox = vi.fn(async () => {});
 
     await host.restoreFromPersisted(persisted({
@@ -698,7 +725,7 @@ describe("P2P draft workspace persistence", () => {
 
     expect(host.getHostWorkspaceState()).toBeNull();
     expect(privateHost.perSeatWorkspaceSnapshots.has(1)).toBe(true);
-    expect(privateHost.persistSession).toHaveBeenCalledOnce();
+    expect(privateHost.persistSessionStrict).toHaveBeenCalledOnce();
   });
 
   it("persists the complete per-seat snapshot map", async () => {
@@ -749,7 +776,7 @@ describe("P2P draft workspace persistence", () => {
     const lookups: number[] = [];
     privateHost.draftStarted = true;
     privateHost.seatTokens.set(1, "seat-1-token");
-    privateHost.disconnectedSeats.set(1, { disconnectedAt: 0, timer: null });
+    privateHost.disconnectedSeats.set(1, { deadlineAt: Date.now() + 60_000, timer: null });
     privateHost.perSeatWorkspaceSnapshots = new Map([
       [0, workspace({ host: { zone: "deck", row: 0, column: 0, order: 0 } })],
       [1, workspace({ own: { zone: "deck", row: 0, column: 0, order: 0 } })],
@@ -861,6 +888,9 @@ describe("P2P draft workspace persistence", () => {
       getViewForSeat: vi.fn(async () => view("card")),
     };
     privateHost.persistSessionStrict = vi.fn(async () => {});
+    await host.updateHostWorkspace(initial);
+    expect(host.getHostWorkspaceState()).toEqual(initial);
+    expect(projectWorkspaceMainDeck(initial, view("card").pool)).toEqual([]);
     await privateHost.handleGuestMessage(1, {
       type: "draft_workspace_update",
       workspaceState: initial,
@@ -870,10 +900,10 @@ describe("P2P draft workspace persistence", () => {
       workspaceState: state,
     });
     await privateHost.mutationQueue;
-    expect(privateHost.persistSessionStrict).toHaveBeenCalledTimes(2);
+    expect(privateHost.persistSessionStrict).toHaveBeenCalledTimes(3);
     privateHost.draftStarted = true;
     privateHost.seatTokens.set(1, "seat-1-token");
-    privateHost.disconnectedSeats.set(1, { disconnectedAt: 0, timer: null });
+    privateHost.disconnectedSeats.set(1, { deadlineAt: Date.now() + 60_000, timer: null });
     const acknowledgement = deferred<DraftP2PMessage>();
     const session: SessionStub = {
       send: vi.fn(async (message) => {
@@ -901,6 +931,7 @@ describe("P2P draft workspace persistence", () => {
     await conn.receiveRaw(await encodeDraftWireMessage(message));
     await initialized;
     await expect(restored.promise).resolves.toEqual(state);
+    expect(projectWorkspaceMainDeck((await restored.promise)!, view("card").pool)).toEqual([]);
     guest.dispose();
   });
 
@@ -910,7 +941,7 @@ describe("P2P draft workspace persistence", () => {
     const acknowledgement = deferred<DraftP2PMessage>();
     privateHost.draftStarted = true;
     privateHost.seatTokens.set(1, "seat-1-token");
-    privateHost.disconnectedSeats.set(1, { disconnectedAt: 0, timer: null });
+    privateHost.disconnectedSeats.set(1, { deadlineAt: Date.now() + 60_000, timer: null });
     privateHost.perSeatWorkspaceSnapshots = new Map([
       [1, workspace({ bad: { zone: "deck", row: 2, column: 0, order: 0 } })],
       [2, workspace()],
@@ -935,5 +966,143 @@ describe("P2P draft workspace persistence", () => {
     // The reconnect durably records the handoff before persisting removal of
     // the corrupt workspace entry.
     expect(privateHost.persistSessionStrict).toHaveBeenCalledTimes(3);
+  });
+
+  describe("a land suggestion the authoritative queue refuses", () => {
+    type SuggestionHost = PrivateHost & {
+      guestLandSuggestionReservations: Map<number, unknown>;
+      blockUncompensatedResult: (reason: string) => void;
+      adapter: PrivateHost["adapter"] & {
+        suggestLandsForSeat: (seat: number, spells: string[]) => Promise<Record<string, number>>;
+        exportSession: () => Promise<string>;
+      };
+    };
+
+    function stubSession(sent: DraftP2PMessage[]): SessionStub {
+      return {
+        send: vi.fn(async (message) => { sent.push(message); }),
+        onMessage: () => () => {}, onDisconnect: () => () => {}, close: () => {},
+      };
+    }
+
+    function suggestionHost(persistenceId: string, session: SessionStub): SuggestionHost {
+      const privateHost = makeHost(persistenceId) as unknown as SuggestionHost;
+      privateHost.guestSessions.set(1, session);
+      privateHost.perSeatWorkspaceSnapshots.set(1, workspace({
+        "guest-card": { zone: "deck", row: 0, column: 0, order: 0 },
+      }));
+      privateHost.adapter = {
+        getViewForSeat: vi.fn(async () => ({ ...view("guest-card"), status: "Deckbuilding" }) as DraftPlayerView),
+        suggestLandsForSeat: vi.fn(async () => ({ Island: 17 })),
+        exportSession: vi.fn(async () => "{}"),
+      };
+      privateHost.draftStarted = true;
+      return privateHost;
+    }
+
+    /** Leaves the host with a result whose snapshot write failed, so the next queued operation's pre-flush fails too. */
+    async function leaveResultPending(privateHost: SuggestionHost): Promise<void> {
+      persistenceMocks.saveDraftHostSession.mockRejectedValueOnce(new Error("disk unavailable"));
+      await expect(privateHost.persistSessionStrict()).rejects.toThrow("disk unavailable");
+    }
+
+    it("answers the request with its own id and lets the same connection ask again once storage recovers", async () => {
+      onTestFinished(() => {
+        persistenceMocks.saveDraftHostSession.mockReset();
+        persistenceMocks.saveDraftHostSession.mockResolvedValue(undefined);
+      });
+      const sent: DraftP2PMessage[] = [];
+      const session = stubSession(sent);
+      const privateHost = suggestionHost("pod-land-refused", session);
+      await leaveResultPending(privateHost);
+      persistenceMocks.saveDraftHostSession.mockRejectedValueOnce(new Error("disk unavailable"));
+
+      privateHost.handleGuestSessionMessage(1, { type: "draft_suggest_lands", requestId: "first" }, session);
+      await vi.waitFor(() => expect(sent).toContainEqual({
+        type: "draft_suggest_lands_rejected", requestId: "first", reason: "disk unavailable",
+      }));
+      // The pre-flush ran (the failed save and the refused one) and no suggestion was computed.
+      expect(persistenceMocks.saveDraftHostSession).toHaveBeenCalledTimes(2);
+      expect(privateHost.adapter.suggestLandsForSeat).not.toHaveBeenCalled();
+      await vi.waitFor(() => expect(privateHost.guestLandSuggestionReservations.size).toBe(0));
+
+      sent.length = 0;
+      privateHost.handleGuestSessionMessage(1, { type: "draft_suggest_lands", requestId: "second" }, session);
+      await vi.waitFor(() => expect(sent).toContainEqual({
+        type: "draft_suggest_lands_result", requestId: "second", lands: { Island: 17 },
+      }));
+      expect(sent).not.toContainEqual(expect.objectContaining({ type: "draft_suggest_lands_rejected" }));
+      expect(privateHost.adapter.suggestLandsForSeat).toHaveBeenCalledOnce();
+    });
+
+    it("answers a blocked host's refusal and releases the reservation for the next request", async () => {
+      const sent: DraftP2PMessage[] = [];
+      const session = stubSession(sent);
+      const privateHost = suggestionHost("pod-land-blocked", session);
+      privateHost.blockUncompensatedResult("storage lost");
+
+      for (const requestId of ["first", "second"]) {
+        privateHost.handleGuestSessionMessage(1, { type: "draft_suggest_lands", requestId }, session);
+        await vi.waitFor(() => expect(sent).toContainEqual({
+          type: "draft_suggest_lands_rejected", requestId, reason: "storage lost",
+        }));
+        await vi.waitFor(() => expect(privateHost.guestLandSuggestionReservations.size).toBe(0));
+      }
+      expect(privateHost.adapter.suggestLandsForSeat).not.toHaveBeenCalled();
+    });
+
+    it("leaves a replacement session's reservation alone and tells the replaced session nothing", async () => {
+      const heldSave = deferred<void>();
+      onTestFinished(() => {
+        heldSave.resolve();
+        persistenceMocks.saveDraftHostSession.mockReset();
+        persistenceMocks.saveDraftHostSession.mockResolvedValue(undefined);
+      });
+      const oldSent: DraftP2PMessage[] = [];
+      const newSent: DraftP2PMessage[] = [];
+      const oldSession = stubSession(oldSent);
+      const newSession = stubSession(newSent);
+      const privateHost = suggestionHost("pod-land-replaced", oldSession);
+      await leaveResultPending(privateHost);
+      persistenceMocks.saveDraftHostSession.mockImplementationOnce(() => heldSave.promise);
+
+      privateHost.handleGuestSessionMessage(1, { type: "draft_suggest_lands", requestId: "old" }, oldSession);
+      await vi.waitFor(() => expect(persistenceMocks.saveDraftHostSession).toHaveBeenCalledTimes(2));
+      privateHost.guestSessions.set(1, newSession);
+      privateHost.handleGuestSessionMessage(1, { type: "draft_suggest_lands", requestId: "new" }, newSession);
+      expect(privateHost.guestLandSuggestionReservations.size).toBe(1);
+      heldSave.reject(new Error("disk unavailable"));
+
+      await vi.waitFor(() => expect(newSent).toContainEqual({
+        type: "draft_suggest_lands_result", requestId: "new", lands: { Island: 17 },
+      }));
+      expect(oldSent).toEqual([]);
+      expect(privateHost.adapter.suggestLandsForSeat).toHaveBeenCalledOnce();
+      await vi.waitFor(() => expect(privateHost.guestLandSuggestionReservations.size).toBe(0));
+    });
+
+    it("sends nothing and keeps no reservation when the host is retired while the request waits", async () => {
+      const heldSave = deferred<void>();
+      onTestFinished(() => {
+        heldSave.resolve();
+        persistenceMocks.saveDraftHostSession.mockReset();
+        persistenceMocks.saveDraftHostSession.mockResolvedValue(undefined);
+      });
+      const sent: DraftP2PMessage[] = [];
+      const session = stubSession(sent);
+      const privateHost = suggestionHost("pod-land-retired", session);
+      await leaveResultPending(privateHost);
+      persistenceMocks.saveDraftHostSession.mockImplementationOnce(() => heldSave.promise);
+
+      privateHost.handleGuestSessionMessage(1, { type: "draft_suggest_lands", requestId: "queued" }, session);
+      await vi.waitFor(() => expect(persistenceMocks.saveDraftHostSession).toHaveBeenCalledTimes(2));
+      expect(privateHost.guestLandSuggestionReservations.size).toBe(1);
+      (privateHost as unknown as P2PDraftHost).retireInstallation();
+      heldSave.reject(new Error("disk unavailable"));
+      await privateHost.mutationQueue;
+      await vi.waitFor(() => expect(privateHost.guestLandSuggestionReservations.size).toBe(0));
+      expect(sent).toEqual([]);
+      expect(privateHost.adapter.suggestLandsForSeat).not.toHaveBeenCalled();
+    });
   });
 });

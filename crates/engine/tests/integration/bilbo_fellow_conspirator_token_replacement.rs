@@ -50,6 +50,7 @@ fn artifact_token_spec(subtype: &str, controller: PlayerId) -> TokenSpec {
     TokenSpec {
         blocking_attacker: None,
         blocking_attacker_incarnation: None,
+        blocking_choice: Default::default(),
         characteristics: TokenCharacteristics {
             display_name: subtype.to_string(),
             power: None,
@@ -71,6 +72,7 @@ fn artifact_token_spec(subtype: &str, controller: PlayerId) -> TokenSpec {
         source_id: engine::types::identifiers::ObjectId(0),
         controller,
         attach_to: TokenHostRequest::NotRequested,
+        copied_face: None,
     }
 }
 

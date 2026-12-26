@@ -1,6 +1,7 @@
 //! CR 104.3: every player who leaves the game by losing emits `PlayerLost` with why, and
 //! "whenever a player loses the game" observers see concessions and effect losses.
 
+use engine::game::object_reads::Reader;
 use std::collections::BTreeSet;
 
 use engine::game::effects::attach::attach_to_player;
@@ -46,7 +47,7 @@ fn enchant(runner: &mut GameRunner, curse: ObjectId, player: PlayerId, spite: u3
         .objects
         .get_mut(&curse)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Generic("spite".to_string()), spite);
 }
 
@@ -118,7 +119,7 @@ fn resolve_triggers(runner: &mut GameRunner) {
 
 fn plus_one_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -200,6 +201,13 @@ fn an_effect_loss_records_its_reason_and_fires_loss_observers() {
     assert_eq!(
         losses(&events),
         [(P2, BTreeSet::from([LossReason::EffectStatedLoss]))]
+    );
+    let record = board.runner.state().game_record.get().as_ref();
+    let departures = &record.expect("the departure is recorded").departures;
+    assert_eq!(departures.len(), 1);
+    assert_eq!(
+        departures[0].players[0].reasons,
+        BTreeSet::from([LossReason::EffectStatedLoss])
     );
     assert_observers_paid(board, life_before, hand_before);
 }

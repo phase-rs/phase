@@ -1,5 +1,6 @@
 use engine::database::card_db::CardDatabase;
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{EffectKind, TargetRef};
@@ -302,7 +303,7 @@ fn assert_collateral(board: &Board, player_increment: u32, object_increment: u32
         1
     );
     for (object, delta) in [(board.selected, object_increment), (board.untouched, 0)] {
-        let counters = &state.objects[&object].counters;
+        let counters = state.objects[&object].counters(Reader::Outside);
         assert_eq!(counters.get(&CounterType::Plus1Plus1), Some(&(1 + delta)));
         assert_eq!(counters.get(&CounterType::Stun), Some(&(2 + delta)));
     }
@@ -517,8 +518,14 @@ fn simultaneous_attackers_bind_their_own_damaged_seats() {
         if expected_rad[2] == 3 { 2 } else { 1 }
     );
     let counters = &runner.state().objects;
-    assert_eq!(counters[&board.selected].counters[&CounterType::Stun], 3);
-    assert_eq!(counters[&board.untouched].counters[&CounterType::Stun], 2);
+    assert_eq!(
+        counters[&board.selected].counters(Reader::Outside)[&CounterType::Stun],
+        3
+    );
+    assert_eq!(
+        counters[&board.untouched].counters(Reader::Outside)[&CounterType::Stun],
+        2
+    );
 }
 
 #[test]

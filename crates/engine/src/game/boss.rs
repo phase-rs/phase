@@ -24,6 +24,7 @@
 
 use crate::game::effects::change_zone::{execute_zone_move, ZoneMoveResult};
 use crate::game::game_object::{DisplaySource, GameObject};
+use crate::game::object_reads::Reader;
 use crate::types::card_type::CoreType;
 use crate::types::game_state::{
     GameState, HeroEventAnswer, HeroEventApplyStep, HeroEventDepartureCarry, HeroEventKind,
@@ -193,10 +194,10 @@ fn create_boss_deck_card(
     obj.source_related_token_ids = token_image_ref
         .map(|image_ref| vec![image_ref.preset_id])
         .unwrap_or_default();
-    obj.power = body.power;
-    obj.toughness = body.toughness;
-    obj.base_power = body.power;
-    obj.base_toughness = body.toughness;
+    obj.set_power(body.power);
+    obj.set_toughness(body.toughness);
+    obj.set_copiable_base_power(body.power);
+    obj.set_copiable_base_toughness(body.toughness);
     obj.card_types = crate::types::card_type::CardType {
         supertypes: body.supertypes.clone(),
         core_types: body.core_types.clone(),
@@ -1237,17 +1238,17 @@ fn max_power_ties(state: &GameState, horde: PlayerId) -> Vec<ObjectId> {
         .iter()
         .flat_map(|hero| hero_creatures(state, *hero))
         .collect();
-    let max = pool
-        .iter()
-        .filter_map(|id| state.objects.get(id).and_then(|o| o.power))
-        .max()
-        .unwrap_or(0);
+    let max = crate::game::extremum::greatest(
+        pool.iter()
+            .filter_map(|id| state.objects.get(id).and_then(|o| o.power(Reader::Ability))),
+    )
+    .unwrap_or(0);
     pool.into_iter()
         .filter(|id| {
             state
                 .objects
                 .get(id)
-                .is_some_and(|o| o.power.unwrap_or(0) == max)
+                .is_some_and(|o| o.power(Reader::Ability).unwrap_or(0) == max)
         })
         .collect()
 }
@@ -1436,7 +1437,7 @@ fn advance_hero_event_queue(
                 min,
             } => {
                 queue.remove(0);
-                state.waiting_for = WaitingFor::HeroEventChoice {
+                state.set_waiting_for(WaitingFor::HeroEventChoice {
                     player: hero,
                     event: kind,
                     event_id,
@@ -1448,7 +1449,7 @@ fn advance_hero_event_queue(
                     answers,
                     copies_pending,
                     fired_baxters,
-                };
+                });
                 return HeroEventProgress::Prompted;
             }
         }
@@ -1555,7 +1556,7 @@ fn build_answer_steps(
                 let power = state
                     .objects
                     .get(card)
-                    .and_then(|o| o.power)
+                    .and_then(|o| o.power(Reader::Ability))
                     .unwrap_or(0)
                     .max(0);
                 steps.push(HeroEventApplyStep::Destroy { card: *card });
@@ -1762,7 +1763,7 @@ fn apply_hero_damage_group(
     use crate::types::ability::TargetRef;
 
     if !matches!(steps.first(), Some(HeroEventApplyStep::Damage { .. }))
-        || !crate::game::replacement::damage_may_have_unpreventable_rider(state, event_id)
+        || !crate::game::replacement::damage_may_have_unpreventable_rider(state, event_id, None)
     {
         return None;
     }
@@ -1891,8 +1892,9 @@ fn apply_one_hero_event_step(
             ) {
                 ZoneMoveResult::Done => {}
                 ZoneMoveResult::NeedsChoice(player) => {
-                    state.waiting_for =
-                        crate::game::replacement::replacement_choice_waiting_for(player, state);
+                    state.set_waiting_for(
+                        crate::game::replacement::replacement_choice_waiting_for(player, state),
+                    );
                 }
                 // ZoneMove producers move non-Aura cards (Ninjas, Events);
                 // no Aura attachment choice can arise.
@@ -1947,8 +1949,9 @@ fn apply_one_hero_event_step(
                 ) {
                     ZoneMoveResult::Done => {}
                     ZoneMoveResult::NeedsChoice(player) => {
-                        state.waiting_for =
-                            crate::game::replacement::replacement_choice_waiting_for(player, state);
+                        state.set_waiting_for(
+                            crate::game::replacement::replacement_choice_waiting_for(player, state),
+                        );
                         break;
                     }
                     // Graveyard destination: no Aura attachment choice can arise.
@@ -2783,7 +2786,10 @@ mod tests {
         crate::game::layers::flush_layers(&mut state);
         let ninja_obj = state.objects.get(&ninja).expect("ninja");
         assert_eq!(
-            (ninja_obj.power, ninja_obj.toughness),
+            (
+                ninja_obj.power(Reader::Outside),
+                ninja_obj.toughness(Reader::Outside)
+            ),
             (Some(4), Some(2)),
             "a 2/2 Ninja gets +2/+0 with two bosses deployed — the graft-time \
              count (1) must not stick"
@@ -2807,7 +2813,10 @@ mod tests {
         crate::game::layers::flush_layers(&mut state);
         let ninja_obj = state.objects.get(&ninja).expect("ninja");
         assert_eq!(
-            (ninja_obj.power, ninja_obj.toughness),
+            (
+                ninja_obj.power(Reader::Outside),
+                ninja_obj.toughness(Reader::Outside)
+            ),
             (Some(2), Some(2)),
             "with Chrome Dome gone the Ninja falls back to base P/T"
         );
@@ -2894,10 +2903,10 @@ mod tests {
             obj.card_types.subtypes.push((*subtype).to_string());
         }
         obj.keywords.extend(keywords.iter().cloned());
-        obj.power = Some(2);
-        obj.toughness = Some(2);
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(2));
         id
     }
 
@@ -3224,7 +3233,11 @@ mod tests {
                         .find(|id| state.objects.get(id).is_some_and(|o| o.name == "Hero Bear"))
                         .expect("the Bear survives to carry damage");
                     assert_eq!(
-                        state.objects.get(&bear).expect("bear").damage_marked,
+                        state
+                            .objects
+                            .get(&bear)
+                            .expect("bear")
+                            .damage_marked(Reader::Outside),
                         2,
                         "Rampage deals 2 to each hero creature"
                     );
@@ -3527,8 +3540,8 @@ mod tests {
         for name in ["Hero Griffin", "Hero Turtle"] {
             let id = find_battlefield(&state, name);
             let obj = state.objects.get_mut(&id).expect("creature");
-            obj.power = Some(5);
-            obj.base_power = Some(5);
+            obj.set_power(Some(5));
+            obj.set_copiable_base_power(Some(5));
         }
         let boss_life = seat_life(&state, horde);
         let (_, progress) =
@@ -3576,7 +3589,10 @@ mod tests {
         let obj = state.objects.get(&bear).expect("bear");
         assert!(obj.tapped, "the pick taps");
         assert_eq!(
-            obj.counters.get(&CounterType::Stun).copied().unwrap_or(0),
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Stun)
+                .copied()
+                .unwrap_or(0),
             bosses as u32,
             "one stun counter per boss"
         );
@@ -3585,7 +3601,9 @@ mod tests {
             .get(&find_battlefield(&state, "Hero Griffin"))
             .expect("griffin");
         assert!(!griffin.tapped);
-        assert!(!griffin.counters.contains_key(&CounterType::Stun));
+        assert!(!griffin
+            .counters(Reader::Outside)
+            .contains_key(&CounterType::Stun));
     }
 
     /// Savanti Romero's Curse bounces each hero's pick to its owner's hand.
@@ -3635,8 +3653,8 @@ mod tests {
         for name in ["Hero Griffin", "Hero Turtle"] {
             let id = find_battlefield(&state, name);
             let obj = state.objects.get_mut(&id).expect("creature");
-            obj.power = Some(5);
-            obj.base_power = Some(5);
+            obj.set_power(Some(5));
+            obj.set_copiable_base_power(Some(5));
         }
         let boss_life = seat_life(&state, horde);
         let (_, progress) =
@@ -3717,7 +3735,11 @@ mod tests {
         for name in ["Hero Bear", "Hero Griffin", "Hero Turtle"] {
             let id = find_battlefield(&state, name);
             assert_eq!(
-                state.objects.get(&id).expect("creature").damage_marked,
+                state
+                    .objects
+                    .get(&id)
+                    .expect("creature")
+                    .damage_marked(Reader::Outside),
                 4,
                 "Rampage resolved twice (2 + 2)"
             );

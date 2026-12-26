@@ -1,4 +1,5 @@
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::phasing::{phase_in_player, phase_out_player};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::triggers::process_triggers;
@@ -140,16 +141,16 @@ fn co_pending_entries_keep_event_identity_and_independent_life_amounts() {
 
     assert_eq!(
         (
-            runner.state().objects[&entrant_a].power,
-            runner.state().objects[&entrant_a].toughness
+            runner.state().objects[&entrant_a].power(Reader::Outside),
+            runner.state().objects[&entrant_a].toughness(Reader::Outside)
         ),
         (Some(5), Some(2)),
         "CR 208.1: Jaws reads the entrant's effective power and toughness"
     );
     assert_eq!(
         (
-            runner.state().objects[&entrant_b].power,
-            runner.state().objects[&entrant_b].toughness
+            runner.state().objects[&entrant_b].power(Reader::Outside),
+            runner.state().objects[&entrant_b].toughness(Reader::Outside)
         ),
         (Some(1), Some(6)),
         "CR 208.1: the second entrant carries the opposite P/T skew"
@@ -322,8 +323,8 @@ fn entrant_pt_uses_lki_after_it_leaves_before_jaws_resolves() {
     surface_pending_trigger_target_selection(&mut runner);
     assert_eq!(
         (
-            runner.state().objects[&entrant].power,
-            runner.state().objects[&entrant].toughness
+            runner.state().objects[&entrant].power(Reader::Outside),
+            runner.state().objects[&entrant].toughness(Reader::Outside)
         ),
         (Some(5), Some(2))
     );
@@ -369,8 +370,8 @@ fn blinked_entrant_uses_original_incarnation_lki_not_reentered_live_pt() {
     evaluate_layers(runner.state_mut());
     assert_eq!(
         (
-            runner.state().objects[&entrant].power,
-            runner.state().objects[&entrant].toughness
+            runner.state().objects[&entrant].power(Reader::Outside),
+            runner.state().objects[&entrant].toughness(Reader::Outside)
         ),
         (Some(5), Some(2)),
         "the original entrant must have a discriminating 5/2 LKI"
@@ -412,7 +413,10 @@ fn blinked_entrant_uses_original_incarnation_lki_not_reentered_live_pt() {
     let reentered = &runner.state().objects[&entrant];
     assert_ne!(reentered.incarnation, original_incarnation);
     assert_eq!(
-        (reentered.power, reentered.toughness),
+        (
+            reentered.power(Reader::Outside),
+            reentered.toughness(Reader::Outside)
+        ),
         (Some(2), Some(2)),
         "the re-entered incarnation must be a hostile live 2/2"
     );
@@ -425,8 +429,12 @@ fn blinked_entrant_uses_original_incarnation_lki_not_reentered_live_pt() {
     );
     assert_eq!(
         (
-            runner.state().lki_cache[&entrant].power,
-            runner.state().lki_cache[&entrant].toughness
+            runner.state().lki_cache[&entrant]
+                .power
+                .read(Reader::Outside),
+            runner.state().lki_cache[&entrant]
+                .toughness
+                .read(Reader::Outside)
         ),
         (Some(2), Some(2)),
         "the second departure must overwrite the legacy ObjectId-only LKI"

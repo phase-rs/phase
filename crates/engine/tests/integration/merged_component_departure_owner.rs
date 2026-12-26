@@ -54,6 +54,7 @@
 //! its known look-back defect is outside these positioned-placement changes.
 
 use engine::game::merge::{merge_object_onto, MergeSide};
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
@@ -786,7 +787,7 @@ fn concession_resume_of_a_triggered_ability_performs_state_based_actions() {
         .objects
         .get_mut(&arbor)
         .expect("Dryad Arbor exists")
-        .damage_marked = 1;
+        .set_damage_marked(1);
 
     cast_until_resolved_or_asked(&mut runner, leviathan, &[]);
     for _ in 0..6 {
@@ -803,7 +804,10 @@ fn concession_resume_of_a_triggered_ability_performs_state_based_actions() {
         "the enters trigger is resolving, not waiting on the stack"
     );
     assert_eq!(runner.state().objects[&marshal].zone, Zone::Battlefield);
-    assert_eq!(runner.state().objects[&arbor].toughness, Some(2));
+    assert_eq!(
+        runner.state().objects[&arbor].toughness(Reader::Outside),
+        Some(2)
+    );
 
     let conceded = concede(&mut runner, P1);
     assert!(
@@ -848,7 +852,10 @@ fn concession_resume_puts_the_spell_into_the_graveyard_before_state_based_action
 
     cast_until_resolved_or_asked(&mut runner, ceremony, &[mender, karn]);
     assert_commander_prompt(runner.state(), P1, karn);
-    assert_eq!(runner.state().objects[&lord].toughness, Some(1));
+    assert_eq!(
+        runner.state().objects[&lord].toughness(Reader::Outside),
+        Some(1)
+    );
 
     let conceded = concede(&mut runner, P1);
     assert!(
@@ -864,7 +871,10 @@ fn concession_resume_puts_the_spell_into_the_graveyard_before_state_based_action
         Zone::Battlefield,
         "CR 608.2n: the ceremony was in a graveyard when the state-based actions ran"
     );
-    assert_eq!(runner.state().objects[&lord].toughness, Some(1));
+    assert_eq!(
+        runner.state().objects[&lord].toughness(Reader::Outside),
+        Some(1)
+    );
 }
 
 /// CR 104.2a + CR 104.1 + CR 704.5a: a concession whose resumed resolution
@@ -955,7 +965,10 @@ fn player_loss_during_the_prompt_finishes_the_resolution_before_priority() {
     scenario.with_mana_pool(P1, mana(ManaType::Red, 5));
     let mut runner = scenario.build();
     let pile = merge_pile(&mut runner, Pile::BrokkosUnderMender, mender, brokkos, true);
-    assert_eq!(runner.state().objects[&lord].toughness, Some(1));
+    assert_eq!(
+        runner.state().objects[&lord].toughness(Reader::Outside),
+        Some(1)
+    );
 
     steal_for(&mut runner, P1, turn_against, stolen_demon);
 
@@ -997,7 +1010,10 @@ fn player_loss_during_the_prompt_finishes_the_resolution_before_priority() {
         Zone::Battlefield,
         "CR 608.2n + CR 704.4: the ceremony was in a graveyard when the state-based actions ran"
     );
-    assert_eq!(runner.state().objects[&lord].toughness, Some(1));
+    assert_eq!(
+        runner.state().objects[&lord].toughness(Reader::Outside),
+        Some(1)
+    );
     assert_eq!(runner.state().objects[&patrol].zone, Zone::Exile);
     assert_eq!(
         runner.state().objects[&stolen_demon].controller,

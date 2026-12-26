@@ -9,6 +9,7 @@
 //! CR 704.5g lethal damage), and that the damaged creature, and only it, is exiled instead
 //! of dying (CR 614.1a + CR 614.6).
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
@@ -104,7 +105,7 @@ fn nonlethal_damage_leaves_the_creature_on_the_battlefield() {
     let outcome = b.runner.cast(b.spell).target_object(b.target).resolve();
     assert_eq!(outcome.zone_of(b.target), Zone::Battlefield);
     assert_eq!(
-        b.runner.state().objects[&b.target].damage_marked,
+        b.runner.state().objects[&b.target].damage_marked(Reader::Outside),
         2,
         "CR 120.3e: the spell dealt exactly 2 damage (2 + 0 Lessons)"
     );
@@ -122,7 +123,7 @@ fn replacement_is_live_on_the_target_and_scoped_to_it() {
     let mut b = board(4, 0);
     b.runner.cast(b.spell).target_object(b.target).resolve();
     assert_eq!(
-        b.runner.state().objects[&b.target].damage_marked,
+        b.runner.state().objects[&b.target].damage_marked(Reader::Outside),
         2,
         "CR 120.3e: the target survived the spell, so its rider is still installed"
     );

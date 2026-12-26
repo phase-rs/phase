@@ -1,0 +1,22 @@
+Frozen upstream-main trusted save (resolution state version 27). Do not
+regenerate with the current engine or add a call to the paused choice.
+
+Generating commit: 78088606ecb573096edc5d29a71ab2469c820454
+Toolchain: rustc 1.102.0-nightly (65ce8611f 2026-11-18), pinned nightly-2026-11-19
+SHA-256: fb8fb1b1b892feb41bba5c58ba1fee748cd4c226476cc2723fbc913e8f09faee
+Size: 30122 bytes (plain JSON)
+
+Generator source and command: ../mana_clash_main_v12_replay.json.provenance
+(the same generator writes both files in one run).
+
+Main's scenario builder starts P0 in precombat main with Krark's Thumb and
+Ral Zarek (14 loyalty), parsed from main's committed integration fixture's
+Oracle text, seed 57. Activate Ral's −7 and pass twice. Before any coin has
+settled, the resulting P0 CoinFlipKeepChoice offers [true, false], keep one,
+with no call field. The writer captures the RNG position (word 4) and writes
+serde_json::to_string(&PersistedGameState::capture(state)). No wire edits.
+
+Main then answers the five prompts using indices 0, 1, 1, 1, 1. It emits one
+kept result per answer for P0, and returns to priority with an empty stack
+and no parked resolution. Observed (kept result, queued extra-turn count):
+[(true, 1), (true, 2), (false, 2), (true, 3), (false, 3)].

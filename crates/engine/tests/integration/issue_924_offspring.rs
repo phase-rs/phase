@@ -2,6 +2,7 @@
 //! incorrectly labels the original creature as a copy/offspring.
 
 use engine::game::game_object::DisplaySource;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::types::ability::TriggerCondition;
 use engine::types::actions::GameAction;
@@ -127,8 +128,16 @@ fn offspring_cast_creates_token_without_labeling_original_as_copy() {
     // Original must remain a real card, not a token/copy.
     assert!(!parent.is_token, "parent must not be marked is_token");
     assert_eq!(parent.display_source, DisplaySource::Card);
-    assert_eq!(parent.power, Some(1), "parent keeps printed power");
-    assert_eq!(parent.toughness, Some(2), "parent keeps printed toughness");
+    assert_eq!(
+        parent.power(Reader::Outside),
+        Some(1),
+        "parent keeps printed power"
+    );
+    assert_eq!(
+        parent.toughness(Reader::Outside),
+        Some(2),
+        "parent keeps printed toughness"
+    );
     assert!(
         parent
             .keywords
@@ -139,8 +148,8 @@ fn offspring_cast_creates_token_without_labeling_original_as_copy() {
 
     // Offspring token is 1/1 per CR 702.175a and uses predefined token art.
     assert!(token.is_token);
-    assert_eq!(token.power, Some(1));
-    assert_eq!(token.toughness, Some(1));
+    assert_eq!(token.power(Reader::Outside), Some(1));
+    assert_eq!(token.toughness(Reader::Outside), Some(1));
     assert_eq!(
         token.display_source,
         DisplaySource::Token,

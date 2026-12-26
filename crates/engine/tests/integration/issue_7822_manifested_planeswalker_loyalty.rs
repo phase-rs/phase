@@ -10,6 +10,7 @@
 //! the card's printed loyalty during the face-down entry and the
 //! no-loyalty-counter assertion fails.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::types::ability::{
     Effect, FaceDownProfile, QuantityExpr, ResolvedAbility, TargetFilter, TargetRef,
@@ -45,11 +46,11 @@ fn a_manifested_planeswalker_card_has_no_loyalty() {
         // Review (#7827): initialize EVERY loyalty/defense field including the
         // base twins, so a hidden base value restored by a layer reset cannot
         // slip through.
-        obj.loyalty = Some(4);
+        obj.set_loyalty(Some(4));
         obj.printed_loyalty = Some(PrintedLoyalty::Fixed(4));
         obj.base_loyalty = Some(4);
         obj.base_printed_loyalty = Some(PrintedLoyalty::Fixed(4));
-        obj.defense = Some(3);
+        obj.set_defense(Some(3));
         obj.base_defense = Some(3);
     }
     runner.cast(spell).resolve();
@@ -74,16 +75,20 @@ fn a_manifested_planeswalker_card_has_no_loyalty() {
     assert_eq!(obj.zone, Zone::Battlefield);
     assert!(obj.face_down, "manifested object is face down");
     assert_eq!(
-        obj.counters.get(&CounterType::Loyalty),
+        obj.counters(Reader::Outside).get(&CounterType::Loyalty),
         None,
         "no loyalty counters may be seeded on a face-down entry (CR 708.2a)"
     );
     assert_eq!(
-        obj.loyalty, None,
+        obj.loyalty(Reader::Outside),
+        None,
         "the face-down permanent has no loyalty characteristic to display"
     );
-    assert_eq!(obj.defense, None);
-    assert_eq!(obj.counters.get(&CounterType::Defense), None);
+    assert_eq!(obj.defense(Reader::Outside), None);
+    assert_eq!(
+        obj.counters(Reader::Outside).get(&CounterType::Defense),
+        None
+    );
 
     // Review (#7827): force a layer re-derive — a base twin left set would be
     // written back into the live fields here.
@@ -94,11 +99,15 @@ fn a_manifested_planeswalker_card_has_no_loyalty() {
         .objects
         .get(&walker)
         .expect("manifested object exists");
-    assert_eq!(obj.loyalty, None, "no base twin may resurrect loyalty");
+    assert_eq!(
+        obj.loyalty(Reader::Outside),
+        None,
+        "no base twin may resurrect loyalty"
+    );
     assert_eq!(obj.printed_loyalty, None);
     assert_eq!(obj.base_loyalty, None);
     assert_eq!(obj.base_printed_loyalty, None);
-    assert_eq!(obj.defense, None);
+    assert_eq!(obj.defense(Reader::Outside), None);
     assert_eq!(obj.base_defense, None);
 
     // The real card survives underneath. Manifest cannot legally turn a
@@ -113,8 +122,16 @@ fn a_manifested_planeswalker_card_has_no_loyalty() {
     );
     let mut restored = obj.clone();
     engine::game::printed_cards::apply_back_face_to_object(&mut restored, back);
-    assert_eq!(restored.loyalty, Some(4), "turn-up restores loyalty");
-    assert_eq!(restored.defense, Some(3), "turn-up restores defense");
+    assert_eq!(
+        restored.loyalty(Reader::Outside),
+        Some(4),
+        "turn-up restores loyalty"
+    );
+    assert_eq!(
+        restored.defense(Reader::Outside),
+        Some(3),
+        "turn-up restores defense"
+    );
 }
 
 /// Review (#7827): the battle sibling — a manifested BATTLE card must not
@@ -137,7 +154,7 @@ fn a_manifested_battle_card_has_no_defense() {
     {
         let obj = runner.state_mut().objects.get_mut(&battle).unwrap();
         obj.card_types.core_types.push(CoreType::Battle);
-        obj.defense = Some(5);
+        obj.set_defense(Some(5));
         obj.base_defense = Some(5);
     }
     runner.cast(spell).resolve();
@@ -162,11 +179,11 @@ fn a_manifested_battle_card_has_no_defense() {
     assert_eq!(obj.zone, Zone::Battlefield);
     assert!(obj.face_down);
     assert_eq!(
-        obj.counters.get(&CounterType::Defense),
+        obj.counters(Reader::Outside).get(&CounterType::Defense),
         None,
         "no defense counters may be seeded on a face-down entry"
     );
-    assert_eq!(obj.defense, None);
+    assert_eq!(obj.defense(Reader::Outside), None);
     assert_eq!(obj.base_defense, None);
 }
 
@@ -189,7 +206,7 @@ fn an_explicit_entry_counter_survives_a_face_down_entry() {
         let obj = runner.state_mut().objects.get_mut(&walker).unwrap();
         obj.card_types.core_types.clear();
         obj.card_types.core_types.push(CoreType::Planeswalker);
-        obj.loyalty = Some(4);
+        obj.set_loyalty(Some(4));
         obj.printed_loyalty = Some(PrintedLoyalty::Fixed(4));
     }
 
@@ -223,14 +240,16 @@ fn an_explicit_entry_counter_survives_a_face_down_entry() {
     assert_eq!(obj.zone, Zone::Battlefield);
     assert!(obj.face_down, "the entrant is face down");
     assert_eq!(
-        obj.counters.get(&CounterType::Plus1Plus1).copied(),
+        obj.counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .copied(),
         Some(1),
         "the explicitly instructed +1/+1 counter must survive the face-down entry (CR 122.1)"
     );
     assert_eq!(
-        obj.counters.get(&CounterType::Loyalty),
+        obj.counters(Reader::Outside).get(&CounterType::Loyalty),
         None,
         "the intrinsic loyalty seeding stays suppressed (CR 708.2a)"
     );
-    assert_eq!(obj.loyalty, None);
+    assert_eq!(obj.loyalty(Reader::Outside), None);
 }

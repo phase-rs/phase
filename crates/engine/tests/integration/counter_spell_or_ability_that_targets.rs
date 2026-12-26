@@ -2,6 +2,7 @@
 //! keeps its controller and "that targets" qualifiers (#11211), and a target
 //! that left its zone no longer satisfies "targets X" (#11218).
 
+use engine::game::object_reads::Reader;
 use std::collections::BTreeSet;
 
 use engine::ai_support::legal_actions_full;
@@ -281,7 +282,7 @@ fn not_of_this_world_rechecks_qualifier_at_resolution() {
         );
         if !control_changes {
             assert_eq!(
-                r.state().objects[&mine].damage_marked,
+                r.state().objects[&mine].damage_marked(Reader::Outside),
                 0,
                 "countered, not resolved"
             );

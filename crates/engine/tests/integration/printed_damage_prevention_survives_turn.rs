@@ -25,6 +25,7 @@
 //! alternating End/Upkeep crossing idiom, and `#[must_use]` combat reach-guards)
 //! are documented at their helpers below.
 
+use engine::game::object_reads::Reader;
 use std::ops::ControlFlow;
 
 use engine::game::combat::AttackTarget;
@@ -782,7 +783,7 @@ fn printed_and_turn_bound_shields_on_one_host_part_ways_at_cleanup() {
         "CR 604.2: Fog Bank's printed prevention must still work next turn"
     );
     assert_eq!(
-        runner.state().objects[&fog_bank].damage_marked,
+        runner.state().objects[&fog_bank].damage_marked(Reader::Outside),
         0,
         "no combat damage may be marked on Fog Bank"
     );

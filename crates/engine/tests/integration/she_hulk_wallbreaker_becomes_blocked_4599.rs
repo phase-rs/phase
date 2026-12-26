@@ -14,6 +14,7 @@
 //! her, and the test asserts she gains exactly one +1/+1 counter (one blocker).
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -45,7 +46,7 @@ fn she_hulk_becomes_blocked_puts_counter_on_blocked_hero() {
         // Stop once She-Hulk has the counter (trigger resolved) — before combat
         // damage muddies the picture.
         if runner.state().objects.get(&she_hulk).is_some_and(|o| {
-            o.counters
+            o.counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0)
@@ -89,7 +90,7 @@ fn she_hulk_becomes_blocked_puts_counter_on_blocked_hero() {
         .objects
         .get(&she_hulk)
         .expect("She-Hulk still exists")
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0);

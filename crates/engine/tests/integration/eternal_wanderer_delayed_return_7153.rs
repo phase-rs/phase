@@ -27,6 +27,7 @@
 //! `ability.controller`) fails checkpoint (c): the card would return at
 //! P0's own end step instead of staying exiled until P1's.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{AbilityCost, TargetRef};
@@ -71,8 +72,9 @@ fn eternal_wanderer_plus_one_returns_at_exiled_owners_next_end_step() {
             .objects
             .get_mut(&wanderer)
             .expect("The Eternal Wanderer remains on the battlefield");
-        obj.loyalty = Some(5);
-        obj.counters.insert(CounterType::Loyalty, 5);
+        obj.set_loyalty(Some(5));
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Loyalty, 5);
     }
 
     let plus_one_index = runner.state().objects[&wanderer]

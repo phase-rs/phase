@@ -1,15 +1,15 @@
 {
-  "description": "Official Wizards of the Coast Commander bracket sources. The source text is downloaded locally and is not redistributed by this repository. Each SHA-256 value fingerprints the .txt rendition retrieved on 2026-09-12 and is used only as a drift detector; the per-source anchor is the assertion enforced by the fetch script. These are live pages, so drift is expected over time and a drift warning is not a failure.",
-  "retrieved": "2026-09-12",
+  "description": "Official Wizards of the Coast Commander bracket sources. The source text is downloaded locally and is not redistributed by this repository. Each SHA-256 value fingerprints the .txt rendition retrieved on that entry's `retrieved` date and is used only as a drift detector; the per-source anchor is the assertion enforced by the fetch script. These are live pages, so drift is expected over time and a drift warning is not a failure.",
+  "retrieved": "2026-12-17",
   "sources": [
     {
       "slug": "commander-format-page",
       "url": "https://magic.wizards.com/en/formats/commander",
-      "published": "2026-02-09",
-      "retrieved": "2026-09-12",
-      "sha256": "a73bb9bf8759187eef733a4f94dc45fa423e6c1d0e6358ce94778a8e8f7e3082",
-      "anchor": "There is also a list of what is expected at that level in a few barometers: two-card infinite combos, extra turns, mass land denial.",
-      "paraphrase": "The live format page; names the three bracket barometers and the Game Changers list.",
+      "published": "2026-12-14",
+      "retrieved": "2026-12-17",
+      "sha256": "d6caa92e2365b5540a88c09641b3a6abfde8617b0508e99f0e0d575d4c69f09f",
+      "anchor": "Sol Ring is not a Game Changer and is not counted as Permanent Fast Mana.",
+      "paraphrase": "The live format page; defines Brackets 1-5 (Exhibition, Battlecruiser, Clash, High-Power, Unlimited), their per-bracket expectations, and the Game Changers list sorted into five categories, including Permanent Fast Mana.",
       "implements": []
     },
     {
@@ -39,7 +39,17 @@
       "retrieved": "2026-09-12",
       "sha256": "99122a108786d945e8218f141d1d55cf3f0b92beb1a75d6af7451778483d40a7",
       "anchor": "tool to guide pregame conversations",
-      "paraphrase": "Latest update; adds Farewell and Biorhythm to Game Changers and restates that brackets guide a pregame conversation rather than arbitrate one.",
+      "paraphrase": "Adds Farewell and Biorhythm to Game Changers and restates that brackets guide a pregame conversation rather than arbitrate one.",
+      "implements": []
+    },
+    {
+      "slug": "commander-brackets-beta-update-december-14-2026",
+      "url": "https://magic.wizards.com/en/news/announcements/commander-brackets-beta-update-december-14-2026",
+      "published": "2026-12-14",
+      "retrieved": "2026-12-17",
+      "sha256": "7388633417d795eb12d4e9bd6be03141c91be8ce2bc14e2040da2d472290802d",
+      "anchor": "Bracket 3 no longer allows permanent fast mana on the Game Changers list or two-card combos.",
+      "paraphrase": "Renames Brackets 2-5 (Battlecruiser, Clash, High-Power, Unlimited), merges the old Brackets 4 and 5 into Unlimited, sorts Game Changers into five categories, adds ten and removes four Game Changers (59 total), and limits Permanent Fast Mana to none in Bracket 3 and three in Bracket 4.",
       "implements": []
     }
   ]

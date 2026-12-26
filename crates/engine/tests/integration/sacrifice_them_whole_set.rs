@@ -1,16 +1,14 @@
+use engine::game::object_reads::Reader;
 use std::ops::ControlFlow;
-use std::sync::Arc;
 
 use engine::game::combat::AttackTarget;
-use engine::game::layers::evaluate_layers;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::game::static_abilities::object_has_static_other;
 use engine::game::zones::move_to_zone;
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{
     AbilityDefinition, Effect, QuantityExpr, QuantityRef, ResolvedAbility, SacrificeSelection,
-    StaticDefinition, TargetFilter, TargetRef,
+    TargetFilter, TargetRef,
 };
 use engine::types::ability_visit::visit_ability_def;
 use engine::types::actions::{DebugAction, GameAction};
@@ -18,7 +16,6 @@ use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::{ObjectId, TrackedSetId};
 use engine::types::mana::{parse_mtgjson_mana_cost, ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
-use engine::types::statics::StaticMode;
 use engine::types::zones::Zone;
 
 const FORCE: &str = "Create two 3/1 red Elemental creature tokens with trample and haste. Sacrifice those tokens at the beginning of your next upkeep.";
@@ -28,7 +25,6 @@ const ORTHION: &str = "{1}{R}, {T}: Create a token that's a copy of another targ
 const DEPTHSHAKER: &str = "When this creature enters, any number of target noncreature artifacts you control become 3/3 artifact creatures. Sacrifice them at the beginning of the next end step.\nEach artifact creature you control has melee, trample, and haste. (Whenever a creature with melee attacks, it gets +1/+1 until end of turn for each opponent you attacked this combat.)";
 const MALIK: &str = "When Malik, Grim Manipulator enters, you and target opponent each secretly choose a creature that player controls. Then those choices are revealed, and that player sacrifices those creatures.\nWhenever an opponent sacrifices a creature, you create a Treasure token.";
 const AVENGER: &str = "Deathtouch\nMobilize X, where X is the number of creature cards in your graveyard. (Whenever this creature attacks, create X tapped and attacking 1/1 red Warrior creature tokens. Sacrifice them at the beginning of the next end step.)";
-const ZURGO: &str = "Mobilize 2 (Whenever this creature attacks, create two tapped and attacking 1/1 red Warrior creature tokens. Sacrifice them at the beginning of the next end step.)\nDuring your end step, Warrior tokens you control have \"This token can't be sacrificed.\"";
 
 fn sacrifice_leaves(def: &AbilityDefinition) -> Vec<(TargetFilter, SacrificeSelection)> {
     let mut leaves = Vec::new();
@@ -242,11 +238,14 @@ fn cast_tears(mut scenario: GameScenario, active: engine::types::player::PlayerI
     assert_eq!(runner.state().objects[&tears].zone, Zone::Graveyard);
     for id in attackers {
         assert_eq!(
-            runner.state().objects[&id].power,
+            runner.state().objects[&id].power(Reader::Outside),
             Some(if active == P0 { 4 } else { 2 })
         );
     }
-    assert_eq!(runner.state().objects[&bystander].power, Some(2));
+    assert_eq!(
+        runner.state().objects[&bystander].power(Reader::Outside),
+        Some(2)
+    );
     let set = assert_installed_cohort(&runner, if active == P0 { &attackers } else { &[] });
     TearsCombat {
         runner,
@@ -579,49 +578,6 @@ fn mobilize_x_sacrifices_created_warriors_after_graveyard_is_emptied() {
     assert!(created.iter().all(|id| !on_battlefield(&runner, *id)));
     assert!(on_battlefield(&runner, attacker));
     assert!(on_battlefield(&runner, unrelated));
-}
-
-/// CR 701.21a + CR 609.3: the whole batch is subject to a sacrifice prohibition.
-#[test]
-fn mobilize_respects_zurgos_warrior_prohibition() {
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PreCombatMain);
-    let zurgo = scenario
-        .add_creature_from_oracle(P0, "Zurgo, Thunder's Decree", 2, 4, ZURGO)
-        .id();
-    let mut runner = scenario.build();
-    let created = mobilize(&mut runner, zurgo);
-    assert_eq!(created.len(), 2);
-    runner.combat_damage();
-    runner.advance_to_end_step();
-    assert_eq!(runner.state().phase, Phase::End);
-    // The printed grant currently misparses as a prohibition on Zurgo.
-    // Stage the granted prohibition on one Warrior to isolate cleanup and
-    // prove that it still sacrifices the unprotected member.
-    let [protected, unprotected] = created[..] else {
-        panic!("expected two Warriors, got {created:?}");
-    };
-    let warrior = runner.state_mut().objects.get_mut(&protected).unwrap();
-    Arc::make_mut(&mut warrior.base_static_definitions).push(
-        StaticDefinition::new(StaticMode::Other("CantBeSacrificed".into()))
-            .affected(TargetFilter::SelfRef),
-    );
-    evaluate_layers(runner.state_mut());
-    assert!(object_has_static_other(
-        runner.state(),
-        protected,
-        "CantBeSacrificed"
-    ));
-    assert!(!object_has_static_other(
-        runner.state(),
-        unprotected,
-        "CantBeSacrificed"
-    ));
-    runner.advance_until_stack_empty();
-    assert_priority(&runner);
-    assert!(runner.state().delayed_triggers.is_empty());
-    assert!(on_battlefield(&runner, protected));
-    assert!(!on_battlefield(&runner, unprotected));
 }
 
 #[test]

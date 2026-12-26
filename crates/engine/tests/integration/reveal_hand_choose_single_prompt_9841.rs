@@ -8,6 +8,7 @@
 //! CR 608.2c: genuine card partitions (e.g. Karn, Scion of Urza's +1) continue
 //! to forward the unchosen complement to downstream instructions.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::visibility::filter_state_for_viewer;
 use engine::types::actions::GameAction;
@@ -218,14 +219,18 @@ fn karn_scion_of_urza_plus_one_partitions_cards() {
 
     assert_eq!(obj_a.zone, Zone::Hand, "chosen card goes to hand");
     assert!(
-        obj_a.counters.is_empty(),
+        obj_a.counters(Reader::Outside).is_empty(),
         "chosen card in hand must have no counters"
     );
 
     assert_eq!(obj_b.zone, Zone::Exile, "unchosen card goes to exile");
     let silver_counter = CounterType::Generic("silver".to_string());
     assert_eq!(
-        obj_b.counters.get(&silver_counter).copied().unwrap_or(0),
+        obj_b
+            .counters(Reader::Outside)
+            .get(&silver_counter)
+            .copied()
+            .unwrap_or(0),
         1,
         "unchosen card in exile must have exactly one silver counter"
     );

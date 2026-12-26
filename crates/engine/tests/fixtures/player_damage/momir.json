@@ -1,0 +1,96 @@
+{
+  "data": {
+    "Gollum, Obsessed Stalker": [
+      {
+        "name": "Gollum, Obsessed Stalker",
+        "manaCost": "{1}{B}",
+        "colors": [
+          "B"
+        ],
+        "colorIdentity": [
+          "B"
+        ],
+        "power": "1",
+        "toughness": "1",
+        "text": "Skulk (This creature can't be blocked by creatures with greater power.)\nAt the beginning of your end step, each opponent dealt combat damage this game by a creature named Gollum, Obsessed Stalker loses life equal to the amount of life you gained this turn.",
+        "layout": "normal",
+        "type": "Legendary Creature — Halfling Horror",
+        "types": [
+          "Creature"
+        ],
+        "subtypes": [
+          "Halfling",
+          "Horror"
+        ],
+        "supertypes": [
+          "Legendary"
+        ],
+        "keywords": [
+          "Skulk"
+        ],
+        "manaValue": 2.0,
+        "identifiers": {
+          "scryfallOracleId": "95d59a06-5144-4da3-8a9c-846b087975b9"
+        }
+      }
+    ],
+    "Fume Spitter": [
+      {
+        "name": "Fume Spitter",
+        "manaCost": "{B}",
+        "colors": [
+          "B"
+        ],
+        "colorIdentity": [
+          "B"
+        ],
+        "power": "1",
+        "toughness": "1",
+        "text": "Sacrifice this creature: Put a -1/-1 counter on target creature.",
+        "layout": "normal",
+        "type": "Creature — Phyrexian Horror",
+        "types": [
+          "Creature"
+        ],
+        "subtypes": [
+          "Phyrexian",
+          "Horror"
+        ],
+        "supertypes": [],
+        "manaValue": 1.0,
+        "identifiers": {
+          "scryfallOracleId": "6556a15b-be4b-45ea-867d-3a8e26202b42"
+        }
+      }
+    ],
+    "Soul Warden": [
+      {
+        "name": "Soul Warden",
+        "manaCost": "{W}",
+        "colors": [
+          "W"
+        ],
+        "colorIdentity": [
+          "W"
+        ],
+        "power": "1",
+        "toughness": "1",
+        "text": "Whenever another creature enters, you gain 1 life.",
+        "layout": "normal",
+        "type": "Creature — Human Cleric",
+        "types": [
+          "Creature"
+        ],
+        "subtypes": [
+          "Human",
+          "Cleric"
+        ],
+        "supertypes": [],
+        "manaValue": 1.0,
+        "identifiers": {
+          "scryfallOracleId": "f3fad295-1af2-4ecc-8546-b121ad6be27b"
+        }
+      }
+    ]
+  }
+}

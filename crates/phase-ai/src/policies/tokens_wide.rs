@@ -302,8 +302,8 @@ mod tests {
             core_types: vec![CoreType::Creature],
             subtypes: Vec::new(),
         };
-        obj.power = Some(1);
-        obj.toughness = Some(1);
+        obj.set_power(Some(1));
+        obj.set_toughness(Some(1));
         state.battlefield.push_back(oid);
         oid
     }

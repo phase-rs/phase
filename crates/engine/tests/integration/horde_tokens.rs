@@ -13,6 +13,7 @@
 //! Seat 0 = Horde, seat 1 = survivor. Every negative assertion is paired with a
 //! positive reach-guard proving the input reached the seam under test.
 
+use engine::game::object_reads::Reader;
 use engine::game::sba::check_state_based_actions;
 use engine::game::scenario::GameRunner;
 use engine::game::zones::{create_object, move_to_zone};
@@ -64,10 +65,10 @@ fn add_library_token(
     obj.is_horde_deck_token = flagged;
     obj.card_types.core_types.push(CoreType::Creature);
     obj.base_card_types = obj.card_types.clone();
-    obj.power = Some(p);
-    obj.toughness = Some(t);
-    obj.base_power = Some(p);
-    obj.base_toughness = Some(t);
+    obj.set_power(Some(p));
+    obj.set_toughness(Some(t));
+    obj.set_copiable_base_power(Some(p));
+    obj.set_copiable_base_toughness(Some(t));
     id
 }
 
@@ -82,10 +83,10 @@ fn add_library_creature(state: &mut GameState, owner: PlayerId, name: &str, mv: 
         shards: vec![],
         generic: mv,
     };
-    obj.power = Some(mv as i32);
-    obj.toughness = Some(mv as i32);
-    obj.base_power = Some(mv as i32);
-    obj.base_toughness = Some(mv as i32);
+    obj.set_power(Some(mv as i32));
+    obj.set_toughness(Some(mv as i32));
+    obj.set_copiable_base_power(Some(mv as i32));
+    obj.set_copiable_base_toughness(Some(mv as i32));
     id
 }
 
@@ -174,7 +175,7 @@ fn precombat_main_reveal_puts_library_token_onto_battlefield() {
     );
     let bf = runner.state().objects.get(&bf_tokens[0]).unwrap();
     assert_eq!(
-        (bf.power, bf.toughness),
+        (bf.power(Reader::Outside), bf.toughness(Reader::Outside)),
         (Some(2), Some(2)),
         "the battlefield token must carry the revealed body's P/T"
     );
@@ -314,10 +315,10 @@ fn install_esix(state: &mut GameState, controller: PlayerId) -> ObjectId {
     obj.card_types.supertypes = vec![Supertype::Legendary];
     obj.card_types.subtypes = vec!["Fractal".to_string()];
     obj.base_card_types = obj.card_types.clone();
-    obj.power = Some(4);
-    obj.toughness = Some(4);
-    obj.base_power = Some(4);
-    obj.base_toughness = Some(4);
+    obj.set_power(Some(4));
+    obj.set_toughness(Some(4));
+    obj.set_copiable_base_power(Some(4));
+    obj.set_copiable_base_toughness(Some(4));
     obj.replacement_definitions = reps.clone().into();
     obj.base_replacement_definitions = Arc::new(reps);
     id
@@ -337,10 +338,10 @@ fn add_copy_source(state: &mut GameState, controller: PlayerId, name: &str) -> O
     obj.card_types.core_types = vec![CoreType::Creature];
     obj.card_types.subtypes = vec!["Ox".to_string()];
     obj.base_card_types = obj.card_types.clone();
-    obj.power = Some(5);
-    obj.toughness = Some(4);
-    obj.base_power = Some(5);
-    obj.base_toughness = Some(4);
+    obj.set_power(Some(5));
+    obj.set_toughness(Some(4));
+    obj.set_copiable_base_power(Some(5));
+    obj.set_copiable_base_toughness(Some(4));
     id
 }
 
@@ -406,7 +407,11 @@ fn revealed_token_replacement_decline_creates_original_token() {
     );
     let bf = runner.state().objects.get(&bf_tokens[0]).unwrap();
     assert_eq!(
-        (bf.name.as_str(), bf.power, bf.toughness),
+        (
+            bf.name.as_str(),
+            bf.power(Reader::Outside),
+            bf.toughness(Reader::Outside)
+        ),
         ("Cyberman", Some(2), Some(2)),
         "the battlefield token must be the revealed body, not a copy"
     );
@@ -492,7 +497,7 @@ fn revealed_token_replacement_accept_creates_chosen_copy() {
         "the substitute must copy the CHOSEN creature, not the revealed body"
     );
     assert_eq!(
-        (bf.power, bf.toughness),
+        (bf.power(Reader::Outside), bf.toughness(Reader::Outside)),
         (Some(5), Some(4)),
         "the copy must carry the chosen creature's P/T, not the 2/2 Cyberman spec"
     );
@@ -599,12 +604,18 @@ fn revealed_army_replacement_decline_amasses_then_continues_wave() {
         armies.len()
     );
     assert_eq!(
-        armies[0].counters.get(&CounterType::Plus1Plus1).copied(),
+        armies[0]
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .copied(),
         Some(1),
         "the amassed Army must carry the +1/+1 counter"
     );
     assert_eq!(
-        (armies[0].power, armies[0].toughness),
+        (
+            armies[0].power(Reader::Outside),
+            armies[0].toughness(Reader::Outside)
+        ),
         (Some(1), Some(1)),
         "the amassed Army must be 1/1"
     );
@@ -734,7 +745,7 @@ fn revealed_army_replacement_accept_substitutes_then_continues_wave() {
             .any(|obj| obj.controller == HORDE
                 && obj.is_token
                 && obj.name == "Decoy Ox"
-                && obj.power == Some(5)),
+                && obj.power(Reader::Outside) == Some(5)),
         "the substitute must be a 5-power Decoy Ox copy token"
     );
     assert!(

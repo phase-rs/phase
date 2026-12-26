@@ -76,10 +76,10 @@ fn put_creature_spell_on_stack(
         let obj = runner.state_mut().objects.get_mut(&id).unwrap();
         obj.card_types.core_types = vec![CoreType::Creature];
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(2);
-        obj.toughness = Some(2);
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(2));
         // CR 106.6 / CR 601.2h: the spell's recorded mana-spent tally — the
         // exact value Nix's intervening-if reads via `AbilityTarget`.
         obj.mana_spent_to_cast = mana_spent_to_cast > 0;

@@ -25,8 +25,9 @@
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
-use engine::types::game_state::WaitingFor;
-use engine::types::mana::ManaColor;
+use engine::types::game_state::{StackEntryKind, WaitingFor};
+use engine::types::identifiers::ObjectId;
+use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::TargetRef;
@@ -34,6 +35,9 @@ use engine::types::TargetRef;
 const OATH_OF_DRUIDS: &str = "At the beginning of each player's upkeep, that player chooses target player who controls more creatures than they do and is their opponent. The first player may reveal cards from the top of their library until they reveal a creature card. If the first player does, that player puts that card onto the battlefield and all other cards revealed this way into their graveyard.";
 
 const OATH_OF_LIEGES: &str = "At the beginning of each player's upkeep, that player chooses target player who controls more lands than they do and is their opponent. The first player may search their library for a basic land card, put that card onto the battlefield, then shuffle.";
+
+/// Deflecting Swat (Oracle text verified against MTGJSON).
+const DEFLECTING_SWAT: &str = "If you control a commander, you may cast this spell without paying its mana cost.\nYou may choose new targets for target spell or ability.";
 
 /// Continue inside the upkeep step the runner is already in, returning the next
 /// prompt it raises, or `None` once the step ends with nothing but priority
@@ -340,5 +344,151 @@ fn oath_of_lieges_counts_lands_not_creatures() {
             Some(WaitingFor::OptionalEffectChoice { player, .. }) if player == P1
         ),
         "the opponent is ahead on lands, so P1's Oath trigger must reach its 'may'"
+    );
+}
+
+/// The Oath's trigger on the stack: its stack entry id and targets.
+fn oath_trigger(runner: &GameRunner, oath: ObjectId) -> (ObjectId, Vec<TargetRef>) {
+    runner
+        .state()
+        .stack
+        .iter()
+        .filter(|entry| entry.source_id == oath)
+        .find_map(|entry| match &entry.kind {
+            StackEntryKind::TriggeredAbility { ability, .. } => {
+                Some((entry.id, ability.targets.clone()))
+            }
+            StackEntryKind::Spell { .. }
+            | StackEntryKind::ActivatedAbility { .. }
+            | StackEntryKind::KeywordAction { .. }
+            | StackEntryKind::CombatDamage { .. } => None,
+        })
+        .expect("the Oath's trigger is on the stack")
+}
+
+/// CR 115.7d + CR 603.2: Deflecting Swat's new target for the Oath trigger
+/// must be legal, and "controls more creatures than they do" compares against
+/// the trigger's own upkeep player — not against nobody while Swat resolves.
+/// Four seats: P1 (upkeep, 2 creatures) faces P0 (3), P2 (1) and P3 (4).
+#[test]
+fn deflecting_swat_on_oath_of_druids_keeps_the_upkeep_players_creature_count() {
+    let mut scenario = GameScenario::new_n_player(4, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let (p2, p3) = (PlayerId(2), PlayerId(3));
+    for &pid in &[P0, P1, p2, p3] {
+        scenario.with_library_top(pid, &["Lib A", "Lib B", "Lib C", "Lib D"]);
+    }
+    let oath = scenario
+        .add_enchantment_from_oracle(P0, "Oath of Druids", OATH_OF_DRUIDS)
+        .id();
+    for (pid, creatures) in [(P0, 3), (P1, 2), (p2, 1), (p3, 4)] {
+        for _ in 0..creatures {
+            scenario.add_creature(pid, "Grizzly Bears", 2, 2);
+        }
+    }
+    let swat = scenario
+        .add_spell_to_hand_from_oracle(P1, "Deflecting Swat", true, DEFLECTING_SWAT)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Red],
+            generic: 2,
+        })
+        .id();
+    let mut runner = scenario.build();
+
+    let (upkeep_player, prompt) = next_upkeep_prompt(&mut runner);
+    assert_eq!(upkeep_player, P1, "the first upkeep reached must be P1's");
+    let Some(WaitingFor::TriggerTargetSelection { selection, .. }) = prompt else {
+        panic!("two legal targets must surface a target prompt, got {prompt:?}");
+    };
+    assert_eq!(
+        selection.current_legal_targets,
+        vec![TargetRef::Player(P0), TargetRef::Player(p3)]
+    );
+    runner
+        .act(GameAction::SelectTargets {
+            targets: vec![TargetRef::Player(P0)],
+        })
+        .expect("P0 controls more creatures than P1");
+    let (trigger, targets) = oath_trigger(&runner, oath);
+    assert_eq!(targets, vec![TargetRef::Player(P0)]);
+
+    // P1 takes priority with the trigger on the stack (others pass to it).
+    while runner.state().waiting_for != (WaitingFor::Priority { player: P1 }) {
+        assert!(
+            matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+            "{:?}",
+            runner.state().waiting_for
+        );
+        runner.act(GameAction::PassPriority).expect("pass priority");
+    }
+    assert_eq!(oath_trigger(&runner, oath).0, trigger, "the trigger waits");
+    for color in [ManaType::Red, ManaType::Colorless, ManaType::Colorless] {
+        runner.state_mut().players[P1.0 as usize]
+            .mana_pool
+            .add(ManaUnit::new(color, ObjectId(0), false, vec![]));
+    }
+    runner.cast(swat).target_objects(&[trigger]).commit();
+    while matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+        runner.act(GameAction::PassPriority).expect("pass priority");
+    }
+    let WaitingFor::OptionalEffectChoice { player, .. } = &runner.state().waiting_for else {
+        panic!(
+            "expected Swat's \"you may choose new targets\", got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(*player, P1);
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("choose new targets");
+
+    let WaitingFor::RetargetChoice {
+        player,
+        current_targets,
+        slot_pools,
+        legal_new_targets,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected Swat's new-target choice, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(*player, P1);
+    assert_eq!(current_targets, &vec![TargetRef::Player(P0)]);
+    for pool in std::iter::once(legal_new_targets).chain(slot_pools) {
+        assert!(pool.contains(&TargetRef::Player(P0)), "3 > 2: {pool:?}");
+        assert!(pool.contains(&TargetRef::Player(p3)), "4 > 2: {pool:?}");
+        assert!(!pool.contains(&TargetRef::Player(p2)), "1 < 2: {pool:?}");
+        assert!(
+            !pool.contains(&TargetRef::Player(P1)),
+            "not an opponent: {pool:?}"
+        );
+    }
+
+    let retarget = |runner: &mut GameRunner, player: PlayerId| {
+        runner.act(GameAction::RetargetSpell {
+            new_targets: vec![Some(TargetRef::Player(player))],
+        })
+    };
+    assert!(
+        retarget(&mut runner, p2).is_err(),
+        "P2 controls fewer creatures than P1"
+    );
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::RetargetChoice { .. }
+    ));
+    retarget(&mut runner, p3).expect("P3 controls more creatures than P1");
+    assert_eq!(oath_trigger(&runner, oath).1, vec![TargetRef::Player(p3)]);
+
+    let prompt = prompt_in_current_upkeep(&mut runner);
+    let Some(WaitingFor::OptionalEffectChoice { player, .. }) = prompt else {
+        panic!("expected the Oath's optional reveal, got {prompt:?}");
+    };
+    assert_eq!(
+        player, P1,
+        "the redirected Oath resolves to the upkeep player's reveal"
     );
 }

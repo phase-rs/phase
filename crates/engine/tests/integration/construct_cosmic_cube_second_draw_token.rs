@@ -22,6 +22,7 @@
 
 use engine::game::effects::control_next_turn::resolve as resolve_control_next_turn;
 use engine::game::effects::draw::resolve as resolve_draw;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario};
 use engine::game::stack::resolve_top;
 use engine::game::triggers::process_triggers;
@@ -71,8 +72,8 @@ fn villain_token_count(runner: &GameRunner, power: i32, toughness: i32) -> usize
                 && obj.controller == P0
                 && obj.card_types.core_types.contains(&CoreType::Creature)
                 && obj.card_types.subtypes.iter().any(|s| s == "Villain")
-                && obj.power == Some(power)
-                && obj.toughness == Some(toughness)
+                && obj.power(Reader::Outside) == Some(power)
+                && obj.toughness(Reader::Outside) == Some(toughness)
         })
         .count()
 }
@@ -102,7 +103,7 @@ fn construct_second_draw_creates_villain_token_and_plan_counter() {
     assert_eq!(villain_token_count(&runner, 2, 1), 0);
     assert_eq!(
         runner.state().objects[&construct]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Generic("plan".to_string()))
             .copied()
             .unwrap_or(0),
@@ -153,7 +154,7 @@ fn construct_second_draw_creates_villain_token_and_plan_counter() {
     // (b) Construct gains exactly one plan counter (CR 122.1).
     assert_eq!(
         runner.state().objects[&construct]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Generic("plan".to_string()))
             .copied()
             .unwrap_or(0),

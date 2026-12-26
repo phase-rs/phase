@@ -26,6 +26,7 @@
 
 use crate::support::shared_card_db;
 use engine::game::layers::{flush_layers, mark_layers_full};
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::zone_pipeline::{move_object_for_test, ZoneMoveRequest};
@@ -173,7 +174,7 @@ fn milled_grist_marks_layers_and_becomes_a_creature_card() {
         obj.card_types.core_types
     );
     assert_eq!(
-        (obj.power, obj.toughness),
+        (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
         (Some(1), Some(1)),
         "CR 113.6c + CR 613.1: the off-battlefield P/T layer applies"
     );
@@ -208,7 +209,13 @@ fn milled_grist_marks_layers_and_becomes_a_creature_card() {
         forced.card_types.core_types.contains(&CoreType::Creature),
         "a forced full pass must derive the identical creature state"
     );
-    assert_eq!((forced.power, forced.toughness), (Some(1), Some(1)));
+    assert_eq!(
+        (
+            forced.power(Reader::Outside),
+            forced.toughness(Reader::Outside)
+        ),
+        (Some(1), Some(1))
+    );
 }
 
 /// V10 — exit direction with real card data. Anger milled (Haste present), then

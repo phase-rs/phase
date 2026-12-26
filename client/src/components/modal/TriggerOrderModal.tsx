@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { PendingTriggerSummary } from "../../adapter/types.ts";
+import { useGameDispatch } from "../../hooks/useGameDispatch.ts";
 import { useInspectHoverProps } from "../../hooks/useInspectHoverProps.ts";
 import { useLocalizedCardContent } from "../../hooks/useLocalizedCardContent.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
@@ -9,6 +10,8 @@ import { renderDescription } from "../../utils/description.ts";
 import { CardTextReference } from "../card/CardTextReference.tsx";
 import { RichLabel } from "../mana/RichLabel.tsx";
 import { DialogShell } from "./DialogShell.tsx";
+import { ReorderRow, ReorderRowList } from "./reorder/ReorderRowList";
+import { useReorderList } from "./reorder/useReorderList";
 
 const EMPTY_TRIGGER_SUMMARIES: PendingTriggerSummary[] = [];
 
@@ -24,7 +27,7 @@ const EMPTY_TRIGGER_SUMMARIES: PendingTriggerSummary[] = [];
 export function TriggerOrderModal() {
   const { t } = useTranslation("game");
   const waitingFor = useGameStore((s) => s.waitingFor);
-  const dispatch = useGameStore((s) => s.dispatch);
+  const dispatch = useGameDispatch();
   const hoverProps = useInspectHoverProps();
 
   const isOrderTriggers = waitingFor?.type === "OrderTriggers";
@@ -35,28 +38,16 @@ export function TriggerOrderModal() {
   // Local UI state: the chosen permutation (indices into engineTriggers).
   // Starts as identity. Reset whenever the engine sends a new prompt because
   // successive CR 603.3b groups can have the same trigger count.
-  const [order, setOrder] = useState<number[]>(() =>
-    engineTriggers.map((_, i) => i),
-  );
+  const { order, setOrder, move } = useReorderList(() => engineTriggers.map((_, i) => i));
   useEffect(() => {
     setOrder(engineTriggers.map((_, i) => i));
-  }, [engineTriggers, isOrderTriggers]);
-
-  const move = useCallback((from: number, to: number) => {
-    setOrder((prev) => {
-      if (to < 0 || to >= prev.length) return prev;
-      const next = prev.slice();
-      const [item] = next.splice(from, 1);
-      next.splice(to, 0, item);
-      return next;
-    });
-  }, []);
+  }, [engineTriggers, isOrderTriggers, setOrder]);
 
   const handleConfirm = useCallback(() => {
     dispatch({ type: "OrderTriggers", data: { order } });
   }, [dispatch, order]);
 
-  if (!isOrderTriggers || engineTriggers.length === 0) return null;
+  if (!isOrderTriggers || engineTriggers.length === 0 || order.length !== engineTriggers.length) return null;
 
   return (
     <DialogShell
@@ -78,40 +69,19 @@ export function TriggerOrderModal() {
         <div className="mb-2 text-xs uppercase tracking-wide text-white/50">
           {t("triggerOrder.resolvesLast")}
         </div>
-        <ol className="flex flex-col gap-2">
-          {order.map((engineIndex, position) => {
-            const trigger = engineTriggers[engineIndex];
-            return (
-              <li
-                key={`${trigger.source_id}-${engineIndex}`}
-                {...hoverProps(trigger.source_id)}
-                className="flex items-start gap-2 rounded-[16px] border border-white/8 bg-white/5 px-4 py-3"
-              >
-                <TriggerSummary trigger={trigger} number={engineIndex + 1} />
-                <div className="flex flex-col gap-1">
-                  <button
-                    type="button"
-                    aria-label={t("triggerOrder.moveUp")}
-                    disabled={position === 0}
-                    onClick={() => move(position, position - 1)}
-                    className="min-h-8 rounded border border-white/10 px-2 text-white/80 transition hover:bg-white/10 disabled:opacity-30"
-                  >
-                    ▲
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={t("triggerOrder.moveDown")}
-                    disabled={position === order.length - 1}
-                    onClick={() => move(position, position + 1)}
-                    className="min-h-8 rounded border border-white/10 px-2 text-white/80 transition hover:bg-white/10 disabled:opacity-30"
-                  >
-                    ▼
-                  </button>
-                </div>
-              </li>
-            );
-          })}
-        </ol>
+        <ReorderRowList order={order} onReorder={setOrder}>
+          {order.map((engineIndex, position) => (
+            <TriggerOrderRow
+              key={engineIndex}
+              engineIndex={engineIndex}
+              trigger={engineTriggers[engineIndex]}
+              position={position}
+              total={order.length}
+              onMove={move}
+              hoverProps={hoverProps(engineTriggers[engineIndex].source_id)}
+            />
+          ))}
+        </ReorderRowList>
         <div className="mt-2 text-xs uppercase tracking-wide text-white/50">
           {t("triggerOrder.resolvesFirst")}
         </div>
@@ -120,20 +90,44 @@ export function TriggerOrderModal() {
   );
 }
 
-function TriggerSummary({ trigger, number }: { trigger: PendingTriggerSummary; number: number }) {
+function TriggerOrderRow({
+  trigger,
+  engineIndex,
+  position,
+  total,
+  onMove,
+  hoverProps,
+}: {
+  trigger: PendingTriggerSummary;
+  engineIndex: number;
+  position: number;
+  total: number;
+  onMove: (from: number, to: number) => void;
+  hoverProps: ReturnType<ReturnType<typeof useInspectHoverProps>>;
+}) {
   const { t } = useTranslation("game");
   const localized = useLocalizedCardContent(trigger.source_name);
-  const name = localized?.name || trigger.source_name;
+  const name = localized?.name || trigger.source_name
+    || t("triggerOrder.triggerFallback", { number: engineIndex + 1 });
   return (
-    <div className="min-w-0 flex-1 text-left">
-      <div className="font-semibold text-white">{name || t("triggerOrder.triggerFallback", { number })}</div>
-      {trigger.description && (
-        <div className="mt-1 text-sm text-white/70">
-          {localized?.oracle_text && <div className="mb-1 text-xs text-slate-400">{t("cardTextReference.originalAbility")}</div>}
-          <RichLabel text={renderDescription(trigger.description, trigger.source_name)} size="xs" />
-        </div>
-      )}
-      <CardTextReference text={localized?.oracle_text} />
-    </div>
+    <ReorderRow
+      value={engineIndex}
+      label={name}
+      position={position}
+      total={total}
+      onMove={onMove}
+      hoverProps={hoverProps}
+    >
+      <div className="min-w-0 flex-1 text-left">
+        <div className="font-semibold text-white">{name}</div>
+        {trigger.description && (
+          <div className="mt-1 text-sm text-white/70">
+            {localized?.oracle_text && <div className="mb-1 text-xs text-slate-400">{t("cardTextReference.originalAbility")}</div>}
+            <RichLabel text={renderDescription(trigger.description, trigger.source_name)} size="xs" />
+          </div>
+        )}
+        <CardTextReference text={localized?.oracle_text} />
+      </div>
+    </ReorderRow>
   );
 }

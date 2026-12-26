@@ -10,6 +10,7 @@
 //! hexproof, so the trigger's sole target becomes illegal and the trigger does not resolve
 //! (CR 702.11c + CR 608.2b).
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::static_abilities::player_has_hexproof;
@@ -187,7 +188,10 @@ fn hungry_lynx_creates_one_deathtouch_rat_for_second_opponent() {
     let rats = assert_tokens_for_second_opponent(&runner, "Rat", 1);
     // CR 111.3 + CR 702.2a: The end-step instruction defines a black 1/1 Rat with deathtouch.
     let rat = &runner.state().objects[&rats[0]];
-    assert_eq!((rat.power, rat.toughness), (Some(1), Some(1)));
+    assert_eq!(
+        (rat.power(Reader::Outside), rat.toughness(Reader::Outside)),
+        (Some(1), Some(1))
+    );
     assert_eq!(rat.card_types.core_types, [CoreType::Creature]);
     assert_eq!(rat.card_types.subtypes, ["Rat"]);
     assert_eq!(rat.color, [ManaColor::Black]);

@@ -74,7 +74,10 @@
     "label": "Detector de combos (experimental)",
     "title": "Detectar bucles infinitos: terminar bucles obligatorios automáticamente, ofrecer atajos para los bucles que controla un jugador y mostrar recursos ∞ (desactivado por defecto)",
     "off": "Desactivado",
-    "interactive": "Interactivo"
+    "interactive": "Interactivo",
+    "tournament": "Torneo",
+    "interactiveTitle": "Los bucles obligatorios terminan automáticamente; para los bucles que controla un jugador se ofrecen atajos.",
+    "tournamentTitle": "Mantén pulsado Ctrl (⌘ en Mac) desde la primera jugada de tu bucle hasta que se resuelva su último paso; solo se te ofrecen los bucles que juegues mientras lo mantienes. Los bucles obligatorios solo terminan automáticamente mientras algún jugador mantiene la tecla. Un jugador de IA la mantiene durante cada uno de sus propios turnos."
   },
   "gameMenu": {
     "sections": {
@@ -230,8 +233,8 @@
         "body": "<Resolver> significa que pasas la prioridad para que el hechizo o la habilidad superior de la pila se resuelva si todos los demás también pasan."
       },
       "passToEnd": {
-        "title": "Pasar hasta el final",
-        "body": "Pasar hasta el final sigue pasando la prioridad durante el turno a menos que lo interrumpa una elección, una parada o el Control total."
+        "title": "Terminar turno / Pasar todo",
+        "body": "“Terminar turno” en tu turno, o “Pasar todo” en el turno de otro jugador, sigue pasando la prioridad hasta que termine el turno actual, a menos que lo interrumpa una elección, una parada o el Control total. Cuando otro jugador lanza un hechizo o activa una habilidad que no sea de maná, recibes la prioridad; con Menos paradas, solo si puedes responder."
       },
       "manaPayment": {
         "title": "Pago de maná",

@@ -6,6 +6,7 @@
 //! equal-power case must take the "Otherwise" branch because "less than" is
 //! strict.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::types::counter::CounterType;
 use engine::types::identifiers::ObjectId;
@@ -19,7 +20,11 @@ fn p1p1_counters(state: &engine::types::game_state::GameState, object: ObjectId)
     state
         .objects
         .get(&object)
-        .and_then(|card| card.counters.get(&CounterType::Plus1Plus1).copied())
+        .and_then(|card| {
+            card.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+        })
         .unwrap_or(0)
 }
 

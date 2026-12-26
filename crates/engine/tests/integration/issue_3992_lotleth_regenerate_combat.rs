@@ -10,6 +10,7 @@
 //!
 //! https://github.com/phase-rs/phase/issues/3992
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::types::ability::Effect;
 use engine::types::mana::{ManaType, ManaUnit};
@@ -83,11 +84,11 @@ fn lotleth_regenerate_survives_lethal_damage_after_manual_mark() {
         .objects
         .get_mut(&lotleth)
         .unwrap()
-        .damage_marked = 5;
+        .set_damage_marked(5);
     let mut events = Vec::new();
     engine::game::sba::check_state_based_actions(runner.state_mut(), &mut events);
 
     let lotleth_obj = runner.state().objects.get(&lotleth).unwrap();
     assert_eq!(lotleth_obj.zone, Zone::Battlefield);
-    assert_eq!(lotleth_obj.damage_marked, 0);
+    assert_eq!(lotleth_obj.damage_marked(Reader::Outside), 0);
 }

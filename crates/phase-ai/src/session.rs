@@ -9,7 +9,7 @@
 //! cheap (a refcount bump).
 
 use std::collections::hash_map::DefaultHasher;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, RwLock};
 
@@ -26,7 +26,7 @@ use crate::deck_knowledge::{pool_holder, pool_seats};
 use crate::deck_profile::DeckProfile;
 use crate::features::DeckFeatures;
 use crate::plan::{derive_snapshot, PlanSnapshot};
-use crate::planner::quick_state_hash;
+use crate::planner::cached_position_hash;
 use crate::policies::registry::PolicyId;
 #[cfg(test)]
 use crate::policies::PolicyRegistry;
@@ -44,7 +44,7 @@ const COMMANDER_ANALYSIS_WEIGHT: u32 = 4;
 pub const REACHABLE_LINES_CACHE_MAX: usize = 512;
 
 /// `ProjectionKey` minus the projection-specific axes. The turn/active-player
-/// fields are both a cheap collision guard on the 64-bit `quick_state_hash`
+/// fields are both a cheap collision guard on the 64-bit `cached_position_hash`
 /// digest and what makes staleness unreachable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ReachableLinesKey {
@@ -94,7 +94,8 @@ pub struct AiSession {
     pub(crate) prospective_fetch_prompt: Arc<RwLock<HashMap<PlayerId, CertifiedFetchPrompt>>>,
     /// One exact cast unlocked by a redeemed prospective fetch prompt. The
     /// engine validates the complete post-selection state before yielding it.
-    pub(crate) prospective_fetch_follow_up: Arc<RwLock<HashMap<PlayerId, CertifiedFetchFollowUp>>>,
+    pub(crate) prospective_fetch_follow_up:
+        Arc<RwLock<HashMap<PlayerId, OwedSteps<CertifiedFetchFollowUp>>>>,
     /// Root-scoring proposals awaiting the same decision's final action. The
     /// chosen proposal is moved into `prospective_fetch_prompt`; all others
     /// are discarded immediately.
@@ -106,6 +107,9 @@ pub struct AiSession {
     /// Scoring drafts awaiting root selection. These are never durable routes:
     /// selection atomically transfers only the chosen root's certificate.
     pub(crate) pact_proposals: Arc<RwLock<PactPlanProposals>>,
+    /// CR 732.2c: the answer a responder that shortened to its zero place plays there, one action
+    /// per decision.
+    pub(crate) zero_place_stop: Arc<RwLock<HashMap<PlayerId, OwedSteps<GameAction>>>>,
     #[cfg(test)]
     pub(crate) policy_registry_override: Option<Arc<PolicyRegistry>>,
 }
@@ -133,7 +137,74 @@ impl std::fmt::Debug for AiSession {
             )
             .field("pact_routes", &self.pact_routes)
             .field("pact_proposals", &self.pact_proposals)
+            .field("zero_place_stop", &self.zero_place_stop)
             .finish()
+    }
+}
+
+/// Steps a session owes a seat, one per decision. The front stays owed until the engine applies
+/// the action it was handed out as, so a proposal whose token never applied is handed out again.
+#[derive(Debug, Clone)]
+pub(crate) struct OwedSteps<T> {
+    steps: VecDeque<T>,
+    handed: Option<GameAction>,
+}
+
+impl<T> OwedSteps<T> {
+    pub(crate) fn new(steps: impl Into<VecDeque<T>>) -> Self {
+        Self {
+            steps: steps.into(),
+            handed: None,
+        }
+    }
+
+    /// Hands out the owed step as the action `issue` makes of it.
+    pub(crate) fn hand_out(
+        &mut self,
+        issue: impl FnOnce(&T) -> Option<GameAction>,
+    ) -> Option<GameAction> {
+        self.handed = self.steps.front().and_then(issue);
+        self.handed.clone()
+    }
+
+    /// Whether anything is still owed after the engine applied `action`.
+    fn applied(&mut self, action: &GameAction) -> bool {
+        if self.handed.as_ref() == Some(action) {
+            self.handed = None;
+            self.steps.pop_front();
+        }
+        !self.steps.is_empty()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn owed(&self) -> &VecDeque<T> {
+        &self.steps
+    }
+}
+
+/// The engine's answer to an action an AI seat submitted.
+#[derive(Debug, Clone, Copy)]
+pub enum SubmissionOutcome<'a> {
+    Applied(&'a GameAction),
+    Rejected,
+}
+
+fn settle<T>(
+    owed: &RwLock<HashMap<PlayerId, OwedSteps<T>>>,
+    seat: PlayerId,
+    outcome: SubmissionOutcome<'_>,
+) {
+    let Ok(mut owed) = owed.write() else {
+        return;
+    };
+    let still_owed = match outcome {
+        SubmissionOutcome::Applied(action) => {
+            (owed.get_mut(&seat)).is_some_and(|steps| steps.applied(action))
+        }
+        SubmissionOutcome::Rejected => false,
+    };
+    if !still_owed {
+        owed.remove(&seat);
     }
 }
 
@@ -141,6 +212,13 @@ impl AiSession {
     /// Construct a neutral session with no per-player data.
     pub fn empty() -> Self {
         Self::default()
+    }
+
+    /// Settles what `seat` owes once the engine answered its submitted action: the step handed
+    /// out as an applied action is done, and a rejected action drops what the seat owes.
+    pub fn settle_owed_steps(&self, seat: PlayerId, outcome: SubmissionOutcome<'_>) {
+        settle(&self.zero_place_stop, seat, outcome);
+        settle(&self.prospective_fetch_follow_up, seat, outcome);
     }
 
     /// Build a session from the current game state — populates per-player
@@ -184,6 +262,7 @@ impl AiSession {
             prospective_fetch_proposals: Arc::default(),
             pact_routes: Arc::default(),
             pact_proposals: Arc::default(),
+            zero_place_stop: Arc::default(),
             #[cfg(test)]
             policy_registry_override: None,
             #[cfg(test)]
@@ -217,6 +296,31 @@ impl AiSession {
     /// Convenience constructor returning an `Arc<AiSession>` directly.
     pub fn arc_from_game(state: &GameState) -> Arc<Self> {
         Arc::new(Self::from_game(state))
+    }
+
+    /// This session's deck analysis and state-keyed memos, without what it learned or owes in
+    /// the game it played.
+    pub fn without_game_state(&self) -> Self {
+        Self {
+            deck_profile: self.deck_profile.clone(),
+            features: self.features.clone(),
+            plan: self.plan.clone(),
+            strategy: self.strategy.clone(),
+            synergy: self.synergy.clone(),
+            memory: Arc::default(),
+            projection_cache: Arc::clone(&self.projection_cache),
+            reachable_lines_cache: Arc::clone(&self.reachable_lines_cache),
+            prospective_fetch_prompt: Arc::default(),
+            prospective_fetch_follow_up: Arc::default(),
+            prospective_fetch_proposals: Arc::default(),
+            pact_routes: Arc::default(),
+            pact_proposals: Arc::default(),
+            zero_place_stop: Arc::default(),
+            #[cfg(test)]
+            policy_registry_override: self.policy_registry_override.clone(),
+            #[cfg(test)]
+            projection_deadline_log: Arc::clone(&self.projection_deadline_log),
+        }
     }
 
     /// Populate per-player features on demand. No-op if already populated.
@@ -294,7 +398,7 @@ impl AiSession {
         }
 
         let key = ProjectionKey {
-            state_hash: quick_state_hash(base),
+            state_hash: cached_position_hash(base),
             turn_number: base.turn_number,
             active_player: base.active_player,
             ai_player,
@@ -332,7 +436,7 @@ impl AiSession {
         compute: impl FnOnce() -> Vec<(ComboLineId, ComboReachability)>,
     ) -> ReachableLines {
         let key = ReachableLinesKey {
-            state_hash: quick_state_hash(state),
+            state_hash: cached_position_hash(state),
             turn_number: state.turn_number,
             active_player: state.active_player,
             ai_player,
@@ -376,7 +480,7 @@ impl AiSession {
         horizon: ProjectionHorizon,
     ) -> Option<Arc<Projection>> {
         let key = ProjectionKey {
-            state_hash: quick_state_hash(base),
+            state_hash: cached_position_hash(base),
             turn_number: base.turn_number,
             active_player: base.active_player,
             ai_player,
@@ -449,6 +553,13 @@ impl SessionCache {
 
     pub fn clear(&mut self) {
         self.entry = None;
+    }
+
+    /// Keeps the cached deck analysis for another game state installed over the same decks.
+    pub fn forget_game_state(&mut self) {
+        if let Some((_, session)) = &mut self.entry {
+            *session = Arc::new(session.without_game_state());
+        }
     }
 }
 

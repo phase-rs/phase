@@ -1,5 +1,6 @@
 //! Production regressions for shared parser grammar surfaced by Queen-set cards.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zones::create_object;
 use engine::parser::oracle::parse_oracle_text;
@@ -168,14 +169,9 @@ fn shape_all_nine_cards_reach_their_targeted_semantic_family() {
         let types = types.into_iter().map(str::to_owned).collect::<Vec<_>>();
         let subtypes = subtypes.into_iter().map(str::to_owned).collect::<Vec<_>>();
         let parsed = parse_oracle_text(oracle, name, &[], &types, &subtypes);
-        // Narset's −2 is a "When you discard … this way" reflexive whose
-        // explicit recipient is misbound to the parent's (nonexistent) target,
-        // so that one clause is honestly unsupported; nothing else may hide.
-        let expected_gaps: &[&str] = if name == "Narset of the Ancient Way" {
-            &["zone_change_reflexive_unbound_referent"]
-        } else {
-            &[]
-        };
+        // CR 603.12 + CR 603.3d: Narset's −2 reflexive announces its own
+        // target when the trigger is put on the stack; no clause may hide.
+        let expected_gaps: &[&str] = &[];
         let mut gaps = Vec::new();
         for ability in parsed.abilities.iter().chain(
             parsed
@@ -389,7 +385,7 @@ fn assimilate_essence_paid_unless_creates_controller_incubator_with_two_counters
     assert_eq!(incubators[0].controller, P0);
     assert_eq!(
         incubators[0]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied(),
         Some(2)
@@ -435,7 +431,7 @@ fn excise_the_imperfect_exiled_permanents_controller_incubates_its_mana_value() 
     );
     assert_eq!(
         incubators[0]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied(),
         Some(4),

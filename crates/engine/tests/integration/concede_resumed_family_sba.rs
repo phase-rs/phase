@@ -2,6 +2,7 @@
 //! family still owes the ordinary SBA/trigger boundary before priority.
 
 use engine::game::game_object::BackFaceData;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::ability::{
     AbilityCost, AbilityDefinition, AbilityKind, ControllerRef, DelayedTriggerCondition,
@@ -115,7 +116,7 @@ fn liliana_vess_concession_resumes_family_through_sba_before_triggers() {
         outcome.final_waiting_for()
     );
     let state = runner.state();
-    assert_eq!(state.objects[&liliana].loyalty, Some(1));
+    assert_eq!(state.objects[&liliana].loyalty(Reader::Outside), Some(1));
     assert_eq!(state.objects[&clone].zone, Zone::Graveyard);
     assert_eq!(state.objects[&ballista].zone, Zone::Graveyard);
     assert_eq!(state.objects[&thragtusk].owner, P1);

@@ -167,7 +167,12 @@ fn pack_tactics_rechecks_declaration_snapshot_after_departure() {
         !runner.state().stack.is_empty(),
         "Pack Tactics trigger queued"
     );
-    runner.state_mut().objects.get_mut(&other).unwrap().power = Some(0);
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&other)
+        .unwrap()
+        .set_power(Some(0));
     engine::game::zones::move_to_zone(runner.state_mut(), other, Zone::Graveyard, &mut Vec::new());
     runner.advance_until_stack_empty();
 

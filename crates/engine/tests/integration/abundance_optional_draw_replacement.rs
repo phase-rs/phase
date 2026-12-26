@@ -291,6 +291,10 @@ fn abundance_decline_falls_through_to_normal_draw() {
     issue_single_draw(&mut runner);
 
     // Find the Decline option among the candidates.
+    crate::support::assert_legacy_replacement(
+        runner.state(),
+        engine::types::game_state::ReplacementChoiceKind::OptionalBranch,
+    );
     let WaitingFor::ReplacementChoice { candidates, .. } = runner.state().waiting_for.clone()
     else {
         panic!(

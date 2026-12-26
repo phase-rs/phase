@@ -1,61 +1,12 @@
-import { useEffect, useRef, useState } from "react";
+import { useMemo } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 
-import type { ObjectId } from "../../adapter/types.ts";
+import { useLiveElementRects } from "../../hooks/useLiveElementRects.ts";
+import { objectAnchorSelectors } from "../../utils/objectAnchorSelector.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useAttackRequirements, type AttackRequirement } from "./useAttackRequirements.ts";
 
-interface Anchor {
-  x: number;
-  top: number;
-}
-
-/**
- * RAF-polls the top-center of each creature card (`data-object-id`) so a badge
- * can float above it. Mirrors `BlockRequirementBadges` — settles after 10 stable
- * frames so it tracks layout shifts (tap rotations, reflow) without polling forever.
- */
-function useObjectAnchors(objectIds: ObjectId[]): Map<ObjectId, Anchor> {
-  const [anchors, setAnchors] = useState<Map<ObjectId, Anchor>>(new Map());
-  const stableCountRef = useRef(0);
-  const key = objectIds.slice().sort((a, b) => a - b).join(",");
-
-  useEffect(() => {
-    if (objectIds.length === 0) {
-      setAnchors(new Map());
-      return;
-    }
-    stableCountRef.current = 0;
-    let rafId: number;
-    let prev = "";
-
-    function poll() {
-      const next = new Map<ObjectId, Anchor>();
-      for (const id of objectIds) {
-        const el = document.querySelector(`[data-object-id="${id}"]`);
-        if (!el) continue;
-        const rect = el.getBoundingClientRect();
-        next.set(id, { x: rect.left + rect.width / 2, top: rect.top });
-      }
-      const signature = Array.from(next.entries())
-        .map(([id, a]) => `${id}:${Math.round(a.x)}:${Math.round(a.top)}`)
-        .join("|");
-      stableCountRef.current = signature === prev ? stableCountRef.current + 1 : 0;
-      prev = signature;
-      setAnchors(next);
-      if (stableCountRef.current < 10) {
-        rafId = requestAnimationFrame(poll);
-      }
-    }
-
-    rafId = requestAnimationFrame(poll);
-    return () => cancelAnimationFrame(rafId);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key]);
-
-  return anchors;
-}
 
 function badgeTone(status: AttackRequirement["status"]): string {
   switch (status) {
@@ -79,15 +30,16 @@ export function AttackRequirementBadges() {
   const { t } = useTranslation("game");
   const { byObject } = useAttackRequirements();
   const objects = useGameStore((s) => s.gameState?.objects);
-  const objectIds = Array.from(byObject.keys());
-  const anchors = useObjectAnchors(objectIds);
+  const anchors = useMemo(() => new Map(Array.from(byObject.keys(), id =>
+    [String(id), objectAnchorSelectors(id)])), [byObject]);
+  const rects = useLiveElementRects(anchors);
 
   if (byObject.size === 0) return null;
 
   return createPortal(
-    <div className="pointer-events-none fixed inset-0 z-40">
+    <div data-arrow-overlay="" className="pointer-events-none fixed inset-0 z-40">
       {Array.from(byObject.values()).map((req) => {
-        const anchor = anchors.get(req.objectId);
+        const anchor = rects.get(String(req.objectId));
         if (!anchor) return null;
         const label =
           req.kind === "CantAttack"
@@ -109,7 +61,7 @@ export function AttackRequirementBadges() {
           <div
             key={req.objectId}
             className="absolute -translate-x-1/2 -translate-y-[120%]"
-            style={{ left: anchor.x, top: anchor.top }}
+            style={{ left: anchor.left + anchor.width / 2, top: anchor.top }}
           >
             <span
               title={title}

@@ -1,4 +1,6 @@
 #![recursion_limit = "512"]
+// CR 608.2h: a greatest or least in game code goes through `game::extremum` (`clippy.toml`).
+#![cfg_attr(not(test), warn(clippy::disallowed_methods))]
 // Debug builds of this crate's large dispatch functions allocate stack frames above
 // clippy's 512 KB `large_unopt_stack_frames` default. Test threads run with
 // RUST_MIN_STACK = 16 MiB (.cargo/config.toml) and server runtime threads with 32 MiB.

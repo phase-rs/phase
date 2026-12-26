@@ -18,6 +18,7 @@
 //!   revert-discriminator: reverting the condition taps it regardless and the
 //!   untapped assertion fails.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::parser::oracle::{parse_oracle_text, ParsedAbilities};
 use engine::parser::oracle_ir::diagnostic::OracleDiagnostic;
@@ -240,7 +241,8 @@ fn sonic_shrieker_creature_target_no_discard() {
         "a creature target is not a player — no discard, hand unchanged"
     );
     assert_eq!(
-        state.objects[&wall].damage_marked, 2,
+        state.objects[&wall].damage_marked(Reader::Outside),
+        2,
         "the targeted creature is marked with 2 damage"
     );
     assert_eq!(life_of(state, P0), 22, "controller still gains 2 life");
@@ -331,7 +333,10 @@ fn slumbering_trudge_x1_enters_tapped_two_counters() {
     let permanent = find_battlefield(state, "Slumbering Trudge");
     let obj = &state.objects[&permanent];
     assert_eq!(
-        obj.counters.get(&CounterType::Stun).copied().unwrap_or(0),
+        obj.counters(Reader::Outside)
+            .get(&CounterType::Stun)
+            .copied()
+            .unwrap_or(0),
         2,
         "3 − X(1) = 2 stun counters"
     );
@@ -369,7 +374,10 @@ fn slumbering_trudge_x3_enters_untapped_zero_counters() {
     let permanent = find_battlefield(state, "Slumbering Trudge");
     let obj = &state.objects[&permanent];
     assert_eq!(
-        obj.counters.get(&CounterType::Stun).copied().unwrap_or(0),
+        obj.counters(Reader::Outside)
+            .get(&CounterType::Stun)
+            .copied()
+            .unwrap_or(0),
         0,
         "3 − X(3) = 0 stun counters"
     );

@@ -31,11 +31,11 @@ pub fn resolve(
 
     let cards: Vec<_> = state.planar_deck.iter().take(peek_count).copied().collect();
 
-    state.waiting_for = WaitingFor::ArrangePlanarDeckTopChoice {
+    state.set_waiting_for(WaitingFor::ArrangePlanarDeckTopChoice {
         player: ability.controller,
         cards,
         keep_on_top,
-    };
+    });
 
     Ok(())
 }

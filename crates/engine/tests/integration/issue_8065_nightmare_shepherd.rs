@@ -16,6 +16,7 @@
 //! `it's 1/1` body fell through the except-clause priority chain into the
 //! fail-soft skip, leaving `[AddSubtype(Nightmare)]` as the only exception).
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
@@ -149,14 +150,22 @@ fn copy_token_is_1_1_nightmare() {
     );
     let token = &runner.state().objects[&tokens[0]];
     // CR 707.9b: "except it's 1/1".
-    assert_eq!(token.power, Some(1), "the copy must be a 1/1");
-    assert_eq!(token.toughness, Some(1), "the copy must be a 1/1");
     assert_eq!(
-        token.base_power,
+        token.power(Reader::Outside),
+        Some(1),
+        "the copy must be a 1/1"
+    );
+    assert_eq!(
+        token.toughness(Reader::Outside),
+        Some(1),
+        "the copy must be a 1/1"
+    );
+    assert_eq!(
+        token.copiable_base_power(Reader::Outside),
         Some(1),
         "CR 707.9b: the exception is part of the copy's copiable values"
     );
-    assert_eq!(token.base_toughness, Some(1));
+    assert_eq!(token.copiable_base_toughness(Reader::Outside), Some(1));
     // CR 707.9d + CR 205.1b: "a Nightmare in addition to its other types".
     assert!(
         token.card_types.subtypes.iter().any(|s| s == "Nightmare"),

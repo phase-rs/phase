@@ -128,13 +128,13 @@ fn curse_co_departed_with_enchanted_players_creature_still_triggers() {
         {
             curse_obj.card_types.core_types.push(CoreType::Creature);
         }
-        curse_obj.toughness = Some(1);
-        curse_obj.base_toughness = Some(1);
-        curse_obj.damage_marked = 1;
+        curse_obj.set_toughness(Some(1));
+        curse_obj.set_copiable_base_toughness(Some(1));
+        curse_obj.set_damage_marked(1);
     }
     {
         let creature_obj = runner.state_mut().objects.get_mut(&creature_id).unwrap();
-        creature_obj.damage_marked = 2;
+        creature_obj.set_damage_marked(2);
     }
 
     // Run SBAs — both the Curse and the creature die simultaneously.
@@ -215,13 +215,13 @@ fn curse_co_departed_does_not_trigger_for_non_enchanted_players_creature() {
         {
             curse_obj.card_types.core_types.push(CoreType::Creature);
         }
-        curse_obj.toughness = Some(1);
-        curse_obj.base_toughness = Some(1);
-        curse_obj.damage_marked = 1;
+        curse_obj.set_toughness(Some(1));
+        curse_obj.set_copiable_base_toughness(Some(1));
+        curse_obj.set_damage_marked(1);
     }
     {
         let creature_obj = runner.state_mut().objects.get_mut(&creature_id).unwrap();
-        creature_obj.damage_marked = 1;
+        creature_obj.set_damage_marked(1);
     }
 
     let mut sba_events = Vec::new();

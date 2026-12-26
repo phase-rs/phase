@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "SettledDiscardReceipt serializes as {discards, ledger_binding} instead of a bare array so DiscardLedgerBinding survives save/restore across paused resolutions; older peers cannot decode the object shape."
+}

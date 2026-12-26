@@ -1,5 +1,6 @@
 use engine::game::combat::AttackTarget;
 use engine::game::game_object::BackFaceData;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::GameScenario;
 use engine::types::card::PrintedLoyalty;
 use engine::types::card_type::{CardType, CoreType, Supertype};
@@ -253,7 +254,7 @@ fn kytheon_end_of_combat_uses_declared_attackers_and_returns_to_owner() {
             // CR 712.14a + CR 306.5b: Gideon enters back-face-up with printed loyalty.
             assert_eq!(source.name, "Gideon, Battle-Forged", "{case}");
             assert_eq!(
-                source.counters.get(&CounterType::Loyalty),
+                source.counters(Reader::Outside).get(&CounterType::Loyalty),
                 Some(&3),
                 "{case}"
             );

@@ -124,7 +124,7 @@ fn engine_authored_tap(runner: &GameRunner, seat: PlayerId, land: ObjectId) -> G
         .find(|action| {
             matches!(
                 action,
-                GameAction::TapLandForMana { selection } if selection.source.object_id == land
+                GameAction::TapLandForMana { selection, .. } if selection.source.object_id == land
             )
         })
         .expect("the engine enumerates a land tap for the seat")

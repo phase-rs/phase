@@ -7,6 +7,7 @@
 use engine::game::combat::AttackTarget;
 use engine::game::effects::{attach::attach_to, deal_damage};
 use engine::game::game_object::AttachTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{
@@ -208,24 +209,25 @@ fn compound_opponent_prevention_rider_targets_the_damaged_permanent() {
         "reach guard: the compound prevention replacement must actually prevent damage; events={events:?}"
     );
     assert_eq!(
-        runner.state().objects[&damaged_permanent].damage_marked,
+        runner.state().objects[&damaged_permanent].damage_marked(Reader::Outside),
         0,
         "the prevented event must not mark damage on its recipient"
     );
     assert_eq!(
-        runner.state().objects[&damaged_permanent].counters[&CounterType::Plus1Plus1],
+        runner.state().objects[&damaged_permanent].counters(Reader::Outside)
+            [&CounterType::Plus1Plus1],
         3,
         "the rider's counters must land on P1's actual damaged permanent"
     );
     assert!(
         !runner.state().objects[&prevention_source]
-            .counters
+            .counters(Reader::Outside)
             .contains_key(&CounterType::Plus1Plus1),
         "the prevention source is not the damage recipient"
     );
     assert!(
         !runner.state().objects[&damage_source]
-            .counters
+            .counters(Reader::Outside)
             .contains_key(&CounterType::Plus1Plus1),
         "the damage source is not the damage recipient"
     );
@@ -444,7 +446,7 @@ fn rem_and_plated_apply_only_to_spells_and_keep_their_recipient_scopes() {
     set_priority(&mut runner, P1);
     runner.cast(spell_to_ally).target_object(ally).resolve();
     assert_eq!(
-        runner.state().objects[&ally].damage_marked,
+        runner.state().objects[&ally].damage_marked(Reader::Outside),
         0,
         "a spell's damage to another permanent the controller owns is prevented"
     );
@@ -573,7 +575,10 @@ fn shield_of_the_avatar_uses_the_equipped_recipient_and_live_creature_count() {
         &mut events,
     )
     .expect("damage to equipped creature must resolve");
-    assert_eq!(runner.state().objects[&equipped].damage_marked, 3);
+    assert_eq!(
+        runner.state().objects[&equipped].damage_marked(Reader::Outside),
+        3
+    );
     let mut events = Vec::new();
     deal_damage::resolve(
         runner.state_mut(),
@@ -581,7 +586,10 @@ fn shield_of_the_avatar_uses_the_equipped_recipient_and_live_creature_count() {
         &mut events,
     )
     .expect("damage to unrelated creature must resolve");
-    assert_eq!(runner.state().objects[&unrelated].damage_marked, 5);
+    assert_eq!(
+        runner.state().objects[&unrelated].damage_marked(Reader::Outside),
+        5
+    );
 }
 
 /// CR 120.2a + CR 615.1a: Cover of Winter's continuous prevention formula
@@ -613,7 +621,7 @@ fn cover_of_winter_prevents_live_age_counter_formula_only_for_combat_damage() {
     runner.combat_damage();
 
     assert_eq!(
-        runner.state().objects[&protected_creature].damage_marked,
+        runner.state().objects[&protected_creature].damage_marked(Reader::Outside),
         2,
         "two age counters must prevent two of the attacker's four combat damage"
     );
@@ -630,7 +638,7 @@ fn cover_of_winter_prevents_live_age_counter_formula_only_for_combat_damage() {
     )
     .expect("noncombat damage must reach the production damage pipeline");
     assert_eq!(
-        runner.state().objects[&protected_creature].damage_marked,
+        runner.state().objects[&protected_creature].damage_marked(Reader::Outside),
         6,
         "the same creature's noncombat damage must not match Cover of Winter's combat-only shield"
     );

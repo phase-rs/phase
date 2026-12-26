@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Loop-shortcut offers publish one repetition's period statement: the certificate gains period_objects and the Shortcut response spec gains period, which a client renders only from that field"
+}

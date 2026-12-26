@@ -380,7 +380,7 @@ pub fn resolve(
     // CR 608.2c: a draw directly followed by a "… this way" head naming an
     // earlier instruction holds that instruction's ledger on its frame, so a
     // replacement of one of its draws cannot leave its own result for the head.
-    let this_way_antecedent_ledger = super::keeps_this_way_ledger_for_following_head(ability)
+    let this_way_antecedent_ledger = super::keeps_this_way_ledger_for_following_head(ability, &[])
         .then(|| state.last_zone_changed_ids.clone());
     match start_draw_sequence_with_replacement_applied(
         state,
@@ -1130,8 +1130,9 @@ fn draw_through_replacement_with_applied(
         }
         ReplacementResult::Prevented => {}
         ReplacementResult::NeedsChoice(player) => {
-            state.waiting_for =
-                crate::game::replacement::replacement_choice_waiting_for(*player, state);
+            state.set_waiting_for(crate::game::replacement::replacement_choice_waiting_for(
+                *player, state,
+            ));
         }
     }
     (result, substitute_prompt)
@@ -1676,6 +1677,7 @@ mod tests {
                 filter: None,
                 selection: crate::types::ability::CardSelectionMode::Random,
                 unless_filter: None,
+                min_count: 0,
             },
             vec![],
             ObjectId(100),

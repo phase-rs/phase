@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "ZoneChangeRecord gains departed_face_down departure stamp for face-down battlefield entries"
+}

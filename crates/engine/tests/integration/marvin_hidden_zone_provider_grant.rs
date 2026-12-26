@@ -27,6 +27,7 @@
 
 use engine::game::game_object::ObjectIncarnationRefExt;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zones::{move_to_library_position, move_to_zone};
 use engine::types::counter::CounterType;
@@ -204,14 +205,14 @@ fn kraj_graveyard_counter_bearer_donates_nothing() {
         .objects
         .get_mut(&ranger)
         .expect("graveyard Ranger")
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Plus1Plus1, 1);
     relayer(runner.state_mut());
 
     let state = runner.state();
     assert_eq!(
         state.objects[&ranger]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&1),
         "reach-guard: the graveyard Ranger bears a +1/+1 counter — only the \

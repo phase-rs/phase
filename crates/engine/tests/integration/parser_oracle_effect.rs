@@ -489,41 +489,50 @@ fn reveal_until_x_matched_set_into_graveyard_old_stickfingers() {
     );
 }
 
-/// CR 608.2c + CR 608.2d: the precedence guard at `oracle_trigger.rs`
+/// CR 608.2c + CR 608.2d: the precedence rule at `oracle_trigger.rs`
 /// exists deterministically. Routed through `crate::source_census::code` (the
 /// path-qualified marker `no_source_reading_file_carries_a_private_comment_policy`
 /// looks for — a bare `source_census` import is a measured FALSE PASS).
 /// `subject_anchored_optional_actor` (`assembly.rs`) is the authority that wins;
-/// this file's detector only fills in where that authority declined
-/// (`ability.optional_player.is_none()`).
+/// this file's detector fills in where that authority declined, and replaces
+/// only its generic `ScopedPlayer` (Jace, Multiverse Architect's "they may pay
+/// {2}"). An any-opponent permission (`optional_for`) is never stamped.
 #[test]
 fn the_they_may_detector_write_is_guarded_by_an_is_none_precedence_check() {
     let text = include_str!("../../../phase-parser/src/parser/oracle_trigger.rs");
-    let lines: Vec<&str> = text.lines().collect();
-    let needle = "ability.optional_player = Some(";
-    let guard = "optional_player.is_none()";
-    let mut assign_count = 0usize;
-    let mut guarded_count = 0usize;
-    for (i, raw) in lines.iter().enumerate() {
-        if crate::source_census::code(raw).contains(needle) {
-            assign_count += 1;
-            let window_start = i.saturating_sub(10);
-            let is_guarded = lines[window_start..=i]
-                .iter()
-                .any(|l| crate::source_census::code(l).contains(guard));
-            if is_guarded {
-                guarded_count += 1;
-            }
-        }
-    }
+    let lines: Vec<&str> = text.lines().map(crate::source_census::code).collect();
+    let writes: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.contains("ability.optional_player = Some("))
+        .map(|(index, _)| index)
+        .collect();
+    let [write] = writes[..] else {
+        panic!(
+            "positive control: the write must exist exactly once in oracle_trigger.rs: {writes:?}"
+        );
+    };
+    let guard = "if ability.optional_for.is_none() {";
+    let block_start = lines[..write]
+        .iter()
+        .rposition(|line| line.contains(guard))
+        .unwrap_or_else(|| panic!("the write must sit under `{guard}`"));
+    let block: Vec<&str> = lines[block_start..=write]
+        .iter()
+        .map(|line| line.trim())
+        .filter(|line| !line.is_empty())
+        .collect();
     assert_eq!(
-        assign_count, 1,
-        "positive control: the write must exist exactly once in oracle_trigger.rs"
-    );
-    assert_eq!(
-        guarded_count, assign_count,
-        "every `ability.optional_player = Some(` assignment in oracle_trigger.rs must be preceded, \
-         within its enclosing block, by an `optional_player.is_none()` precedence guard"
+        block,
+        [
+            guard,
+            "let announcer = match ability.optional_player.take() {",
+            "None | Some(TargetFilter::ScopedPlayer) => optional_player.clone(),",
+            "Some(actor) => actor,",
+            "};",
+            "ability.optional_player = Some(announcer.clone());",
+        ],
+        "the trigger-head announcer may only fill an absent actor or replace `ScopedPlayer`"
     );
 }
 

@@ -18,6 +18,7 @@
 
 use engine::database::card_db::CardDatabase;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::counter::CounterType;
@@ -61,7 +62,7 @@ fn in_hand(
 
 fn p1p1(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -227,11 +228,11 @@ fn r1_captain_marvel_gains_the_exiled_creatures_last_known_power() {
         .objects
         .get_mut(&bear)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Plus1Plus1, 2);
     evaluate_layers(runner.state_mut());
     assert_eq!(
-        runner.state().objects[&bear].power,
+        runner.state().objects[&bear].power(Reader::Outside),
         Some(4),
         "reach guard: the Bears is a 4/4 on the battlefield"
     );

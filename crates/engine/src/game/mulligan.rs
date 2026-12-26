@@ -962,9 +962,9 @@ pub fn resume_begin_game_abilities(
         // before the first turn receives priority. Seed a priority sentinel so
         // skipped or noninteractive abilities cannot leave the stale
         // MulliganDecision state as the apparent pause point.
-        state.waiting_for = WaitingFor::Priority {
+        state.set_waiting_for(WaitingFor::Priority {
             player: pending.ability.controller,
-        };
+        });
         let _ = resolve_ability_chain(state, &pending.ability, events, 0);
         if !matches!(state.waiting_for, WaitingFor::Priority { .. }) {
             return state.waiting_for.clone();
@@ -976,9 +976,9 @@ pub fn resume_begin_game_abilities(
     // The pregame conversation is complete before the phase driver crosses the
     // first turn boundary. Install its settled sentinel explicitly, including
     // the common case where there were no beginning-of-game abilities to drain.
-    state.waiting_for = WaitingFor::Priority {
+    state.set_waiting_for(WaitingFor::Priority {
         player: state.priority_player,
-    };
+    });
     // Ends an AutoPass chosen during a beginning-of-game prompt, as the first
     // turn (CR 103.8) is about to begin. The guard keeps a mid-game re-entry of
     // this function from ending a live one.
@@ -1109,6 +1109,7 @@ pub(crate) fn deal_sequence(state: &GameState, deals: &[(PlayerId, usize)]) -> V
             .flat_map(|&(player, count)| std::iter::repeat_n(player, count))
             .collect(),
         DealOrder::Interleaved => {
+            #[expect(clippy::disallowed_methods, reason = "deal round count")]
             let rounds = ordered.iter().map(|&(_, count)| count).max().unwrap_or(0);
             (0..rounds)
                 .flat_map(|round| {
@@ -1140,6 +1141,7 @@ pub(crate) fn deal_hands(
             events.push(GameEvent::CardsDrawn {
                 player_id: recipient,
                 count: count as u32,
+                hand_slot: None,
             });
         }
     }
@@ -2874,7 +2876,7 @@ mod tests {
         let drawn_p0 = events
             .iter()
             .position(
-                |e| matches!(e, GameEvent::CardsDrawn { player_id, count: 7 } if *player_id == p0),
+                |e| matches!(e, GameEvent::CardsDrawn { player_id, count: 7, .. } if *player_id == p0),
             )
             .expect("P0 CardsDrawn");
         let last_move = events
@@ -2886,7 +2888,7 @@ mod tests {
             "P0's CardsDrawn precedes P1's last card"
         );
         assert!(
-            matches!(events.last(), Some(GameEvent::CardsDrawn { player_id, count: 7 }) if *player_id == p1)
+            matches!(events.last(), Some(GameEvent::CardsDrawn { player_id, count: 7, .. }) if *player_id == p1)
         );
     }
 

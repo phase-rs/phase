@@ -1,5 +1,6 @@
 //! Fixed-output damage thresholds use the current proposed event's amount.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zones::move_to_zone;
 use engine::parser::oracle::parse_oracle_text;
@@ -193,7 +194,10 @@ fn presence_caps_real_spell_damage_at_threshold_and_preserves_identity() {
     let source = spell(&mut scenario, "Flame Javelin", JAVELIN, true);
     let mut runner = scenario.build();
     let outcome = runner.cast(source).target_object(victim).resolve();
-    assert_eq!(outcome.state().objects[&victim].damage_marked, 3);
+    assert_eq!(
+        outcome.state().objects[&victim].damage_marked(Reader::Outside),
+        3
+    );
     assert_damage(outcome.events(), source, TargetRef::Object(victim), 3);
 }
 

@@ -16,6 +16,7 @@
 
 use engine::database::CardDatabase;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::triggers::drain_order_triggers_with_identity;
@@ -43,16 +44,10 @@ fn mana(colors: &[ManaType], snow: bool) -> Vec<ManaUnit> {
 }
 
 /// CR 205.3m: the game's creature types, as game setup installs them, then
-/// the layers recomputed with them. The trimmed integration fixture omits
-/// Shroofus Sproutsire (the printed Saproling creature in the full card-data
-/// export), so include Saproling here to match the full vocabulary.
+/// the layers recomputed with them.
 fn build(scenario: GameScenario) -> GameRunner {
     let mut runner = scenario.build();
-    let mut types = db().creature_type_vocabulary().to_vec();
-    if !types.iter().any(|t| t == "Saproling") {
-        types.push("Saproling".to_string());
-    }
-    runner.state_mut().all_creature_types = types;
+    runner.state_mut().all_creature_types = db().creature_type_vocabulary().to_vec();
     evaluate_layers(runner.state_mut());
     runner
 }
@@ -67,7 +62,10 @@ fn has_subtype(runner: &GameRunner, id: ObjectId, subtype: &str) -> bool {
 
 fn pt(runner: &GameRunner, id: ObjectId) -> (Option<i32>, Option<i32>) {
     let object = &runner.state().objects[&id];
-    (object.power, object.toughness)
+    (
+        object.power(Reader::Outside),
+        object.toughness(Reader::Outside),
+    )
 }
 
 fn has_keyword(runner: &GameRunner, id: ObjectId, keyword: &Keyword) -> bool {

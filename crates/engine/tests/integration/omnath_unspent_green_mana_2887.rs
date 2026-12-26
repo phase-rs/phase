@@ -14,6 +14,7 @@
 
 use engine::game::layers::flush_layers;
 use engine::game::mana_payment;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::ManaType;
@@ -42,7 +43,7 @@ fn derived_power(runner: &mut GameRunner, id: ObjectId) -> i32 {
         .objects
         .get(&id)
         .expect("Omnath exists")
-        .power
+        .power(Reader::Outside)
         .expect("creature has power")
 }
 
@@ -53,7 +54,7 @@ fn derived_toughness(runner: &mut GameRunner, id: ObjectId) -> i32 {
         .objects
         .get(&id)
         .unwrap()
-        .toughness
+        .toughness(Reader::Outside)
         .expect("creature has toughness")
 }
 

@@ -4,7 +4,7 @@ import type { GroupedPermanent } from "./battlefieldProps";
 /**
  * Reorder the player's creature groups so assigned blockers sit opposite
  * their target attackers in the opponent row, minimizing line crossings
- * in BlockAssignmentLines.
+ * in the arrow layer.
  *
  * Blockers are sorted by their assigned attacker's visual column index.
  * Unassigned creatures are appended in their original order.

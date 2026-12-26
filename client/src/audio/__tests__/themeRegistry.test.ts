@@ -212,6 +212,25 @@ describe("themeRegistry", () => {
       expect((result as AudioThemeManifest).id).toBe("test");
     });
 
+    it.each([
+      ["a level", 0.5, 0.5],
+      ["silence", 0, 0],
+      ["text", "loud", 1],
+      ["below zero", -1, 1],
+      ["above the file's level", 1e39, 1],
+    ])("loads a theme whose sound volume is %s", (_, volume, level) => {
+      const result = validateThemeManifest({ ...validManifest, sfx: [{ ...validManifest.sfx[0], volume }] });
+
+      expect(result).not.toBeInstanceOf(Error);
+      expect(resolveTheme(result as AudioThemeManifest).sfxVolumes).toEqual({ DamageDealt: level });
+    });
+
+    it("takes the volume of the entry that wins a repeated sound", () => {
+      const [entry] = validManifest.sfx;
+
+      expect(resolveTheme({ ...validManifest, sfx: [{ ...entry, volume: 0 }, entry] }).sfxVolumes).toEqual({ DamageDealt: 1 });
+    });
+
     it("rejects non-object input", () => {
       expect(validateThemeManifest("not an object")).toBeInstanceOf(Error);
       expect(validateThemeManifest(null)).toBeInstanceOf(Error);

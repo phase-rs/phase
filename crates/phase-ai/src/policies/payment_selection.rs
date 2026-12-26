@@ -1,7 +1,10 @@
 use engine::ai_support::legal_actions_full;
 use engine::game::engine::apply_as_current_for_simulation;
+use engine::game::object_reads::Reader;
 use engine::game::static_abilities::object_crew_power_contribution;
-use engine::types::ability::{ActivationRestriction, StaticCondition, TriggerCondition};
+use engine::types::ability::{
+    ActivationRestriction, StaticCondition, TapStateChange, TriggerCondition,
+};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::counter::{CounterMatch, CounterType};
@@ -75,7 +78,7 @@ impl PaymentSelectionPolicy {
 
         let cost: f64 = cards
             .iter()
-            .map(|&id| payment_cost(ctx.state, id, kind, ctx.penalties()))
+            .map(|&id| payment_cost(ctx.state, id, kind, ctx.ai_player, ctx.penalties()))
             .sum();
         let extra_count = cards.len().saturating_sub(*min_count);
         let extra_penalty = extra_count as f64 * 0.35;
@@ -315,7 +318,7 @@ fn station_activation_score(ctx: &PolicyContext<'_>) -> Option<f64> {
 fn next_station_threshold_remaining(state: &GameState, spacecraft_id: ObjectId) -> Option<u32> {
     let spacecraft = state.objects.get(&spacecraft_id)?;
     let current = spacecraft
-        .counters
+        .counters(Reader::Outside)
         .get(&station_counter())
         .copied()
         .unwrap_or(0);
@@ -426,10 +429,13 @@ fn station_counter() -> CounterType {
 /// scalar, which is where they belong: `ReturnToHand` halves it because the
 /// card comes back, `RemoveCounter` and `TapCreatures` scale it because the
 /// permanent is not given up at all, and the exile family pays it in full.
+/// `ai_player` identifies the paying player for direction-aware ownership
+/// pricing (untapping an own permanent versus an opponent's).
 fn payment_cost(
     state: &GameState,
     obj_id: ObjectId,
     kind: &PayCostKind,
+    ai_player: PlayerId,
     penalties: &crate::config::PolicyPenalties,
 ) -> f64 {
     match kind {
@@ -460,7 +466,28 @@ fn payment_cost(
             }
         },
         PayCostKind::RemoveCounter { .. } => permanent_board_value(state, obj_id, penalties) * 0.5,
-        PayCostKind::TapCreatures { .. } => permanent_board_value(state, obj_id, penalties) * 0.35,
+        // CR 701.26a/b: tapping a permanent costs its board value; untapping a
+        // permanent you control restores value (reward higher-value own targets
+        // because the selection score negates summed cost), while untapping an
+        // opponent's permanent helps them (prefer lower-value opponent targets).
+        // Untapping is not destruction, so both directions scale by 0.35.
+        PayCostKind::TapCreatures { direction, .. } => {
+            let value = permanent_board_value(state, obj_id, penalties) * 0.35;
+            match direction {
+                TapStateChange::Tap => value,
+                TapStateChange::Untap => {
+                    let controlled_by_ai = state
+                        .objects
+                        .get(&obj_id)
+                        .is_some_and(|object| object.controller == ai_player);
+                    if controlled_by_ai {
+                        -value
+                    } else {
+                        value
+                    }
+                }
+            }
+        }
         // CR 117.1 + CR 601.2b: "exile any number" aggregate-threshold cost
         // (Baron Helmut Zemo's Boast). `AbilityCost::ExileWithAggregate` is a
         // zone-parameterized building block, so value the chosen card by its
@@ -630,10 +657,10 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.base_power = Some(power);
-        obj.power = Some(power);
-        obj.base_toughness = Some(power);
-        obj.toughness = Some(power);
+        obj.set_copiable_base_power(Some(power));
+        obj.set_power(Some(power));
+        obj.set_copiable_base_toughness(Some(power));
+        obj.set_toughness(Some(power));
         id
     }
 
@@ -679,7 +706,7 @@ mod tests {
             Zone::Battlefield,
         );
         let obj = state.objects.get_mut(&id).unwrap();
-        obj.counters.insert(
+        obj.counters_mut(Reader::Outside).insert(
             CounterType::Generic("charge".to_string()),
             current_charge_counters,
         );
@@ -1262,7 +1289,7 @@ mod tests {
             .objects
             .get_mut(&inspirit)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(station_counter(), 1);
         assert_eq!(
             next_station_threshold_remaining(runner.state(), inspirit),
@@ -1376,8 +1403,8 @@ mod tests {
         let bear = make_creature(&mut state, "Bear", Zone::Battlefield, 4);
         let penalties = crate::config::PolicyPenalties::default();
         let delta = |kind: PayCostKind| {
-            payment_cost(&state, commander, &kind, &penalties)
-                - payment_cost(&state, bear, &kind, &penalties)
+            payment_cost(&state, commander, &kind, AI, &penalties)
+                - payment_cost(&state, bear, &kind, AI, &penalties)
         };
 
         assert_eq!(delta(PayCostKind::Sacrifice), 6.0);
@@ -1388,9 +1415,33 @@ mod tests {
         );
         assert_eq!(
             delta(PayCostKind::TapCreatures {
-                mode: TapCreaturesSelectionMode::Fixed
+                mode: TapCreaturesSelectionMode::Fixed,
+                direction: engine::types::ability::TapStateChange::Tap,
             }),
             0.0
+        );
+        // CR 701.26b: untapping an own permanent rewards its board value, so
+        // both equal-board-value own targets keep the same zero premium delta
+        // while their cost carries the opposite sign of the Tap-direction cost.
+        assert_eq!(
+            delta(PayCostKind::TapCreatures {
+                mode: TapCreaturesSelectionMode::Fixed,
+                direction: engine::types::ability::TapStateChange::Untap,
+            }),
+            0.0
+        );
+        let untap_own = PayCostKind::TapCreatures {
+            mode: TapCreaturesSelectionMode::Fixed,
+            direction: engine::types::ability::TapStateChange::Untap,
+        };
+        let tap_own = PayCostKind::TapCreatures {
+            mode: TapCreaturesSelectionMode::Fixed,
+            direction: engine::types::ability::TapStateChange::Tap,
+        };
+        assert_eq!(
+            payment_cost(&state, bear, &untap_own, AI, &penalties),
+            -payment_cost(&state, bear, &tap_own, AI, &penalties),
+            "reach guard: untapping an own permanent flips the board-value cost sign"
         );
         assert_eq!(
             delta(PayCostKind::RemoveCounter {
@@ -1408,6 +1459,7 @@ mod tests {
                 &PayCostKind::UnattachFrom {
                     filter: TargetFilter::Any,
                 },
+                AI,
                 &penalties,
             ),
             0.0,
@@ -1424,8 +1476,8 @@ mod tests {
         let bear = make_creature(&mut state, "Bear", Zone::Battlefield, 4);
         let penalties = crate::config::PolicyPenalties::default();
         assert_eq!(
-            payment_cost(&state, commander, &PayCostKind::Sacrifice, &penalties)
-                - payment_cost(&state, bear, &PayCostKind::Sacrifice, &penalties),
+            payment_cost(&state, commander, &PayCostKind::Sacrifice, AI, &penalties)
+                - payment_cost(&state, bear, &PayCostKind::Sacrifice, AI, &penalties),
             6.0,
             "reach guard: this exact state must price the commander premium before \
              the board-value equalities can prove the partition"
@@ -1442,6 +1494,136 @@ mod tests {
             station_score_for(&state, spacecraft, vec![commander, bear], commander),
             station_score_for(&state, spacecraft, vec![commander, bear], bear),
             "station score must not leak the command-zone premium"
+        );
+    }
+
+    #[test]
+    fn untap_cost_prefers_higher_value_owned_creature() {
+        let mut state = GameState::new_two_player(42);
+        let small = make_creature(&mut state, "Small", Zone::Battlefield, 1);
+        let large = make_creature(&mut state, "Large", Zone::Battlefield, 6);
+        for id in [small, large] {
+            state.objects.get_mut(&id).unwrap().tapped = true;
+        }
+        let waiting_for = |direction, choices| WaitingFor::PayCost {
+            player: AI,
+            kind: PayCostKind::TapCreatures {
+                mode: TapCreaturesSelectionMode::Fixed,
+                direction,
+            },
+            choices,
+            count: 1,
+            min_count: 1,
+            resume: CostResume::Resolution,
+        };
+
+        let untap_small = score_for(
+            &state,
+            waiting_for(TapStateChange::Untap, vec![small, large]),
+            vec![small],
+        );
+        let untap_large = score_for(
+            &state,
+            waiting_for(TapStateChange::Untap, vec![small, large]),
+            vec![large],
+        );
+        assert!(
+            untap_large > untap_small,
+            "untapping an own permanent rewards higher board value: large={untap_large} small={untap_small}"
+        );
+
+        let tap_small = score_for(
+            &state,
+            waiting_for(TapStateChange::Tap, vec![small, large]),
+            vec![small],
+        );
+        let tap_large = score_for(
+            &state,
+            waiting_for(TapStateChange::Tap, vec![small, large]),
+            vec![large],
+        );
+        assert!(
+            tap_small > tap_large,
+            "reach guard: the same fixture still prefers tapping the lower-value creature"
+        );
+    }
+
+    #[test]
+    fn untap_cost_prefers_lower_value_opponent_permanent() {
+        use engine::database::card_db::CardDatabase;
+        use engine::game::layers::flush_layers;
+        use engine::game::scenario::{GameScenario, P0, P1};
+        use engine::game::scenario_db::GameScenarioDbExt;
+
+        let db = CardDatabase::from_integration_fixture().expect("integration fixture loads");
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let benthic = scenario.add_real_card(P0, "Benthic Explorers", Zone::Battlefield, &db);
+        let forest = scenario.add_real_card(P1, "Forest", Zone::Battlefield, &db);
+        let dryad_arbor = scenario.add_real_card(P1, "Dryad Arbor", Zone::Battlefield, &db);
+        // A base 1/1 Dryad Arbor's dominance price equals the land penalty
+        // (4.5); one +1/+1 counter makes its creature body strictly higher so
+        // the real engine prompt has two distinct-value opponent lands to rank.
+        scenario.with_counter(
+            dryad_arbor,
+            engine::types::counter::CounterType::Plus1Plus1,
+            1,
+        );
+        let mut runner = scenario.build();
+        for id in [forest, dryad_arbor] {
+            runner.state_mut().objects.get_mut(&id).unwrap().tapped = true;
+        }
+        runner
+            .state_mut()
+            .objects
+            .get_mut(&benthic)
+            .unwrap()
+            .summoning_sick = false;
+        flush_layers(runner.state_mut());
+
+        let result = runner
+            .act(GameAction::ActivateAbility {
+                source_id: benthic,
+                ability_index: 0,
+                payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+            })
+            .expect("real Benthic Explorers activation opens its Untap cost prompt");
+        let waiting_for = result.waiting_for.clone();
+        let WaitingFor::PayCost {
+            kind:
+                PayCostKind::TapCreatures {
+                    direction: TapStateChange::Untap,
+                    ..
+                },
+            choices,
+            resume: CostResume::ManaAbility { .. },
+            ..
+        } = &waiting_for
+        else {
+            panic!("expected Benthic's real ManaAbility Untap prompt, got {waiting_for:?}");
+        };
+        assert!(
+            choices.contains(&forest) && choices.contains(&dryad_arbor),
+            "both opponent lands are real prompt choices, got {choices:?}"
+        );
+
+        let untap_plain_land = score_for_action(
+            runner.state(),
+            waiting_for.clone(),
+            GameAction::SelectCards {
+                cards: vec![forest],
+            },
+        );
+        let untap_creature_land = score_for_action(
+            runner.state(),
+            waiting_for,
+            GameAction::SelectCards {
+                cards: vec![dryad_arbor],
+            },
+        );
+        assert!(
+            untap_plain_land > untap_creature_land,
+            "untapping an opponent's lower-value land is preferred: plain_land={untap_plain_land} creature_land={untap_creature_land}"
         );
     }
 }

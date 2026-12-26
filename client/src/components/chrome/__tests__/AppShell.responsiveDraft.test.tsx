@@ -11,7 +11,7 @@ import {
   type DraftShellTopAction,
 } from "../ShellContext";
 
-const chromeControlProps: Array<{ hideVolume?: boolean; hideLanguage?: boolean }> = [];
+const chromeControlProps: Array<{ hideVolume?: boolean; hideLanguage?: boolean; inDraftTopRow?: boolean }> = [];
 const phoneActionClick = vi.fn();
 const pauseActionClick = vi.fn();
 const endActionClick = vi.fn();
@@ -28,7 +28,7 @@ vi.mock("../../../hooks/useChangelog", () => ({
 vi.mock("../../menu/MenuParticles", () => ({ SceneParticles: () => null }));
 vi.mock("../../modal/WhatsNewModal", () => ({ WhatsNewModal: () => null }));
 vi.mock("../CardDataLoadingBar", () => ({ CardDataLoadingBar: () => null }));
-vi.mock("../ChromeControls", () => ({ ChromeControls: (props: { hideVolume?: boolean; hideLanguage?: boolean }) => {
+vi.mock("../ChromeControls", () => ({ ChromeControls: (props: { hideVolume?: boolean; hideLanguage?: boolean; inDraftTopRow?: boolean }) => {
   chromeControlProps.push(props);
   return <div data-testid="chrome-controls" />;
 } }));
@@ -125,9 +125,10 @@ describe("AppShell responsive draft chrome", () => {
     expect(screen.queryByTestId("social-bar")).not.toBeInTheDocument();
     expect(screen.queryByRole("navigation", { name: "Desktop navigation" })).not.toBeInTheDocument();
     expect(screen.queryByRole("navigation", { name: "Mobile navigation" })).not.toBeInTheDocument();
-    expect(screen.getByTestId("chrome-controls")).toBeInTheDocument();
+    expect(phoneChromeRow).toContainElement(screen.getByTestId("chrome-controls"));
     expect(chromeControlProps[chromeControlProps.length - 1]).toMatchObject({
       hideVolume: true,
+      inDraftTopRow: true,
       hideLanguage: true,
     });
 
@@ -138,6 +139,8 @@ describe("AppShell responsive draft chrome", () => {
       .toEqual(["Home", "End Draft"]);
     expect(screen.queryByRole("button", { name: "Pod Draft in Progress" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Pause Draft" })).not.toBeInTheDocument();
+    expect(chromeControlProps.at(-1)?.inDraftTopRow).toBe(true);
+    expect(phoneBuilderChromeRow).toContainElement(screen.getByTestId("chrome-controls"));
 
     fireEvent.click(screen.getByRole("button", { name: "Hide progress" }));
     await waitFor(() => expect(document.querySelector("[data-shell-draft-steps]")).not.toBeInTheDocument());
@@ -160,6 +163,7 @@ describe("AppShell responsive draft chrome", () => {
     fireEvent.click(screen.getByRole("button", { name: "Pod Draft in Progress" }));
     expect(phoneActionClick).toHaveBeenCalledOnce();
     const tabletChromeRow = screen.getByRole("button", { name: "Pod Draft in Progress" }).parentElement!;
+    expect(tabletChromeRow).not.toContainElement(screen.getByTestId("chrome-controls"));
     expect([...tabletChromeRow.children].flatMap((element) => element.getAttribute("aria-label") ?? []))
       .toEqual(["Pod Draft in Progress", "Pause Draft", "End Draft"]);
     expect(screen.getByRole("button", { name: "Pause Draft" })).toHaveTextContent("Pause Draft");
@@ -172,6 +176,7 @@ describe("AppShell responsive draft chrome", () => {
     expect(document.querySelectorAll("[data-step-arrow]")).toHaveLength(0);
     expect(chromeControlProps[chromeControlProps.length - 1]).toMatchObject({
       hideVolume: false,
+      inDraftTopRow: false,
       hideLanguage: false,
     });
 

@@ -22,6 +22,7 @@
 //! resolution, and the optional-effect decision are all submitted as
 //! `GameAction`s.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
@@ -495,7 +496,10 @@ fn springheart_bestowed_accept_creates_copy_of_enchanted_creature() {
     let copy = &runner.state().objects[&birth.object_id];
     assert_eq!((copy.owner, copy.controller), (P0, P0));
     // CR 707.2: The copy receives the printed 2/2 characteristics.
-    assert_eq!((copy.power, copy.toughness), (Some(2), Some(2)));
+    assert_eq!(
+        (copy.power(Reader::Outside), copy.toughness(Reader::Outside)),
+        (Some(2), Some(2))
+    );
 }
 
 // ---------------------------------------------------------------------------

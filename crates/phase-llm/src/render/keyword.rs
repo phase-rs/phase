@@ -17,7 +17,7 @@
 //! non-mana cost (cycling by paying life), a filter with a controller or a
 //! property ("Enchant creature you control", "Enchant tapped creature"), a
 //! deck condition (companion), and a count the engine holds only as a
-//! placeholder (Suspend X). Where the board includes rules text, the
+//! placeholder (a card that "gains suspend"). Where the board includes rules text, the
 //! permanent's own text on the same line states a printed keyword in full.
 //!
 //! The engine's own `Display` for `Keyword` is used only for landwalk, which
@@ -33,7 +33,8 @@ use engine::types::ability::{
 use engine::types::keywords::{
     BestowCost, BlitzCost, BloodthirstValue, BuybackCost, CyclingCost, DisguiseCost, EchoCost,
     EmbalmCost, EmergeCost, EntwineCost, EscapeCost, EternalizeCost, EvokeCost, FlashbackCost,
-    GiftKind, HexproofFilter, Keyword, MorphCost, ProtectionTarget, ReplicateCost, WardCost,
+    GiftKind, HexproofFilter, Keyword, MorphCost, ProtectionTarget, ReplicateCost, SuspendCount,
+    WardCost,
 };
 use engine::types::mana::{ManaColor, ManaCost};
 
@@ -259,12 +260,24 @@ pub fn keyword_text(keyword: &Keyword) -> String {
         }
 
         // No card prints Suspend 0 or Awaken 0: a count of 0 is the engine's
-        // placeholder for one it could not read ("Suspend X", which also
-        // leaves its cost as `{0}`), so neither the count nor the cost prints.
-        Keyword::Suspend { count: 0, .. } | Keyword::Awaken { count: 0, .. } => name,
-        Keyword::Suspend { count, cost } | Keyword::Awaken { count, cost } => {
-            with_detail(format!("{count}{}", dashed_cost(cost)))
+        // placeholder for one the card does not state (a card that "gains
+        // suspend", which also leaves its cost as `{0}`), so neither the count
+        // nor the cost prints.
+        Keyword::Suspend {
+            count: SuspendCount::Fixed(0),
+            ..
         }
+        | Keyword::Awaken { count: 0, .. } => name,
+        Keyword::Suspend {
+            count: SuspendCount::Fixed(count),
+            cost,
+        }
+        | Keyword::Awaken { count, cost } => with_detail(format!("{count}{}", dashed_cost(cost))),
+        // CR 107.3d: the X in "Suspend X—{X}{3}{R}" is the player's to choose.
+        Keyword::Suspend {
+            count: SuspendCount::X { .. },
+            cost,
+        } => with_detail(format!("X{}", dashed_cost(cost))),
         // CR 702.24a: "Cumulative upkeep [cost]". The engine's name carries
         // the cost but words only some shapes of it, and prints others as
         // debug text ("Exile { count: 1, .. }"), so the cost is printed here
@@ -738,7 +751,7 @@ mod tests {
             ),
             (
                 Keyword::Suspend {
-                    count: 4,
+                    count: SuspendCount::Fixed(4),
                     cost: cost(0, &[Blue]),
                 },
                 "Suspend 4—{U}",
@@ -871,14 +884,25 @@ mod tests {
             }),
             "Devour 2"
         );
-        // Detritivore's suspend X, whose cost is {X}{3}{R}, which the engine
-        // holds as the placeholder `Suspend { count: 0, cost: {0} }`.
+        // A card Jhoira of the Ghitu's ability gave suspend, with no count or
+        // cost, which the engine holds as the placeholder `Suspend { count: 0, cost: {0} }`.
         assert_eq!(
             keyword_text(&Keyword::Suspend {
-                count: 0,
+                count: SuspendCount::Fixed(0),
                 cost: ManaCost::zero(),
             }),
             "Suspend"
+        );
+        // Detritivore.
+        assert_eq!(
+            keyword_text(&Keyword::Suspend {
+                count: SuspendCount::X { min: 1 },
+                cost: ManaCost::Cost {
+                    shards: vec![ManaCostShard::X, ManaCostShard::Red],
+                    generic: 3,
+                },
+            }),
+            "Suspend X—{3}{X}{R}"
         );
     }
 

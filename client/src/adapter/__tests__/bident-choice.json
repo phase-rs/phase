@@ -1,0 +1,65 @@
+{
+  "default_answer": {
+    "type": "Accept"
+  },
+  "done_steps": [],
+  "interaction_id": "bident.0.1",
+  "later_steps": [],
+  "outcomes": [
+    {
+      "answer": {
+        "type": "Accept"
+      },
+      "label": {
+        "count": 1,
+        "player": {
+          "type": "You"
+        },
+        "type": "DrawCards"
+      },
+      "remembered_label": {
+        "count": 1,
+        "player": {
+          "type": "You"
+        },
+        "type": "AlwaysDraw"
+      },
+      "tone": "neutral"
+    },
+    {
+      "answer": {
+        "type": "Decline"
+      },
+      "label": {
+        "type": "DontDraw"
+      },
+      "remembered_label": {
+        "type": "NeverDraw"
+      },
+      "tone": "neutral"
+    }
+  ],
+  "question": {
+    "count": 1,
+    "player": {
+      "type": "You"
+    },
+    "type": "DrawCards"
+  },
+  "rules_text": {
+    "after": "\n{1}{U}, {T}: Creatures your opponents control attack this turn if able.",
+    "before": "Whenever a creature you control deals combat damage to a player, ",
+    "highlighted": "you may draw a card."
+  },
+  "source": {
+    "name": "Bident of Thassa",
+    "object_id": 3
+  },
+  "trigger_events": [
+    {
+      "label": "Grizzly Bears dealt 2 combat damage to Player 1",
+      "object_id": 4,
+      "player": 1
+    }
+  ]
+}

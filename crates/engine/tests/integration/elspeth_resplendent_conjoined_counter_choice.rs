@@ -15,6 +15,7 @@
 //!   different kind;
 //! - one shared target → both counters go on the same creature.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -78,7 +79,7 @@ fn plus_one_choosing(chosen: &str) -> std::collections::HashMap<CounterType, u32
         .objects
         .get(&recipient)
         .expect("the recipient stays on the battlefield")
-        .counters
+        .counters(Reader::Outside)
         .iter()
         .filter(|(_, count)| **count > 0)
         .map(|(kind, count)| (kind.clone(), *count))
@@ -127,7 +128,7 @@ fn answer_counter_choice(
             .state()
             .objects
             .get(&recipient)
-            .map(|object| object.counters.clone())
+            .map(|object| object.counters(Reader::Outside).clone())
     );
 }
 
@@ -268,7 +269,7 @@ fn both_counters_reach_the_watcher_as_one_placement() {
     }
 
     // Reach-guard: the placement really happened.
-    let recipient_counters = &runner.state().objects[&recipient].counters;
+    let recipient_counters = runner.state().objects[&recipient].counters(Reader::Outside);
     assert_eq!(
         recipient_counters
             .get(&CounterType::Keyword(KeywordKind::Flying))
@@ -289,7 +290,7 @@ fn both_counters_reach_the_watcher_as_one_placement() {
         prompts,
         1,
         "the watcher must ask exactly once; watcher counters: {:?}",
-        runner.state().objects[&watcher].counters
+        runner.state().objects[&watcher].counters(Reader::Outside)
     );
 
     let firings = events
@@ -308,7 +309,7 @@ fn both_counters_reach_the_watcher_as_one_placement() {
         "one placement of two kinds on one creature must fire the watcher once \
          (one trigger per occurrence, CR 603.2c), got {firings}; \
          watcher counters: {:?}",
-        runner.state().objects[&watcher].counters
+        runner.state().objects[&watcher].counters(Reader::Outside)
     );
 }
 
@@ -373,7 +374,7 @@ fn elspeth_plus_one_with_no_target_places_nothing() {
     // question is asked while the effect is applied.
     assert_eq!(
         runner.state().objects[&elspeth]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Loyalty)
             .copied(),
         Some(6),
@@ -385,7 +386,7 @@ fn elspeth_plus_one_with_no_target_places_nothing() {
     );
 
     let elspeth_counters: Vec<_> = runner.state().objects[&elspeth]
-        .counters
+        .counters(Reader::Outside)
         .iter()
         .filter(|(kind, count)| **count > 0 && **kind != CounterType::Loyalty)
         .collect();
@@ -394,7 +395,9 @@ fn elspeth_plus_one_with_no_target_places_nothing() {
         "no target chosen: Elspeth must receive no counter of her own ability, got {elspeth_counters:?}"
     );
     assert!(
-        runner.state().objects[&bystander].counters.is_empty(),
+        runner.state().objects[&bystander]
+            .counters(Reader::Outside)
+            .is_empty(),
         "the untargeted creature must stay untouched"
     );
 }

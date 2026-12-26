@@ -12,6 +12,7 @@
 //! exile so the static ability is checked across real graveyard changes.
 
 use engine::game::layers::flush_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::identifiers::ObjectId;
@@ -72,8 +73,10 @@ fn setup_with_graveyards(own_count: usize) -> (GameRunner, ObjectId, ObjectId) {
 fn effective_pt(runner: &GameRunner, id: ObjectId) -> (i32, i32) {
     let object = &runner.state().objects[&id];
     (
-        object.power.expect("creature has power"),
-        object.toughness.expect("creature has toughness"),
+        object.power(Reader::Outside).expect("creature has power"),
+        object
+            .toughness(Reader::Outside)
+            .expect("creature has toughness"),
     )
 }
 

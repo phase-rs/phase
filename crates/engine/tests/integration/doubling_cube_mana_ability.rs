@@ -63,7 +63,7 @@ fn tap_land_for_mana(runner: &mut GameRunner, land: ObjectId, ability_index: usi
         .into_iter()
         .flatten()
         .find_map(|action| match action {
-            GameAction::TapLandForMana { selection }
+            GameAction::TapLandForMana { selection, .. }
                 if selection.ability_index == Some(ability_index) =>
             {
                 Some(selection.clone())
@@ -72,7 +72,10 @@ fn tap_land_for_mana(runner: &mut GameRunner, land: ObjectId, ability_index: usi
         })
         .expect("the engine offers the land's mana ability");
     runner
-        .act(GameAction::TapLandForMana { selection })
+        .act(GameAction::TapLandForMana {
+            selection,
+            payment_mode: CastPaymentMode::Auto,
+        })
         .expect("tap the land");
 }
 

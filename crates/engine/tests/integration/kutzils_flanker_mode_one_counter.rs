@@ -26,6 +26,7 @@
 //! event counted over `zone_changes_this_turn` using last-known info.
 //! CR 122.1: +1/+1 counters placed by the resolving ability.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::zones::move_to_zone;
 use engine::types::actions::GameAction;
@@ -102,13 +103,13 @@ fn kutzils_flanker_mode_one_counts_only_your_departed_creatures() {
     // be counted.
     assert_eq!(
         runner.state().objects[&flanker]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied(),
         Some(1),
         "mode 1 must place one +1/+1 counter (one creature left under your \
          control this turn); counters: {:?}",
-        runner.state().objects[&flanker].counters
+        runner.state().objects[&flanker].counters(Reader::Outside)
     );
 }
 

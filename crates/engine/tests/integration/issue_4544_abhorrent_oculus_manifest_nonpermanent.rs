@@ -4,6 +4,7 @@
 //! other characteristics regardless of the card's hidden types (CR 701.62a,
 //! CR 708.2a), so an instant/sorcery must manifest exactly like any other card.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::card_type::{CardType, CoreType};
@@ -102,12 +103,12 @@ fn abhorrent_oculus_manifests_a_nonpermanent_card_face_down() {
     );
     assert!(obj.face_down, "manifested card must be face down");
     assert_eq!(
-        obj.power,
+        obj.power(Reader::Outside),
         Some(2),
         "a manifested card is a 2/2 (CR 701.62a / 708.2a)"
     );
     assert_eq!(
-        obj.toughness,
+        obj.toughness(Reader::Outside),
         Some(2),
         "a manifested card is a 2/2 (CR 701.62a / 708.2a)"
     );

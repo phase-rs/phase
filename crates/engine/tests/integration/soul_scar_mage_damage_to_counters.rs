@@ -12,6 +12,7 @@
 //! test's instant is irrelevant to the replacement under test.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::ability::ReplacementMode;
 use engine::types::actions::GameAction;
@@ -255,10 +256,14 @@ fn trigger_damage_uses_replaced_amount_not_trigger_event_amount() {
 
     let state = runner.state();
     let ogre_obj = state.objects.get(&ogre).expect("ogre exists");
-    assert_eq!(ogre_obj.damage_marked, 0, "replaced damage is never dealt");
+    assert_eq!(
+        ogre_obj.damage_marked(Reader::Outside),
+        0,
+        "replaced damage is never dealt"
+    );
     assert_eq!(
         ogre_obj
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Minus1Minus1)
             .copied()
             .unwrap_or(0),
@@ -358,10 +363,10 @@ fn affected_controller_orders_substitution_and_prevention() {
         runner.advance_until_stack_empty();
 
         let ogre_obj = runner.state().objects.get(&ogre).expect("ogre exists");
-        assert_eq!(ogre_obj.damage_marked, 0);
+        assert_eq!(ogre_obj.damage_marked(Reader::Outside), 0);
         assert_eq!(
             ogre_obj
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Minus1Minus1)
                 .copied()
                 .unwrap_or(0),
@@ -417,7 +422,11 @@ fn minus_counters(runner: &engine::game::scenario::GameRunner, id: ObjectId) -> 
         .state()
         .objects
         .get(&id)
-        .and_then(|obj| obj.counters.get(&CounterType::Minus1Minus1).copied())
+        .and_then(|obj| {
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Minus1Minus1)
+                .copied()
+        })
         .unwrap_or(0)
 }
 
@@ -471,7 +480,7 @@ fn counter_order_inside_the_substitution_is_asked_per_creature() {
     assert_eq!(got, [2, 3], "one creature got (2-1)×2, the other 2×2-1");
     for creature in [first, second] {
         assert_eq!(
-            runner.state().objects[&creature].damage_marked,
+            runner.state().objects[&creature].damage_marked(Reader::Outside),
             0,
             "replaced damage is never dealt"
         );
@@ -526,7 +535,10 @@ fn counter_order_after_choosing_the_substitution_is_still_asked() {
             expected,
             "season_first={season_first}"
         );
-        assert_eq!(runner.state().objects[&ogre].damage_marked, 0);
+        assert_eq!(
+            runner.state().objects[&ogre].damage_marked(Reader::Outside),
+            0
+        );
     }
 }
 
@@ -580,7 +592,10 @@ fn targeted_sources_each_ask_their_counter_order() {
     let answered = answer_p1_orderings(&mut runner, &[season, season]);
     assert_eq!(answered, 2, "one ordering prompt per source, each once");
     assert_eq!(minus_counters(&runner, wall), 5 + 3);
-    assert_eq!(runner.state().objects[&wall].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&wall].damage_marked(Reader::Outside),
+        0
+    );
 }
 
 /// CR 616.1g + CR 120.1: the filter-source form ("each Bird you control deals
@@ -613,7 +628,10 @@ fn filtered_sources_each_ask_their_counter_order() {
     let answered = answer_p1_orderings(&mut runner, &[season, season]);
     assert_eq!(answered, 2, "one ordering prompt per source, each once");
     assert_eq!(minus_counters(&runner, wall), 5 + 3);
-    assert_eq!(runner.state().objects[&wall].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&wall].damage_marked(Reader::Outside),
+        0
+    );
 }
 
 /// Answer each CR 616.1 prompt P1 is asked with Doubling Season first,
@@ -917,7 +935,10 @@ fn multi_source_life_gain_order_runs_the_tail_once() {
     }
 
     assert!(answered >= 1, "a life-gain ordering choice paused Phase C");
-    assert_eq!(runner.state().objects[&wall].damage_marked, 5);
+    assert_eq!(
+        runner.state().objects[&wall].damage_marked(Reader::Outside),
+        5
+    );
     assert_eq!(
         runner.state().players[0].hand.len(),
         hand_unfinished + 1,
@@ -1043,11 +1064,11 @@ fn replacement_order_choice_runs_the_tail_once() {
             "vigor_first={vigor_first}: you gain 3 life exactly once"
         );
         let ogre_obj = &runner.state().objects[&ogre];
-        assert_eq!(ogre_obj.damage_marked, 0);
+        assert_eq!(ogre_obj.damage_marked(Reader::Outside), 0);
         let (plus, minus) = if vigor_first { (3, 0) } else { (0, 3) };
         assert_eq!(
             ogre_obj
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -1128,7 +1149,8 @@ fn optional_substitution_accept_puts_counters_and_decline_deals_damage() {
         if accept {
             assert_eq!(minus_counters(&runner, ogre), 3, "the substitute happened");
             assert_eq!(
-                ogre_state.damage_marked, 0,
+                ogre_state.damage_marked(Reader::Outside),
+                0,
                 "the replaced damage never happens"
             );
         } else {
@@ -1137,7 +1159,11 @@ fn optional_substitution_accept_puts_counters_and_decline_deals_damage() {
                 0,
                 "declined: nothing replaced"
             );
-            assert_eq!(ogre_state.damage_marked, 3, "declined: the damage is dealt");
+            assert_eq!(
+                ogre_state.damage_marked(Reader::Outside),
+                3,
+                "declined: the damage is dealt"
+            );
         }
     }
 }

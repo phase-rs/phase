@@ -23,6 +23,11 @@ pub fn resolve(
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
     let controller = ability.controller;
+    // CR 609.3 + CR 800.4a: A remaining instruction cannot tempt a player
+    // who has left the game.
+    if !crate::game::players::is_alive(state, controller) {
+        return Ok(());
+    }
 
     // CR 701.54c: Increment ring level, capping at 4 (the ring has 4 tiers).
     // Level 0 = never tempted (no abilities). Levels 1–4 unlock progressive tiers.
@@ -72,10 +77,10 @@ pub fn resolve(
     }
 
     // Multiple candidates — ask the player to choose.
-    state.waiting_for = WaitingFor::ChooseRingBearer {
+    state.set_waiting_for(WaitingFor::ChooseRingBearer {
         player: controller,
         candidates,
-    };
+    });
 
     Ok(())
 }
@@ -360,14 +365,14 @@ mod tests {
         let mut state = GameState::new_two_player(42);
         let attacker = make_creature(&mut state, 1, PlayerId(0));
         let blocker = make_creature(&mut state, 2, PlayerId(1));
-        state.objects.get_mut(&attacker).unwrap().power = Some(2);
-        state.objects.get_mut(&blocker).unwrap().power = Some(3);
+        state.objects.get_mut(&attacker).unwrap().set_power(Some(2));
+        state.objects.get_mut(&blocker).unwrap().set_power(Some(3));
         state.ring_level.insert(PlayerId(0), 1);
         state.ring_bearer.insert(PlayerId(0), Some(attacker));
 
         assert!(!combat::can_block_pair(&state, blocker, attacker));
 
-        state.objects.get_mut(&blocker).unwrap().power = Some(2);
+        state.objects.get_mut(&blocker).unwrap().set_power(Some(2));
         assert!(combat::can_block_pair(&state, blocker, attacker));
     }
 

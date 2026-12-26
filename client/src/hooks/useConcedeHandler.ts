@@ -1,8 +1,12 @@
-import { useCallback } from "react";
+import { useCallback, useLayoutEffect, useRef } from "react";
 import { useNavigate } from "react-router";
 
+import { dispatchAction } from "../game/dispatch";
 import { clearPromptOverlayState } from "../game/sessionCleanup";
-import { clearGame, useGameStore } from "../stores/gameStore";
+import { clearGameStrict, needsDiscard, markConceded } from "../services/gamePersistence";
+import { useAppNotificationStore } from "../stores/appToastStore";
+import i18n from "../i18n";
+import { clearGame, isAuthorityRemote, useGameStore } from "../stores/gameStore";
 import { useDraftStore } from "../stores/draftStore";
 import { useMultiplayerDraftStore } from "../stores/multiplayerDraftStore";
 import { supportsMatchConcede } from "../adapter/types";
@@ -90,6 +94,40 @@ function releaseCommanderPodState(): void {
   useMultiplayerDraftStore.setState({ commanderLaunch: null, commanderSeat: null });
 }
 
+const leaving = new Set<string>();
+
+function discardFailed(error: unknown): void {
+  console.error("[useConcedeHandler] could not discard the saved game:", error);
+  useAppNotificationStore.getState().showNotification({
+    title: i18n.t("game:gameProvider.toasts.concedeDiscardFailed"), description: "",
+  });
+}
+
+/** A pending discard may finish after another game has taken over the route. */
+function useExitOwner(gameId: string | null) {
+  const owner = useRef<AbortController | null>(null);
+  useLayoutEffect(() => {
+    const current = new AbortController();
+    owner.current = current;
+    return () => current.abort();
+  }, [gameId]);
+  return owner;
+}
+
+/** Result and board-review exits finish a failed discard without conceding twice. */
+export function useExitAfterConcede(gameId: string | null) {
+  const owner = useExitOwner(gameId);
+  return (exit: () => void) => {
+    if (gameId && leaving.has(gameId)) return;
+    if (!gameId || !needsDiscard(gameId)) return exit();
+    const current = owner.current;
+    leaving.add(gameId);
+    void clearGameStrict(gameId).then(() => {
+      if (current && !current.signal.aborted) exit();
+    }, discardFailed).finally(() => leaving.delete(gameId));
+  };
+}
+
 export function useConcedeHandler({
   gameId,
   isOnlineMode: _isOnlineMode,
@@ -98,6 +136,7 @@ export function useConcedeHandler({
   onConcede: _onConcede,
 }: ConcedeHandlerOptions): () => void {
   const navigate = useNavigate();
+  const owner = useExitOwner(gameId);
 
   return useCallback(() => {
     if (isDraft) {
@@ -128,22 +167,37 @@ export function useConcedeHandler({
     // before the local persistence layer drops the game ID. Without the
     // await, the WasmAdapter singleton retains the conceded game and the
     // user can resume it by navigating back.
-    void useGameStore
-      .getState()
-      .dispatch({ type: "Concede", data: { player_id: getPlayerId() } })
-      .then(async () => {
-        clearPromptOverlayState();
-        releaseCommanderPodState();
-        await clearGame(gameId);
-        navigate("/");
-      })
-      .catch(async (err) => {
+    if (leaving.has(gameId)) return;
+    const current = owner.current;
+    const mode = useGameStore.getState().gameMode;
+    leaving.add(gameId);
+    void dispatchAction({ type: "Concede", data: { player_id: getPlayerId() } })
+      .catch((err) => {
+        // The decision to leave still applies if dispatch failed.
         console.error("[useConcedeHandler] concede dispatch failed:", err);
-        // Still clear + navigate on failure — the user has decided to leave.
-        clearPromptOverlayState();
-        releaseCommanderPodState();
-        await clearGame(gameId);
-        navigate("/");
-      });
-  }, [gameId, isDraft, isDraftPodMatch, navigate]);
+      })
+      .then(async () => {
+        if (current && !current.signal.aborted) {
+          // Clearing waitingFor also unmounts the result screen. Keep its
+          // retry exits until discard succeeds and the provider unmounts.
+          if (useGameStore.getState().waitingFor?.type !== "GameOver") clearPromptOverlayState();
+          releaseCommanderPodState();
+        }
+        if (mode != null && !isAuthorityRemote(mode)) {
+          // A reload can cancel a queued lock request without running its catch.
+          markConceded(gameId);
+          try {
+            await clearGameStrict(gameId);
+          } catch (error) {
+            discardFailed(error);
+            return;
+          }
+        } else {
+          // A remote seat can leave even if its local metadata is inaccessible.
+          await clearGame(gameId);
+        }
+        if (current && !current.signal.aborted) navigate("/");
+      })
+      .finally(() => leaving.delete(gameId));
+  }, [gameId, isDraft, isDraftPodMatch, navigate, owner]);
 }

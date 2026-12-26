@@ -9,8 +9,9 @@
 //! face-up conspiracy's command-zone continuous statics gather like an emblem's.
 
 use super::conspiracy::{
-    agenda_name_count, card_has_hidden_agenda, conspiracies_in_command_zone,
-    functions_from_command_zone, is_conspiracy, start_with_conspiracy, turn_hidden_agenda_face_up,
+    agenda_name_count, apply_face_down_conspiracy_characteristics, card_has_hidden_agenda,
+    conspiracies_in_command_zone, functions_from_command_zone, is_conspiracy,
+    start_with_conspiracy, turn_hidden_agenda_face_up,
 };
 use super::filter::{matches_target_filter, matches_target_filter_for_zone, FilterContext};
 use super::functioning_abilities::{
@@ -32,6 +33,7 @@ use crate::types::statics::StaticMode;
 use crate::types::triggers::TriggerMode;
 use crate::types::zones::Zone;
 use std::str::FromStr;
+use std::sync::Arc;
 
 const P0: PlayerId = PlayerId(0);
 const P1: PlayerId = PlayerId(1);
@@ -583,4 +585,36 @@ fn face_down_conspiracy_visibility_redacted_for_opponent_revealed_for_controller
         .card_types
         .core_types
         .contains(&CoreType::Conspiracy));
+}
+
+/// CR 315.5b: a face-down conspiracy has no triggers, so it has no trigger
+/// origins either.
+///
+/// A conspiracy is a printed card and carries no list of origins today, so no
+/// real board reaches this. The object is built by hand to check that this
+/// function empties both lists, as turning a permanent face down does. Brago's
+/// Favor prints no trigger; the one here is invented. The nearest printed card is
+/// Marchesa's Surprise Party ("During your end step, if you meet the condition,
+/// you may reveal your choice and turn this card face down").
+#[test]
+fn face_down_conspiracy_keeps_no_trigger_origins() {
+    let mut state = GameState::new_two_player(42);
+    let id = create_conspiracy_object(
+        &mut state,
+        "Brago's Favor",
+        &synthesized_conspiracy_face(Vec::new(), Vec::new()),
+        P0,
+    );
+    let obj = state.objects.get_mut(&id).unwrap();
+    obj.install_copiable_trigger_base_definitions(
+        Arc::new(vec![TriggerDefinition::new(TriggerMode::Phase)]),
+        Arc::new(vec![None]),
+    )
+    .unwrap();
+
+    apply_face_down_conspiracy_characteristics(obj);
+
+    assert!(obj.base_trigger_definitions.is_empty());
+    assert!(obj.base_trigger_printed_origins.is_empty());
+    assert_eq!(obj.validate_trigger_definitions(), Ok(()));
 }

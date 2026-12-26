@@ -105,7 +105,7 @@ pub(crate) fn prompt_next(state: &mut GameState, request: PromptRequest) {
     };
     players.remove(0);
     let branch_descriptions = branch_descriptions(&branches);
-    state.waiting_for = WaitingFor::ChooseOneOfBranch {
+    state.set_waiting_for(WaitingFor::ChooseOneOfBranch {
         player,
         controller,
         source_id,
@@ -121,7 +121,7 @@ pub(crate) fn prompt_next(state: &mut GameState, request: PromptRequest) {
         // `resume_pending` at priority time, where a fresh capture returns
         // None and would discard the carry).
         trigger_context,
-    };
+    });
     // `priority_player` routing to the chooser is owned by the centralized
     // post-apply sync (`public_state::sync_priority_player_from_waiting_for`),
     // which maps `WaitingFor::ChooseOneOfBranch { player, .. }` through

@@ -645,7 +645,10 @@ describe("submission selection and source contexts (V1)", () => {
 describe("adjacent coalescing and engine bounds (V1a)", () => {
   it.each(["source", "pin"])("coalesces 2049 identical basics after %s selection", async (selection) => {
     if (selection === "pin") usePreferencesStore.setState({ artOverrides: { Forest: pin(A) } });
-    const deck = detectAndParseDeck(`Deck\n2049 Forest${selection === "source" ? " (AAA) 001" : ""}`);
+    const sourcePrinting = { setCode: "AAA", collectorNumber: "001" };
+    const deck: ParsedDeck = {
+      main: [{ name: "Forest", count: 2049, ...(selection === "source" && { sourcePrinting }) }], sideboard: [],
+    };
     const result = await submitParsedDeck(deck);
     expect(result.main_deck).toEqual(Array(2049).fill("Forest"));
     expect(result.printings).toEqual([row("main_deck", "Forest", 2049, A)]);

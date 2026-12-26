@@ -1,3 +1,4 @@
+use crate::game::extremum::greatest;
 use crate::types::events::GameEvent;
 use crate::types::game_state::GameState;
 use crate::types::identifiers::ObjectId;
@@ -14,6 +15,19 @@ pub fn effective_speed(state: &GameState, player: PlayerId) -> u8 {
         .find(|p| p.id == player)
         .and_then(|p| p.speed)
         .unwrap_or(0)
+}
+
+/// CR 102.1 + CR 800.4: the highest speed among the players still in the game; CR 702.179f: a
+/// player with no speed has speed 0.
+pub fn highest_speed(state: &GameState) -> u8 {
+    greatest(
+        state
+            .players
+            .iter()
+            .filter(|player| !player.is_eliminated)
+            .map(|player| effective_speed(state, player.id)),
+    )
+    .unwrap_or(0)
 }
 
 /// CR 702.179e: A player has max speed if their speed is 4.
@@ -125,8 +139,9 @@ pub fn controls_start_your_engines(state: &GameState, player: PlayerId) -> bool 
     controls_start_your_engines_in(state, player, &state.battlefield_phased_in_ids())
 }
 
-/// CR 702.179a: Snapshot-backed Start your engines predicate for SBA evaluation.
-pub fn controls_start_your_engines_in(
+/// CR 702.179a: whether `player` controls a phased-in permanent with start your engines! among
+/// `battlefield_snapshot`.
+fn controls_start_your_engines_in(
     state: &GameState,
     player: PlayerId,
     battlefield_snapshot: &[ObjectId],

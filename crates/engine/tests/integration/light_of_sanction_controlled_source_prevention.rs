@@ -22,6 +22,7 @@
 
 use engine::database::card_db::CardDatabase;
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
@@ -251,7 +252,7 @@ fn light_of_sanction_prevents_its_controllers_bolt_on_its_controllers_creature()
         "reach: the 4/4 survives"
     );
     assert_eq!(
-        runner.state().objects[&victim].damage_marked,
+        runner.state().objects[&victim].damage_marked(Reader::Outside),
         0,
         "the Bolt's source is controlled by the shield's controller and its recipient \
          is a creature that controller controls, so all 3 damage is prevented"
@@ -287,7 +288,7 @@ fn light_of_sanction_does_not_prevent_its_opponents_bolt_on_its_controllers_crea
         "reach: the 4/4 survives 3 damage"
     );
     assert_eq!(
-        runner.state().objects[&victim].damage_marked,
+        runner.state().objects[&victim].damage_marked(Reader::Outside),
         3,
         "the damage source is controlled by P1, not by the shield's controller, \
          so the 3 damage is dealt"
@@ -317,7 +318,7 @@ fn light_of_sanction_does_not_prevent_its_controllers_bolt_on_an_opponents_creat
         "reach: the 4/4 survives 3 damage"
     );
     assert_eq!(
-        runner.state().objects[&opponent_creature].damage_marked,
+        runner.state().objects[&opponent_creature].damage_marked(Reader::Outside),
         3,
         "P1's creature is not a creature P0 controls, so the damage is dealt"
     );
@@ -381,7 +382,7 @@ fn light_of_sanction_does_not_prevent_either_direction_of_a_blocked_attack() {
         "reach guard: the 2/3 attacker survives 2 damage"
     );
     assert_eq!(
-        runner.state().objects[&attacker].damage_marked,
+        runner.state().objects[&attacker].damage_marked(Reader::Outside),
         2,
         "the blocking creature's damage comes from a source P1 controls, so the \
          shield does not apply to it"
@@ -392,7 +393,7 @@ fn light_of_sanction_does_not_prevent_either_direction_of_a_blocked_attack() {
         "reach guard: the 2/3 blocker survives 2 damage"
     );
     assert_eq!(
-        runner.state().objects[&blocker].damage_marked,
+        runner.state().objects[&blocker].damage_marked(Reader::Outside),
         2,
         "the attacker's damage is dealt to a creature P1 controls, not to a \
          creature P0 controls, so it is not prevented"
@@ -437,7 +438,7 @@ fn light_of_sanction_does_not_prevent_an_opponents_attacker_damage_to_its_contro
         "reach guard: the 2/3 blocker survives 2 damage"
     );
     assert_eq!(
-        runner.state().objects[&blocker].damage_marked,
+        runner.state().objects[&blocker].damage_marked(Reader::Outside),
         2,
         "the damage source is controlled by P1, so the shield does not apply \
          even though the recipient is a creature P0 controls"
@@ -448,7 +449,7 @@ fn light_of_sanction_does_not_prevent_an_opponents_attacker_damage_to_its_contro
         "reach guard: the 2/3 attacker survives the blocker's 2 damage"
     );
     assert_eq!(
-        runner.state().objects[&attacker].damage_marked,
+        runner.state().objects[&attacker].damage_marked(Reader::Outside),
         2,
         "the blocker's damage is dealt to a creature P1 controls, so it is not prevented"
     );

@@ -43,6 +43,7 @@
 //! nothing. A printed Mindlock Orb prevents the optional search from being
 //! offered, so there is no search record or guarded shuffle.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::triggers::drain_order_triggers_with_identity;
@@ -112,7 +113,11 @@ fn lore_count(runner: &GameRunner, saga_id: ObjectId) -> u32 {
         .state()
         .objects
         .get(&saga_id)
-        .and_then(|obj| obj.counters.get(&CounterType::Lore).copied())
+        .and_then(|obj| {
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Lore)
+                .copied()
+        })
         .unwrap_or(0)
 }
 
@@ -297,7 +302,7 @@ fn hunger_tide_case(found: Zone, muzzled: bool) -> (GameRunner, HungerOutcome, O
         .objects
         .get_mut(&saga_id)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Lore, 3);
 
     trigger_chapter_iv_via_saga_lore_counter(&mut runner, saga_id);

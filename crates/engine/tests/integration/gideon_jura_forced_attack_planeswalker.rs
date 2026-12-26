@@ -24,6 +24,7 @@ use engine::game::combat::{
     attacker_constraints_for_active_player, get_valid_attacker_ids, AttackTarget, CombatRequirement,
 };
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::ContinuousModification;
 use engine::types::ability::{Duration, PlayerScope};
@@ -304,8 +305,8 @@ fn plus_two_affected_set_is_not_locked_in_at_resolution() {
             .core_types
             .push(engine::types::card_type::CoreType::Creature);
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
         id
     };
 
@@ -355,8 +356,8 @@ fn requirement_lapses_when_gideon_leaves_the_battlefield() {
             .get_mut(&gideon)
             .expect("Gideon is on the battlefield");
         // CR 306.5b: keep field and counter map in sync, as the engine does.
-        obj.loyalty = Some(0);
-        obj.counters
+        obj.set_loyalty(Some(0));
+        obj.counters_mut(Reader::Outside)
             .insert(engine::types::counter::CounterType::Loyalty, 0);
     }
     let mut events = Vec::new();

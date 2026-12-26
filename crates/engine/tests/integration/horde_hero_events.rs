@@ -12,6 +12,7 @@
 use engine::game::combat::AttackTarget;
 use engine::game::deck_loading::{load_deck_into_state, DeckPayload};
 use engine::game::engine::EngineError;
+use engine::game::object_reads::Reader;
 use engine::game::players::team_life_total;
 use engine::game::scenario::{GameRunner, GameScenario};
 use engine::game::zones::create_object;
@@ -87,10 +88,10 @@ fn add_hero_creature(state: &mut GameState, owner: PlayerId, name: &str, power: 
     obj.controller = owner;
     obj.card_types.core_types.push(CoreType::Creature);
     obj.base_card_types = obj.card_types.clone();
-    obj.power = Some(power);
-    obj.toughness = Some(2);
-    obj.base_power = Some(power);
-    obj.base_toughness = Some(2);
+    obj.set_power(Some(power));
+    obj.set_toughness(Some(2));
+    obj.set_copiable_base_power(Some(power));
+    obj.set_copiable_base_toughness(Some(2));
     id
 }
 
@@ -139,10 +140,10 @@ fn add_horde_creature(state: &mut GameState, name: &str, power: i32) -> ObjectId
     obj.card_types.core_types.push(CoreType::Creature);
     obj.card_types.subtypes.push("Ninja".to_string());
     obj.base_card_types = obj.card_types.clone();
-    obj.power = Some(power);
-    obj.toughness = Some(2);
-    obj.base_power = Some(power);
-    obj.base_toughness = Some(2);
+    obj.set_power(Some(power));
+    obj.set_toughness(Some(2));
+    obj.set_copiable_base_power(Some(power));
+    obj.set_copiable_base_toughness(Some(2));
     id
 }
 
@@ -493,7 +494,10 @@ fn wave_prompts_hero_event_then_continues() {
         "the chosen creature is sacrificed"
     );
     assert_eq!(
-        st.objects.get(&griffin).expect("griffin").damage_marked,
+        st.objects
+            .get(&griffin)
+            .expect("griffin")
+            .damage_marked(Reader::Outside),
         2,
         "the wave continued into Rampage, dealing 2 to the survivor"
     );
@@ -789,7 +793,10 @@ fn rat_king_stuns_once_per_deployed_boss() {
     let obj = runner.state().objects.get(&bear).expect("bear");
     assert!(obj.tapped, "the pick taps");
     assert_eq!(
-        obj.counters.get(&CounterType::Stun).copied().unwrap_or(0),
+        obj.counters(Reader::Outside)
+            .get(&CounterType::Stun)
+            .copied()
+            .unwrap_or(0),
         bosses as u32,
         "one stun counter per deployed boss"
     );
@@ -1031,7 +1038,8 @@ fn add_regen_shield_and_counter(state: &mut GameState, id: ObjectId) {
     let obj = state.objects.get_mut(&id).unwrap();
     obj.replacement_definitions = vec![shield.clone()].into();
     obj.base_replacement_definitions = Arc::new(vec![shield]);
-    obj.counters.insert(CounterType::Shield, 1);
+    obj.counters_mut(Reader::Outside)
+        .insert(CounterType::Shield, 1);
 }
 
 /// R2-#6: a prevented Mayhem destroy resumes the remaining steps. The first
@@ -1172,10 +1180,10 @@ fn add_blood_artist(state: &mut GameState, owner: PlayerId) -> ObjectId {
     let obj = state.objects.get_mut(&artist).expect("artist");
     obj.trigger_definitions = source.trigger_definitions.clone();
     obj.base_trigger_definitions = source.base_trigger_definitions.clone();
-    obj.power = Some(0);
-    obj.base_power = Some(0);
-    obj.toughness = Some(1);
-    obj.base_toughness = Some(1);
+    obj.set_power(Some(0));
+    obj.set_copiable_base_power(Some(0));
+    obj.set_toughness(Some(1));
+    obj.set_copiable_base_toughness(Some(1));
     engine::game::trigger_index::reindex_object_triggers(state, artist);
     artist
 }
@@ -1207,10 +1215,10 @@ fn add_stormfront_riders(state: &mut GameState, owner: PlayerId) -> ObjectId {
     let obj = state.objects.get_mut(&riders).expect("riders");
     obj.trigger_definitions = source.trigger_definitions.clone();
     obj.base_trigger_definitions = source.base_trigger_definitions.clone();
-    obj.power = Some(4);
-    obj.base_power = Some(4);
-    obj.toughness = Some(3);
-    obj.base_toughness = Some(3);
+    obj.set_power(Some(4));
+    obj.set_copiable_base_power(Some(4));
+    obj.set_toughness(Some(3));
+    obj.set_copiable_base_toughness(Some(3));
     engine::game::trigger_index::reindex_object_triggers(state, riders);
     riders
 }
@@ -1491,8 +1499,8 @@ fn chrome_dome_overload_double_pause_keeps_artist_cohort() {
 fn add_grumgully(state: &mut GameState, owner: PlayerId) -> ObjectId {
     let grumgully = add_hero_creature(state, owner, "Grumgully, the Generous", 3);
     let obj = state.objects.get_mut(&grumgully).expect("grumgully");
-    obj.toughness = Some(3);
-    obj.base_toughness = Some(3);
+    obj.set_toughness(Some(3));
+    obj.set_copiable_base_toughness(Some(3));
     let mut oracle = GameScenario::new();
     let parsed = oracle
         .add_creature_from_oracle(
@@ -1562,10 +1570,10 @@ fn add_library_token(
     obj.is_horde_deck_token = true;
     obj.card_types.core_types.push(CoreType::Creature);
     obj.base_card_types = obj.card_types.clone();
-    obj.power = Some(p);
-    obj.toughness = Some(t);
-    obj.base_power = Some(p);
-    obj.base_toughness = Some(t);
+    obj.set_power(Some(p));
+    obj.set_toughness(Some(t));
+    obj.set_copiable_base_power(Some(p));
+    obj.set_copiable_base_toughness(Some(t));
     id
 }
 
@@ -1723,7 +1731,7 @@ fn revealed_token_counter_ordering_pause_resumes_wave() {
         assert_eq!(
             st.objects
                 .get(&token)
-                .and_then(|o| o.counters.get(&CounterType::Plus1Plus1))
+                .and_then(|o| o.counters(Reader::Outside).get(&CounterType::Plus1Plus1))
                 .copied(),
             Some(4),
             "Grumgully 1, then Scales +1, then Evolution x2 in the answered order"
@@ -2274,8 +2282,8 @@ fn install_rampage_redirect_defenses(
         actual.base_abilities = printed.base_abilities.clone();
         actual.card_types = printed.card_types.clone();
         actual.base_card_types = printed.base_card_types.clone();
-        actual.toughness = printed.toughness;
-        actual.base_toughness = printed.base_toughness;
+        actual.set_toughness(printed.toughness(Reader::Outside));
+        actual.set_copiable_base_toughness(printed.copiable_base_toughness(Reader::Outside));
     }
     let mut runner = GameRunner::from_state(state);
     let give_hero_priority = |runner: &mut GameRunner| {
@@ -2350,7 +2358,10 @@ fn partial_redirect_rampage_resumes_before_running_later_steps() {
         other => panic!("expected Rampage damage, got {other:?}"),
     };
     assert_eq!(event_target(&runner), 1);
-    assert_eq!(runner.state().objects[&nomads].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&nomads].damage_marked(Reader::Outside),
+        0
+    );
     assert_eq!(runner.state().objects[&later].zone, Zone::Battlefield);
     let state: PersistedGameState = serde_json::from_str(
         &serde_json::to_string(&PersistedGameState::capture(runner.state().clone())).unwrap(),
@@ -2467,9 +2478,12 @@ fn partial_redirect_rampage_retires_saved_riders_before_its_next_step() {
     runner.state_mut().waiting_for = WaitingFor::Priority { player: HERO1 };
     runner.cast(shock).target_object(wall).resolve();
     assert_eq!(runner.state().objects[&shock].zone, Zone::Graveyard);
-    assert_eq!(runner.state().objects[&wall].damage_marked, 0);
     assert_eq!(
-        runner.state().objects[&wall].counters[&CounterType::Plus1Plus1],
+        runner.state().objects[&wall].damage_marked(Reader::Outside),
+        0
+    );
+    assert_eq!(
+        runner.state().objects[&wall].counters(Reader::Outside)[&CounterType::Plus1Plus1],
         2
     );
 
@@ -2489,9 +2503,12 @@ fn partial_redirect_rampage_retires_saved_riders_before_its_next_step() {
     let state = runner.state();
     let (frames, _) = rampage_rider_frames(state, rampage);
     assert_eq!(state.objects[&later].zone, Zone::Battlefield);
-    assert_eq!(state.objects[&later].damage_marked, 0);
-    assert_eq!(state.objects[&wall].damage_marked, 0);
-    assert_eq!(state.objects[&wall].counters[&CounterType::Plus1Plus1], 2);
+    assert_eq!(state.objects[&later].damage_marked(Reader::Outside), 0);
+    assert_eq!(state.objects[&wall].damage_marked(Reader::Outside), 0);
+    assert_eq!(
+        state.objects[&wall].counters(Reader::Outside)[&CounterType::Plus1Plus1],
+        2
+    );
     assert!(matches!(
         state.pending_replacement.as_ref().map(|pending| &pending.proposed),
         Some(ProposedEvent::AddCounter {
@@ -2538,7 +2555,7 @@ fn partial_redirect_rampage_retires_saved_riders_before_its_next_step() {
     assert_wave_settled(&runner);
     assert!(runner.state().pending_hero_event.is_none());
     assert_eq!(
-        runner.state().objects[&wall].counters[&CounterType::Plus1Plus1],
+        runner.state().objects[&wall].counters(Reader::Outside)[&CounterType::Plus1Plus1],
         6
     );
     let deliveries: Vec<_> = events
@@ -2570,10 +2587,10 @@ fn partial_redirect_rampage_retires_saved_riders_before_its_next_step() {
     );
 }
 
-/// CR 608.2c + CR 615.5 + CR 616.1: a rider with another counter placement
-/// still owed must resume its repeat before the owned Rampage step can end.
+/// CR 608.2c + CR 615.5 + CR 616.1: the direct hit and redirected point
+/// each owe one placement before their respective Rampage steps can end.
 #[test]
-fn partial_redirect_rampage_retires_each_rider_iteration_before_its_next_step() {
+fn partial_redirect_rampage_retires_each_placement_before_its_next_step() {
     use engine::types::proposed_event::{CounterPlacement, ProposedEvent};
     use engine::types::resolution::FrameKind;
 
@@ -2609,27 +2626,23 @@ fn partial_redirect_rampage_retires_each_rider_iteration_before_its_next_step() 
         .as_ref()
         .unwrap()
         .damage_owner;
-    for (placement, already_placed) in [0, 4, 8].into_iter().enumerate() {
+    // Scales before Season gives (2 + 1) × 2, then (1 + 1) × 2.
+    for (placement, (prevented, already_placed)) in [(2, 0), (1, 6)].into_iter().enumerate() {
         let state = runner.state();
         let (frames, rider) = rampage_rider_frames(state, rampage);
         let owner = state.pending_hero_event.as_ref().unwrap().damage_owner;
-        if placement < 2 {
+        if placement == 0 {
             assert_eq!(owner, initial_owner);
             assert_eq!(state.objects[&nomads].zone, Zone::Battlefield);
-            assert_eq!(state.objects[&nomads].damage_marked, 0);
+            assert_eq!(state.objects[&nomads].damage_marked(Reader::Outside), 0);
         } else {
             assert_ne!(owner, initial_owner);
         }
-        if placement == 0 {
-            assert!(
-                frames[rider + 1..].contains(&FrameKind::RepeatFor),
-                "a second placement must already be parked above the rider: {frames:?}"
-            );
-        }
-        assert_eq!(state.objects[&wall].damage_marked, 0);
+        assert_eq!(&frames[rider + 1..], &[FrameKind::CounterAdditions]);
+        assert_eq!(state.objects[&wall].damage_marked(Reader::Outside), 0);
         assert_eq!(
             state.objects[&wall]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -2639,8 +2652,8 @@ fn partial_redirect_rampage_retires_each_rider_iteration_before_its_next_step() 
             state.pending_replacement.as_ref().map(|pending| &pending.proposed),
             Some(ProposedEvent::AddCounter {
                 placement: CounterPlacement::Object { object_id, counter_type: CounterType::Plus1Plus1, .. },
-                count: 1, ..
-            }) if *object_id == wall
+                count, ..
+            }) if *object_id == wall && *count == prevented
         ));
         let WaitingFor::ReplacementChoice {
             player: HERO1,
@@ -2680,8 +2693,8 @@ fn partial_redirect_rampage_retires_each_rider_iteration_before_its_next_step() 
     assert_wave_settled(&runner);
     assert!(runner.state().pending_hero_event.is_none());
     assert_eq!(
-        runner.state().objects[&wall].counters[&CounterType::Plus1Plus1],
-        12
+        runner.state().objects[&wall].counters(Reader::Outside)[&CounterType::Plus1Plus1],
+        10
     );
     let damage: Vec<_> = events
         .iter()
@@ -2746,8 +2759,8 @@ fn partial_redirect_rampage_resumes_after_dralnu_sacrifice_choice() {
         actual.base_replacement_definitions = printed.base_replacement_definitions.clone();
         actual.card_types = printed.card_types.clone();
         actual.base_card_types = printed.base_card_types.clone();
-        actual.toughness = printed.toughness;
-        actual.base_toughness = printed.base_toughness;
+        actual.set_toughness(printed.toughness(Reader::Outside));
+        actual.set_copiable_base_toughness(printed.copiable_base_toughness(Reader::Outside));
         actual.keywords = printed.keywords.clone();
         actual.base_keywords = printed.base_keywords.clone();
     }
@@ -2805,9 +2818,9 @@ fn partial_redirect_rampage_resumes_after_dralnu_sacrifice_choice() {
         .pending_hero_event
         .as_ref()
         .is_some_and(|pending| { pending.event_id == rampage && pending.damage_owner.is_some() }));
-    assert_eq!(state.objects[&dralnu].damage_marked, 0);
+    assert_eq!(state.objects[&dralnu].damage_marked(Reader::Outside), 0);
     assert_eq!(state.objects[&later].zone, Zone::Battlefield);
-    assert_eq!(state.objects[&later].damage_marked, 0);
+    assert_eq!(state.objects[&later].damage_marked(Reader::Outside), 0);
     events.extend(
         runner
             .act(GameAction::SelectCards {
@@ -2836,7 +2849,7 @@ fn partial_redirect_rampage_resumes_after_dralnu_sacrifice_choice() {
     )).expect("Rampage hits the next creature after the sacrifice choice");
     let sacrifice = events.iter().position(|event| matches!(
         event,
-        GameEvent::PermanentSacrificed { object_id, player_id: HERO1 } if *object_id == dralnu
+        GameEvent::PermanentSacrificed { object_id, player_id: HERO1, .. } if *object_id == dralnu
     )).expect("Dralnu was sacrificed instead of taking the redirected damage");
     assert!(sacrifice < later_hit);
 }
@@ -2897,7 +2910,7 @@ fn unpreventable_rampage_removes_each_heros_counters_after_both_hits() {
             .objects
             .get_mut(&id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 6);
     }
     let giant = create_card(&mut state, "Bonecrusher Giant", HERO1, Zone::Hand);
@@ -2985,8 +2998,13 @@ fn unpreventable_rampage_removes_each_heros_counters_after_both_hits() {
             Zone::Battlefield,
             "Rampage target {target:?}: {events:?}"
         );
-        assert_eq!(object.damage_marked, 2);
-        assert_eq!(object.counters.get(&CounterType::Plus1Plus1), Some(&4));
+        assert_eq!(object.damage_marked(Reader::Outside), 2);
+        assert_eq!(
+            object
+                .counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1),
+            Some(&4)
+        );
     }
     assert!(events
         .iter()

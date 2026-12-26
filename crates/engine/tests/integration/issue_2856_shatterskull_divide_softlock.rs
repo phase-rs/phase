@@ -16,6 +16,7 @@ use super::rules::{
     advance_until_stack_empty_and_collect_events, assert_damage_dealt, assert_no_damage_to,
     GameRunner, GameScenario, Phase, WaitingFor, P0, P1,
 };
+use engine::game::object_reads::Reader;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::game_state::{CastPaymentMode, DistributionUnit};
@@ -212,7 +213,7 @@ fn shatterskull_x6_instead_division_is_not_rechosen_at_resolution() {
             .expect("PassPriority should succeed");
     }
 
-    let damage_of = |id: ObjectId| runner.state().objects[&id].damage_marked;
+    let damage_of = |id: ObjectId| runner.state().objects[&id].damage_marked(Reader::Outside);
     assert!(
         damage_of(wall_a) + damage_of(wall_b) > 6,
         "reach guard: the X >= 6 swap fired (combined damage {} + {})",

@@ -15,6 +15,7 @@
 //! → stack resolution installs the replacement, then a real token-creating
 //! effect resolves through the replacement pipeline.
 
+use engine::game::object_reads::Reader;
 use std::sync::Arc;
 
 use engine::database::CardDatabase;
@@ -75,10 +76,11 @@ fn wire_kaya(
     let obj = state.objects.get_mut(&kaya).expect("kaya");
     obj.card_types.core_types = vec![CoreType::Planeswalker];
     obj.base_card_types = obj.card_types.clone();
-    obj.power = None;
-    obj.toughness = None;
-    obj.loyalty = Some(3);
-    obj.counters.insert(CounterType::Loyalty, 3);
+    obj.set_power(None);
+    obj.set_toughness(None);
+    obj.set_loyalty(Some(3));
+    obj.counters_mut(Reader::Outside)
+        .insert(CounterType::Loyalty, 3);
     obj.abilities = Arc::new(parsed.abilities.clone());
     obj.base_abilities = Arc::new(parsed.abilities.clone());
 }
@@ -116,7 +118,12 @@ fn activate_minus_two(runner: &mut GameRunner, kaya: ObjectId, player: PlayerId,
     );
     // CR 606.4: loyalty cost paid at activation — reach guard proving install.
     assert_eq!(
-        runner.state().objects.get(&kaya).unwrap().loyalty,
+        runner
+            .state()
+            .objects
+            .get(&kaya)
+            .unwrap()
+            .loyalty(Reader::Outside),
         Some(1),
         "[−2] must drop Kaya's loyalty 3 → 1 (proves the ability was activated)"
     );
@@ -238,8 +245,8 @@ fn kaya_minus2_parses_to_floating_token_replacement() {
         panic!("expected AddTargetReplacement, got {:?}", def.effect);
     };
     assert_eq!(
-        *target,
-        TargetFilter::None,
+        target.filter(),
+        Some(&TargetFilter::None),
         "floating (non-object-hosted) install uses target: None"
     );
     assert_eq!(replacement.event, ReplacementEvent::CreateToken);

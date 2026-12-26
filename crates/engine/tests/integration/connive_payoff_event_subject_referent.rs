@@ -22,6 +22,7 @@
 
 use engine::game::combat::AttackTarget;
 use engine::game::effects::attach::attach_to;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
@@ -46,7 +47,7 @@ fn plan() -> CounterType {
 
 fn counters(runner: &GameRunner, id: ObjectId, counter: &CounterType) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(counter)
         .copied()
         .unwrap_or(0)
@@ -188,9 +189,11 @@ fn departed_conniver_triggers_the_payoff_but_receives_no_counter() {
         "the departed creature still connived, so the payoff resolved (reach guard)"
     );
     assert!(
-        runner.state().objects[&informant].counters.is_empty(),
+        runner.state().objects[&informant]
+            .counters(Reader::Outside)
+            .is_empty(),
         "CR 400.7: the graveyard card is a new object and gets no counter: {:?}",
-        runner.state().objects[&informant].counters
+        runner.state().objects[&informant].counters(Reader::Outside)
     );
     assert_settled(&runner);
 }
@@ -509,7 +512,7 @@ fn blinkable_purpose_scenario(
             "reach guard: Opalescence animates Glorious Purpose"
         );
         assert_eq!(
-            (gp.power, gp.toughness),
+            (gp.power(Reader::Outside), gp.toughness(Reader::Outside)),
             (Some(2), Some(2)),
             "reach guard: Glorious Purpose is a 2/2 (mana value 2)"
         );

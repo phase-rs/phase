@@ -1133,6 +1133,92 @@ fn fifo_selection_is_atomic_and_exact() {
 }
 
 #[test]
+fn fifo_prompt_admission_is_one_rule_for_the_selection_and_its_readers() {
+    let timed = fixture(DraftKind::Premier, 6, 0, 0, 0, None);
+    assert_eq!(
+        timed.fifo.as_ref().unwrap().seats[0]
+            .prompt
+            .as_ref()
+            .unwrap()
+            .clock
+            .as_ref()
+            .map(|clock| clock.state),
+        Some(DraftClockState::Running { deadline_ms: 2000 })
+    );
+    let action = pick_pass::legal_auto_selection(&timed, 0).unwrap();
+    for (now, verdict) in [
+        (1999, Ok(())),
+        (2000, Err(DraftError::ExpiredPrompt)),
+        (2001, Err(DraftError::ExpiredPrompt)),
+    ] {
+        assert_eq!(pick_pass::prompt_admits_selection(&timed, 0, now), verdict);
+        assert_eq!(
+            pick_pass::legal_auto_selection_at(&timed, 0, now),
+            verdict.is_ok().then(|| action.clone())
+        );
+        match verdict.clone() {
+            Ok(()) => {
+                let mut clone = timed.clone();
+                let events = apply_at(&mut clone, action.clone(), None, now).unwrap();
+                assert_eq!(accepted(&events).len(), 1);
+            }
+            Err(error) => assert_refusal(&timed, action.clone(), now, error),
+        }
+        // Expiry acts on a head exactly when a selection is refused as expired.
+        let mut clone = timed.clone();
+        let events = apply_at(&mut clone, DraftAction::AdvanceClock, None, now).unwrap();
+        assert_eq!(!accepted(&events).is_empty(), verdict.is_err(), "at {now}");
+    }
+
+    let mut paused = timed.clone();
+    apply_at(
+        &mut paused,
+        DraftAction::Control {
+            control: DraftControl::Pause {
+                reason: DraftPauseReason::PausedByHost,
+            },
+        },
+        None,
+        1500,
+    )
+    .unwrap();
+    assert_eq!(
+        pick_pass::prompt_admits_selection(&paused, 0, 1500),
+        Err(DraftError::StalePrompt)
+    );
+    assert_eq!(pick_pass::legal_auto_selection_at(&paused, 0, 1500), None);
+
+    let mut untimed_config = config(DraftKind::Premier, 6, 0, 0, 0);
+    untimed_config.clock_policy.pick = PickClockPolicy::Off;
+    let mut untimed = lobby(untimed_config);
+    apply_at(
+        &mut untimed,
+        DraftAction::StartDraft,
+        Some(&Source {
+            size: 6,
+            effect_seat: None,
+        }),
+        1000,
+    )
+    .unwrap();
+    assert!(untimed.fifo.as_ref().unwrap().seats[0]
+        .prompt
+        .as_ref()
+        .unwrap()
+        .clock
+        .is_none());
+    assert_eq!(
+        pick_pass::prompt_admits_selection(&untimed, 0, u64::from(u32::MAX)),
+        Ok(())
+    );
+    assert!(pick_pass::legal_auto_selection_at(&untimed, 0, u64::from(u32::MAX)).is_some());
+    assert_eq!(
+        pick_pass::prompt_admits_selection(&untimed, u8::MAX, 1000),
+        Err(DraftError::StalePrompt)
+    );
+}
+
+#[test]
 fn fifo_expiry_selection_is_exact() {
     for (kind, size, burns, picks, burned, survivors) in [
         (

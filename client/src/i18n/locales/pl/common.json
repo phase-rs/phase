@@ -74,7 +74,10 @@
     "label": "Wykrywacz combosów (eksperymentalne)",
     "title": "Wykrywaj nieskończone pętle: automatycznie kończ obowiązkowe pętle, proponuj skróty dla pętli kontrolowanych przez gracza i pokazuj zasoby ∞ (domyślnie wyłączone)",
     "off": "Wył.",
-    "interactive": "Interaktywny"
+    "interactive": "Interaktywny",
+    "tournament": "Turniej",
+    "interactiveTitle": "Obowiązkowe pętle kończą się automatycznie; dla pętli kontrolowanych przez gracza proponowane są skróty.",
+    "tournamentTitle": "Przytrzymaj Ctrl (⌘ na Macu) od pierwszego zagrania swojej pętli, aż rozpatrzy się jej ostatni krok; proponowane są ci tylko pętle, które zagrywasz, trzymając klawisz. Obowiązkowe pętle kończą się automatycznie tylko wtedy, gdy któryś gracz trzyma klawisz. Gracz SI trzyma go przez każdą swoją turę."
   },
   "gameMenu": {
     "sections": {
@@ -230,8 +233,8 @@
         "body": "Rozstrzygnięcie oznacza, że pasujesz priorytet, aby górny czar lub zdolność na stosie mogły się rozstrzygnąć, jeśli wszyscy inni również spasują."
       },
       "passToEnd": {
-        "title": "Pasuj do końca",
-        "body": "Pasowanie do końca pasuje priorytet przez całą turę, chyba że przerwie je wybór, zatrzymanie lub Pełna kontrola."
+        "title": "Zakończ turę / Pasuj dalej",
+        "body": "„Zakończ turę” w twojej turze lub „Pasuj dalej” w turze innego gracza przekazuje priorytet aż do końca bieżącej tury, chyba że przerwie to wybór, zatrzymanie lub Pełna kontrola. Gdy inny gracz rzuci czar lub aktywuje zdolność inną niż zdolność many, otrzymasz priorytet; w trybie „Mniej zatrzymań” tylko wtedy, gdy możesz odpowiedzieć."
       },
       "manaPayment": {
         "title": "Płatność many",

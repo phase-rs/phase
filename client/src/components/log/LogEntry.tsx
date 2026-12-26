@@ -7,6 +7,7 @@ import type {
   ObjectId,
   PlayerId,
 } from "../../adapter/types.ts";
+import { useClickPointerType } from "../../hooks/useClickPointerType.ts";
 import { getSeatColor } from "../../hooks/useSeatColor.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { assertNever } from "../../utils/assertNever.ts";
@@ -32,33 +33,46 @@ const CATEGORY_GLYPHS: Record<LogCategory, string> = {
   Debug: "◌",
 };
 
+type InspectLogCard = (objectId: ObjectId, fallbackCardName: string, pointerType?: string) => void;
+
+function LogCardButton({ card: { object_id, name }, inspect }: {
+  card: Extract<LogSegment, { type: "CardName" }>["value"];
+  inspect: InspectLogCard;
+}) {
+  const click = useClickPointerType();
+  return (
+    <button
+      {...click.handlers}
+      type="button"
+      data-segment="CardName"
+      onClick={(event) => inspect(object_id, name, click.takePointerType(event))}
+      className="-my-3 inline-flex min-h-11 min-w-11 items-center justify-center rounded-sm align-middle font-bold text-yellow-200 underline decoration-yellow-500/50 underline-offset-2 transition hover:text-yellow-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-300"
+    >
+      {/* Names on neighbouring lines have overlapping tap areas: a name itself lies over all of them. */}
+      <span className="relative z-10">{name}</span>
+    </button>
+  );
+}
+
 interface LogEntryProps {
   entry: GameLogEntry;
   categoryLabel?: string;
   showCategoryLabel?: boolean;
-  onInspectObjectSticky?: (objectId: ObjectId, fallbackCardName?: string) => void;
+  onInspectObjectSticky?: InspectLogCard;
 }
 
 function renderSegment(
   segment: LogSegment,
   index: number,
   seatOrder: PlayerId[] | undefined,
-  onInspectObjectSticky?: (objectId: ObjectId, fallbackCardName?: string) => void,
+  onInspectObjectSticky?: InspectLogCard,
 ) {
   switch (segment.type) {
     case "Text":
       return <span key={index}>{segment.value}</span>;
     case "CardName":
       return onInspectObjectSticky ? (
-        <button
-          key={index}
-          type="button"
-          data-segment="CardName"
-          onClick={() => onInspectObjectSticky(segment.value.object_id, segment.value.name)}
-          className="-my-3 inline-flex min-h-11 min-w-11 items-center justify-center rounded-sm align-middle font-bold text-yellow-200 underline decoration-yellow-500/50 underline-offset-2 transition hover:text-yellow-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-300"
-        >
-          {segment.value.name}
-        </button>
+        <LogCardButton key={index} card={segment.value} inspect={onInspectObjectSticky} />
       ) : (
         <span key={index} data-segment="CardName" className="font-bold text-yellow-200">
           {segment.value.name}

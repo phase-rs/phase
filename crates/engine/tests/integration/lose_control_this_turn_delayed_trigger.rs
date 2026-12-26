@@ -44,8 +44,8 @@ fn make_artifact(runner: &mut GameRunner, id: ObjectId) {
     obj.card_types = CardType::default();
     obj.card_types.core_types.push(CoreType::Artifact);
     obj.base_card_types = obj.card_types.clone();
-    obj.power = None;
-    obj.toughness = None;
+    obj.set_power(None);
+    obj.set_toughness(None);
 }
 
 /// Move `id` into `owner`'s graveyard (mimics a resolved spell source).

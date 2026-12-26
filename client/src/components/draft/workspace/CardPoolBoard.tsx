@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type KeyboardEvent,
@@ -7,37 +8,64 @@ import {
   type RefCallback,
 } from "react";
 import { useTranslation } from "react-i18next";
+import { useLiveAnnouncement } from "./useLiveAnnouncement";
 
-import type { DraftCardInstance, DraftPoolGroups } from "../../../adapter/draft-adapter";
+import type { DraftCardInstance, DraftPoolGroups, PoolListingGroup } from "../../../adapter/draft-adapter";
 import { HoverCardPreview } from "../../card/HoverCardPreview";
-import { CardPoolColumn } from "./CardPoolColumn";
+import type { InspectedCardInfo } from "./CardInspector";
+import { CardPoolColumn, CardPoolColumnHeader } from "./CardPoolColumn";
+import type { DeckTypeCountsProps } from "./DeckTypeCounts";
 import { DraftWorkspaceToolbar } from "./DraftWorkspaceToolbar";
 import {
   buildCardPoolBoardModel,
+  crossZoneDestination,
   activateWorkspaceInstance,
   moveWorkspaceInstance,
   normalizeWorkspaceMoveTarget,
-  rebuildWorkspaceZone,
   rebuildWorkspaceZoneRows,
-  resolveWorkspaceRow,
   resolveAvailableBoardSort,
+  resolveWorkspaceArrangedDestination,
+  type PoolSide,
   type WorkspaceBoardModel,
   type WorkspaceCardEntryModel,
   type WorkspaceDropState,
   type WorkspaceMoveTarget,
 } from "./workspacePlacement";
 import type { DraftWorkspaceState, DraftZone } from "./types";
+import { resolveBoardOrdering } from "./workspacePreferences";
+import { useArrangementFocus } from "./useArrangementFocus";
 import type { DraftBoardPreferences, DraftCardPreviewMode } from "./workspacePreferences";
 import type {
   DraftWorkspaceDragController,
-  WorkspaceDragOrigin,
+  WorkspaceDragPreviewImage,
   WorkspaceDragSource,
 } from "./useDraftWorkspaceDrag";
-import type { WorkspaceDragProjection } from "./WorkspaceCard";
+import {
+  WorkspaceCard,
+  WorkspaceDropPlaceholder,
+  type WorkspaceDropPlaceholderTarget,
+  type WorkspaceLiftedSource,
+} from "./WorkspaceCard";
 
-export interface CardPoolBoardProps {
+export interface CrossZoneMove {
+  zone: DraftZone;
+  instanceId: string;
+  source: "keyboard" | "activation";
+}
+
+export interface BoardMoveProps {
+  pendingMove?: CrossZoneMove;
+  onCrossZoneMove?(move: CrossZoneMove): void;
+  onMoveHandled?(): void;
+}
+
+export interface CardPoolBoardProps extends BoardMoveProps {
   heading?: string;
-  deckTypeCounts?: { creatures: number; lands: number };
+  /** The engine's Deck-only virtual copies; a move never sends one to the Pool. */
+  deckOnlyIds: ReadonlySet<string>;
+  /** Where the Pool sits from the Deck, for Ctrl+Shift+Arrow moves. */
+  poolSide?: PoolSide;
+  deckTypeCounts?: DeckTypeCountsProps["counts"];
   deckControls?: ReactNode;
   trailingControls?: ReactNode;
   zone: DraftZone;
@@ -45,6 +73,7 @@ export interface CardPoolBoardProps {
   poolGroups: DraftPoolGroups;
   workspace: DraftWorkspaceState;
   preferences: DraftBoardPreferences;
+  arrangementPending?: boolean;
   cardPreviewMode: DraftCardPreviewMode;
   cardPreviewHoverDelayMs: number;
   oppositeZonePreferences?: DraftBoardPreferences;
@@ -57,9 +86,18 @@ export interface CardPoolBoardProps {
   forceShowHeaders?: boolean;
   phoneToolbar?: boolean;
   phoneLayoutDialog?: boolean;
+  layoutControls?: "inline" | "popover";
+  /** The name of the button that opens the layout controls; "Layout" unless given. */
+  layoutControlsLabel?: string;
+  /**
+   * How much room the board leaves around its cards: "dense" halves the padding,
+   * for a layout that has to fit two rows of stacks and a tray on one screen.
+   */
+  density?: "comfortable" | "dense";
+  /** Leaves out the column headers whatever the board's preference, as a tray does. */
+  hideColumnHeaders?: boolean;
   phonePortraitDeckToolbar?: boolean;
   tabletMode?: boolean;
-  responsiveDraftGrouping?: boolean;
   compactPhoneDraft?: boolean;
   compactDeckTypeCounts?: boolean;
   builderTouchVisualToolbar?: boolean;
@@ -69,9 +107,53 @@ export interface CardPoolBoardProps {
   touchDragEnabled?: boolean;
   touchScrollEnabled?: boolean;
   desktopCardAreaMinHeight?: boolean;
-  draggedSourceInstanceId?: string;
-  dragProjection?: WorkspaceDragProjection;
-  onWorkspaceChange(next: DraftWorkspaceState): void;
+  /**
+   * The widest a column grows, so a wide board shows smaller cards and leaves
+   * the rest of its width empty. Absent = the columns share the full width.
+   */
+  maxColumnWidthPx?: number;
+  /**
+   * The board fills its container's height and scrolls its cards beneath a
+   * fixed toolbar. The card list never sizes the board, so a long list cannot
+   * stretch a page laid out from its content height.
+   */
+  cardAreaScroll?: boolean;
+  /**
+   * Lays the board out as one horizontally scrolling row of cards this wide:
+   * its columns become groups side by side, each showing its cards in order
+   * rather than stacked.
+   */
+  stripCardWidthPx?: number;
+  /**
+   * Lays the board out as a grid of whole cards, this many to a line: each
+   * column becomes a titled group whose cards wrap, as a phone shows a pool.
+   */
+  gridColumns?: number;
+  liftedSource?: WorkspaceLiftedSource;
+  dropPlaceholder?: WorkspaceDropPlaceholderTarget;
+  /** The physical copies a pool filter shows; virtual basics always show. Absent = no filter. */
+  visiblePoolIds?: ReadonlySet<string>;
+  /**
+   * Copies this board leaves to another surface, such as the Deck's lands in
+   * the Stacks layout's rail. They stay placed, but the board neither shows
+   * nor counts them.
+   */
+  hiddenInstanceIds?: ReadonlySet<string>;
+  /** Engine totals by actual column, excluding the lands on the rail. */
+  stackCounts?: ReadonlyMap<number, number>;
+  virtualSpells?: readonly DraftCardInstance[];
+  virtualGroups?: readonly PoolListingGroup[];
+  /** Shown between the toolbar and the cards, such as the pool filters. */
+  toolbarPanel?: ReactNode;
+  /**
+   * Arranges the board through the engine for a new grouping, order or column
+   * count; the preferences are saved together with the layout it accepts.
+   * Absent = the board offers no such change.
+   */
+  onResort?(next: Partial<DraftBoardPreferences>): Promise<boolean>;
+  /** Told which card the pointer or focus is on, as an inspector shows it; null when it leaves. */
+  onCardHover?(card: InspectedCardInfo | null): void;
+  onWorkspaceChange(next: DraftWorkspaceState): void | boolean;
   onPreferencesChange(next: DraftBoardPreferences): void;
 }
 
@@ -127,8 +209,34 @@ function crossRowCard(
   return null;
 }
 
+/**
+ * The card the board shows nearest a slot: the first card of that column's
+ * row, else of its other row, else of the nearest column holding any.
+ */
+function nearestShownCard(
+  model: WorkspaceBoardModel,
+  column: number,
+  row: number,
+): WorkspaceCardEntryModel | null {
+  const columns = model.columns
+    .map((entry) => entry.column)
+    .sort((left, right) => Math.abs(left - column) - Math.abs(right - column) || left - right);
+  for (const candidate of columns) {
+    const rows = model.columns[candidate].rows;
+    const preferred = rows[row]?.cards ?? [];
+    const card = preferred[0] ?? rows.flatMap((entry) => entry.cards)[0];
+    if (card !== undefined) return card;
+  }
+  return null;
+}
+
 export function CardPoolBoard({
   heading,
+  deckOnlyIds,
+  poolSide = "below",
+  pendingMove,
+  onCrossZoneMove,
+  onMoveHandled,
   deckTypeCounts,
   deckControls,
   trailingControls,
@@ -139,6 +247,7 @@ export function CardPoolBoard({
   preferences,
   cardPreviewMode,
   cardPreviewHoverDelayMs,
+  arrangementPending = false,
   oppositeZonePreferences = preferences,
   dropState,
   interactionLocked = false,
@@ -149,9 +258,12 @@ export function CardPoolBoard({
   forceShowHeaders = false,
   phoneToolbar = false,
   phoneLayoutDialog = false,
+  layoutControls = "inline",
+  layoutControlsLabel,
+  density = "comfortable",
+  hideColumnHeaders = false,
   phonePortraitDeckToolbar = false,
   tabletMode = false,
-  responsiveDraftGrouping = false,
   compactPhoneDraft = false,
   compactDeckTypeCounts = false,
   builderTouchVisualToolbar = false,
@@ -161,22 +273,36 @@ export function CardPoolBoard({
   touchDragEnabled = false,
   touchScrollEnabled = false,
   desktopCardAreaMinHeight = false,
-  draggedSourceInstanceId,
-  dragProjection,
+  maxColumnWidthPx,
+  cardAreaScroll = false,
+  stripCardWidthPx,
+  gridColumns,
+  liftedSource,
+  dropPlaceholder,
+  visiblePoolIds,
+  hiddenInstanceIds,
+  stackCounts,
+  virtualSpells,
+  virtualGroups,
+  toolbarPanel,
+  onResort,
+  onCardHover,
   onWorkspaceChange,
   onPreferencesChange,
 }: CardPoolBoardProps) {
   const { t } = useTranslation("draft");
   const [previewCard, setPreviewCard] = useState<WorkspaceCardEntryModel | null>(null);
-  const [announcement, setAnnouncement] = useState("");
+  const arrangementFocus = useArrangementFocus(arrangementPending);
+  const [announcement, setAnnouncement] = useLiveAnnouncement();
   const cardRefs = useRef(new Map<string, HTMLButtonElement>());
   const headerRefs = useRef(new Map<number, HTMLElement>());
   const minusRef = useRef<HTMLButtonElement>(null);
   const pendingCardFocus = useRef<string | null>(null);
   const pendingHeaderFocus = useRef<number | null>(null);
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const resolvedPreferences = {
     ...preferences,
-    sort: resolveAvailableBoardSort(preferences.sort, poolGroups.workspace_capabilities),
+    ...resolveBoardOrdering(preferences, poolGroups.workspace_capabilities.rarity_group_order !== null),
   };
   const resolvedOppositeZonePreferences = {
     ...oppositeZonePreferences,
@@ -192,39 +318,42 @@ export function CardPoolBoard({
     workspace,
     resolvedPreferences,
     dropState,
+    virtualSpells,
+    hiddenInstanceIds && { landIds: hiddenInstanceIds, counts: stackCounts },
+    virtualGroups,
   );
+  // A filter hides physical copies; placements and column geometry stay as they are.
+  const visibleModel: WorkspaceBoardModel = visiblePoolIds === undefined ? model : {
+    ...model,
+    columns: model.columns.map((column) => ({
+      ...column,
+      rows: column.rows.map((row) => ({
+        ...row,
+        cards: row.cards.filter((card) => card.isVirtualBasic || visiblePoolIds.has(card.instanceId)),
+      })),
+    })),
+  };
   const oppositeZone = zone === "deck" ? "sideboard" : "deck";
   const allPreferences = {
     [zone]: resolvedPreferences,
     [oppositeZone]: resolvedOppositeZonePreferences,
   } as Readonly<Record<DraftZone, DraftBoardPreferences>>;
-  const oppositeModel = buildCardPoolBoardModel(
-    oppositeZone,
-    pool,
-    poolGroups,
-    workspace,
-    resolvedOppositeZonePreferences,
-  );
   const visualColumnGroups = visualColumnCap === undefined
-    ? [model.columns]
+    ? [visibleModel.columns]
     : Array.from(
-      { length: Math.ceil(model.columns.length / visualColumnCap) },
-      (_, groupIndex) => model.columns.slice(
+      { length: Math.ceil(visibleModel.columns.length / visualColumnCap) },
+      (_, groupIndex) => visibleModel.columns.slice(
         groupIndex * visualColumnCap,
         (groupIndex + 1) * visualColumnCap,
       ),
     );
-  const showHeaders = forceShowHeaders || model.showHeaders;
-  const resolvedDragProjection = dragProjection === undefined
-    ? undefined
-    : {
-      ...dragProjection,
-      row: dragProjection.row ?? resolveWorkspaceRow(
-        dragProjection.sourceInstanceId,
-        resolvedPreferences,
-        poolGroups,
-      ),
-    };
+  const showHeaders = !hideColumnHeaders && (forceShowHeaders || model.showHeaders);
+  const boardPadding = density === "dense" ? "p-3" : "p-6";
+  // Leave room for the count, padding and 44px removal target on touch boards.
+  const scrollHeaders = showHeaders && (touchDragEnabled || touchScrollEnabled);
+  const minTrack = scrollHeaders ? "96px" : "0";
+  const maxTrack = maxColumnWidthPx === undefined ? "1fr" : `${maxColumnWidthPx}px`;
+  const columnTrack = `minmax(${minTrack}, ${maxTrack})`;
 
   useEffect(() => {
     if (interactionLocked) return;
@@ -251,7 +380,45 @@ export function CardPoolBoard({
     if (card !== null) cardRefs.current.get(card.key)?.focus();
   };
 
-  const dispatchMove = (card: WorkspaceCardEntryModel, target: WorkspaceMoveTarget): boolean => {
+  // The model the board shows, read when a focus request finds its card hidden.
+  const visibleModelRef = useRef(visibleModel);
+  useLayoutEffect(() => { visibleModelRef.current = visibleModel; });
+  useLayoutEffect(() => {
+    if (!pendingMove) return;
+    const { instanceId } = pendingMove;
+    const shown = visibleModelRef.current;
+    const location = cardLocation(shown, instanceId);
+    if (zone === "deck" && location) {
+      const card = shown.columns[location.column].rows[location.row].cards[location.index];
+      setAnnouncement(t("workspace.announcement.moved", {
+        card: card.name,
+        zone: t(`workspace.zone.${zone}`),
+        column: location.column + 1,
+        position: location.index + 1,
+      }));
+    }
+    if (pendingMove.source === "activation") {
+      onMoveHandled?.();
+      return;
+    }
+    const element = cardRefs.current.get(instanceId);
+    if (element !== undefined) {
+      element.focus();
+    } else {
+      const placement = workspace.placements[instanceId];
+      if (placement?.zone !== zone) return;
+      // Placed here but not shown (a filter or another surface holds it): the
+      // nearest card the board shows takes focus, else the board's first
+      // control, so focus never falls to the page. The request is spent either way.
+      const fallback = nearestShownCard(visibleModelRef.current, placement.column, placement.row);
+      (fallback === null
+        ? rootRef.current?.querySelector<HTMLElement>("button:not(:disabled)")
+        : cardRefs.current.get(fallback.key))?.focus();
+    }
+    onMoveHandled?.();
+  }, [pendingMove, onMoveHandled, setAnnouncement, t, workspace, zone]);
+
+  const dispatchMove = (card: WorkspaceCardEntryModel, target: WorkspaceMoveTarget, keyboard = false): boolean => {
     if (interactionLocked) return false;
     const next = moveWorkspaceInstance(
       workspace,
@@ -260,10 +427,18 @@ export function CardPoolBoard({
       allPreferences,
       card.instanceId,
       target,
+      deckOnlyIds,
     );
-    if (next === workspace) return false;
-    pendingCardFocus.current = card.key;
-    onWorkspaceChange(next);
+    if (next === workspace || onWorkspaceChange(next) === false) return false;
+    if (target.zone === zone) pendingCardFocus.current = card.key;
+    else if (keyboard && onCrossZoneMove) {
+      onCrossZoneMove({ zone: target.zone, instanceId: card.instanceId, source: "keyboard" });
+      // Only the Deck knows whether the copy will appear on a board or in a list.
+      if (target.zone === "deck") {
+        setAnnouncement("");
+        return true;
+      }
+    }
     const destinationModel = buildCardPoolBoardModel(
       target.zone,
       pool,
@@ -285,8 +460,7 @@ export function CardPoolBoard({
     card: WorkspaceCardEntryModel,
     previewWidth: number,
     previewHeight: number,
-    previewImage: import("./useDraftWorkspaceDrag").WorkspaceDragPreviewImage,
-    origin: WorkspaceDragOrigin,
+    previewImage: WorkspaceDragPreviewImage,
   ): WorkspaceDragSource => {
     const draftCard = pool.find((entry) => entry.instance_id === card.instanceId) ?? {
       instance_id: card.instanceId,
@@ -312,7 +486,6 @@ export function CardPoolBoard({
       canonicalTarget,
       previewWidth,
       previewHeight,
-      origin,
       previewImage,
       onDrop: (target) => {
         const normalizedTarget = normalizeWorkspaceMoveTarget(
@@ -343,13 +516,17 @@ export function CardPoolBoard({
       allPreferences,
       card.instanceId,
     );
-    if (next === workspace) return;
-    onWorkspaceChange(next);
+    if (next === workspace || onWorkspaceChange(next) === false) return;
     if (card.isVirtualBasic) {
       setAnnouncement(t("limitedDeck.removeCard", { name: card.name }));
       return;
     }
     const targetZone = card.placement.zone === "deck" ? "sideboard" : "deck";
+    if (targetZone === "deck" && onCrossZoneMove) {
+      setAnnouncement("");
+      onCrossZoneMove({ zone: targetZone, instanceId: card.instanceId, source: "activation" });
+      return;
+    }
     const destinationModel = buildCardPoolBoardModel(
       targetZone,
       pool,
@@ -366,36 +543,39 @@ export function CardPoolBoard({
     }));
   };
 
-  const handlePreferencesChange = (next: DraftBoardPreferences) => {
+  const handlePreferencesChange = async (next: DraftBoardPreferences, focusColumn?: number) => {
     if (interactionLocked) return;
-    const requiresRebuild = next.sort !== resolvedPreferences.sort
-      || next.rows !== resolvedPreferences.rows
-      || next.columnCount !== resolvedPreferences.columnCount;
-    if (next.columnCount < resolvedPreferences.columnCount) {
-      setAnnouncement(t("workspace.announcement.columnRemoved", {
-        column: resolvedPreferences.columnCount,
-      }));
+    // A new grouping, order or column count lays the zone out again through
+    // the engine, keeping the selected order.
+    if (next.sort !== resolvedPreferences.sort
+      || next.order !== resolvedPreferences.order
+      || next.columnCount !== resolvedPreferences.columnCount) {
+      if (await onResort?.(next) && next.columnCount < resolvedPreferences.columnCount) {
+        // A keyboard user may already have moved to a different control.
+        if (focusColumn !== undefined && (document.activeElement === document.body
+          || headerRefs.current.get(focusColumn)?.contains(document.activeElement))) {
+          pendingHeaderFocus.current = focusColumn;
+        }
+        setAnnouncement(t("workspace.announcement.columnRemoved", {
+          column: resolvedPreferences.columnCount,
+        }));
+      }
+      return;
     }
     onPreferencesChange(next);
-    if (requiresRebuild) {
-      const onlyRowsChanged = next.rows !== resolvedPreferences.rows
-        && next.sort === resolvedPreferences.sort
-        && next.columnCount === resolvedPreferences.columnCount;
-      onWorkspaceChange(onlyRowsChanged
-        ? rebuildWorkspaceZoneRows(workspace, zone, poolGroups, next)
-        : rebuildWorkspaceZone(workspace, zone, pool, poolGroups, next));
+    if (next.rows !== resolvedPreferences.rows) {
+      onWorkspaceChange(rebuildWorkspaceZoneRows(workspace, zone, poolGroups, next));
     }
   };
 
   const removeColumn = (column: number) => {
     if (interactionLocked) return;
     if (resolvedPreferences.columnCount <= 2) return;
-    pendingHeaderFocus.current = column;
     const next = {
       ...resolvedPreferences,
       columnCount: resolvedPreferences.columnCount - 1,
     };
-    handlePreferencesChange(next);
+    void handlePreferencesChange(next, column);
   };
 
   const handleCardKeyDown = (
@@ -403,40 +583,47 @@ export function CardPoolBoard({
     card: WorkspaceCardEntryModel,
   ) => {
     if (interactionLocked) return;
-    const location = cardLocation(model, card.instanceId);
+    const location = cardLocation(visibleModel, card.instanceId);
     if (location === null) return;
-    const stack = model.columns[location.column].rows[location.row].cards;
+    const stack = visibleModel.columns[location.column].rows[location.row].cards;
     let focusTarget: WorkspaceCardEntryModel | null = null;
     let moveTarget: WorkspaceMoveTarget | null = null;
 
     if (event.ctrlKey && event.shiftKey) {
-      if (event.key === "ArrowDown" && zone === "deck") {
+      const destination = crossZoneDestination(poolSide, zone, event.key);
+      // A move across zones lands where the destination's grouping puts the copy.
+      if (destination !== null) {
         moveTarget = {
-          zone: "sideboard",
-          column: Math.min(location.column, oppositeModel.columnCount - 1),
-          beforeInstanceId: null,
-        };
-      } else if (event.key === "ArrowUp" && zone === "sideboard") {
-        moveTarget = {
-          zone: "deck",
-          column: Math.min(location.column, oppositeModel.columnCount - 1),
+          ...resolveWorkspaceArrangedDestination(workspace, pool, poolGroups, allPreferences, card.instanceId, destination),
           beforeInstanceId: null,
         };
       }
     } else if (event.ctrlKey) {
       if (event.key === "ArrowUp" && location.index > 0) {
-        moveTarget = { zone, column: location.column, beforeInstanceId: stack[location.index - 1].instanceId };
+        moveTarget = { zone, column: location.column, row: location.row, beforeInstanceId: stack[location.index - 1].instanceId };
       } else if (event.key === "ArrowDown" && location.index < stack.length - 1) {
+        const neighbour = stack[location.index + 1];
+        const full = model.columns[location.column].rows[location.row].cards;
+        const following = full[full.indexOf(neighbour) + 1];
         moveTarget = {
           zone,
           column: location.column,
-          beforeInstanceId: stack[location.index + 2]?.instanceId ?? null,
+          row: location.row,
+          beforeInstanceId: following?.instanceId ?? null,
+          append: following ? undefined : true,
         };
       } else if (event.key === "ArrowLeft" && location.column > 0) {
         moveTarget = { zone, column: location.column - 1, beforeInstanceId: null };
       } else if (event.key === "ArrowRight" && location.column < model.columnCount - 1) {
         moveTarget = { zone, column: location.column + 1, beforeInstanceId: null };
       }
+    } else if ((stripCardWidthPx !== undefined || gridColumns !== undefined)
+      && ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) {
+      // A strip or grid reads in order: the arrows step through its cards.
+      const cards = visibleModel.columns.flatMap((column) => column.rows.flatMap((row) => row.cards));
+      const index = cards.findIndex((entry) => entry.instanceId === card.instanceId);
+      if (event.key === "ArrowLeft") focusTarget = cards[index - 1] ?? null;
+      if (event.key === "ArrowRight") focusTarget = cards[index + 1] ?? null;
     } else {
       switch (event.key) {
         case "Enter":
@@ -445,19 +632,19 @@ export function CardPoolBoard({
           break;
         case "ArrowUp":
           focusTarget = stack[location.index - 1]
-            ?? (location.row === 1 ? crossRowCard(model, location, 0) : null);
+            ?? (location.row === 1 ? crossRowCard(visibleModel, location, 0) : null);
           break;
         case "ArrowDown":
           focusTarget = stack[location.index + 1]
             ?? (location.row === 0 && model.rowCount === 2
-              ? crossRowCard(model, location, 1)
+              ? crossRowCard(visibleModel, location, 1)
               : null);
           break;
         case "ArrowLeft":
-          focusTarget = horizontalCard(model, location, -1);
+          focusTarget = horizontalCard(visibleModel, location, -1);
           break;
         case "ArrowRight":
-          focusTarget = horizontalCard(model, location, 1);
+          focusTarget = horizontalCard(visibleModel, location, 1);
           break;
         case "Home":
           focusTarget = stack[0] ?? null;
@@ -473,7 +660,7 @@ export function CardPoolBoard({
 
     if (moveTarget !== null) {
       event.preventDefault();
-      dispatchMove(card, moveTarget);
+      dispatchMove(card, moveTarget, true);
     } else if (focusTarget !== null) {
       event.preventDefault();
       focusCard(focusTarget);
@@ -482,21 +669,25 @@ export function CardPoolBoard({
     }
   };
 
+  const hoverCard = (card: WorkspaceCardEntryModel | null) => {
+    setPreviewCard(card);
+    onCardHover?.(card === null ? null : { ...card.preview, printing: card.image.printing });
+  };
   const renderColumn = (column: WorkspaceBoardModel["columns"][number]) => (
     <CardPoolColumn
       key={column.key}
       column={column}
       sort={model.effectiveSort}
       showHeader={showHeaders}
-      canRemove={model.columnCount > 2}
+      canRemove={!arrangementPending && model.columnCount > 2}
       interactionLocked={interactionLocked}
       dragController={dragController}
       touchDragEnabled={touchDragEnabled}
       touchScrollEnabled={touchScrollEnabled}
       desktopCardAreaMinHeight={desktopCardAreaMinHeight}
       compactPhoneDraft={compactPhoneDraft}
-      draggedSourceInstanceId={draggedSourceInstanceId}
-      dragProjection={resolvedDragProjection}
+      liftedSource={liftedSource}
+      dropPlaceholder={dropPlaceholder}
       makeDragSource={makeDragSource}
       registerRoot={registerColumn?.(zone, column.column)}
       registerCard={(instanceId) => (element) => {
@@ -508,29 +699,126 @@ export function CardPoolBoard({
         else headerRefs.current.set(columnNumber, element);
       }}
       onRemoveColumn={removeColumn}
-      onCardHover={(card) => setPreviewCard(card)}
+      onCardHover={hoverCard}
       onCardActivate={activateCard}
       onCardKeyDown={handleCardKeyDown}
     />
   );
 
+  const stripCardMinHeight = stripCardWidthPx === undefined ? undefined : Math.round(stripCardWidthPx * 680 / 488);
+  /** One group of a strip (`cardWidth` wide cards in a line) or a grid (`gridColumns` cards to a line). */
+  const renderFlatColumn = (column: WorkspaceBoardModel["columns"][number], cardWidth: number | undefined) => {
+    const placeholderRow = dropPlaceholder?.column === column.column ? dropPlaceholder.row : null;
+    return (
+      <section
+        key={column.key}
+        ref={registerColumn?.(zone, column.column)}
+        data-board-column={column.column}
+        data-drop-state={column.drop.state}
+        aria-describedby={column.drop.active ? `${column.key}:drop-description` : undefined}
+        className={`flex select-none flex-col overflow-visible rounded-[8px] border border-hairline bg-black/28 caret-transparent ${cardWidth === undefined ? "min-w-0" : "shrink-0"}`}
+      >
+        {column.drop.active && (
+          <span id={`${column.key}:drop-description`} className="sr-only">
+            {t(column.drop.descriptionKey!)}
+          </span>
+        )}
+        {showHeaders && (
+          <CardPoolColumnHeader
+            column={column}
+            sort={model.effectiveSort}
+            strip
+            canRemove={!arrangementPending && model.columnCount > 2}
+            interactionLocked={interactionLocked}
+            registerHeader={(columnNumber) => (element) => {
+              if (element === null) headerRefs.current.delete(columnNumber);
+              else headerRefs.current.set(columnNumber, element);
+            }}
+            onRemoveColumn={removeColumn}
+          />
+        )}
+        <div
+          data-card-area
+          className={`flex ${cardWidth === undefined ? "flex-col" : ""} gap-2 ${density === "dense" ? "p-1.5" : "p-2"} ${column.rows.length === 1 && column.drop.active ? "draft-card-area-drop-active" : ""}`}
+        >
+          {column.rows.map((row) => (
+            <div
+              key={row.key}
+              data-board-row={row.row}
+              data-drop-state={row.drop.state}
+              className={`${cardWidth === undefined ? "grid min-w-0 flex-1" : "flex"} gap-1.5 ${column.rows.length === 2 && row.drop.active ? "draft-card-area-drop-active" : ""}`}
+              style={cardWidth === undefined
+                ? { gridTemplateColumns: `repeat(${gridColumns ?? 3}, minmax(0, 1fr))` }
+                : { minWidth: cardWidth, minHeight: stripCardMinHeight }}
+            >
+              {row.cards.map((card, stackIndex) => (
+                <div key={card.key} className={cardWidth === undefined ? "min-w-0" : "shrink-0"} style={{ width: cardWidth }}>
+                  <WorkspaceCard
+                    card={card}
+                    stackIndex={stackIndex}
+                    stackStyle={{}}
+                    registerCard={(element) => {
+                      if (element === null) cardRefs.current.delete(card.key);
+                      else cardRefs.current.set(card.key, element);
+                    }}
+                    onHover={hoverCard}
+                    onActivate={activateCard}
+                    onKeyDown={handleCardKeyDown}
+                    interactionLocked={interactionLocked}
+                    liftedPresentation={liftedSource?.instanceId === card.instanceId
+                      ? liftedSource.presentation
+                      : undefined}
+                    drag={dragController === undefined
+                      ? undefined
+                      : {
+                        controller: dragController,
+                        makeSource: makeDragSource,
+                        touchDragEnabled,
+                        touchScrollEnabled,
+                        touchScrollAxis: cardWidth === undefined ? "y" : "x",
+                      }}
+                  />
+                </div>
+              ))}
+              {placeholderRow === row.row && dropPlaceholder !== undefined && (
+                <div className={cardWidth === undefined ? "min-w-0" : "shrink-0"} style={{ width: cardWidth }}>
+                  <WorkspaceDropPlaceholder
+                    placeholder={dropPlaceholder}
+                    stackIndex={0}
+                    placementStyle={{}}
+                    registerElement={dragController?.registerDropPlaceholder}
+                  />
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      </section>
+    );
+  };
+
   return (
-    <div className={`${desktopCardAreaMinHeight ? "overflow-visible" : "overflow-clip"} rounded-card border border-hairline bg-black/18 text-fg shadow-[0_10px_26px_rgba(0,0,0,0.2)]`}>
+    <div ref={rootRef} {...arrangementFocus} className={`${cardAreaScroll
+      ? "flex min-h-0 flex-1 flex-col overflow-clip"
+      : desktopCardAreaMinHeight ? "overflow-visible" : "overflow-clip"} rounded-card border border-hairline bg-black/18 text-fg shadow-[0_10px_26px_rgba(0,0,0,0.2)]`}>
       <DraftWorkspaceToolbar
         heading={heading}
         deckTypeCounts={deckTypeCounts}
         deckControls={deckControls}
         trailingControls={trailingControls}
         preferences={resolvedPreferences}
+        arrangementPending={arrangementPending}
         capabilities={poolGroups.workspace_capabilities}
         minusRef={minusRef}
         onChange={handlePreferencesChange}
+        onResort={onResort}
         interactionLocked={interactionLocked}
         phoneMode={phoneToolbar}
         phoneLayoutDialog={phoneLayoutDialog}
+        layoutControls={layoutControls}
+        layoutControlsLabel={layoutControlsLabel}
         phonePortraitDeckToolbar={phonePortraitDeckToolbar}
         tabletMode={tabletMode}
-        responsiveDraftGrouping={responsiveDraftGrouping}
         compactPhoneDraft={compactPhoneDraft}
         compactDeckTypeCounts={compactDeckTypeCounts}
         builderTouchVisualToolbar={builderTouchVisualToolbar}
@@ -538,9 +826,14 @@ export function CardPoolBoard({
         visualColumnCapMax={visualColumnCapMax}
         onVisualColumnCapChange={onVisualColumnCapChange}
       />
+      {toolbarPanel}
       <div
         ref={registerBoard}
-        className={`${desktopCardAreaMinHeight ? "overflow-visible" : "overflow-x-hidden"} bg-black/12`}
+        className={`${stripCardWidthPx !== undefined
+          ? "thin-scrollbar overflow-x-auto overflow-y-hidden overscroll-x-contain"
+          : cardAreaScroll
+          ? "min-h-40 flex-1 overflow-x-auto overflow-y-auto overscroll-contain [contain:size]"
+          : desktopCardAreaMinHeight ? "overflow-visible" : scrollHeaders ? "overflow-x-auto" : "overflow-x-hidden"} bg-black/12`}
         data-drop-state={model.drop.state}
         aria-describedby={model.drop.active ? `${model.key}:drop-description` : undefined}
       >
@@ -553,10 +846,18 @@ export function CardPoolBoard({
           </span>
         )}
         <div className={desktopCardAreaMinHeight ? "overflow-x-auto" : undefined}>
-        {visualColumnCap === undefined ? (
+        {stripCardWidthPx !== undefined ? (
+          <div data-board-strip className={`flex w-max min-w-full gap-2 ${density === "dense" ? "p-2" : "p-3"}`}>
+            {visibleModel.columns.map((column) => renderFlatColumn(column, stripCardWidthPx))}
+          </div>
+        ) : gridColumns !== undefined ? (
+          <div data-board-grid className="flex flex-col gap-2 p-2">
+            {visibleModel.columns.filter((column) => column.count > 0).map((column) => renderFlatColumn(column, undefined))}
+          </div>
+        ) : visualColumnCap === undefined ? (
           <div className={model.rowCount === 2
-          ? `grid w-full grid-cols-[2rem_minmax(0,1fr)] grid-rows-[auto_auto_auto] ${compactPhoneDraft ? "gap-x-1 p-3" : "gap-x-2 p-6"}`
-          : `flex w-full ${compactPhoneDraft ? "gap-1 p-3" : "gap-2 p-6"}`
+          ? `grid w-full grid-cols-[2rem_minmax(0,1fr)] grid-rows-[auto_auto_auto] ${compactPhoneDraft ? "gap-x-1 p-3" : `gap-x-2 ${boardPadding}`}`
+          : `flex w-full ${compactPhoneDraft ? "gap-1 p-3" : `gap-2 ${boardPadding}`}`
           }>
           {model.rowCount === 2 && (
             <div
@@ -584,15 +885,15 @@ export function CardPoolBoard({
               : compactPhoneDraft ? "gap-y-1" : "gap-y-2"
             }`}
             style={{
-              gridTemplateColumns: `repeat(${model.columnCount}, minmax(0, 1fr))`,
+              gridTemplateColumns: `repeat(${model.columnCount}, ${columnTrack})`,
               ...(model.rowCount === 2 ? { gridTemplateRows: "subgrid" } : {}),
             }}
           >
-          {model.columns.map(renderColumn)}
+          {visibleModel.columns.map(renderColumn)}
           </div>
           </div>
         ) : (
-          <div data-board-columns className={`grid min-w-0 ${compactPhoneDraft ? "gap-y-1 p-3" : "gap-y-2 p-6"}`}>
+          <div data-board-columns className={`grid min-w-0 ${compactPhoneDraft ? "gap-y-1 p-3" : `gap-y-2 ${boardPadding}`}`}>
             {visualColumnGroups.map((columns, groupIndex) => (
               model.rowCount === 2 ? (
                 <div
@@ -620,7 +921,7 @@ export function CardPoolBoard({
                   <div
                     className={`col-start-2 row-start-1 row-span-3 grid min-w-0 grid-rows-subgrid ${compactPhoneDraft ? "gap-x-1" : "gap-x-2"}`}
                     style={{
-                      gridTemplateColumns: `repeat(${columns.length}, minmax(0, 1fr))`,
+                      gridTemplateColumns: `repeat(${columns.length}, ${columnTrack})`,
                       gridTemplateRows: "subgrid",
                     }}
                   >
@@ -632,7 +933,7 @@ export function CardPoolBoard({
                   key={columns[0]?.key ?? groupIndex}
                   data-board-column-group={groupIndex}
                   className={`grid min-w-0 ${compactPhoneDraft ? "gap-1" : "gap-2"}`}
-                  style={{ gridTemplateColumns: `repeat(${columns.length}, minmax(0, 1fr))` }}
+                  style={{ gridTemplateColumns: `repeat(${columns.length}, ${columnTrack})` }}
                 >
                   {columns.map(renderColumn)}
                 </div>

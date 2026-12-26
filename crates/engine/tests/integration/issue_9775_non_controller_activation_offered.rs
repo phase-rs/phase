@@ -9,6 +9,7 @@
 //! activating player.
 
 use engine::ai_support::{legal_actions, legal_actions_full};
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::ability::PlayerFilter;
 use engine::types::actions::GameAction;
@@ -84,7 +85,10 @@ fn oft_nabbed_goat_is_offered_to_its_controllers_opponent_and_resolves() {
     let goat_obj = &r.state().objects[&goat];
     assert_eq!(goat_obj.controller, P0, "P0 gains control of the Goat");
     assert_eq!(
-        goat_obj.counters.get(&CounterType::Minus1Minus1).copied(),
+        goat_obj
+            .counters(Reader::Outside)
+            .get(&CounterType::Minus1Minus1)
+            .copied(),
         Some(1),
         "the Goat gets a -1/-1 counter"
     );

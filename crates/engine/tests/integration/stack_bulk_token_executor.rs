@@ -9,6 +9,7 @@
 
 use engine::ai_support::AiDecisionContract;
 use engine::game::engine::{apply, apply_verified_ai_priority_pass};
+use engine::game::object_reads::Reader;
 use engine::game::perf_counters;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::zones::move_to_zone;
@@ -267,8 +268,8 @@ fn assert_equals_sequential(row: &str, bulk: &Drive, reference: &Drive) {
         presented_readings(&reference.events),
         "{row}: ordered occurrence readings differ"
     );
-    let bulk_state = serde_json::to_value(&bulk.state).expect("state serializes");
-    let reference_state = serde_json::to_value(&reference.state).expect("state serializes");
+    let bulk_state = crate::support::state_modulo_journal_ordinals(&bulk.state);
+    let reference_state = crate::support::state_modulo_journal_ordinals(&reference.state);
     let bulk_map = bulk_state.as_object().expect("state is an object");
     let reference_map = reference_state.as_object().expect("state is an object");
     let differing: BTreeSet<&String> = bulk_map
@@ -1107,8 +1108,8 @@ fn run_beside_a_completed_targeted_trigger() {
         let expected = BTreeMap::from([(
             (target_id, before.incarnation),
             vec![(
-                before.power.unwrap() + 1,
-                before.toughness.unwrap() + 1,
+                before.power(Reader::Outside).unwrap() + 1,
+                before.toughness(Reader::Outside).unwrap() + 1,
                 1,
                 1,
             )],
@@ -1117,12 +1118,12 @@ fn run_beside_a_completed_targeted_trigger() {
         assert_eq!(presented_readings(&reference.events), expected);
         assert_eq!(
             bulk.state.objects[&target_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&engine::types::counter::CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
             before
-                .counters
+                .counters(Reader::Outside)
                 .get(&engine::types::counter::CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0)
@@ -1210,6 +1211,59 @@ fn met_copy_instead_run_resolves_in_one_bulk_boundary() {
         assert_eq!(bulk.counters.bulk_entries, n as u64);
         assert_eq!(bulk.counters.batched_entries, n as u64);
     }
+}
+
+/// CR 117.5 + CR 704.3: each member boundary is a priority checkpoint, so a
+/// bulk run's journal carries every settle point the sequential run records,
+/// including those at the boundaries whose checkpoints the run elides. The
+/// Insect branch settles inside each member's resolution; the copy branch
+/// settles only at the checkpoint.
+#[test]
+fn bulk_run_journals_the_settle_points_of_its_elided_checkpoints() {
+    for lands in [0, 5] {
+        let s0 = landfall_board(lands, |s| scutes(s, RUN));
+        assert_eq!(s0.stack.len(), RUN, "reach guard: {RUN} Scute triggers");
+        let reference = sequential(s0.clone());
+        let bulk = resolve_all(s0);
+        assert_eq!(
+            bulk.counters.bulk_entries, RUN as u64,
+            "reach guard ({lands} lands): every entry resolves in bulk"
+        );
+        assert_eq!(
+            bulk.counters.passes, 3,
+            "reach guard ({lands} lands): P0's Resolve All pass, then one bulk \
+             boundary of {RUN} members (member 1's checkpoint and the caller's)"
+        );
+        assert_eq!(
+            crate::support::state_modulo_journal_ordinals(&bulk.state)["resolved_rules_journal"]
+                ["settles"],
+            crate::support::state_modulo_journal_ordinals(&reference.state)
+                ["resolved_rules_journal"]["settles"],
+            "{lands} lands"
+        );
+    }
+}
+
+/// The take-equals-hand comparison drops only prompt-transition entries: a differing
+/// action-scoped entry keeps two states unequal.
+#[test]
+fn a_differing_action_scoped_entry_keeps_the_states_unequal() {
+    let s0 = landfall_board(0, |s| scutes(s, RUN));
+    let (bulk, _) = parity("A1", s0);
+    let mut wire = serde_json::to_value(&bulk.state).expect("state serializes");
+    let tapped = wire["resolved_rules_journal"]["entries"]
+        .as_array_mut()
+        .expect("journal entries")
+        .iter_mut()
+        .find_map(|entry| entry["command"].get_mut("TokenCreation"))
+        .map(|command| &mut command["resulting_tapped"])
+        .expect("reach guard: the run journals a TokenCreation");
+    *tapped = serde_json::Value::Bool(!tapped.as_bool().expect("a bool"));
+    let edited: GameState = serde_json::from_value(wire).expect("the edited state decodes");
+    assert_ne!(
+        crate::support::state_modulo_journal_ordinals(&edited),
+        crate::support::state_modulo_journal_ordinals(&bulk.state)
+    );
 }
 
 /// L-FIX-C: a copy-branch token reaches its member's checkpoint unlayered,

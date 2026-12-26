@@ -23,6 +23,7 @@
 //! the observers as they were immediately before the loss (`triggers.rs`,
 //! `departure_event_looks_back`). "The admission arm" below names that path.
 
+use engine::game::object_reads::Reader;
 use std::collections::HashMap;
 
 use engine::game::effects::attach::attach_to_player;
@@ -104,13 +105,13 @@ fn stage_spite(runner: &mut GameRunner, id: ObjectId, count: u32) {
         .objects
         .get_mut(&id)
         .expect("curse object must exist")
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(spite(), count);
 }
 
 fn live_spite(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&spite())
         .copied()
         .unwrap_or(0)

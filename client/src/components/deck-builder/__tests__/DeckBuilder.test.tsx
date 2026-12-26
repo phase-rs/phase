@@ -2396,14 +2396,14 @@ describe("DeckBuilder", () => {
       const nameInput = await mount("Commander");
       const release = await saveAndContinueToDeckB(user);
 
-      const upgradedButton = await screen.findByRole("button", { name: /Upgraded/ });
-      upgradedButton.focus();
+      const clashButton = await screen.findByRole("button", { name: "3 Clash" });
+      clashButton.focus();
       await user.keyboard("{Enter}");
 
       await release();
       expect(screen.getByRole("dialog", { name: "Unsaved changes" })).toBeInTheDocument();
       expect(nameInput).toHaveValue("Deck A");
-      expect(await screen.findByRole("button", { name: /Upgraded/ })).toHaveAttribute("aria-pressed", "true");
+      expect(await screen.findByRole("button", { name: "3 Clash" })).toHaveAttribute("aria-pressed", "true");
       const stored = storedA();
       expect(stored.main).toEqual([{ name: "Alpha", count: 1 }]);
       expect(stored.bracket).toBeUndefined();
@@ -2460,7 +2460,7 @@ describe("DeckBuilder", () => {
     it("choosing another bracket marks the deck unsaved", async () => {
       const user = userEvent.setup();
       await mount("Commander");
-      await user.click(await screen.findByRole("button", { name: /Upgraded/ }));
+      await user.click(await screen.findByRole("button", { name: "3 Clash" }));
       await expectLeavePrompts(user, true);
     });
 
@@ -2487,7 +2487,7 @@ describe("DeckBuilder", () => {
       render(<StatefulFormatBuilder initialFormat="Standard" />);
       await waitFor(() => expect(screen.getByRole("button", { name: "Format" })).toHaveTextContent("Commander"));
       await waitFor(() =>
-        expect(screen.getByRole("button", { name: /Upgraded/ })).toHaveAttribute("aria-pressed", "true"),
+        expect(screen.getByRole("button", { name: "3 Clash" })).toHaveAttribute("aria-pressed", "true"),
       );
       await expectLeavePrompts(user, false);
     });

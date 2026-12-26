@@ -117,6 +117,7 @@
 //! share one harness rather than a cluster of near-duplicate helpers.
 
 use engine::game::game_object::BackFaceData;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P1};
 use engine::game::zones::create_object;
 use engine::parser::oracle::parse_oracle_text;
@@ -1090,7 +1091,7 @@ fn a_transform_after_a_non_revealing_instruction_is_unaffected() {
     assert_reach_guards(&runner, probe, drove, 0, "Probe Back Face");
     assert_eq!(
         runner.state().objects[&probe]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&1),
         "positive reach guard: the chain's first instruction must have run"

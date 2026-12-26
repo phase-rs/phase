@@ -19,6 +19,7 @@
 
 use engine::game::ability_utils::{build_resolved_from_def, build_resolved_from_def_with_targets};
 use engine::game::effects::resolve_ability_chain;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{AbilityCondition, Effect, TargetRef};
@@ -168,7 +169,7 @@ fn wick_otherwise_attaches_as_token_else_ability() {
                 .objects
                 .get(&existing_snail)
                 .and_then(|o| o
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&engine::types::counter::CounterType::Plus1Plus1))
                 .copied()
                 .unwrap_or(0),
@@ -296,7 +297,10 @@ fn royal_treatment_creates_role_token_attached_to_target() {
     engine::game::layers::evaluate_layers(runner.state_mut());
     let buffed = &runner.state().objects[&target];
     assert_eq!(
-        (buffed.power, buffed.toughness),
+        (
+            buffed.power(Reader::Outside),
+            buffed.toughness(Reader::Outside)
+        ),
         (Some(3), Some(3)),
         "Royal Role must grant the enchanted creature +1/+1 (2/2 -> 3/3)"
     );
@@ -473,8 +477,8 @@ fn become_brutes_for_each_target_role_is_honestly_deferred() {
 // §22 — Bre of Clan Stoutarm (SHIPPED). The spell-MV-vs-dynamic-life-gained
 // gate "if the spell's mana value is less than or equal to the amount of life
 // you gained this turn" is now re-homed onto the cast clause as a
-// `QuantityCheck` condition (`ObjectManaValue { Target } <= LifeGainedThisTurn
-// { Controller }`), which in turn routes "Otherwise, put it into your hand" to
+// `QuantityCheck` condition (`ObjectManaValue { Target } <= LifeGained
+// { ThisTurn(Controller) }`), which in turn routes "Otherwise, put it into your hand" to
 // the cast's `else_ability` (`ChangeZone -> Hand`) instead of an Unimplemented
 // fallback. Runtime coverage: `bre_of_clan_stoutarm_endstep.rs`.
 #[test]
@@ -497,7 +501,7 @@ fn bre_otherwise_mv_vs_life_gate_parses_to_conditional_cast() {
         "exile-until + cast must parse:\n{dbg}"
     );
     assert!(
-        dbg.contains("ObjectManaValue") && dbg.contains("LifeGainedThisTurn"),
+        dbg.contains("ObjectManaValue") && dbg.contains("LifeGained") && dbg.contains("ThisTurn"),
         "cast clause must carry the MV<=life-gained gate:\n{dbg}"
     );
     assert!(

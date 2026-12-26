@@ -18,6 +18,7 @@
 //! are real printed cards from the integration fixture.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
@@ -119,7 +120,7 @@ fn has_subtype(state: &GameState, id: ObjectId, subtype: &str) -> bool {
 
 fn flood_counters(state: &GameState, id: ObjectId) -> u32 {
     state.objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Generic("flood".to_owned()))
         .copied()
         .unwrap_or(0)
@@ -185,8 +186,8 @@ fn flood_of_mars_turns_a_target_creature_into_a_copy() {
     // CR 707.2: the target takes The Flood of Mars's copiable values.
     let copy = &state.objects[&bears];
     assert_eq!(copy.name, "The Flood of Mars");
-    assert_eq!(copy.power, Some(3));
-    assert_eq!(copy.toughness, Some(3));
+    assert_eq!(copy.power(Reader::Outside), Some(3));
+    assert_eq!(copy.toughness(Reader::Outside), Some(3));
     assert_eq!(subtypes(state, bears), ["Alien", "Zombie", "Horror"]);
     assert_eq!(copy.card_types.core_types, [CoreType::Creature]);
     assert!(

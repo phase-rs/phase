@@ -150,6 +150,20 @@ beforeEach(() => {
 describe("engine worker local checkpoints", () => {
   const context = { installation: "epoch", position: "position", scope: "scope", gameNumber: 2, turnNumber: 4, resumable: true };
 
+  it("rejects malformed checkpoints before returning trusted bytes", async () => {
+    const scope = installWorkerScope();
+    await loadWorker(scope);
+    for (const [id, json] of ["{", "{}", '{"state":{}}'].entries()) {
+      wasm.captureCheckpoint.mockReturnValueOnce({ kind: "captured", context, json });
+      await dispatch(scope, { type: "captureLocalCheckpoint", id, expectedPosition: context.position });
+      expect(scope.postMessage).toHaveBeenLastCalledWith({ type: "error", id, message: expect.any(String) });
+    }
+    const valid = { kind: "captured", context, json: '{"state":{"waiting_for":{"type":"Priority"}}}' };
+    wasm.captureCheckpoint.mockReturnValueOnce(valid);
+    await dispatch(scope, { type: "captureLocalCheckpoint", id: 3, expectedPosition: context.position });
+    expect(scope.postMessage).toHaveBeenLastCalledWith({ type: "result", id: 3, data: valid });
+  });
+
   it("clears only a matching local installation and keeps the original reset RPC", async () => {
     const scope = installWorkerScope();
     await loadWorker(scope);
@@ -199,7 +213,7 @@ describe("engine worker local checkpoints", () => {
     });
   });
 
-  it.each(["changed", "cleared", "already matches", "frozen", "refused"] as const)("resumes with %s saved preferences", async (scenario) => {
+  it.each(["changed", "cleared", "already matches", "offer open", "refused"] as const)("resumes with %s saved preferences", async (scenario) => {
     const scope = installWorkerScope();
     await loadWorker(scope);
     const viewerId = 1;
@@ -208,7 +222,7 @@ describe("engine worker local checkpoints", () => {
     const preferences = clearing
       ? { priorityPassingMode: "Standard", phaseStops: [] }
       : { priorityPassingMode: "FullControl", phaseStops: stops };
-    const changesPreferences = scenario === "changed" || clearing;
+    const changesPreferences = scenario === "changed" || scenario === "offer open" || clearing;
     const writes = changesPreferences || scenario === "refused";
     const restored = { ...context, installation: "restored" };
     const after = changesPreferences ? { ...restored, position: "advanced" } : restored;
@@ -224,8 +238,8 @@ describe("engine worker local checkpoints", () => {
         phase_stops: { [viewerId]: currentStops } },
       derived: {},
     });
-    const legalResult = scenario === "frozen"
-      ? { actions: [], viewerInteraction: { waitingForKind: { preferencesFrozen: true } } }
+    const legalResult = scenario === "offer open"
+      ? { actions: [], viewerInteraction: { waitingForKind: { simultaneous: null, terminal: false, code: "shortcut" } } }
       : { actions: [] };
     const captured = { kind: "captured", context: after, json: '{"state":{"turn_number":4}}' };
     wasm.localPosition.mockImplementationOnce(() => { throw "NOT_INITIALIZED: no state"; })

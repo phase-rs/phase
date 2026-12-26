@@ -26,6 +26,7 @@
 //! registration or resolution regression would have been invisible. These tests
 //! drive the real declare-attackers → trigger → resolution pipeline.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
@@ -43,11 +44,15 @@ use super::support::shared_card_db;
 
 /// Derived power of an object (counters and layers applied), read off live state.
 fn power_of(runner: &GameRunner, id: ObjectId) -> i32 {
-    runner.state().objects[&id].power.unwrap_or(0)
+    runner.state().objects[&id]
+        .power(Reader::Outside)
+        .unwrap_or(0)
 }
 
 fn toughness_of(runner: &GameRunner, id: ObjectId) -> i32 {
-    runner.state().objects[&id].toughness.unwrap_or(0)
+    runner.state().objects[&id]
+        .toughness(Reader::Outside)
+        .unwrap_or(0)
 }
 
 /// Creatures P0 controls on the battlefield — used to count the created tokens.
@@ -312,13 +317,13 @@ fn soldiers_choose_separate_destinations_and_complete_entry_with_counters_and_tr
 
     let first = choose_token_destination(&mut runner, player, &[player, walker]);
     assert_eq!(
-        runner.state().objects[&first].counters[&CounterType::Plus1Plus1],
+        runner.state().objects[&first].counters(Reader::Outside)[&CounterType::Plus1Plus1],
         1
     );
     let second = choose_token_destination(&mut runner, walker, &[player, walker]);
     assert_ne!(first, second);
     assert_eq!(
-        runner.state().objects[&second].counters[&CounterType::Plus1Plus1],
+        runner.state().objects[&second].counters(Reader::Outside)[&CounterType::Plus1Plus1],
         1
     );
 
@@ -368,7 +373,10 @@ fn soldiers_choose_separate_destinations_and_complete_entry_with_counters_and_tr
         assert_eq!(soldier.name, "Soldier");
         assert_eq!(soldier.zone, Zone::Battlefield);
         assert_eq!(
-            (soldier.power, soldier.toughness),
+            (
+                soldier.power(Reader::Outside),
+                soldier.toughness(Reader::Outside)
+            ),
             (Some(3), Some(2)),
             "Renata adds a counter to the 1/1 and battle cry gives it +1/+0"
         );
@@ -419,7 +427,7 @@ fn bess_triggers_once_for_soldiers_choosing_separate_destinations() {
     ));
     // CR 603.2c: both Soldiers satisfy the same "one or more" occurrence.
     assert_eq!(
-        runner.state().objects[&bess].counters[&CounterType::Plus1Plus1],
+        runner.state().objects[&bess].counters(Reader::Outside)[&CounterType::Plus1Plus1],
         1
     );
     assert_eq!(bess_triggers, 1);
@@ -489,7 +497,7 @@ fn bess_triggers_once_when_a_defender_concedes_between_soldier_choices() {
     ));
     // CR 603.2c: Bess observes both Soldiers in a single occurrence.
     assert_eq!(
-        runner.state().objects[&bess].counters[&CounterType::Plus1Plus1],
+        runner.state().objects[&bess].counters(Reader::Outside)[&CounterType::Plus1Plus1],
         1
     );
 }
@@ -508,20 +516,20 @@ fn tokens_created_before_battle_cry_resolves_are_pumped() {
         );
         assert_eq!(
             (
-                runner.state().objects[token].power,
-                runner.state().objects[token].toughness
+                runner.state().objects[token].power(Reader::Outside),
+                runner.state().objects[token].toughness(Reader::Outside)
             ),
             (Some(2), Some(1)),
             "battle cry resolving after the tokens exist must pump each to 2/1"
         );
     }
     assert_eq!(
-        runner.state().objects[&ally].power,
+        runner.state().objects[&ally].power(Reader::Outside),
         Some(3),
         "the declared co-attacker is pumped in either order"
     );
     assert_eq!(
-        runner.state().objects[&hero].power,
+        runner.state().objects[&hero].power(Reader::Outside),
         Some(3),
         "battle cry never pumps its own source"
     );
@@ -541,20 +549,20 @@ fn tokens_created_after_battle_cry_resolves_are_not_pumped() {
         );
         assert_eq!(
             (
-                runner.state().objects[token].power,
-                runner.state().objects[token].toughness
+                runner.state().objects[token].power(Reader::Outside),
+                runner.state().objects[token].toughness(Reader::Outside)
             ),
             (Some(1), Some(1)),
             "battle cry resolving before the tokens exist must leave them 1/1"
         );
     }
     assert_eq!(
-        runner.state().objects[&ally].power,
+        runner.state().objects[&ally].power(Reader::Outside),
         Some(3),
         "the declared co-attacker is pumped in either order"
     );
     assert_eq!(
-        runner.state().objects[&hero].power,
+        runner.state().objects[&hero].power(Reader::Outside),
         Some(3),
         "battle cry never pumps its own source"
     );

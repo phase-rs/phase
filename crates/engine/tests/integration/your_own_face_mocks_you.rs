@@ -19,6 +19,7 @@
 
 use engine::database::synthesis::synthesize_archenemy;
 use engine::game::deck_loading::create_scheme_deck_card;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::parser::parse_oracle_text;
@@ -224,7 +225,10 @@ fn your_own_face_mocks_you_one_copy_one_scarecrow() {
         .filter_map(|id| runner.state().objects.get(id))
         .find(|obj| obj.controller == P0 && obj.name == "Scarecrow")
         .expect("the Scarecrow must be on the battlefield");
-    assert_eq!((crow.power, crow.toughness), (Some(4), Some(4)));
+    assert_eq!(
+        (crow.power(Reader::Outside), crow.toughness(Reader::Outside)),
+        (Some(4), Some(4))
+    );
     assert!(
         runner.state().stack.is_empty()
             && matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),

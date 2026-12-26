@@ -263,8 +263,8 @@ describe("PlayerHud designations", () => {
   });
 
   // CR 732.2a: the `∞` HUD badge is driven ONLY by the engine projection
-  // `derived.unbounded_families` — the FE derives neither which axes are unbounded, nor the
-  // family they group into, nor whether a collapse is coming.
+  // `derived.unbounded_families` — the FE derives neither which axes are unbounded nor the
+  // family they group into.
   describe("Unbounded resources (∞)", () => {
     it("renders an ∞ badge for the local player's engine-attributed family", () => {
       act(() => {
@@ -272,7 +272,7 @@ describe("PlayerHud designations", () => {
           gameState: buildGameState({
             derived: {
               unbounded_families: [
-                { player: 0, family: "tokens", state: { type: "Unscheduled" } },
+                { player: 0, family: "tokens" },
               ],
             },
           }),
@@ -300,7 +300,7 @@ describe("PlayerHud designations", () => {
           gameState: buildGameState({
             derived: {
               unbounded_families: [
-                { player: 1, family: "tokens", state: { type: "Unscheduled" } },
+                { player: 1, family: "tokens" },
               ],
             },
           }),
@@ -375,7 +375,7 @@ describe("PlayerHud designations", () => {
         useGameStore.setState({
           gameState: withPool({
             unbounded_resources: [],
-            unbounded_families: [{ player: 0, family: "mana", state: { type: "Unscheduled" } }],
+            unbounded_families: [{ player: 0, family: "mana" }],
           }),
         });
       });

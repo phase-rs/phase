@@ -268,7 +268,7 @@ pub(crate) fn resolve_with_face_policy(
         return Ok(());
     }
 
-    state.waiting_for = WaitingFor::CastOffer {
+    state.set_waiting_for(WaitingFor::CastOffer {
         player: controller,
         kind: CastOfferKind::FreeCastWindow {
             candidates,
@@ -280,7 +280,7 @@ pub(crate) fn resolve_with_face_policy(
             member_pool,
             enters_with_modifications,
         },
-    };
+    });
 
     Ok(())
 }

@@ -1,6 +1,7 @@
 //! Issue #3311 — Manifest dread must allow manifesting a noncreature land
 //! (Undercity Sewers) face down as a 2/2 creature.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::ability::{
     AbilityDefinition, AbilityKind, Effect, EffectScope, ReplacementDefinition, TapStateChange,
@@ -77,8 +78,8 @@ fn manifest_dread_can_manifest_land_face_down_on_battlefield() {
     let obj = runner.state().objects.get(&sewers).expect("sewers object");
     assert_eq!(obj.zone, Zone::Battlefield);
     assert!(obj.face_down);
-    assert_eq!(obj.power, Some(2));
-    assert_eq!(obj.toughness, Some(2));
+    assert_eq!(obj.power(Reader::Outside), Some(2));
+    assert_eq!(obj.toughness(Reader::Outside), Some(2));
     assert_eq!(
         runner.state().objects[&other].zone,
         Zone::Graveyard,

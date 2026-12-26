@@ -36,8 +36,8 @@ fn add_vivi(state: &mut GameState, power: i32) -> ObjectId {
     );
     let obj = state.objects.get_mut(&id).unwrap();
     obj.card_types.core_types.push(CoreType::Creature);
-    obj.power = Some(power);
-    obj.toughness = Some(2);
+    obj.set_power(Some(power));
+    obj.set_toughness(Some(2));
     obj.summoning_sick = false;
     Arc::make_mut(&mut obj.abilities).push(
         AbilityDefinition::new(

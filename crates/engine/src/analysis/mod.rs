@@ -31,11 +31,15 @@
 //!   `CandidateCycle`s; `game::play_trace` carries their members' plays and the
 //!   recorded-period confirmer decides.
 
+// Loop measurement answers no game rule's greatest or least.
+#![allow(clippy::disallowed_methods)]
+
 pub mod ability_graph;
 pub mod decision_template;
 pub mod deck_signals;
 pub mod headroom;
 pub mod loop_check;
+pub mod repetition_delta;
 pub mod resource;
 #[cfg(any(test, feature = "test-support"))]
 pub mod sim;
@@ -56,7 +60,8 @@ pub use ability_graph::{
 pub use ability_graph::{pair_audit_report, PairAuditReport, COMBO_AUDIT_BLIND_SPOT};
 #[cfg(any(test, feature = "combo-verify"))]
 pub use corpus::{
-    corpus_len, drive_row, row, ComboRow, DeferralBucket, ResourceFamily, RowReport, RowStatus,
+    corpus_len, drive_row, row, ComboRow, Deferral, Driven, Expect, NotReached, ResourceFamily,
+    RowReport, RowStatus,
 };
 pub use decision_template::{
     predictability_gate, resolve, ConcreteDecision, ConcreteTarget, DecisionSlot, DecisionSource,

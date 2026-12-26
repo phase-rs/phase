@@ -1,6 +1,7 @@
 use engine::ai_support::legal_actions_full;
 use engine::game::casting::can_cast_object_now;
 use engine::game::keywords::has_keyword;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::card_type::{CoreType, Supertype};
@@ -74,7 +75,7 @@ fn land_mana_row(runner: &GameRunner, land: ObjectId, index: usize) -> Option<Ga
     grouped.into_values().flatten().find(|action| {
         matches!(
             action,
-            GameAction::TapLandForMana { selection }
+            GameAction::TapLandForMana { selection, .. }
                 if selection.source.object_id == land && selection.ability_index == Some(index)
         )
     })
@@ -174,7 +175,10 @@ fn uthros_pays_for_djinn_after_stationing_and_explicit_activation() {
         .unwrap();
     runner.advance_until_stack_empty();
     assert_priority(&runner);
-    assert_eq!(runner.state().objects[&land].counters[&charge()], 12);
+    assert_eq!(
+        runner.state().objects[&land].counters(Reader::Outside)[&charge()],
+        12
+    );
     assert!(runner.state().objects[&contributor].tapped);
     // The automatic planner requires independent funding for a counted mana
     // ability's mana cost. Explicitly spend the floating blue on Uthros.
@@ -327,9 +331,18 @@ fn kavaron_requires_threshold_and_buffs_the_robot_it_creates() {
     assert!(robot.card_types.core_types.contains(&CoreType::Artifact));
     assert!(robot.card_types.core_types.contains(&CoreType::Creature));
     assert!(robot.card_types.subtypes.iter().any(|name| name == "Robot"));
-    assert_eq!((robot.base_power, robot.base_toughness), (Some(2), Some(2)));
+    assert_eq!(
+        (
+            robot.copiable_base_power(Reader::Outside),
+            robot.copiable_base_toughness(Reader::Outside)
+        ),
+        (Some(2), Some(2))
+    );
     for obj in [robot, &state.objects[&creature]] {
-        assert_eq!((obj.power, obj.toughness), (Some(3), Some(2)));
+        assert_eq!(
+            (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+            (Some(3), Some(2))
+        );
         assert!(has_keyword(obj, &Keyword::Haste));
     }
     assert!(state.objects[&land].tapped);
@@ -485,7 +498,10 @@ fn seriema_continuation_grants_indestructible_only_to_other_tapped_legendary_cre
             .unwrap();
         runner.advance_until_stack_empty();
         assert_priority(&runner);
-        assert_eq!(runner.state().objects[&ship].counters[&charge()], counters);
+        assert_eq!(
+            runner.state().objects[&ship].counters(Reader::Outside)[&charge()],
+            counters
+        );
         assert_eq!(
             runner.state().objects[&ship]
                 .card_types

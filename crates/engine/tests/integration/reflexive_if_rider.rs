@@ -18,6 +18,7 @@
 //! battlefield; present-tense ("is attacking") reads live state.
 
 use engine::game::combat::{AttackerInfo, CombatState};
+use engine::game::object_reads::Reader;
 use engine::game::scenario::GameScenario;
 use engine::types::ability::{EffectKind, TargetRef};
 use engine::types::counter::CounterType;
@@ -57,7 +58,11 @@ fn plus_counters(
     state
         .objects
         .get(&object)
-        .and_then(|o| o.counters.get(&CounterType::Plus1Plus1).copied())
+        .and_then(|o| {
+            o.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+        })
         .unwrap_or(0)
 }
 

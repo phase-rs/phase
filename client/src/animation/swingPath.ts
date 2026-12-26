@@ -127,13 +127,46 @@ function curveSlope(keys: readonly HermiteKey[], t: number): number {
   return 0;
 }
 
+/** The deepest point of the wind-up: how far back from the target the card draws
+ *  (a fraction of the line, as `s`), and when. */
+export function windUpPeak(band: SwingShape): { s: number; atMs: number } {
+  const [at, value] = (band.heavy ? STRIKE_HEAVY : STRIKE_QUICK)[1];
+  return { s: value, atMs: at * band.flightMs };
+}
+
+/**
+ * Where a box of `halfW` by `halfH` (a point, when omitted) first touches `target`
+ * on its way from `from` to the target's middle. A box that already touches it stays put.
+ */
+export function touchPoint(
+  from: { x: number; y: number },
+  target: DOMRectReadOnly,
+  halfW = 0,
+  halfH = 0,
+): { x: number; y: number } {
+  const dx = target.x + target.width / 2 - from.x;
+  const dy = target.y + target.height / 2 - from.y;
+  // The share of the line at which the two overlap on one axis; they touch once they do on both.
+  const overlapAt = (distance: number, reach: number) => (distance === 0 ? 0 : 1 - reach / Math.abs(distance));
+  const s = Math.max(0, overlapAt(dx, target.width / 2 + halfW), overlapAt(dy, target.height / 2 + halfH));
+  return { x: from.x + dx * s, y: from.y + dy * s };
+}
+
+/** Position sampled on one side of contact for the drawn pitch. */
+function positionAt(time: number, band: SwingShape): number {
+  if (time <= 0 || time >= band.flightMs + band.returnMs) return 0;
+  return time < band.flightMs
+    ? curve(band.heavy ? STRIKE_HEAVY : STRIKE_QUICK, time / band.flightMs)
+    : curve(RETURN, (time - band.flightMs) / band.returnMs);
+}
+
 /**
  * The swing's pose `t` base milliseconds after it starts. The card rests
  * before the start and after the whole swing; at contact `s` is exactly 1 and
  * the two halves meet without a jump in position or raise. Pitch flips at
  * contact, where the lunge becomes the return.
  */
-export function swingPoseAt(t: number, band: SwingShape): SwingPose {
+export function swingPoseAt(t: number, band: SwingShape, sampledPitch = false): SwingPose {
   const totalMs = band.flightMs + band.returnMs;
   if (t <= 0 || t >= totalMs) return { s: 0, lift: 0, pitch: 0, roll: 0, squash: 0 };
 
@@ -145,7 +178,11 @@ export function swingPoseAt(t: number, band: SwingShape): SwingPose {
 
   // Speed along the line scales the pitch, as in the mock-up: `s` per 100 ms,
   // deepened by the arc, so a heavier strike leans further into its travel.
-  const speed = (curveSlope(keys, phase) / phaseMs) * 100;
+  const a = outbound ? Math.max(0, t - 8) : t;
+  const z = outbound ? t : t + 8;
+  const speed = sampledPitch
+    ? (positionAt(z, band) - positionAt(a, band)) / (z - a) * 100
+    : (curveSlope(keys, phase) / phaseMs) * 100;
   const pitch = Math.min(24, Math.max(-14, speed * 22)) * (0.5 + band.arc / 2);
 
   const sinceContactMs = t - band.flightMs;

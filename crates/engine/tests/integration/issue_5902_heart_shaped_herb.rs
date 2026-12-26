@@ -76,10 +76,10 @@ fn heart_shaped_herb_prevents_one_from_opponent_sources_not_own_and_never_deplet
         obj.card_types.core_types = vec![CoreType::Artifact];
         obj.card_types.subtypes = vec![];
         obj.base_card_types = obj.card_types.clone();
-        obj.power = None;
-        obj.toughness = None;
-        obj.base_power = None;
-        obj.base_toughness = None;
+        obj.set_power(None);
+        obj.set_toughness(None);
+        obj.set_copiable_base_power(None);
+        obj.set_copiable_base_toughness(None);
     }
 
     // CR 615.1a + CR 702.64: the shield installs as a continuous

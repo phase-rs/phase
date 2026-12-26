@@ -20,21 +20,28 @@
 
 use std::collections::BTreeSet;
 
+use engine::game::mana_abilities::is_mana_ability;
+use engine::game::object_reads::Reader;
 use engine::game::perf_counters::{self, CastUndoRecordCounters};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
-use engine::types::ability::TargetRef;
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::ability::{AbilityCost, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
+use engine::types::counter::CounterType;
+use engine::types::events::GameEvent;
 use engine::types::game_state::{
-    CastPaymentMode, CastingVariant, GameState, PersistedGameState, StackEntry, StackEntryKind,
-    WaitingFor,
+    CastPaymentMode, CastingVariant, GameState, ManaChoice, PersistedGameState, StackEntry,
+    StackEntryKind, WaitingFor,
 };
 use engine::types::identifiers::{CardId, ObjectId};
 use engine::types::mana::{
-    ManaColor, ManaCost, ManaCostShard, ManaSourceOutput, ManaSourcePenalty, ManaType,
+    ManaColor, ManaCost, ManaCostShard, ManaSourceOutput, ManaSourcePenalty, ManaType, ManaUnit,
 };
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
+
+use crate::support::shared_card_db;
 
 /// Bitter Triumph, verbatim Oracle text (Scryfall).
 const BITTER_TRIUMPH: &str = "As an additional cost to cast this spell, discard a card or pay 3 life.\nDestroy target creature or planeswalker.";
@@ -208,7 +215,13 @@ fn tap_land(runner: &mut GameRunner, land: ObjectId) -> CastUndoRecordCounters {
             .into_iter()
             .find(|selection| selection.source.object_id == land)
             .expect("the land offers its mana");
-    act_counted(runner, GameAction::TapLandForMana { selection })
+    act_counted(
+        runner,
+        GameAction::TapLandForMana {
+            selection,
+            payment_mode: CastPaymentMode::Auto,
+        },
+    )
 }
 
 struct TriumphBoard {
@@ -745,13 +758,13 @@ fn tap_offered(
         .find(|action| {
             matches!(
                 action,
-                GameAction::TapLandForMana { selection }
+                GameAction::TapLandForMana { selection, .. }
                     if selection.output == ManaSourceOutput::Concrete(mana)
             )
         })
         .cloned()
         .unwrap_or_else(|| panic!("{source:?} is offered as a {mana:?} source"));
-    let GameAction::TapLandForMana { selection } = &action else {
+    let GameAction::TapLandForMana { selection, .. } = &action else {
         unreachable!("the offered action is a land tap");
     };
     let penalty = selection.penalty;
@@ -1002,4 +1015,388 @@ fn untapping_before_a_convoke_payment_leaves_the_land_out_of_the_inverse() {
     assert!(!untap_cost_mutations);
     assert_recorded(convoke, "TapForConvoke");
     assert!(convoke_cost_mutations);
+}
+
+/// Serialized key of the activation descriptor (`GameState::activation_reversal`).
+const ACTIVATION_REVERSAL: &str = "activation_reversal";
+
+/// Kopala, Warden of Waves, verbatim Oracle text (Scryfall).
+const KOPALA: &str = "Spells your opponents cast that target a Merfolk you control cost {2} more to cast.\nAbilities your opponents activate that target a Merfolk you control cost {2} more to activate.";
+
+/// Both undo descriptors, taken out of the serialized state, and every counter event stored
+/// anywhere in the rest of it, whole and in one fixed order.
+struct UndoView {
+    spell: Option<serde_json::Value>,
+    activation: Option<serde_json::Value>,
+    stored: Vec<serde_json::Value>,
+}
+
+fn collect_counter_events(value: &serde_json::Value, found: &mut Vec<serde_json::Value>) {
+    match value {
+        serde_json::Value::Array(items) => {
+            for item in items {
+                collect_counter_events(item, found);
+            }
+        }
+        serde_json::Value::Object(fields) => {
+            let kind = fields.get("type").and_then(serde_json::Value::as_str);
+            if matches!(kind, Some("CounterAdded" | "CounterRemoved")) {
+                found.push(value.clone());
+            } else {
+                for field in fields.values() {
+                    collect_counter_events(field, found);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn undo_view(state: &GameState) -> UndoView {
+    let mut value = serde_json::to_value(state).expect("the game state serializes");
+    let fields = value.as_object_mut().expect("the state is an object");
+    let spell = fields.remove(REVERSAL);
+    let activation = fields.remove(ACTIVATION_REVERSAL);
+    let mut stored = Vec::new();
+    collect_counter_events(&value, &mut stored);
+    stored.sort_by_key(ToString::to_string);
+    UndoView {
+        spell,
+        activation,
+        stored,
+    }
+}
+
+impl UndoView {
+    fn assert_no_descriptor(&self, step: &str) {
+        assert!(self.spell.is_none(), "{step}: no open cast");
+        assert!(self.activation.is_none(), "{step}: no open activation");
+    }
+
+    /// How many events of `kind` are stored. Each is about `id` and names the permanent `id` is.
+    fn stored_on(&self, runner: &GameRunner, kind: &str, id: ObjectId) -> usize {
+        let number = runner.state().objects[&id].incarnation;
+        let events: Vec<_> = self.stored.iter().filter(|e| e["type"] == kind).collect();
+        for event in &events {
+            assert_eq!(event["data"]["object_id"], id.0, "{event}");
+            assert_eq!(
+                event["data"]["battlefield_incarnation"], number,
+                "a stored {kind} names its permanent: {event}"
+            );
+        }
+        events.len()
+    }
+}
+
+fn assert_has_edits(descriptor: Option<&serde_json::Value>, step: &str) {
+    let descriptor = descriptor.unwrap_or_else(|| panic!("{step}: the descriptor is stored"));
+    assert!(
+        !edit_paths(&descriptor["undo"], "undo").is_empty(),
+        "{step}: the descriptor has edits"
+    );
+}
+
+fn counter_removals(events: &[GameEvent], id: ObjectId) -> usize {
+    events
+        .iter()
+        .filter(
+            |event| matches!(event, GameEvent::CounterRemoved { object_id, count: 1, .. } if *object_id == id),
+        )
+        .count()
+}
+
+fn counters(runner: &GameRunner, id: ObjectId, kind: &CounterType) -> u32 {
+    runner.state().objects[&id]
+        .counters(Reader::Outside)
+        .get(kind)
+        .copied()
+        .unwrap_or(0)
+}
+
+/// P0's All Will Be One, Cloudsculpt Armorer and Grizzly Bears against P1's Serra Angel, with
+/// Cloudshift and Battlegrowth in hand, their mana, and cards to seek.
+struct StoredEventBoard {
+    scenario: GameScenario,
+    bears: ObjectId,
+    angel: ObjectId,
+    cloudshift: ObjectId,
+    growth: ObjectId,
+}
+
+fn stored_event_board() -> StoredEventBoard {
+    let db = shared_card_db().expect("the card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P0, "All Will Be One", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Cloudsculpt Armorer", Zone::Battlefield, db);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let angel = scenario.add_real_card(P1, "Serra Angel", Zone::Battlefield, db);
+    let cloudshift = scenario.add_real_card(P0, "Cloudshift", Zone::Hand, db);
+    let growth = scenario.add_real_card(P0, "Battlegrowth", Zone::Hand, db);
+    for _ in 0..4 {
+        scenario.add_real_card(P0, "Grizzly Bears", Zone::Library, db);
+    }
+    scenario.with_mana_pool(
+        P0,
+        [ManaType::White, ManaType::Green]
+            .map(|color| ManaUnit::new(color, ObjectId(0), false, vec![]))
+            .into(),
+    );
+    StoredEventBoard {
+        scenario,
+        bears,
+        angel,
+        cloudshift,
+        growth,
+    }
+}
+
+/// Blinks the Bears, so their number is no other permanent's, then resolves Battlegrowth on them
+/// and stops at P0's priority with All Will Be One's trigger on the stack, so the state already
+/// stores a `CounterAdded`. `other` is the permanent the test takes counters from. Returns the
+/// stored counter events and the priority P0 has.
+fn store_a_counter_event(
+    runner: &mut GameRunner,
+    (cloudshift, growth): (ObjectId, ObjectId),
+    bears: ObjectId,
+    other: ObjectId,
+) -> (Vec<serde_json::Value>, WaitingFor) {
+    runner.cast(cloudshift).target_object(bears).resolve();
+    let number = |id: ObjectId| runner.state().objects[&id].incarnation;
+    assert_ne!(number(bears), number(other), "a swapped number would show");
+    runner.cast(growth).target_object(bears).commit();
+    for _ in 0..10 {
+        let action = match &runner.state().waiting_for {
+            WaitingFor::TriggerTargetSelection { .. } => GameAction::ChooseTarget {
+                target: Some(TargetRef::Player(P1)),
+            },
+            WaitingFor::Priority { .. }
+                if runner.state().objects[&growth].zone == Zone::Graveyard =>
+            {
+                break
+            }
+            _ => GameAction::PassPriority,
+        };
+        runner.act(action).expect("Battlegrowth resolves");
+    }
+    let state = runner.state();
+    assert!(matches!(
+        state.waiting_for,
+        WaitingFor::Priority { player } if player == P0
+    ));
+    assert_eq!(state.stack.len(), 1, "All Will Be One's trigger");
+    let view = undo_view(state);
+    view.assert_no_descriptor("before");
+    let added = view.stored_on(runner, "CounterAdded", bears);
+    assert!(added > 0, "reach: a stored counter event");
+    assert_eq!(view.stored.len(), added, "no removal is stored yet");
+    (view.stored, state.waiting_for.clone())
+}
+
+/// CR 733.1: Bitter Triumph's 3 life opens the recorded inverse, and two Pentad Prism activations
+/// then remove counters inside its mana payment. Taking the life first is this engine's order, which
+/// the test relies on; CR 601.2g has mana abilities activated before costs are paid. While the cast
+/// is open the live state holds those removals beside the descriptor. The descriptor is gone at the
+/// next priority, and canceling instead puts the life, the counters and the spell back.
+#[test]
+fn a_cast_that_removes_counters_ends_its_descriptor_at_the_next_priority() {
+    let _reference = engine::game::CastUndoReferenceCheck::enable();
+    let db = shared_card_db().expect("the card fixture");
+    let charge = CounterType::Generic("charge".to_string());
+    let StoredEventBoard {
+        mut scenario,
+        bears,
+        angel,
+        cloudshift,
+        growth,
+    } = stored_event_board();
+    let prism = scenario.add_real_card(P0, "Pentad Prism", Zone::Battlefield, db);
+    scenario.with_counter(prism, charge.clone(), 2);
+    let triumph = scenario.add_real_card(P0, "Bitter Triumph", Zone::Hand, db);
+    // Another card, so the discard is a real alternative.
+    scenario.add_real_card(P0, "Forest", Zone::Hand, db);
+    // The offer check doesn't count Pentad Prism's mana, so two Swamps make the cast legal.
+    for _ in 0..2 {
+        scenario.add_real_card(P0, "Swamp", Zone::Battlefield, db);
+    }
+    let mut runner = scenario.build();
+    let (before, priority) = store_a_counter_event(&mut runner, (cloudshift, growth), bears, prism);
+
+    cast_manually(&mut runner, triumph);
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(angel)),
+        })
+        .expect("Serra Angel is a legal target");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::OptionalCostChoice { .. }
+    ));
+    runner
+        .act(GameAction::DecideOptionalCost { index: 1 })
+        .expect("pay 3 life");
+    assert_eq!(runner.life(P0), 17);
+
+    let ability_index = runner.state().objects[&prism]
+        .abilities
+        .iter()
+        .position(is_mana_ability)
+        .expect("Pentad Prism's mana ability");
+    let mut removals = 0;
+    for left in [1, 0] {
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::ManaPayment { .. }
+        ));
+        let mut events = runner
+            .act(GameAction::ActivateAbility {
+                source_id: prism,
+                ability_index,
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("Pentad Prism pays")
+            .events;
+        events.extend(
+            runner
+                .act(GameAction::ChooseManaColor {
+                    choice: ManaChoice::SingleColor(ManaType::Black),
+                    count: 1,
+                })
+                .expect("choose black")
+                .events,
+        );
+        assert_eq!(counter_removals(&events, prism), 1);
+        assert_eq!(counters(&runner, prism, &charge), left);
+        let open = undo_view(runner.state());
+        assert_has_edits(open.spell.as_ref(), "the open cast");
+        assert!(open.stored_on(&runner, "CounterAdded", bears) > 0);
+        let stored = open.stored_on(&runner, "CounterRemoved", prism);
+        assert!(
+            stored > removals,
+            "the live state holds the new removal: {stored} after {removals}"
+        );
+        removals = stored;
+    }
+
+    let mut canceled = GameRunner::from_state(runner.state().clone());
+    canceled
+        .act(GameAction::CancelCast)
+        .expect("the cast can be canceled");
+    assert_eq!(canceled.life(P0), 20);
+    assert_eq!(counters(&canceled, prism, &charge), 2);
+    assert_eq!(canceled.state().objects[&triumph].zone, Zone::Hand);
+    assert_eq!(canceled.state().waiting_for, priority);
+    let after_cancel = undo_view(canceled.state());
+    after_cancel.assert_no_descriptor("after the cancel");
+    assert_eq!(
+        after_cancel.stored, before,
+        "the removals are undone and the older event is unchanged"
+    );
+
+    runner
+        .act(GameAction::PassPriority)
+        .expect("finish the payment");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    assert_eq!(runner.state().objects[&triumph].zone, Zone::Stack);
+    let finished = undo_view(runner.state());
+    finished.assert_no_descriptor("the next priority");
+    assert!(
+        finished.stored_on(&runner, "CounterRemoved", prism) > 0,
+        "the removals are still stored"
+    );
+}
+
+/// CR 602.2b + CR 733.1: Kopala makes Triskelion's cost depend on its target, so the activation is
+/// open at the target choice, over a state that stores an older `CounterAdded`. Choosing Serra
+/// Angel locks the cost and removes the counter, and the descriptor is gone when that action
+/// returns.
+#[test]
+fn an_activation_that_removes_a_counter_ends_its_descriptor_with_that_action() {
+    let db = shared_card_db().expect("the card fixture");
+    let StoredEventBoard {
+        mut scenario,
+        bears,
+        angel,
+        cloudshift,
+        growth,
+    } = stored_event_board();
+    let triskelion = scenario.add_real_card(P0, "Triskelion", Zone::Battlefield, db);
+    scenario.with_counter(triskelion, CounterType::Plus1Plus1, 3);
+    scenario
+        .add_creature_from_oracle(P1, "Kopala, Warden of Waves", 2, 2, KOPALA)
+        .with_subtypes(vec!["Merfolk", "Wizard"]);
+    let mut runner = scenario.build();
+    let (before, priority) =
+        store_a_counter_event(&mut runner, (cloudshift, growth), bears, triskelion);
+    let stack: Vec<_> = runner.state().stack.iter().map(|entry| entry.id).collect();
+    let full = counters(&runner, triskelion, &CounterType::Plus1Plus1);
+
+    let ability_index = runner.state().objects[&triskelion]
+        .abilities
+        .iter()
+        .position(|ability| matches!(ability.cost, Some(AbilityCost::RemoveCounter { .. })))
+        .expect("Triskelion's ability");
+    let announced = runner
+        .act(GameAction::ActivateAbility {
+            source_id: triskelion,
+            ability_index,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate Triskelion");
+    assert_eq!(counter_removals(&announced.events, triskelion), 0);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::TargetSelection { .. }
+    ));
+    let open = undo_view(runner.state());
+    assert!(open.spell.is_none());
+    assert_has_edits(open.activation.as_ref(), "the open activation");
+    assert_eq!(open.stored, before, "the older counter event is stored");
+    assert!(open.stored_on(&runner, "CounterAdded", bears) > 0);
+
+    let mut canceled = GameRunner::from_state(runner.state().clone());
+    canceled
+        .act(GameAction::CancelCast)
+        .expect("the activation can be canceled");
+    assert_eq!(
+        counters(&canceled, triskelion, &CounterType::Plus1Plus1),
+        full
+    );
+    assert_eq!(
+        canceled.state().waiting_for,
+        priority,
+        "the target prompt is gone and P0 has priority again"
+    );
+    let state = canceled.state();
+    assert!(state.pending_cast.is_none());
+    assert!(state.stack.iter().map(|entry| entry.id).eq(stack));
+    let after_cancel = undo_view(state);
+    after_cancel.assert_no_descriptor("after the cancel");
+    assert_eq!(
+        after_cancel.stored, before,
+        "the older counter event is unchanged"
+    );
+
+    let locked = runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(angel)),
+        })
+        .expect("Serra Angel is a legal target");
+    assert_eq!(counter_removals(&locked.events, triskelion), 1);
+    assert_eq!(
+        counters(&runner, triskelion, &CounterType::Plus1Plus1),
+        full - 1
+    );
+    let view = undo_view(runner.state());
+    view.assert_no_descriptor("the action that locks the cost");
+    assert!(
+        view.stored_on(&runner, "CounterRemoved", triskelion) > 0,
+        "reach: the new removal is stored"
+    );
+
+    runner.act(GameAction::PassPriority).expect("pass priority");
+    undo_view(runner.state()).assert_no_descriptor("the next action");
 }

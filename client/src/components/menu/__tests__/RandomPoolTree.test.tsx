@@ -142,7 +142,7 @@ describe("RandomPoolTree", () => {
     const user = userEvent.setup();
     render(<RandomPoolTree pool="human" items={ITEMS} showBracketFilter />);
     await user.click(screen.getByRole("button", { name: /Your random pool/ }));
-    const chip = screen.getByRole("button", { name: /2 Core/ });
+    const chip = screen.getByRole("button", { name: /2 Battlecruiser/ });
     expect(chip).toHaveAttribute("aria-pressed", "false");
     await user.click(chip);
     expect(chip).toHaveAttribute("aria-pressed", "true");
@@ -153,6 +153,6 @@ describe("RandomPoolTree", () => {
     const user = userEvent.setup();
     render(<RandomPoolTree pool="ai" items={ITEMS} />);
     await user.click(screen.getByRole("button", { name: /AI random pool/ }));
-    expect(screen.queryByRole("button", { name: /2 Core/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /2 Battlecruiser/ })).not.toBeInTheDocument();
   });
 });

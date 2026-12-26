@@ -22,6 +22,11 @@ interface MenuShellProps {
   compactTopPadding?: boolean;
   /** Allow a responsive embedded pane to consume the shell's available height. */
   fillEmbeddedHeight?: boolean;
+  /** With `fillEmbeddedHeight`, how content taller than the shell behaves:
+   *  `contain` holds the column at the shell's height for panes that scroll
+   *  inside themselves; `grow` lets the column grow with its content, so a
+   *  scrolling scene reaches the content and the column's bottom padding. */
+  embeddedOverflow?: "contain" | "grow";
 }
 
 export function MenuShell({
@@ -35,6 +40,7 @@ export function MenuShell({
   contentWidthClass,
   compactTopPadding = false,
   fillEmbeddedHeight = false,
+  embeddedOverflow = "contain",
 }: MenuShellProps) {
   // Inside the modern shell every pane reads left-aligned and top-anchored, the
   // way the design-system handoff embeds them (Scene's `embedded ? flex-start :
@@ -42,6 +48,11 @@ export function MenuShell({
   // the shell forces the left-aligned, full-width presentation regardless.
   const embedded = useInShell();
   const embeddedHeightFill = embedded && fillEmbeddedHeight;
+  // A growing column keeps its content-based minimum height instead of being
+  // pinned to the shell's height.
+  const fill = embeddedOverflow === "grow"
+    ? { column: "flex-1", boundary: "flex-1 flex flex-col" }
+    : { column: "h-full min-h-0 flex-1", boundary: "min-h-0 flex-1 flex flex-col" };
   const centered = layout === "stacked" && !embedded;
   // Match the home dashboard exactly: a single centered container the content
   // fills, so header and content share a left edge AND the whole block stays
@@ -58,7 +69,7 @@ export function MenuShell({
       className={[
         "relative z-10 mx-auto flex w-full flex-col justify-start",
         widthClass,
-        embeddedHeightFill ? "h-full min-h-0 flex-1" : "",
+        embeddedHeightFill ? fill.column : "",
         embedded
           ? compactTopPadding
             ? "px-6 pb-9 pt-1 lg:px-9"
@@ -73,7 +84,7 @@ export function MenuShell({
             : layout === "stacked"
               ? "flex flex-col items-start gap-8"
               : "grid items-start gap-8 lg:grid-cols-[minmax(0,0.84fr)_minmax(0,1.16fr)]",
-          embeddedHeightFill ? "min-h-0 flex-1 flex flex-col" : "",
+          embeddedHeightFill ? fill.boundary : "",
         ].filter(Boolean).join(" ")}
       >
         {hasHeader && (
@@ -119,7 +130,7 @@ export function MenuShell({
         <section
           className={[
             centered ? "flex w-full max-w-5xl justify-center" : "w-full",
-            embeddedHeightFill ? "min-h-0 flex-1 flex flex-col" : "",
+            embeddedHeightFill ? fill.boundary : "",
           ].filter(Boolean).join(" ")}
         >
           {children}

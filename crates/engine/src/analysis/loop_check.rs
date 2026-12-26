@@ -189,14 +189,22 @@ pub struct LoopCertificate {
     /// untapped" seed), as `board_delta` measures it between the cycle's two boards; empty
     /// when the battlefield recurred exactly. NOT a `ResourceAxis` — concrete permanents.
     pub residual_board_delta: BoardDelta,
-    /// CR 732.2a: the measured resource signature of ONE repetition, published only by a
-    /// producer that bounded the repetitions (the threshold authority's offer, or the counting
-    /// replay's).
-    /// `None` for every other offer, and for every save written before this field existed
-    /// — in which case a drive falls back to the recurrence disjunct. `skip_serializing_if`
-    /// omits it when `None`.
+    /// CR 732.2a: the measured resource signature of ONE repetition, its scope saying whether a
+    /// producer bounded the count with it ([`PeriodSignature::bounding`]).
+    /// `None` for a multiplying period, a draw whose replay drew a random outcome, and every save
+    /// written before this field existed — in which case a drive falls back to the recurrence
+    /// disjunct. `skip_serializing_if` omits it when `None`.
+    ///
+    /// [`PeriodSignature::bounding`]: crate::analysis::resource::PeriodSignature::bounding
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub per_cycle: Option<crate::analysis::resource::PeriodSignature>,
+    /// CR 732.2a: the objects one repetition names, by offer-frame identity; empty for a producer
+    /// that states none and for every save written before this field existed.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::analysis::resource::PeriodObjects::is_empty"
+    )]
+    pub period_objects: crate::analysis::resource::PeriodObjects,
 }
 
 impl LoopCertificate {
@@ -222,13 +230,16 @@ impl LoopCertificate {
 /// CR 732.2a: the fixed count an offer states its take performs, where declaring it is an answer
 /// the proposer can give — `None` for an offer whose `Fixed` suggestion is no such statement.
 ///
-/// Two offers state one. A BOUNDED offer
+/// Three offers state one. A BOUNDED offer
 /// ([`is_bounded`](crate::analysis::decision_template::ShortcutDecisionSchema::is_bounded))
 /// measured a CR 704 threshold, and its suggestion is the count its take drives. A LETHAL DRAIN STATED AT A
 /// FIXED COUNT — an offer whose certificate classifies a CR 704.5a / CR 704.5c drain but names no
 /// winner, because the crossing lies past what one take can drive — states the repetitions that
 /// do fit as its count, and that count is its whole promise: it measured no threshold, which is
 /// why the schema's `measured_repetition_bound` stays empty, and it crosses nothing.
+/// A DRAW OFFER NAMING A COUNT — an offer naming no winner whose certificate classifies no win —
+/// states the take it names, which stops where a card it shows its proposer or an outcome it
+/// draws leaves the rest unpredictable (CR 732.2a).
 /// The rules threshold and the offered count are separate answers, and this reads only the
 /// second.
 ///
@@ -246,7 +257,26 @@ pub fn offered_fixed_count(
         certificate.win_kind,
         Some(WinKind::LethalDamage | WinKind::PoisonLoss)
     );
-    (schema.is_bounded() || (predicted_winner.is_none() && lethal_drain)).then_some(count)
+    let draw = certificate.win_kind.is_none();
+    (schema.is_bounded() || (predicted_winner.is_none() && (lethal_drain || draw))).then_some(count)
+}
+
+/// CR 732.2a: whether an offer can take no positive count and proves no predictable outcome —
+/// unmeasured headroom, no signature a producer bounded the count with, no confirmed period, and
+/// a fixed count.
+pub(crate) fn offer_proves_no_count(
+    schema: &crate::analysis::decision_template::ShortcutDecisionSchema,
+    certificate: &LoopCertificate,
+    period: &crate::game::period_confirm::ConfirmedPeriod,
+) -> bool {
+    schema.headroom == crate::analysis::decision_template::RepresentableHeadroom::Unmeasured
+        && certificate
+            .per_cycle
+            .as_ref()
+            .and_then(crate::analysis::resource::PeriodSignature::bounding)
+            .is_none()
+        && period.is_empty()
+        && schema.iteration_count != IterationCount::WithoutEnd
 }
 
 /// CR 732.2a: whether a counted take of an offer performs, or why none does.
@@ -366,9 +396,9 @@ pub struct ShortcutProposal {
     /// OVERWRITES it, because the last named place is the ending point and its namer is who
     /// then has priority; an `Accept` neither sets nor clears it, because an `Accept` names no
     /// place. Two consumers read it, and naming both here is why neither restates the rule:
-    /// `game::engine`'s ending-seat authority, and its fixed materializer's route answer — a
-    /// captured object-growth period a responder shortened is PERFORMED rather than elided,
-    /// because the elision's licence is an unbounded advance that a shortening declines.
+    /// `game::engine`'s ending-seat authority, and its fixed materializer's display write — a
+    /// take a responder shortened writes no `∞` mark, because a shortening declines the
+    /// unbounded advance (CR 732.2b).
     ///
     /// A seat identity is public board state, so this carries no redaction seam of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -558,8 +588,9 @@ pub fn detect_loop(
         // residual and an exact recurrence's residual is empty.
         residual_board_delta: crate::analysis::resource::board_delta(cycle_start, cycle_end),
         // CR 732.2a: `detect_loop` states no CR 704 repetition bound, so it publishes no
-        // per-period signature either. Only the bounded-cycle offer does.
+        // per-period signature either.
         per_cycle: None,
+        period_objects: Default::default(),
     })
 }
 
@@ -895,6 +926,7 @@ mod tests {
     use super::*;
     use crate::analysis::resource::{CounterClass, ObjectClass, ResourceVector};
     use crate::game::game_object::GameObject;
+    use crate::game::object_reads::Reader;
     use crate::types::card_type::CoreType;
     use crate::types::identifiers::{CardId, ObjectId};
     use crate::types::mana::{ManaType, ManaUnit};
@@ -1101,7 +1133,7 @@ mod tests {
         let end = start.clone();
 
         let delta = ResourceVector {
-            tokens_created: 1,
+            tokens_created: std::collections::BTreeMap::from([(pid(0), 1)]),
             ..Default::default()
         };
 
@@ -1166,7 +1198,7 @@ mod tests {
         end.objects
             .get_mut(&grown)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(crate::types::counter::CounterType::Plus1Plus1, 1); // ...non-inert
 
         let mut delta = ResourceVector::default();
@@ -1241,7 +1273,7 @@ mod tests {
 
         let mut delta = ResourceVector::default();
         delta.mana[1] = -1; // net spent 1 blue
-        delta.tokens_created = 1; // ...to make a token
+        delta.tokens_created.insert(pid(0), 1); // ...to make a token
 
         assert!(
             detect_loop(&start, &end, &delta, pid(0), false).is_none(),
@@ -1326,6 +1358,7 @@ mod tests {
             mandatory: true,
             residual_board_delta: BoardDelta::default(),
             per_cycle: None,
+            period_objects: Default::default(),
         };
         assert!(cert.covers(&[ResourceAxis::DamageDealt(pid(1))]));
         assert!(cert.covers(&[
@@ -2234,7 +2267,7 @@ mod tests {
 
         // gates 2+3 pass on tokens_created ⇒ gate 1 is the sole determinant.
         let delta = ResourceVector {
-            tokens_created: 1,
+            tokens_created: std::collections::BTreeMap::from([(pid(0), 1)]),
             ..Default::default()
         };
 

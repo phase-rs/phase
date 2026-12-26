@@ -3,8 +3,8 @@
 //! Weak, Yamabushi's Storm, Underworld Fires, Gallifrey Falls and Draconic
 //! Intervention.
 //!
-//! CR 608.2c: "a creature dealt damage this way" names the set the preceding
-//! damage instruction published, so the rider installs its one-shot, end-of-turn
+//! CR 608.2c: "a creature dealt damage this way" names the preceding damage
+//! instruction's actual recipients, so the rider installs its one-shot, end-of-turn
 //! replacement (CR 614.1a, CR 514.2) on every object that was actually dealt
 //! damage, whether or not that damage was lethal (the Anger of the Gods ruling:
 //! "After being dealt damage, if they would die for any reason that turn, they'll
@@ -16,30 +16,44 @@
 //! into the graveyard at 0 loyalty rather than exiled. Underworld Fires' "a
 //! permanent dealt damage this way" has no such restriction.
 //!
-//! The single-target sibling (Pillar of Flame, Demonfire, ...) installs its rider
-//! even when no damage was dealt: that is the separate phase-rs/phase#10965 and is
-//! not covered here. Only its creature-noun gate is (Touch of the Void on a
-//! planeswalker).
+//! Targeted "dealt damage this way" riders likewise follow the actual recipients,
+//! not the announced target (phase-rs/phase#10965). Prevention can leave no
+//! recipient, and redirection can change or split the recipients.
 //!
 //! Flame Sweep covers mass damage that spares the caster's flyers.
 
+use engine::database::card_db::CardDatabase;
+use engine::database::synthesis::synthesize_planechase;
+use engine::game::combat::AttackTarget;
+use engine::game::game_object::{AttachTarget, ObjectIncarnationRefExt};
+use engine::game::object_reads::Reader;
+use engine::game::planechase::{active_plane, PlanarDieFace};
+use engine::game::printed_cards::apply_card_face_to_object;
 use engine::game::scenario::{CastOutcome, GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::game::zones::move_to_zone;
-use engine::types::ability::TargetRef;
+use engine::game::zones::{create_object, move_to_zone};
+use engine::types::ability::{Effect, ResolvedAbility, TargetRef};
 use engine::types::actions::GameAction;
-use engine::types::card_type::CoreType;
+use engine::types::card::CardFace;
+use engine::types::card_type::{CardType, CoreType};
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
-use engine::types::game_state::{CastingVariant, CastingVariantFace, StackEntryKind, WaitingFor};
-use engine::types::identifiers::ObjectId;
+use engine::types::format::FormatConfig;
+use engine::types::game_state::{
+    CastingVariant, CastingVariantFace, GameRng, GameState, ReplacementChoiceKind, StackEntryKind,
+    WaitingFor,
+};
+use engine::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef};
 use engine::types::keywords::{Keyword, ProtectionTarget};
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::replacements::ReplacementEvent;
+use engine::types::resolution::ResolutionFrame;
 use engine::types::zones::Zone;
 
-use crate::support::shared_card_db;
+use serde_json::Value;
+
+use crate::support::{restore, save, shared_card_db};
 
 // Verbatim Oracle text (MTGJSON 5.3.0+20261116).
 const ANGER: &str = "Anger of the Gods deals 3 damage to each creature. If a creature dealt damage this way would die this turn, exile it instead.";
@@ -48,6 +62,12 @@ const YAMABUSHIS_STORM: &str = "Yamabushi's Storm deals 1 damage to each creatur
 const UNDERWORLD_FIRES: &str = "Underworld Fires deals 1 damage to each creature and each planeswalker. If a permanent dealt damage this way would die this turn, exile it instead.";
 const TOUCH_OF_THE_VOID: &str = "Devoid (This card has no color.)\nTouch of the Void deals 3 damage to any target. If a creature dealt damage this way would die this turn, exile it instead.";
 const LILIANA_OF_THE_VEIL: &str = "[+1]: Each player discards a card.\n[−2]: Target player sacrifices a creature.\n[−6]: Separate all permanents target player controls into two piles. That player sacrifices all permanents in the pile of their choice.";
+
+// Verbatim Oracle text (Scryfall); these four cards are parser-backed here.
+const PILLAR_OF_FLAME: &str = "Pillar of Flame deals 2 damage to any target. If a creature dealt damage this way would die this turn, exile it instead.";
+const RED_SUNS_ZENITH: &str = "Red Sun's Zenith deals X damage to any target. If a creature dealt damage this way would die this turn, exile it instead. Shuffle Red Sun's Zenith into its owner's library.";
+const YAMABUSHIS_FLAME: &str = "Yamabushi's Flame deals 3 damage to any target. If a creature dealt damage this way would die this turn, exile it instead.";
+const LAKE_SILENCIO: &str = "Still Point in Time — All spells have split second. (As long as a spell with split second is on the stack, players can't cast spells or activate abilities that aren't mana abilities.)\nWhenever chaos ensues, Lake Silencio deals 6 damage to target creature an opponent controls. If a creature dealt damage this way would die this turn, exile it instead.";
 
 fn pool(mana: &[ManaType]) -> Vec<ManaUnit> {
     mana.iter()
@@ -219,7 +239,10 @@ fn anger_exiles_each_lethally_damaged_creature() {
     }
     outcome.assert_zone(&[opposing, own], Zone::Exile);
     assert_eq!(outcome.state().objects[&bystander].zone, Zone::Battlefield);
-    assert_eq!(outcome.state().objects[&bystander].damage_marked, 3);
+    assert_eq!(
+        outcome.state().objects[&bystander].damage_marked(Reader::Outside),
+        3
+    );
     assert!(matches!(
         outcome.final_waiting_for(),
         WaitingFor::Priority { .. }
@@ -283,7 +306,12 @@ fn die_exile_rider_exiles_for_each_printed_mass_damage_spell() {
         );
         let survivor = &board.runner.state().objects[&board.survivor];
         assert_eq!(survivor.zone, Zone::Battlefield, "{}", spell.name);
-        assert_eq!(survivor.damage_marked, spell.damage, "{}", spell.name);
+        assert_eq!(
+            survivor.damage_marked(Reader::Outside),
+            spell.damage,
+            "{}",
+            spell.name
+        );
     }
 }
 
@@ -345,7 +373,10 @@ fn a_creature_not_dealt_damage_is_not_exiled() {
         Zone::Exile,
         "reach-guard: the unprotected creature was dealt damage and exiled"
     );
-    assert_eq!(runner.state().objects[&protected].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&protected].damage_marked(Reader::Outside),
+        0
+    );
     assert_eq!(runner.state().objects[&protected].zone, Zone::Battlefield);
 
     add_mana(
@@ -525,7 +556,7 @@ fn the_die_exile_replacement_expires_at_cleanup() {
     runner.cast(card).resolve();
     for survivor in [same_turn, next_turn] {
         assert_eq!(
-            runner.state().objects[&survivor].damage_marked,
+            runner.state().objects[&survivor].damage_marked(Reader::Outside),
             3,
             "reach-guard: Anger damaged {survivor:?} without killing it"
         );
@@ -559,7 +590,10 @@ fn the_die_exile_replacement_expires_at_cleanup() {
         runner.state().turn_number > ending_turn,
         "the End-step passes must cross the real cleanup boundary"
     );
-    assert_eq!(runner.state().objects[&next_turn].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&next_turn].damage_marked(Reader::Outside),
+        0
+    );
 
     runner.advance_to_phase(Phase::PreCombatMain);
     if !matches!(
@@ -617,13 +651,16 @@ fn draconic_intervention_exiles_lethal_non_dragons_and_itself() {
     // Reach-guard for X (independent of the die-exile rider): the toughness-5
     // creature was dealt exactly the exiled card's mana value.
     assert_eq!(
-        outcome.state().objects[&sturdy].damage_marked,
+        outcome.state().objects[&sturdy].damage_marked(Reader::Outside),
         3,
         "X must equal the exiled card's mana value (3)"
     );
     assert_eq!(outcome.state().objects[&sturdy].zone, Zone::Battlefield);
     // The Dragon is not a legal recipient of "each non-Dragon creature".
-    assert_eq!(outcome.state().objects[&dragon].damage_marked, 0);
+    assert_eq!(
+        outcome.state().objects[&dragon].damage_marked(Reader::Outside),
+        0
+    );
     assert_eq!(outcome.state().objects[&dragon].zone, Zone::Battlefield);
     outcome.assert_zone(&[lethal], Zone::Exile);
     outcome.assert_zone(&[murder], Zone::Exile);
@@ -719,7 +756,7 @@ fn gallifrey_falls_left_half_exiles_lethal_creatures() {
     let outcome = commit.resolve();
 
     assert_eq!(
-        outcome.state().objects[&board.sturdy].damage_marked,
+        outcome.state().objects[&board.sturdy].damage_marked(Reader::Outside),
         4,
         "reach-guard: the left half dealt 4 damage to the toughness-5 creature"
     );
@@ -780,14 +817,18 @@ fn fused_gallifrey_falls_deals_damage_then_phases_out_targeted_creature() {
     assert_eq!(targeted.zone, Zone::Battlefield);
     assert!(targeted.is_phased_out(), "No More phased it out");
     assert_eq!(
-        targeted.damage_marked, 4,
+        targeted.damage_marked(Reader::Outside),
+        4,
         "dealt 4 damage first, even with toughness 2"
     );
     // The untargeted creatures of toughness 2 are exiled by the rider that the
     // left half's chain installed, although No More's targets sit in the same
     // merged chain.
     outcome.assert_zone(&[board.lethal_opposing, board.lethal_own], Zone::Exile);
-    assert_eq!(outcome.state().objects[&board.sturdy].damage_marked, 4);
+    assert_eq!(
+        outcome.state().objects[&board.sturdy].damage_marked(Reader::Outside),
+        4
+    );
     assert_eq!(outcome.state().players[0].mana_pool.total(), 0);
     assert!(matches!(
         outcome.final_waiting_for(),
@@ -861,8 +902,13 @@ fn anger_of_the_gods_redirected_damage_does_not_exile_a_planeswalker() {
     // Reach-guard for the fixture: the real planeswalker starts at 3 loyalty (counters
     // and field), so Anger's redirected 3 damage is exactly lethal to her (CR 120.3c).
     let starting = &board.runner.state().objects[&liliana];
-    assert_eq!(starting.loyalty, Some(3));
-    assert_eq!(starting.counters.get(&CounterType::Loyalty), Some(&3));
+    assert_eq!(starting.loyalty(Reader::Outside), Some(3));
+    assert_eq!(
+        starting
+            .counters(Reader::Outside)
+            .get(&CounterType::Loyalty),
+        Some(&3)
+    );
 
     let outcome = anger_answered_by_gideons_sacrifice(&mut board, liliana);
     let dealt_to = |target: ObjectId| -> Vec<u32> {
@@ -892,7 +938,7 @@ fn anger_of_the_gods_redirected_damage_does_not_exile_a_planeswalker() {
     assert!(dealt_to(shielded_bears).is_empty());
     let shielded = &outcome.state().objects[&shielded_bears];
     assert_eq!(shielded.zone, Zone::Battlefield);
-    assert_eq!(shielded.damage_marked, 0);
+    assert_eq!(shielded.damage_marked(Reader::Outside), 0);
     // (c) the rider is live: the creature the shield does not cover was dealt 3 and
     // exiled, so Liliana's destination below is the creature gate, not a missing
     // rider;
@@ -964,7 +1010,7 @@ fn anger_of_the_gods_exiles_a_creature_that_received_redirected_damage() {
     assert!(dealt_to(redirected_away).is_empty());
     let away = &outcome.state().objects[&redirected_away];
     assert_eq!(away.zone, Zone::Battlefield);
-    assert_eq!(away.damage_marked, 0);
+    assert_eq!(away.damage_marked(Reader::Outside), 0);
     assert_eq!(outcome.state().objects[&exposed_bears].zone, Zone::Exile);
 
     assert_eq!(
@@ -1062,7 +1108,8 @@ fn anger_of_the_gods_rider_does_not_exile_a_damaged_creature_that_is_no_longer_a
         let object = &runner.state().objects[&ox];
         assert_eq!(object.zone, Zone::Battlefield);
         assert_eq!(
-            object.damage_marked, 3,
+            object.damage_marked(Reader::Outside),
+            3,
             "reach-guard: Anger damaged {ox:?} without killing it"
         );
     }
@@ -1083,7 +1130,7 @@ fn anger_of_the_gods_rider_does_not_exile_a_damaged_creature_that_is_no_longer_a
             "Song of the Dryads must make the Ox a noncreature: {:?}",
             object.card_types
         );
-        assert_eq!(object.damage_marked, 3);
+        assert_eq!(object.damage_marked(Reader::Outside), 3);
         assert!(object
             .replacement_definitions
             .iter_all()
@@ -1120,4 +1167,823 @@ fn anger_of_the_gods_rider_does_not_exile_a_damaged_creature_that_is_no_longer_a
         Zone::Exile,
         "reach-guard: the rider is live and its creature conjunct passes for a creature"
     );
+}
+
+fn add_pillar_of_flame(scenario: &mut GameScenario) -> ObjectId {
+    scenario
+        .add_spell_to_hand(P0, "Pillar of Flame", false)
+        .with_mana_cost(cost(0, &[ManaCostShard::Red]))
+        .from_oracle_text(PILLAR_OF_FLAME)
+        .id()
+}
+
+fn assert_completed(runner: &GameRunner) {
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "expected priority, got {:?}",
+        runner.state().waiting_for
+    );
+    assert!(runner.state().stack.is_empty());
+}
+
+fn assert_damage(events: &[GameEvent], source: ObjectId, recipient: ObjectId, expected: &[u32]) {
+    let amounts = events.iter().filter_map(|event| match event {
+        GameEvent::DamageDealt {
+            source_id,
+            target: TargetRef::Object(object),
+            amount,
+            ..
+        } if *source_id == source && *object == recipient => Some(*amount),
+        _ => None,
+    });
+    assert!(
+        amounts.eq(expected.iter().copied()),
+        "expected damage {expected:?} from {source:?} to {recipient:?}; got events {events:?}"
+    );
+}
+
+fn assert_prevented(events: &[GameEvent], source: ObjectId, target: ObjectId, expected: u32) {
+    let prevented: u32 = events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::DamagePrevented {
+                source_id,
+                target: TargetRef::Object(object),
+                amount,
+                ..
+            } if *source_id == source && *object == target => Some(*amount),
+            _ => None,
+        })
+        .sum();
+    assert_eq!(prevented, expected, "damage prevented for {target:?}");
+}
+
+fn doom_blade_destination(
+    runner: &mut GameRunner,
+    doom_blade: ObjectId,
+    victim: ObjectId,
+    expected: Zone,
+) {
+    assert_eq!(runner.state().objects[&victim].zone, Zone::Battlefield);
+    add_mana(runner, &[ManaType::Black, ManaType::Colorless]);
+    let outcome = runner.cast(doom_blade).target_object(victim).resolve();
+    assert_completed(runner);
+    outcome.assert_zone(&[doom_blade], Zone::Graveyard);
+    outcome.assert_zone(&[victim], expected);
+}
+
+/// The `exact_recipients` of the one parked exile rider from `source`. It can sit
+/// below the top resolution frame, so every parked continuation is searched. The
+/// result is read as JSON so this compiles against a build that lacks the field.
+fn parked_recipients(state: &GameState, source: ObjectId) -> Option<Value> {
+    fn collect<'a>(
+        ability: &'a ResolvedAbility,
+        source: ObjectId,
+        riders: &mut Vec<&'a ResolvedAbility>,
+    ) {
+        if ability.source_id == source
+            && matches!(ability.effect, Effect::AddTargetReplacement { .. })
+        {
+            riders.push(ability);
+        }
+        for (_, child) in ability.child_links() {
+            collect(child, source, riders);
+        }
+    }
+
+    let mut riders = Vec::new();
+    for frame in state.resolution_stack.iter() {
+        if let ResolutionFrame::AbilityContinuation(continuation) = frame {
+            collect(&continuation.pending.chain, source, &mut riders);
+        }
+    }
+    assert_eq!(
+        riders.len(),
+        1,
+        "exactly one parked exile rider: {:?}",
+        state.resolution_stack
+    );
+    let result = serde_json::to_value(&riders[0].context.direct_damage_result)
+        .expect("serialize the parked damage result");
+    result.get("exact_recipients").cloned()
+}
+
+/// Re-read P1's damage replacement order from `state` and return Furnace of
+/// Rath's index in it.
+fn furnace_choice_index(state: &GameState, furnace: ObjectId) -> usize {
+    let WaitingFor::ReplacementChoice {
+        player,
+        candidates,
+        kind: ReplacementChoiceKind::Order,
+        ..
+    } = &state.waiting_for
+    else {
+        panic!(
+            "expected a damage replacement order, got {:?}",
+            state.waiting_for
+        );
+    };
+    assert_eq!(*player, P1);
+    assert_eq!(candidates.len(), 2);
+    candidates
+        .iter()
+        .position(|candidate| candidate.source_id == furnace)
+        .expect("Furnace of Rath must be one of the two choices")
+}
+
+/// CR 615.6 + CR 614.1a: a fully prevented hit cannot make a later death
+/// exile the target. A nonlethal hit from the same spell still does.
+#[test]
+fn pillar_of_flame_exiles_only_the_survivor_it_actually_damaged() {
+    let db = shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let [exposed, shielded] =
+        [(); 2].map(|()| scenario.add_real_card(P1, "Colossal Dreadmaw", Zone::Battlefield, db));
+    let [kill_exposed, kill_shielded] =
+        [(); 2].map(|()| scenario.add_real_card(P0, "Doom Blade", Zone::Hand, db));
+    let hands = scenario.add_real_card(P0, "Mending Hands", Zone::Hand, db);
+    let [hit_exposed, hit_shielded] = [(); 2].map(|()| add_pillar_of_flame(&mut scenario));
+    scenario.with_mana_pool(P0, pool(&[ManaType::White, ManaType::Red, ManaType::Red]));
+    let mut runner = scenario.build();
+
+    runner
+        .cast(hands)
+        .target_object(shielded)
+        .resolve()
+        .assert_zone(&[hands], Zone::Graveyard);
+    assert_completed(&runner);
+
+    let hit = runner.cast(hit_exposed).target_object(exposed).resolve();
+    assert_completed(&runner);
+    assert_damage(hit.events(), hit_exposed, exposed, &[2]);
+    let stopped = runner.cast(hit_shielded).target_object(shielded).resolve();
+    assert_completed(&runner);
+    assert_prevented(stopped.events(), hit_shielded, shielded, 2);
+    assert_damage(stopped.events(), hit_shielded, shielded, &[]);
+
+    doom_blade_destination(&mut runner, kill_exposed, exposed, Zone::Exile);
+    doom_blade_destination(&mut runner, kill_shielded, shielded, Zone::Graveyard);
+}
+
+/// CR 609.7a: respond to the damage spell so the original spell is a real
+/// stack object available in Harm's Way's source-choice prompt.
+fn answer_with_harms_way(
+    runner: &mut GameRunner,
+    spell: ObjectId,
+    original: ObjectId,
+    harms_way: ObjectId,
+    recipient: ObjectId,
+) -> CastOutcome {
+    let mut committed = runner.cast(spell).target_object(original).commit();
+    committed.act(GameAction::PassPriority).unwrap();
+    let response = committed.cast(harms_way).target_object(recipient).resolve();
+    assert!(matches!(
+        response.final_waiting_for(),
+        WaitingFor::DamageSourceChoice { player, options, .. }
+            if *player == P1 && options.contains(&spell)
+    ));
+    committed
+        .act(GameAction::ChooseDamageSource { source: spell })
+        .unwrap();
+    assert_eq!(committed.state().stack.len(), 1);
+    let outcome = committed.resolve();
+    outcome.assert_zone(&[harms_way], Zone::Graveyard);
+    outcome
+}
+
+/// CR 614.9 + CR 608.2c: Harm's Way sends all of Pillar's hit to a creature
+/// that was never its target. Only that recipient is exiled on a later death.
+#[test]
+fn pillar_of_flame_exiles_only_the_full_redirect_recipient() {
+    let db = shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let original = scenario.add_real_card(P1, "Colossal Dreadmaw", Zone::Battlefield, db);
+    let recipient = scenario.add_real_card(P0, "Colossal Dreadmaw", Zone::Battlefield, db);
+    let [kill_original, kill_recipient] =
+        [(); 2].map(|()| scenario.add_real_card(P0, "Doom Blade", Zone::Hand, db));
+    let harms_way = scenario.add_real_card(P1, "Harm's Way", Zone::Hand, db);
+    let pillar = add_pillar_of_flame(&mut scenario);
+    scenario.with_mana_pool(P0, pool(&[ManaType::Red]));
+    scenario.with_mana_pool(P1, pool(&[ManaType::White]));
+    let mut runner = scenario.build();
+
+    let hit = answer_with_harms_way(&mut runner, pillar, original, harms_way, recipient);
+    assert_completed(&runner);
+    assert_damage(hit.events(), pillar, original, &[]);
+    assert_damage(hit.events(), pillar, recipient, &[2]);
+
+    doom_blade_destination(&mut runner, kill_recipient, recipient, Zone::Exile);
+    doom_blade_destination(&mut runner, kill_original, original, Zone::Graveyard);
+}
+
+/// CR 614.9 + CR 608.2c: Harm's Way diverts only two of Yamabushi's Flame's
+/// three damage. The original target and the new recipient both qualify.
+#[test]
+fn yamabushis_flame_exiles_both_recipients_of_a_partial_redirect() {
+    let db = shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let original = scenario.add_real_card(P1, "Colossal Dreadmaw", Zone::Battlefield, db);
+    let recipient = scenario.add_real_card(P0, "Colossal Dreadmaw", Zone::Battlefield, db);
+    let [kill_original, kill_recipient] =
+        [(); 2].map(|()| scenario.add_real_card(P0, "Doom Blade", Zone::Hand, db));
+    let harms_way = scenario.add_real_card(P1, "Harm's Way", Zone::Hand, db);
+    let flame = scenario
+        .add_spell_to_hand(P0, "Yamabushi's Flame", true)
+        .with_mana_cost(cost(2, &[ManaCostShard::Red]))
+        .from_oracle_text(YAMABUSHIS_FLAME)
+        .id();
+    scenario.with_mana_pool(
+        P0,
+        pool(&[ManaType::Red, ManaType::Colorless, ManaType::Colorless]),
+    );
+    scenario.with_mana_pool(P1, pool(&[ManaType::White]));
+    let mut runner = scenario.build();
+
+    let hit = answer_with_harms_way(&mut runner, flame, original, harms_way, recipient);
+    assert_completed(&runner);
+    assert_damage(hit.events(), flame, original, &[1]);
+    assert_damage(hit.events(), flame, recipient, &[2]);
+
+    doom_blade_destination(&mut runner, kill_original, original, Zone::Exile);
+    doom_blade_destination(&mut runner, kill_recipient, recipient, Zone::Exile);
+}
+
+/// CR 616.1 + CR 614.9: the original hit must pause before either creature is
+/// damaged. Applying Harm's Way first sends both damage away, then Furnace
+/// doubles it; the resumed rider must still see the recipient of that hit.
+#[test]
+fn pillar_of_flame_exile_rider_resumes_after_original_hit_replacement_order() {
+    let db = shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let original = scenario.add_real_card(P1, "Colossal Dreadmaw", Zone::Battlefield, db);
+    let recipient = scenario.add_real_card(P0, "Colossal Dreadmaw", Zone::Battlefield, db);
+    let [kill_original, kill_recipient] =
+        [(); 2].map(|()| scenario.add_real_card(P0, "Doom Blade", Zone::Hand, db));
+    let harms_way = scenario.add_real_card(P1, "Harm's Way", Zone::Hand, db);
+    let furnace = scenario.add_real_card(P0, "Furnace of Rath", Zone::Battlefield, db);
+    let pillar = add_pillar_of_flame(&mut scenario);
+    scenario.with_mana_pool(P0, pool(&[ManaType::Red]));
+    scenario.with_mana_pool(P1, pool(&[ManaType::White]));
+    let mut runner = scenario.build();
+
+    let paused = answer_with_harms_way(&mut runner, pillar, original, harms_way, recipient);
+    let WaitingFor::ReplacementChoice {
+        player, candidates, ..
+    } = paused.final_waiting_for()
+    else {
+        panic!(
+            "the original hit must ask for replacement order, got {:?}",
+            paused.final_waiting_for()
+        );
+    };
+    assert_eq!(*player, P1, "the controller of the original target chooses");
+    assert_eq!(candidates.len(), 2);
+    assert!(
+        candidates
+            .iter()
+            .any(|candidate| candidate.source_id == furnace),
+        "Furnace of Rath must be one of the two choices"
+    );
+    assert_damage(paused.events(), pillar, original, &[]);
+    assert_damage(paused.events(), pillar, recipient, &[]);
+
+    // Save and restore at the pause. No damage is recorded yet, so this covers the parked
+    // rider and its empty receipt list; a recorded list is covered by the Anger test below
+    // and in types/ability.rs.
+    let empty_receipt = Some(serde_json::json!([]));
+    assert_eq!(
+        parked_recipients(runner.state(), pillar),
+        empty_receipt,
+        "reach-guard: the parked rider carries a measured-empty receipt list"
+    );
+    let saved = save(&runner);
+    runner = GameRunner::from_state(restore(&saved).expect("restore at the replacement choice"));
+    assert_eq!(parked_recipients(runner.state(), pillar), empty_receipt);
+    let furnace_index = furnace_choice_index(runner.state(), furnace);
+
+    let resumed = runner
+        .act(GameAction::ChooseReplacement {
+            index: 1 - furnace_index,
+        })
+        .expect("choose the Harm's Way shield before Furnace of Rath");
+    assert_completed(&runner);
+    assert_damage(&resumed.events, pillar, original, &[]);
+    assert_damage(&resumed.events, pillar, recipient, &[4]);
+
+    doom_blade_destination(&mut runner, kill_recipient, recipient, Zone::Exile);
+    doom_blade_destination(&mut runner, kill_original, original, Zone::Graveyard);
+}
+
+/// CR 616.1: only the shielded creature needs a replacement order. Choosing
+/// Furnace first leaves two damage after prevention. CR 614.1a + CR 704.5g:
+/// all three lethally damaged creatures go to exile, including the creature
+/// already marked with damage when the game was saved.
+#[test]
+fn anger_parked_recipient_prefix_round_trips_and_appends_answered_damage() {
+    let db = shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    // DamageAll visits creatures in battlefield order.
+    let [first, shielded, last] =
+        [(); 3].map(|()| scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db));
+    let furnace = scenario.add_real_card(P0, "Furnace of Rath", Zone::Battlefield, db);
+    let hands = scenario.add_real_card(P0, "Mending Hands", Zone::Hand, db);
+    let anger = scenario
+        .add_spell_to_hand(P0, "Anger of the Gods", false)
+        .with_mana_cost(cost(1, &[ManaCostShard::Red, ManaCostShard::Red]))
+        .from_oracle_text(ANGER)
+        .id();
+    scenario.with_mana_pool(
+        P0,
+        pool(&[
+            ManaType::White,
+            ManaType::Red,
+            ManaType::Red,
+            ManaType::Colorless,
+        ]),
+    );
+    let mut runner = scenario.build();
+
+    runner
+        .cast(hands)
+        .target_object(shielded)
+        .resolve()
+        .assert_zone(&[hands], Zone::Graveyard);
+    assert_completed(&runner);
+
+    let paused = runner.cast(anger).resolve();
+    let WaitingFor::ReplacementChoice {
+        player,
+        candidates,
+        kind: ReplacementChoiceKind::Order,
+        ..
+    } = paused.final_waiting_for()
+    else {
+        panic!(
+            "expected a damage replacement order, got {:?}",
+            paused.final_waiting_for()
+        );
+    };
+    assert_eq!(*player, P1);
+    assert_eq!(candidates.len(), 2);
+    assert!(
+        candidates
+            .iter()
+            .any(|candidate| candidate.source_id == furnace),
+        "Furnace of Rath must be offered alongside the prevention shield"
+    );
+    assert_damage(paused.events(), anger, first, &[6]);
+    assert_damage(paused.events(), anger, shielded, &[]);
+    assert_damage(paused.events(), anger, last, &[]);
+    assert_eq!(
+        runner.state().objects[&first].damage_marked(Reader::Outside),
+        6
+    );
+
+    let first_pin = ObjectIncarnationRef::from_object(&runner.state().objects[&first]);
+    let first_receipt = serde_json::to_value([first_pin]).expect("serialize the first recipient");
+    assert_eq!(
+        parked_recipients(runner.state(), anger),
+        Some(first_receipt.clone())
+    );
+
+    let saved = save(&runner);
+    let mut resumed =
+        GameRunner::from_state(restore(&saved).expect("restore at the replacement choice"));
+    assert_eq!(
+        parked_recipients(resumed.state(), anger),
+        Some(first_receipt)
+    );
+    let furnace_index = furnace_choice_index(resumed.state(), furnace);
+    // The restore settles nothing: all three are still on the battlefield.
+    for (victim, marked) in [(first, 6), (shielded, 0), (last, 0)] {
+        let object = &resumed.state().objects[&victim];
+        assert_eq!(object.zone, Zone::Battlefield);
+        assert_eq!(object.damage_marked(Reader::Outside), marked);
+    }
+    let answer = resumed
+        .act(GameAction::ChooseReplacement {
+            index: furnace_index,
+        })
+        .expect("double the shielded hit before preventing four damage");
+    assert_completed(&resumed);
+    assert_damage(&answer.events, anger, first, &[]);
+    assert_prevented(&answer.events, anger, shielded, 4);
+    assert_damage(&answer.events, anger, shielded, &[2]);
+    assert_damage(&answer.events, anger, last, &[6]);
+    for victim in [first, shielded, last] {
+        assert_eq!(resumed.state().objects[&victim].zone, Zone::Exile);
+    }
+}
+
+/// CR 120.8 + CR 608.2c: X=0 deals no damage, but the legal spell still shuffles
+/// itself into its owner's library. X=1 is the positive control for the rider.
+#[test]
+fn red_suns_zenith_still_shuffles_at_zero_but_does_not_exile_its_target() {
+    let db = shared_card_db().expect("integration card fixture must load");
+    for (x, expected_damage, destination) in
+        [(1, &[1][..], Zone::Exile), (0, &[][..], Zone::Graveyard)]
+    {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let victim = scenario.add_real_card(P1, "Colossal Dreadmaw", Zone::Battlefield, db);
+        let doom_blade = scenario.add_real_card(P0, "Doom Blade", Zone::Hand, db);
+        let zenith = scenario
+            .add_spell_to_hand(P0, "Red Sun's Zenith", false)
+            .with_mana_cost(cost(0, &[ManaCostShard::X, ManaCostShard::Red]))
+            .from_oracle_text(RED_SUNS_ZENITH)
+            .id();
+        scenario.with_mana_pool(P0, pool(&[ManaType::Red, ManaType::Colorless]));
+        let mut runner = scenario.build();
+
+        let outcome = runner.cast(zenith).x(x).target_object(victim).resolve();
+        assert_completed(&runner);
+        outcome.assert_zone(&[zenith], Zone::Library);
+        assert_damage(outcome.events(), zenith, victim, expected_damage);
+        doom_blade_destination(&mut runner, doom_blade, victim, destination);
+    }
+}
+
+/// CR 615.6 + CR 608.2c + CR 614.1a: Chandra's [−X] rider names the permanent
+/// her damage was actually dealt to, not the one she targeted, so a fully
+/// prevented hit cannot make a later death exile it.
+#[test]
+fn chandra_awakened_inferno_exiles_only_the_permanent_it_damaged() {
+    let db = shared_card_db().expect("integration card fixture must load");
+    let oracle = db
+        .get_face_by_name("Chandra, Awakened Inferno")
+        .expect("the fixture has Chandra, Awakened Inferno")
+        .oracle_text
+        .as_deref()
+        .expect("Chandra has Oracle text");
+    for shielded in [false, true] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let victim = scenario.add_real_card(P1, "Colossal Dreadmaw", Zone::Battlefield, db);
+        // Parsed here rather than loaded from the fixture, so the rider under test
+        // is the current parser's.
+        let chandra = scenario
+            .add_planeswalker_from_oracle(P0, "Chandra, Awakened Inferno", "Chandra", 6, oracle)
+            .id();
+        let doom_blade = scenario.add_real_card(P0, "Doom Blade", Zone::Hand, db);
+        let hands = scenario.add_real_card(P0, "Mending Hands", Zone::Hand, db);
+        scenario.with_mana_pool(P0, pool(&[ManaType::White]));
+        let mut runner = scenario.build();
+        assert_eq!(
+            runner.state().objects[&chandra].loyalty(Reader::Outside),
+            Some(6)
+        );
+
+        if shielded {
+            runner
+                .cast(hands)
+                .target_object(victim)
+                .resolve()
+                .assert_zone(&[hands], Zone::Graveyard);
+            assert_completed(&runner);
+        }
+        let hit = runner
+            .activate(chandra, 2)
+            .x(1)
+            .target_object(victim)
+            .resolve();
+        assert_completed(&runner);
+        // Reach-guards: X = 1 was paid and the target survived the ability.
+        assert_eq!(
+            runner.state().objects[&chandra].loyalty(Reader::Outside),
+            Some(5)
+        );
+        assert_eq!(runner.state().objects[&victim].zone, Zone::Battlefield);
+
+        let (prevented, damage, marked, destination): (u32, &[u32], u32, Zone) = if shielded {
+            (1, &[], 0, Zone::Graveyard)
+        } else {
+            (0, &[1], 1, Zone::Exile)
+        };
+        assert_prevented(hit.events(), chandra, victim, prevented);
+        assert_damage(hit.events(), chandra, victim, damage);
+        assert_eq!(
+            runner.state().objects[&victim].damage_marked(Reader::Outside),
+            marked
+        );
+        doom_blade_destination(&mut runner, doom_blade, victim, destination);
+    }
+}
+
+fn add_lake_to_planar_deck(runner: &mut GameRunner) -> ObjectId {
+    let name = "Lake Silencio";
+    let card_type = CardType {
+        core_types: vec![CoreType::Plane],
+        subtypes: vec!["Earth".into()],
+        ..CardType::default()
+    };
+    let parsed = engine::parser::oracle::parse_oracle_text(
+        LAKE_SILENCIO,
+        name,
+        &[],
+        &["Plane".into()],
+        &card_type.subtypes,
+    );
+    let mut face = CardFace {
+        name: name.into(),
+        mana_cost: ManaCost::NoCost,
+        oracle_text: Some(LAKE_SILENCIO.into()),
+        card_type,
+        static_abilities: parsed.statics,
+        triggers: parsed.triggers,
+        ..CardFace::default()
+    };
+    synthesize_planechase(&mut face);
+
+    let state = runner.state_mut();
+    let card_id = CardId(state.next_object_id);
+    let lake = create_object(state, card_id, P0, face.name.clone(), Zone::Command);
+    let object = state.objects.get_mut(&lake).unwrap();
+    apply_card_face_to_object(object, &face);
+    object.face_down = true;
+    // allow-raw-zone: initial face-down planar deck setup, still in Command (CR 901.4).
+    state.command_zone.retain(|id| *id != lake);
+    state.planar_deck.push_back(lake);
+    lake
+}
+
+fn roll_planar_face(runner: &mut GameRunner, expected: PlanarDieFace) -> Vec<GameEvent> {
+    // Probe reproducible seeds through the real action rather than relying on a
+    // hard-coded RNG implementation or injecting the event/trigger.
+    let rolled_expected = |events: &[GameEvent]| {
+        events.iter().any(|event| {
+            matches!(event, GameEvent::PlanarDieRolled { player_id, face }
+                if *player_id == P0 && *face == expected)
+        })
+    };
+    let seed = (0..512)
+        .find(|seed| {
+            let mut probe = GameRunner::from_state(runner.state().clone());
+            probe.state_mut().rng = GameRng::seed_from_u64(*seed);
+            probe
+                .act(GameAction::RollPlanarDie)
+                .is_ok_and(|result| rolled_expected(&result.events))
+        })
+        .expect("the legal planar die roll must have a seed for the requested face");
+    runner.state_mut().rng = GameRng::seed_from_u64(seed);
+    let rolled = runner.act(GameAction::RollPlanarDie).unwrap();
+    assert!(rolled_expected(&rolled.events));
+    rolled.events
+}
+
+fn pass_priority_for_one_trigger(runner: &mut GameRunner) -> Vec<GameEvent> {
+    assert_eq!(runner.state().stack.len(), 1);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player } if player == P0
+    ));
+    let mut events = runner.act(GameAction::PassPriority).unwrap().events;
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player } if player == P1
+    ));
+    events.extend(runner.act(GameAction::PassPriority).unwrap().events);
+    events
+}
+
+fn resolve_one_trigger(runner: &mut GameRunner) -> Vec<GameEvent> {
+    let events = pass_priority_for_one_trigger(runner);
+    assert_completed(runner);
+    events
+}
+
+/// CR 701.31b + CR 901.9b + CR 603.3d: planeswalk to the printed plane, then
+/// roll chaos and choose its target. CR 615.6 + CR 614.1a: its rider exiles a
+/// lethally damaged creature, not one whose entire hit was prevented.
+#[test]
+fn lake_silencio_chaos_exiles_only_after_positive_damage() {
+    let db = shared_card_db().expect("integration card fixture must load");
+    for shielded in [false, true] {
+        let mut scenario = GameScenario::new_with_format(FormatConfig::planechase(), 2, 0);
+        scenario.at_phase(Phase::PreCombatMain);
+        let naya = scenario.add_real_card(P0, "Naya", Zone::Command, db);
+        let [victim, bystander] = [(); 2]
+            .map(|()| scenario.add_real_card(P1, "Colossal Dreadmaw", Zone::Battlefield, db));
+        let shield = scenario.add_real_card(P0, "Shielded Passage", Zone::Hand, db);
+        let doom_blade = scenario.add_real_card(P0, "Doom Blade", Zone::Hand, db);
+        scenario.with_mana_pool(P0, pool(&[ManaType::White, ManaType::Colorless]));
+        let mut runner = scenario.build();
+        runner.state_mut().planar_controller = Some(P0);
+        let lake = add_lake_to_planar_deck(&mut runner);
+        assert_eq!(active_plane(runner.state()), Some(naya));
+        assert!(runner.state().objects[&lake].face_down);
+
+        roll_planar_face(&mut runner, PlanarDieFace::Planeswalk);
+        let entered = resolve_one_trigger(&mut runner);
+        assert!(entered.iter().any(|event| matches!(
+            event, GameEvent::Planeswalked { player_id, from: Some(from), to: Some(to) }
+                if *player_id == P0 && *from == naya && *to == lake
+        )));
+        assert_eq!(active_plane(runner.state()), Some(lake));
+        assert!(!runner.state().objects[&lake].face_down);
+
+        if shielded {
+            runner
+                .cast(shield)
+                .target_object(victim)
+                .resolve()
+                .assert_zone(&[shield], Zone::Graveyard);
+            assert_completed(&runner);
+        }
+        let rolled = roll_planar_face(&mut runner, PlanarDieFace::Chaos);
+        assert!(rolled.iter().any(
+            |event| matches!(event, GameEvent::ChaosEnsued { plane_id } if *plane_id == lake)
+        ));
+        assert!(matches!(
+            &runner.state().waiting_for,
+            WaitingFor::TriggerTargetSelection { player, source_id: Some(source), target_slots, .. }
+                if *player == P0 && *source == lake && target_slots.len() == 1
+                    && target_slots[0].legal_targets.contains(&TargetRef::Object(victim))
+                    && target_slots[0].legal_targets.contains(&TargetRef::Object(bystander))
+        ));
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(victim)),
+            })
+            .unwrap();
+        let hit = resolve_one_trigger(&mut runner);
+        assert_damage(&hit, lake, bystander, &[]);
+        assert_eq!(runner.state().objects[&bystander].zone, Zone::Battlefield);
+        if shielded {
+            assert_prevented(&hit, lake, victim, 6);
+            assert_damage(&hit, lake, victim, &[]);
+            doom_blade_destination(&mut runner, doom_blade, victim, Zone::Graveyard);
+        } else {
+            assert_damage(&hit, lake, victim, &[6]);
+            assert_eq!(runner.state().objects[&victim].zone, Zone::Exile);
+        }
+    }
+}
+
+fn attack_and_target_with_war_doctor(runner: &mut GameRunner, doctor: ObjectId, victim: ObjectId) {
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(doctor, AttackTarget::Player(P1))])
+        .expect("The War Doctor attacks P1");
+
+    // CR 508.1m + CR 603.3d: declaring the attacker triggers its ability;
+    // its controller chooses the target as the trigger goes on the stack.
+    assert!(matches!(
+        &runner.state().waiting_for,
+        WaitingFor::TriggerTargetSelection { player, source_id: Some(source), target_slots, .. }
+            if *player == P0 && *source == doctor && target_slots.len() == 1
+                && target_slots[0].legal_targets.contains(&TargetRef::Object(victim))
+    ));
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(victim)),
+        })
+        .expect("target Dreadmaw with The War Doctor's attack trigger");
+}
+
+/// CR 120.8 + CR 608.2c + CR 614.1a: exile only creatures dealt damage by
+/// the attack trigger. Choosing a target at zero counters or dealing damage
+/// with an independent Shock earlier that turn doesn't qualify.
+#[test]
+fn the_war_doctor_exiles_only_what_its_attack_trigger_damaged() {
+    // Use the checked-in fixture even when FORGE_TEST_FULL_DB is set.
+    let db = CardDatabase::from_integration_fixture_cached().expect("load the committed fixture");
+    for (counters, expected_damage, destination) in
+        [(1, &[1][..], Zone::Exile), (0, &[][..], Zone::Graveyard)]
+    {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let doctor = scenario.add_real_card(P0, "The War Doctor", Zone::Battlefield, &db);
+        let [victim, bystander] = [(); 2]
+            .map(|()| scenario.add_real_card(P1, "Colossal Dreadmaw", Zone::Battlefield, &db));
+        let [doom_victim, doom_bystander] =
+            [(); 2].map(|()| scenario.add_real_card(P0, "Doom Blade", Zone::Hand, &db));
+        let shock = scenario.add_real_card(P0, "Shock", Zone::Hand, &db);
+        scenario.with_counter(doctor, CounterType::Time, counters);
+        scenario.with_mana_pool(P0, pool(&[ManaType::Red]));
+        let mut runner = scenario.build();
+
+        let hit = runner.cast(shock).target_object(bystander).resolve();
+        assert_completed(&runner);
+        assert_damage(hit.events(), shock, bystander, &[2]);
+
+        attack_and_target_with_war_doctor(&mut runner, doctor, victim);
+        let events = resolve_one_trigger(&mut runner);
+        assert_damage(&events, doctor, victim, expected_damage);
+        assert_damage(&events, doctor, bystander, &[]);
+
+        doom_blade_destination(&mut runner, doom_bystander, bystander, Zone::Graveyard);
+        doom_blade_destination(&mut runner, doom_victim, victim, destination);
+    }
+}
+
+/// CR 702.15b + CR 616.1: the hit is already dealt when its lifelink gain
+/// pauses to order replacements. CR 704.3 + CR 704.5h + CR 614.1a: the
+/// resumed rider must be in place before deathtouch would destroy the creature.
+#[test]
+fn the_war_doctor_rider_survives_restore_at_a_lifelink_gain_choice() {
+    let db = CardDatabase::from_integration_fixture_cached().expect("load the committed fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let doctor = scenario.add_real_card(P0, "The War Doctor", Zone::Battlefield, &db);
+    let victim = scenario.add_real_card(P1, "Colossal Dreadmaw", Zone::Battlefield, &db);
+    let collar = scenario.add_real_card(P0, "Basilisk Collar", Zone::Battlefield, &db);
+    let rhox = scenario.add_real_card(P0, "Rhox Faithmender", Zone::Battlefield, &db);
+    let leyline = scenario.add_real_card(P0, "Leyline of Hope", Zone::Battlefield, &db);
+    scenario.with_counter(doctor, CounterType::Time, 1);
+    scenario.with_mana_pool(P0, pool(&[ManaType::Colorless, ManaType::Colorless]));
+    let mut runner = scenario.build();
+
+    // CR 702.6a: pay for and resolve the printed Equip ability before combat.
+    runner.activate(collar, 0).target_object(doctor).resolve();
+    assert_completed(&runner);
+    assert_eq!(
+        runner.state().objects[&collar].attached_to,
+        Some(AttachTarget::Object(doctor))
+    );
+
+    let pin = ObjectIncarnationRef::from_object(&runner.state().objects[&victim]);
+    attack_and_target_with_war_doctor(&mut runner, doctor, victim);
+    let events = pass_priority_for_one_trigger(&mut runner);
+    assert_damage(&events, doctor, victim, &[1]);
+
+    let expected_recipients = serde_json::to_value([pin]).expect("serialize the recipient pin");
+    let saved = save(&runner);
+    for branch in ["live", "restored"] {
+        if branch == "restored" {
+            runner =
+                GameRunner::from_state(restore(&saved).expect("restore at the lifelink choice"));
+        }
+        let state = runner.state();
+        let WaitingFor::ReplacementChoice {
+            player,
+            candidates,
+            kind: ReplacementChoiceKind::Order,
+            ..
+        } = &state.waiting_for
+        else {
+            panic!(
+                "{branch}: expected lifelink replacement order, got {:?}",
+                state.waiting_for
+            );
+        };
+        assert_eq!(*player, P0, "{branch}: the gaining player chooses");
+        assert_eq!(candidates.len(), 2, "{branch}: two choices");
+        assert!(candidates
+            .iter()
+            .any(|candidate| candidate.source_id == leyline));
+        let rhox_index = candidates
+            .iter()
+            .position(|candidate| candidate.source_id == rhox)
+            .expect("Rhox Faithmender must be offered alongside Leyline of Hope");
+        assert_eq!(state.objects[&victim].zone, Zone::Battlefield, "{branch}");
+        assert_eq!(
+            state.objects[&victim].damage_marked(Reader::Outside),
+            1,
+            "{branch}"
+        );
+
+        // CR 400.7: the parked rider must name this exact battlefield
+        // incarnation.
+        let rider = &state
+            .active_ability_continuation()
+            .expect("the attack trigger's exile rider waits behind the lifelink choice")
+            .chain;
+        assert_eq!(rider.source_id, doctor, "{branch}");
+        assert!(
+            matches!(rider.effect, Effect::AddTargetReplacement { .. }),
+            "{branch}"
+        );
+        assert_eq!(
+            parked_recipients(state, doctor),
+            Some(expected_recipients.clone()),
+            "{branch}"
+        );
+
+        // CR 616.1f: double the gain first (1 × 2), then add 1.
+        let answer = runner
+            .act(GameAction::ChooseReplacement { index: rhox_index })
+            .expect("apply Rhox Faithmender first");
+        assert_damage(&answer.events, doctor, victim, &[]);
+        runner.advance_until_stack_empty();
+        assert_completed(&runner);
+        assert_eq!(
+            runner.state().objects[&victim].zone,
+            Zone::Exile,
+            "{branch}"
+        );
+        assert_eq!(runner.life(P0), 23, "{branch}");
+        // CR 603.2: the Dreadmaw's exile triggers the Doctor's second ability.
+        assert_eq!(
+            runner.state().objects[&doctor]
+                .counters(Reader::Outside)
+                .get(&CounterType::Time),
+            Some(&2),
+            "{branch}: The War Doctor's exile trigger resolved"
+        );
+    }
 }

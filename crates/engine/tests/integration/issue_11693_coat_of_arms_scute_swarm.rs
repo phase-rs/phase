@@ -1,6 +1,7 @@
 //! Issue #11693: Coat of Arms left creatures already on the battlefield with stale power and
 //! toughness when another creature of their type entered.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
@@ -41,7 +42,10 @@ fn coat_of_arms_updates_the_original_scute_swarm_when_its_copy_enters() {
         })
         .expect("the seventh Forest is playable");
     let pt = |state: &engine::types::game_state::GameState, id: ObjectId| {
-        (state.objects[&id].power, state.objects[&id].toughness)
+        (
+            state.objects[&id].power(Reader::Outside),
+            state.objects[&id].toughness(Reader::Outside),
+        )
     };
     assert_eq!(
         runner.state().stack.len(),

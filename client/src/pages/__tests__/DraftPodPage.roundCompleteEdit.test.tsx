@@ -7,6 +7,7 @@ import type {
   LocalDeckBuilderController,
   WorkspaceDeckBuilderController,
 } from "../../components/draft/LimitedDeckBuilder";
+import { DraftDeckNotSubmittedError } from "../../stores/multiplayerDraftStore";
 import { DraftPodPage } from "../DraftPodPage";
 
 /**
@@ -127,6 +128,24 @@ describe("DraftPodPage round-complete deck revision", () => {
     expect(draftState.submitDeck).toHaveBeenCalledOnce();
     expect(screen.queryByTestId("deckbuilder")).not.toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Round Complete" })).toBeInTheDocument();
+  });
+
+  it("keeps the editor open and says so when the store refuses the between-rounds deck", async () => {
+    draftState.submitDeck.mockRejectedValueOnce(new DraftDeckNotSubmittedError());
+    renderPage();
+    const deckbuilder = openEditor();
+    let submission: Promise<void> | void = undefined;
+    act(() => {
+      submission = deckbuilder.onSubmitDeck([]);
+    });
+    await screen.findByRole("alertdialog", { name: "Submit this deck?" });
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Submission" }));
+    await act(async () => {
+      await expect(submission).rejects.toThrow("Unable to submit deck");
+    });
+    expect(draftState.submitDeck).toHaveBeenCalledOnce();
+    expect(screen.getByTestId("deckbuilder")).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Round Complete" })).not.toBeInTheDocument();
   });
 
   it("keeps the editor open when the between-rounds submission is cancelled", async () => {

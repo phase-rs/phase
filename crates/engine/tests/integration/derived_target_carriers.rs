@@ -4,6 +4,7 @@ use engine::game::ability_utils::{build_target_slots, validate_targets_in_chain}
 use engine::game::effects::attach::attach_to;
 use engine::game::effects::change_targets::legal_new_targets_for_stack_entry;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::static_abilities::player_has_hexproof;
 use engine::types::ability::{
@@ -143,7 +144,10 @@ fn stack_carrier(runner: &GameRunner, source: ObjectId, target: TargetRef) -> Re
 
 fn pt(runner: &GameRunner, id: ObjectId) -> (i32, i32) {
     let obj = &runner.state().objects[&id];
-    (obj.power.expect("power"), obj.toughness.expect("toughness"))
+    (
+        obj.power(Reader::Outside).expect("power"),
+        obj.toughness(Reader::Outside).expect("toughness"),
+    )
 }
 
 fn population_scenario() -> GameScenario {
@@ -255,7 +259,13 @@ fn clone_legion_copies_only_chosen_players_current_creatures() {
         .objects
         .values()
         .filter(|o| o.is_token && o.controller == P0)
-        .map(|o| (o.name.as_str(), o.power, o.toughness))
+        .map(|o| {
+            (
+                o.name.as_str(),
+                o.power(Reader::Outside),
+                o.toughness(Reader::Outside),
+            )
+        })
         .collect();
     tokens.sort();
     // CR 707.2: copy exactly the chosen population's copiable values.
@@ -890,7 +900,9 @@ fn companion_player_recheck_ignores_a_later_triggers_damage_batch() {
         .state()
         .objects
         .values()
-        .filter(|o| o.controller == P2 && o.power.is_some() && o.zone == Zone::Battlefield)
+        .filter(|o| {
+            o.controller == P2 && o.power(Reader::Outside).is_some() && o.zone == Zone::Battlefield
+        })
         .map(|o| o.id)
         .collect();
     assert_eq!(

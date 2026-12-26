@@ -168,13 +168,13 @@ pub fn perform_contraption_upkeep_turn_based_action(
         player,
     );
     state.park_ability_continuation(PendingContinuation::new(Box::new(continuation), state));
-    state.waiting_for = WaitingFor::ChooseObjectsSelection {
+    state.set_waiting_for(WaitingFor::ChooseObjectsSelection {
         player,
         eligible,
         min: 0,
         max: None,
         trigger_event: None,
-    };
+    });
     let _ = events;
     Some(state.waiting_for.clone())
 }
@@ -187,7 +187,6 @@ pub(crate) fn finish_contraption_assembly(
     events: &mut Vec<GameEvent>,
 ) {
     if let Some(obj) = state.objects.get_mut(&object_id) {
-        obj.in_contraption_deck = false;
         obj.contraption_sprocket = (obj.zone == Zone::Battlefield).then_some(sprocket);
     }
     if state
@@ -308,13 +307,6 @@ fn assemble_one_onto_sprocket(
             "assemble target {object_id:?} is not the top Contraption"
         )));
     }
-    state
-        .players
-        .iter_mut()
-        .find(|candidate| candidate.id == player)
-        .and_then(|candidate| candidate.contraption_deck.pop_front())
-        .expect("front Contraption was present");
-
     match super::zone_pipeline::move_object(
         state,
         super::zone_pipeline::ZoneMoveRequest::effect(object_id, Zone::Battlefield, source_id),
@@ -415,9 +407,9 @@ fn prompt_reassemble_sprocket_choice(
         return Ok(());
     }
 
-    state
-        .tracked_object_sets
-        .insert(TrackedSetId(0), vec![target_id]);
+    crate::game::ledger::rewrite_tracked_set(state, TrackedSetId(0), |row| {
+        row.members = Some(vec![target_id]);
+    });
     state.chain_tracked_set_id = Some(TrackedSetId(0));
     choose_one_of::prompt_next(
         state,

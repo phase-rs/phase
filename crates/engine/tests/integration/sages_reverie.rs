@@ -1,5 +1,6 @@
 use engine::game::effects::attach::attach_to;
 use engine::game::game_object::AttachTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::game_state::{StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
@@ -123,5 +124,11 @@ fn sages_reverie_counts_aura_attachments_for_draw_and_live_pump() {
 
 fn assert_recipient_size(runner: &GameRunner, recipient: ObjectId, size: i32) {
     let object = &runner.state().objects[&recipient];
-    assert_eq!((object.power, object.toughness), (Some(size), Some(size)));
+    assert_eq!(
+        (
+            object.power(Reader::Outside),
+            object.toughness(Reader::Outside)
+        ),
+        (Some(size), Some(size))
+    );
 }

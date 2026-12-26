@@ -1,5 +1,6 @@
 //! Issue #1020 — Level Up aura doubles +1/+1 counters when enchanted creature attacks.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::types::ability::{TargetFilter, TypedFilter};
 use engine::types::counter::CounterType;
@@ -58,7 +59,7 @@ fn level_up_doubles_counters_when_enchanted_creature_attacks() {
 
     assert_eq!(
         runner.state().objects[&bear]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -71,7 +72,7 @@ fn level_up_doubles_counters_when_enchanted_creature_attacks() {
 
     assert_eq!(
         runner.state().objects[&bear]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),

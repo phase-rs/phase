@@ -14,6 +14,7 @@
 
 use engine::ai_support::legal_actions;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zones::create_object;
 use engine::types::ability::{
@@ -93,7 +94,7 @@ fn offered(runner: &GameRunner, id: ObjectId, ability_index: usize) -> bool {
 }
 
 fn loyalty(runner: &GameRunner, id: ObjectId) -> Option<u32> {
-    runner.state().objects[&id].loyalty
+    runner.state().objects[&id].loyalty(Reader::Outside)
 }
 
 /// Put a card of `core_type` directly into P0's hand.

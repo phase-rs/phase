@@ -17,6 +17,7 @@ use engine::ai_support::legal_actions;
 use engine::database::card_db::CardDatabase;
 use engine::game::casting::spell_objects_available_to_cast;
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::triggers::{drain_order_triggers_with_identity, process_triggers};
@@ -612,8 +613,8 @@ fn klaw_combat_damage_exiles_top_face_down_and_grants_paid_play_with_any_type_ma
     assert_eq!(runner.state().objects[&wall].zone, Zone::Battlefield);
     assert_eq!(
         (
-            runner.state().objects[&wall].power,
-            runner.state().objects[&wall].toughness
+            runner.state().objects[&wall].power(Reader::Outside),
+            runner.state().objects[&wall].toughness(Reader::Outside)
         ),
         (Some(3), Some(2)),
         "Spatial Contortion resolved: the wall is 3/2"

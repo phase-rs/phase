@@ -1,6 +1,7 @@
 //! Production-path regressions for #8089's two reported copy cards.
 
 use engine::game::layers::flush_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::game::turns::execute_cleanup;
 use engine::game::zone_pipeline::{move_object_for_test, ZoneMoveRequest};
@@ -72,16 +73,16 @@ fn cephalid_facetaker_copy_expires_at_cleanup() {
     // the copy source is a 5/5, so 1/4 can only come from the exception.
     assert_eq!(
         (
-            runner.state().objects[&target].power,
-            runner.state().objects[&target].toughness
+            runner.state().objects[&target].power(Reader::Outside),
+            runner.state().objects[&target].toughness(Reader::Outside)
         ),
         (Some(5), Some(5)),
         "reach guard: the copied creature must really be a 5/5"
     );
     assert_eq!(
         (
-            runner.state().objects[&facetaker].power,
-            runner.state().objects[&facetaker].toughness
+            runner.state().objects[&facetaker].power(Reader::Outside),
+            runner.state().objects[&facetaker].toughness(Reader::Outside)
         ),
         (Some(1), Some(4)),
         "the live copy must take the exception's overridden 1/4, not the copied 5/5"

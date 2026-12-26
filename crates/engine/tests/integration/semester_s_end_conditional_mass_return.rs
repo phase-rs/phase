@@ -1,5 +1,6 @@
 //! Production-path coverage for Semester's End's conditional mass return.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{AbilityDefinition, Effect};
 use engine::types::actions::GameAction;
@@ -44,7 +45,7 @@ fn finish_delayed_return(outcome: &engine::game::scenario::CastOutcome) -> GameR
 
 fn counter_count(runner: &GameRunner, object: ObjectId, counter: CounterType) -> u32 {
     runner.state().objects[&object]
-        .counters
+        .counters(Reader::Outside)
         .get(&counter)
         .copied()
         .unwrap_or_default()

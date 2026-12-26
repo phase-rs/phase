@@ -101,10 +101,10 @@ fn battlefield_entry_event(state: &mut GameState, controller: PlayerId) -> GameE
     let obj = state.objects.get_mut(&id).expect("entering object exists");
     obj.card_types.core_types.push(CoreType::Creature);
     obj.base_card_types = obj.card_types.clone();
-    obj.power = Some(2);
-    obj.toughness = Some(2);
-    obj.base_power = Some(2);
-    obj.base_toughness = Some(2);
+    obj.set_power(Some(2));
+    obj.set_toughness(Some(2));
+    obj.set_copiable_base_power(Some(2));
+    obj.set_copiable_base_toughness(Some(2));
     let obj = state.objects.get(&id).expect("entering object exists");
     let record: ZoneChangeRecord =
         obj.snapshot_for_zone_change(id, Some(Zone::Hand), Zone::Battlefield);
@@ -148,12 +148,12 @@ fn sole_stack_trigger_source(state: &GameState) -> ObjectId {
 
 /// Rows A1 / A2 / A3.
 ///
-/// A1 (CR 603.3 + CR 117.5): a parked `deferred_triggers` batch is put on the
-/// stack when the phase interpreter crosses a phase boundary.
+/// A1 (CR 508.2b + CR 117.5): a parked `deferred_triggers` batch is put on the
+/// stack before the active player gets priority in the declare attackers step.
 /// A2: the queue is **drained, not cleared** — a `deferred_triggers.clear()`
 /// band-aid leaves the stack empty and fails here.
-/// A3 (CR 508.8 + CR 511.1): the stale `DeclareAttackers` prompt does not
-/// survive the advance past `Phase::DeclareAttackers`.
+/// A3 (CR 508.2 + CR 508.8): the stale `DeclareAttackers` prompt does not survive
+/// the declaration, and the blocker and damage steps are skipped afterwards.
 ///
 /// DISCRIMINATION BOUNDARY (mandatory — do not relabel this test).
 /// This test reds when **A-2** (the `current_trigger_prompt` narrowing) is
@@ -164,7 +164,7 @@ fn sole_stack_trigger_source(state: &GameState) -> ObjectId {
 /// **not** A-1's discriminating test —
 /// `parked_queue_drains_at_first_upkeep_from_start_game` is.
 #[test]
-fn declare_no_attackers_with_parked_triggers_drains_and_leaves_declare_attackers() {
+fn declare_no_attackers_with_parked_triggers_drains_and_skips_blocks() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::DeclareAttackers);
     let altar = add_altar(&mut scenario, PlayerId(0));
@@ -214,23 +214,18 @@ fn declare_no_attackers_with_parked_triggers_drains_and_leaves_declare_attackers
     );
 
     let state = runner.state();
-    // CR 508.8: with no attackers, declare blockers and combat damage are
-    // skipped and the game advances to the end of combat step.
-    assert_eq!(
-        state.phase,
-        Phase::EndCombat,
-        "CR 508.8: an empty declaration advances past combat"
-    );
-    // A3 — CR 511.1: end of combat has no turn-based actions; the active player
-    // gets priority. The stale declaration prompt must be gone.
+    // CR 508.2 + CR 508.2b: the waiting ability is put on the stack and the active
+    // player gets priority in this step; CR 508.8 skips only the two after it.
+    assert_eq!(state.phase, Phase::DeclareAttackers);
+    // A3: the stale declaration prompt must be gone.
     assert!(
         !matches!(state.waiting_for, WaitingFor::DeclareAttackers { .. }),
-        "the CR 508.1 declaration prompt must not survive the CR 508.8 advance, got {:?}",
+        "the CR 508.1 declaration prompt must not survive the declaration, got {:?}",
         state.waiting_for
     );
     assert!(
         matches!(state.waiting_for, WaitingFor::Priority { player } if player == state.active_player),
-        "CR 511.1: expected Priority for the active player, got {:?}",
+        "CR 508.2: expected Priority for the active player, got {:?}",
         state.waiting_for
     );
     // A1 — CR 603.3: the parked batch was put on the stack.
@@ -252,6 +247,22 @@ fn declare_no_attackers_with_parked_triggers_drains_and_leaves_declare_attackers
         graveyard_before,
         "the ability is on the stack, not resolved — no mill has happened yet"
     );
+
+    // CR 508.8: it resolves in this step, and no block or damage step follows.
+    for _ in 0..4 {
+        let WaitingFor::Priority { player } = runner.state().waiting_for else {
+            break;
+        };
+        engine::apply(runner.state_mut(), player, GameAction::PassPriority)
+            .expect("a player with priority may pass");
+        assert!(!matches!(
+            runner.state().phase,
+            Phase::DeclareBlockers | Phase::CombatDamage
+        ));
+    }
+    let state = runner.state();
+    assert_ne!(state.phase, Phase::DeclareAttackers);
+    assert!(state.stack.is_empty());
 }
 
 /// Row A5 — hostile, non-empty declaration.
@@ -350,7 +361,7 @@ fn two_parked_triggers_surface_cr_603_3b_ordering() {
     );
 
     let state = runner.state();
-    assert_eq!(state.phase, Phase::EndCombat, "CR 508.8");
+    assert_eq!(state.phase, Phase::DeclareAttackers, "CR 508.2b");
     // CR 603.3b: two simultaneous triggers under one controller — that player
     // chooses the order they go on the stack.
     match &state.waiting_for {

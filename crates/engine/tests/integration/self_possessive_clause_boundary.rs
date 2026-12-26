@@ -41,6 +41,7 @@
 //! current parser, so the tests read the parser under test rather than the
 //! committed fixture's exported copies of the same cards.
 
+use engine::game::object_reads::Reader;
 use std::collections::{BTreeSet, HashSet};
 use std::sync::OnceLock;
 
@@ -252,13 +253,21 @@ fn rejuvenator_dies(pump: bool, basic_count: usize) -> RejuvenatorDeath {
     // CR 614.1c: it enters with two +1/+1 counters.
     let creature = &runner.state().objects[&rejuvenator];
     assert_eq!(creature.zone, Zone::Battlefield);
-    assert_eq!(creature.counters.get(&CounterType::Plus1Plus1), Some(&2));
-    assert_eq!(creature.power, Some(2));
+    assert_eq!(
+        creature
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1),
+        Some(&2)
+    );
+    assert_eq!(creature.power(Reader::Outside), Some(2));
     assert_settled(&runner);
 
     if let Some(growth) = growth {
         runner.cast(growth).target_object(rejuvenator).resolve();
-        assert_eq!(runner.state().objects[&rejuvenator].power, Some(5));
+        assert_eq!(
+            runner.state().objects[&rejuvenator].power(Reader::Outside),
+            Some(5)
+        );
         assert_settled(&runner);
     }
 
@@ -395,7 +404,10 @@ fn sisay_search_puts_the_legendary_card_onto_the_battlefield_then_shuffles() {
         .collect(),
     );
     let mut runner = scenario.build();
-    assert_eq!(runner.state().objects[&sisay].power, Some(2));
+    assert_eq!(
+        runner.state().objects[&sisay].power(Reader::Outside),
+        Some(2)
+    );
 
     let outcome = runner.activate(sisay, 0).resolve();
     let mut events = outcome.events().to_vec();
@@ -623,7 +635,10 @@ fn yasova_trigger_does_not_resolve_when_its_target_grows_too_strong() {
     assert_eq!(runner.state().stack.len(), 2);
     pass_until_prompt_or_settled_once(&mut runner);
     assert_eq!(runner.state().objects[&p1_growth].zone, Zone::Graveyard);
-    assert_eq!(runner.state().objects[&hill_giant].power, Some(6));
+    assert_eq!(
+        runner.state().objects[&hill_giant].power(Reader::Outside),
+        Some(6)
+    );
     assert_eq!(runner.state().stack.len(), 1, "only the trigger remains");
 
     pass_until_prompt_or_settled(&mut runner);
@@ -714,7 +729,10 @@ fn tamiyo_minus_seven_creates_a_working_tamiyos_notebook() {
             matches!(*ability.effect, Effect::Token { .. }) && !chain_has_unimplemented(ability)
         })
         .expect("the −7 ability parses into a token creation with no unimplemented clause");
-    assert_eq!(runner.state().objects[&tamiyo].loyalty, Some(7));
+    assert_eq!(
+        runner.state().objects[&tamiyo].loyalty(Reader::Outside),
+        Some(7)
+    );
 
     let before: HashSet<ObjectId> = runner.state().objects.keys().copied().collect();
     runner.activate(tamiyo, minus_seven).resolve();

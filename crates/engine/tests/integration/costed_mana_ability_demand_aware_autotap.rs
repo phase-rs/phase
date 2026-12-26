@@ -58,10 +58,10 @@ fn make_artifact(runner: &mut GameRunner, id: ObjectId) {
     let obj = runner.state_mut().objects.get_mut(&id).unwrap();
     obj.card_types.core_types = vec![CoreType::Artifact];
     obj.base_card_types = obj.card_types.clone();
-    obj.power = None;
-    obj.toughness = None;
-    obj.base_power = None;
-    obj.base_toughness = None;
+    obj.set_power(None);
+    obj.set_toughness(None);
+    obj.set_copiable_base_power(None);
+    obj.set_copiable_base_toughness(None);
 }
 
 /// Float `count` units of `ty` into player 0's mana pool (no source modeled;

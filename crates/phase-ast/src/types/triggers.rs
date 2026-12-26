@@ -159,7 +159,7 @@ pub enum TriggerEventKey {
     BecomesMonstrous,
     /// CR 701.62: A manifest-dread resolution.
     ManifestDreadResolved,
-    /// CR 701.44: An explore resolution.
+    /// CR 701.44b: a permanent explored (`GameEvent::Explored`).
     Explored,
     /// CR 701.57a: A discover resolution.
     DiscoverResolved,
@@ -193,7 +193,12 @@ impl TriggerEventKey {
         match self {
             // CR 603.10a: leaves-the-battlefield abilities (dying included) and
             // abilities that trigger when a player sacrifices a permanent.
-            Self::LeaveBattlefield(_) | Self::Dies(_) | Self::Sacrificed => true,
+            // CR 701.8a + CR 603.6c: destroying a permanent moves it from the
+            // battlefield to its owner's graveyard, so a destroy trigger is a
+            // leaves-the-battlefield ability too.
+            Self::LeaveBattlefield(_) | Self::Dies(_) | Self::Sacrificed | Self::Destroyed => {
+                true
+            }
             // CR 603.10b: abilities that trigger when a permanent phases out.
             Self::PhaseOut => true,
             // CR 603.10c: abilities that trigger when an object becomes
@@ -222,7 +227,6 @@ impl TriggerEventKey {
             | Self::Taps
             | Self::TapsForMana
             | Self::Untaps
-            | Self::Destroyed
             | Self::Discarded
             | Self::Milled
             | Self::TokenCreated
@@ -391,6 +395,14 @@ pub enum PlaneswalkRole {
     Any,
 }
 
+/// CR 701.44a: the branch an explore's revealed card took — a land card goes to
+/// hand; any other card gives the explorer a +1/+1 counter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ExploredCard {
+    Land,
+    Nonland,
+}
+
 /// CR 603.2 + CR 603.3a + CR 109.5: which endpoint of a control change a
 /// `ChangesController` trigger's "you" names. `Loses` — "When you lose control
 /// of ~" — is a CR 603.10d look-back trigger; `Gains` — "When you gain control
@@ -456,9 +468,11 @@ pub enum CausedAbilitySource {
 /// Decoded through a normalizing `Deserialize` (`remote = "Self"`): the legacy
 /// unit form `"ChangesController"` (written before the variant carried a
 /// `ControlChangeSide`; it always meant "when you lose control") still loads
-/// as `ChangesController { side: Loses }`. This is a deliberate, narrow
+/// as `ChangesController { side: Loses }`, and the unit form `"Explored"`
+/// (written before the `revealed` qualifier) loads as
+/// `Explored { revealed: None }`. This is a deliberate, narrow
 /// departure from the strict card-data / transport decode policy in
-/// `game_state.rs` (obsolete tags stay rejected): the tag only ever had one
+/// `game_state.rs` (obsolete tags stay rejected): each tag only ever had one
 /// meaning, so accepting it loses nothing. Precedent: the `WardCost` shim in
 /// `keywords.rs`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -689,8 +703,14 @@ pub enum TriggerMode {
     /// The touched object is matched by `valid_card`, the touching player by
     /// `valid_target`; the player is the event's triggering player ("that player").
     Touched,
-    /// CR 701.44: Triggers when a creature explores.
-    Explored,
+    /// CR 701.44b: Triggers when a permanent explores. `revealed` narrows the
+    /// trigger to the CR 701.44a branch the revealed card took ("explores a land
+    /// card" / "explores a nonland card"); `None` is any explore, including one
+    /// that revealed nothing.
+    Explored {
+        #[serde(default)]
+        revealed: Option<ExploredCard>,
+    },
     /// CR 702.110: Exploit trigger — when a creature exploits another creature.
     Exploited,
     /// CR 702.154: Triggers when a creature becomes enlisted.
@@ -1012,7 +1032,7 @@ impl TriggerMode {
             | TriggerMode::Evolved
             | TriggerMode::GotchaSaid
             | TriggerMode::Touched
-            | TriggerMode::Explored
+            | TriggerMode::Explored { .. }
             | TriggerMode::Exploited
             | TriggerMode::Enlisted
             | TriggerMode::ManaAdded
@@ -1101,7 +1121,8 @@ impl Serialize for TriggerMode {
 
 /// Non-buffering visitor behind `TriggerMode`'s normalizing `Deserialize`.
 /// Routes every current-shape payload to the derived implementation and maps the
-/// one legacy unit tag (`"ChangesController"`) onto its only historical meaning.
+/// legacy unit tags (`"ChangesController"`, `"Explored"`) onto their only
+/// historical meanings.
 /// Uses `deserialize_any`, so it needs a self-describing format (serde_json,
 /// serde-wasm-bindgen — the only ones in use); bincode / postcard cannot decode
 /// a `TriggerMode`.
@@ -1122,6 +1143,9 @@ impl<'de> serde::de::Visitor<'de> for TriggerModeVisitor {
             "ChangesController" => Ok(TriggerMode::ChangesController {
                 side: ControlChangeSide::Loses,
             }),
+            // CR 701.44b: before the `revealed` axis existed, the unit `Explored`
+            // mode was only ever an unqualified "whenever ~ explores".
+            "Explored" => Ok(TriggerMode::Explored { revealed: None }),
             other => TriggerMode::deserialize(IntoDeserializer::<E>::into_deserializer(other)),
         }
     }
@@ -1233,7 +1257,7 @@ impl FromStr for TriggerMode {
             "Exerted" => TriggerMode::Exerted,
             "Exiled" => TriggerMode::Exiled,
             "Exploited" => TriggerMode::Exploited,
-            "Explores" => TriggerMode::Explored,
+            "Explores" => TriggerMode::Explored { revealed: None },
             "Fight" => TriggerMode::Fight,
             "FightOnce" => TriggerMode::FightOnce,
             "Firebend" => TriggerMode::Firebend,
@@ -1401,14 +1425,18 @@ mod tests {
             },
             TriggerMode::AbilityTriggered {
                 cause: TriggerCause::EntersBattlefield {
-                    core_types: vec![],
+                    entrant_filter: crate::types::ability::TargetFilter::Typed(
+                        crate::types::ability::TypedFilter::permanent(),
+                    ),
                     entrant: crate::types::statics::CausingObject::Any,
                 },
                 source: CausedAbilitySource::CausingObject,
             },
             TriggerMode::AbilityTriggered {
                 cause: TriggerCause::EntersBattlefield {
-                    core_types: vec![],
+                    entrant_filter: crate::types::ability::TargetFilter::Typed(
+                        crate::types::ability::TypedFilter::permanent(),
+                    ),
                     entrant: crate::types::statics::CausingObject::Any,
                 },
                 source: CausedAbilitySource::Any,
@@ -1628,7 +1656,71 @@ mod tests {
             serde_json::from_str::<TriggerMode>(&serde_json::to_string(&saga).unwrap()).unwrap(),
             saga
         );
+        let explored_land = TriggerMode::Explored {
+            revealed: Some(ExploredCard::Land),
+        };
+        assert_eq!(
+            serde_json::from_str::<TriggerMode>(&serde_json::to_string(&explored_land).unwrap())
+                .unwrap(),
+            explored_land
+        );
         assert!(serde_json::from_str::<TriggerMode>(r#""NotAMode""#).is_err());
+    }
+
+    /// CR 701.44a + CR 701.44b: every `revealed` qualifier round-trips through
+    /// serde in the struct-variant form; the legacy unit tag written before the
+    /// qualifier existed, and a map with the field omitted, both decode as the
+    /// unqualified explore. No committed fixture holds the legacy form any
+    /// longer, so this test is the shim's guard for older card data and saves.
+    #[test]
+    fn explored_qualifiers_round_trip_and_legacy_unit_decodes_as_unqualified() {
+        for (revealed, json) in [
+            (None, r#"{"Explored":{"revealed":null}}"#),
+            (
+                Some(ExploredCard::Land),
+                r#"{"Explored":{"revealed":"Land"}}"#,
+            ),
+            (
+                Some(ExploredCard::Nonland),
+                r#"{"Explored":{"revealed":"Nonland"}}"#,
+            ),
+        ] {
+            let mode = TriggerMode::Explored { revealed };
+            assert_eq!(serde_json::to_string(&mode).unwrap(), json);
+            assert_eq!(serde_json::from_str::<TriggerMode>(json).unwrap(), mode);
+        }
+
+        // Legacy unit form -> unqualified (the shim under test).
+        assert_eq!(
+            serde_json::from_str::<TriggerMode>(r#""Explored""#).unwrap(),
+            TriggerMode::Explored { revealed: None }
+        );
+        // The legacy tag also decodes when nested, the shape the fixtures hold.
+        let nested: Vec<TriggerMode> =
+            serde_json::from_str(r#"["Explored",{"Explored":{"revealed":"Nonland"}}]"#).unwrap();
+        assert_eq!(
+            nested,
+            vec![
+                TriggerMode::Explored { revealed: None },
+                TriggerMode::Explored {
+                    revealed: Some(ExploredCard::Nonland)
+                },
+            ]
+        );
+        // `#[serde(default)]`: an omitted qualifier is the unqualified explore.
+        assert_eq!(
+            serde_json::from_str::<TriggerMode>(r#"{"Explored":{}}"#).unwrap(),
+            TriggerMode::Explored { revealed: None }
+        );
+    }
+
+    /// The Forge mode string names only the unqualified explore.
+    #[test]
+    fn explores_from_str_is_unqualified() {
+        assert_eq!(
+            TriggerMode::from_str("Explores").unwrap(),
+            TriggerMode::Explored { revealed: None }
+        );
     }
 
     /// The legacy source-level variant name decodes to its only historical
@@ -1697,14 +1789,18 @@ mod tests {
             },
             TriggerMode::AbilityTriggered {
                 cause: TriggerCause::EntersBattlefield {
-                    core_types: vec![],
+                    entrant_filter: crate::types::ability::TargetFilter::Typed(
+                        crate::types::ability::TypedFilter::permanent(),
+                    ),
                     entrant: crate::types::statics::CausingObject::Any,
                 },
                 source: CausedAbilitySource::CausingObject,
             },
             TriggerMode::AbilityTriggered {
                 cause: TriggerCause::EntersBattlefield {
-                    core_types: vec![],
+                    entrant_filter: crate::types::ability::TargetFilter::Typed(
+                        crate::types::ability::TypedFilter::permanent(),
+                    ),
                     entrant: crate::types::statics::CausingObject::Any,
                 },
                 source: CausedAbilitySource::Any,

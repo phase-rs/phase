@@ -12,6 +12,7 @@
 //! plain `push_spell_resolution` (Test 1, Test 4), or if the completion helper's
 //! call sites in `game/engine_replacement.rs` are removed (Test 2).
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::types::ability::{Effect, TargetFilter};
 use engine::types::actions::GameAction;
@@ -68,7 +69,11 @@ fn plus_counters(state: &GameState, object: ObjectId) -> u32 {
     state
         .objects
         .get(&object)
-        .and_then(|obj| obj.counters.get(&CounterType::Plus1Plus1).copied())
+        .and_then(|obj| {
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+        })
         .unwrap_or(0)
 }
 

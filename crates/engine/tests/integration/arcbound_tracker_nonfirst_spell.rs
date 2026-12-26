@@ -1,5 +1,6 @@
 //! Public-cast regressions for possessive nonfirst-spell qualification.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{CardBuilder, GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -73,7 +74,7 @@ fn scenario() -> GameScenario {
 
 fn counters(state: &GameState, tracker: ObjectId) -> u32 {
     state.objects[&tracker]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)

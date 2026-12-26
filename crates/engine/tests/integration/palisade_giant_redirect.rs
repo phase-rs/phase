@@ -15,6 +15,7 @@
 //! machinery" seam (building-block coverage, not a claim about the real card).
 
 use engine::game::effects::deal_damage;
+use engine::game::object_reads::Reader;
 use engine::game::sba::check_state_based_actions;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::triggers::process_triggers;
@@ -95,7 +96,7 @@ fn palisade_giant_redirects_lethal_damage_to_itself_and_dies() {
     .expect("damage to Palisade Giant's controller resolves");
 
     assert_eq!(
-        runner.state().objects[&giant].damage_marked,
+        runner.state().objects[&giant].damage_marked(Reader::Outside),
         6,
         "the 6 damage that would hit the controller must be redirected onto Palisade Giant"
     );
@@ -143,7 +144,7 @@ fn palisade_giant_redirect_survives_multiple_damage_events() {
     }
 
     assert_eq!(
-        runner.state().objects[&giant].damage_marked,
+        runner.state().objects[&giant].damage_marked(Reader::Outside),
         4,
         "both 2-damage events must redirect onto Palisade Giant (continuous shield, not consumed)"
     );
@@ -240,7 +241,7 @@ fn palisade_giant_illegal_recipient_makes_redirect_do_nothing() {
         "with an illegal redirect recipient the damage does nothing special and hits the controller"
     );
     assert_eq!(
-        runner.state().objects[&giant].damage_marked,
+        runner.state().objects[&giant].damage_marked(Reader::Outside),
         0,
         "no damage is redirected onto a non-creature recipient"
     );
@@ -278,7 +279,7 @@ fn destroyed_palisade_giant_neither_prevents_nor_redirects() {
         "an off-battlefield shield host must not prevent or redirect — the controller takes the damage"
     );
     assert_eq!(
-        runner.state().objects[&giant].damage_marked,
+        runner.state().objects[&giant].damage_marked(Reader::Outside),
         0,
         "no damage is redirected onto a graveyard-resident former shield host"
     );
@@ -314,12 +315,12 @@ fn palisade_giant_redirects_damage_dealt_to_your_other_permanents() {
     .expect("damage to another permanent you control resolves");
 
     assert_eq!(
-        runner.state().objects[&giant].damage_marked,
+        runner.state().objects[&giant].damage_marked(Reader::Outside),
         3,
         "damage aimed at another permanent you control must redirect onto Palisade Giant"
     );
     assert_eq!(
-        runner.state().objects[&bystander].damage_marked,
+        runner.state().objects[&bystander].damage_marked(Reader::Outside),
         0,
         "the protected permanent takes none of it"
     );
@@ -333,12 +334,12 @@ fn palisade_giant_redirects_damage_dealt_to_your_other_permanents() {
     )
     .expect("damage to an opponent's creature resolves");
     assert_eq!(
-        runner.state().objects[&enemy].damage_marked,
+        runner.state().objects[&enemy].damage_marked(Reader::Outside),
         3,
         "damage to a permanent you do NOT control is untouched by the shield"
     );
     assert_eq!(
-        runner.state().objects[&giant].damage_marked,
+        runner.state().objects[&giant].damage_marked(Reader::Outside),
         3,
         "the shield must not have redirected the opponent's creature's damage onto the Giant"
     );
@@ -374,7 +375,7 @@ fn palisade_giant_self_damage_is_marked_once_not_doubled_or_prevented() {
     .expect("damage dealt directly to the shield host resolves");
 
     assert_eq!(
-        runner.state().objects[&giant].damage_marked,
+        runner.state().objects[&giant].damage_marked(Reader::Outside),
         5,
         "self-directed damage is marked exactly once — not 10 (re-entry) and not 0 (prevented)"
     );
@@ -448,12 +449,12 @@ fn two_shields_exclude_their_own_host_so_no_self_no_op_choice_is_offered() {
          shield applies to the modified event"
     );
     assert_eq!(
-        runner.state().objects[&giant_a].damage_marked,
+        runner.state().objects[&giant_a].damage_marked(Reader::Outside),
         3,
         "after both single-use opportunities the damage lands back on Giant A"
     );
     assert_eq!(
-        runner.state().objects[&giant_b].damage_marked,
+        runner.state().objects[&giant_b].damage_marked(Reader::Outside),
         0,
         "Giant B only passed the damage along; it does not keep it"
     );
@@ -513,7 +514,7 @@ fn weathered_bodyguards_redirects_simultaneous_combat_damage_from_multiple_attac
     runner.advance_until_stack_empty();
 
     assert_eq!(
-        runner.state().objects[&bodyguard].damage_marked, 5,
+        runner.state().objects[&bodyguard].damage_marked(Reader::Outside), 5,
         "both attackers' combat damage (3 + 2) must redirect onto Weathered Bodyguards in the same batch"
     );
     assert_eq!(

@@ -22,6 +22,7 @@
 //! level-3 original can never be the source of an effect observed on P0's side.
 
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{Effect, StaticCondition};
 use engine::types::actions::GameAction;
@@ -297,7 +298,7 @@ fn copy_level_three_replacement_applies_once_the_copy_levels_up() {
     // CR 122.1: read the typed +1/+1 counter entry, never a stringly-typed probe.
     let plus_counters = |runner: &GameRunner| {
         runner.state().objects[&bear]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0)

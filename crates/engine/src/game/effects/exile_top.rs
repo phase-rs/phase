@@ -71,8 +71,7 @@ pub fn resolve(
         }
     };
 
-    // CR 701.17b: A player can't mill/exile more cards than are in their library;
-    // exile as many as possible.
+    // CR 609.3: an effect that attempts the impossible does only as much as possible.
     let player = state
         .players
         .iter()
@@ -134,26 +133,19 @@ pub fn resolve(
         if track_exiled_by_source {
             request = request.track_exiled_by_source();
         }
+        // CR 406.3: Carry face-down exile concealment through the zone-move
+        // request so delivery atomically marks both the exiled object and its
+        // zone-change record face down (surviving replacement pauses and
+        // avoiding a false mark if a replacement redirects out of Exile).
+        if face_down {
+            request = request.face_down_in_exile();
+        }
         let result = zone_pipeline::move_object(state, request, events);
         if let zone_pipeline::ZoneMoveResult::NeedsChoice(player) = result {
-            state.waiting_for =
-                crate::game::replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(crate::game::replacement::replacement_choice_waiting_for(
+                player, state,
+            ));
             return Ok(());
-        }
-        // CR 406.3: The face-down mark stays in this caller's per-card epilogue —
-        // there is no pipeline knob for it (CR 708 face-down profiles are
-        // battlefield-only), so it is set directly after the move below.
-        //
-        // CR 406.3: A card exiled face down can't be examined by any player
-        // except when instructions allow it. Set the moved object's
-        // face-down state immediately after the zone change (mirrors the
-        // foretell pattern in `casting.rs`) so `visibility.rs`'s
-        // per-viewer redaction hides the card unless a separate effect grants
-        // look permission (Necropotence / Bomat Courier / Asmodeus class).
-        if face_down {
-            if let Some(obj) = state.objects.get_mut(&object_id) {
-                obj.face_down = true;
-            }
         }
     }
 

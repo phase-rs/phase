@@ -2880,6 +2880,7 @@ Trample";
                     Some(AbilityCost::TapCreatures {
                         ref requirement,
                         ref filter,
+                        ..
                     }),
                 condition: None,
             } => {

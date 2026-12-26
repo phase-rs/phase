@@ -252,7 +252,8 @@ it("preserves retained finishes through the replay worker and shares the route c
     expect(node(controlId)).toBeVisible();
     const plain = container.querySelector(`[data-object-id="${controlId}"]`);
     expect(plain?.querySelector("[data-card-foil]")).toBeNull();
-    const clock = () => document.documentElement.style.getPropertyValue("--card-foil-time");
+    const foil = node(islandId)?.nextElementSibling as HTMLElement;
+    const clock = () => foil.style.getPropertyValue("--card-foil-time");
     await waitFor(() => expect(Number(clock())).toBeGreaterThan(0));
     const time = Number(clock());
     await waitFor(() => expect(Number(clock())).toBeGreaterThan(time));

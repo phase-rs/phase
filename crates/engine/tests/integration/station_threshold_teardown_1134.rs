@@ -45,6 +45,7 @@
 
 use engine::game::keywords::has_keyword;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
@@ -72,7 +73,7 @@ fn recompute(runner: &mut GameRunner) {
 /// removed.
 fn set_charge(runner: &mut GameRunner, id: ObjectId, n: u32) {
     let obj = runner.state_mut().objects.get_mut(&id).unwrap();
-    obj.counters
+    obj.counters_mut(Reader::Outside)
         .insert(CounterType::Generic("charge".to_string()), n);
 }
 
@@ -142,7 +143,7 @@ fn station_grant_tears_down_when_charge_drops_below_threshold() {
     {
         let obj = &runner.state().objects[&inspirit];
         assert_eq!(
-            (obj.power, obj.toughness),
+            (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
             (Some(5), Some(5)),
             "CR 721.2b: artifact creature uses its printed 5/5 box at threshold"
         );

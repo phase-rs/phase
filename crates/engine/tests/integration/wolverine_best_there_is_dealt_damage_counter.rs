@@ -24,6 +24,7 @@
 //! only be the intervening-if gate, never a parse difference.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -42,7 +43,7 @@ const WOLVERINE_ORACLE: &str = "Unrivaled Lethality — Double all damage Wolver
 /// Count of +1/+1 counters on an object (CR 122.1), `0` if absent.
 fn plus1_counters(runner: &GameRunner, obj: engine::types::ObjectId) -> u32 {
     runner.state().objects[&obj]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -52,7 +53,10 @@ fn plus1_counters(runner: &GameRunner, obj: engine::types::ObjectId) -> u32 {
 /// post-layer object fields, mirroring `GameRunner::power_toughness`.
 fn power_toughness(runner: &GameRunner, obj: engine::types::ObjectId) -> (i32, i32) {
     let o = &runner.state().objects[&obj];
-    (o.power.unwrap_or(0), o.toughness.unwrap_or(0))
+    (
+        o.power(Reader::Outside).unwrap_or(0),
+        o.toughness(Reader::Outside).unwrap_or(0),
+    )
 }
 
 /// Advance to the declare-blockers prompt, passing any priority window opened
@@ -136,7 +140,7 @@ fn wolverine_gains_counter_after_dealing_damage_to_a_creature() {
     // turn (so the end-step condition has something to be true about). Both
     // creatures survived, so the record's target is a live battlefield creature.
     assert!(
-        runner.state().objects[&blocker].damage_marked > 0,
+        runner.state().objects[&blocker].damage_marked(Reader::Outside) > 0,
         "Wolverine must have dealt marked damage to the blocker creature this turn"
     );
     assert_eq!(
@@ -211,7 +215,7 @@ fn wolverine_gains_no_counter_when_only_a_player_was_damaged() {
     // The bystander creature is untouched and still a battlefield creature — a
     // legal creature target existed, Wolverine simply never damaged it.
     assert_eq!(
-        runner.state().objects[&bystander].damage_marked,
+        runner.state().objects[&bystander].damage_marked(Reader::Outside),
         0,
         "the bystander creature took no damage"
     );

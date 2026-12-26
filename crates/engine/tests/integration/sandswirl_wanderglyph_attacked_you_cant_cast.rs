@@ -22,9 +22,11 @@ use engine::game::casting::can_cast_object_now;
 use engine::game::combat::AttackTarget;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::actions::GameAction;
-use engine::types::game_state::WaitingFor;
+use engine::types::events::GameEvent;
+use engine::types::format::FormatConfig;
+use engine::types::game_state::{StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::ManaCost;
+use engine::types::mana::{ManaColor, ManaCost};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 
@@ -229,4 +231,74 @@ fn full_card_parses_both_clauses_no_unimplemented() {
         !blob.contains("Unimplemented"),
         "no clause may remain Unimplemented (gap=0)"
     );
+}
+
+/// CR 102.3 + CR 603.2 + CR 805.4a: The caster must be an opponent on their own turn.
+#[test]
+fn sandswirl_window_follows_the_caster() {
+    for (format, seats, owner, phase, expected) in [
+        (FormatConfig::standard(), 3, P2, Phase::End, false),
+        (
+            FormatConfig::two_headed_giant(),
+            4,
+            P2,
+            Phase::PreCombatMain,
+            true,
+        ),
+        (
+            FormatConfig::two_headed_giant(),
+            4,
+            P0,
+            Phase::PreCombatMain,
+            false,
+        ),
+    ] {
+        let mut scenario = GameScenario::new_with_format(format, seats, 17);
+        scenario.at_phase(phase);
+        scenario.with_library_top(P1, &["Island", "Island"]);
+        let source = scenario
+            .add_creature_from_oracle(owner, "Sandswirl Wanderglyph", 5, 3, SANDSWIRL)
+            .as_artifact_creature()
+            .id();
+        scenario.add_basic_land(P1, ManaColor::Red);
+        let bolts = [(); 2].map(|_| crate::support::bolt(&mut scenario, P1));
+        let mut runner = scenario.build();
+        runner.act(GameAction::PassPriority).unwrap();
+        for (bolt, active, fires) in [(bolts[0], P0, expected), (bolts[1], P1, true)] {
+            assert_eq!(runner.state().active_player, active);
+            assert_eq!(runner.state().priority_player, P1);
+            runner.cast(bolt).target_player(P0).commit();
+            let stack = &runner.state().stack;
+            assert_eq!(
+                stack.len(),
+                1 + usize::from(fires),
+                "{seats} seats, active {active:?}, source controller {owner:?}"
+            );
+            assert!(matches!(stack[0].kind, StackEntryKind::Spell { .. }));
+            assert_eq!(stack[0].controller, P1);
+            if fires {
+                assert_eq!(stack[1].controller, owner);
+                assert!(matches!(
+                    &stack[1].kind,
+                    StackEntryKind::TriggeredAbility {
+                        source_id,
+                        condition: None,
+                        trigger_event: Some(GameEvent::SpellCast { controller: P1, object_id, .. }),
+                        ..
+                    } if *source_id == source && *object_id == bolt
+                ));
+            }
+            runner.advance_until_stack_empty();
+            assert!(runner.state().stack.is_empty());
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { .. }
+            ));
+            if seats == 4 || active == P1 {
+                break;
+            }
+            runner.advance_to_phase(Phase::PreCombatMain);
+            assert_eq!(runner.state().phase, Phase::PreCombatMain);
+        }
+    }
 }

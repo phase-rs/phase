@@ -109,7 +109,7 @@ fn liliana_dreadhorde_general_draws_once_per_simultaneous_death() {
             .objects
             .get_mut(&id)
             .unwrap()
-            .damage_marked = 2;
+            .set_damage_marked(2);
     }
 
     // Apply SBA. This emits ZoneChanged events with `co_departed` stamped on
@@ -192,7 +192,7 @@ fn liliana_dreadhorde_general_single_death_still_draws_one() {
         .objects
         .get_mut(&lone_bear)
         .unwrap()
-        .damage_marked = 2;
+        .set_damage_marked(2);
 
     let mut sba_events = Vec::new();
     engine::game::sba::check_state_based_actions(runner.state_mut(), &mut sba_events);

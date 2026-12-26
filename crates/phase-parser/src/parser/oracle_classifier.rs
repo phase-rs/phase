@@ -556,6 +556,11 @@ const STATIC_CONTAINS_PATTERNS: &[&str] = &[
     "life total can't change",
     "assigns combat damage equal to its toughness",
     "as though it weren't blocked",
+    // CR 510.1a + CR 101.1: "If ~'s power is negative, <pronoun> assigns combat
+    // damage as though <poss> power were positive" / "~ assigns combat damage as
+    // though <poss> power were positive" (Loot, the Anomaly; Zimone the
+    // Calculating). Routes to the static parser's combat-assignment rule.
+    "power were positive",
     "attacking doesn't cause",
     "as though they had flash",
     "as though those creatures had haste",
@@ -661,6 +666,10 @@ pub(crate) fn is_static_pattern(lower: &str) -> bool {
         return true;
     }
 
+    if super::oracle_static::parse_damage_prevention_disabled_static(lower.trim()).is_ok() {
+        return true;
+    }
+
     if super::oracle_static::is_tiered_enters_with_additional_counters_static(lower) {
         return true;
     }
@@ -683,11 +692,22 @@ pub(crate) fn is_static_pattern(lower: &str) -> bool {
         return true;
     }
 
+    if super::oracle_static::is_global_damage_result_static(lower) {
+        return true;
+    }
+
     // CR 509.1c: A printed permanent forced-block ("lure") static, "All creatures
     // able to block <self/enchanted creature> do so" (Ochran Assassin, Breaker of
     // Armies, Lure), routes to the static parser — NOT the one-shot spell form
     // "… target creature this turn do so", which stays an effect.
     if super::oracle_static::is_forced_block_static_candidate(lower) {
+        return true;
+    }
+
+    // CR 611.3a + CR 613.1d: "<permanents you control> and <type> cards you own
+    // that aren't on the battlefield are <subtype>s in addition to their other
+    // types" (Dune Chanter) is a continuous type change, not a spell effect.
+    if super::oracle_static::is_compound_owned_card_type_static(lower) {
         return true;
     }
 

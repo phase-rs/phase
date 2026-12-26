@@ -48,6 +48,7 @@
 
 use engine::database::card_db::CardDatabase;
 use engine::game::game_object::ObjectIncarnationRefExt;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{DelayedTriggerCondition, TargetRef};
@@ -242,8 +243,14 @@ fn merged_board(extra: impl FnOnce(&mut GameScenario)) -> (GameRunner, ObjectId,
         "reach-guard: the Oracle-built Phytotitan keeps its dies trigger through the rehydrate"
     );
     mutate_gemrazer_under(&mut runner, gemrazer, phytotitan);
-    assert_eq!(runner.state().objects[&phytotitan].power, Some(7));
-    assert_eq!(runner.state().objects[&phytotitan].toughness, Some(2));
+    assert_eq!(
+        runner.state().objects[&phytotitan].power(Reader::Outside),
+        Some(7)
+    );
+    assert_eq!(
+        runner.state().objects[&phytotitan].toughness(Reader::Outside),
+        Some(2)
+    );
     (runner, phytotitan, gemrazer, spells)
 }
 

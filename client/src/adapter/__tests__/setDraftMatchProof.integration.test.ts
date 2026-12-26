@@ -21,6 +21,10 @@ import { createDraftWorkspaceState } from "../../components/draft/workspace/work
 import { addVirtualBasic, projectWorkspaceSubmission } from "../../components/draft/workspace/workspaceProjection";
 import { formatMetadata } from "../../data/formatRegistry";
 
+function spyOnHost(host: object, method: string) {
+  return vi.spyOn(host as Record<string, (...args: never[]) => unknown>, method);
+}
+
 const wasmDir = resolve(__dirname, "../../wasm");
 /** The local runtime's explicit time for every call this file makes on it. */
 const PROOF_NOW_MS = 1_700_000_000_000;
@@ -415,4 +419,56 @@ describe("Set draft to real bot match", () => {
         }) }),
       ]);
     }, 300_000);
+
+  it("heals a failed save of a nonterminal pass and arms the next pick step once", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+    try {
+      const adapter = new DraftAdapter();
+      const source = setPool();
+      await adapter.createMultiplayerDraft(source, [
+        { type: "Human", player_id: 0, display_name: "Host" },
+        { type: "Human", player_id: 1, display_name: "Guest" },
+      ], "Premier", 117, "set-proof", "Swiss", "Competitive", 0);
+      const host = new P2PDraftHost(
+        { id: "host" } as never, () => () => {}, source, "Premier", 2, "Host", "Swiss", "Competitive",
+        60_000, "real-pass-pod", "ABCDE",
+      );
+      const priv = host as unknown as {
+        adapter: DraftAdapter; draftStarted: boolean; activePodSize: number;
+        guestSessions: Map<number, unknown>; picksThisRound: Set<number>;
+        startPickTimer: (pickNumber?: number, durationOverride?: number) => void;
+        mutationQueue: Promise<void>;
+      };
+      priv.adapter = adapter;
+      priv.draftStarted = true;
+      priv.activePodSize = 2;
+      priv.guestSessions.set(1, { send: vi.fn(async () => {}), close: vi.fn() });
+      const events: string[] = [];
+      host.onEvent((event) => { events.push(event.type); });
+      const save = spyOnHost(host, "saveOwnedSnapshot");
+      save.mockRejectedValueOnce(new Error("idb busy") as never).mockResolvedValue(undefined as never);
+      const hostReads = vi.spyOn(adapter, "allPicksSubmitted");
+      const before = await adapter.getViewForSeat(0);
+      const startPickTimer = spyOnHost(host, "startPickTimer");
+      priv.startPickTimer(0, 1_000);
+      startPickTimer.mockClear();
+
+      await vi.advanceTimersByTimeAsync(8_000);
+      await priv.mutationQueue;
+
+      const after = await adapter.getViewForSeat(0);
+      expect(save.mock.calls.length).toBeGreaterThanOrEqual(2);
+      expect(after.pick_number).toBe(before.pick_number + 1);
+      expect(after.status).toBe("Drafting");
+      // The engine's own completion read stays false for a nonterminal pass, and the host never asks it.
+      expect(await adapter.allPicksSubmitted()).toBe(false);
+      expect(hostReads.mock.calls.length - 1).toBe(0);
+      expect([...priv.picksThisRound]).toEqual([]);
+      expect(startPickTimer).toHaveBeenCalledTimes(1);
+      expect(events).not.toContain("roundComplete");
+      await host.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  }, 300_000);
 });

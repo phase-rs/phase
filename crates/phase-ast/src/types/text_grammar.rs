@@ -321,6 +321,16 @@ pub fn oracle_subtypes() -> &'static [String] {
     &ORACLE_SUBTYPES
 }
 
+/// CR 205.3m: the committed vocabulary's creature types: every official one,
+/// including those printed on no card face (Army, Servo), and the unofficial ones
+/// MTGJSON lists.
+pub fn creature_subtypes() -> impl Iterator<Item = &'static str> {
+    oracle_subtypes()
+        .iter()
+        .map(String::as_str)
+        .filter(|subtype| noncreature_subtype_set(subtype).is_none())
+}
+
 /// CR 205.3: whether `name` is exactly one subtype in its singular vocabulary
 /// spelling. `parse_subtype` also accepts plural spellings ("squirrels"), which
 /// a consumer that compares against a stored subtype name (the protection
@@ -628,6 +638,29 @@ pub fn parse_affinity_payload(input: &str) -> OracleResult<'_, TypedFilter> {
     .parse(input)
 }
 
+/// CR 702.29e: The typed reading of a typecycling ability's "[type]" when it is
+/// spelled with card-type words, optionally led by a supertype, rather than the
+/// usual single subtype. "basic land" (Ash Barrens, "Basic landcycling {1}") is
+/// the basic supertype on the land card type (CR 205.4a); "artifact land"
+/// (Sojourner's Companion, "Artifact landcycling {2}") is a card that is both an
+/// artifact and a land (CR 205.2b). `type_words` is lowercase and must be the
+/// whole type.
+///
+/// `None` for any other type: a single subtype ("plains", "sliver", "wizard")
+/// keeps the caller's subtype reading.
+pub fn parse_typecycling_card_type_phrase(type_words: &str) -> Option<TypedFilter> {
+    all_consuming(alt((
+        map(
+            (parse_supertype_prefix, parse_card_type_run),
+            |(value, filter)| filter.properties(vec![FilterProp::HasSupertype { value }]),
+        ),
+        parse_card_type_run,
+    )))
+    .parse(type_words)
+    .ok()
+    .map(|(_, filter)| filter)
+}
+
 /// The "token"/"tokens" noun, recognized by the shared `parse_token_suffix`.
 fn token_noun(input: &str) -> OracleResult<'_, ()> {
     match parse_token_suffix(input) {
@@ -641,16 +674,7 @@ fn token_noun(input: &str) -> OracleResult<'_, ()> {
 
 fn parse_affinity_type_phrase(input: &str) -> OracleResult<'_, TypedFilter> {
     alt((
-        map(
-            (
-                parse_affinity_card_type,
-                many0(preceded(space1, parse_affinity_card_type)),
-            ),
-            |(head, tail)| {
-                tail.into_iter()
-                    .fold(TypedFilter::new(head), TypedFilter::with_type)
-            },
-        ),
+        parse_card_type_run,
         // Keep the established Artifact + Equipment encoding for this subtype.
         value(
             TypedFilter::new(TypeFilter::Artifact).subtype("Equipment".to_string()),
@@ -664,8 +688,24 @@ fn parse_affinity_type_phrase(input: &str) -> OracleResult<'_, TypedFilter> {
     .parse(input)
 }
 
+// CR 205.2a + CR 205.2b: A run of card-type words names one object that has every
+// listed card type ("artifact creature", "artifact land").
+fn parse_card_type_run(input: &str) -> OracleResult<'_, TypedFilter> {
+    map(
+        (
+            parse_card_type_word,
+            many0(preceded(space1, parse_card_type_word)),
+        ),
+        |(head, tail)| {
+            tail.into_iter()
+                .fold(TypedFilter::new(head), TypedFilter::with_type)
+        },
+    )
+    .parse(input)
+}
+
 // CR 205.2: Only card types form a run such as "artifact creatures".
-fn parse_affinity_card_type(input: &str) -> OracleResult<'_, TypeFilter> {
+fn parse_card_type_word(input: &str) -> OracleResult<'_, TypeFilter> {
     map_opt(parse_type_filter_word, |ty| match ty {
         TypeFilter::Artifact
         | TypeFilter::Battle
@@ -675,8 +715,8 @@ fn parse_affinity_card_type(input: &str) -> OracleResult<'_, TypeFilter> {
         | TypeFilter::Land
         | TypeFilter::Planeswalker
         | TypeFilter::Sorcery => Some(ty),
-        // Kindred and Scheme don't appear in Affinity type runs; the rest are
-        // not card types (CR 205.2a).
+        // Kindred and Scheme don't appear in Affinity or typecycling type runs; the
+        // rest are not card types (CR 205.2a).
         TypeFilter::Kindred
         | TypeFilter::Scheme
         | TypeFilter::Permanent
@@ -1607,5 +1647,44 @@ mod tests {
             parse_keyword_match("awaken"),
             Some(KeywordMatch::Kind(KeywordKind::Awaken))
         ));
+    }
+
+    /// CR 702.29e: A typecycling "[type]" spelled with card-type words, optionally
+    /// led by a supertype, reads as one typed filter; a single subtype (or any
+    /// other word) is left to the caller's subtype reading.
+    #[test]
+    fn typecycling_card_type_phrase_reads_printed_type_combinations() {
+        // Sojourner's Companion: "Artifact landcycling {2}" (CR 205.2b).
+        assert_eq!(
+            parse_typecycling_card_type_phrase("artifact land"),
+            Some(TypedFilter::new(TypeFilter::Artifact).with_type(TypeFilter::Land))
+        );
+        // Ash Barrens: "Basic landcycling {1}" (CR 205.4a).
+        assert_eq!(
+            parse_typecycling_card_type_phrase("basic land"),
+            Some(
+                TypedFilter::new(TypeFilter::Land).properties(vec![FilterProp::HasSupertype {
+                    value: Supertype::Basic,
+                }])
+            )
+        );
+
+        // Eternal Dragon, Homing Sliver, Step Through, Hobbit Hole, Sojourner's
+        // Enforcermite, the empty type, and Homing Sliver's grant sentence.
+        for type_words in [
+            "plains",
+            "sliver",
+            "wizard",
+            "halfling",
+            "affinity",
+            "",
+            "each sliver card in each player's hand has sliver",
+        ] {
+            assert_eq!(
+                parse_typecycling_card_type_phrase(type_words),
+                None,
+                "{type_words:?} is not a card-type combination"
+            );
+        }
     }
 }

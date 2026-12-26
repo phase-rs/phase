@@ -1,6 +1,7 @@
 //! GitHub issue #4395 — Braid of Fire's cumulative upkeep is a mana-producing
 //! effect cost, not an unsupported trigger.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::types::ability::{
     AbilityCost, Effect, ManaContribution, ManaProduction, QuantityExpr, ResolvedAbility,
@@ -32,7 +33,7 @@ fn braid_of_fire_cumulative_upkeep_adds_red_for_each_age_counter() {
         .objects
         .get_mut(&braid)
         .expect("Braid of Fire exists")
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Age, 1);
 
     runner.auto_advance_to_main_phase();
@@ -64,7 +65,12 @@ fn braid_of_fire_cumulative_upkeep_adds_red_for_each_age_counter() {
         .get(&braid)
         .expect("Braid of Fire remains");
     assert_eq!(braid_object.zone, Zone::Battlefield);
-    assert_eq!(braid_object.counters.get(&CounterType::Age), Some(&2));
+    assert_eq!(
+        braid_object
+            .counters(Reader::Outside)
+            .get(&CounterType::Age),
+        Some(&2)
+    );
     let pool: Vec<_> = runner.state().players[P0.0 as usize]
         .mana_pool
         .units()

@@ -1130,6 +1130,51 @@ class PrReviewTests(unittest.TestCase):
                     self.assertEqual((code, result["inserted"], result["forced"]), (0, True, True))
             self.assertEqual(len(pr_review.all_events(state_dir)), 4)
 
+    def test_record_refuses_non_object_quality_even_with_force(self) -> None:
+        """`quality` is the quality_entry import object; a label note on a review event is never written."""
+        refused = (
+            ({"event_type": "approved_enqueued", "pr": 7, "quality": "not applied; churn"}, "reserved for quality_entry"),
+            ({"event_type": "changes_requested", "pr": 7, "quality": True}, "reserved for quality_entry"),
+            ({"event_type": "held", "pr": 7, "quality": {"signals": []}}, "reserved for quality_entry"),
+            ({"event_type": "quality_entry", "author": "c", "quality": "summary"}, "quality must be an object"),
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            state_dir = Path(temp)
+            for event, message in refused:
+                for extra in ((), ("--force",)):
+                    with self.subTest(event=event, extra=extra):
+                        code, result = self._record_main(state_dir, event, *extra)
+                        self.assertEqual((code, result["inserted"]), (1, False))
+                        self.assertIn(message, result["error"])
+            self.assertEqual(pr_review.all_events(state_dir), [])
+            for event in (
+                {"event_type": "review", "pr": 7, "quality": None},
+                {"event_type": "quality_entry", "author": "c", "quality": {"login": "c", "signals": []}},
+            ):
+                with self.subTest(event=event):
+                    code, result = self._record_main(state_dir, event)
+                    self.assertEqual((code, result["inserted"]), (0, True))
+
+    def test_compact_reads_quality_signals_only_from_quality_entry(self) -> None:
+        # The log already holds review events whose `quality` is a string or bool label note; compact must
+        # read past them and credit signals only from quality_entry objects.
+        with tempfile.TemporaryDirectory() as temp:
+            state_dir = Path(temp)
+            for event in (
+                {"event_type": "approved_enqueued", "pr": 1, "author": "contrib", "quality": "not applied"},
+                {"event_type": "approved_enqueued", "pr": 2, "author": "contrib", "quality": True},
+                {"event_type": "quality_entry", "author": "contrib", "quality": {"signals": ["right-seam"]}},
+            ):
+                self.assertTrue(pr_review.append_event(state_dir, event))
+
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                pr_review.command_compact(type("Args", (), {"state_dir": state_dir, "days": None})())
+
+            summary = json.loads((state_dir / "review-summary.json").read_text())
+            [contributor] = summary["contributors"]
+            self.assertEqual((contributor["events"], contributor["signals"]), (3, {"right-seam": 1}))
+
     def test_latest_block_events_by_pr_head_keeps_latest_and_ignores_non_blocks(self) -> None:
         events = [
             {"pr": 1, "head_sha": "h", "outcome": "review", "timestamp": "2026-07-01T00:00:00Z"},

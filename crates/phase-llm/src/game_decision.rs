@@ -9,12 +9,14 @@
 //! authority binding, re-validation on submit) is untouched, so an LLM seat
 //! cannot reach an action a heuristic seat could not.
 
-use engine::ai_support::AiDecisionContract;
+use engine::ai_support::{ai_decision_state, AiDecisionContract};
 use engine::database::CardDatabase;
 use engine::game::match_flow::game_on_board;
+use engine::game::object_reads::Reader;
+use engine::game::turn_control;
 use engine::game::visibility::filter_state_for_viewer;
 use engine::types::actions::GameAction;
-use engine::types::game_state::GameState;
+use engine::types::game_state::{DistributionScope, GameState, ReplacementChoiceKind, WaitingFor};
 use engine::types::log::GameLogEntry;
 use engine::types::match_config::MatchPhase;
 use engine::types::player::PlayerId;
@@ -328,9 +330,53 @@ fn candidate_lines(
         .collect()
 }
 
+/// CR 723.3 + CR 723.4 + CR 723.5: keep the controlled seat's board and names.
+/// Only the submitter sees the damage operations and allocation bounds. Check
+/// both seats against the live decision before using that filtered prompt.
+fn decision_view(state: &GameState, contract: &AiDecisionContract) -> LlmResult<GameState> {
+    let viewer = contract.semantic_owner;
+    let mut visible = filter_state_for_viewer(state, viewer);
+    if let WaitingFor::ReplacementChoice {
+        player,
+        kind: ReplacementChoiceKind::DamageBatch,
+        ..
+    }
+    | WaitingFor::DistributeAmong {
+        player,
+        scope: DistributionScope::DamageReplacement { .. },
+        ..
+    } = &state.waiting_for
+    {
+        let actor = turn_control::authorized_submitter(state).ok_or(LlmError::StaleDecision)?;
+        if *player != viewer || actor != contract.authorized_actor {
+            return Err(LlmError::StaleDecision);
+        }
+        if actor != viewer {
+            visible.waiting_for = filter_state_for_viewer(state, actor).waiting_for;
+        }
+    }
+    Ok(visible)
+}
+
+/// The contract an LLM seat decides `semantic_owner`'s decision from: the issued one without the
+/// shorten that names the seat's zero place (CR 732.2b), which an AI takes only with a proven stop,
+/// and an LLM seat proves none.
+pub fn llm_decision_contract(state: &GameState, semantic_owner: PlayerId) -> AiDecisionContract {
+    let mut contract = AiDecisionContract::issue(state, semantic_owner);
+    if let Some((zero_place, _)) = engine::ai_support::zero_place_shorten(state, semantic_owner) {
+        contract
+            .candidates
+            .retain(|candidate| candidate.action != zero_place);
+    }
+    contract
+}
+
 /// The fingerprint of a contract's option domain.
 pub fn decision_fingerprint(state: &GameState, contract: &AiDecisionContract) -> String {
-    let visible = filter_state_for_viewer(state, contract.semantic_owner);
+    let state = &*ai_decision_state(state);
+    let Ok(visible) = decision_view(state, contract) else {
+        return fingerprint_of([]);
+    };
     DecisionOptions::new(state, &visible, contract).fingerprint(contract)
 }
 
@@ -349,7 +395,9 @@ pub fn decision_fingerprint(state: &GameState, contract: &AiDecisionContract) ->
 /// `state_revision`, `priority_player`, and `priority_pass_count`.
 pub fn information_fingerprint(state: &GameState, contract: &AiDecisionContract) -> String {
     let viewer = contract.semantic_owner;
-    let visible = filter_state_for_viewer(state, viewer);
+    let Ok(visible) = decision_view(state, contract) else {
+        return fingerprint_of([]);
+    };
     let mut parts: Vec<String> = Vec::new();
 
     parts.push(format!("viewer:{}", viewer.0));
@@ -378,7 +426,7 @@ pub fn information_fingerprint(state: &GameState, contract: &AiDecisionContract)
     for obj_id in &visible.battlefield {
         if let Some(obj) = visible.objects.get(obj_id) {
             let mut counters_summary: Vec<String> = obj
-                .counters
+                .counters(Reader::Outside)
                 .iter()
                 .map(|(k, v)| format!("{k:?}={v}"))
                 .collect();
@@ -389,9 +437,9 @@ pub fn information_fingerprint(state: &GameState, contract: &AiDecisionContract)
                 obj.card_id.0,
                 obj.controller.0,
                 obj.tapped,
-                obj.damage_marked,
-                obj.power,
-                obj.toughness,
+                obj.damage_marked(Reader::Outside),
+                obj.power(Reader::Outside),
+                obj.toughness(Reader::Outside),
                 counters_summary,
                 obj.attached_to
             ));
@@ -530,11 +578,9 @@ pub fn build_game_decision_prompt(
     db: Option<&CardDatabase>,
     history: &[GameLogEntry],
 ) -> LlmResult<GameDecisionRequest> {
+    let state = &*ai_decision_state(state);
     let viewer = contract.semantic_owner;
-    // The engine's own visibility authority decides what this seat may read:
-    // the board and the options are both rendered from this one state, as
-    // this one seat, so an option names its target in the board's words.
-    let visible = filter_state_for_viewer(state, viewer);
+    let visible = decision_view(state, contract)?;
     let options = DecisionOptions::new(state, &visible, contract);
     if options.candidates.is_empty() {
         return Err(LlmError::UndecodableChoice {
@@ -668,7 +714,8 @@ pub fn select_action_from_response(
     expected_fingerprint: &str,
     reply: LlmReply<'_>,
 ) -> LlmResult<LlmActionSelection> {
-    let visible = filter_state_for_viewer(state, contract.semantic_owner);
+    let state = &*ai_decision_state(state);
+    let visible = decision_view(state, contract)?;
     let options = DecisionOptions::new(state, &visible, contract);
     if options.fingerprint(contract) != expected_fingerprint {
         return Err(LlmError::StaleDecision);
@@ -721,7 +768,8 @@ pub fn select_action(
     expected_fingerprint: &str,
     completion_text: &str,
 ) -> LlmResult<LlmActionSelection> {
-    let visible = filter_state_for_viewer(state, contract.semantic_owner);
+    let state = &*ai_decision_state(state);
+    let visible = decision_view(state, contract)?;
     let options = DecisionOptions::new(state, &visible, contract);
     if options.fingerprint(contract) != expected_fingerprint {
         return Err(LlmError::StaleDecision);
@@ -1218,6 +1266,7 @@ mod tests {
                 visibility,
                 ..LogPresentation::default()
             },
+            token_image_ref: None,
         };
         let history = vec![
             entry("Player 1 attacks", LogVisibility::Public),
@@ -1278,6 +1327,7 @@ mod tests {
                 visibility,
                 ..LogPresentation::default()
             },
+            token_image_ref: None,
         };
 
         let history = vec![
@@ -1360,6 +1410,7 @@ mod tests {
                 visibility: LogVisibility::Public,
                 ..LogPresentation::default()
             },
+            token_image_ref: None,
         };
 
         let history = vec![entry(vec![
@@ -1489,6 +1540,7 @@ mod tests {
                 visibility: LogVisibility::Public,
                 ..LogPresentation::default()
             },
+            token_image_ref: None,
         }];
 
         let request = build_game_decision_prompt(
@@ -1637,6 +1689,7 @@ mod tests {
                             importance: LogImportance::Essential,
                             ..LogPresentation::default()
                         },
+                        token_image_ref: None,
                     })
                 })
                 .collect()
@@ -1708,6 +1761,96 @@ mod tests {
         assert!(user.contains("Sol Ring (Artifact): 2 mana, {C}"), "{user}");
         assert!(user.contains("up to 3 more mana available now"), "{user}");
         assert!(user.contains("Three Drop — Cast Spell"), "{user}");
+    }
+
+    /// CR 805.10d + CR 702.111b: while a teammate's lone paid blocker on a
+    /// menace attacker is staged, declaring no blockers is illegal for the
+    /// second seat, so the prompt doesn't offer it.
+    #[test]
+    fn a_staged_teammate_block_removes_the_declare_nothing_option() {
+        use engine::game::combat::AttackTarget;
+        use engine::game::effects::attach::attach_to_with_events;
+        use engine::game::engine::apply;
+        use engine::game::layers::evaluate_layers;
+        use engine::game::scenario::GameScenario;
+        use engine::types::mana::ManaColor;
+
+        let (p0, p2, p3) = (PlayerId(0), PlayerId(2), PlayerId(3));
+        let mut sc = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+        sc.at_phase(Phase::PreCombatMain);
+        let brute = sc
+            .add_creature_from_oracle(p0, "Boggart Brute", 3, 2, "Menace")
+            .id();
+        let rays = sc
+            .add_enchantment_from_oracle(p0, "Oppressive Rays", "Enchant creature\nEnchanted creature can't attack or block unless its controller pays {3}.\nActivated abilities of enchanted creature cost {3} more to activate.")
+            .with_subtypes(vec!["Aura"])
+            .id();
+        let blocker = sc.add_creature(p2, "Runeclaw Bear", 2, 2).id();
+        for _ in 0..3 {
+            sc.add_basic_land(p2, ManaColor::Green);
+        }
+        for _ in 0..2 {
+            sc.add_creature(p3, "Grizzly Bears", 2, 2);
+        }
+        let mut runner = sc.build();
+        attach_to_with_events(runner.state_mut(), rays, blocker, &mut Vec::new());
+        evaluate_layers(runner.state_mut());
+        let drive = |runner: &mut engine::game::scenario::GameRunner| {
+            while matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+                runner
+                    .pass_holding_team()
+                    .expect("the team passes priority");
+            }
+        };
+        drive(&mut runner);
+        for (index, (seat, action)) in [
+            (
+                p0,
+                GameAction::DeclareAttackers {
+                    attacks: vec![(brute, AttackTarget::Player(p2))],
+                    bands: vec![],
+                },
+            ),
+            (
+                p2,
+                GameAction::DeclareBlockers {
+                    assignments: vec![(blocker, brute)],
+                },
+            ),
+            (p2, GameAction::PayCombatTax { accept: true }),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            apply(runner.state_mut(), seat, action).expect("the declaration is legal");
+            if index == 0 {
+                drive(&mut runner);
+            }
+        }
+        let state = runner.state();
+        assert!(
+            matches!(state.waiting_for, WaitingFor::DeclareBlockers { player, .. } if player == p3)
+                && state.payment_transaction.is_some(),
+            "P2's paid block is staged while P3 answers"
+        );
+
+        let contract = AiDecisionContract::issue(state, p3);
+        let request =
+            build_game_decision_prompt(state, &contract, AiDifficulty::Medium, None, &[]).unwrap();
+        assert!(
+            !request.prompt.user.contains("Declare no blockers"),
+            "{}",
+            request.prompt.user
+        );
+        assert_eq!(request.option_count, 2, "one option per Bears");
+        let selected = select_action(
+            state,
+            &contract,
+            &request.fingerprint,
+            r#"{"choices": [0]}"#,
+        )
+        .unwrap();
+        assert!(contract.permits(state, p3, &selected.action));
     }
 
     /// When a seat pays mana by hand, the engine offers each mana source's
@@ -2871,6 +3014,7 @@ mod tests {
                 source_id,
                 source_name: name.to_string(),
                 description: text.to_string(),
+                damage: None,
             };
             assert!(candidates.contains(&summary), "{name} in {candidates:?}");
         }
@@ -2900,6 +3044,842 @@ mod tests {
         // Reach guard: both effects are offered.
         indices.sort_unstable();
         assert_eq!(indices, [0, 1], "{:?}", request.prompt.frame.options);
+    }
+
+    // CR 510.2 + CR 615.7 + CR 702.2b: after Harm's Way brings both
+    // attackers' damage to the Guard, which two points the player chooses
+    // to prevent first can determine whether the Guard survives.
+    #[test]
+    fn prevention_options_identify_each_incoming_source_after_a_redirect() {
+        use engine::game::combat::AttackTarget;
+        use engine::game::scenario::GameScenario;
+        use engine::types::ability::TargetRef;
+        use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
+
+        let (defender, attacker) = (PlayerId(0), PlayerId(1));
+        for hawk_slot in 0..2 {
+            let mut s = GameScenario::new_n_player(2, 42);
+            s.at_phase(Phase::End);
+            for seat in [defender, attacker] {
+                s.with_library_top(seat, &["Plains"; 4]);
+            }
+            let attackers = [0, 1].map(|slot| {
+                if slot == hawk_slot {
+                    s.add_creature_from_oracle(attacker, "Vampire Nighthawk", 2, 3,
+                        "Flying\nDeathtouch (Any amount of damage this deals to a creature is enough to destroy it.)\nLifelink (Damage dealt by this creature also causes you to gain that much life.)").id()
+                } else {
+                    s.add_creature(attacker, "Grizzly Bears", 2, 2).id()
+                }
+            });
+            let hawk = attackers[hawk_slot];
+            let bear = attackers[1 - hawk_slot];
+            let guard = s
+                .add_creature_from_oracle(
+                    defender,
+                    "Palace Guard",
+                    1,
+                    4,
+                    "This creature can block any number of creatures.",
+                )
+                .id();
+            let [faith, way] = [
+                ("Test of Faith", 1, "Prevent the next 3 damage that would be dealt to target creature this turn. For each 1 damage prevented this way, put a +1/+1 counter on that creature."),
+                ("Harm's Way", 0, "The next 2 damage that a source of your choice would deal to you and/or permanents you control this turn is dealt to any target instead."),
+            ].map(|(name, generic, oracle)| s.add_spell_to_hand_from_oracle(defender, name, true, oracle)
+                .with_mana_cost(ManaCost::Cost { shards: vec![ManaCostShard::White], generic }).id());
+            for _ in 0..3 {
+                s.add_basic_land(defender, ManaColor::White);
+            }
+            let mut r = s.build();
+            r.advance_to_phase(Phase::PreCombatMain);
+            r.advance_to_combat();
+            r.declare_attackers(&attackers.map(|id| (id, AttackTarget::Player(defender))))
+                .unwrap();
+            for _ in 0..2 {
+                r.act(GameAction::PassPriority).unwrap();
+            }
+            r.declare_blockers(&[(guard, bear)]).unwrap();
+            for spell in [faith, way] {
+                r.act(GameAction::PassPriority).unwrap();
+                r.cast(spell).target_object(guard).resolve();
+            }
+            r.act(GameAction::ChooseDamageSource { source: hawk })
+                .unwrap();
+            for _ in 0..2 {
+                r.act(GameAction::PassPriority).unwrap();
+            }
+
+            // First redirect the Nighthawk, then spend two points of
+            // prevention on it. Follow issued indices in each fresh prompt.
+            for remaining in [None, Some(2), Some(1)] {
+                let state = r.state();
+                let WaitingFor::ReplacementChoice { candidates, .. } = &state.waiting_for else {
+                    panic!(
+                        "expected simultaneous damage options, got {:?}",
+                        state.waiting_for
+                    );
+                };
+                let contract = AiDecisionContract::issue(state, defender);
+                let request =
+                    build_game_decision_prompt(state, &contract, AiDifficulty::Medium, None, &[])
+                        .unwrap();
+                let mut chosen = None;
+                let mut seen = Vec::new();
+                for (candidate, label) in contract
+                    .candidates
+                    .iter()
+                    .zip(&request.prompt.frame.options)
+                {
+                    let GameAction::ChooseReplacement { index } = candidate.action else {
+                        continue;
+                    };
+                    let damage = candidates[index].damage.as_ref().unwrap();
+                    let [row] = damage.rows.as_slice() else {
+                        panic!("expected one damage row")
+                    };
+                    let source = row.source.unwrap();
+                    seen.push(source);
+                    if let Some(points) = remaining {
+                        assert!(
+                            label.contains("Prevent damage") && label.contains("Palace Guard"),
+                            "{label}"
+                        );
+                        assert_eq!(row.recipient, TargetRef::Object(guard));
+                        assert_eq!(row.incoming, if source == hawk { points } else { 2 });
+                        assert!(
+                            label.contains(&format!("{} incoming, max 1", row.incoming)),
+                            "{label}"
+                        );
+                        assert_eq!(
+                            label.contains("Vampire Nighthawk"),
+                            source == hawk,
+                            "{label}"
+                        );
+                        assert_eq!(label.contains("Grizzly Bears"), source == bear, "{label}");
+                    }
+                    if source == hawk {
+                        assert_eq!(
+                            damage.destination,
+                            remaining.is_none().then_some(TargetRef::Object(guard))
+                        );
+                        chosen = Some(candidate.action.clone());
+                    }
+                }
+                assert!(seen.len() == 2 && seen.contains(&hawk) && seen.contains(&bear));
+                r.act(chosen.unwrap()).unwrap();
+            }
+            assert_eq!(r.state().objects[&guard].zone, Zone::Battlefield);
+            assert_eq!(r.state().objects[&guard].damage_marked(Reader::Outside), 1);
+            assert_eq!(r.life(attacker), 20);
+        }
+    }
+
+    mod redirected_damage {
+        use super::*;
+        use engine::ai_support::{apply_ai_action_proposal, AiProposalApplication};
+        use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+        use engine::game::turn_control::authorized_submitter;
+        use engine::game::visibility::{filter_state_for_unseated_viewer, filter_state_for_viewer};
+        use engine::types::ability::TargetRef::{Object, Player};
+        use engine::types::counter::CounterType;
+        use engine::types::events::GameEvent;
+        use engine::types::game_state::{
+            CastPaymentMode, DistributionScope, PersistedGameState, ReplacementChoiceKind,
+        };
+        use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
+
+        fn white_spell(s: &mut GameScenario, name: &str, text: &str, generic: u32) -> ObjectId {
+            s.add_spell_to_hand_from_oracle(P1, name, true, text)
+                .with_mana_cost(ManaCost::Cost {
+                    shards: vec![ManaCostShard::White],
+                    generic,
+                })
+                .id()
+        }
+
+        fn way(s: &mut GameScenario) -> ObjectId {
+            white_spell(s, "Harm's Way", "The next 2 damage that a source of your choice would deal to you and/or permanents you control this turn is dealt to any target instead.", 0)
+        }
+
+        fn reload(r: &GameRunner) -> GameRunner {
+            let saved =
+                serde_json::to_vec(&PersistedGameState::capture(r.state().clone())).unwrap();
+            let restored: PersistedGameState = serde_json::from_slice(&saved).unwrap();
+            GameRunner::from_state(restored.into_game_state().unwrap())
+        }
+
+        fn issued_prompt(
+            r: &GameRunner,
+            owner: PlayerId,
+        ) -> (AiDecisionContract, GameDecisionRequest) {
+            let contract = AiDecisionContract::issue(r.state(), owner);
+            let request =
+                build_game_decision_prompt(r.state(), &contract, AiDifficulty::Medium, None, &[])
+                    .unwrap();
+            assert_eq!(
+                contract.candidates.len(),
+                request.prompt.frame.options.len()
+            );
+            (contract, request)
+        }
+
+        fn options(r: &GameRunner) -> Vec<(GameAction, String)> {
+            let (contract, request) = issued_prompt(r, P1);
+            contract
+                .candidates
+                .into_iter()
+                .map(|c| c.action)
+                .zip(request.prompt.frame.options)
+                .collect()
+        }
+
+        fn pass_pair(r: &mut GameRunner) {
+            for _ in 0..2 {
+                r.act(GameAction::PassPriority).unwrap();
+            }
+        }
+
+        // CR 609.7a: stop at the actual source choice and pass explicitly so
+        // the scenario driver cannot answer a later allocation for us.
+        fn choose_source(r: &mut GameRunner, source: ObjectId) {
+            assert!(matches!(&r.state().waiting_for,
+                WaitingFor::DamageSourceChoice { player: P1, options, .. }
+                    if options.contains(&source)
+            ));
+            r.act(GameAction::ChooseDamageSource { source }).unwrap();
+            pass_pair(r);
+        }
+
+        // CR 723.3 + CR 723.5: P0 submits both decisions on P1's controlled
+        // turn. Neither P1's own projection nor a spectator gets the rows.
+        fn assert_private_damage_prompt(state: &GameState) {
+            for view in [
+                filter_state_for_viewer(state, P1),
+                filter_state_for_unseated_viewer(state),
+            ] {
+                assert!(view.pending_damage_replacements.is_empty());
+                match view.waiting_for {
+                    WaitingFor::ReplacementChoice {
+                        kind: ReplacementChoiceKind::DamageBatch,
+                        candidate_count: 0,
+                        candidates,
+                        ..
+                    } => assert!(candidates.is_empty()),
+                    WaitingFor::DistributeAmong {
+                        total: 0,
+                        targets,
+                        scope:
+                            DistributionScope::DamageReplacement {
+                                rows,
+                                destination: Object(ObjectId(0)),
+                            },
+                        ..
+                    } => assert!(rows.is_empty() && targets.is_empty()),
+                    other => panic!("expected a redacted damage decision, got {other:?}"),
+                }
+            }
+        }
+
+        // Bind each provider reply against the same position. Keep the label
+        // with the resulting branch so the test can choose by what the model saw.
+        fn damage_answers(
+            r: &GameRunner,
+            owner: PlayerId,
+            count: usize,
+        ) -> Vec<(String, GameRunner)> {
+            let state = r.state();
+            assert_eq!(state.waiting_for.acting_player(), Some(owner));
+            assert_eq!(authorized_submitter(state), Some(P0));
+            assert_private_damage_prompt(state);
+            let (contract, request) = issued_prompt(r, owner);
+            assert_eq!(contract.authorized_actor, P0);
+            assert_eq!(request.option_count, count);
+            assert_eq!(request.fingerprint, decision_fingerprint(state, &contract));
+            let frame = &request.prompt.frame;
+            assert!(frame
+                .position
+                .contains(&format!("You are Player {}.", owner.0)));
+            assert_eq!(frame.options.len(), count);
+            let mut answers = Vec::new();
+            for (index, label) in frame.options.iter().enumerate() {
+                assert!(request.prompt.user.contains(&format!("[{index}] {label}")));
+                let action = reply_through_the_response_path(state, &contract, &request, index);
+                let chat = select_action(
+                    state,
+                    &contract,
+                    &request.fingerprint,
+                    &format!(r#"{{"choice":{index},"reason":"choose this effect"}}"#),
+                )
+                .unwrap();
+                assert_eq!(action, chat.action);
+                assert_eq!(action, contract.candidates[index].action);
+                assert!(!contract.permits(state, P1, &action));
+                let mut branch = GameRunner::from_state(state.clone());
+                let applied =
+                    apply_ai_action_proposal(branch.state_mut(), &contract, P0, action, 0);
+                assert!(
+                    matches!(applied, AiProposalApplication::AppliedAction { .. }),
+                    "{applied:?}"
+                );
+                answers.push((label.clone(), branch));
+            }
+            answers
+        }
+
+        // CR 615.5 + CR 615.7 + CR 616.1: both shields cover the same hit on
+        // the same permanent. Only Test of Faith places a counter, even when
+        // the other shield also prevents the next three damage.
+        #[test]
+        fn prevention_choices_distinguish_shields_on_one_host() {
+            check_shield_pair(
+                "Shieldmate's Blessing",
+                "Prevent the next 3 damage that would be dealt to any target this turn.",
+                "next 3 damage",
+            );
+            check_shield_pair(
+                "Shielded Passage",
+                "Prevent all damage that would be dealt to target creature this turn.",
+                "all damage",
+            );
+        }
+
+        fn staticaster_and_bears<const N: usize>(
+            s: &mut GameScenario,
+        ) -> (ObjectId, [ObjectId; N]) {
+            let source = s.add_creature_from_oracle(P0, "Izzet Staticaster", 0, 3,
+                "Flash (You may cast this spell any time you could cast an instant.)\nHaste\n{T}: This creature deals 1 damage to target creature and each other creature with the same name as that creature.").id();
+            let bears = [(); N].map(|_| s.add_creature(P1, "Grizzly Bears", 2, 2).id());
+            (source, bears)
+        }
+
+        fn activate_staticaster(r: &mut GameRunner, source: ObjectId, target: ObjectId) {
+            r.act(GameAction::ActivateAbility {
+                source_id: source,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .unwrap();
+            r.act(GameAction::SelectTargets {
+                targets: vec![Object(target)],
+            })
+            .unwrap();
+        }
+
+        // CR 614.9 + CR 615.10: both Staticaster hits are reflected onto P0.
+        // Each Alchemist is its controller's only Cleric, so the incoming
+        // damage and prevention limits cannot distinguish the two options.
+        #[test]
+        fn reflected_hits_name_each_battletide_alchemists_optional_decider() {
+            let mut s = GameScenario::new();
+            s.at_phase(Phase::PreCombatMain);
+            let (source, bears) = staticaster_and_bears::<2>(&mut s);
+            let hosts = [P0, P1].map(|player| {
+                s.add_creature_from_oracle(
+                    player,
+                    "Battletide Alchemist",
+                    3,
+                    4,
+                    "If a source would deal damage to a player, you may prevent X of that damage, where X is the number of Clerics you control.",
+                )
+                .with_subtypes(vec!["Kithkin", "Cleric"])
+                .id()
+            });
+            let reflect = s.add_spell_to_hand_from_oracle(
+                P1,
+                "Reflect Damage",
+                true,
+                "The next time a source of your choice would deal damage this turn, that damage is dealt to that source's controller instead.",
+            )
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Red, ManaCostShard::White],
+                generic: 3,
+            })
+            .id();
+            s.add_basic_land(P1, ManaColor::Red);
+            for _ in 0..4 {
+                s.add_basic_land(P1, ManaColor::White);
+            }
+            let mut r = s.build();
+            activate_staticaster(&mut r, source, bears[0]);
+            r.act(GameAction::PassPriority).unwrap();
+            r.cast(reflect).resolve();
+            choose_source(&mut r, source);
+
+            // CR 616.1: P0 orders the effects. CR 109.5: the selected
+            // Alchemist's controller makes the separate "you may" choice.
+            let view = filter_state_for_viewer(r.state(), P0);
+            let WaitingFor::ReplacementChoice {
+                player: P0,
+                kind: ReplacementChoiceKind::DamageBatch,
+                candidates,
+                ..
+            } = &view.waiting_for
+            else {
+                panic!("expected P0 to order the Alchemists");
+            };
+            assert_eq!(candidates.len(), 2);
+            assert_eq!(candidates[0].damage, candidates[1].damage);
+            let rows = &candidates[0].damage.as_ref().unwrap().rows;
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows.iter().map(|row| row.max).sum::<u32>(), 1);
+            let order = damage_answers(&r, P0, 2);
+            assert_ne!(order[0].0, order[1].0);
+            for ((player, name), host) in [(P0, "You"), (P1, "Player 1")].into_iter().zip(hosts) {
+                let title = format!("Battletide Alchemist (controlled by {name})");
+                let (label, branch) = order
+                    .iter()
+                    .find(|(line, _)| line.contains(&title))
+                    .unwrap_or_else(|| panic!("missing {title}"));
+                for (number, bear) in [(1, bears[0]), (2, bears[1])] {
+                    let row = rows.iter().find(|row| row.origin == Object(bear)).unwrap();
+                    assert_eq!(row.source, Some(source));
+                    assert_eq!(row.recipient, Player(P0));
+                    assert_eq!(row.incoming, 1);
+                    let hit = format!(
+                        "from Izzet Staticaster (controlled by You) to You, 1 incoming, max {}, originally to Grizzly Bears (controlled by Player 1) #{number}",
+                        row.max
+                    );
+                    assert!(label.contains(&hit), "{label}");
+                }
+                let WaitingFor::ReplacementChoice {
+                    player: decider,
+                    kind: ReplacementChoiceKind::OptionalBranch,
+                    candidates,
+                    ..
+                } = &branch.state().waiting_for
+                else {
+                    panic!("expected the optional prevention for {title}");
+                };
+                assert_eq!(*decider, player);
+                assert_eq!(authorized_submitter(branch.state()), Some(player));
+                assert_eq!(candidates.len(), 2);
+                assert_eq!(candidates[0].source_id, host);
+                assert_ne!(candidates[0].description, "Decline");
+                assert_eq!(candidates[1].description, "Decline");
+                let optional = AiDecisionContract::issue(branch.state(), player);
+                assert_eq!(optional.authorized_actor, player);
+                assert_eq!(optional.candidates.len(), 2);
+                for candidate in &optional.candidates {
+                    for actor in [P0, P1] {
+                        assert_eq!(
+                            optional.permits(branch.state(), actor, &candidate.action),
+                            actor == player
+                        );
+                    }
+                }
+            }
+        }
+
+        fn check_shield_pair(name: &str, text: &str, scope: &str) {
+            let mut s = GameScenario::new();
+            s.at_phase(Phase::PreCombatMain);
+            let (source, bears) = staticaster_and_bears::<3>(&mut s);
+            let a = bears[0];
+            let faith = white_spell(&mut s, "Test of Faith", "Prevent the next 3 damage that would be dealt to target creature this turn. For each 1 damage prevented this way, put a +1/+1 counter on that creature.", 1);
+            let plain = white_spell(&mut s, name, text, 0);
+            let redirect = way(&mut s);
+            for _ in 0..4 {
+                s.add_basic_land(P1, ManaColor::White);
+            }
+            let mut r = s.build();
+            activate_staticaster(&mut r, source, a);
+            for order in [[faith, plain], [plain, faith]] {
+                let mut branch = GameRunner::from_state(r.state().clone());
+                for spell in order {
+                    branch.act(GameAction::PassPriority).unwrap();
+                    branch.cast(spell).target_object(a).commit();
+                    pass_pair(&mut branch);
+                }
+                branch.act(GameAction::PassPriority).unwrap();
+                branch.cast(redirect).target_player(P0).resolve();
+                choose_source(&mut branch, source);
+                assert_shield_choices(&branch, bears, name, Some(scope));
+
+                // CR 614.9 + CR 616.1f: redirect both other hits first. Only
+                // the two local shields now compete for the targeted Bear.
+                let mut local = reload(&branch);
+                let (way, _) = options(&local)
+                    .into_iter()
+                    .find(|(_, label)| label.contains("redirect to Player 0"))
+                    .expect("Harm's Way in the joint prompt");
+                local.act(way).unwrap();
+                assert!(matches!(
+                    &local.state().waiting_for,
+                    WaitingFor::DistributeAmong {
+                        player: P1,
+                        total: 2,
+                        scope: DistributionScope::DamageReplacement {
+                            destination: Player(P0),
+                            ..
+                        },
+                        ..
+                    }
+                ));
+                let (split, _) = options(&local)
+                    .into_iter()
+                    .find(|(action, _)| {
+                        matches!(action,
+                            GameAction::DistributeAmong { distribution }
+                                if distribution.contains(&(Object(a), 0))
+                                    && distribution.contains(&(Object(bears[1]), 1))
+                                    && distribution.contains(&(Object(bears[2]), 1))
+                        )
+                    })
+                    .expect("one point from each other Bear");
+                local.act(split).unwrap();
+                assert_shield_choices(&local, bears, name, None);
+            }
+        }
+
+        fn assert_shield_choices(
+            r: &GameRunner,
+            bears: [ObjectId; 3],
+            plain: &str,
+            batch_scope: Option<&str>,
+        ) {
+            let a = bears[0];
+            for (name, scope, count) in [
+                ("Test of Faith", batch_scope.map(|_| "next 3 damage"), 1),
+                (plain, batch_scope, 0),
+            ] {
+                let mut branch = reload(r);
+                let view = filter_state_for_viewer(branch.state(), P1);
+                let WaitingFor::ReplacementChoice {
+                    player: P1,
+                    kind,
+                    candidates,
+                    ..
+                } = &view.waiting_for
+                else {
+                    panic!("expected P1's shields")
+                };
+                let expected = match scope {
+                    Some(_) => (ReplacementChoiceKind::DamageBatch, 3),
+                    None => (ReplacementChoiceKind::Order, 2),
+                };
+                assert_eq!((*kind, candidates.len()), expected);
+                let mut matching = options(&branch)
+                    .into_iter()
+                    .filter(|(_, label)| label.contains(name));
+                let (action, label) = matching.next().expect("shield identified by spell name");
+                assert!(matching.next().is_none(), "ambiguous option for {name}");
+                let GameAction::ChooseReplacement { index } = action else {
+                    panic!("expected shield index")
+                };
+                let public: Vec<_> = candidates
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, c)| c.description.contains(name))
+                    .map(|(index, _)| index)
+                    .collect();
+                assert_eq!(public, [index], "public and model options for {name}");
+                let shield = &candidates[index];
+                assert_eq!(shield.source_id, a);
+                assert_eq!(shield.source_name, "Grizzly Bears");
+                assert!(label.contains(&shield.description), "{label}");
+                assert!(label.contains("Grizzly Bears"), "{label}");
+                if let Some(scope) = scope {
+                    assert!(shield.description.contains(scope), "{shield:?}");
+                    assert!(label.contains("Izzet Staticaster"), "{label}");
+                    assert!(label.contains("1 incoming, max 1"), "{label}");
+                } else {
+                    assert!(shield.damage.is_none(), "expected a local order");
+                }
+                branch.act(action).unwrap();
+                assert_eq!(branch.life(P0), 18);
+                assert!(branch.state().stack.is_empty());
+                // CR 117.3b: the active player regains priority after resolution.
+                assert!(matches!(
+                    branch.state().waiting_for,
+                    WaitingFor::Priority { player: P0 }
+                ));
+                assert!(bears
+                    .iter()
+                    .all(|id| branch.state().objects[id].damage_marked(Reader::Outside) == 0));
+                assert_eq!(
+                    branch.state().objects[&a]
+                        .counters(Reader::Outside)
+                        .get(&CounterType::Plus1Plus1)
+                        .copied()
+                        .unwrap_or_default(),
+                    count
+                );
+            }
+        }
+
+        fn lightning_and_angels(s: &mut GameScenario) -> (ObjectId, [ObjectId; 2]) {
+            let angels = [(); 2].map(|_| {
+                s.add_creature_from_oracle(
+                    P1,
+                    "Serra Angel",
+                    4,
+                    4,
+                    "Flying\nVigilance (Attacking doesn't cause this creature to tap.)",
+                )
+                .id()
+            });
+            let bolt = s.add_spell_to_hand_from_oracle(P0, "Homing Lightning", true,
+                "Homing Lightning deals 4 damage to target creature and each other creature with the same name as that creature.")
+                .with_mana_cost(ManaCost::Cost {
+                    shards: vec![ManaCostShard::Red; 2],
+                    generic: 2,
+                })
+                .id();
+            for _ in 0..4 {
+                s.add_basic_land(P0, ManaColor::Red);
+            }
+            (bolt, angels)
+        }
+
+        // CR 723.3 + CR 723.5 + CR 723.8: P0 acts for both seats, but
+        // the Angels and both damage decisions still belong to P1.
+        #[test]
+        fn mindslaver_keeps_the_damage_order_and_all_three_harms_way_splits() {
+            use engine::types::mana::{ManaType, ManaUnit};
+
+            let mut s = GameScenario::new();
+            s.at_phase(Phase::End).with_library_top(P1, &["Plains"]);
+            let slaver = s.add_artifact_from_oracle(P0, "Mindslaver",
+                "{4}, {T}, Sacrifice Mindslaver: You control target player during that player's next turn. (You see all cards that player could see and make all decisions for them.)").id();
+            s.with_mana_pool(
+                P0,
+                vec![ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]); 4],
+            );
+            let (bolt, [a, b]) = lightning_and_angels(&mut s);
+            let passage = white_spell(
+                &mut s,
+                "Shielded Passage",
+                "Prevent all damage that would be dealt to target creature this turn.",
+                0,
+            );
+            let redirect = way(&mut s);
+            for _ in 0..2 {
+                s.add_basic_land(P1, ManaColor::White);
+            }
+            let mut r = s.build();
+            r.activate(slaver, 0)
+                .target_player(P1)
+                .pay_with(&[slaver])
+                .resolve();
+            r.advance_to_upkeep();
+            assert_eq!(r.state().active_player, P1);
+            assert_eq!(r.state().turn_decision_controller, Some(P0));
+            r.cast(passage).target_object(a).resolve();
+            r.act(GameAction::PassPriority).unwrap();
+            r.cast(bolt).target_object(a).commit();
+            r.act(GameAction::PassPriority).unwrap();
+            r.cast(redirect).target_player(P0).resolve();
+            choose_source(&mut r, bolt);
+
+            // CR 616.1e + CR 616.1f: Passage first leaves only B eligible.
+            let order = damage_answers(&r, P1, 2);
+            let (prevent, prevented) = order
+                .iter()
+                .find(|(line, _)| line.contains("Shielded Passage"))
+                .expect("Shielded Passage on the first Angel");
+            let (redirect, allocation) = order
+                .iter()
+                .find(|(line, _)| line.contains("redirect to Player 0"))
+                .expect("Harm's Way to Player 0");
+            let angel = "Serra Angel (controlled by You)";
+            assert!(
+                prevent.contains("all damage") && prevent.contains("from Homing Lightning"),
+                "{prevent}"
+            );
+            assert!(
+                prevent.contains(&format!("to {angel} #1, 4 incoming, max 4")),
+                "{prevent}"
+            );
+            assert_eq!(prevented.life(P0), 18);
+            assert_eq!(
+                prevented.state().objects[&b].damage_marked(Reader::Outside),
+                2
+            );
+            assert_eq!(
+                redirect.matches("from Homing Lightning").count(),
+                2,
+                "{redirect}"
+            );
+            for number in [1, 2] {
+                assert!(
+                    redirect.contains(&format!("to {angel} #{number}, 4 incoming, max 2")),
+                    "{redirect}"
+                );
+            }
+
+            // CR 608.2f + CR 614.9 and Harm's Way ruling 5: redirect first
+            // and choose exactly two points across the simultaneous hits.
+            let view = filter_state_for_viewer(allocation.state(), P0);
+            let WaitingFor::DistributeAmong {
+                player: P1,
+                total: 2,
+                scope:
+                    DistributionScope::DamageReplacement {
+                        rows,
+                        destination: Player(P0),
+                    },
+                ..
+            } = &view.waiting_for
+            else {
+                panic!("expected P0 to receive P1's allocation");
+            };
+            assert_eq!(rows.len(), 2);
+            let dealer = crate::render::game::object_label(&view, P1, bolt).unwrap();
+            assert!(dealer.contains("Homing Lightning"));
+            let hit = |id, number, share| {
+                let row = rows.iter().find(|row| row.origin == Object(id)).unwrap();
+                assert_eq!(row.source, Some(bolt));
+                assert_eq!(row.recipient, Object(id));
+                format!(
+                    "{share} from hit #{} from {dealer} to {angel} #{number}, 4 incoming, max 2",
+                    row.occurrence
+                )
+            };
+            let splits = damage_answers(allocation, P1, 3);
+            for (first, second) in [(2, 0), (1, 1), (0, 2)] {
+                let from_a = hit(a, 1, first);
+                let from_b = hit(b, 2, second);
+                let (label, branch) = splits
+                    .iter()
+                    .find(|(line, _)| line.contains(&from_a) && line.contains(&from_b))
+                    .unwrap_or_else(|| panic!("missing {first}/{second} split"));
+                assert!(label.contains("redirect to Player 0"), "{label}");
+                // CR 120.3a + CR 120.3e + CR 704.5g: Passage prevents A's
+                // remainder. B dies only when all four points reach it.
+                assert_eq!(branch.life(P0), 18);
+                assert_eq!(branch.state().objects[&a].zone, Zone::Battlefield);
+                assert_eq!(branch.state().objects[&a].damage_marked(Reader::Outside), 0);
+                let other = &branch.state().objects[&b];
+                if second == 0 {
+                    assert_eq!(other.zone, Zone::Graveyard);
+                } else {
+                    assert_eq!(other.zone, Zone::Battlefield);
+                    assert_eq!(other.damage_marked(Reader::Outside), 4 - second);
+                }
+                assert!(branch.state().stack.is_empty());
+            }
+
+            // CR 723.3 + CR 723.5: neither seat alone identifies the
+            // decision. A mismatched contract must not expose P0's rows.
+            for state in [r.state(), allocation.state()] {
+                let live = AiDecisionContract::issue(state, P1);
+                let mut wrong_actor = live.clone();
+                wrong_actor.authorized_actor = P1;
+                let mut wrong_owner = live.clone();
+                wrong_owner.semantic_owner = P0;
+                for stale in [wrong_actor, wrong_owner] {
+                    assert!(matches!(
+                        build_game_decision_prompt(state, &stale, AiDifficulty::Medium, None, &[]),
+                        Err(LlmError::StaleDecision)
+                    ));
+                    assert_ne!(
+                        information_fingerprint(state, &live),
+                        information_fingerprint(state, &stale)
+                    );
+                }
+            }
+        }
+
+        // CR 614.5 + CR 614.9: the redirected part has already been
+        // doubled. Each same-recipient option must name its own hit.
+        #[test]
+        fn allocation_names_original_and_redirected_hits_on_the_same_recipient() {
+            let mut s = GameScenario::new();
+            s.at_phase(Phase::PreCombatMain);
+            let (bolt, [a, b]) = lightning_and_angels(&mut s);
+            s.add_enchantment_from_oracle(P0,"Furnace of Rath","If a source would deal damage to a permanent or player, it deals double that damage to that permanent or player instead.");
+            let [first, second] = [(); 2].map(|_| way(&mut s));
+            for _ in 0..2 {
+                s.add_basic_land(P1, ManaColor::White);
+            }
+            let mut r = s.build();
+            r.cast(bolt).target_object(a).commit();
+            for spell in [first, second] {
+                r.act(GameAction::PassPriority).unwrap();
+                let cast = r.cast(spell);
+                if spell == first {
+                    cast.target_object(b).resolve();
+                } else {
+                    cast.target_player(P0).resolve();
+                }
+                r.act(GameAction::ChooseDamageSource { source: bolt })
+                    .unwrap();
+            }
+            pass_pair(&mut r);
+            for destination in [None, Some(Object(b)), Some(Player(P0))] {
+                let WaitingFor::ReplacementChoice { candidates, .. } = &r.state().waiting_for
+                else {
+                    panic!("expected replacement order")
+                };
+                let index = candidates
+                    .iter()
+                    .position(|c| {
+                        let d = c.damage.as_ref().unwrap();
+                        d.destination == destination
+                            && (destination.is_some() || d.rows[0].recipient == Object(a))
+                    })
+                    .unwrap();
+                r.act(GameAction::ChooseReplacement { index }).unwrap();
+                if destination == Some(Object(b)) {
+                    let (action, _) = options(&r)
+                        .into_iter()
+                        .find(|(action, _)| {
+                            matches!(action, GameAction::DistributeAmong { distribution }
+                            if distribution.contains(&(Object(a), 2)))
+                        })
+                        .unwrap();
+                    r.act(action).unwrap();
+                }
+            }
+            let WaitingFor::DistributeAmong {
+                scope: DistributionScope::DamageReplacement { rows, destination },
+                ..
+            } = &r.state().waiting_for
+            else {
+                panic!("expected second allocation")
+            };
+            assert_eq!(*destination, Player(P0));
+            // Select by the visible path alone, without using the engine's
+            // occurrence number to tell the two same-named Angels apart.
+            let angel = "Serra Angel (controlled by You)";
+            for (origin, incoming, life, marked) in [(b, 4, 16, 6), (a, 2, 18, 8)] {
+                let recipient = format!("to {angel} #2, {incoming} incoming, max 2");
+                let provenance = format!("originally to {angel} #1");
+                let (action, label) = options(&r)
+                    .into_iter()
+                    .find(|(_, label)| {
+                        let Some((_, selected)) = label.split_once("2 from hit #") else {
+                            return false;
+                        };
+                        let hit = selected.split(", 0 from hit #").next().unwrap();
+                        hit.contains("from Homing Lightning")
+                            && hit.contains(&recipient)
+                            && hit.contains(&provenance) == (origin == a)
+                    })
+                    .expect("selected hit identified");
+                assert!(label.contains("redirect to Player 0"), "{label}");
+                let GameAction::DistributeAmong { distribution } = &action else {
+                    panic!("expected distribution")
+                };
+                let selected = rows
+                    .iter()
+                    .zip(distribution)
+                    .find(|(_, (_, n))| *n == 2)
+                    .unwrap()
+                    .0;
+                assert_eq!(selected.origin, Object(origin));
+                assert_eq!(selected.recipient, Object(b));
+                assert_eq!(selected.source, Some(bolt));
+                let mut branch = reload(&r);
+                let result = branch.act(action).unwrap();
+                assert!(result.events.iter().any(|e| matches!(e,
+                    GameEvent::DamageDealt { target: Object(id), amount, .. }
+                        if *id == b && *amount == marked
+                )));
+                assert_eq!(branch.life(P0), life);
+                assert!(branch.state().stack.is_empty());
+            }
+        }
     }
 
     /// Reverse the Sands, verbatim Oracle text.
@@ -3942,13 +4922,19 @@ mod tests {
         let mut obj2 = obj1.clone();
 
         use engine::types::counter::CounterType;
-        obj1.counters.insert(CounterType::Plus1Plus1, 2);
-        obj1.counters.insert(CounterType::Loyalty, 1);
-        obj1.counters.insert(CounterType::Stun, 1);
+        obj1.counters_mut(Reader::Outside)
+            .insert(CounterType::Plus1Plus1, 2);
+        obj1.counters_mut(Reader::Outside)
+            .insert(CounterType::Loyalty, 1);
+        obj1.counters_mut(Reader::Outside)
+            .insert(CounterType::Stun, 1);
 
-        obj2.counters.insert(CounterType::Stun, 1);
-        obj2.counters.insert(CounterType::Plus1Plus1, 2);
-        obj2.counters.insert(CounterType::Loyalty, 1);
+        obj2.counters_mut(Reader::Outside)
+            .insert(CounterType::Stun, 1);
+        obj2.counters_mut(Reader::Outside)
+            .insert(CounterType::Plus1Plus1, 2);
+        obj2.counters_mut(Reader::Outside)
+            .insert(CounterType::Loyalty, 1);
 
         state1.battlefield.push_back(obj_id);
         state1.objects.insert(obj_id, obj1);
@@ -4097,6 +5083,7 @@ mod tests {
                 importance: LogImportance::Essential,
                 ..LogPresentation::default()
             },
+            token_image_ref: None,
         }
     }
 

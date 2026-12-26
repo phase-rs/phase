@@ -8,9 +8,12 @@
 //! card and the rule, not from legality. Every real card below uses its
 //! verbatim Oracle text.
 
-use engine::ai_support::legal_actions;
+use crate::support::{install_synthetic_card_db, shared_card_db};
+use engine::ai_support::{legal_actions, legal_actions_for_viewer};
 use engine::game::casting::{activated_ability_definitions, can_cast_object_now};
 use engine::game::combat::{AttackerInfo, CombatState};
+use engine::game::derived_views::ClientGameStateRef;
+use engine::game::game_object::AttachTarget;
 use engine::game::layers::evaluate_layers;
 use engine::game::perf_counters;
 use engine::game::restrictions::{
@@ -19,6 +22,7 @@ use engine::game::restrictions::{
     ActivationRestrictionStaticGates,
 };
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{AbilityCost, ActivationRestriction};
 use engine::types::actions::GameAction;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
@@ -562,6 +566,110 @@ fn runtime_granted_equip_is_read_through_the_activation_lookup() {
 
     let (mut r, millstone, equip) = equip_board(true);
     ability_row(&mut r, millstone, equip, false);
+}
+
+#[test]
+fn activation_preview_explains_runtime_granted_equip() {
+    let db = shared_card_db().unwrap();
+    let mut s = scenario();
+    let bears = s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let millstone = s.add_real_card(P0, "Millstone", Zone::Battlefield, db);
+    let bonesplitter = s.add_real_card(P0, "Bonesplitter", Zone::Battlefield, db);
+    let brawl = s.add_real_card(P0, "Bludgeon Brawl", Zone::Hand, db);
+    let mut r = s.build();
+    let faces = [
+        "Grizzly Bears",
+        "Millstone",
+        "Bonesplitter",
+        "Bludgeon Brawl",
+    ]
+    .map(|name| db.get_face_by_name(name).unwrap().clone());
+    install_synthetic_card_db(r.state_mut(), &faces);
+
+    assert!(offered(&r, millstone, 0));
+    assert!(!offered(&r, millstone, 1));
+    r.cast(brawl).resolve();
+    let state = r.state();
+    assert!(state.stack.is_empty());
+    assert!(matches!(
+        state.waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    assert_eq!(state.objects[&millstone].abilities.len(), 1);
+    let actions = legal_actions_for_viewer(state, P0).2;
+    for (source_id, ability_index) in [(millstone, 0), (millstone, 1), (bonesplitter, 0)] {
+        assert!(actions[&source_id].contains(&GameAction::ActivateAbility {
+            source_id,
+            ability_index,
+            payment_mode: CastPaymentMode::Auto,
+        }));
+    }
+
+    // CR 702.6a: only Millstone's appended Equip needs its target and timing
+    // spelled out. Bonesplitter already shows its own Equip on the image.
+    let wire = serde_json::to_value(ClientGameStateRef::wrap(state, Some(P0))).unwrap();
+    let text = &wire["derived"]["activation_preview_text"];
+    assert_eq!(
+        text[millstone.0.to_string()],
+        serde_json::json!({"1": "Equip {2}: Attach ~ to target creature you control. Activate only as a sorcery."})
+    );
+    assert!(text[bonesplitter.0.to_string()].is_null());
+
+    r.activate(millstone, 1).target_object(bears).resolve();
+    assert!(r.state().stack.is_empty());
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    assert_eq!(
+        r.state().objects[&millstone].attached_to,
+        Some(AttachTarget::Object(bears))
+    );
+}
+
+#[test]
+fn activation_preview_distinguishes_printed_and_granted_zero_equip() {
+    const FREE: &str =
+        "Equip {0}: Attach ~ to target creature you control. Activate only as a sorcery.";
+    let db = shared_card_db().unwrap();
+    let mut s = scenario();
+    let relic = s.add_real_card(P0, "Darksteel Relic", Zone::Battlefield, db);
+    let greaves = s.add_real_card(P0, "Lightning Greaves", Zone::Battlefield, db);
+    let axe = s.add_real_card(P0, "Bonesplitter", Zone::Battlefield, db);
+    s.add_real_card(P0, "Bludgeon Brawl", Zone::Battlefield, db);
+    let paladin = s.add_real_card(P0, "Puresteel Paladin", Zone::Hand, db);
+    let mut r = s.build();
+    let faces = [
+        "Darksteel Relic",
+        "Lightning Greaves",
+        "Bonesplitter",
+        "Bludgeon Brawl",
+        "Puresteel Paladin",
+    ]
+    .map(|name| db.get_face_by_name(name).unwrap().clone());
+    install_synthetic_card_db(r.state_mut(), &faces);
+    r.cast(paladin).resolve();
+    assert!(r.state().stack.is_empty());
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+
+    // CR 702.6d: both instances can be activated. The Relic has a stored
+    // grant from the Paladin and an appended one from Bludgeon Brawl.
+    for source in [relic, greaves, axe] {
+        assert!(offered(&r, source, 0));
+        assert!(offered(&r, source, 1));
+    }
+    assert_eq!(r.state().objects[&relic].abilities.len(), 1);
+    let wire = serde_json::to_value(ClientGameStateRef::wrap(r.state(), Some(P0))).unwrap();
+    let text = &wire["derived"]["activation_preview_text"];
+    assert_eq!(
+        text[relic.0.to_string()],
+        serde_json::json!({"0": FREE, "1": FREE})
+    );
+    assert_eq!(text[axe.0.to_string()], serde_json::json!({"1": FREE}));
+    assert!(text[greaves.0.to_string()].is_null());
 }
 
 /// S0's twin, A8 and MS. A missing subject makes no claim, while legality's

@@ -11,6 +11,7 @@
 //! targets something the old defending player controls loses its target (rulings). Every card is
 //! its verbatim Oracle text.
 
+use engine::game::object_reads::Reader;
 use std::collections::HashSet;
 
 use engine::ai_support::legal_actions;
@@ -528,7 +529,7 @@ fn two_player_to_optional_choice(b: &mut TwoPlayerBoard, attack: AttackTarget) {
 }
 
 fn loyalty(state: &GameState, id: ObjectId) -> Option<u32> {
-    state.objects[&id].loyalty
+    state.objects[&id].loyalty(Reader::Outside)
 }
 
 /// Row 2: CR 508.7c + CR 400.7 — reselecting to the opponent's planeswalker pins it; the
@@ -1090,7 +1091,10 @@ const TEFERIS_PROTECTION: &str = "Until your next turn, your life total can't ch
 
 fn power_toughness(state: &GameState, id: ObjectId) -> (Option<i32>, Option<i32>) {
     let object = &state.objects[&id];
-    (object.power, object.toughness)
+    (
+        object.power(Reader::Outside),
+        object.toughness(Reader::Outside),
+    )
 }
 
 fn has_trample(state: &GameState, id: ObjectId) -> bool {
@@ -1355,7 +1359,7 @@ fn treasonous_ogre_board() -> SoloBoard {
 
 fn plus_counters(state: &GameState, id: ObjectId) -> u32 {
     state.objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)

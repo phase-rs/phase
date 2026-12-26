@@ -219,6 +219,7 @@ fn point_named_by(
         K::UnlessBreak => Some(ChoicePoint::UnlessBreak),
         K::ManaColor { .. } => Some(ChoicePoint::ManaColor),
         K::Order { .. } => Some(ChoicePoint::ReplacementOrder),
+        K::CleanupDiscard => Some(ChoicePoint::CleanupDiscard),
     }
 }
 
@@ -574,6 +575,7 @@ fn kind_paired_with_pin(tag: &str) -> Option<&'static str> {
         "UnlessBreak" => Some("UnlessBreak"),
         "ManaColor" => Some("ManaColor"),
         "ConvokeTaps" => Some("ConvokeTaps"),
+        "CleanupDiscard" => Some("CleanupDiscard"),
         _ => None,
     }
 }
@@ -589,6 +591,7 @@ fn kind_tag(kind: &engine::analysis::decision_template::DecisionPointKind) -> &'
         K::UnlessBreak => "UnlessBreak",
         K::ManaColor { .. } => "ManaColor",
         K::Order { .. } => "Order",
+        K::CleanupDiscard => "CleanupDiscard",
     }
 }
 

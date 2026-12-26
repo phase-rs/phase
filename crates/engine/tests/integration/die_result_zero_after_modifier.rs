@@ -40,7 +40,6 @@ fn a_modifier_clamped_zero_result_selects_the_or_less_row() {
     // before resolution so the mapping is a property of the seed.
     let state = committed.state_mut();
     state.rng_seed = 6;
-    state.rng_word_pos = 0;
     state.rng = GameRng::seed_from_u64(6);
     let outcome = committed.resolve();
 
@@ -86,7 +85,6 @@ fn an_unclamped_high_result_still_selects_the_other_row() {
     // post-modifier result of 15, inside the printed 10-20 band.
     let state = committed.state_mut();
     state.rng_seed = 15;
-    state.rng_word_pos = 0;
     state.rng = GameRng::seed_from_u64(15);
     let outcome = committed.resolve();
 

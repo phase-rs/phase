@@ -55,6 +55,8 @@ export interface MenuSelectProps {
   /** Grouped sections (e.g. Constructed / Commander format families). */
   groups?: MenuSelectGroup[];
   onSelect: (value: string) => void;
+  /** Return keyboard focus to the trigger after selection. */
+  restoreFocusOnSelect?: boolean;
   disabled?: boolean;
   /** Accessible name when `label` shows the current value instead of the control name. */
   ariaLabel?: string;
@@ -187,6 +189,7 @@ export function MenuSelect({
   items,
   groups,
   onSelect,
+  restoreFocusOnSelect = false,
   disabled = false,
   ariaLabel,
   selectedValue,
@@ -399,6 +402,7 @@ export function MenuSelect({
       onClick={() => {
         onSelect(item.value);
         closeMenu();
+        if (restoreFocusOnSelect) triggerRef.current?.focus();
       }}
       onMouseEnter={() => onOptionHoverRef.current?.(item.value)}
       onMouseLeave={() => onOptionHoverRef.current?.(null)}

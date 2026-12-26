@@ -28,6 +28,7 @@
 
 use engine::game::combat::AttackTarget;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, Outcome, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -78,7 +79,7 @@ fn counter_count(runner: &GameRunner, id: ObjectId, kind: &CounterType) -> u32 {
         .state()
         .objects
         .get(&id)
-        .and_then(|obj| obj.counters.get(kind).copied())
+        .and_then(|obj| obj.counters(Reader::Outside).get(kind).copied())
         .unwrap_or(0)
 }
 
@@ -197,7 +198,7 @@ fn wither_damage_to_controlled_creature_puts_no_counters() {
         .objects
         .get_mut(&shieldmate)
         .expect("Shieldmate exists")
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Minus1Minus1, 1);
     runner.state_mut().active_player = P1;
     let outcome = run_combat_with_blocks(
@@ -221,7 +222,7 @@ fn wither_damage_to_controlled_creature_puts_no_counters() {
         "the Shieldmate takes no new counters and no damage, so it must survive"
     );
     assert_eq!(
-        runner.state().objects[&shieldmate].damage_marked,
+        runner.state().objects[&shieldmate].damage_marked(Reader::Outside),
         0,
         "CR 120.3d: wither damage is never marked, with or without the Angel"
     );
@@ -234,12 +235,12 @@ fn wither_damage_to_controlled_creature_puts_no_counters() {
     // Layers pin: the Raider's 3/3 body reads 1/1 through layer 7e.
     evaluate_layers(runner.state_mut());
     assert_eq!(
-        runner.state().objects[&raider].power,
+        runner.state().objects[&raider].power(Reader::Outside),
         Some(1),
         "the Raider's two -1/-1 counters must reduce its power to 1"
     );
     assert_eq!(
-        runner.state().objects[&raider].toughness,
+        runner.state().objects[&raider].toughness(Reader::Outside),
         Some(1),
         "the Raider's two -1/-1 counters must reduce its toughness to 1"
     );
@@ -247,7 +248,7 @@ fn wither_damage_to_controlled_creature_puts_no_counters() {
     // The Shieldmate's power is 2 minus its 1 pre-installed counter, so it
     // deals (and marks) exactly 1.
     assert_eq!(
-        runner.state().objects[&butcher].damage_marked,
+        runner.state().objects[&butcher].damage_marked(Reader::Outside),
         1,
         "the Shieldmate's 1 damage must mark the Butcher, proving combat damage resolved"
     );
@@ -540,7 +541,7 @@ fn aboroth_upkeep_unpayable_under_darksteel_angel() {
         .objects
         .get_mut(&aboroth)
         .expect("Aboroth exists")
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Age, 1);
 
     // Aboroth's upkeep cost only materialises at >= 1 age counter.

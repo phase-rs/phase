@@ -22,6 +22,7 @@
 //! `target creature`); the cards under test only need *some* loyalty ability of
 //! the right planeswalker to be activated through the targeted finalize seam.
 
+use engine::game::object_reads::Reader;
 use std::sync::Arc;
 
 use engine::game::game_object::AttachTarget;
@@ -110,8 +111,9 @@ fn place_planeswalker(
     obj.card_types.subtypes.push(subtype.to_string());
     obj.base_card_types = obj.card_types.clone();
     // CR 306.5b: loyalty IS the loyalty-counter count; seed both in sync.
-    obj.loyalty = Some(loyalty);
-    obj.counters.insert(CounterType::Loyalty, loyalty);
+    obj.set_loyalty(Some(loyalty));
+    obj.counters_mut(Reader::Outside)
+        .insert(CounterType::Loyalty, loyalty);
     obj.abilities = Arc::new(vec![ability.clone()]);
     obj.base_abilities = Arc::new(vec![ability]);
     obj.entered_battlefield_turn = Some(state.turn_number.saturating_sub(1));
@@ -149,8 +151,10 @@ fn scenario_with_ajani() -> (GameRunner, ObjectId) {
     let object = runner.state_mut().objects.get_mut(&ajani).unwrap();
     object.card_types.core_types = vec![CoreType::Planeswalker];
     object.base_card_types = object.card_types.clone();
-    object.loyalty = Some(5);
-    object.counters.insert(CounterType::Loyalty, 5);
+    object.set_loyalty(Some(5));
+    object
+        .counters_mut(Reader::Outside)
+        .insert(CounterType::Loyalty, 5);
     (runner, ajani)
 }
 
@@ -244,7 +248,7 @@ fn ajani_unrelenting_minus_three_spares_activators_tokens_after_control_changes(
     let battlefield_size = runner.state().battlefield.len();
 
     let walker = &runner.state().objects[&ajani];
-    assert_eq!(walker.loyalty, Some(5));
+    assert_eq!(walker.loyalty(Reader::Outside), Some(5));
     let ability_index = walker
         .abilities
         .iter()
@@ -259,7 +263,10 @@ fn ajani_unrelenting_minus_three_spares_activators_tokens_after_control_changes(
         .expect("Ajani's −3 activates through the public action");
 
     // CR 606.4: Pay three loyalty up front. CR 115.10a: No targets are declared.
-    assert_eq!(runner.state().objects[&ajani].loyalty, Some(2));
+    assert_eq!(
+        runner.state().objects[&ajani].loyalty(Reader::Outside),
+        Some(2)
+    );
     assert!(matches!(
         runner.state().waiting_for,
         WaitingFor::Priority { .. }
@@ -332,7 +339,10 @@ fn ajani_unrelenting_minus_three_spares_activators_tokens_after_control_changes(
             .any(|name| name == subtype));
     }
     assert_eq!(
-        (cadet_object.power, cadet_object.toughness),
+        (
+            cadet_object.power(Reader::Outside),
+            cadet_object.toughness(Reader::Outside)
+        ),
         (Some(2), Some(2))
     );
     assert!(cadet_object.color.is_empty());
@@ -343,7 +353,10 @@ fn ajani_unrelenting_minus_three_spares_activators_tokens_after_control_changes(
         opposing_token,
         cadet,
     ] {
-        assert_eq!(runner.state().objects[&creature].damage_marked, 0);
+        assert_eq!(
+            runner.state().objects[&creature].damage_marked(Reader::Outside),
+            0
+        );
     }
     for (token, owner, controller) in [(friendly_token, P1, P0), (opposing_token, P0, P1)] {
         let object = &runner.state().objects[&token];
@@ -367,7 +380,12 @@ fn ajani_unrelenting_minus_three_spares_activators_tokens_after_control_changes(
     ] {
         let object = &runner.state().objects[&creature];
         assert_eq!(object.zone, Zone::Battlefield, "{} survives", object.name);
-        assert_eq!(object.damage_marked, damage, "{} damage", object.name);
+        assert_eq!(
+            object.damage_marked(Reader::Outside),
+            damage,
+            "{} damage",
+            object.name
+        );
     }
 }
 
@@ -419,7 +437,10 @@ fn way_of_the_mind_sculptor_uses_actual_loyalty_cost_and_resolves_trigger_first(
                     .any(|subtype| subtype == "Jace")
         })
         .expect("Way's Empower Jace ETB creates a controlled Jace token");
-    assert_eq!(positive.state().objects[&jace].loyalty, Some(5));
+    assert_eq!(
+        positive.state().objects[&jace].loyalty(Reader::Outside),
+        Some(5)
+    );
     let before = positive.state().players[0].library.len();
     let activated = positive
         .act(GameAction::ActivateAbility {
@@ -462,13 +483,18 @@ fn way_of_the_mind_sculptor_uses_actual_loyalty_cost_and_resolves_trigger_first(
 
     // CR 603.4: the resolution-time recheck uses the activation event snapshot,
     // not the planeswalker's changed live loyalty total.
-    positive.state_mut().objects.get_mut(&jace).unwrap().loyalty = Some(0);
     positive
         .state_mut()
         .objects
         .get_mut(&jace)
         .unwrap()
-        .counters
+        .set_loyalty(Some(0));
+    positive
+        .state_mut()
+        .objects
+        .get_mut(&jace)
+        .unwrap()
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Loyalty, 0);
     let hand_before = positive.state().players[0].hand.len();
     positive.resolve_top();
@@ -547,7 +573,10 @@ fn way_of_the_mind_sculptor_uses_actual_loyalty_cost_and_resolves_trigger_first(
     );
     assert_eq!(negative.state().players[0].library[0], kept);
     assert_eq!(negative.state().players[0].hand.len(), 0);
-    assert_eq!(negative.state().objects[&jace].loyalty, Some(4));
+    assert_eq!(
+        negative.state().objects[&jace].loyalty(Reader::Outside),
+        Some(4)
+    );
     assert!(matches!(
         negative.state().waiting_for,
         WaitingFor::Priority { .. }
@@ -699,7 +728,7 @@ fn way_of_the_mind_sculptor_uses_actual_loyalty_cost_and_resolves_trigger_first(
     {
         let object = mixed.state_mut().objects.get_mut(&mixed_jace).unwrap();
         object
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Generic("charge".into()), 1);
         object.abilities = std::sync::Arc::new(vec![mixed_ability.clone()]);
         object.base_abilities = std::sync::Arc::new(vec![mixed_ability]);
@@ -724,7 +753,7 @@ fn way_of_the_mind_sculptor_uses_actual_loyalty_cost_and_resolves_trigger_first(
     );
     assert_eq!(
         mixed.state().objects[&mixed_jace]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Generic("charge".into())),
         None
     );

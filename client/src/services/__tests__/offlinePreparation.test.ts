@@ -14,7 +14,8 @@ vi.mock("../../stores/connectivityStore.ts", () => ({ getEffectiveOffline: () =>
 vi.mock("../../pwa/registerServiceWorker.ts", () => ({ checkAppShellReadiness: mocks.shell }));
 vi.mock("../offlineAssets.ts", () => ({ prepareOfflineAssets: mocks.assets }));
 vi.mock("../platform.ts", () => ({ loadVisualPackBackend: mocks.loadVisual }));
-vi.mock("../nativeEngine.ts", () => ({
+vi.mock("../nativeEngine.ts", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../nativeEngine.ts")>(),
   canAttemptNativeEngine: mocks.canNative,
   nativeEngineKeyForCurrentOrigin: mocks.nativeKey,
   prepareNativeEngineForOffline: mocks.prepareNative,
@@ -394,11 +395,12 @@ describe("prepareForOffline", () => {
   it("makes a required native preparation failure a named gap", async () => {
     mocks.canNative.mockReturnValue(true);
     mocks.nativeKey.mockReturnValue({ release: { version: "1.0.0" } });
-    mocks.prepareNative.mockRejectedValueOnce(new Error("native unavailable"));
+    mocks.prepareNative.mockRejectedValueOnce({ kind: "download", detail: "operation timed out" });
 
     await expect(prepareForOffline({ nativeEngineEnabled: true })).resolves.toMatchObject({
       status: "failed",
       capabilities: { nativeEngine: { status: "not-ready" } },
+      nativeEngineFailure: { stage: "download", detail: "operation timed out" },
       requiredGaps: ["nativeEngine"],
     });
   });

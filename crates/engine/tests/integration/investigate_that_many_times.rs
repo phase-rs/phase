@@ -20,6 +20,7 @@
 //! as in `l02_bbfu2_batched_counter_triggers`); Unexpected Fangs is the real
 //! card.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::counter::CounterType;
 use engine::types::game_state::WaitingFor;
@@ -163,7 +164,7 @@ fn lonis_investigates_that_many_times_for_counters_placed() {
     // Reach-guard: both counters landed on Lonis in the placement.
     assert_eq!(
         runner.state().objects[&lonis]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied(),
         Some(2),
@@ -201,7 +202,7 @@ fn lonis_counts_only_plus_one_counters_of_a_mixed_placement() {
     runner.advance_until_stack_empty();
 
     // Reach-guards: the placement carried two kinds, one counter each.
-    let counters = &runner.state().objects[&lonis].counters;
+    let counters = runner.state().objects[&lonis].counters(Reader::Outside);
     assert_eq!(
         counters.get(&CounterType::Plus1Plus1).copied(),
         Some(1),

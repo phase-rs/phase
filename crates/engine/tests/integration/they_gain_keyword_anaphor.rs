@@ -28,6 +28,7 @@
 //! (reflexive remove-counters trigger), and the multi-keyword list form shared
 //! with Last Night Together.
 
+use engine::game::object_reads::Reader;
 use engine::parser::oracle_effect::parse_effect_chain;
 use engine::types::ability::{AbilityDefinition, ContinuousModification, Effect, TargetFilter};
 use engine::types::identifiers::TrackedSetId;
@@ -203,7 +204,7 @@ fn counter_chain_they_gain_vigilance_lands_on_countered_creatures() {
     for ally in [ally_a, ally_b] {
         assert_eq!(
             state.objects[&ally]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -217,7 +218,7 @@ fn counter_chain_they_gain_vigilance_lands_on_countered_creatures() {
     }
     assert!(
         !state.objects[&foe]
-            .counters
+            .counters(Reader::Outside)
             .contains_key(&CounterType::Plus1Plus1),
         "opponent's creature must not receive a counter"
     );

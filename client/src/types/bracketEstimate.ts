@@ -41,14 +41,17 @@ export interface ComboBarometer {
   floor: CommanderBracketTier | null;
 }
 
+/** Mirrors the engine's `BracketAxis`, in its declaration (`Ord`) order. */
 export type BracketAxis =
   | "game_changers"
+  | "permanent_fast_mana"
   | "mass_land_denial"
   | "extra_turns"
   | "efficient_tutors";
 
 export const BRACKET_AXES: readonly BracketAxis[] = [
   "game_changers",
+  "permanent_fast_mana",
   "mass_land_denial",
   "extra_turns",
   "efficient_tutors",

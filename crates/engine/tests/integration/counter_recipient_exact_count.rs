@@ -36,6 +36,7 @@
 use engine::game::combat::{validate_blockers_for_player, AttackTarget};
 use engine::game::engine::EngineError;
 use engine::game::keywords::has_keyword;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zones::move_to_zone;
 use engine::types::ability::TargetRef;
@@ -76,7 +77,7 @@ fn floating_mana(n: usize, ty: ManaType) -> Vec<ManaUnit> {
 
 fn counters(runner: &GameRunner, id: ObjectId, kind: CounterType) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&kind)
         .copied()
         .unwrap_or(0)
@@ -196,9 +197,9 @@ fn assert_graveyard_counterless(runner: &GameRunner, player: PlayerId) {
     );
     for id in graveyard {
         assert!(
-            state.objects[id].counters.is_empty(),
+            state.objects[id].counters(Reader::Outside).is_empty(),
             "CR 400.7: the moved target's new object must have no counters, got {:?}",
-            state.objects[id].counters
+            state.objects[id].counters(Reader::Outside)
         );
     }
 }
@@ -232,7 +233,7 @@ fn assert_uprooted(runner: &GameRunner, land: ObjectId, name: &str) {
         obj.keywords
     );
     assert_eq!(
-        (obj.power, obj.toughness),
+        (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
         (Some(2), Some(2)),
         "{name}: 2/2"
     );
@@ -241,9 +242,9 @@ fn assert_uprooted(runner: &GameRunner, land: ObjectId, name: &str) {
 fn assert_untouched_land(runner: &GameRunner, land: ObjectId, name: &str) {
     let obj = &runner.state().objects[&land];
     assert!(
-        obj.counters.is_empty(),
+        obj.counters(Reader::Outside).is_empty(),
         "{name} was not declared: no counters, got {:?}",
-        obj.counters
+        obj.counters(Reader::Outside)
     );
     assert!(
         !obj.card_types.core_types.contains(&CoreType::Creature),
@@ -1056,7 +1057,7 @@ fn preservation_swelter_damages_each_declared_creature() {
         .try_resolve()
         .expect("Swelter with two targets must be cast and resolve");
 
-    let damage = |id: ObjectId| runner.state().objects[&id].damage_marked;
+    let damage = |id: ObjectId| runner.state().objects[&id].damage_marked(Reader::Outside);
     assert_eq!(
         (damage(c1), damage(c2)),
         (2, 2),

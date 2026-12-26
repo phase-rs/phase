@@ -10,6 +10,7 @@
 //! chosen object falls back to the ability's own source, which would put the
 //! counters on the Spacecraft the card excludes by name.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::types::actions::GameAction;
 use engine::types::game_state::WaitingFor;
@@ -69,7 +70,7 @@ fn inspirit_with_no_other_artifact_puts_no_counter_on_itself() {
         offered_choice,
         "the trigger must have resolved and asked the counter choice"
     );
-    let counters = &runner.state().objects[&inspirit].counters;
+    let counters = runner.state().objects[&inspirit].counters(Reader::Outside);
     assert!(
         counters.is_empty(),
         "no counter of this ability may land on the source it excludes by name, \

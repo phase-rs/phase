@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Add TargetSelectionConstraint::DistinctCardTypes and optional Effect::CastCopyOfCard.constraint"
+}

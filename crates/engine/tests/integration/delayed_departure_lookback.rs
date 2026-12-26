@@ -5,6 +5,7 @@ use engine::ai_support::legal_actions;
 use engine::game::combat::AttackTarget;
 use engine::game::coverage::card_face_gaps;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::visibility::{filter_state_for_unseated_viewer, filter_state_for_viewer};
 use engine::parser::parse_oracle_text;
@@ -73,7 +74,11 @@ fn p0_life(runner: &GameRunner) -> i32 {
 }
 
 fn counter(object: &engine::game::game_object::GameObject, kind: CounterType) -> u32 {
-    object.counters.get(&kind).copied().unwrap_or(0)
+    object
+        .counters(Reader::Outside)
+        .get(&kind)
+        .copied()
+        .unwrap_or(0)
 }
 
 fn add_counter_pair(scenario: &mut GameScenario, object: ObjectId) {
@@ -507,7 +512,9 @@ fn attack_put_its_board(
         4,
         "reach-guard: the carrier grew after the delayed trigger captured it"
     );
-    let last_known = runner.state().objects[&carrier].counters.clone();
+    let last_known = runner.state().objects[&carrier]
+        .counters(Reader::Outside)
+        .clone();
     if flicker {
         let before = runner.state().objects[&carrier].incarnation;
         let outcome = runner.cast(cloudshift).target_object(carrier).resolve();
@@ -543,7 +550,8 @@ fn delayed_put_its_counters_reads_flickered_source_last_known_counters() {
         "the recipient gets the departed carrier's four +1/+1 counters"
     );
     assert_eq!(
-        recipient.counters, last_known,
+        recipient.counters(Reader::Outside).clone(),
+        last_known,
         "the recipient gets exactly the departed carrier's counters, none of the returned object's"
     );
 }
@@ -556,7 +564,7 @@ fn delayed_put_its_counters_reads_unmoved_source_current_counters() {
     let (runner, recipient, last_known) = attack_put_its_board(false);
     let recipient = &runner.state().objects[&recipient];
     assert_eq!(counter(recipient, CounterType::Plus1Plus1), 4);
-    assert_eq!(recipient.counters, last_known);
+    assert_eq!(recipient.counters(Reader::Outside).clone(), last_known);
 }
 
 const ENTERS_PUT_ITS: &str =
@@ -631,19 +639,22 @@ fn put_its_counters_reads_current_returned_source_not_same_id_lki() {
         "the returned carrier is a new object"
     );
     assert!(
-        returned.counters.is_empty(),
+        returned.counters(Reader::Outside).is_empty(),
         "reach-guard: the returned carrier has no counters of its own"
     );
     assert_eq!(
         state.lki_cache[&carrier]
             .counters
+            .read(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied(),
         Some(3),
         "reach-guard: the same-id LKI cache still holds the departed carrier's counters"
     );
     assert!(
-        state.objects[&recipient].counters.is_empty(),
+        state.objects[&recipient]
+            .counters(Reader::Outside)
+            .is_empty(),
         "the recipient gets exactly the returned carrier's own (zero) counters"
     );
 }

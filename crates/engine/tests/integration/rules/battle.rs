@@ -13,6 +13,7 @@
 
 #![allow(unused_imports)]
 use super::*;
+use engine::game::object_reads::Reader;
 
 use crate::support::shared_card_db;
 
@@ -44,13 +45,14 @@ fn make_into_siege(
     obj.card_types.core_types.push(CoreType::Battle);
     obj.card_types.subtypes = vec!["Siege".to_string()];
     obj.base_card_types = obj.card_types.clone();
-    obj.power = None;
-    obj.toughness = None;
-    obj.base_power = None;
-    obj.base_toughness = None;
-    obj.defense = Some(printed_defense);
+    obj.set_power(None);
+    obj.set_toughness(None);
+    obj.set_copiable_base_power(None);
+    obj.set_copiable_base_toughness(None);
+    obj.set_defense(Some(printed_defense));
     obj.base_defense = Some(printed_defense);
-    obj.counters.insert(CounterType::Defense, printed_defense);
+    obj.counters_mut(Reader::Outside)
+        .insert(CounterType::Defense, printed_defense);
     obj.chosen_attributes
         .push(ChosenAttribute::Player(protector));
 }
@@ -75,8 +77,13 @@ fn prime_siege(
 fn battle_has_defense_equal_to_counters() {
     let (runner, battle) = prime_siege(P0, P1, "Test Siege", 4);
     let obj = &runner.state().objects[&battle];
-    assert_eq!(obj.defense, Some(4));
-    assert_eq!(obj.counters.get(&CounterType::Defense).copied(), Some(4));
+    assert_eq!(obj.defense(Reader::Outside), Some(4));
+    assert_eq!(
+        obj.counters(Reader::Outside)
+            .get(&CounterType::Defense)
+            .copied(),
+        Some(4)
+    );
 }
 
 /// CR 310.12b + CR 712.14a: Accepting a Siege victory cast during trigger
@@ -727,7 +734,7 @@ struct SiegeCombat {
 
 fn defense(runner: &GameRunner, battle: ObjectId) -> u32 {
     runner.state().objects[&battle]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Defense)
         .copied()
         .unwrap_or(0)
@@ -827,7 +834,7 @@ fn drive_siege_defeat(
             "{name} must be a Siege"
         );
         assert!(
-            obj.counters
+            obj.counters(Reader::Outside)
                 .get(&CounterType::Defense)
                 .copied()
                 .unwrap_or(0)
@@ -1144,8 +1151,8 @@ fn siege_defeated_in_combat_enters_transformed_invasion_of_ikoria() {
         assert_eq!(obj.name, "Zilortha, Apex of Ikoria");
         assert!(obj.card_types.core_types.contains(&CoreType::Creature));
         assert!(!obj.card_types.core_types.contains(&CoreType::Battle));
-        assert_eq!(obj.power, Some(8));
-        assert_eq!(obj.toughness, Some(8));
+        assert_eq!(obj.power(Reader::Outside), Some(8));
+        assert_eq!(obj.toughness(Reader::Outside), Some(8));
         assert_eq!(obj.controller, P0);
     }
 
@@ -1285,7 +1292,12 @@ fn siege_entering_untransformed_still_chooses_protector() {
         let obj = &runner.state().objects[&battle];
         assert_eq!(obj.zone, Zone::Battlefield);
         assert!(!obj.transformed);
-        assert_eq!(obj.counters.get(&CounterType::Defense).copied(), Some(6));
+        assert_eq!(
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Defense)
+                .copied(),
+            Some(6)
+        );
     }
     assert_eq!(runner.state().objects[&battle].protector(), Some(P1));
 }
@@ -1376,8 +1388,8 @@ fn siege_victory_cast_offers_back_face_copy_replacement_invasion_of_amonkhet() {
 
     let obj = &runner2.state().objects[&battle2];
     assert_eq!(obj.name, "Graveyard Bear");
-    assert_eq!(obj.power, Some(4));
-    assert_eq!(obj.toughness, Some(4));
+    assert_eq!(obj.power(Reader::Outside), Some(4));
+    assert_eq!(obj.toughness(Reader::Outside), Some(4));
     assert!(!runner2.state().liminal_entries.contains_key(&battle2));
 }
 
@@ -1483,8 +1495,8 @@ fn lazotep_convert_copying_snapping_voidcraw() -> (GameRunner, ObjectId, ObjectI
     assert_eq!(snapshot.mana_cost, printed_cost);
     for (power, toughness, types, abilities) in [
         (
-            copy.power,
-            copy.toughness,
+            copy.power(Reader::Outside),
+            copy.toughness(Reader::Outside),
             &copy.card_types,
             copy.abilities.as_slice(),
         ),

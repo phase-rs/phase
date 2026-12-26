@@ -1,5 +1,6 @@
 //! Production actions for explicit resolution progress and its persisted owners.
 
+use engine::game::object_reads::Reader;
 use std::sync::Arc;
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -539,7 +540,7 @@ fn inline_paid_cast_trigger_keeps_its_offer_pending_through_nested_repeat_and_di
             assert!(r.state().delayed_triggers.is_empty());
             engine::game::layers::evaluate_layers(r.state_mut());
             assert_eq!(
-                r.state().objects[&source].power,
+                r.state().objects[&source].power(Reader::Outside),
                 Some(power + i32::from(accept))
             );
             assert_finished(&r);
@@ -730,6 +731,7 @@ fn two_die_branches_finish_each_discard_draw_before_outer_aggregate_reader() {
         selection: engine::types::ability::CardSelectionMode::Chosen,
         unless_filter: None,
         filter: None,
+        min_count: 0,
     })
     .sub_ability(def(Effect::Draw {
         count: QuantityExpr::Fixed { value: 1 },
@@ -1063,7 +1065,7 @@ fn clash_nonactive_controller_defers_both_bottoms_and_preserves_result_on_restor
         // CR 701.30d: the revealed values, not the new tops, determine the win rider.
         assert_eq!(
             r.state().objects[&brawler]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1),
             if won { Some(&1) } else { None }
         );
@@ -1176,6 +1178,7 @@ fn die_keep_restores_the_selected_ignore_set_before_interactive_branches() {
         selection: engine::types::ability::CardSelectionMode::Chosen,
         unless_filter: None,
         filter: None,
+        min_count: 0,
     })
     .sub_ability(def(Effect::Draw {
         count: QuantityExpr::Fixed { value: 1 },
@@ -1351,14 +1354,20 @@ fn lethal_damage_waits_for_clash_choices_and_the_healing_tail_before_sbas() {
         r.state().waiting_for,
         WaitingFor::ClashCardPlacement { .. }
     ));
-    assert_eq!(r.state().objects[&creature].damage_marked, 2);
+    assert_eq!(
+        r.state().objects[&creature].damage_marked(Reader::Outside),
+        2
+    );
     assert_eq!(r.state().objects[&creature].zone, Zone::Battlefield);
     for _ in 0..2 {
         r.act(GameAction::ChooseTopOrBottom { top: false }).unwrap();
     }
     // CR 704.4 + CR 117.2e: choices do not expose priority or run SBAs midway.
     assert_eq!(r.state().objects[&creature].zone, Zone::Battlefield);
-    assert_eq!(r.state().objects[&creature].damage_marked, 0);
+    assert_eq!(
+        r.state().objects[&creature].damage_marked(Reader::Outside),
+        0
+    );
     assert_finished(&r);
 }
 
@@ -1374,6 +1383,7 @@ fn nested_die_child_stack_finishes_before_each_outer_survivor() {
         selection: engine::types::ability::CardSelectionMode::Chosen,
         unless_filter: None,
         filter: None,
+        min_count: 0,
     })
     .sub_ability(def(Effect::Draw {
         count: QuantityExpr::Fixed { value: 1 },

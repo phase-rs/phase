@@ -1,3 +1,4 @@
+use crate::game::object_reads::Reader;
 use std::collections::HashSet;
 
 use crate::game::replacement::{self, ReplacementResult};
@@ -35,12 +36,14 @@ pub(crate) enum SacrificeOutcome {
 
 /// Signed current power of the selected permanents. Aggregate sacrifice costs
 /// count every selected permanent, including zero- and negative-power objects.
+/// CR 107.1b: negative power counts. CR 107.1: the total saturates at the engine's i32 limits.
 pub(crate) fn selected_total_power(state: &GameState, selected: &[ObjectId]) -> i32 {
-    selected
-        .iter()
-        .filter_map(|id| state.objects.get(id))
-        .map(|object| object.power.unwrap_or(0))
-        .sum()
+    crate::game::arithmetic::sum_saturating_i32(
+        selected
+            .iter()
+            .filter_map(|id| state.objects.get(id))
+            .map(|object| object.power(Reader::Ability).unwrap_or(0)),
+    )
 }
 
 /// CR 701.21 + CR 118.3: Sacrifice a permanent — move to graveyard as a cost or effect.
@@ -157,10 +160,7 @@ pub(crate) fn apply_sacrifice_after_replacement(
                         } else {
                             // CR 701.21: The delivery move completed; only an ordinary post-effect
                             // child prompt paused. Emit the sacrifice event now so observers trigger.
-                            events.push(GameEvent::PermanentSacrificed {
-                                object_id: oid,
-                                player_id: pid,
-                            });
+                            events.push(GameEvent::permanent_sacrificed(state, oid, pid));
                         }
                         return SacrificeApply::NeedsChoice(player);
                     }
@@ -179,16 +179,15 @@ pub(crate) fn apply_sacrifice_after_replacement(
                             player_id: pid,
                         });
                     }
-                    state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+                    state.set_waiting_for(replacement::replacement_choice_waiting_for(
+                        player, state,
+                    ));
                     return SacrificeApply::NeedsChoice(player);
                 }
             }
             // CR 701.21: PermanentSacrificed fires regardless of the redirected
             // zone (leaves-the-battlefield is still a sacrifice).
-            events.push(GameEvent::PermanentSacrificed {
-                object_id: oid,
-                player_id: pid,
-            });
+            events.push(GameEvent::permanent_sacrificed(state, oid, pid));
             SacrificeApply::Complete
         }
         ProposedEvent::ZoneChange { .. } => {
@@ -448,27 +447,18 @@ pub(crate) fn deliver_consulted_sacrifice(
                 } else {
                     // CR 701.21: the move completed; only a post-effect child
                     // prompt paused.
-                    events.push(GameEvent::PermanentSacrificed {
-                        object_id,
-                        player_id,
-                    });
+                    events.push(GameEvent::permanent_sacrificed(state, object_id, player_id));
                 }
                 return SacrificeDelivery::NeedsChoice(choice_player);
             }
-            events.push(GameEvent::PermanentSacrificed {
-                object_id,
-                player_id,
-            });
+            events.push(GameEvent::permanent_sacrificed(state, object_id, player_id));
             SacrificeDelivery::Delivered
         }
         PendingSacrificeMove::InnerPrevented {
             object_id,
             player_id,
         } => {
-            events.push(GameEvent::PermanentSacrificed {
-                object_id,
-                player_id,
-            });
+            events.push(GameEvent::permanent_sacrificed(state, object_id, player_id));
             SacrificeDelivery::Delivered
         }
         PendingSacrificeMove::DirectMove { zone_event } => {
@@ -731,7 +721,7 @@ mod tests {
         );
         assert_eq!(
             state.objects[&victim]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(1),
@@ -756,7 +746,7 @@ mod tests {
 
         assert!(events.iter().any(|e| matches!(
             e,
-            GameEvent::PermanentSacrificed { object_id, player_id }
+            GameEvent::PermanentSacrificed { object_id, player_id, .. }
                 if *object_id == obj_id && *player_id == PlayerId(0)
         )));
     }

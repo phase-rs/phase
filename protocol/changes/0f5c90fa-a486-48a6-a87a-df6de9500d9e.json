@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Nest Buyback and Offspring declarations and expose repeatable Squad and Replicate counts"
+}

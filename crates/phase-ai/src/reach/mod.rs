@@ -50,6 +50,7 @@ mod tests;
 use std::collections::HashMap;
 
 use engine::ai_support::flat_priority_actions;
+use engine::game::effects::deal_damage::CombatDamageForecast;
 use engine::game::engine::apply_as_current_for_simulation;
 use engine::game::players;
 use engine::game::static_abilities::player_has_cant_lose_life;
@@ -337,7 +338,8 @@ pub(crate) fn find_lethal_line(
     }
     let opponent = sole_opponent(state, ai_player)?;
 
-    let current = sources::reach_sources(state, ai_player, opponent, issued);
+    let mut damage = CombatDamageForecast::new(state);
+    let current = sources::reach_sources(&mut damage, ai_player, opponent, issued);
     if state.stack.is_empty() {
         return certify_cheapest(
             state,
@@ -356,7 +358,7 @@ pub(crate) fn find_lethal_line(
     // landed. CR 608.2h: what that work does is determined only as it
     // resolves, so the settle itself is the authority; it is gated only on the
     // AI holding anything that could take life from the opponent at all.
-    if !sources::holds_reach(state, ai_player, opponent, &current) {
+    if !sources::holds_reach(&mut damage, ai_player, opponent, &current) {
         return None;
     }
     let mut attempted = Vec::new();
@@ -371,8 +373,12 @@ pub(crate) fn find_lethal_line(
         DriveOutcome::Won => return Some(LethalLine { steps: Vec::new() }),
         DriveOutcome::AtPriority(settled) => {
             let settled_issued = admitted_priority_actions(&settled, admission);
-            let settled_sources =
-                sources::reach_sources(&settled, ai_player, opponent, &settled_issued);
+            let settled_sources = sources::reach_sources(
+                &mut CombatDamageForecast::new(&settled),
+                ai_player,
+                opponent,
+                &settled_issued,
+            );
             certify_cheapest(
                 state,
                 &settled,
@@ -693,7 +699,14 @@ fn pending_source_could_finish(state: &GameState, ai_player: PlayerId, opponent:
     };
     pending_object
         .and_then(|object_id| state.objects.get(&object_id))
-        .is_some_and(|object| sources::object_reaches(state, ai_player, opponent, object))
+        .is_some_and(|object| {
+            sources::object_reaches(
+                &mut CombatDamageForecast::new(state),
+                ai_player,
+                opponent,
+                object,
+            )
+        })
 }
 
 /// The cast or activation whose mode, X, or target prompt is pending.

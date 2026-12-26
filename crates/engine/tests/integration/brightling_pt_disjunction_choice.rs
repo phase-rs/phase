@@ -22,6 +22,7 @@
 //! cases assert the MAGNITUDE the Swamp count supplies, not just the shape.
 
 use engine::game::game_object::AttachTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::types::ability::{Effect, TargetRef};
 use engine::types::actions::GameAction;
@@ -130,8 +131,8 @@ fn brightling_branch_outcome(branch_phrase: &str, seed: u64) -> (Option<i32>, Op
 
     assert_eq!(
         (
-            runner.state().objects[&brightling].power,
-            runner.state().objects[&brightling].toughness
+            runner.state().objects[&brightling].power(Reader::Outside),
+            runner.state().objects[&brightling].toughness(Reader::Outside)
         ),
         (Some(3), Some(3)),
         "precondition: Brightling is a 3/3 before the ability resolves"
@@ -147,7 +148,7 @@ fn brightling_branch_outcome(branch_phrase: &str, seed: u64) -> (Option<i32>, Op
         .expect("resolving the chosen branch must succeed");
 
     let obj = &runner.state().objects[&brightling];
-    (obj.power, obj.toughness)
+    (obj.power(Reader::Outside), obj.toughness(Reader::Outside))
 }
 
 /// The +1/-1 alternative applies — and ONLY it.
@@ -218,7 +219,7 @@ fn pemmins_aura_pumps_the_enchanted_creature_on_the_chosen_branch() {
 
     let obj = &runner.state().objects[&bears];
     assert_eq!(
-        (obj.power, obj.toughness),
+        (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
         (Some(1), Some(3)),
         "CR 613.4c: the chosen -1/+1 must land on the ENCHANTED creature, making the 2/2 a 1/3"
     );
@@ -310,7 +311,7 @@ fn liliana_branch_outcome(branch_phrase: &str, seed: u64) -> (Option<i32>, Optio
         .expect("resolving the chosen branch must succeed");
 
     let obj = &runner.state().objects[&target];
-    (obj.power, obj.toughness)
+    (obj.power(Reader::Outside), obj.toughness(Reader::Outside))
 }
 
 /// X = 3 Swamps, "+X/+X" chosen: the 4/4 becomes a 7/7.

@@ -2,6 +2,7 @@
 //! replace the count that X appears in. Every card here is SYNTHETIC — no
 //! printed card combines "twice / half / N times X" with "where X is" in an
 //! enters-with count or a draw count.
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::types::counter::CounterType;
 use engine::types::identifiers::ObjectId;
@@ -57,7 +58,9 @@ fn plus_counters(runner: &GameRunner, id: ObjectId) -> Option<u32> {
         "reach guard: {} resolved",
         obj.name
     );
-    obj.counters.get(&CounterType::Plus1Plus1).copied()
+    obj.counters(Reader::Outside)
+        .get(&CounterType::Plus1Plus1)
+        .copied()
 }
 
 /// CR 107.3 + CR 107.3i + CR 614.1c: "twice X … where X is N" enters with

@@ -3,7 +3,7 @@
 //! residual `Effect::Unimplemented` nodes; reverting the corresponding parser
 //! arm reintroduces an `Unimplemented` node and flips the assertion.
 //!
-//! Deferred cards (Heirloom Epic, Steamcore Scholar, Combustion Man)
+//! Deferred cards (Heirloom Epic, Steamcore Scholar)
 //! intentionally retain an honest `Effect::Unimplemented` residual and are NOT
 //! asserted 0-unimpl here. (Stolen Uniform now parses 0-unimpl — front half B3
 //! plus the last-sentence lose-control delayed trigger both shipped.)
@@ -113,5 +113,17 @@ fn yshtola_rhul_zero_unimplemented() {
         &[],
         &["Creature"],
         &[],
+    );
+}
+
+#[test]
+fn combustion_man_zero_unimplemented() {
+    assert_zero_unimplemented(
+        "Whenever Combustion Man attacks, destroy target permanent unless its controller has \
+         Combustion Man deal damage to them equal to his power.",
+        "Combustion Man",
+        &[],
+        &["Creature"],
+        &["Human", "Assassin"],
     );
 }

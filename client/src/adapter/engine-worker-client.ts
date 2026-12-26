@@ -461,9 +461,9 @@ export class EngineWorkerClient {
     );
   }
 
-  async submitInteraction(actor: number, submission: InteractionSubmission): Promise<SubmitResult> {
+  async submitInteraction(actor: number, submission: InteractionSubmission, atMs?: number): Promise<SubmitResult> {
     return this.request<SubmitResult>(
-      { type: "submitInteraction", actor, submission },
+      { type: "submitInteraction", actor, submission, atMs },
       ENGINE_REQUEST_TIMEOUT_MS,
     );
   }
@@ -561,6 +561,14 @@ export class EngineWorkerClient {
     return this.request(
       { type: "getAiActionProposalWithDiagnostics", difficulty, playerId },
       ENGINE_AI_TIMEOUT_MS,
+    );
+  }
+
+  /** Proposal for the loop-recording key one of `seats` (AI seats) is due to report. */
+  async getAiLoopKeyProposal(seats: readonly number[]): Promise<AiActionProposal | null> {
+    return this.request<AiActionProposal | null>(
+      { type: "getAiLoopKeyProposal", seats: [...seats] },
+      ENGINE_REQUEST_TIMEOUT_MS,
     );
   }
 

@@ -272,6 +272,19 @@ describe("OfflinePreparationSection", () => {
     expect(screen.queryByText(/No card images are installed/)).not.toBeInTheDocument();
   });
 
+  it("says why the native engine is not ready", async () => {
+    mocks.prepare.mockResolvedValue({
+      ...incomplete,
+      nativeEngineFailure: { stage: "download", detail: "https://example.test/server: operation timed out" },
+    });
+    render(<OfflinePreparationSection nativeEngineEnabled />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Prepare for Offline" }));
+
+    await screen.findByText(/The download did not finish/);
+    expect(screen.getByText("https://example.test/server: operation timed out")).toBeInTheDocument();
+  });
+
   it("lists the core visuals row in the readiness checklist", async () => {
     render(<OfflinePreparationSection nativeEngineEnabled={false} />);
 

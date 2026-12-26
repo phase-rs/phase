@@ -14,9 +14,15 @@
 //! X=0 (CR 107.4); this policy outscores it rather than removing the action.
 //! The engine has already capped `max` to what the player can legally pay
 //! (CR 107.1c + CR 601.2f, via `engine::game::casting_costs::max_x_value`),
-//! so picking max is always affordable. Copy spells (`CopyValuePolicy`) score
-//! 100 + delta to keep their existing target-aware preference and override this
-//! generic preference.
+//! so an X paid with mana is always affordable at max. Copy spells
+//! (`CopyValuePolicy`) score 100 + delta to keep their existing target-aware
+//! preference and override this generic preference.
+//!
+//! An X paid with life ("pay X life") is legal up to the whole life total
+//! (CR 119.4), and paying all of it loses the game before the spell resolves
+//! (CR 704.5a). [`LifePrompt`] rejects those amounts and ranks the amounts that
+//! buy something above the rest, so the search considers them. Which of them is
+//! worth its life is left to the search.
 //!
 //! Build for the class, not the card: the only signal needed is whether the
 //! spell's effect references X. Damage-X (Fireball/Banefire), draw-X
@@ -24,16 +30,33 @@
 //! Krasis), and counters-X (Reinforce X, Helix Pinnacle) all share this shape
 //! and all want a non-zero X when affordable.
 
-use engine::types::ability::ResolvedAbility;
+use engine::game::combat::{unblocked_attackers, AttackTarget};
+use engine::game::effects::deal_damage::CreatureDamageForecast;
+use engine::game::filter::{matches_target_filter, FilterContext};
+use engine::game::object_reads::Reader;
+use engine::game::players::{is_opponent, opponents, team_life_total, teammates};
+use engine::game::sba::player_has_cant_lose;
+use engine::game::static_abilities::player_has_cant_lose_life;
+use engine::game::targeting::find_legal_targets;
+use engine::types::ability::{
+    AbilityCost, AdditionalCost, Effect, PlayerFilter, PlayerRelation, PtValue, QuantityExpr,
+    QuantityRef, ResolvedAbility, TargetFilter, TargetRef,
+};
 use engine::types::actions::GameAction;
-use engine::types::game_state::{GameState, WaitingFor};
+use engine::types::game_state::{DistributionUnit, GameState, PendingCast, WaitingFor};
+use engine::types::identifiers::ObjectId;
+use engine::types::keywords::Keyword;
+use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 
+use crate::eval::evaluate_creature;
 use crate::features::DeckFeatures;
 
 use super::activation::turn_only;
-use super::context::PolicyContext;
+use super::context::{PolicyContext, PolicySweep};
+use super::effect_classify::targets_creatures_only;
 use super::registry::{DecisionKind, PolicyId, PolicyReason, PolicyVerdict, TacticalPolicy};
+use super::stack_awareness::is_creature_permanent_controlled_by;
 use super::x_reference::{effect_references_x, spell_object_references_x};
 
 pub struct XValuePolicy;
@@ -85,10 +108,394 @@ impl TacticalPolicy for XValuePolicy {
     }
 
     fn verdict(&self, ctx: &PolicyContext<'_>) -> PolicyVerdict {
-        PolicyVerdict::Score {
-            delta: self.score(ctx),
-            reason: PolicyReason::new("x_value_score"),
+        self.verdict_in_sweep(ctx, &mut PolicySweep::new(ctx.state, ctx.decision))
+    }
+
+    fn verdict_in_sweep(
+        &self,
+        ctx: &PolicyContext<'_>,
+        sweep: &mut PolicySweep<'_>,
+    ) -> PolicyVerdict {
+        LifePrompt::read(ctx)
+            .and_then(|(prompt, x)| prompt.verdict(sweep, x))
+            .unwrap_or_else(|| PolicyVerdict::Score {
+                delta: self.score(ctx),
+                reason: PolicyReason::new("x_value_score"),
+            })
+    }
+}
+
+/// What the announced X is paid with. An X that costs mana as well as life
+/// (Bond of Agony) is `Life`: only the life can lose the game.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum XPayment {
+    Mana,
+    Life,
+}
+
+/// CR 601.2b + CR 602.2b: read the costs the pending announcement still has to
+/// pay, from the cast or activation itself.
+fn x_payment(pending: &PendingCast) -> XPayment {
+    let additional = pending
+        .additional_cost_flow
+        .iter()
+        .chain(pending.additional_cost_queue.iter().map(|due| &due.cost))
+        .filter_map(|cost| match cost {
+            AdditionalCost::Required(cost) => Some(cost),
+            AdditionalCost::Optional { .. }
+            | AdditionalCost::Kicker { .. }
+            | AdditionalCost::Choice(_) => None,
+        });
+    if pending
+        .activation_cost
+        .iter()
+        .chain(additional)
+        .any(pays_x_life)
+    {
+        XPayment::Life
+    } else {
+        XPayment::Mana
+    }
+}
+
+fn pays_x_life(cost: &AbilityCost) -> bool {
+    match cost {
+        AbilityCost::PayLife { amount } => is_exactly_x(amount),
+        AbilityCost::Composite { costs } => costs.iter().any(pays_x_life),
+        _ => false,
+    }
+}
+
+fn is_exactly_x(expr: &QuantityExpr) -> bool {
+    matches!(expr, QuantityExpr::Ref { qty: QuantityRef::Variable { name } } if name == "X")
+}
+
+/// The amounts worth searching, each with its score.
+type Rungs = Vec<(u32, f64)>;
+
+/// Any safe amount that is not a rung.
+const OFF_LADDER: f64 = -10.0;
+
+/// One creature the payment can kill: what it is worth and the least X that kills it.
+struct Kill {
+    value: f64,
+    needed: u32,
+}
+
+/// How the X needed for several kills adds up.
+#[derive(Debug, Clone, Copy)]
+enum KillBudget {
+    /// CR 601.2d: divided damage pays for each creature separately.
+    Divided,
+    /// One -X/-X applies to every creature.
+    Shared,
+}
+
+/// A `ChooseXValue` prompt whose X the AI pays with its own life.
+struct LifePrompt<'a> {
+    state: &'a GameState,
+    player: PlayerId,
+    min: u32,
+    max: u32,
+    pending: &'a PendingCast,
+}
+
+impl<'a> LifePrompt<'a> {
+    fn read(ctx: &PolicyContext<'a>) -> Option<(Self, u32)> {
+        let (
+            WaitingFor::ChooseXValue {
+                player,
+                min,
+                max,
+                pending_cast,
+                ..
+            },
+            GameAction::ChooseX { value },
+        ) = (&ctx.decision.waiting_for, &ctx.candidate.action)
+        else {
+            return None;
+        };
+        let prompt = Self {
+            state: ctx.state,
+            player: *player,
+            min: *min,
+            max: *max,
+            pending: pending_cast,
+        };
+        (*player == ctx.ai_player && x_payment(pending_cast) == XPayment::Life)
+            .then_some((prompt, *value))
+    }
+
+    /// `None` leaves the amount to the policy's generic preference for a larger X.
+    fn verdict(&self, sweep: &mut PolicySweep<'_>, x: u32) -> Option<PolicyVerdict> {
+        // CR 119.4a: a shared life total pays as one.
+        let life = u32::try_from(team_life_total(self.state, self.player)).unwrap_or(0);
+        let max_safe = if player_has_cant_lose(self.state, self.player) {
+            self.max
+        } else {
+            // CR 119.4 + CR 704.5a: the payer loses before the spell resolves, so
+            // nothing it does can justify this amount. The smallest legal X stays
+            // available, because the prompt has to be answered.
+            if x >= life && x != self.min {
+                return Some(PolicyVerdict::reject(
+                    PolicyReason::new("x_life_payment_loses_the_game")
+                        .with_fact("life", i64::from(life)),
+                ));
+            }
+            self.max.min(life.saturating_sub(1)).max(self.min)
+        };
+        let delta = self
+            .rungs(sweep, max_safe)?
+            .into_iter()
+            .filter(|&(amount, _)| amount == x)
+            .map(|(_, score)| score)
+            .reduce(f64::max)
+            .unwrap_or(OFF_LADDER);
+        Some(PolicyVerdict::score(
+            delta,
+            PolicyReason::new("x_life_payment").with_fact("max_safe", i64::from(max_safe)),
+        ))
+    }
+
+    /// `None` for a payoff this policy does not read.
+    fn rungs(&self, sweep: &mut PolicySweep<'_>, max_safe: u32) -> Option<Rungs> {
+        let ability = &self.pending.ability;
+        if ability.sub_ability.is_some() || ability.else_ability.is_some() {
+            return None;
         }
+        match &ability.effect {
+            effect @ Effect::DealDamage {
+                amount,
+                target,
+                damage_source: None,
+                ..
+            } if is_exactly_x(amount)
+                && ability.distribute == Some(DistributionUnit::Damage)
+                && targets_creatures_only(effect) =>
+            {
+                let kills = self.damage_kills(sweep, target, max_safe);
+                Some(self.kill_rungs(kills, KillBudget::Divided, max_safe))
+            }
+            Effect::PumpAll {
+                toughness, target, ..
+            } if is_signed_x(toughness, "-X") => {
+                let kills = self.shrink_kills(target, max_safe);
+                Some(self.kill_rungs(kills, KillBudget::Shared, max_safe))
+            }
+            Effect::Pump { power, target, .. } if is_signed_x(power, "X") => {
+                Some(self.growing_rungs(self.lethal_pump(target), max_safe))
+            }
+            Effect::LoseLife {
+                amount,
+                target: None,
+            } if is_exactly_x(amount) => Some(self.growing_rungs(self.lethal_loss(), max_safe)),
+            Effect::Draw { count: amount, .. } | Effect::Endure { amount, .. }
+                if is_exactly_x(amount) =>
+            {
+                Some(self.growing_rungs(None, max_safe))
+            }
+            _ => None,
+        }
+    }
+
+    /// A payoff that arrives at thresholds: each amount between two of them pays
+    /// life for nothing.
+    fn kill_rungs(&self, mut kills: Vec<Kill>, budget: KillBudget, max_safe: u32) -> Rungs {
+        kills.sort_by_key(|kill| kill.needed);
+        let mut rungs = vec![(max_safe, -1.0)];
+        let (Some(cheapest), Some(best)) = (
+            kills.first(),
+            kills
+                .iter()
+                .reduce(|best, kill| if kill.value > best.value { kill } else { best }),
+        ) else {
+            rungs.push((self.min, 2.0));
+            return rungs;
+        };
+        // CR 601.2d: a division that cannot kill everything kills as many as it can.
+        let every = kills.iter().fold(0, |total: u32, kill| match budget {
+            KillBudget::Shared => kill.needed,
+            KillBudget::Divided => total
+                .checked_add(kill.needed)
+                .filter(|&sum| sum <= max_safe)
+                .unwrap_or(total),
+        });
+        rungs.extend([
+            (cheapest.needed, 4.0),
+            (best.needed, 3.0),
+            (every, 2.0),
+            (self.min, -2.0),
+        ]);
+        rungs
+    }
+
+    /// A payoff that grows with every X. `winning` is the least X that makes an
+    /// opponent lose; paying more than that buys nothing.
+    fn growing_rungs(&self, winning: Option<u32>, max_safe: u32) -> Rungs {
+        let mut rungs = vec![
+            (max_safe.div_ceil(2), 2.0),
+            (max_safe, 1.0),
+            (self.min.saturating_add(1), -1.0),
+            (self.min, -2.0),
+        ];
+        rungs.extend(
+            winning
+                .map(|x| x.max(self.min))
+                .filter(|&x| x <= max_safe)
+                .map(|x| (x, 4.0)),
+        );
+        rungs
+    }
+
+    fn damage_kills(
+        &self,
+        sweep: &mut PolicySweep<'_>,
+        target: &TargetFilter,
+        max_safe: u32,
+    ) -> Vec<Kill> {
+        let source = self.pending.object_id;
+        find_legal_targets(self.state, target, self.player, source)
+            .into_iter()
+            .filter_map(|target| {
+                let TargetRef::Object(id) = target else {
+                    return None;
+                };
+                self.is_opposing_creature(id).then_some(())?;
+                Some(Kill {
+                    needed: sweep.damage(source).lethal_share(&target, max_safe)?,
+                    value: evaluate_creature(self.state, id),
+                })
+            })
+            .collect()
+    }
+
+    /// CR 704.5f + CR 704.5g: -X/-X lowers toughness, as X -1/-1 counters would.
+    fn shrink_kills(&self, affected: &TargetFilter, max_safe: u32) -> Vec<Kill> {
+        let source = self.pending.object_id;
+        let filter = FilterContext::from_source_with_controller(source, self.player);
+        self.state
+            .battlefield
+            .iter()
+            .filter(|&&id| {
+                self.is_opposing_creature(id)
+                    && matches_target_filter(self.state, id, affected, &filter)
+            })
+            .filter_map(|&id| {
+                let object = self.state.objects.get(&id)?;
+                let toughness = u32::try_from(object.toughness(Reader::Outside)?).ok()?;
+                Some(Kill {
+                    needed: (1..=toughness.min(max_safe)).find(|&x| {
+                        CreatureDamageForecast {
+                            marked: 0,
+                            minus_counters: Some(x),
+                            deathtouch: false,
+                        }
+                        .kills(self.state, object)
+                    })?,
+                    value: evaluate_creature(self.state, id),
+                })
+            })
+            .collect()
+    }
+
+    fn is_opposing_creature(&self, id: ObjectId) -> bool {
+        self.state.objects.get(&id).is_some_and(|object| {
+            is_opponent(self.state, self.player, object.controller)
+                && is_creature_permanent_controlled_by(object, object.controller)
+        })
+    }
+
+    /// CR 119.3 + CR 704.5a: whether losing its life makes `opponent` lose the game.
+    fn can_be_killed_by_life_loss(&self, opponent: PlayerId) -> bool {
+        !player_has_cant_lose(self.state, opponent)
+            && !player_has_cant_lose_life(self.state, opponent)
+    }
+
+    /// The least life each opponent has to lose for one of them to lose the game.
+    fn lethal_loss(&self) -> Option<u32> {
+        let reaches_opponents = match &self.pending.ability.player_scope {
+            Some(PlayerFilter::Opponent) => true,
+            Some(PlayerFilter::AllExcept {
+                exclude,
+                relation: PlayerRelation::All | PlayerRelation::Opponent,
+            }) => **exclude == PlayerFilter::Controller,
+            _ => false,
+        };
+        // "Each other player" includes a teammate, whose loss is also the AI's.
+        if !reaches_opponents || !teammates(self.state, self.player).is_empty() {
+            return None;
+        }
+        opponents(self.state, self.player)
+            .into_iter()
+            .filter(|&opponent| self.can_be_killed_by_life_loss(opponent))
+            .filter_map(|opponent| u32::try_from(team_life_total(self.state, opponent)).ok())
+            .min()
+    }
+
+    /// CR 509.1h + CR 510.1a: the least +X/+0 that makes the attack on a player
+    /// lethal, once blocks are known and before any combat damage.
+    fn lethal_pump(&self, target: &TargetFilter) -> Option<u32> {
+        if self.state.phase != Phase::DeclareBlockers {
+            return None;
+        }
+        let combat = self.state.combat.as_ref()?;
+        let unblocked = unblocked_attackers(self.state);
+        // Each hit is the defender, the power behind it and how often it lands.
+        let hits: Vec<(ObjectId, PlayerId, i32, i32)> = combat
+            .attackers
+            .iter()
+            .filter(|attacker| unblocked.contains(&attacker.object_id))
+            .filter_map(|attacker| {
+                let AttackTarget::Player(defender) = attacker.attack_target else {
+                    return None;
+                };
+                let object = self.state.objects.get(&attacker.object_id)?;
+                // CR 702.90b: damage from an infect source causes no life loss.
+                if object.controller != self.player || object.has_keyword(&Keyword::Infect) {
+                    return None;
+                }
+                // CR 702.4b: double strike deals combat damage in both steps.
+                let strikes = if object.has_keyword(&Keyword::DoubleStrike) {
+                    2
+                } else {
+                    1
+                };
+                let power = object.power(Reader::Outside).unwrap_or(0).max(0);
+                Some((attacker.object_id, defender, power, strikes))
+            })
+            .collect();
+        let pumpable = if self.pending.ability.targets.is_empty() {
+            find_legal_targets(self.state, target, self.player, self.pending.object_id)
+        } else {
+            self.pending.ability.targets.clone()
+        };
+        hits.iter()
+            .filter(|(id, defender, ..)| {
+                pumpable.contains(&TargetRef::Object(*id))
+                    && self.can_be_killed_by_life_loss(*defender)
+            })
+            .map(|&(_, defender, _, strikes)| {
+                let dealt: i32 = hits
+                    .iter()
+                    .filter(|hit| hit.1 == defender)
+                    .map(|&(_, _, power, strikes)| power.saturating_mul(strikes))
+                    .fold(0, i32::saturating_add);
+                let missing = team_life_total(self.state, defender).saturating_sub(dealt);
+                u32::try_from(missing)
+                    .unwrap_or(0)
+                    .div_ceil(strikes.unsigned_abs())
+            })
+            .min()
+    }
+}
+
+/// Whether a power or toughness change is exactly `signed_x` ("X" or "-X"). The
+/// parser carries the sign in the variable's name.
+fn is_signed_x(value: &PtValue, signed_x: &str) -> bool {
+    match value {
+        PtValue::Fixed(_) => false,
+        PtValue::Variable(name) => name == signed_x,
+        PtValue::Quantity(expr) => signed_x == "X" && is_exactly_x(expr),
     }
 }
 

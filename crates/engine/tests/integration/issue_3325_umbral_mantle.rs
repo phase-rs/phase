@@ -10,6 +10,7 @@ use engine::game::derived::derive_display_state;
 use engine::game::effects::attach::attach_to;
 use engine::game::game_object::AttachTarget;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::types::ability::{
     AbilityCost, AbilityKind, ContinuousModification, Effect, FilterProp, TypedFilter,
@@ -219,7 +220,10 @@ fn power_toughness(
     id: engine::types::identifiers::ObjectId,
 ) -> (i32, i32) {
     let obj = runner.state().objects.get(&id).expect("object present");
-    (obj.power.unwrap_or(0), obj.toughness.unwrap_or(0))
+    (
+        obj.power(Reader::Outside).unwrap_or(0),
+        obj.toughness(Reader::Outside).unwrap_or(0),
+    )
 }
 
 #[test]

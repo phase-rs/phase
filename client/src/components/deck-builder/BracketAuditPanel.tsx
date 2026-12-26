@@ -56,7 +56,7 @@ export function BracketAuditPanel({ estimate, manualBracket, onCardClick, emptyR
   const tierNum = BRACKET_TIER_NUMERIC[estimate.tier];
   // The engine owns the comparison. The panel never re-derives it: brackets are
   // a pregame-conversation tool, the declaration governs above the floor, and a
-  // declaration ABOVE the estimate (a cEDH deck over an Optimized floor) is the
+  // declaration ABOVE the estimate (a B5 declaration over a B4 floor) is the
   // system working. See `DeclarationVerdict` in game/bracket_estimate.rs.
   const belowFloorWarning =
     estimate.declaration?.kind === "below_floor" && manualBracket !== null
@@ -216,7 +216,7 @@ export function BracketAuditPanel({ estimate, manualBracket, onCardClick, emptyR
         )}
         {" · "}
         <a
-          href="https://magic.wizards.com/en/news/announcements/introducing-commander-brackets-beta"
+          href="https://magic.wizards.com/en/formats/commander"
           target="_blank"
           rel="noreferrer"
           className="underline-offset-2 hover:underline"

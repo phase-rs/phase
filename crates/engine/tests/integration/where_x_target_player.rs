@@ -1,6 +1,7 @@
 use crate::support::shared_card_db;
 use engine::game::combat::AttackTarget;
 use engine::game::dungeon::DungeonId;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::static_abilities::player_has_hexproof;
@@ -166,7 +167,7 @@ fn kicked_inscription_counts_power_after_the_counter_mode() {
     finish(&mut runner);
     assert_eq!(
         runner.state().objects[&creature]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&2)
     );
@@ -190,7 +191,7 @@ fn kicked_inscription_keeps_the_legal_mode_after_surge() {
     finish(&mut runner);
     assert_eq!(
         runner.state().objects[&creature]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&2)
     );
@@ -317,7 +318,10 @@ fn mouth_amasses_using_only_the_target_graveyard_after_milling() {
                     .any(|subtype| subtype == "Army")
         })
         .expect("P0 amasses an Army");
-    assert_eq!(army.counters.get(&CounterType::Plus1Plus1), Some(&3));
+    assert_eq!(
+        army.counters(Reader::Outside).get(&CounterType::Plus1Plus1),
+        Some(&3)
+    );
     assert!(army
         .card_types
         .subtypes
@@ -607,7 +611,7 @@ fn rat_of_god_amasses_from_each_players_own_rat_count() {
     for (army, expected) in [(caster_army, 1), (target_army, 2)] {
         assert_eq!(
             runner.state().objects[&army]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1),
             Some(&expected)
         );
@@ -763,7 +767,12 @@ fn ravenloft_adventurer_counts_the_defending_players_exiled_hit_cards() {
         .exile
         .iter()
         .map(|id| &runner.state().objects[id])
-        .filter(|object| object.counters.get(&hit).is_some_and(|&count| count > 0))
+        .filter(|object| {
+            object
+                .counters(Reader::Outside)
+                .get(&hit)
+                .is_some_and(|&count| count > 0)
+        })
         .collect::<Vec<_>>();
     assert_eq!(hit_cards.len(), 1);
     assert_eq!(hit_cards[0].owner, P1);

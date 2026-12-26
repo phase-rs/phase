@@ -1,6 +1,7 @@
 //! Issue #879 — Obsessive Pursuit attack trigger binds X to sacrifices this
 //! turn, still triggers at X = 0, and grants lifelink when X >= 3.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::ability::{TargetFilter, TargetRef};
 use engine::types::actions::GameAction;
@@ -30,7 +31,7 @@ fn p1p1_counters(runner: &engine::game::scenario::GameRunner, id: ObjectId) -> u
         .objects
         .get(&id)
         .expect("object still present")
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)

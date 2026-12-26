@@ -114,8 +114,8 @@ fn creature(
         .map(|text| parse_oracle_text(text, name, &[], &["Creature".to_string()], &[]).abilities);
     let obj = state.objects.get_mut(&id).unwrap();
     obj.card_types.core_types.push(CoreType::Creature);
-    obj.power = Some(power);
-    obj.toughness = Some(toughness);
+    obj.set_power(Some(power));
+    obj.set_toughness(Some(toughness));
     obj.summoning_sick = false;
     if let Some(abilities) = parsed {
         *Arc::make_mut(&mut obj.abilities) = abilities;

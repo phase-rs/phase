@@ -9,11 +9,16 @@
 //! CR 611.2c + CR 615.1: a prevention effect applies to the population as it
 //! stands when each damage event happens.
 
+use crate::support::assert_complete;
+use engine::game::combat::AttackTarget;
 use engine::game::game_object::AttachTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::trigger_index::reindex_object_triggers;
 use engine::parser::oracle::parse_oracle_text;
-use engine::types::ability::{Effect, EffectKind, EffectScope, TargetRef};
+use engine::types::ability::{
+    DamageTargetFilter, DamageTargetPlayerScope, Effect, EffectKind, EffectScope, TargetRef,
+};
 use engine::types::actions::GameAction;
 use engine::types::counter::{parse_counter_type, CounterType};
 use engine::types::events::GameEvent;
@@ -38,6 +43,8 @@ const BARBED_WIRE_DAMAGE: &str = "{T}: This artifact deals 1 damage to target pl
 const BLINDING_FOG: &str = "Prevent all damage that would be dealt to creatures this turn. Creatures you control gain hexproof until end of turn. (They can't be the targets of spells or abilities your opponents control.)";
 const DEFEND_THE_HEARTH: &str =
     "Prevent all combat damage that would be dealt to players this turn.";
+const CHAMELEON_BLUR: &str = "Prevent all damage that creatures would deal to players this turn.";
+const PRODIGAL_SORCERER: &str = "{T}: This creature deals 1 damage to any target.";
 const FYLGJA: &str = "Enchant creature\nThis Aura enters with four healing counters on it.\nRemove a healing counter from this Aura: Prevent the next 1 damage that would be dealt to enchanted creature this turn.\n{2}{W}: Put a healing counter on this Aura.";
 const PYROCLASM: &str = "Pyroclasm deals 2 damage to each creature.";
 const BOLT: &str = "Lightning Bolt deals 3 damage to any target.";
@@ -473,6 +480,171 @@ fn defend_the_hearth_mints_no_target_slot_and_shields_players() {
     )));
 }
 
+fn cast_chameleon_blur(runner: &mut GameRunner, blur: ObjectId) {
+    // CR 115.10a: neither the sources nor the recipients are targets.
+    let cast = runner.cast(blur).resolve();
+    assert_complete(cast.state());
+    // CR 608.2n: the instant resolves and goes to its owner's graveyard.
+    assert!(prevention_resolved(cast.events()));
+    cast.assert_zone(&[blur], Zone::Graveyard);
+}
+
+#[test]
+fn chameleon_blur_prevents_combat_damage_to_players_only() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let unblocked = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let blocked = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let blocker = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let blur = scenario
+        .add_spell_to_hand_from_oracle(P0, "Chameleon Blur", true, CHAMELEON_BLUR)
+        .id();
+    let mut runner = scenario.build();
+    cast_chameleon_blur(&mut runner, blur);
+
+    // CR 615.1 + CR 611.2c: one shield watches for damage to any player.
+    let [shield] = runner.state().pending_damage_replacements.as_slice() else {
+        panic!("expected one floating shield");
+    };
+    assert_eq!(
+        shield.damage_target_filter,
+        Some(DamageTargetFilter::Player {
+            player: DamageTargetPlayerScope::Any
+        })
+    );
+
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[
+            (unblocked, AttackTarget::Player(P1)),
+            (blocked, AttackTarget::Player(P1)),
+        ])
+        .expect("attack");
+    runner.pass_both_players();
+    // CR 509.1a: the defending player can block either attacker.
+    let WaitingFor::DeclareBlockers {
+        player: P1,
+        valid_block_targets,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("expected P1 to declare blockers");
+    };
+    assert!(valid_block_targets[&blocker].contains(&blocked));
+    assert!(valid_block_targets[&blocker].contains(&unblocked));
+    runner
+        .declare_blockers(&[(blocker, blocked)])
+        .expect("block");
+    let combat = runner.combat_damage();
+    assert_complete(combat.state());
+
+    // CR 510.1b + CR 615.6: the unblocked attacker's damage to P1 is prevented.
+    assert!(combat.events().iter().any(|event| matches!(
+        event,
+        GameEvent::DamagePrevented {
+            target: TargetRef::Player(P1),
+            amount: 2,
+            ..
+        }
+    )));
+    combat.assert_life_delta(P1, 0);
+    combat.assert_zone(&[unblocked], Zone::Battlefield);
+    // CR 510.1c + CR 510.1d + CR 510.2: the other creatures still hit each other.
+    for (dealer, recipient) in [(blocked, blocker), (blocker, blocked)] {
+        assert!(combat.events().iter().any(|event| matches!(
+            event,
+            GameEvent::DamageDealt {
+                source_id, target: TargetRef::Object(id), amount: 2, is_combat: true, ..
+            } if *source_id == dealer && *id == recipient
+        )));
+    }
+    // CR 120.3e + CR 704.5g: both 2/2s have lethal damage marked.
+    combat.assert_zone(&[blocked, blocker], Zone::Graveyard);
+}
+
+#[test]
+fn chameleon_blur_prevents_creature_ability_damage_to_either_player_until_cleanup() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PostCombatMain);
+    let first = scenario
+        .add_creature_from_oracle(P0, "Prodigal Sorcerer", 1, 1, PRODIGAL_SORCERER)
+        .id();
+    let second = scenario
+        .add_creature_from_oracle(P1, "Prodigal Sorcerer", 1, 1, PRODIGAL_SORCERER)
+        .id();
+    let third = scenario
+        .add_creature_from_oracle(P0, "Prodigal Sorcerer", 1, 1, PRODIGAL_SORCERER)
+        .id();
+    let bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let blur = scenario
+        .add_spell_to_hand_from_oracle(P0, "Chameleon Blur", true, CHAMELEON_BLUR)
+        .id();
+    let shock = scenario
+        .add_spell_to_hand_from_oracle(P0, "Shock", true, SHOCK)
+        .id();
+    let mut runner = scenario.build();
+    cast_chameleon_blur(&mut runner, blur);
+
+    // CR 120.2b + CR 615.6: each Sorcerer is the source of the noncombat damage Blur prevents.
+    let ping = runner.activate(first, 0).target_player(P1).resolve();
+    assert_complete(ping.state());
+    // CR 107.5: tapping pays the activation cost even when damage is prevented.
+    assert!(ping.is_tapped(first));
+    assert!(ping.events().iter().any(|event| matches!(
+        event,
+        GameEvent::DamagePrevented {
+            target: TargetRef::Player(P1),
+            amount: 1,
+            ..
+        }
+    )));
+    ping.assert_life_delta(P1, 0);
+
+    // CR 120.3e: the shield covers players only, so this ping marks damage on the Bears.
+    let creature_ping = runner.activate(third, 0).target_object(bears).resolve();
+    assert_complete(creature_ping.state());
+    assert_eq!(creature_ping.damage_marked(bears), 1);
+
+    // CR 609.7b + CR 120.3a: Shock is a noncreature source and costs P1 two life.
+    let hit = runner.cast(shock).target_player(P1).resolve();
+    assert_complete(hit.state());
+    hit.assert_life_delta(P1, -2);
+
+    // CR 117.3b + CR 117.3d: P0 gets priority after Shock and passes to P1.
+    runner.act(GameAction::PassPriority).expect("pass to P1");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P1 }
+    ));
+    // CR 615.3 + CR 615.6: the same shield still protects P0 this turn.
+    let reply = runner.activate(second, 0).target_player(P0).resolve();
+    assert_complete(reply.state());
+    assert!(reply.is_tapped(second));
+    assert!(reply.events().iter().any(|event| matches!(
+        event,
+        GameEvent::DamagePrevented {
+            target: TargetRef::Player(P0),
+            amount: 1,
+            ..
+        }
+    )));
+    reply.assert_life_delta(P0, 0);
+
+    // CR 502.3 + CR 503.1: P1 untaps the same creature before getting priority.
+    runner.advance_to_upkeep();
+    assert_eq!(runner.state().phase, Phase::Upkeep);
+    assert_eq!(runner.state().active_player, P1);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P1 }
+    ));
+    assert!(!runner.state().objects[&second].tapped);
+    // CR 514.2 + CR 120.3a: cleanup ended the shield, so the next ping costs P0 one life.
+    let next = runner.activate(second, 0).target_player(P0).resolve();
+    assert_complete(next.state());
+    next.assert_life_delta(P0, -1);
+}
+
 /// Put Fylgja on `a`, with four healing counters.
 fn fylgja_on(scenario: &mut GameScenario) -> ObjectId {
     let fylgja = scenario
@@ -627,12 +799,12 @@ fn assert_unsupported_source_installs_no_recipient_shield(
     let outcome = runner.combat_damage();
     // CR 615.2: the unsupported source clause cannot shield its selected source as a recipient.
     assert_eq!(
-        outcome.state().objects[&victim].damage_marked,
+        outcome.state().objects[&victim].damage_marked(Reader::Outside),
         2,
         "{name}: no wrong recipient shield"
     );
     assert_eq!(
-        outcome.state().objects[&blocker].damage_marked,
+        outcome.state().objects[&blocker].damage_marked(Reader::Outside),
         4,
         "reach guard: combat damage happened"
     );
@@ -1321,7 +1493,10 @@ fn passive_damage_trigger_pending_shield_does_not_install_after_ephemerate_blink
     // Activate Pinger targeting the creature and resolve only the ping ability,
     // leaving the triggered Damage Shield ability pending on the stack.
     ping_creature_leaving_triggers_pending(&mut runner, pinger, creature);
-    assert_eq!(runner.state().objects[&creature].damage_marked, 1);
+    assert_eq!(
+        runner.state().objects[&creature].damage_marked(Reader::Outside),
+        1
+    );
     assert_eq!(
         runner.state().stack.len(),
         1,
@@ -1339,7 +1514,10 @@ fn passive_damage_trigger_pending_shield_does_not_install_after_ephemerate_blink
         incarnation_after_blink, incarnation_before,
         "reach guard: Ephemerate returned the creature as a new incarnation (CR 400.7)"
     );
-    assert_eq!(runner.state().objects[&creature].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&creature].damage_marked(Reader::Outside),
+        0
+    );
     assert_eq!(
         runner.state().stack.len(),
         1,
@@ -1426,7 +1604,10 @@ fn passive_damage_trigger_pending_shield_ignores_second_equal_damage_from_same_d
         "reach guard: dealer incarnation is unchanged"
     );
     ping_creature_leaving_triggers_pending(&mut runner, pinger, creature);
-    assert_eq!(runner.state().objects[&creature].damage_marked, 1);
+    assert_eq!(
+        runner.state().objects[&creature].damage_marked(Reader::Outside),
+        1
+    );
     assert_eq!(
         runner.state().stack.len(),
         2,

@@ -3,6 +3,7 @@
 
 use engine::ai_support::legal_actions;
 use engine::game::engine::EngineError;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{Effect, TargetRef};
 use engine::types::actions::GameAction;
@@ -125,7 +126,13 @@ fn assert_animation(runner: &GameRunner, id: ObjectId, size: i32, subtype: &str)
     let object = &runner.state().objects[&id];
     assert_eq!(object.zone, Zone::Battlefield);
     // CR 613.4b: X sets both base power and toughness.
-    assert_eq!((object.power, object.toughness), (Some(size), Some(size)));
+    assert_eq!(
+        (
+            object.power(Reader::Outside),
+            object.toughness(Reader::Outside)
+        ),
+        (Some(size), Some(size))
+    );
     // CR 205.1b: additive animations retain Land while adding Creature/subtype.
     assert!(object.card_types.core_types.contains(&CoreType::Land));
     assert!(object.card_types.core_types.contains(&CoreType::Creature));
@@ -254,7 +261,10 @@ fn sage_counts_controlled_gates_snapshots_and_expires() {
     assert!(!land.card_types.core_types.contains(&CoreType::Creature));
     assert!(!land.card_types.subtypes.contains(&"Citizen".into()));
     assert!(!land.has_keyword(&Keyword::Haste));
-    assert_eq!((land.power, land.toughness), (None, None));
+    assert_eq!(
+        (land.power(Reader::Outside), land.toughness(Reader::Outside)),
+        (None, None)
+    );
 }
 
 #[test]

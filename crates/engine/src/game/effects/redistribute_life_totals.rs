@@ -52,10 +52,10 @@ pub fn resolve(
     // participant, all totals equal, or every non-identity swap is blocked by
     // can't-gain/can't-lose), the effect is a no-op — resolve without a prompt.
     if options.len() > 1 {
-        state.waiting_for = WaitingFor::RedistributeLifeTotals {
+        state.set_waiting_for(WaitingFor::RedistributeLifeTotals {
             player: ability.controller,
             options,
-        };
+        });
     }
 
     events.push(GameEvent::EffectResolved {

@@ -68,7 +68,7 @@ pub use eval::{
 pub use search::{
     choose_action, choose_action_with_issued_contract, choose_action_with_session,
     choose_action_with_session_diagnostic, fallback_action, score_candidates,
-    score_candidates_for_parallel_worker, select_safe_action_from_scores,
-    select_safe_action_index_from_scores,
+    score_candidates_for_parallel_worker, select_from_worker_scores,
+    select_safe_action_from_scores, select_safe_action_index_from_scores, take_session_follow_up,
 };
-pub use session::{deck_pools_fingerprint, AiSession, SessionCache};
+pub use session::{deck_pools_fingerprint, AiSession, SessionCache, SubmissionOutcome};

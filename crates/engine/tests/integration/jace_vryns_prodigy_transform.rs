@@ -2,6 +2,7 @@
 //! before the following five-cards-in-graveyard condition is checked.
 //! CR 608.2c: The controller follows instructions in the order written.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
@@ -67,7 +68,7 @@ fn jace_transforms_after_interactive_fifth_graveyard_card() {
         "Jace must return transformed at five cards"
     );
     assert_eq!(object.name, "Jace, Telepath Unbound");
-    assert_eq!(object.loyalty, Some(5));
+    assert_eq!(object.loyalty(Reader::Outside), Some(5));
 }
 
 /// The threshold is checked after the selected discard moves, but it remains a

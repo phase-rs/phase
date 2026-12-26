@@ -20,32 +20,6 @@ expression: "&lowered"
       "optional_targeting": false,
       "optional": false,
       "forward_result": false
-    },
-    {
-      "kind": "Spell",
-      "effect": {
-        "type": "AddRestriction",
-        "restriction": {
-          "type": "DamagePreventionDisabled",
-          "source": 0,
-          "expiry": {
-            "type": "EndOfTurn"
-          },
-          "scope": {
-            "type": "SourcesControlledBy",
-            "data": 0
-          }
-        }
-      },
-      "cost": null,
-      "sub_ability": null,
-      "duration": null,
-      "description": null,
-      "target_prompt": null,
-      "condition": null,
-      "optional_targeting": false,
-      "optional": false,
-      "forward_result": false
     }
   ],
   "triggers": [
@@ -140,6 +114,28 @@ expression: "&lowered"
       "active_zones": [],
       "characteristic_defining": false,
       "description": "~ can't be blocked by creatures with power 2 or less."
+    },
+    {
+      "mode": {
+        "DamagePreventionDisabled": {
+          "combat_scope": "CombatOnly"
+        }
+      },
+      "affected": {
+        "type": "Typed",
+        "type_filters": [
+          "Creature"
+        ],
+        "controller": "You",
+        "properties": []
+      },
+      "modifications": [],
+      "condition": null,
+      "affected_zone": null,
+      "effect_zone": null,
+      "active_zones": [],
+      "characteristic_defining": false,
+      "description": "Combat damage that would be dealt by creatures you control can't be prevented."
     }
   ],
   "replacements": [],

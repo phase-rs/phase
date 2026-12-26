@@ -27,6 +27,7 @@
 //! is deliberately NOT used here: the scenario driver auto-answers
 //! `CoinFlipKeepChoice`, which is exactly the prompt under test.
 
+use engine::game::object_reads::Reader;
 use engine::game::replacement::{replace_event, ReplacementResult};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
@@ -45,6 +46,8 @@ use engine::types::proposed_event::ProposedEvent;
 use engine::types::replacements::ReplacementEvent;
 use engine::types::zones::Zone;
 use std::collections::HashSet;
+
+use crate::support::{coin_sets, only_coin_set};
 
 /// Krark's Thumb printed Oracle text — byte-identical to card-data.json.
 const KRARKS_THUMB: &str = "If you would flip a coin, instead flip two coins and ignore one.";
@@ -104,6 +107,7 @@ fn factor_coin_flip_replacement(factor: i32) -> ReplacementDefinition {
             AbilityKind::Spell,
             Effect::FlipCoins {
                 flips: CoinFlipRun::Exactly {
+                    call: Default::default(),
                     count: QuantityExpr::Multiply {
                         factor,
                         inner: Box::new(QuantityExpr::Ref {
@@ -128,6 +132,7 @@ fn offset_coin_flip_replacement() -> ReplacementDefinition {
             AbilityKind::Spell,
             Effect::FlipCoins {
                 flips: CoinFlipRun::Exactly {
+                    call: Default::default(),
                     count: QuantityExpr::Offset {
                         inner: Box::new(QuantityExpr::Ref {
                             qty: QuantityRef::EventContextAmount,
@@ -148,9 +153,11 @@ fn offset_coin_flip_replacement() -> ReplacementDefinition {
 
 /// The outcome of driving one interactive coin-flip resolution by hand.
 struct FlipDrive {
-    /// `results` of every keep prompt, in the order the prompts were answered.
+    /// The number of keep prompts answered.
+    keep_prompts: usize,
+    /// The coins offered for each flip, in flip order.
     prompts: Vec<Vec<bool>>,
-    /// The result kept at each prompt (`prompts[i][kept_index]`), in order.
+    /// The result kept from each flip (`prompts[i][kept_index]`), in order.
     kept: Vec<bool>,
     /// Every event reported by the actions this driver ran.
     events: Vec<GameEvent>,
@@ -196,19 +203,15 @@ fn cast_spell(runner: &mut GameRunner, spell: ObjectId, x: Option<u32>) {
 ///
 /// The prompt is asserted here, unconditionally, as the positive reach guard for
 /// the negative assertions in the callers: anything other than the required
-/// `CoinFlipKeepChoice { player: P0, keep_count: 1 }` — including the
+/// `CoinFlipKeepChoice` for P0 over one flip — including the
 /// `ReplacementChoice` park this change removes — panics.
 fn pause_at_keep(runner: &mut GameRunner) -> (Vec<bool>, Vec<GameEvent>) {
     let mut events = Vec::new();
     for _ in 0..64 {
         match runner.state().waiting_for.clone() {
-            WaitingFor::CoinFlipKeepChoice {
-                player,
-                results,
-                keep_count,
-            } => {
+            WaitingFor::CoinFlipKeepChoice { player, sets, .. } => {
                 assert_eq!(player, P0, "the flipper keeps the result (CR 705.2)");
-                assert_eq!(keep_count, 1, "Krark's Thumb ignores all but one flip");
+                let results = only_coin_set(&sets);
                 assert!(
                     runner.state().active_coin_flip_frame().is_some(),
                     "the typed coin-flip frame must own the keep prompt"
@@ -243,7 +246,7 @@ fn pause_at_keep(runner: &mut GameRunner) -> (Vec<bool>, Vec<GameEvent>) {
     panic!("no keep prompt appeared within 64 steps");
 }
 
-/// Answer every `CoinFlipKeepChoice` with `choose(prompt_index, results)`,
+/// Answer every `CoinFlipKeepChoice` with `choose(flip_index, results)` per flip,
 /// passing priority, until the stack is empty at `Priority`. Same unconditional
 /// prompt guards as [`pause_at_keep`].
 fn drive_coin_flips(
@@ -251,31 +254,30 @@ fn drive_coin_flips(
     mut choose: impl FnMut(usize, &[bool]) -> usize,
 ) -> FlipDrive {
     let mut drive = FlipDrive {
+        keep_prompts: 0,
         prompts: Vec::new(),
         kept: Vec::new(),
         events: Vec::new(),
     };
     for _ in 0..64 {
         match runner.state().waiting_for.clone() {
-            WaitingFor::CoinFlipKeepChoice {
-                player,
-                results,
-                keep_count,
-            } => {
+            WaitingFor::CoinFlipKeepChoice { player, sets, .. } => {
                 assert_eq!(player, P0, "the flipper keeps the result (CR 705.2)");
-                assert_eq!(keep_count, 1, "Krark's Thumb ignores all but one flip");
-                let index = choose(drive.prompts.len(), &results);
-                assert!(
-                    index < results.len(),
-                    "the keep index must address the offered results"
-                );
+                drive.keep_prompts += 1;
+                let mut keep_indices = Vec::new();
+                for results in coin_sets(&sets) {
+                    let index = choose(drive.prompts.len(), &results);
+                    assert!(
+                        index < results.len(),
+                        "the keep index must address the offered results"
+                    );
+                    keep_indices.push(index);
+                    drive.kept.push(results[index]);
+                    drive.prompts.push(results);
+                }
                 let result = runner
-                    .act(GameAction::SelectCoinFlips {
-                        keep_indices: vec![index],
-                    })
+                    .act(GameAction::SelectCoinFlips { keep_indices })
                     .expect("SelectCoinFlips must succeed");
-                drive.kept.push(results[index]);
-                drive.prompts.push(results);
                 drive.events.extend(result.events);
             }
             WaitingFor::Priority { .. } if runner.state().stack.is_empty() => return drive,
@@ -308,7 +310,7 @@ fn coin_flips_by(events: &[GameEvent], player: PlayerId) -> Vec<bool> {
     events
         .iter()
         .filter_map(|event| match event {
-            GameEvent::CoinFlipped { player_id, won } if *player_id == player => Some(*won),
+            GameEvent::CoinFlipped { player_id, won, .. } if *player_id == player => Some(*won),
             _ => None,
         })
         .collect()
@@ -330,7 +332,12 @@ fn plus_one_counters(runner: &GameRunner, object: ObjectId) -> u32 {
         .state()
         .objects
         .get(&object)
-        .and_then(|object| object.counters.get(&CounterType::Plus1Plus1).copied())
+        .and_then(|object| {
+            object
+                .counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+        })
         .unwrap_or(0)
 }
 
@@ -556,27 +563,24 @@ fn t2_seed_with_a_kept_win() -> u64 {
             return seed;
         }
     }
-    panic!("no seed in 0..64 kept a win inside two four-coin prompts");
+    panic!("no seed in 0..64 kept a win inside two sets of four coins");
 }
 
-/// Krark's Thumb 2019-01-25 ruling: each coin of "flip X coins" is replaced separately, so X = 2 under
-/// two Thumbs opens two independent keep prompts of four coins, and the win
+/// Krark's Thumb 2019-01-25 rulings: each coin of "flip X coins" is replaced separately, so X = 2
+/// under two Thumbs is two sets of four coins, all of them known at the one keep prompt. The win
 /// branch runs once per kept win.
 #[test]
-fn two_thumbs_flip_x_prompts_once_per_coin_over_four_coins() {
+fn two_thumbs_flip_x_asks_once_over_a_set_of_four_per_flip() {
     let seed = t2_seed_with_a_kept_win();
     let (runner, drive) = t2_run(seed);
 
-    assert_eq!(
-        drive.prompts.len(),
-        2,
-        "X = 2 is two logical flips, so two keep prompts"
-    );
+    assert_eq!(drive.keep_prompts, 1, "all eight coins are on the table");
+    assert_eq!(drive.prompts.len(), 2, "X = 2 is two logical flips");
     for (index, results) in drive.prompts.iter().enumerate() {
         assert_eq!(
             results.len(),
             4,
-            "prompt {index} must offer 2 × 2 = 4 coins under two Thumbs, got {results:?}"
+            "set {index} must offer 2 × 2 = 4 coins under two Thumbs, got {results:?}"
         );
     }
     let kept_wins = drive.kept.iter().filter(|won| **won).count();
@@ -589,7 +593,7 @@ fn two_thumbs_flip_x_prompts_once_per_coin_over_four_coins() {
     assert_eq!(
         coin_flips_by(&drive.events, P0),
         drive.kept,
-        "one CoinFlipped per keep prompt, each reporting the kept result"
+        "one CoinFlipped per flip, each reporting the kept result"
     );
 
     let state = runner.state();

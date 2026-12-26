@@ -106,16 +106,22 @@ fn prospective_fetchland_certificate_prefers_island_and_commits_phantom_monster(
         })
         .collect();
     assert_eq!(casts.last(), Some(&cast));
-    let (prompt, _) = certify_fetch_then_cast(&state, &fetch, &casts, |terminal, selected_cast| {
-        if terminal.objects[&island].zone == Zone::Battlefield
-            && terminal.objects[&phantom].zone == Zone::Stack
-            && *selected_cast == cast
-        {
-            1.0
-        } else {
-            0.0
-        }
-    })
+    let (prompt, _) = certify_fetch_then_cast(
+        &state,
+        &fetch,
+        &casts,
+        |_, c| c,
+        |terminal, selected_cast| {
+            if terminal.objects[&island].zone == Zone::Battlefield
+                && terminal.objects[&phantom].zone == Zone::Stack
+                && *selected_cast == cast
+            {
+                1.0
+            } else {
+                0.0
+            }
+        },
+    )
     .expect("the real fetch-then-cast route must be reducer-certifiable");
     let mut real = GameRunner::from_state(state.clone());
     real.activate(misty, *ability_index).resolve();
@@ -249,10 +255,16 @@ fn prospective_payment_search_spends_one_shared_application_allowance() {
         Zone::Hand,
     )];
     let mut scored = 0usize;
-    let certificate = certify_fetch_then_cast(&state, &fetch, &casts, |_, _| {
-        scored += 1;
-        1.0
-    });
+    let certificate = certify_fetch_then_cast(
+        &state,
+        &fetch,
+        &casts,
+        |_, c| c,
+        |_, _| {
+            scored += 1;
+            1.0
+        },
+    );
     assert!(certificate.is_none());
     assert_eq!(scored, 0, "no payment-search terminal is certified");
 }

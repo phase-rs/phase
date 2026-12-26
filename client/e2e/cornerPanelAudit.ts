@@ -102,7 +102,7 @@ export function measurePanel() {
   const active = document.activeElement;
   const logRegion = document.querySelector('[aria-label="Game log panel"]');
   const hits: { x: number; y: number; label: string | null }[] = [];
-  for (const el of (panel ? Array.from(panel.querySelectorAll("button")) : []) as HTMLElement[]) {
+  for (const el of (panel ? Array.from(panel.querySelectorAll("button:not(.corner-action-fading *)")) : []) as HTMLElement[]) {
     const r = el.getBoundingClientRect();
     if (r.width === 0) continue;
     for (const [x, y] of [[r.x + r.width / 2, r.y + r.height / 2], [r.x + 3, r.y + r.height / 2], [r.x + r.width - 3, r.y + r.height / 2], [r.x + r.width / 2, r.y + 3], [r.x + r.width / 2, r.y + r.height - 3]]) {
@@ -125,7 +125,7 @@ export function measurePanel() {
       const right = r.right - k * (Number.parseFloat(c.borderRightWidth) + Number.parseFloat(c.paddingRight));
       return { left, right };
     })() : null,
-    buttons: panel ? (Array.from(panel.querySelectorAll("button")) as HTMLElement[]).filter((b) => b.getBoundingClientRect().width > 0).map(buttonInfo) : [],
+    buttons: panel ? (Array.from(panel.querySelectorAll("button:not(.corner-action-fading *)")) as HTMLElement[]).filter((b) => b.getBoundingClientRect().width > 0).map(buttonInfo) : [],
     panelStyle: panel ? (() => { const c = getComputedStyle(panel); return { paddingTop: c.paddingTop, gap: c.rowGap, border: c.borderTopWidth }; })() : null,
     activeInfo: active ? { tag: active.tagName, text: (active as HTMLElement).innerText?.replace(/\s+/g, " ").trim(), fv: active.matches(":focus-visible"), boxShadow: getComputedStyle(active).boxShadow, outline: getComputedStyle(active).outlineStyle, box: rect(active) } : null,
     others: panel ? Array.from(document.querySelectorAll("[data-stack-entry], [data-object-id], [data-hud-plate], [role=dialog]")).filter((e) => !panel.contains(e) && e.getBoundingClientRect().width > 0 && getComputedStyle(e).visibility !== "hidden" && getComputedStyle(e).display !== "none").map((e) => ({ tag: e.tagName, id: e.getAttribute("data-object-id") ?? (e.hasAttribute("data-stack-entry") ? "stack-entry" : e.getAttribute("role") ?? e.getAttribute("data-testid")), zone: e.closest("[data-flex-zone]")?.getAttribute("data-flex-zone") ?? (e.hasAttribute("data-stack-entry") ? "stack" : e.hasAttribute("data-hud-plate") ? "hud" : e.getAttribute("role")), box: rect(e) })) : [],
@@ -154,14 +154,22 @@ export async function measureCornerPanel(page: Page): Promise<PanelMeasure> {
  * Engine offers past the visible rows sit inside their scroller, which clips them
  * a whole row at a time; they are checked after they are scrolled into view.
  */
-export function expectCleanPanel(m: PanelMeasure, { touch }: { touch: boolean }) {
+/**
+ * `handRow: false` leaves out the hand row's clearance only. Main's 768px portrait rail reaches the hand row over a stack in
+ * every language, English included (checked on main e19c9d1f6e), so a check of the words there must not fail on that.
+ */
+export function expectCleanPanel(m: PanelMeasure, { touch, handRow = true }: { touch: boolean; handRow?: boolean }) {
   labelled(m.panel, "the panel exists").not.toBeNull();
   const panel = m.panel!;
   labelled(panel.x, "panel inside the viewport (left)").toBeGreaterThanOrEqual(-0.5);
   labelled(panel.y, "panel inside the viewport (top)").toBeGreaterThanOrEqual(-0.5);
   labelled(panel.x + panel.w, "panel inside the viewport (right)").toBeLessThanOrEqual(m.viewport.w + 0.5);
   labelled(panel.y + panel.h, "panel inside the viewport (bottom)").toBeLessThanOrEqual(m.viewport.h + 0.5);
-  const minFont = m.viewport.w >= 1024 ? 12 : 11;
+  // 10px everywhere: beside the slim bar the screen-sized panel's labels run from 11px at 1366px wide to 12px at
+  // 1920px, and its rows have fixed heights (24px and 28px at 768px tall). A label too long for its button is drawn
+  // smaller, down to 10px, the floor of the slim bar's step names (useCornerLabelFit): at 12px a label wrapped to two
+  // lines needs about 30.8px, more than the row has.
+  const minFont = 10;
   const seen = shownInOffers(m);
   const shown = m.buttons.filter(seen);
   labelled(shown.length, "some control is shown").toBeGreaterThan(0);
@@ -177,7 +185,7 @@ export function expectCleanPanel(m: PanelMeasure, { touch }: { touch: boolean })
       labelled(glyph.inside, `"${name}": glyph inside the button`).toBe(true);
       labelled(glyph.overlapsText, `"${name}": glyph does not cover text`).toBe(false);
     }
-    if (/^Pass turn/.test(button.text)) labelled(button.lineCount, "Pass turn stays on one line").toBe(1);
+    if (/^(End turn|Pass All)/.test(button.text)) labelled(button.lineCount, `${button.text} stays on one line`).toBe(1);
   }
   for (const button of shown) {
     const b = button.box!;
@@ -220,7 +228,8 @@ export function expectCleanPanel(m: PanelMeasure, { touch }: { touch: boolean })
   expectBandsFillPanel(m);
   // The rail floats over the board by design, so battlefield cards under it are not a defect;
   // the stack, the hand, the player's plate and dialogs must stay clear of it.
-  for (const other of m.others.filter((o) => ["playerHandRow", "stack", "stackPanel", "hud", "playerHud", "dialog"].includes(o.zone ?? ""))) {
+  const clearOf = ["stack", "stackPanel", "hud", "playerHud", "dialog", ...(handRow ? ["playerHandRow"] : [])];
+  for (const other of m.others.filter((o) => clearOf.includes(o.zone ?? ""))) {
     labelled(intersects(panel, other.box!), `the panel clears ${other.tag} ${other.id} (${other.zone})`).toBe(false);
   }
 }

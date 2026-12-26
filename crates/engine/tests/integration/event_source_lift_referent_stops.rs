@@ -302,7 +302,7 @@ fn breaching_dragonstorm_water_whip_uses_killians_reduction() {
             let tap = activatable_mana_actions_for_player(runner.state(), P0)
                 .into_iter()
                 .find(|action| {
-                    matches!(action, GameAction::TapLandForMana { selection }
+                    matches!(action, GameAction::TapLandForMana { selection, .. }
                     if selection.source.object_id == mountain)
                 })
                 .expect("an untapped Mountain can fund waterbend");

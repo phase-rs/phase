@@ -4,6 +4,7 @@
 //! trigger the spell creates on resolution.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::types::actions::GameAction;
@@ -172,7 +173,7 @@ fn cicadas_after_a_cast(state: CicadasState) -> (u32, u32, usize) {
     let mut runner = scenario.build();
     let time = |r: &GameRunner| {
         r.state().objects[&cicadas]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Time)
             .copied()
             .unwrap_or(0)

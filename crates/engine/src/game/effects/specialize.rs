@@ -53,11 +53,11 @@ pub fn resolve(
         return Ok(());
     }
 
-    state.waiting_for = WaitingFor::SpecializeColor {
+    state.set_waiting_for(WaitingFor::SpecializeColor {
         player,
         object_id: source_id,
         options,
-    };
+    });
     Ok(())
 }
 

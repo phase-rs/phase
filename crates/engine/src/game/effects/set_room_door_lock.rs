@@ -58,11 +58,11 @@ pub fn resolve(
 
     // CR 709.5f-g: ≥2 eligible (two locked/unlocked halves, or both operations
     // available under LockOrUnlock) — the controller chooses operation + door.
-    state.waiting_for = WaitingFor::ChooseRoomDoor {
+    state.set_waiting_for(WaitingFor::ChooseRoomDoor {
         player: ability.controller,
         object_id: room_id,
         options: eligible,
-    };
+    });
     emit_resolved(events, ability.source_id);
     Ok(())
 }

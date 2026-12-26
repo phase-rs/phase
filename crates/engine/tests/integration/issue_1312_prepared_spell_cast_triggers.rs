@@ -4,6 +4,7 @@
 //! https://github.com/phase-rs/phase/issues/1312
 
 use engine::database::CardDatabase;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
@@ -194,7 +195,7 @@ fn issue_1312_prepared_swords_to_plowshares_triggers_lecturing_scornmage() {
         .state()
         .objects
         .get(&scornmage)
-        .and_then(|o| o.counters.get(&CounterType::Plus1Plus1))
+        .and_then(|o| o.counters(Reader::Outside).get(&CounterType::Plus1Plus1))
         .copied()
         .unwrap_or(0);
     assert_eq!(

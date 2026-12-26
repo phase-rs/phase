@@ -11,6 +11,7 @@
 //! Every test drives the real enters trigger: the creature is cast, resolves,
 //! and its trigger resolves through the scenario runner.
 
+use engine::game::object_reads::Reader;
 use engine::game::players::linked_exile_cards_for_source;
 use engine::game::scenario::{CastOutcome, GameRunner, GameScenario, P0, P1};
 use engine::types::ability::EffectKind;
@@ -514,7 +515,7 @@ fn crabomination_exiles_are_one_batch_for_laelia() {
 
     runner.advance_until_stack_empty();
     let counters = runner.state().objects[&laelia]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0);

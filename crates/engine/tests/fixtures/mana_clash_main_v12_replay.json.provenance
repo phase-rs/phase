@@ -1,0 +1,280 @@
+Frozen upstream-main replay (format 12). Do not regenerate with the current engine.
+
+Generating commit: 78088606ecb573096edc5d29a71ab2469c820454
+Toolchain: rustc 1.102.0-nightly (65ce8611f 2026-11-18), pinned nightly-2026-11-19
+SHA-256: eb9588c5d01d42591f1e1838fd4be4e91154db06fd246c54fdf649308dfb7bb0
+Size: 3368 bytes (plain JSON)
+
+The deck uses main's committed integration card DB and the full printed Mana
+Clash text. Main plays the two players' coin flips but does not implement the
+rest of the spell. Seed 2 opens on Mana Clash and Mountain. P0 plays Mountain,
+taps it, and casts Mana Clash targeting P1 on turn one. Main treats both
+settled tails as losses. ReplayLog::push_action records each successful apply
+from reconstruct_initial_state, and serde_json::to_string writes the log.
+The generator verifies that main's own ReplayPlayer reproduces its live state.
+
+Observed zero-based action sequence on main:
+  0 P0 MulliganDecision (keep)
+  1 P1 MulliganDecision (keep)
+  2 P0 PassPriority
+  3 P1 PassPriority
+  4 P0 PlayLand
+  5 P0 TapLandForMana
+  6 P0 CastSpell
+  7 P0 PassPriority
+  8 P1 PassPriority (settles CoinFlipped { won: false } for P0 and P1)
+
+Generation: in a detached worktree at the generating commit, save the source
+below as crates/engine/tests/integration/zz_coin_legacy_fixture_gen.rs and
+add `mod zz_coin_legacy_fixture_gen;` to shard_2.rs. Run:
+  PHASE_BUILD_SLOTS=4 CARGO_TARGET_DIR=/storage/targets/parser-460-gen \
+  FIXTURE_DIR=<scratch-output-dir> \
+  bash /storage/projects/phase-handoff/parser-system/tools/with-build-slot.sh \
+  cargo test --locked -p phase-engine --test integration_2 generate_coin_legacy_fixtures -- --nocapture
+
+Generator source (also produces legacy_saves/ral_thumb_main_v27_save.json):
+
+use std::path::Path;
+use std::sync::Arc;
+
+use engine::ai_support::legal_actions_full;
+use engine::database::{CardDatabase, ComboTable};
+use engine::game::deck_loading::{DeckList, PlayerDeckList};
+use engine::game::engine::apply;
+use engine::game::replay::{reconstruct_initial_state, ReplayPlayer};
+use engine::game::scenario::{GameScenario, P0, P1};
+use engine::types::ability::TargetRef;
+use engine::types::actions::{GameAction, MulliganChoice};
+use engine::types::events::GameEvent;
+use engine::types::format::FormatConfig;
+use engine::types::game_state::{GameRng, PersistedGameState, RandomDraw, WaitingFor};
+use engine::types::phase::Phase;
+use engine::types::replay::{ReplayHeader, ReplayLog};
+use rand::Rng;
+
+const MANA_CLASH: &str = "Mana Clash";
+const RAL: &str = "Ral Zarek";
+const THUMB: &str = "Krark's Thumb";
+const PAIRS: [[bool; 2]; 5] = [
+    [true, false],
+    [false, true],
+    [true, false],
+    [false, true],
+    [true, false],
+];
+const PICKS: [usize; 5] = [0, 1, 1, 1, 1];
+
+#[test]
+fn generate_coin_legacy_fixtures() {
+    let out = std::env::var_os("FIXTURE_DIR").unwrap();
+    let out = Path::new(&out);
+    let db = Arc::new(CardDatabase::from_integration_fixture_cached().unwrap());
+    write_replay(out, &db);
+    write_save(out, &db);
+}
+
+fn write_replay(out: &Path, db: &Arc<CardDatabase>) {
+    let mut header = ReplayHeader {
+        accepted_registrations: None,
+        format_config: FormatConfig::standard(),
+        match_config: Default::default(),
+        player_count: 2,
+        first_player: Some(0),
+        seed: 0,
+        deck_data: Some(DeckList {
+            player: PlayerDeckList {
+                main_deck: std::iter::repeat_n(MANA_CLASH.to_owned(), 4)
+                    .chain(std::iter::repeat_n("Mountain".to_owned(), 56))
+                    .collect(),
+                ..Default::default()
+            },
+            opponent: PlayerDeckList {
+                main_deck: vec!["Mountain".to_owned(); 60],
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
+    };
+    let combos = ComboTable::default();
+    let mut live = (0..100)
+        .find_map(|seed| {
+            header.seed = seed;
+            let state = reconstruct_initial_state(&header, Some(db), &combos).unwrap();
+            state.players[0]
+                .hand
+                .iter()
+                .any(|id| state.objects[id].name == MANA_CLASH)
+                .then_some(state)
+        })
+        .expect("a turn-one Mana Clash seed");
+    println!("replay seed {}", header.seed);
+    let mut log = ReplayLog::new(header);
+    assert_eq!(log.format_version, Some(12));
+    let mut land = None;
+    let mut tapped = false;
+    for _ in 0..20 {
+        let (actor, action) = match &live.waiting_for {
+            WaitingFor::MulliganDecision { pending, .. } => (
+                pending[0].player,
+                GameAction::MulliganDecision {
+                    choice: MulliganChoice::Keep,
+                },
+            ),
+            WaitingFor::Priority { player: P0 }
+                if live.phase == Phase::PreCombatMain && live.stack.is_empty() =>
+            {
+                if let Some(id) = land {
+                    if tapped {
+                        let spell = live.players[0]
+                            .hand
+                            .iter()
+                            .copied()
+                            .find(|id| live.objects[id].name == MANA_CLASH)
+                            .expect("Mana Clash in the opening hand");
+                        (
+                            P0,
+                            GameAction::CastSpell {
+                                object_id: spell,
+                                card_id: live.objects[&spell].card_id,
+                                targets: vec![],
+                                payment_mode: Default::default(),
+                            },
+                        )
+                    } else {
+                        let action = legal_actions_full(&live).2[&id]
+                            .iter()
+                            .find(|action| matches!(action, GameAction::TapLandForMana { .. }))
+                            .unwrap()
+                            .clone();
+                        tapped = true;
+                        (P0, action)
+                    }
+                } else {
+                    let action = legal_actions_full(&live)
+                        .0
+                        .into_iter()
+                        .find(|action| {
+                            matches!(action, GameAction::PlayLand { object_id, .. }
+                            if live.objects[object_id].name == "Mountain")
+                        })
+                        .unwrap();
+                    let GameAction::PlayLand { object_id, .. } = action else {
+                        unreachable!()
+                    };
+                    land = Some(object_id);
+                    (P0, action)
+                }
+            }
+            WaitingFor::TargetSelection { player: P0, .. } => (
+                P0,
+                GameAction::ChooseTarget {
+                    target: Some(TargetRef::Player(P1)),
+                },
+            ),
+            WaitingFor::Priority { player } => (*player, GameAction::PassPriority),
+            waiting => panic!("unexpected prompt: {waiting:?}"),
+        };
+        let result = apply(&mut live, actor, action.clone()).unwrap();
+        let seq = log.actions.len();
+        println!("replay seq {seq}: {actor:?} {}", action.variant_name());
+        log.push_action(actor, action);
+        let flips = coin_events(&result.events);
+        if !flips.is_empty() {
+            assert_eq!(
+                flips.iter().map(|(player, _)| *player).collect::<Vec<_>>(),
+                [P0, P1]
+            );
+            assert!(live.stack.is_empty());
+            assert_eq!(live.turn_number, 1);
+            println!("replay settled at seq {seq}: {flips:?}");
+            let actions = log.actions.len() as u32;
+            let json = serde_json::to_string(&log).unwrap();
+            let mut replay =
+                ReplayPlayer::load(serde_json::from_str(&json).unwrap(), Some(db), &combos)
+                    .unwrap();
+            assert_eq!(
+                serde_json::to_value(replay.seek(actions).unwrap()).unwrap(),
+                serde_json::to_value(&live).unwrap()
+            );
+            std::fs::write(out.join("mana_clash_main_v12_replay.json"), json).unwrap();
+            return;
+        }
+    }
+    panic!("Mana Clash did not settle on turn one");
+}
+
+fn coin_events(events: &[GameEvent]) -> Vec<(engine::types::player::PlayerId, bool)> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::CoinFlipped { player_id, won } => Some((*player_id, *won)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn write_save(out: &Path, db: &CardDatabase) {
+    let seed = (0..100_000)
+        .find(|&seed| {
+            let mut rng = GameRng::seed_from_u64(seed);
+            PAIRS
+                .into_iter()
+                .flatten()
+                .all(|want| rng.draw(RandomDraw::Outcome).random_bool(0.5) == want)
+        })
+        .unwrap();
+    let mut scenario = GameScenario::new_n_player(2, seed);
+    scenario.at_phase(Phase::PreCombatMain);
+    let face = db.get_face_by_name(RAL).unwrap();
+    let ral = scenario
+        .add_planeswalker_from_oracle(P0, RAL, "Ral", 14, face.oracle_text.as_deref().unwrap())
+        .id();
+    let face = db.get_face_by_name(THUMB).unwrap();
+    scenario.add_artifact_from_oracle(P0, THUMB, face.oracle_text.as_deref().unwrap());
+    let mut runner = scenario.build();
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: ral,
+            ability_index: 2,
+            payment_mode: Default::default(),
+        })
+        .unwrap();
+    assert_eq!(runner.state().stack.back().unwrap().source_id, ral);
+    for _ in 0..2 {
+        assert!(coin_events(&runner.act(GameAction::PassPriority).unwrap().events).is_empty());
+    }
+    assert!(
+        matches!(&runner.state().waiting_for, WaitingFor::CoinFlipKeepChoice {
+        player: P0, keep_count: 1, results,
+    } if results == &PAIRS[0])
+    );
+    runner.state_mut().capture_rng_word_pos();
+    let json = serde_json::to_string(&PersistedGameState::capture(runner.state().clone())).unwrap();
+    let mut trace = Vec::new();
+    for (pair, index) in PAIRS.into_iter().zip(PICKS) {
+        assert!(
+            matches!(&runner.state().waiting_for, WaitingFor::CoinFlipKeepChoice {
+            player: P0, keep_count: 1, results,
+        } if results == &pair)
+        );
+        let result = runner
+            .act(GameAction::SelectCoinFlips {
+                keep_indices: vec![index],
+            })
+            .unwrap();
+        assert_eq!(coin_events(&result.events), [(P0, pair[index])]);
+        trace.push((pair[index], runner.state().extra_turns.len()));
+    }
+    assert_eq!(
+        trace,
+        [(true, 1), (true, 2), (false, 2), (true, 3), (false, 3)]
+    );
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    assert!(runner.state().stack.is_empty());
+    assert!(runner.state().resolution_stack.is_empty());
+    println!("save seed {seed}, Ral {ral:?}, kept results / extra turns: {trace:?}");
+    std::fs::write(out.join("ral_thumb_main_v27_save.json"), json).unwrap();
+}

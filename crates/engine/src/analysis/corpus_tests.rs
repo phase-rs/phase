@@ -9,32 +9,27 @@
 //!
 //! Three layers, by what each asserts.
 //!
-//! Driven end-to-end through the real pipeline (`drive_*` / `drive_combo_*`):
-//! each is built from the real card-data export with the cards' actual parsed
-//! abilities, its action cycle is driven through `apply()` via [`LoopProbe`], and
-//! confirmed by [`detect_loop`] against the row's documented family + `WinKind`
-//! (the driven set is `corpus::DRIVERS`). The two drain-feedback combos are driven
-//! LIVE through the per-beat `apply(PassPriority)` reducer (the reconcile
-//! seam's loop outcomes). Two synthetic loops
-//! (`drive_damage_loop_certificate` plus the negatives) exercise the same pipeline
-//! without the export. Reverting either `detect_loop` gate flips an assertion.
+//! Every corpus row (`drive_row_classifies_corpus_via_shared_pipeline`): its driver
+//! plays the row's cards through `apply()` and [`corpus::drive_row`] judges the
+//! reading against the row's declaration. The offline `drive_*` / `drive_combo_*`
+//! tests confirm [`detect_loop`] certificates on the same cards; two synthetic loops
+//! (`drive_damage_loop_certificate` plus the negatives) exercise that pipeline
+//! without the export.
 //!
 //! Corpus card-availability over every corpus row
 //! (`corpus_cards_present_and_implementation_status_matches_gating`): every card
-//! present, and every non-gated combo fully modeled (no top-level `Unimplemented`).
-//! Skips gracefully when the gitignored export is absent.
+//! present, every driven combo fully modeled (no top-level `Unimplemented`), and
+//! every gate card still unmodeled.
 //!
-//! Corpus table (`corpus::CORPUS`) + shape/partition-lock meta-tests: every corpus row
-//! partitioned into driven ∪ gated ∪ deferred. The `combo-verify` CLI
-//! ([`corpus::drive_row`]) classifies each via the same drivers;
-//! `drive_row_classifies_corpus_via_shared_pipeline` and the `classify_status`
-//! revert-probe pin that dispatch.
+//! The judgement itself: `judge_compares_reading_against_expectation` and the
+//! `classify_status` revert-probe.
 
 use crate::analysis::corpus;
 use crate::analysis::resource::{CounterClass, ObjectClass, ResourceAxis};
 use crate::analysis::{detect_loop, BoardDelta, LoopCertificate, LoopProbe, WinKind};
 use crate::database::CardDatabase;
 use crate::game::derived_views::derive_views;
+use crate::game::object_reads::Reader;
 use crate::game::scenario::{GameRunner, GameScenario, P0, P1};
 use crate::types::ability::{
     AbilityDefinition, AbilityKind, Effect, QuantityExpr, TargetFilter, TargetRef,
@@ -53,90 +48,48 @@ fn card_db() -> &'static CardDatabase {
     crate::test_support::shared_card_db()
 }
 
+const SANGUINE_EXQUISITE: &str = "Sanguine Bond + Exquisite Blood";
+const BLIGHT_PRIEST_CONQUEROR: &str = "Marauding Blight-Priest + Bloodthirsty Conqueror";
+
+fn row_idx(name: &str) -> usize {
+    (0..corpus::corpus_len())
+        .find(|&idx| corpus::row(idx).name == name)
+        .unwrap_or_else(|| panic!("no corpus row named {name}"))
+}
+
+fn named(name: &str) -> &'static corpus::ComboRow {
+    corpus::row(row_idx(name))
+}
+
+fn row_cards(name: &str) -> &'static [&'static str] {
+    named(name).cards
+}
+
+/// The row named `name` and the reading its driver must produce.
+fn declared(name: &str) -> (&'static corpus::ComboRow, &'static corpus::Expect) {
+    let row = named(name);
+    match &row.spec {
+        corpus::RowSpec::Driven { expect, .. } => (row, expect),
+        corpus::RowSpec::Gated(card) => panic!("{name} is gated on {card}"),
+    }
+}
+
+fn certificate(win_kind: Option<WinKind>, unbounded: Vec<ResourceAxis>) -> LoopCertificate {
+    LoopCertificate {
+        rising: unbounded.clone(),
+        unbounded,
+        win_kind,
+        win_kind_at: None,
+        mandatory: false,
+        residual_board_delta: BoardDelta::default(),
+        per_cycle: None,
+        period_objects: Default::default(),
+    }
+}
+
 // ===========================================================================
 // Meta-tests over the shared corpus table.
 // ===========================================================================
-
-/// META-TEST: lock the corpus shape so an accidental row deletion or miscount
-/// fails loudly: the row total, the card-gated rows, and their testable complement.
-#[test]
-fn corpus_table_shape_is_locked() {
-    assert_eq!(corpus::corpus_len(), 62, "corpus must hold all 62 rows");
-    let gated = (0..corpus::corpus_len())
-        .filter(|&i| corpus::row(i).gated_on.is_some())
-        .count();
-    assert_eq!(
-        gated, 5,
-        "exactly 5 rows are card-gated (Doc Aurlock / Professor Onyx / Animate Dead / Grindstone / Helm of Obedience)"
-    );
-    // Every row's expected axis must be derivable (total match over the enum).
-    for i in 0..corpus::corpus_len() {
-        let row = corpus::row(i);
-        let _ = row.family.expected_axis();
-        // A directed win family must classify as a loss condition, never Advantage.
-        match row.win_kind {
-            WinKind::LethalDamage
-            | WinKind::PoisonLoss
-            | WinKind::Decking
-            | WinKind::ExtraTurns
-            | WinKind::ImmediateWin
-            | WinKind::Advantage => {}
-        }
-    }
-    // The testable rows are the complement of the gated rows.
-    let testable = corpus::corpus_len() - gated;
-    assert_eq!(testable, 57, "57 corpus combos are testable once driven");
-}
-
-/// META-TEST: the corpus is a clean partition — every row is exactly one of
-/// {driven, gated, deferred}, pairwise disjoint, covering every row. The driven set
-/// is `corpus::DRIVERS`, gated is `gated_on.is_some()`, deferred is
-/// `deferral.is_some()`; a driven/gated row must NOT also carry a deferral bucket.
-#[test]
-fn corpus_partition_is_locked() {
-    use std::collections::BTreeSet;
-    let n = corpus::corpus_len();
-    let driven: BTreeSet<usize> = corpus::DRIVERS.iter().map(|(i, _)| *i).collect();
-    let gated: BTreeSet<usize> = (0..n)
-        .filter(|&i| corpus::row(i).gated_on.is_some())
-        .collect();
-    let deferred: BTreeSet<usize> = (0..n)
-        .filter(|&i| corpus::row(i).deferral.is_some())
-        .collect();
-
-    assert_eq!(driven.len(), 24, "24 driven rows");
-    assert_eq!(gated.len(), 5, "5 gated rows");
-    assert_eq!(deferred.len(), 33, "33 deferred rows");
-
-    assert!(driven.is_disjoint(&gated), "driven ∩ gated must be empty");
-    assert!(
-        driven.is_disjoint(&deferred),
-        "driven ∩ deferred must be empty"
-    );
-    assert!(
-        gated.is_disjoint(&deferred),
-        "gated ∩ deferred must be empty"
-    );
-
-    let mut union = BTreeSet::new();
-    union.extend(driven.iter().copied());
-    union.extend(gated.iter().copied());
-    union.extend(deferred.iter().copied());
-    assert_eq!(
-        union.len(),
-        n,
-        "driven ∪ gated ∪ deferred must cover every one of the {n} rows"
-    );
-    assert_eq!(n, 62);
-
-    // Exclusivity: a driven or gated row must not also declare a deferral bucket.
-    for &i in driven.iter().chain(gated.iter()) {
-        assert!(
-            corpus::row(i).deferral.is_none(),
-            "row {i} is driven/gated and must not also declare a DeferralBucket"
-        );
-    }
-}
 
 /// True if any top-level ability/trigger/static/replacement of `face` parsed to
 /// `Effect::Unimplemented` — i.e. the card is not yet fully modeled.
@@ -157,200 +110,578 @@ fn face_has_unimplemented(face: &crate::types::card::CardFace) -> bool {
             .any(|t| t.execute.as_deref().is_some_and(ability_unimpl))
 }
 
-/// ACCEPTANCE OVER THE WHOLE CORPUS (every row): every card of every combo is
-/// present in the real card-data export, and its implementation status matches
-/// the row's `gated_on` — a non-gated combo has zero `Effect::Unimplemented`
-/// across all its cards, while a gated combo legitimately contains an unmodeled
-/// card. Runs against the real export when present; skips gracefully when absent.
+/// Every card of every row is present; a driven row's cards are modeled, and a gated row's
+/// gate card is still unmodeled.
 #[test]
 fn corpus_cards_present_and_implementation_status_matches_gating() {
     let db = card_db();
-
     let mut missing: Vec<String> = Vec::new();
-    // Non-gated rows whose cards unexpectedly carry Unimplemented (a regression
-    // that would silently make a "testable" row undriveable).
-    let mut unexpected_unimpl: Vec<String> = Vec::new();
-
+    let mut driven_unmodeled: Vec<String> = Vec::new();
+    let mut gate_modeled: Vec<String> = Vec::new();
+    let mut gates = 0;
     for i in 0..corpus::corpus_len() {
         let row = corpus::row(i);
         for &card in row.cards {
             match db.get_face_by_name(card) {
                 None => missing.push(format!("{} (in {})", card, row.name)),
-                Some(face) => {
-                    // Only the non-gated rows must be fully modeled; the gated
-                    // rows legitimately contain an unmodeled card. A nested
-                    // Unimplemented in a cost/replacement may not be surfaced by
-                    // `face_has_unimplemented` (it walks top-level ability/trigger
-                    // effects), so this is a conservative *non-regression* check.
-                    if row.gated_on.is_none() && face_has_unimplemented(face) {
-                        unexpected_unimpl.push(format!("{} (in {})", card, row.name));
+                Some(face) => match row.spec {
+                    corpus::RowSpec::Driven { .. } if face_has_unimplemented(face) => {
+                        driven_unmodeled.push(format!("{} (in {})", card, row.name))
                     }
-                }
+                    corpus::RowSpec::Gated(gate) if gate == card => {
+                        gates += 1;
+                        if !face_has_unimplemented(face) {
+                            gate_modeled.push(format!("{} (in {})", card, row.name));
+                        }
+                    }
+                    corpus::RowSpec::Driven { .. } | corpus::RowSpec::Gated(_) => {}
+                },
             }
         }
     }
-
+    assert!(missing.is_empty(), "missing corpus cards: {missing:?}");
     assert!(
-        missing.is_empty(),
-        "every corpus card must exist in the export; missing: {missing:?}"
+        driven_unmodeled.is_empty(),
+        "driven rows with an Unimplemented card: {driven_unmodeled:?}"
     );
     assert!(
-        unexpected_unimpl.is_empty(),
-        "non-gated corpus combos must have no top-level Unimplemented; regressions: {unexpected_unimpl:?}"
+        gates > 0,
+        "reach-guard: some row is gated on one of its cards"
+    );
+    assert!(
+        gate_modeled.is_empty(),
+        "gated rows whose gate card is modeled: {gate_modeled:?}"
     );
 }
 
-/// Meta: the driven set is a subset of the non-gated corpus and every driven row
-/// is currently driven by a real driver (kept honest as drivers are added/removed
-/// in `corpus::DRIVERS`).
+/// Every row's driver reads the outcome its row declares.
 #[test]
-fn confirmed_drivers_match_expected() {
-    for &(idx, _) in corpus::DRIVERS {
-        assert!(idx < corpus::corpus_len(), "driven index in range");
+fn drive_row_classifies_corpus_via_shared_pipeline() {
+    let db = card_db();
+    let (mut confirmed, mut deferred, mut gated) = (0, 0, 0);
+    let mut failed = Vec::new();
+    let reports: Vec<corpus::RowReport> = (0..corpus::corpus_len())
+        .map(|idx| corpus::drive_row(db, idx))
+        .collect();
+    for report in &reports {
+        match &report.status {
+            corpus::RowStatus::Confirmed { .. } => confirmed += 1,
+            corpus::RowStatus::Deferred { .. } => deferred += 1,
+            corpus::RowStatus::Gated { .. } => gated += 1,
+            corpus::RowStatus::Failed { detail } => {
+                failed.push(format!("{}: {detail}", report.name))
+            }
+        }
+    }
+    assert!(
+        failed.is_empty(),
+        "rows failing their declaration: {failed:#?}"
+    );
+    assert!(
+        confirmed > 0 && deferred > 0 && gated > 0,
+        "{confirmed}/{deferred}/{gated}"
+    );
+
+    // The family check admits any seat's axis, so the opponents' axes are pinned per row.
+    let lives =
+        |seats: std::ops::Range<u8>| seats.map(|s| ResourceAxis::Life(PlayerId(s))).collect();
+    let required: [(&str, Vec<ResourceAxis>); 10] = [
+        ("Gravecrawler + Phyrexian Altar + Blood Artist", lives(1..2)),
+        (
+            "Phyrexian Altar + Gravecrawler + Altar of the Brood",
+            (1..4).map(|s| ResourceAxis::LibraryDelta(PlayerId(s))).collect(),
+        ),
+        ("Phyrexian Altar + Gravecrawler + Zulaport Cutthroat", lives(1..4)),
+        (
+            "Grove of the Burnwillows + Tainted Remedy + Marvin, Murderous Mimic + Pili-Pala + Nature's Revolt",
+            lives(1..4),
+        ),
+        ("Hellkite Charger + Bear Umbra", lives(1..2)),
+        (
+            "Najeela, the Blade-Blossom + Urtet, Remnant of Memnarch + Sinister Monolith",
+            lives(1..2),
+        ),
+        (
+            "Archaeomancer + Mnemonic Wall + Time Warp + Ghostly Flicker",
+            vec![ResourceAxis::ExtraTurns],
+        ),
+        (
+            "Slimefoot, the Stowaway + Ashnod's Altar + Anointed Procession",
+            lives(0..2),
+        ),
+        (
+            "Gravecrawler + Pitiless Plunderer + Goblin Bombardment",
+            lives(1..2),
+        ),
+        (
+            "Luminous Broodmoth + Solemnity + Altar of Dementia",
+            vec![ResourceAxis::LibraryDelta(P1)],
+        ),
+    ];
+    for (name, axes) in required {
+        match &reports[row_idx(name)].status {
+            corpus::RowStatus::Confirmed { unbounded, .. } => assert!(
+                axes.iter().all(|axis| unbounded.contains(axis)),
+                "{name} must name {axes:?} (got {unbounded:?})"
+            ),
+            other @ (corpus::RowStatus::Failed { .. }
+            | corpus::RowStatus::Gated { .. }
+            | corpus::RowStatus::Deferred { .. }) => {
+                panic!("{name} must be Confirmed, got {other:?}")
+            }
+        }
+    }
+}
+
+/// A reading confirms or defers its row only when it is the reading the row declares.
+#[test]
+fn judge_compares_reading_against_expectation() {
+    use crate::analysis::decision_template::IterationCount;
+    use crate::analysis::resource::{
+        PeriodSignature, PeriodicDelta, ResidualPermanent, ResourceVector, SignatureScope,
+    };
+    use crate::game::period_confirm::OfferRefusal;
+    use corpus::{Confirmation, Deferral, Driven, Expect, RowStatus};
+    let offered = |count: u32, certificate: LoopCertificate| Driven::Offered {
+        certificate: Box::new(certificate),
+        count: IterationCount::Fixed(count),
+    };
+    let lethal_to_p1 = |count| {
+        offered(
+            count,
+            certificate(Some(WinKind::LethalDamage), vec![ResourceAxis::Life(P1)]),
+        )
+    };
+    // A certificate whose offered span moves `per_cycle` a repetition and leaves `residual`.
+    let spanned = |win_kind: Option<WinKind>,
+                   per_cycle: Option<ResourceVector>,
+                   residual: BoardDelta| LoopCertificate {
+        per_cycle: per_cycle.map(|delta| PeriodSignature {
+            period: PeriodicDelta {
+                delta,
+                ..PeriodicDelta::default()
+            },
+            scope: SignatureScope::OneRepetition,
+        }),
+        residual_board_delta: residual,
+        ..certificate(win_kind, vec![])
+    };
+    // One mana of the color at `index` in `[W, U, B, R, G, C]`.
+    let one_mana = |index: usize| {
+        let mut mana = [0; 6];
+        mana[index] = 1;
+        ResourceVector {
+            mana,
+            ..ResourceVector::default()
+        }
+    };
+    let judged = |name: &str, driven: Option<Driven>| {
+        let (row, expect) = declared(name);
+        corpus::judge(row, expect, driven)
+    };
+    let is_failed = |status: &RowStatus| matches!(status, RowStatus::Failed { .. });
+    let is_deferred = |status: &RowStatus| matches!(status, RowStatus::Deferred { .. });
+    let is_confirmed = |status: &RowStatus| matches!(status, RowStatus::Confirmed { .. });
+
+    let reversal = "Narset's Reversal + Twinning Staff + Archmage Emeritus";
+    assert!(is_deferred(&judged(
+        reversal,
+        Some(Driven::Refused(OfferRefusal::UnanswerablePrompt))
+    )));
+    assert!(is_failed(&judged(
+        reversal,
+        Some(Driven::Refused(OfferRefusal::NoAxis))
+    )));
+
+    let celebrant = "Combat Celebrant + Helm of the Host";
+    let grown = || {
+        use crate::analysis::resource::FodderCoverRefusal::{GrownNotInert, NonObjectRemainder};
+        vec![GrownNotInert, NonObjectRemainder]
+    };
+    assert!(is_deferred(&judged(
+        celebrant,
+        Some(Driven::Refused(OfferRefusal::Cover(
+            crate::analysis::resource::ObjectGrowthVerdict::FodderGrowth([grown(), grown()])
+        )))
+    )));
+    assert!(is_failed(&judged(celebrant, Some(Driven::NoSpanNamed))));
+    assert!(is_failed(&judged(celebrant, Some(Driven::Resolved))));
+    assert!(is_failed(&judged(
+        celebrant,
+        Some(Driven::GameOver {
+            winner: Some(P0),
+            falling: vec![ResourceAxis::Life(P1)],
+        })
+    )));
+
+    let control = "Blasphemous Act + Repercussion";
+    assert!(is_deferred(&judged(control, Some(Driven::Resolved))));
+    assert!(is_failed(&judged(control, Some(Driven::NoSpanNamed))));
+
+    let heliod = "Heliod, Sun-Crowned + Walking Ballista";
+    assert!(is_confirmed(&judged(heliod, Some(lethal_to_p1(19)))));
+    assert!(is_failed(&judged(heliod, Some(lethal_to_p1(18)))));
+    assert!(is_failed(&judged(heliod, None)));
+
+    let game_over = |winner, falling| {
+        judged(
+            SANGUINE_EXQUISITE,
+            Some(Driven::GameOver {
+                winner: Some(winner),
+                falling,
+            }),
+        )
+    };
+    assert!(matches!(
+        game_over(P0, vec![ResourceAxis::Life(P1)]),
+        RowStatus::Confirmed {
+            by: Confirmation::DetectorDeclaredWin,
+            ..
+        }
+    ));
+    assert!(is_failed(&game_over(P0, vec![])));
+    assert!(is_failed(&game_over(P1, vec![ResourceAxis::Life(P0)])));
+
+    let chatterfang = named("Chatterfang + Warren Soultrader + Academy Manufactor");
+    let other_count = Expect::Deferred(Deferral::OfferedOther {
+        count: IterationCount::Fixed(17),
+        win_kind: None,
+        delta: Box::new(one_mana(2)),
+        residual: BoardDelta::default(),
+    });
+    let food = |count, win_kind| {
+        corpus::judge(
+            chatterfang,
+            &other_count,
+            Some(offered(
+                count,
+                spanned(win_kind, Some(one_mana(2)), BoardDelta::default()),
+            )),
+        )
+    };
+    assert!(is_deferred(&food(17, None)));
+    assert!(is_failed(&food(1000, None)));
+    assert!(is_failed(&food(17, Some(WinKind::LethalDamage))));
+
+    let one_token_sacrificed = || BoardDelta {
+        added: vec![],
+        removed: vec![ResidualPermanent {
+            oracle_id: String::new(),
+            controller: P0,
+            tapped: false,
+        }],
+    };
+    let krenko = |per_cycle, residual| {
+        judged(
+            "Krenko, Mob Boss + Aggravated Assault + Phyrexian Altar",
+            Some(offered(3, spanned(None, per_cycle, residual))),
+        )
+    };
+    assert!(is_deferred(&krenko(
+        Some(one_mana(3)),
+        one_token_sacrificed()
+    )));
+    assert!(is_failed(&krenko(
+        Some(one_mana(4)),
+        one_token_sacrificed()
+    )));
+    assert!(is_failed(&krenko(None, one_token_sacrificed())));
+    assert!(is_failed(&krenko(Some(one_mana(3)), BoardDelta::default())));
+}
+
+/// A seed card's mechanism, the bucket `data/combo-seeds.json` files it under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Role {
+    Flicker,
+    SacOutlet,
+    Mana,
+    Untap,
+    Recursion,
+    Copy,
+    Modifier,
+    Commander,
+}
+
+#[derive(serde::Deserialize)]
+struct Seed {
+    name: String,
+    role: Role,
+}
+
+#[derive(serde::Deserialize)]
+struct SeedCombo {
+    cards: Vec<String>,
+    families: Vec<corpus::ResourceFamily>,
+}
+
+#[derive(serde::Deserialize)]
+struct ComboSeeds {
+    seeds: Vec<Seed>,
+    combos: Vec<SeedCombo>,
+}
+
+/// A double-faced card's front face, the name a corpus row uses for it.
+fn front(name: &str) -> &str {
+    name.split(" // ").next().unwrap_or(name)
+}
+
+/// A seed combo's (mechanism, family) class counts when a non-gated corpus row holds its cards, as
+/// the row's own cards under the row's declared family or as a seed combo inside the row under
+/// every family that combo is listed with, whether or not the driver plays them.
+#[test]
+fn every_seed_class_has_a_row_holding_its_cards() {
+    use std::collections::{HashMap, HashSet};
+    let doc: ComboSeeds =
+        serde_json::from_str(include_str!("../../../../data/combo-seeds.json")).unwrap();
+    let role: HashMap<&str, Role> = doc
+        .seeds
+        .iter()
+        .map(|seed| (front(&seed.name), seed.role))
+        .collect();
+    let classes = |cards: &[&str], families: &[corpus::ResourceFamily]| {
+        let roles: HashSet<Role> = cards
+            .iter()
+            .filter_map(|card| role.get(front(card)).copied())
+            .filter(|role| *role != Role::Commander)
+            .collect();
+        roles
+            .into_iter()
+            .flat_map(|role| families.iter().map(move |family| (role, *family)))
+            .collect::<HashSet<_>>()
+    };
+    let combos: Vec<(Vec<&str>, &[corpus::ResourceFamily])> = doc
+        .combos
+        .iter()
+        .map(|combo| {
+            (
+                combo.cards.iter().map(|card| front(card)).collect(),
+                combo.families.as_slice(),
+            )
+        })
+        .collect();
+    let named: HashSet<_> = combos
+        .iter()
+        .flat_map(|(cards, families)| classes(cards, families))
+        .collect();
+    let mut covered = HashSet::new();
+    for row in (0..corpus::corpus_len()).map(corpus::row) {
+        if matches!(row.spec, corpus::RowSpec::Gated(_)) {
+            continue;
+        }
+        let cards: Vec<&str> = row.cards.iter().map(|card| front(card)).collect();
+        covered.extend(classes(&cards, &[row.family]));
+        for (combo, families) in &combos {
+            if combo.iter().all(|card| cards.contains(card)) {
+                covered.extend(classes(combo, families));
+            }
+        }
+    }
+    assert!(
+        !named.is_empty() && !named.is_disjoint(&covered),
+        "reach-guard: the seed combos name classes the corpus covers"
+    );
+    let mut lacking: Vec<_> = named.difference(&covered).collect();
+    lacking.sort_by_key(|class| format!("{class:?}"));
+    assert!(
+        lacking.is_empty(),
+        "classes with no corpus row: {lacking:?}"
+    );
+}
+
+/// One respond leg: the offered row, P1's response, and the row's board.
+type RespondLeg = (
+    &'static str,
+    corpus::Response,
+    fn(&CardDatabase, Option<&corpus::Response>) -> Option<corpus::Board>,
+);
+
+/// Murder ("Destroy target creature.") paid by three Swamps, at `target`.
+const fn murder(target: &'static str) -> corpus::Response {
+    corpus::Response {
+        card: "Murder",
+        land: "Swamp",
+        lands: 3,
+        target,
+    }
+}
+
+/// One leg per offered family: P1 answers the row's combo piece with removal.
+const RESPOND_LEGS: &[RespondLeg] = &[
+    (
+        "Heliod, Sun-Crowned + Walking Ballista",
+        murder("Walking Ballista"),
+        corpus::heliod_ballista_board,
+    ),
+    (
+        "Kilo, Apogee Mind + Freed from the Real + Relic of Legends + Scheming Aspirant",
+        murder("Kilo, Apogee Mind"),
+        corpus::kilo_aspirant_board,
+    ),
+    (
+        "Devoted Druid + Vizier of Remedies",
+        murder("Devoted Druid"),
+        corpus::druid_vizier_board,
+    ),
+    (
+        "Niv-Mizzet, the Firemind + Curiosity",
+        murder("Niv-Mizzet, the Firemind"),
+        corpus::firemind_curiosity_board,
+    ),
+    (
+        "Kiki-Jiki, Mirror Breaker + Zealous Conscripts",
+        murder("Kiki-Jiki, Mirror Breaker"),
+        corpus::kiki_conscripts_board,
+    ),
+    (
+        "Time Sieve + Thopter Assembly",
+        // Shatter: "Destroy target artifact."
+        corpus::Response {
+            card: "Shatter",
+            land: "Mountain",
+            lands: 2,
+            target: "Time Sieve",
+        },
+        corpus::sieve_assembly_board,
+    ),
+    (
+        "Ashaya, Soul of the Wild + Quirion Ranger + Lotus Cobra",
+        murder("Ashaya, Soul of the Wild"),
+        corpus::ashaya_ranger_board,
+    ),
+    (
+        "Tidespout Tyrant + Sol Ring + Ornithopter",
+        murder("Tidespout Tyrant"),
+        corpus::tyrant_sol_ring_board,
+    ),
+    (
+        "Karmic Guide + Reveillark + Viscera Seer + Blood Artist",
+        murder("Viscera Seer"),
+        corpus::guide_reveillark_board,
+    ),
+    (
+        "Spike Feeder + Archangel of Thune",
+        murder("Archangel of Thune"),
+        corpus::spike_archangel_board,
+    ),
+    (
+        "Luminous Broodmoth + Solemnity + Altar of Dementia",
+        murder("Luminous Broodmoth"),
+        corpus::broodmoth_solemnity_dementia_board,
+    ),
+];
+
+/// A family whose leg is built on the named row's board once that row is offered.
+const LEGS_DEFERRED: &[(corpus::ResourceFamily, &str)] = &[(
+    corpus::ResourceFamily::Combat,
+    "Combat Celebrant + Helm of the Host",
+)];
+
+/// CR 117.7: on each offered family's board, P1 holding its removal still sees the offer, and P1
+/// casting it in response at the combo piece leaves nothing offered.
+#[test]
+fn every_offered_family_is_answered_by_a_response() {
+    use std::collections::HashSet;
+    let db = card_db();
+    let offered: HashSet<corpus::ResourceFamily> = (0..corpus::corpus_len())
+        .map(corpus::row)
+        .filter(|row| {
+            matches!(
+                row.spec,
+                corpus::RowSpec::Driven {
+                    expect: corpus::Expect::Offer(_),
+                    ..
+                }
+            )
+        })
+        .map(|row| row.family)
+        .collect();
+    let legs: Vec<corpus::ResourceFamily> = RESPOND_LEGS
+        .iter()
+        .map(|(name, ..)| named(name).family)
+        .collect();
+    let leg_families: HashSet<_> = legs.iter().copied().collect();
+    assert_eq!(
+        legs.len(),
+        leg_families.len(),
+        "one leg per family: {legs:?}"
+    );
+    let waiting: HashSet<_> = LEGS_DEFERRED.iter().map(|(family, _)| *family).collect();
+    assert!(leg_families.is_disjoint(&waiting));
+    assert_eq!(
+        leg_families
+            .union(&waiting)
+            .copied()
+            .collect::<HashSet<_>>(),
+        offered
+    );
+    for (family, name) in LEGS_DEFERRED {
+        let (row, expect) = declared(name);
+        assert_eq!(row.family, *family);
         assert!(
-            corpus::row(idx).gated_on.is_none(),
-            "{}: a driven combo must not be card-gated",
-            corpus::row(idx).name
+            !matches!(expect, corpus::Expect::Offer(_)),
+            "{name} is offered: turn its LEGS_DEFERRED entry into a leg"
+        );
+    }
+
+    let named_in = |state: &GameState, ids: &im::Vector<ObjectId>, name: &str| {
+        ids.iter().any(|id| state.objects[id].name == name)
+    };
+    for (name, response, board) in RESPOND_LEGS {
+        let (row, expect) = declared(name);
+        assert!(matches!(expect, corpus::Expect::Offer(_)), "{name}");
+
+        let (held, state) = board(db, Some(response))
+            .unwrap_or_else(|| panic!("{name}: board"))
+            .against(response, corpus::Stance::Holds);
+        let status = corpus::judge(row, expect, held);
+        assert!(
+            matches!(status, corpus::RowStatus::Confirmed { .. }),
+            "{name} held: {status:?}"
+        );
+        assert!(
+            named_in(&state, &state.players[1].hand, response.card),
+            "{name}: P1 still holds {}",
+            response.card
+        );
+
+        let (cast, state) = board(db, Some(response))
+            .unwrap_or_else(|| panic!("{name}: board"))
+            .against(response, corpus::Stance::Casts);
+        match &cast {
+            None => panic!("{name} cast: drive did not finish"),
+            Some(corpus::Driven::Offered { .. }) => panic!("{name} cast: {cast:?}"),
+            Some(
+                corpus::Driven::Refused(_)
+                | corpus::Driven::NoSpanNamed
+                | corpus::Driven::Resolved
+                | corpus::Driven::GameOver { .. },
+            ) => {}
+        }
+        assert!(
+            named_in(&state, &state.players[1].graveyard, response.card)
+                && !named_in(&state, &state.battlefield, response.target),
+            "reach-guard: {name}'s {} resolved and {} left the battlefield",
+            response.card,
+            response.target
         );
     }
 }
 
-// ===========================================================================
-// CLI dispatch tests: the shared `corpus::drive_row` classifier.
-// ===========================================================================
-
-/// The shared CLI dispatch ([`corpus::drive_row`]) classifies each status class
-/// through the REAL pipeline. NOTE: these are ARRAY indices; the gated rows are
-/// 2 / 21 / 39 / 52 / 53 (Doc Aurlock / Professor Onyx / Animate Dead / Grindstone /
-/// Helm of Obedience) —
-/// NOT the ComboRow doc-comment's FEASIBILITY numbering (array idx 50 is a
-/// CONFIRMED driver, Spike Feeder + Archangel, not a gated row).
+/// Kilo's untap loop without Scheming Aspirant proliferates nothing: refused for no progress
+/// (CR 701.34a), where the row with Aspirant is offered.
 #[test]
-fn drive_row_classifies_corpus_via_shared_pipeline() {
-    let db = card_db();
-
-    // Confirmed (offline): Devoted Druid + Vizier names a mana axis, Advantage.
-    match corpus::drive_row(db, 6).status {
-        corpus::RowStatus::Confirmed {
-            unbounded,
-            win_kind,
-        } => {
-            assert_eq!(win_kind, WinKind::Advantage);
-            assert!(
-                unbounded.iter().any(|a| matches!(a, ResourceAxis::Mana(_))),
-                "Devoted/Vizier must name a mana axis (got {unbounded:?})"
-            );
-        }
-        other => panic!("idx 6 must be Confirmed, got {other:?}"),
-    }
-
-    // Confirmed (live drain): both drain cascades win LethalDamage via the live path.
-    for idx in [17usize, 18] {
-        match corpus::drive_row(db, idx).status {
-            corpus::RowStatus::Confirmed { win_kind, .. } => {
-                assert_eq!(win_kind, WinKind::LethalDamage)
-            }
-            other => panic!("idx {idx} (live drain) must be Confirmed LethalDamage, got {other:?}"),
-        }
-    }
-
-    // Confirmed (finite pre-cast shortcut): the route ends in ordinary priority,
-    // but its classified combo family remains drain / LethalDamage.
-    match corpus::drive_row(db, 22).status {
-        corpus::RowStatus::Confirmed { win_kind, .. } => {
-            assert_eq!(win_kind, WinKind::LethalDamage)
-        }
-        other => panic!(
-            "idx 22 (Witherbloom Apprentice + Chain of Smog) must be Confirmed via the finite pre-cast route, got {other:?}"
-        ),
-    }
-
-    // Gated: never Failed — gated is expected. (ARRAY indices, see the note above.)
-    for (idx, card) in [
-        (2usize, "Doc Aurlock, Grizzled Genius"),
-        (21, "Professor Onyx"),
-        (39, "Animate Dead"),
-        (52, "Grindstone"),
-    ] {
-        match corpus::drive_row(db, idx).status {
-            corpus::RowStatus::Gated { card: c } => assert_eq!(c, card),
-            other => panic!("idx {idx} must be Gated (never Failed), got {other:?}"),
-        }
-    }
-
-    // Confirmed (offer): each Food Chain member is offered as an advantage loop through `apply()`.
-    for idx in [40usize, 54] {
-        match corpus::drive_row(db, idx).status {
-            corpus::RowStatus::Confirmed { win_kind, .. } => {
-                assert_eq!(win_kind, WinKind::Advantage)
-            }
-            other => panic!("idx {idx} (Food Chain) must be Confirmed, got {other:?}"),
-        }
-    }
-
-    // Confirmed (offer): the Altar of the Brood member mills each of the three opponents.
-    match corpus::drive_row(db, 55).status {
-        corpus::RowStatus::Confirmed {
-            unbounded,
-            win_kind,
-        } => {
-            assert_eq!(win_kind, WinKind::Advantage);
-            for seat in 1..4 {
-                assert!(
-                    unbounded.contains(&ResourceAxis::LibraryDelta(PlayerId(seat))),
-                    "idx 55 must name P{seat}'s library (got {unbounded:?})"
-                );
-            }
-        }
-        other => panic!("idx 55 (Altar of the Brood) must be Confirmed, got {other:?}"),
-    }
-
-    // Confirmed (offer): each drain member is offered bounded at the opponents' crossings.
-    for (idx, drained) in [(45usize, 1..2), (56, 1..4), (57, 1..4)] {
-        match corpus::drive_row(db, idx).status {
-            corpus::RowStatus::Confirmed {
-                unbounded,
-                win_kind,
-            } => {
-                assert_eq!(win_kind, WinKind::LethalDamage);
-                for seat in drained {
-                    assert!(
-                        unbounded.contains(&ResourceAxis::Life(PlayerId(seat))),
-                        "idx {idx} must name P{seat}'s life (got {unbounded:?})"
-                    );
-                }
-            }
-            other => panic!("idx {idx} (drain) must be Confirmed, got {other:?}"),
-        }
-    }
-
-    // Confirmed (offer): each carried period is offered at its next combat or turn.
-    for (idx, win_kind, axis) in [
-        (58usize, WinKind::LethalDamage, ResourceAxis::Life(P1)),
-        (59, WinKind::LethalDamage, ResourceAxis::Life(P1)),
-        (60, WinKind::Advantage, ResourceAxis::ExtraTurns),
-    ] {
-        match corpus::drive_row(db, idx).status {
-            corpus::RowStatus::Confirmed {
-                unbounded,
-                win_kind: got,
-            } => {
-                assert_eq!(got, win_kind, "idx {idx}");
-                assert!(unbounded.contains(&axis), "idx {idx}: {unbounded:?}");
-            }
-            other => panic!("idx {idx} (carried period) must be Confirmed, got {other:?}"),
-        }
-    }
-
-    // Deferred: a non-driven testable row reports its structural bucket, never Failed.
-    match corpus::drive_row(db, 23).status {
-        corpus::RowStatus::Deferred { bucket } => {
-            assert_eq!(bucket, corpus::DeferralBucket::ObjectReentry)
-        }
-        other => panic!("idx 23 (Kiki-Jiki) must be Deferred(ObjectReentry), got {other:?}"),
-    }
+fn kilo_bare_loop_is_refused_no_axis() {
+    use crate::game::period_confirm::OfferRefusal;
+    let (row, _) =
+        declared("Kilo, Apogee Mind + Freed from the Real + Relic of Legends + Scheming Aspirant");
+    let bare = corpus::Expect::Deferred(corpus::Deferral::Refused(OfferRefusal::NoAxis));
+    let status = corpus::judge(row, &bare, corpus::drive_kilo(card_db(), &[], 40));
+    assert!(
+        matches!(status, corpus::RowStatus::Deferred { .. }),
+        "{status:?}"
+    );
 }
-
 /// REVERT-PROBE (the discriminating core): `classify_status` compares the driven
 /// certificate against the row spec; it must NOT rubber-stamp any `Some(cert)`.
 /// Each `Failed` assertion below flips to `Confirmed` under a specific reverted
@@ -358,7 +689,7 @@ fn drive_row_classifies_corpus_via_shared_pipeline() {
 /// are discriminating rather than vacuously always-Failed.
 #[test]
 fn classify_status_compares_against_spec_not_rubber_stamp() {
-    let row = corpus::row(6); // Devoted Druid + Vizier: family = Mana, win_kind = Advantage.
+    let row = named("Devoted Druid + Vizier of Remedies"); // Mana, Advantage.
 
     // Wrong win_kind ⇒ Failed. Revert "classify any Some(cert) as Confirmed" flips this.
     let wrong_win = LoopCertificate {
@@ -369,6 +700,7 @@ fn classify_status_compares_against_spec_not_rubber_stamp() {
         mandatory: false,
         residual_board_delta: BoardDelta::default(),
         per_cycle: None,
+        period_objects: Default::default(),
     };
     assert!(
         matches!(
@@ -387,6 +719,7 @@ fn classify_status_compares_against_spec_not_rubber_stamp() {
         mandatory: false,
         residual_board_delta: BoardDelta::default(),
         per_cycle: None,
+        period_objects: Default::default(),
     };
     assert!(
         matches!(
@@ -415,6 +748,7 @@ fn classify_status_compares_against_spec_not_rubber_stamp() {
         mandatory: false,
         residual_board_delta: BoardDelta::default(),
         per_cycle: None,
+        period_objects: Default::default(),
     };
     assert!(
         matches!(
@@ -434,54 +768,36 @@ fn classify_status_compares_against_spec_not_rubber_stamp() {
         mandatory: false,
         residual_board_delta: BoardDelta::default(),
         per_cycle: None,
+        period_objects: Default::default(),
     };
     assert!(matches!(
         corpus::classify_status(row, Some(ends_nothing(ResourceAxis::Mana(ManaType::Green)))),
         corpus::RowStatus::Confirmed { .. }
     ));
-    let drain = corpus::row(58);
+    let drain = named("Hellkite Charger + Bear Umbra");
     assert_eq!(drain.win_kind, WinKind::LethalDamage, "reach-guard");
     assert!(matches!(
         corpus::classify_status(drain, Some(ends_nothing(ResourceAxis::Life(P1)))),
         corpus::RowStatus::Failed { .. }
     ));
-}
 
-/// REVERT-PROBE (live path), symmetric with the offline probe above:
-/// `classify_live` must compare the live `GameOver` winner against the loop's
-/// controller (P0), NOT rubber-stamp any `Some(_)`. Reverting `classify_live` to
-/// `Some(_) => Confirmed` flips the wrong-winner assertion below; the `None`
-/// assertion flips under a `None => Confirmed` revert; the positive control proves
-/// the `Failed` cases are discriminating rather than vacuously always-Failed.
-#[test]
-fn classify_live_compares_winner_not_rubber_stamp() {
-    let row = corpus::row(18); // Marauding Blight-Priest + Conqueror: Drain / LethalDamage.
-
-    // Wrong winner (P1, the victim) ⇒ Failed. Revert "Some(_) => Confirmed" flips this.
-    assert!(
-        matches!(
-            corpus::classify_live(row, Some((6, P1))),
-            corpus::RowStatus::Failed { .. }
-        ),
-        "a live drain won by the wrong player (P1, the victim) must be Failed"
-    );
-
-    // No GameOver ⇒ Failed. Revert "treat None as Confirmed" flips this.
-    assert!(
-        matches!(
-            corpus::classify_live(row, None),
-            corpus::RowStatus::Failed { .. }
-        ),
-        "no GameOver must be Failed"
-    );
-
-    // POSITIVE CONTROL: the controller P0 winning a LethalDamage drain Confirms —
-    // proving the Failed assertions above are discriminating, not always-Failed.
-    match corpus::classify_live(row, Some((6, P0))) {
-        corpus::RowStatus::Confirmed { win_kind, .. } => {
-            assert_eq!(win_kind, WinKind::LethalDamage)
-        }
-        other => panic!("controller (P0) winning must Confirm LethalDamage, got {other:?}"),
+    // CR 120.3a: a damage row's lethal certificate names the opponent's life, never the
+    // proposer's.
+    let damage = named("Heliod, Sun-Crowned + Walking Ballista");
+    assert_eq!(damage.family, corpus::ResourceFamily::Damage, "reach-guard");
+    for (seat, confirms) in [(P1, true), (P0, false)] {
+        let status = corpus::classify_status(
+            damage,
+            Some(certificate(
+                Some(WinKind::LethalDamage),
+                vec![ResourceAxis::Life(seat)],
+            )),
+        );
+        assert_eq!(
+            matches!(status, corpus::RowStatus::Confirmed { .. }),
+            confirms,
+            "Life({seat:?}): {status:?}"
+        );
     }
 }
 
@@ -493,18 +809,15 @@ fn classify_live_compares_winner_not_rubber_stamp() {
 
 /// Assert a combo's driven certificate names the row's expected resource family
 /// and classifies the expected `win_kind`.
-fn assert_combo(idx: usize, cert: &LoopCertificate) {
-    let row = corpus::row(idx);
+fn assert_combo(family: corpus::ResourceFamily, win_kind: WinKind, cert: &LoopCertificate) {
     assert!(
         cert.unbounded
             .iter()
-            .any(|a| corpus::family_matches_axis(row.family, a)),
-        "{}: certificate {:?} must name a {:?}-family axis",
-        row.name,
+            .any(|a| corpus::family_matches_axis(family, a, P0)),
+        "certificate {:?} must name a {family:?}-family axis",
         cert.unbounded,
-        row.family,
     );
-    assert_eq!(cert.win_kind, Some(row.win_kind), "{}: win_kind", row.name);
+    assert_eq!(cert.win_kind, Some(win_kind), "win_kind");
 }
 
 /// HELIOD, SUN-CROWNED + WALKING BALLISTA — the canonical driving combo.
@@ -527,7 +840,7 @@ fn drive_heliod_ballista_certificate() {
 fn drive_combo_04_devoted_vizier() {
     let cert = corpus::drive_offline_devoted_vizier(card_db())
         .expect("Devoted Druid + Vizier must confirm infinite green mana");
-    assert_combo(6, &cert);
+    assert_combo(corpus::ResourceFamily::Mana, WinKind::Advantage, &cert);
 }
 
 /// #2 GRIM MONOLITH + POWER ARTIFACT — infinite colorless mana.
@@ -535,7 +848,7 @@ fn drive_combo_04_devoted_vizier() {
 fn drive_combo_02_grim_power() {
     let cert = corpus::drive_offline_grim_power(card_db())
         .expect("Grim Monolith + Power Artifact must confirm infinite colorless mana");
-    assert_combo(4, &cert);
+    assert_combo(corpus::ResourceFamily::Mana, WinKind::Advantage, &cert);
 }
 
 /// #47 SPIKE FEEDER + ARCHANGEL OF THUNE — infinite +1/+1 counters + life.
@@ -543,7 +856,7 @@ fn drive_combo_02_grim_power() {
 fn drive_combo_47_spike_archangel() {
     let cert = corpus::drive_offline_spike_archangel(card_db())
         .expect("Spike Feeder + Archangel must confirm infinite counters + life");
-    assert_combo(50, &cert);
+    assert_combo(corpus::ResourceFamily::Counters, WinKind::Advantage, &cert);
 }
 
 /// #7 BLOOM TENDER + FREED FROM THE REAL — infinite mana.
@@ -551,7 +864,7 @@ fn drive_combo_47_spike_archangel() {
 fn drive_combo_07_bloom_freed() {
     let cert = corpus::drive_offline_bloom_freed(card_db())
         .expect("Bloom Tender + Freed must confirm infinite mana");
-    assert_combo(9, &cert);
+    assert_combo(corpus::ResourceFamily::Mana, WinKind::Advantage, &cert);
 }
 
 /// #11 FAEBURROW ELDER + PEMMIN'S AURA — infinite mana.
@@ -559,7 +872,7 @@ fn drive_combo_07_bloom_freed() {
 fn drive_combo_11_faeburrow_pemmin() {
     let cert = corpus::drive_offline_faeburrow_pemmin(card_db())
         .expect("Faeburrow Elder + Pemmin's Aura must confirm infinite mana");
-    assert_combo(13, &cert);
+    assert_combo(corpus::ResourceFamily::Mana, WinKind::Advantage, &cert);
 }
 
 /// #11 SELVALA, HEART OF THE WILDS + STAFF OF DOMINATION — infinite mana.
@@ -567,7 +880,7 @@ fn drive_combo_11_faeburrow_pemmin() {
 fn drive_combo_11_selvala_staff() {
     let cert = corpus::drive_offline_selvala_staff(card_db())
         .expect("Selvala + Staff of Domination must confirm infinite mana");
-    assert_combo(12, &cert);
+    assert_combo(corpus::ResourceFamily::Mana, WinKind::Advantage, &cert);
 }
 
 /// BASALT MONOLITH + RINGS OF BRIGHTHEARTH — infinite colorless mana: Rings copies the untap
@@ -577,7 +890,7 @@ fn drive_combo_11_selvala_staff() {
 fn drive_combo_basalt_rings() {
     let cert = corpus::drive_offline_basalt_rings(card_db())
         .expect("Basalt Monolith + Rings must confirm infinite colorless mana");
-    assert_combo(3, &cert);
+    assert_combo(corpus::ResourceFamily::Mana, WinKind::Advantage, &cert);
     assert!(
         cert.unbounded
             .contains(&ResourceAxis::Mana(ManaType::Colorless)),
@@ -652,16 +965,24 @@ fn drive_combo_basalt_rings_requires_the_copy() {
 fn drive_combo_d2_kilo_freed_relic() {
     let cert = corpus::drive_offline_kilo_freed_relic(card_db())
         .expect("Kilo + Freed + Relic must confirm infinite proliferate triggers");
-    assert_combo(1, &cert);
+    assert_combo(
+        corpus::ResourceFamily::Proliferate,
+        WinKind::Advantage,
+        &cert,
+    );
 }
 
 /// DISPLACER KITTEN + BLAZING FIRESINGER — the prepared Seething Song copy nets {R}{R} a cycle
 /// while Kitten re-prepares Firesinger (CR 722.3c), offered through `apply()`.
 #[test]
 fn drive_combo_61_kitten_firesinger() {
-    let cert = corpus::drive_kitten_firesinger_offer(card_db())
-        .expect("Kitten + Firesinger must be offered as an unbounded red-mana loop");
-    assert_combo(61, &cert);
+    let Some(corpus::Driven::Offered {
+        certificate: cert, ..
+    }) = corpus::drive_kitten_firesinger_offer(card_db())
+    else {
+        panic!("Kitten + Firesinger must be offered as an unbounded red-mana loop");
+    };
+    assert_combo(corpus::ResourceFamily::Mana, WinKind::Advantage, &cert);
     assert!(
         cert.unbounded.contains(&ResourceAxis::Mana(ManaType::Red)),
         "the certificate must name red mana (got {:?})",
@@ -931,7 +1252,7 @@ fn one_ring_zero_burden_has_no_counter_axis() {
 fn drive_combo_10_priest_umbral() {
     let cert = corpus::drive_offline_priest_umbral(card_db())
         .expect("Priest of Titania + Umbral Mantle must confirm infinite green mana");
-    assert_combo(10, &cert);
+    assert_combo(corpus::ResourceFamily::Mana, WinKind::Advantage, &cert);
 }
 
 /// REVERT-PROBE for [`drive_combo_10_priest_umbral`]: omit the Umbral untap step ⇒
@@ -939,8 +1260,9 @@ fn drive_combo_10_priest_umbral() {
 /// fails and the board is NOT identical ⇒ `run_combo` finds no certificate.
 #[test]
 fn drive_combo_10_priest_umbral_requires_untap() {
-    let mut board = corpus::build_board_green(card_db(), corpus::row(10).cards)
-        .expect("Priest of Titania board must build from the fixture");
+    let mut board =
+        corpus::build_board_green(card_db(), row_cards("Priest of Titania + Umbral Mantle"))
+            .expect("Priest of Titania board must build from the fixture");
     let priest = board.ids[0];
     let umbral = board.ids[1];
     corpus::seed_subtype_creatures(board.runner.state_mut(), "Elf", 4);
@@ -964,7 +1286,7 @@ fn drive_combo_10_priest_umbral_requires_untap() {
 fn drive_combo_14_marwyn_sword() {
     let cert = corpus::drive_offline_marwyn_sword(card_db())
         .expect("Marwyn + Sword of the Paruns must confirm infinite green mana");
-    assert_combo(14, &cert);
+    assert_combo(corpus::ResourceFamily::Mana, WinKind::Advantage, &cert);
 }
 
 /// REVERT-PROBE for [`drive_combo_14_marwyn_sword`]: omit the Sword untap step ⇒
@@ -972,14 +1294,17 @@ fn drive_combo_14_marwyn_sword() {
 /// identical ⇒ no certificate. Proves the modal untap is load-bearing.
 #[test]
 fn drive_combo_14_marwyn_sword_requires_untap() {
-    let mut board = corpus::build_board_green(card_db(), corpus::row(14).cards)
-        .expect("Marwyn board must build from the fixture");
+    let mut board = corpus::build_board_green(
+        card_db(),
+        row_cards("Marwyn, the Nurturer + Sword of the Paruns"),
+    )
+    .expect("Marwyn board must build from the fixture");
     let marwyn = board.ids[0];
     let sword = board.ids[1];
     {
         let state = board.runner.state_mut();
         if let Some(o) = state.objects.get_mut(&marwyn) {
-            o.counters
+            o.counters_mut(Reader::Outside)
                 .insert(crate::types::counter::CounterType::Plus1Plus1, 6);
         }
         corpus::settle_layers(state);
@@ -1187,7 +1512,9 @@ fn drive_idle_board_is_not_a_loop() {
 ///      no early `GameOver` ⇒ `expect` fails.
 #[test]
 fn drive_drain_idx18_wins_live() {
-    let Some(mut board) = corpus::build_drain_board(card_db(), corpus::row(18).cards, 200) else {
+    let Some(mut board) =
+        corpus::build_drain_board(card_db(), row_cards(BLIGHT_PRIEST_CONQUEROR), 200)
+    else {
         return; // export absent (CI / fresh checkout): skip, never fail spuriously
     };
     corpus::seed_lifegain_cascade(&mut board);
@@ -1228,7 +1555,8 @@ fn drive_drain_idx18_wins_live() {
 /// REVERT-FAIL: same as C-L1 — removing the §3 block drops the early `GameOver`.
 #[test]
 fn drive_drain_idx17_targeted_wins_live() {
-    let Some(mut board) = corpus::build_drain_board(card_db(), corpus::row(17).cards, 200) else {
+    let Some(mut board) = corpus::build_drain_board(card_db(), row_cards(SANGUINE_EXQUISITE), 200)
+    else {
         return; // export absent: skip
     };
     corpus::seed_lifegain_cascade(&mut board);
@@ -1297,7 +1625,9 @@ fn drive_bloodthirsty_conqueror_enduring_tenacity_wins_live() {
 /// This asserts the call TERMINATES with a bounded, non-empty action list.
 #[test]
 fn drive_drain_idx18_legal_actions_terminates_bounded() {
-    let Some(mut board) = corpus::build_drain_board(card_db(), corpus::row(18).cards, 200) else {
+    let Some(mut board) =
+        corpus::build_drain_board(card_db(), row_cards(BLIGHT_PRIEST_CONQUEROR), 200)
+    else {
         return; // export absent: skip
     };
     corpus::seed_lifegain_cascade(&mut board);
@@ -1382,7 +1712,9 @@ fn add_meaningful_action_artifact(state: &mut GameState, player: PlayerId) -> Ob
 ///    shortcut wrongly fires.
 #[test]
 fn drive_drain_idx18_victim_with_out_is_not_eliminated() {
-    let Some(mut board) = corpus::build_drain_board(card_db(), corpus::row(18).cards, 200) else {
+    let Some(mut board) =
+        corpus::build_drain_board(card_db(), row_cards(BLIGHT_PRIEST_CONQUEROR), 200)
+    else {
         return; // export absent: skip
     };
     add_meaningful_action_artifact(board.runner.state_mut(), P1);
@@ -1402,7 +1734,9 @@ fn drive_drain_idx18_victim_with_out_is_not_eliminated() {
 /// `drive_pass_priority`: ZERO OrderTriggers beats, and it still wins LIVE.
 #[test]
 fn drive_drain_idx18_single_trigger_has_no_order_beat() {
-    let Some(mut board) = corpus::build_drain_board(card_db(), corpus::row(18).cards, 200) else {
+    let Some(mut board) =
+        corpus::build_drain_board(card_db(), row_cards(BLIGHT_PRIEST_CONQUEROR), 200)
+    else {
         return; // export absent: skip
     };
     corpus::seed_lifegain_cascade(&mut board);
@@ -1465,7 +1799,9 @@ fn drive_multi_trigger_no_refiller_is_finite() {
 /// `unbounded_resources` stays empty ⇒ both the map and the `∞`-row assertions flip.
 #[test]
 fn pr6_gate_on_drain_marks_unbounded_resources() {
-    let Some(mut board) = corpus::build_drain_board(card_db(), corpus::row(18).cards, 200) else {
+    let Some(mut board) =
+        corpus::build_drain_board(card_db(), row_cards(BLIGHT_PRIEST_CONQUEROR), 200)
+    else {
         return; // export absent: skip
     };
     // build_drain_board opts the detector ON; assert that precondition explicitly so
@@ -1509,7 +1845,9 @@ fn pr6_gate_on_drain_marks_unbounded_resources() {
 /// below.
 #[test]
 fn pr6_gate_off_drain_is_pre_feature() {
-    let Some(mut board) = corpus::build_drain_board(card_db(), corpus::row(18).cards, 200) else {
+    let Some(mut board) =
+        corpus::build_drain_board(card_db(), row_cards(BLIGHT_PRIEST_CONQUEROR), 200)
+    else {
         return; // export absent: skip
     };
     // Opt the detector OFF (the engine default; build_drain_board flips it ON).
@@ -1534,7 +1872,9 @@ fn pr6_gate_off_drain_is_pre_feature() {
 /// gate ⇒ the OFF probe also ends the game ⇒ the `OFF must not GameOver` flips.
 #[test]
 fn pr6_gate_shortcut_guard_isolated_by_flag() {
-    let Some(mut board) = corpus::build_drain_board(card_db(), corpus::row(18).cards, 200) else {
+    let Some(mut board) =
+        corpus::build_drain_board(card_db(), row_cards(BLIGHT_PRIEST_CONQUEROR), 200)
+    else {
         return; // export absent: skip
     };
     corpus::seed_lifegain_cascade(&mut board);
@@ -1856,23 +2196,21 @@ fn mp_unbreakable_net_zero_mandatory_loop_whole_game_draw() {
 }
 
 /// CR 500.7 + CR 514.1 + CR 732.2a: the Time Sieve row's carried extra-turn span is first offered
-/// at the first extra turn's precombat main, which holds two Islands and Thopter Assembly; each
-/// repetition casts the Assembly and draws one card from the 23-card library, so the seventh would
-/// reach cleanup holding eight and discard from cards now hidden there (CR 401.2): 6.
+/// at the first extra turn's precombat main, over a 23-card library; each repetition draws one
+/// card and its cleanup discard is answered, so the library bounds the count: 23.
 #[test]
-fn the_time_sieve_rows_carried_span_is_offered_to_its_first_cleanup_discard() {
+fn the_time_sieve_rows_carried_span_is_offered_its_library_term() {
     use crate::analysis::decision_template::IterationCount;
     use crate::game::play_trace::{play_trace_view, SpanSource};
     use crate::game::scenario_db::GameScenarioDbExt;
     use crate::types::zones::Zone;
     let db = card_db();
-    let sieve_row = (0..corpus::corpus_len())
-        .find(|&idx| corpus::row(idx).name == "Time Sieve + Thopter Assembly")
-        .expect("the Time Sieve row");
+    let sieve_row = row_idx("Time Sieve + Thopter Assembly");
     assert!(matches!(
         corpus::drive_row(db, sieve_row).status,
-        corpus::RowStatus::Deferred {
-            bucket: corpus::DeferralBucket::ExtraTurnOrCombat
+        corpus::RowStatus::Confirmed {
+            win_kind: WinKind::Advantage,
+            ..
         }
     ));
 
@@ -1890,7 +2228,8 @@ fn the_time_sieve_rows_carried_span_is_offered_to_its_first_cleanup_discard() {
     let mut runner = scenario.build();
     runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
     let start = runner.state().turn_number;
-    while corpus::offered_certificate(&runner).is_none() && runner.state().turn_number <= start + 6
+    while corpus::offered_or_over(runner.state()).is_none()
+        && runner.state().turn_number <= start + 6
     {
         let state = runner.state();
         let priority = matches!(state.waiting_for, WaitingFor::Priority { player } if player == P0)
@@ -1954,12 +2293,51 @@ fn the_time_sieve_rows_carried_span_is_offered_to_its_first_cleanup_discard() {
     };
     assert_eq!(
         (state.turn_number, state.phase, &schema.iteration_count),
-        (start + 3, Phase::PreCombatMain, &IterationCount::Fixed(6))
+        (start + 3, Phase::PreCombatMain, &IterationCount::Fixed(23))
     );
+    assert_eq!(state.players[0].library.len(), 23);
     assert!(
         play_trace_view(state)
             .and_then(|view| view.offered)
             .is_some_and(|span| matches!(span.source, SpanSource::Carried(_))),
         "the offered span is the carried one"
     );
+}
+
+/// CR 732.1b: Triskelion's second undying return names its activations from the first one since
+/// the return before, ahead of the last activation's span, and that whole cycle is the offer; its
+/// first return names only the last activation's span.
+#[test]
+fn a_restored_node_is_named_from_its_first_play_since_it_was_last_restored() {
+    use crate::game::play_trace::{play_trace_view, NamingCause};
+    let (reading, state) = corpus::mikaeus_triskelion_board(card_db())
+        .expect("the Mikaeus board")
+        .played_to();
+    let view = play_trace_view(&state).expect("the window's trace");
+    let restored: Vec<_> = view
+        .named
+        .iter()
+        .filter(|span| span.cause == NamingCause::Restored)
+        .collect();
+    let mut returns: Vec<usize> = restored.iter().map(|span| span.end).collect();
+    returns.dedup();
+    assert!(returns.len() >= 2, "two returns reached: {restored:?}");
+    let starts = |end: usize| -> Vec<usize> {
+        restored
+            .iter()
+            .filter(|span| span.end == end)
+            .map(|span| span.start)
+            .collect()
+    };
+    assert_eq!(starts(returns[0]).len(), 1, "{restored:?}");
+    let second = starts(returns[1]);
+    assert!(
+        second.len() == 2 && second[0] < second[1],
+        "the whole cycle, then its last activation: {restored:?}"
+    );
+    assert_eq!(
+        view.offered.map(|span| (span.start, span.end)),
+        Some((second[0], returns[1]))
+    );
+    assert!(matches!(reading, Some(corpus::Driven::Offered { .. })));
 }

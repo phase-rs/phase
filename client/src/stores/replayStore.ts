@@ -3,6 +3,7 @@ import { create } from "zustand";
 import type { GameState, ReplayHeader } from "../adapter/types";
 import { ReplayAdapter } from "../adapter/replay-adapter";
 import { useGameStore } from "./gameStore";
+import { useUiStore } from "./uiStore";
 
 interface ReplayStoreState {
   adapter: ReplayAdapter | null;
@@ -174,6 +175,8 @@ export const useReplayStore = create<ReplayStore>()((set, get) => ({
     stopPlayTimer();
     get().adapter?.dispose();
     set({ ...initialState });
+    // Leaving playback leaves no viewer open for the next session.
+    useUiStore.getState().setSchemesDialogOpen(false);
     useGameStore.setState({
       gameId: null,
       gameMode: null,

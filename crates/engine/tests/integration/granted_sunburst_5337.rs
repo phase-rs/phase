@@ -30,6 +30,7 @@
 //! - CR 608.2k: a "that spell" anaphor in a delayed trigger names the event source.
 //! - CR 616.1: replacement-effect ordering (Doubling Season interplay).
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
@@ -48,10 +49,10 @@ fn make_artifact(runner: &mut GameRunner, id: ObjectId) {
     let obj = runner.state_mut().objects.get_mut(&id).unwrap();
     obj.card_types.core_types = vec![CoreType::Artifact];
     obj.base_card_types = obj.card_types.clone();
-    obj.power = None;
-    obj.toughness = None;
-    obj.base_power = None;
-    obj.base_toughness = None;
+    obj.set_power(None);
+    obj.set_toughness(None);
+    obj.set_copiable_base_power(None);
+    obj.set_copiable_base_toughness(None);
 }
 
 /// Float `count` units of `ty` into P0's mana pool.
@@ -67,7 +68,7 @@ fn counters_of(runner: &GameRunner, id: ObjectId, ct: &CounterType) -> u32 {
         .state()
         .objects
         .get(&id)
-        .and_then(|o| o.counters.get(ct))
+        .and_then(|o| o.counters(Reader::Outside).get(ct))
         .copied()
         .unwrap_or(0)
 }
@@ -679,7 +680,7 @@ fn drive_sunburst_vs_count_writer_ordering(pick_sunburst_first: bool) -> u32 {
     );
     let o = r2.state().objects.get(&spell).unwrap();
     assert_eq!(o.zone, Zone::Battlefield, "the spell must finish entering");
-    o.counters
+    o.counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)

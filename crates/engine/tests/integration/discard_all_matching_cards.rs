@@ -32,6 +32,7 @@ use engine::types::events::GameEvent;
 use engine::types::game_state::{StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
+use engine::types::log::{LogImportance, LogSegment, LogVisibility};
 use engine::types::mana::{ManaColor, ManaCost};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -488,6 +489,54 @@ fn cabal_therapy_fenced_discard_moves_no_card_for_any_name() {
             ],
         );
     }
+}
+
+/// CR 608.2d: the card name chosen for Cabal Therapy is public, so the Timeline shows it.
+#[test]
+fn cabal_therapy_timeline_row_shows_the_named_card() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let spell = add_cabal_therapy(&mut scenario);
+    let mut runner = scenario.build();
+    with_card_names(&mut runner);
+
+    runner.cast(spell).target_player(P1).commit();
+    runner.act(GameAction::PassPriority).expect("P0 passes");
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+    let named = runner
+        .act(GameAction::ChooseOption {
+            choice: "Lightning Bolt".into(),
+        })
+        .expect("name a nonland card");
+
+    let rows: Vec<_> = named
+        .log_entries
+        .iter()
+        .filter(|entry| {
+            matches!(entry.segments.get(1), Some(LogSegment::Text(text)) if text == " names ")
+        })
+        .collect();
+    let [row] = rows.as_slice() else {
+        panic!("expected one card-naming row: {rows:?}");
+    };
+    assert_eq!(row.presentation.importance, LogImportance::Context);
+    assert_eq!(row.presentation.visibility, LogVisibility::Public);
+    assert_eq!(
+        row.segments,
+        [
+            LogSegment::PlayerName {
+                name: "Player 1".into(),
+                player_id: P0,
+            },
+            LogSegment::Text(" names ".into()),
+            LogSegment::Text("Lightning Bolt".into()),
+            LogSegment::Text(" for ".into()),
+            LogSegment::CardName {
+                name: "Cabal Therapy".into(),
+                object_id: spell,
+            },
+        ]
+    );
 }
 
 struct TherapistBoard {

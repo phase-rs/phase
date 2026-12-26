@@ -796,7 +796,7 @@ impl PassPath {
                     .pass_submission
                     .expect("the answering client is offered a pass");
                 let applied =
-                    submit_interaction_with_rejection(runner.state_mut(), submitter, submission)
+                    submit_interaction_with_rejection(runner.state_mut(), submitter, submission, 0)
                         .expect("the published pass is admitted");
                 assert_eq!(applied.action, GameAction::PassPriority);
                 assert_eq!(applied.semantic_owner, holder);

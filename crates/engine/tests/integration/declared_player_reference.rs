@@ -4,6 +4,7 @@
 //! emit the reference yet. Three players: caster P0, declared player P1, bystander P2.
 
 use engine::game::effects::stack_reach::stack_entry_node_reach;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
     AbilityDefinition, AbilityKind, ChosenGroupId, DamageSource, Effect, EffectScope,
@@ -201,13 +202,13 @@ fn run(def: AbilityDefinition, picks: &[Pick], eliminate_p1: bool, hand_cards: b
     out.poison = state.players.iter().map(|p| p.poison_counters).collect();
     out.shields = state.pending_damage_replacements.len();
     out.counters = state.objects[&creatures[0]]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0);
     out.damage = creatures
         .iter()
-        .map(|id| state.objects[id].damage_marked)
+        .map(|id| state.objects[id].damage_marked(Reader::Outside))
         .collect();
     out
 }
@@ -399,6 +400,7 @@ fn illegal_declared_player_discards_nothing() {
             selection: Default::default(),
             unless_filter: None,
             filter: None,
+            min_count: 0,
         },
         true,
     );

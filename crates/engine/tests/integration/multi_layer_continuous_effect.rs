@@ -1,6 +1,7 @@
 //! Runtime coverage for CR 613.6 affected-set retention across layers.
 
 use engine::game::layers::{evaluate_layers, flush_layers, mark_layers_entered};
+use engine::game::object_reads::Reader;
 use engine::game::perf_counters;
 use engine::game::zones::create_object;
 use engine::types::ability::{
@@ -33,10 +34,10 @@ fn make_creature(
     let object = state.objects.get_mut(&id).expect("created creature exists");
     object.card_types.core_types.push(CoreType::Creature);
     object.base_card_types = object.card_types.clone();
-    object.power = Some(power);
-    object.toughness = Some(toughness);
-    object.base_power = Some(power);
-    object.base_toughness = Some(toughness);
+    object.set_power(Some(power));
+    object.set_toughness(Some(toughness));
+    object.set_copiable_base_power(Some(power));
+    object.set_copiable_base_toughness(Some(toughness));
     object.timestamp = timestamp;
     id
 }
@@ -187,19 +188,25 @@ fn multi_layer_effect_retains_affected_set_across_type_and_set_pt_layers() {
 
     let artifact = &state.objects[&artifact];
     assert!(artifact.card_types.core_types.contains(&CoreType::Creature));
-    assert_eq!(artifact.power, Some(3));
-    assert_eq!(artifact.toughness, Some(3));
+    assert_eq!(artifact.power(Reader::Outside), Some(3));
+    assert_eq!(artifact.toughness(Reader::Outside), Some(3));
 
     let enchantment = &state.objects[&enchantment];
     assert!(enchantment
         .card_types
         .core_types
         .contains(&CoreType::Creature));
-    assert_eq!(enchantment.power, Some(5));
-    assert_eq!(enchantment.toughness, Some(5));
+    assert_eq!(enchantment.power(Reader::Outside), Some(5));
+    assert_eq!(enchantment.toughness(Reader::Outside), Some(5));
 
-    assert_eq!(state.objects[&artifact_creature].power, Some(4));
-    assert_eq!(state.objects[&artifact_creature].toughness, Some(4));
+    assert_eq!(
+        state.objects[&artifact_creature].power(Reader::Outside),
+        Some(4)
+    );
+    assert_eq!(
+        state.objects[&artifact_creature].toughness(Reader::Outside),
+        Some(4)
+    );
 }
 
 /// CR 613.6: A resolving spell or ability can create a continuous effect with
@@ -235,8 +242,8 @@ fn transient_multi_layer_effect_retains_affected_set() {
 
     let artifact = &state.objects[&artifact];
     assert!(artifact.card_types.core_types.contains(&CoreType::Creature));
-    assert_eq!(artifact.power, Some(8));
-    assert_eq!(artifact.toughness, Some(8));
+    assert_eq!(artifact.power(Reader::Outside), Some(8));
+    assert_eq!(artifact.toughness(Reader::Outside), Some(8));
 }
 
 /// CR 613.6: A static ability granted to an object generates its own
@@ -281,8 +288,8 @@ fn granted_static_multi_layer_effect_retains_affected_set() {
         .card_types
         .core_types
         .contains(&CoreType::Creature));
-    assert_eq!(recipient.power, Some(7));
-    assert_eq!(recipient.toughness, Some(7));
+    assert_eq!(recipient.power(Reader::Outside), Some(7));
+    assert_eq!(recipient.toughness(Reader::Outside), Some(7));
 }
 
 /// CR 613.1f + CR 613.6: A granted static whose first applicable part is in
@@ -297,12 +304,18 @@ fn unstarted_granted_static_is_suppressed_with_recipient_abilities() {
 
     evaluate_layers(&mut state);
 
-    assert_eq!(state.objects[&recipient].power, Some(2));
-    assert_eq!(state.objects[&recipient].toughness, Some(2));
+    assert_eq!(state.objects[&recipient].power(Reader::Outside), Some(2));
+    assert_eq!(
+        state.objects[&recipient].toughness(Reader::Outside),
+        Some(2)
+    );
 
     evaluate_layers(&mut state);
-    assert_eq!(state.objects[&recipient].power, Some(2));
-    assert_eq!(state.objects[&recipient].toughness, Some(2));
+    assert_eq!(state.objects[&recipient].power(Reader::Outside), Some(2));
+    assert_eq!(
+        state.objects[&recipient].toughness(Reader::Outside),
+        Some(2)
+    );
 }
 
 /// CR 613.1f + CR 613.6: A granted static whose first applicable part is in
@@ -318,12 +331,18 @@ fn unstarted_granted_static_is_suppressed_with_grant_host_abilities() {
 
     evaluate_layers(&mut state);
 
-    assert_eq!(state.objects[&recipient].power, Some(2));
-    assert_eq!(state.objects[&recipient].toughness, Some(2));
+    assert_eq!(state.objects[&recipient].power(Reader::Outside), Some(2));
+    assert_eq!(
+        state.objects[&recipient].toughness(Reader::Outside),
+        Some(2)
+    );
 
     evaluate_layers(&mut state);
-    assert_eq!(state.objects[&recipient].power, Some(2));
-    assert_eq!(state.objects[&recipient].toughness, Some(2));
+    assert_eq!(state.objects[&recipient].power(Reader::Outside), Some(2));
+    assert_eq!(
+        state.objects[&recipient].toughness(Reader::Outside),
+        Some(2)
+    );
 }
 
 /// CR 123.8: A P/T sticker sets a creature's power and toughness independently
@@ -353,8 +372,8 @@ fn pt_sticker_survives_remove_all_abilities() {
 
     evaluate_layers(&mut state);
 
-    assert_eq!(state.objects[&creature].power, Some(8));
-    assert_eq!(state.objects[&creature].toughness, Some(9));
+    assert_eq!(state.objects[&creature].power(Reader::Outside), Some(8));
+    assert_eq!(state.objects[&creature].toughness(Reader::Outside), Some(9));
 }
 
 /// CR 613.6: The incremental entry path uses the same retained-set semantics
@@ -385,8 +404,8 @@ fn incremental_entry_retains_multi_layer_effect_affected_set() {
         .card_types
         .core_types
         .contains(&CoreType::Creature));
-    assert_eq!(state.objects[&artifact].power, Some(4));
-    assert_eq!(state.objects[&artifact].toughness, Some(4));
+    assert_eq!(state.objects[&artifact].power(Reader::Outside), Some(4));
+    assert_eq!(state.objects[&artifact].toughness(Reader::Outside), Some(4));
 }
 
 /// CR 613.6: If a multi-layer effect starts applying before its source loses
@@ -433,6 +452,6 @@ fn started_multi_layer_effect_survives_source_ability_removal() {
     let source = &state.objects[&source];
     assert!(source.card_types.core_types.contains(&CoreType::Creature));
     assert!(source.static_definitions.is_empty());
-    assert_eq!(source.power, Some(6));
-    assert_eq!(source.toughness, Some(6));
+    assert_eq!(source.power(Reader::Outside), Some(6));
+    assert_eq!(source.toughness(Reader::Outside), Some(6));
 }

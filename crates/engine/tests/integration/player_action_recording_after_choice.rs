@@ -6,6 +6,7 @@
 //! a second recording site (e.g. accidentally also recording inside
 //! `resolve_chain_body`'s window for an event that is ALSO published there).
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::types::actions::GameAction;
 use engine::types::events::{GameEvent, PlayerActionKind};
@@ -101,7 +102,7 @@ fn contentious_plan_records_proliferate_once_after_choice() {
         .objects
         .get_mut(&creature)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Plus1Plus1, 1);
 
     runner

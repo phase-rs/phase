@@ -753,7 +753,11 @@ fn pay_to_end_group_allocator_is_replayed_with_the_effect() {
                     Some(install.clone())
                 }
                 ResolvedContinuousEffectEdit::Install(_)
-                | ResolvedContinuousEffectEdit::Retire(_) => None,
+                | ResolvedContinuousEffectEdit::Retire(_)
+                | ResolvedContinuousEffectEdit::Rewrite(_)
+                | ResolvedContinuousEffectEdit::Restriction(_)
+                | ResolvedContinuousEffectEdit::Shield(_)
+                | ResolvedContinuousEffectEdit::SingleUsePlay(_) => None,
             },
             _ => None,
         })

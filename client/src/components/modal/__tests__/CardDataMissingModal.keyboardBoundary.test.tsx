@@ -3,7 +3,7 @@ import { useState } from "react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { GameAction, GameEvent } from "../../../adapter/types.ts";
+import type { GameAction } from "../../../adapter/types.ts";
 import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import {
   ARMED_AUTO_PASS,
@@ -22,13 +22,11 @@ vi.mock("../../../game/dispatch.ts", () => ({ dispatchAction: dispatchActionMock
 // Store fixture and mocked dispatch: the real global shortcut hook beside the
 // real card-data notice under Priority. The game is already running behind it.
 describe("CardDataMissingModal global activation boundary", () => {
-  const storeDispatch = vi.fn<(action: GameAction) => Promise<GameEvent[]>>();
   let restoreEnvironment: () => void;
 
   beforeEach(() => {
     restoreEnvironment = snapshotShortcutEnvironment();
     dispatchActionMock.mockReset().mockResolvedValue(undefined);
-    storeDispatch.mockReset().mockResolvedValue([]);
   });
 
   afterEach(() => {
@@ -45,7 +43,7 @@ describe("CardDataMissingModal global activation boundary", () => {
       .withPlayers(0, 1)
       .priority(0)
       .build({ auto_pass: autoPass ? ARMED_AUTO_PASS : {} });
-    setShortcutGameState(gameState, storeDispatch);
+    setShortcutGameState(gameState);
     const onContinue = vi.fn();
     let show: () => void = () => {};
     function Host() {
@@ -83,7 +81,6 @@ describe("CardDataMissingModal global activation boundary", () => {
     expect(onContinue).toHaveBeenCalledTimes(1);
     expect(screen.getByRole("button", { name: "Outside shortcuts" })).toHaveFocus();
     expect(dispatchActionMock).not.toHaveBeenCalled();
-    expect(storeDispatch).not.toHaveBeenCalled();
   });
 
   // The notice has one control, so Tab and Shift+Tab both stay on it.
@@ -132,7 +129,7 @@ describe("CardDataMissingModal global activation boundary", () => {
   // follow the click still have the notice in front of the game.
   it("continues on a backdrop click and keeps the next Enter and Space from the game", async () => {
     const user = userEvent.setup();
-    setShortcutGameState(gameStateFactory.withPlayers(0, 1).priority(0).build(), storeDispatch);
+    setShortcutGameState(gameStateFactory.withPlayers(0, 1).priority(0).build());
     const onContinue = vi.fn();
     renderWithShortcuts(<CardDataMissingModal onContinue={onContinue} />);
     await act(() => new Promise<number>(requestAnimationFrame));
@@ -140,7 +137,6 @@ describe("CardDataMissingModal global activation boundary", () => {
     await pressActivationKeysAfterBackdropClick(user, screen.getByRole("dialog"));
 
     expect(dispatchActionMock).not.toHaveBeenCalled();
-    expect(storeDispatch).not.toHaveBeenCalled();
     expect(onContinue).toHaveBeenCalledTimes(1);
     expect(screen.getByRole("button", { name: "Close Card Data Missing" })).toHaveFocus();
   });

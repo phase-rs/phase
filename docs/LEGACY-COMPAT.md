@@ -30,26 +30,6 @@ maximum expression. A checkpoint containing a numeric Blight count resumes
 with that fixed amount. Fresh Oracle parsing supplies bounded X to newly
 created card definitions.
 
-### `LEGACY_CONSPIRE_PAYMENT_ORIGIN_2026Q4`
-
-- **Covers** saved Conspire offers and tap selections recorded under the generic `Other` payment origin. Restore recognizes the exact Conspire cost and gives it a separate payment record before the cast resumes.
-- **Added in** 0.134.0.
-- **Removal trigger** the compile-time tripwire fires after 0.148.x.
-- **Source** `crates/engine/src/game/casting_costs.rs:2812`.
-
-### `LEGACY_TAP_COUNT_X_2026Q4`
-
-- **Covers:** numeric and tagged tap counts of `u32::MAX` in activated
-  ability definitions and resolution `PayCost` effects. The owning field
-  determines whether the checkpoint or card definition reads an announced X
-  or a resolution selection. Existing numeric fixed counts still decode as
-  fixed counts through the `count` alias.
-- **Added in:** 0.135.0.
-- **Removal trigger:** the compile-time check fails after 0.149.x.
-- **Source:** `crates/phase-ast/src/types/ability.rs:22096`
-  (`_LEGACY_TAP_COUNT_X_2026Q4`). The checkpoint decoder checks the phase
-  and continuation before accepting a parked variable tap selection.
-
 ### `LEGACY_ORIGIN_DROPPED_SELF_LIBRARY_COST_2026Q4`
 
 - **Covers:** the activated-ability cost of Daniels, Temporal Agent ("{2},
@@ -79,7 +59,78 @@ created card definitions.
   (`_LEGACY_COULD_PRODUCE_MANA_TAGS_2026Q4`). Committed `.json.gz` dumps
   carry the old tags; rewrite them in place when the shim is removed.
 
+### `LEGACY_ENTERS_CAUSE_CORE_TYPES_2026Q4`
+
+- **Covers:** the entering cause of trigger doublers and ability-triggered
+  observers as it was written before it carried its entrant as one filter:
+  `{"EntersBattlefield":{"core_types":[...]}}`. `TriggerCauseWire` (the
+  `#[serde(try_from)]` deserialize mirror of `TriggerCause`) reads `[]` as
+  `entrant_filter: Typed(Permanent)`, one type `T` as `Typed(T)`, and several
+  as `Typed(AnyOf[...])`: the meaning the list had when it was saved. Restore
+  then re-applies each printed card's face from current card data
+  (`rehydrate_game_from_card_db`), so a printed Traveling Chocobo or Naban, Dean
+  of Iteration plays today's filter after restore. A copy saved in the old shape
+  keeps the old doubling (lands only, and every permanent): a token copy's
+  characteristics and a copy effect's latched copiable values are not
+  re-derived on restore. A list holding a type the old parser never wrote is
+  refused. Frozen
+  `.json.gz` saves carry the old shape; committed integration-card fixtures
+  were regenerated to `entrant_filter`.
+- **Added in:** 0.149.0.
+- **Removal trigger:** the compile-time check fails after 0.162.x. Remove the
+  legacy `core_types` arm (or the whole `TriggerCauseWire` mirror and
+  `#[serde(try_from)]`) and the tripwire, and rewrite the committed dumps in
+  place.
+- **Source:** `crates/phase-ast/src/types/statics.rs:972`
+  (`_LEGACY_ENTERS_CAUSE_CORE_TYPES_2026Q4`).
+
+### `LEGACY_ASSIGN_DAMAGE_FROM_TOUGHNESS_2026Q4`
+
+- **Covers:** the pre-typed `{"type":"AssignDamageFromToughness"}` unit tag,
+  read as `AssignDamageFrom { basis: Toughness }`; the legacy
+  `assigns_damage_from_toughness: true` object field, read as
+  `damage_assignment_basis: Some(Toughness)`. Frozen `.json.gz` saves and
+  scenarios carry the old tag/bool; committed integration-card fixtures were
+  regenerated to the typed form.
+- **Added in:** 0.147.0.
+- **Removal trigger:** the compile-time check fails after 0.161.x.
+- **Source:** `crates/phase-ast/src/types/ability.rs`
+  (`_LEGACY_ASSIGN_DAMAGE_FROM_TOUGHNESS_2026Q4`) and
+  `crates/engine/src/game/game_object.rs` (`damage_assignment_basis_serde`).
+
 ## Removed shims
+
+### `LEGACY_TAP_COUNT_X_2026Q4` — REMOVED after v0.149.0
+
+- **Covers:** numeric and tagged tap counts of `u32::MAX` in activated
+  ability definitions and resolution `PayCost` effects, read as an announced
+  X or a resolution selection according to the owning field.
+- **Added in:** 0.136.0 (first released in v0.137.0).
+- **Removed after:** 0.149.0. `normalize_legacy_tap_count`,
+  `is_legacy_tap_count_x`, their calls in `AbilityDefinition` and
+  `deserialize_pay_cost_compat`, the checkpoint check for a legacy count on a
+  saved activation, and the tripwire were deleted. A tap count of `u32::MAX`
+  now fails to decode wherever it appears. Committed fixtures were rewritten
+  in place, in either key order: a count of `4294967295` became
+  `"requirement":{"requirement":"announced_x"}` on activated costs
+  (`sprout_witherbloom_realistic_lands_4p`, `witherbloom_sprout_lumaret_simple_4p`,
+  `combo_infinite_pile_4p_offer`, `mycoloth_devour_wedge_turn20`) and
+  `"requirement":{"requirement":"resolution_x"}` on Myr Battlesphere's
+  resolution cost (`sprout_swarm_upkeep_turn20_4p`,
+  `vanquish_the_horde_manapayment_4p`).
+- **Kept:** the checkpoint check that a saved variable tap prompt sits beside
+  a payment authority that binds its count, and that every saved tap prompt
+  names its selection mode. Both refuse a shape rather than accept one, so no
+  deadline applies.
+
+### `LEGACY_CONSPIRE_PAYMENT_ORIGIN_2026Q4` — REMOVED after v0.149.0
+
+- **Covers:** saved Conspire offers and tap selections recorded under the
+  generic `Other` payment origin.
+- **Added in:** 0.135.0 (first released in v0.136.0).
+- **Removed after:** 0.149.0, whose release tripped the tripwire.
+  `restore_conspire_payment_origin`, its call in `finalize_persisted_restore`,
+  and the tripwire were deleted. No committed fixture carried the old form.
 
 ### `LEGACY_DESER_TRIGGER_CAUSE_CONTROLLED_CREATURE_2026Q4` — REMOVED after v0.141.0
 
