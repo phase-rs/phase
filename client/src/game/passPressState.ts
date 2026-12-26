@@ -21,7 +21,7 @@ export function publishPassDecision(automaticWindow: string | null, automatic = 
 
 const never = { at: -Infinity, game: -1 };
 
-export type DrawnPassWindow = { key: string; at: number; canPress?: () => boolean };
+export type DrawnPassWindow = { key: string; at: number; unlockedAt?: number; canPress?: () => boolean };
 
 /** What the pass press remembers between two presses. Apart from the rule in passPress.ts, so that it can be cleared without it. */
 export const passPresses: {

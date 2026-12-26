@@ -387,15 +387,27 @@ describe("one press passes one window", () => {
     expect(passes()).toBe(1);
   });
 
-  it("a click that a blocked page hands over seconds late counts from when it was made", () => {
-    later(3000);
-    const made = performance.now() - 2000;
+  it("An event stamped before the replacement offer is rejected on both sides of the ten-second threshold, and a genuinely fresh press works.", () => {
+    const pressStamped = (at: number) => {
+      const event = new MouseEvent("pointerdown", { bubbles: true });
+      Object.defineProperty(event, "timeStamp", { value: at });
+      fireEvent(main(), event);
+      up();
+    };
+    const made = performance.now();
+    later(1);
     commit(board(0, 1));
-    const late = new MouseEvent("pointerdown", { bubbles: true });
-    Object.defineProperty(late, "timeStamp", { value: made });
-    act(() => { main().dispatchEvent(late); });
-    up();
+
+    later(9998);
+    pressStamped(made);
     expect(passes()).toBe(0);
+
+    later(2);
+    pressStamped(made);
+    expect(passes()).toBe(0);
+
+    pressStamped(performance.now());
+    expect(passes()).toBe(1);
   });
 
   it("while a pass is on its way nothing passes, however often it is pressed", () => {
@@ -453,6 +465,38 @@ describe("one press passes one window", () => {
     act(() => useMultiplayerStore.setState({ actionPending: false }));
     up();
     expect(passes()).toBe(sends);
+  });
+
+  it("A delayed Space stamped inside the lock sends nothing; a fresh Space after unlock and a pointer press begun before the same-offer lock each send once.", async () => {
+    const lock = (actionPending: boolean) => act(() => useMultiplayerStore.setState({ actionPending }));
+    const spaceStamped = (at: number) => {
+      const event = new KeyboardEvent("keydown", { key: " ", code: "Space", bubbles: true, cancelable: true });
+      Object.defineProperty(event, "timeStamp", { value: at });
+      fireEvent(document.body, event);
+      fireEvent.keyUp(document.body, { key: " ", code: "Space" });
+    };
+
+    lock(true);
+    later(20);
+    const during = performance.now();
+    later(20);
+    lock(false);
+    later(20);
+
+    spaceStamped(during);
+    expect(passes()).toBe(0);
+    spaceStamped(performance.now());
+    expect(passes()).toBe(1);
+    await settle();
+
+    later(DOUBLE_PRESS_MS);
+    down();
+    later(20);
+    lock(true);
+    later(20);
+    lock(false);
+    up();
+    expect(passes()).toBe(2);
   });
 
   function mountPassAll(priorityPassingMode: "SkipLowUseWindows" | "FullControl" = "SkipLowUseWindows") {

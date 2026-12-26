@@ -13,6 +13,7 @@ import { isInFocusScope } from "../components/ui/FocusScope";
 import { isAnswerPending } from "../game/answerPending";
 import { actionsEqual, dispatchAction, dispatchActionRun, undoLastAction } from "../game/dispatch";
 import { passOnce, pressTime } from "../game/passPress";
+import { passPresses } from "../game/passPressState";
 import { dispatchPassTurn } from "../game/passTurnRequest";
 import { isPassWithheld } from "../viewmodel/passAdmission";
 import { getCanActForWaitingState, getPlayerId } from "./usePlayerId";
@@ -292,7 +293,10 @@ export function useKeyboardShortcuts({
             e.preventDefault();
             // Same one answer as the pass buttons: nothing is sent while the pass is withheld.
             // A held key passes once: it counts again after it has been let go.
-            if (!e.repeat && !isPassWithheld(useGameStore.getState())) passOnce(pressTime(e));
+            if (!e.repeat && !isPassWithheld(useGameStore.getState())) {
+              const began = pressTime(e);
+              if (began >= (passPresses.shown?.unlockedAt ?? -Infinity)) passOnce(began);
+            }
           }
           break;
 

@@ -942,7 +942,11 @@ export function ActionButton() {
   // The lock disables presses without redrawing the same offer.
   const offered = !sending && !mainOff && (mode === "priority-empty" || mode === "priority-stack") && !passWithheld ? windowKey : null;
   useLayoutEffect(() => {
-    if (actionBlocked && offered !== null && passPresses.shown?.key === offered) return;
+    const shown = passPresses.shown;
+    if (actionBlocked && offered !== null && shown?.key === offered) {
+      // Keep the draw time for held presses; global Space must begin after the lock.
+      return () => { shown.unlockedAt = performance.now(); };
+    }
     showPassWindow(actionBlocked ? null : offered, () => {
       const button = panelRef.current?.querySelector<HTMLButtonElement>(PASS_BUTTON_SELECTOR);
       return button != null && canPressMain(button);
