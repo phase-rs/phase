@@ -292,6 +292,7 @@ mod summer_bloom_5979;
 mod summon_esper_valigarmanda_9213;
 mod summon_leviathan_subtype_list_triggers;
 mod sun_droplet_remove_counter_infeasible_4776;
+mod sunbirds_invocation;
 mod super_adaptoid_keyword_counters;
 mod superlative_player_subject_control;
 mod support_keyword_cr_701_41a;
