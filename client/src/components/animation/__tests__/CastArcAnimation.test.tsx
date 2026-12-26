@@ -452,6 +452,24 @@ it("takes over a Classic flight mounted mid-flight once the grow tile is ready, 
   expect(shell.style.visibility).toBe("hidden");
 });
 
+it("waits for the middle when Classic takes over a hidden-hand landing in flight", () => {
+  const fake = makeGrowTile("grow");
+  fake.setPaintResult("drawn");
+  growMock.create.mockReturnValue(fake.tile);
+  const startedAtMs = 1000;
+  const { advance } = frames();
+  render(<CastArcAnimation
+    snapshot={null} mode="resolve-permanent" onComplete={vi.fn()}
+    board={growBoard({ leaveAtMs: startedAtMs, startedAtMs }, SNAPSHOT)}
+  />);
+  loadedFace();
+  advance(startedAtMs + BOARD_LAND_MS * 0.25);
+  expect(growMock.create).toHaveBeenCalledTimes(1);
+  expect(fake.paint).not.toHaveBeenCalled();
+  advance(startedAtMs + BOARD_LAND_MS * 0.6);
+  expect(fake.paint).toHaveBeenCalledTimes(1);
+});
+
 it("grows a hidden-hand Classic landing from the arrival face once the back turns away", () => {
   const fake = makeGrowTile("grow");
   fake.setPaintResult("drawn");
