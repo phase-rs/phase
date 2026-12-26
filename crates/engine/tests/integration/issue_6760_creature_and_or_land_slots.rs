@@ -473,7 +473,7 @@ fn navigation_orb_still_finds_two_basic_lands() {
 /// SHAPE: today's effect chain for cards this change must not move. Eivor,
 /// Sludge Titan (mill form) and the search cards still take a single card; that
 /// is a known gap, pinned so it only changes on purpose. The last four are
-/// counted unions and "and" lists.
+/// unions (one card or a printed count) and an "and" list.
 #[test]
 fn neighbouring_forms_keep_their_reading() {
     let parsed = parse(
