@@ -22,8 +22,9 @@
 //! Routes driven through `apply()` with printed cards: a single-step
 //! activation, a land tap (`TapLandForMana`), a mana-source activation
 //! (`ActivateManaSource`), the ability's own sacrifice answer (Ashnod's Altar),
-//! colour answer and cost-replacement order answer, and a paused triggered
-//! mana ability's prompt (Kinnan's type choice, Snowfall's optional mana).
+//! colour answer and cost-replacement order answer, a paused triggered mana
+//! ability's prompt (Kinnan's type choice, Snowfall's optional mana), and
+//! confirming the ability's own manual payment window (Cabal Coffers).
 //!
 //! Verbatim Oracle text (MTGJSON AtomicCards 5.3.0+20261223):
 //! - Phyrexian Altar: "Sacrifice a creature: Add one mana of any color."
@@ -132,10 +133,10 @@ fn db() -> &'static CardDatabase {
 }
 
 fn priority_holder(runner: &GameRunner) -> Option<PlayerId> {
-    match runner.state().waiting_for {
-        WaitingFor::Priority { player } => Some(player),
-        _ => None,
-    }
+    let WaitingFor::Priority { player } = runner.state().waiting_for else {
+        return None;
+    };
+    Some(player)
 }
 
 fn passes(runner: &GameRunner) -> BTreeSet<PlayerId> {
@@ -276,13 +277,12 @@ fn offered_mana_action(
         .flatten()
         .chain(flat.iter())
         .find(|action| {
-            let names_source = match action {
+            let names_source = matches!(
+                action,
                 GameAction::TapLandForMana { selection, .. }
-                | GameAction::ActivateManaSource { selection } => {
-                    selection.source.object_id == source
-                }
-                _ => false,
-            };
+                    | GameAction::ActivateManaSource { selection }
+                    if selection.source.object_id == source
+            );
             names_source && pick(action)
         })
         .cloned()
@@ -989,6 +989,148 @@ fn trigger_ordering_prompt_after_a_single_step_activation_keeps_restarting() {
     assert_restarted_with(&runner, P0);
     pass(&mut runner, P0);
     assert_eq!(priority_holder(&runner), Some(P1));
+}
+
+/// A four-seat window (P1, P2 and P3 pass over P1's Bolt) where P0 starts
+/// Cabal Coffers with manual payment, its {2} floating in P0's pool, beside a
+/// Swamp. `observers` are added under P2. Returns the runner at the open
+/// payment window with Coffers' id.
+fn coffers_manual_payment_board(observers: &[&'static str]) -> (GameRunner, ObjectId) {
+    let mut coffers = None;
+    let mut runner = window(4, FormatConfig::free_for_all(), |scenario, db| {
+        coffers = Some(scenario.add_real_card(P0, "Cabal Coffers", Zone::Battlefield, db));
+        scenario.add_basic_land(P0, ManaColor::Black);
+        for &name in observers {
+            scenario.add_real_card(P2, name, Zone::Battlefield, db);
+        }
+    });
+    let coffers = coffers.unwrap();
+    assert_eq!(passes(&runner), seats(&[P1, P2, P3]), "reach guard");
+    for _ in 0..2 {
+        runner.state_mut().players[P0.0 as usize]
+            .mana_pool
+            .add(ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]));
+    }
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: coffers,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Manual,
+        })
+        .expect("P0 starts Cabal Coffers with manual payment");
+    assert_waiting(
+        &runner,
+        "ManaAbilityManaPayment",
+        "Cabal Coffers' payment window is open",
+    );
+    (runner, coffers)
+}
+
+/// P0 confirms Cabal Coffers' manual payment by passing in its payment window
+/// (CR 601.2h via CR 602.2b): the {2} is paid from the pool, Coffers taps and
+/// adds {B} for its controller's one Swamp (CR 605.3a).
+fn confirm_coffers_payment(runner: &mut GameRunner, coffers: ObjectId) {
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 confirms Cabal Coffers' payment");
+    assert!(runner.state().objects[&coffers].tapped, "reach guard");
+    assert_eq!(pool_color(runner, P0, ManaType::Black), 1, "reach guard");
+    assert_eq!(pool_color(runner, P0, ManaType::Red), 0, "reach guard");
+}
+
+/// V19. CR 117.3c + CR 117.4 + CR 117.5 + CR 603.3: P0 finishes Cabal Coffers
+/// by confirming its manual payment window. P2's Manabarbs triggers on Coffers
+/// being tapped for mana; it goes on the stack and P0 — not its controller P2
+/// and not the active player P1 — receives priority with P1's, P2's and P3's
+/// passes cleared.
+#[test]
+fn manual_payment_confirmation_with_a_waiting_trigger_hands_priority_back() {
+    let (mut runner, coffers) = coffers_manual_payment_board(&["Manabarbs"]);
+    confirm_coffers_payment(&mut runner, coffers);
+
+    assert_eq!(
+        sources_above_bolt(&runner),
+        BTreeSet::from(["Manabarbs".to_string()]),
+        "reach guard: Manabarbs' trigger is on the stack above the Bolt"
+    );
+    let top = runner.state().stack.last().expect("a trigger was placed");
+    assert_eq!(top.controller, P2, "reach guard: P2 controls the trigger");
+    assert_restarted_with(&runner, P0);
+    assert_eq!(
+        bound_seats(&runner),
+        vec![P0],
+        "the activator is bound to decide"
+    );
+    pass(&mut runner, P0);
+    assert_eq!(priority_holder(&runner), Some(P1));
+}
+
+/// V19o. CR 603.3b + CR 117.4 + CR 117.5 + CR 117.3c: the same confirmation
+/// with P2's Manabarbs and Freyalise's Winds. Both trigger on Coffers becoming
+/// tapped for mana, so P2 orders its two triggers as part of putting them on
+/// the stack and the ordering prompt opens before either is on the stack. The
+/// pass sequence has restarted at that prompt; after P2's order the activator
+/// P0 — not P2 (the orderer) and not the active player P1 — holds priority.
+#[test]
+fn manual_payment_confirmation_with_an_opponents_ordering_prompt_returns_priority_to_the_activator()
+{
+    let (mut runner, coffers) = coffers_manual_payment_board(&["Manabarbs", "Freyalise's Winds"]);
+    let stack_before: Vec<_> = runner.state().stack.iter().map(|e| e.id).collect();
+    confirm_coffers_payment(&mut runner, coffers);
+
+    assert!(
+        matches!(
+            &runner.state().waiting_for,
+            WaitingFor::OrderTriggers { player, triggers } if *player == P2 && triggers.len() == 2
+        ),
+        "reach guard: P2 orders Manabarbs' and Freyalise's Winds' triggers, got {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(
+        runner
+            .state()
+            .stack
+            .iter()
+            .map(|e| e.id)
+            .collect::<Vec<_>>(),
+        stack_before,
+        "reach guard: nothing new is on the stack at the ordering prompt"
+    );
+    assert!(
+        runner.state().priority_passes.is_empty(),
+        "CR 117.4 + CR 603.3b: triggered abilities are being put on the stack, got {:?}",
+        runner.state().priority_passes
+    );
+
+    runner
+        .act(GameAction::OrderTriggers { order: vec![0, 1] })
+        .expect("P2 orders the triggers");
+    assert_eq!(
+        sources_above_bolt(&runner),
+        ["Freyalise's Winds", "Manabarbs"]
+            .into_iter()
+            .map(String::from)
+            .collect::<BTreeSet<_>>(),
+        "reach guard: both triggers are on the stack above the Bolt"
+    );
+    assert_restarted_with(&runner, P0);
+    assert_eq!(
+        bound_seats(&runner),
+        vec![P0],
+        "the activator is bound to decide"
+    );
+    pass(&mut runner, P0);
+    assert_eq!(priority_holder(&runner), Some(P1));
+}
+
+/// N12 (guard; unchanged existing behavior). The same confirmation with nothing
+/// watching: nothing is placed, P0 keeps priority and the passes stand.
+#[test]
+fn manual_payment_confirmation_without_a_trigger_keeps_the_recorded_passes() {
+    let (mut runner, coffers) = coffers_manual_payment_board(&[]);
+    confirm_coffers_payment(&mut runner, coffers);
+    assert_eq!(runner.state().stack.len(), 1, "reach guard: nothing placed");
+    assert_kept_passes(&runner, &[P1, P2, P3]);
 }
 
 /// CR 704.5a + CR 800.4a + CR 117.4: P0, the activator, has left the game; P1
