@@ -25755,6 +25755,22 @@ impl From<QuantityExpr> for SacrificeSelection {
     }
 }
 
+/// Distinguishes a rules emblem from a continuous effect carried by an engine emblem object.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EmblemCreationKind {
+    /// CR 114.2: The effect explicitly grants an emblem.
+    #[default]
+    RulesEmblem,
+    /// CR 611.2: A resolving spell or ability creates a continuous effect.
+    ContinuousEffectCarrier,
+}
+
+impl EmblemCreationKind {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, strum::IntoStaticStr)]
 #[serde(tag = "type")]
@@ -28139,6 +28155,8 @@ pub enum Effect {
     /// be removed. Per CR 114.4 their abilities (statics AND triggers)
     /// function in the command zone.
     CreateEmblem {
+        #[serde(default, skip_serializing_if = "EmblemCreationKind::is_default")]
+        kind: EmblemCreationKind,
         #[serde(default)]
         statics: Vec<StaticDefinition>,
         /// CR 113.1c + CR 114.4: Triggered abilities hosted on the emblem.

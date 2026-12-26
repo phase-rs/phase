@@ -3496,6 +3496,7 @@ mod concretizer_seams {
             "Human",
         );
         *granted_ability(&mut grant).effect = Effect::CreateEmblem {
+            kind: Default::default(),
             statics: vec![StaticDefinition::new(StaticMode::CantBlock)
                 .affected(TargetFilter::GrantingObject { bound: None })],
             triggers: vec![],

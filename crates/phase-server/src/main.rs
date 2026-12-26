@@ -62270,8 +62270,11 @@ mod eliminated_seat_grace_tests {
                 },
             )
             .await;
-        let (first_pass, state, _) = update(&mut table, activated).await;
+        let (first_pass, state, events) = update(&mut table, activated).await;
         assert_eq!(state.waiting_for, WaitingFor::Priority { player: P1 });
+        assert!(!events
+            .iter()
+            .any(|event| matches!(event, GameEvent::EmblemCreated { .. })));
         table
             .send(
                 1,

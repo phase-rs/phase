@@ -9,6 +9,7 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::{
     filter_events_for_viewer, filter_state_for_unseated_viewer, filter_state_for_viewer,
 };
+use engine::game::zones::move_to_zone;
 use engine::types::ability::{AbilityCost, Effect, EffectKind, TargetRef};
 use engine::types::card_printing::{CardPrinting, SharedPrinting};
 use engine::types::display_only::DisplayOnly;
@@ -106,7 +107,7 @@ fn wrenn_ultimate_emits_one_emblem_created() {
         } if *source_id == wrenn)
         })
         .unwrap();
-    assert!(announcement < completion);
+    assert_eq!(announcement + 1, completion);
 }
 
 fn legacy(seats: u8) -> GameScenario {
@@ -604,7 +605,7 @@ fn departed_gideon_token_supplies_display_identity_to_the_event_object() {
 }
 
 #[test]
-fn departed_gideon_uses_only_the_exact_public_observation() {
+fn departed_gideon_prefers_exact_observation_then_live_public_face() {
     let db = shared_card_db().unwrap();
     let mut scenario = legacy(2);
     let source = scenario.add_real_card(P0, "Gideon, Ally of Zendikar", Zone::Battlefield, db);
@@ -629,8 +630,8 @@ fn departed_gideon_uses_only_the_exact_public_observation() {
         StackEntryKind::ActivatedAbility { ability, .. }
             if ability.source_incarnation == Some(earlier)));
 
-    // Give the later public observation a distinct, real printing as a
-    // disclosure control. This changes display metadata only.
+    // Give the later public observation a distinct, real printing so we can
+    // tell which observation supplied the display identity.
     stamp_printing(
         runner.state_mut().objects.get_mut(&source).unwrap(),
         "pio",
@@ -642,8 +643,22 @@ fn departed_gideon_uses_only_the_exact_public_observation() {
     );
     let waiting = runner.state().clone();
 
-    for preserve_departure in [true, false] {
+    for (preserve_departure, zone, face_down) in [
+        (true, Zone::Graveyard, false),
+        (false, Zone::Graveyard, false),
+        (false, Zone::Hand, false),
+        (false, Zone::Exile, true),
+    ] {
         *runner.state_mut() = waiting.clone();
+        if zone != Zone::Graveyard {
+            move_to_zone(runner.state_mut(), source, zone, &mut Vec::new());
+        }
+        let object = runner.state_mut().objects.get_mut(&source).unwrap();
+        assert_eq!(object.zone, zone);
+        object.face_down = face_down;
+        let live_name = object.name.clone();
+        let live_ref = object.printed_ref.clone();
+        let live_printing = object.printing.get().clone();
         if !preserve_departure {
             runner.state_mut().zone_changes_this_turn.clear();
         }
@@ -657,13 +672,64 @@ fn departed_gideon_uses_only_the_exact_public_observation() {
             assert_eq!(provenance.name, "Gideon, Ally of Zendikar");
             assert_eq!(provenance.printed_ref.as_ref(), Some(&printed_ref));
             assert_eq!(provenance.printing.get(), &previous_printing);
+        } else if zone.is_public() && !face_down {
+            let provenance = provenance.expect("public face-up live observation");
+            assert_eq!(provenance.name, live_name);
+            assert_eq!(provenance.printed_ref, live_ref);
+            assert_eq!(provenance.printing.get(), &live_printing);
         } else {
             assert!(
                 provenance.is_none(),
-                "a later incarnation or broad cache cannot supply display identity"
+                "a hidden or face-down live object cannot supply display identity"
             );
         }
     }
+}
+
+#[test]
+fn sea_gate_restoration_lifts_hand_limit_without_announcing_an_emblem() {
+    let db = shared_card_db().unwrap();
+    let face = db.get_face_by_name("Sea Gate Restoration").unwrap();
+    let oracle = face.oracle_text.as_deref().unwrap();
+    let mut scenario = legacy(2);
+    scenario.at_phase(Phase::PostCombatMain);
+    // Parse the real card's Oracle text so this exercises the current parser.
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, &face.name, false, oracle)
+        .with_mana_cost(face.mana_cost.clone())
+        .id();
+    scenario.with_cards_in_hand(P0, &["Island"; 4]);
+    scenario.with_library_top(P0, &["Island"; 5]);
+    scenario.with_library_top(P1, &["Island"; 2]);
+    set_mana(
+        &mut scenario,
+        [ManaType::Colorless; 4]
+            .into_iter()
+            .chain([ManaType::Blue; 3]),
+    );
+    let mut runner = scenario.build();
+    assert!(created(&cast(&mut runner, spell)).is_empty());
+    let before = runner.state().clone();
+    let events = pass_window(&mut runner, 2);
+
+    assert!(created(&events).is_empty());
+    assert_eq!(runner.state().players[0].hand.len(), 9);
+    let ordinary_rows = resolve_log_entries(&events, &before, runner.state())
+        .into_iter()
+        .filter(|row| {
+            matches!(row.segments.as_slice(),
+                [LogSegment::CardName { object_id, .. }, LogSegment::Text(text)]
+                    if *object_id == spell && text == "'s effect resolves")
+        })
+        .count();
+    assert_eq!(
+        ordinary_rows, 2,
+        "the draw and hand-size effect each resolve"
+    );
+
+    // CR 402.2 + CR 514.1: the player keeps all nine cards through cleanup.
+    pass_to_main_phase(&mut runner, P1);
+    assert_eq!(runner.state().players[0].hand.len(), 9);
 }
 
 #[test]

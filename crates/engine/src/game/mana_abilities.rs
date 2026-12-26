@@ -8921,6 +8921,7 @@ mod tests {
             (
                 "CreateEmblem",
                 Effect::CreateEmblem {
+                    kind: Default::default(),
                     statics: vec![granting_static(draw_one())],
                     triggers: vec![],
                 },

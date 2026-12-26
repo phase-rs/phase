@@ -199,6 +199,12 @@ fn is_redundant_log_event(events: &[GameEvent], index: usize) -> bool {
                     true
                 })
         }
+        // The resolver emits the grant immediately before its completion.
+        // A continuous-effect carrier emits only the completion.
+        Some(GameEvent::EffectResolved {
+            kind: EffectKind::CreateEmblem,
+            ..
+        }) => index > 0 && matches!(events[index - 1], GameEvent::EmblemCreated { .. }),
         Some(GameEvent::AbilityActivated {
             player_id,
             source_id,
@@ -997,10 +1003,6 @@ fn should_exclude_event(event: &GameEvent) -> bool {
         // own consequences, and countering is already narrated by SpellCountered.
         GameEvent::StackResolved { outcome, .. } => !narrate_stack_failure(*outcome),
         GameEvent::StackPushed { .. } | GameEvent::AbilityTriggered { .. } => true,
-        GameEvent::EffectResolved {
-            kind: EffectKind::CreateEmblem,
-            ..
-        } => true,
         // CR 733.1: a cancelled cast is not narrated; its undo has no log line.
         GameEvent::SpellCastCancelled { .. } => true,
         // ReplacementApplied is engine bookkeeping. The resulting life,

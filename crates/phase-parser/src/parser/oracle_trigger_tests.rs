@@ -9686,7 +9686,10 @@ fn walker_short_counter_ajani_resolute() {
     );
     assert!(!has_unimplemented(token_execute));
 
-    let Effect::CreateEmblem { statics, triggers } = minus_ten.effect.as_ref() else {
+    let Effect::CreateEmblem {
+        statics, triggers, ..
+    } = minus_ten.effect.as_ref()
+    else {
         panic!("expected an emblem, got {:?}", minus_ten.effect);
     };
     assert!(triggers.is_empty());
@@ -26954,7 +26957,9 @@ fn trigger_as_transforms_into_self_grants_emblem() {
 
     let execute = t.execute.as_deref().expect("Super Nova execute body");
     match execute.effect.as_ref() {
-        Effect::CreateEmblem { statics, triggers } => {
+        Effect::CreateEmblem {
+            statics, triggers, ..
+        } => {
             assert!(statics.is_empty(), "got {statics:?}");
             assert_eq!(triggers.len(), 1, "got {triggers:?}");
             let granted = &triggers[0];

@@ -1,8 +1,8 @@
-use crate::game::game_object::{EmblemSource, LinkedAbilitySource};
+use crate::game::game_object::{EmblemSource, GameObject, LinkedAbilitySource};
 use crate::game::zones::create_object;
 use crate::types::ability::{
-    AbilityDefinition, AbilityProvenance, Effect, EffectError, EffectKind, ResolvedAbility,
-    StaticDefinition, TriggerDefinition,
+    AbilityDefinition, AbilityProvenance, Effect, EffectError, EffectKind, EmblemCreationKind,
+    ResolvedAbility, StaticDefinition, TriggerDefinition,
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
@@ -98,8 +98,8 @@ fn emblem_link_binding(
     })
 }
 
-/// CR 400.2 + CR 400.7: take the exact source's display fields together
-/// from a public, face-up observation.
+/// CR 400.2 + CR 400.7: prefer an exact, public face-up observation of the
+/// source. If none qualifies, use the current public face for display only.
 fn emblem_display_source(state: &GameState, ability: &ResolvedAbility) -> Option<EmblemSource> {
     let bound = ability
         .trigger_source
@@ -109,22 +109,27 @@ fn emblem_display_source(state: &GameState, ability: &ResolvedAbility) -> Option
     // stamp may describe a later incarnation if the source moved in between.
     let identity = bound
         .map(|source| source.identity.reference)
-        .or_else(|| ability.source_ref(state))?;
+        .or_else(|| ability.source_ref(state));
+    let live = state
+        .objects
+        .get(&ability.source_id)
+        .filter(|source| source.zone.is_public() && !source.face_down);
+    let display_live = |source: &GameObject| EmblemSource {
+        name: source.name.clone(),
+        printed_ref: source.printed_ref.clone(),
+        printing: source.printing.clone(),
+    };
 
-    if let Some(source) = state.objects.get(&identity.object_id).filter(|source| {
-        source.incarnation == identity.incarnation
-            && source.zone.is_public()
-            && !source.face_down
+    if let Some(source) = live.filter(|source| {
+        identity.is_some_and(|identity| source.incarnation == identity.incarnation)
             && bound.is_none_or(|bound| source.zone == bound.identity.expected_zone)
     }) {
-        return Some(EmblemSource {
-            name: source.name.clone(),
-            printed_ref: source.printed_ref.clone(),
-            printing: source.printing.clone(),
-        });
+        return Some(display_live(source));
     }
 
-    let departure = exact_battlefield_departure_row(state, identity).and_then(|row| {
+    let departure_row =
+        identity.and_then(|identity| exact_battlefield_departure_row(state, identity));
+    let departure = departure_row.and_then(|row| {
         if row.departed_face_down() {
             return None;
         }
@@ -134,15 +139,19 @@ fn emblem_display_source(state: &GameState, ability: &ResolvedAbility) -> Option
             | BattlefieldDepartureSourceContext::Malformed => None,
         }
     });
-    let source = departure
+    if let Some(source) = departure
         .into_iter()
         .chain(bound)
-        .find(|source| source.identity.expected_zone.is_public() && !source.face_down)?;
-    Some(EmblemSource {
-        name: source.lki.name.clone(),
-        printed_ref: source.printed_ref.clone(),
-        printing: source.printing.clone(),
-    })
+        .find(|source| source.identity.expected_zone.is_public() && !source.face_down)
+    {
+        return Some(EmblemSource {
+            name: source.lki.name.clone(),
+            printed_ref: source.printed_ref.clone(),
+            printing: source.printing.clone(),
+        });
+    }
+
+    live.map(display_live)
 }
 
 /// CR 114.1 + CR 114.4: Create an emblem in the command zone with the given
@@ -154,8 +163,12 @@ pub fn resolve(
     ability: &ResolvedAbility,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
-    let (statics, triggers) = match &ability.effect {
-        Effect::CreateEmblem { statics, triggers } => (statics, triggers),
+    let (kind, statics, triggers) = match &ability.effect {
+        Effect::CreateEmblem {
+            kind,
+            statics,
+            triggers,
+        } => (kind, statics, triggers),
         _ => return Err(EffectError::MissingParam("CreateEmblem".into())),
     };
 
@@ -181,10 +194,13 @@ pub fn resolve(
     emblem.emblem_source = emblem_source;
     emblem.linked_ability_source = linked_ability_source;
 
-    events.push(GameEvent::EmblemCreated {
-        player_id: emblem.owner,
-        object_id: emblem_id,
-    });
+    // CR 114.2: only a rules emblem has an emblem grant to announce.
+    if *kind == EmblemCreationKind::RulesEmblem {
+        events.push(GameEvent::EmblemCreated {
+            player_id: emblem.owner,
+            object_id: emblem_id,
+        });
+    }
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::from(&ability.effect),
         source_id: ability.source_id,
@@ -258,6 +274,7 @@ mod tests {
         )));
         let ability = ResolvedAbility::new(
             Effect::CreateEmblem {
+                kind: Default::default(),
                 statics: vec![graveyard_play],
                 triggers: Vec::new(),
             },
@@ -281,6 +298,7 @@ mod tests {
         let mut state = GameState::new_two_player(42);
         let ability = ResolvedAbility::new(
             Effect::CreateEmblem {
+                kind: Default::default(),
                 statics: vec![ninja_pump_static()],
                 triggers: Vec::new(),
             },
@@ -327,6 +345,7 @@ mod tests {
 
         let ability = ResolvedAbility::new(
             Effect::CreateEmblem {
+                kind: Default::default(),
                 statics: vec![ninja_pump_static()],
                 triggers: Vec::new(),
             },
@@ -355,6 +374,7 @@ mod tests {
         state.layers_dirty = crate::types::game_state::LayersDirty::Clean;
         let ability = ResolvedAbility::new(
             Effect::CreateEmblem {
+                kind: Default::default(),
                 statics: vec![ninja_pump_static()],
                 triggers: Vec::new(),
             },
@@ -373,6 +393,7 @@ mod tests {
     fn create_test_emblem(state: &mut GameState) -> ObjectId {
         let ability = ResolvedAbility::new(
             Effect::CreateEmblem {
+                kind: Default::default(),
                 statics: vec![ninja_pump_static()],
                 triggers: Vec::new(),
             },
@@ -495,6 +516,7 @@ mod tests {
             .trigger_zones(vec![Zone::Command]);
         let ability = ResolvedAbility::new(
             Effect::CreateEmblem {
+                kind: Default::default(),
                 statics: Vec::new(),
                 triggers: vec![trig.clone()],
             },
@@ -547,6 +569,7 @@ mod tests {
         let mut state = GameState::new_two_player(42);
         let ability = ResolvedAbility::new(
             Effect::CreateEmblem {
+                kind: Default::default(),
                 statics: vec![static_def],
                 triggers: Vec::new(),
             },
@@ -616,6 +639,7 @@ mod tests {
         state.objects.get_mut(&source_id).unwrap().incarnation = 3;
         let mut ability = ResolvedAbility::new(
             Effect::CreateEmblem {
+                kind: Default::default(),
                 statics: vec![ninja_pump_static()],
                 triggers: Vec::new(),
             },
@@ -670,6 +694,7 @@ mod tests {
             );
             let ability = ResolvedAbility::new(
                 Effect::CreateEmblem {
+                    kind: Default::default(),
                     statics: vec![ninja_pump_static()],
                     triggers: Vec::new(),
                 },
@@ -785,6 +810,7 @@ mod tests {
         );
         let ability = ResolvedAbility::new(
             Effect::CreateEmblem {
+                kind: Default::default(),
                 statics: vec![ninja_pump_static()],
                 triggers: Vec::new(),
             },
