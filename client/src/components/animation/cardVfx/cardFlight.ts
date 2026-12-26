@@ -488,8 +488,7 @@ class CardFlightEffect implements CardFlight {
   /** `undefined` before preparation; `null` when the card does not grow. */
   private grow: GrowTile | null | undefined;
   private readonly stopGrowWatch: (() => void) | undefined;
-  /** The first frame that found the grow tile still loading. */
-  private growLookedMs: number | undefined;
+  private growWaitUntilMs: number | undefined;
   /** The flight time of the last frame the grow picture drew; negative while it is hidden. */
   private growPaintedT = -1;
   /** The last board frame, for finishing the landing from a lost context. */
@@ -676,11 +675,15 @@ class CardFlightEffect implements CardFlight {
   }
 
   private readyToDepart(now: number, due: number): boolean {
-    const group = this.params.board?.growMember?.decide(now);
+    const { board } = this.params;
+    const group = board?.growMember?.decide(now);
     const state = group ?? this.startGrow()?.poll() ?? "today";
     if (state === "wait") {
-      this.growLookedMs ??= now;
-      if (group || now < growWaitEndMs(due, this.growLookedMs)) return false;
+      if (group) return false;
+      const deadline = board?.timing
+        ? (board.timing.growWaitUntilMs ??= growWaitEndMs(due, now))
+        : (this.growWaitUntilMs ??= growWaitEndMs(due, now));
+      if (now < deadline) return false;
     }
     if (state !== "grow") this.dropGrow();
     return true;

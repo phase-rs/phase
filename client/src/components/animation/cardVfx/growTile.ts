@@ -138,7 +138,7 @@ const loaded = (img: HTMLImageElement) => img.complete && img.naturalWidth > 0;
 
 interface Picture {
   preparePaint(pose: GrowPaint): () => GrowPaintResult;
-  stale(): boolean;
+  stale(phase?: "prepared"): boolean;
   remove(): void;
 }
 
@@ -321,9 +321,9 @@ function buildPicture(
     }
     return dim;
   };
-  // Tile mutations run the stale checks unless only the foil clock advanced,
-  // and rebuild the full copy once the flight lands, except for the tile's own
-  // inline style (its tap fade and turn, which the copy overrides).
+  // Tile mutations invalidate a prepared picture, or refresh the full copy at
+  // landing once the flight is underway. The foil clock and the tile's own
+  // inline tap fade and turn do not require a new copy.
   let dirty = false;
   let changed = false;
   let copyAttempt = 0;
@@ -360,9 +360,9 @@ function buildPicture(
     if (w > 0 && h > 0 && Math.abs(w / h / (W / H) - 1) > 0.01) return true;
     return false;
   };
-  const stale = () => {
+  const stale = (phase?: "prepared") => {
     markDirty(observer.takeRecords());
-    return staleNow();
+    return (phase === "prepared" && changed) || staleNow();
   };
 
   const tilePart = (holder: HTMLElement | null, placed: (Placed & { opacity: number }) | null) => {
@@ -517,7 +517,7 @@ export function createGrowTile(
 
   const poll = (phase?: "prepare" | "build"): GrowReadiness => {
     if (refused) return "today";
-    if (picture && prepared && phase !== "prepare" && picture.stale()) remove();
+    if (picture && prepared && picture.stale("prepared")) remove();
     if (picture) return decoded ? "grow" : "wait";
     if (face.src !== url) return refuse();
     const verdict = growVerdict(id, url);

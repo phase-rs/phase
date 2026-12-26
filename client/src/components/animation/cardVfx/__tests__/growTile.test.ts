@@ -365,6 +365,35 @@ describe("createGrowTile", () => {
     grow.dispose();
   });
 
+  it.each([true, false])("rebuilds a resting picture when the tile changes (attachment added: %s)", async (added) => {
+    placeCard();
+    const { tile, name, pt } = makeTile();
+    const attachment = document.createElement("span");
+    attachment.dataset.attachment = "";
+    if (!added) tile.append(attachment);
+    const grow = createGrowTile(X, makeFace())!;
+    expect(grow.poll("prepare")).toBe("wait");
+    flushAnimationFrame();
+    await settle();
+    expect(grow.poll("prepare")).toBe("grow");
+
+    if (added) tile.append(attachment);
+    else attachment.remove();
+    name.textContent = "Updated label";
+    pt.textContent = "2/2";
+
+    expect(grow.poll()).toBe("wait");
+    expect(overlay()).toBeNull();
+    flushAnimationFrame();
+    await settle();
+    expect(grow.poll()).toBe("grow");
+    expect(grow.paint(growPose())).toBe("drawn");
+    expect(overlay()?.querySelector('[data-card-label="name"]')?.textContent).toBe("Updated label");
+    expect(overlay()?.querySelector("[data-permanent-pt]")?.textContent).toBe("2/2");
+    expect(Boolean(overlay()?.querySelector("[data-attachment]"))).toBe(added);
+    grow.dispose();
+  });
+
   it("builds one waiting picture per frame and releases both queued and unused pictures", async () => {
     const objects = Array.from({ length: 3 }, (_, index) => card({ id: X + index }));
     placeCard();

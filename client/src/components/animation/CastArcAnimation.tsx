@@ -107,7 +107,7 @@ export function CastArcAnimation({
       && usePreferencesStore.getState().battlefieldCardDisplay === "art_crop"
       && (board.endFace !== null || snapshot !== null);
     let dueAt: number | null = null;
-    let holdFrom: number | null = null;
+    let growWaitUntil = board.timing?.growWaitUntilMs;
     let heldForGrow = false;
     let lastDestination: CardPose | null = null;
     // Settled at the first paint the grow picture could take: a picture that
@@ -199,7 +199,7 @@ export function CastArcAnimation({
         if (waiting) {
           // Hold at the origin only before the first destination is painted.
           began = undefined;
-          if (holdFrom === null) dueAt = null;
+          if (!heldForGrow) dueAt = null;
           prepareGrow();
           return prepareRest(now);
         }
@@ -219,7 +219,6 @@ export function CastArcAnimation({
         if (mode === "resolve-permanent" && !startsMidFlight) {
           group = growMember?.decide(now);
           if (group === "wait") {
-            holdFrom ??= now;
             heldForGrow = true;
             return prepareRest(now);
           }
@@ -227,9 +226,12 @@ export function CastArcAnimation({
             const tile = mayGrow ? growTileFor() : null;
             departureState = tile?.poll() ?? (mayGrow && growRef.current !== null ? "wait" : "today");
             if (departureState === "wait") {
-              holdFrom ??= now;
               heldForGrow = true;
-              if (now < growWaitEndMs(due, holdFrom)) return prepareRest(now);
+              if (growWaitUntil === undefined) {
+                growWaitUntil = growWaitEndMs(due, now);
+                if (board.timing) board.timing.growWaitUntilMs = growWaitUntil;
+              }
+              if (now < growWaitUntil) return prepareRest(now);
             }
             discardGrow = departureState !== "grow";
           }

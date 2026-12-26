@@ -1054,6 +1054,30 @@ describe("CardVfxLayer present contract", () => {
     for (const { classic } of cards) expect(classic).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps the ordinary face timeout in full-card mode even with a grow departure member", async () => {
+    const { battlefieldCardDisplay } = usePreferencesStore.getState();
+    usePreferencesStore.setState({ battlefieldCardDisplay: "full_card" });
+    try {
+      const { present } = await readyLayer();
+      const due = performance.now();
+      const image = face(X);
+      const { flight } = committedBoard(spec(X, RESOLVE, { startFace: image, endFace: image }), "resolve-permanent");
+      const growMember = new GrowDeparture(due).join(flight.board.signal);
+      const classic = present({ ...flight, pace: 2, board: { ...flight.board, timing: { leaveAtMs: due }, growMember } });
+
+      await advance(149);
+      expect(faceLoader()).not.toBeNull();
+      expect(classic).not.toHaveBeenCalled();
+
+      await advance(1);
+      expect(faceLoader()).toBeNull();
+      expect(classic).toHaveBeenCalledTimes(1);
+      expect(growMember.choice()).toBeUndefined();
+    } finally {
+      usePreferencesStore.setState({ battlefieldCardDisplay });
+    }
+  });
+
   it("continues an unfinished board flight in Classic on context loss with the same absolute timing", async () => {
     const { present, ref } = await readyLayer();
     const { flight, complete } = committedBoard(spec(X, CAST), "cast");

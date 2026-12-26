@@ -716,6 +716,27 @@ it("uses the pending face deadline when Classic takes over a lone survivor", () 
   expect(fake.paint).not.toHaveBeenCalled();
 });
 
+it("keeps the first solo grow deadline when Classic takes over a decoded WebGL flight", () => {
+  const due = 1000;
+  const growWaitUntilMs = due + GROW_READY_MAX_MS;
+  const { signal } = new AbortController();
+  const growMember = new GrowDeparture(due).join(signal);
+  const fake = makeGrowTile("wait");
+  growMock.create.mockReturnValue(fake.tile);
+  const { advance } = frames();
+  render(<CastArcAnimation
+    snapshot={SNAPSHOT} mode="resolve-permanent" onComplete={vi.fn()}
+    board={{ ...growBoard({ leaveAtMs: due, growWaitUntilMs }), signal, growMember }}
+  />);
+  loadedFace();
+
+  advance(growWaitUntilMs - 16);
+  expect(fake.dispose).not.toHaveBeenCalled();
+  advance(growWaitUntilMs);
+  expect(fake.dispose).toHaveBeenCalledTimes(1);
+  expect(fake.paint).not.toHaveBeenCalled();
+});
+
 it("holds at the origin for a waiting grow tile and gives up after GROW_READY_MAX_MS", () => {
   const fake = makeGrowTile("wait");
   growMock.create.mockReturnValue(fake.tile);

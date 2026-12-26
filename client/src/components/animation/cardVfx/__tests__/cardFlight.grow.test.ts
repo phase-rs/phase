@@ -2,7 +2,7 @@ import { Scene, Texture } from "three";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import type { ObjectId } from "../../../../adapter/types.ts";
-import { BOARD_LAND_MS, BOARD_LAND_PRESS_MS } from "../../../../animation/boardMotion.ts";
+import { BOARD_LAND_MS, BOARD_LAND_PRESS_MS, type BoardFlightTiming } from "../../../../animation/boardMotion.ts";
 import { GrowDeparture } from "../../../../animation/growDeparture.ts";
 import { GROW_LATE_LOOK_MS, GROW_READY_MAX_MS, TEXT_GONE_AT } from "../../../../animation/growMotion.ts";
 import { CARD_ASPECT } from "../../../../constants/ui.ts";
@@ -434,6 +434,29 @@ it("hands to Classic on context loss before the grow picture fades the text", ()
   expect(onContextLost).toHaveBeenCalledTimes(1);
   expect(fake.finish).not.toHaveBeenCalled();
   expect(harness.releases).toEqual([]);
+});
+
+it("hands the original solo grow deadline to Classic on context loss while resting", () => {
+  const fake = setupGrow("wait");
+  const due = 1000;
+  const timing: BoardFlightTiming = { leaveAtMs: due };
+  const board = boardFor("resolve-permanent");
+  const growMember = new GrowDeparture(due).join(board.signal);
+  const onContextLost = vi.fn(() => timing.growWaitUntilMs);
+  const harness = flyGrow({ board: { ...board, timing, growMember }, onContextLost });
+  Object.defineProperty(harness.faceImage, "complete", { value: true });
+  Object.defineProperty(harness.faceImage, "naturalWidth", { value: 100 });
+  harness.frame(due - 16);
+  expect(fake.poll).toHaveBeenCalledWith("prepare");
+  expect(timing.growWaitUntilMs).toBeUndefined();
+
+  harness.frame(due + GROW_READY_MAX_MS);
+  harness.frame(due + GROW_READY_MAX_MS + 16);
+  harness.flight.contextLost();
+
+  expect(onContextLost).toHaveReturnedWith(due + GROW_READY_MAX_MS + GROW_LATE_LOOK_MS);
+  expect(timing.startedAtMs).toBeUndefined();
+  expect(fake.paint).not.toHaveBeenCalled();
 });
 
 it("finishes the landing on context loss once the grow picture has faded the text", () => {
