@@ -10201,6 +10201,7 @@ pub(crate) fn drain_pending_cost_move_resume(
                     Some(
                         PendingCostMoveResume::Cast {
                             completion: PendingCostMoveCompletion::FinalizeDelvedCast { .. }
+                                | PendingCostMoveCompletion::FinalizeDeferredExileCast { .. }
                                 | PendingCostMoveCompletion::FinishPending,
                             ..
                         } | PendingCostMoveResume::ManaAbilityPayment { .. }
@@ -17150,6 +17151,10 @@ fn apply_non_priority_pass_action(
                     }
                     _ => None,
                 };
+                casting_costs::spell_selection_keeps_companions_payable(
+                    casting_costs::SpellSelectionCheck::new(state, *player, kind, pending_cast)?,
+                    &chosen,
+                )?;
                 match kind {
                     PayCostKind::Discard => engine_casting::handle_discard_for_cost(
                         state,
@@ -17202,7 +17207,7 @@ fn apply_non_priority_pass_action(
                         *count,
                         choices,
                         &chosen,
-                        paid_cost.as_ref().map(|payment| payment.cost),
+                        paid_cost,
                         &mut events,
                     )?,
                     // CR 601.2h + CR 701.13: Exile a battlefield permanent the player
