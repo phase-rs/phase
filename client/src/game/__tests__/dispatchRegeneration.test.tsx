@@ -18,6 +18,7 @@ import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { buildEngineAdapterMock, mockLocalPosition } from "../../test/factories/engineAdapterFactory.ts";
 import { buildGameObject, buildObjectMap } from "../../test/factories/gameObjectFactory.ts";
 import { buildGameState, buildLegalActionsResult } from "../../test/factories/gameStateFactory.ts";
+import { groupByName } from "../../viewmodel/battlefieldProps.ts";
 import { abandonPendingDispatches, dispatchAction, dispatchActionWithOutcome, processRemoteUpdate, type DispatchOutcome } from "../dispatch.ts";
 
 const motion = vi.hoisted(() => ({ reduced: false }));
@@ -394,18 +395,26 @@ describe("regeneration ring after a committed batch", () => {
 
   it("lets the valid cue draw when the first ring's pile member changes incarnation", async () => {
     vi.spyOn(director, "play").mockResolvedValue(undefined);
-    // An existing token copy of River Boa shares the collapsed surface with the original.
-    const copy = { ...permanent(BOA, true), id: BEAR, is_token: true };
-    const pre = { ...board(true, BOA, BEAR), objects: buildObjectMap(permanent(BOA, true), copy) };
+    const otherBoaId = 102;
+    const boa = { ...permanent(BOA, true), has_summoning_sickness: true };
+    const otherBoa = { ...boa, id: otherBoaId, card_id: otherBoaId };
+    // The first Boa returns tapped, so both Boas still share the same collapsed surface.
+    const returnedBoa = { ...boa, incarnation: 2 };
+    const pre = { ...board(true, otherBoaId, BOA), objects: buildObjectMap(otherBoa, boa) };
+    const post = { ...pre, objects: buildObjectMap(otherBoa, returnedBoa) };
+    for (const state of [pre, post]) {
+      const members = state.battlefield.map((id) => state.objects[id]);
+      const groups = groupByName(members, undefined, undefined, state.derived?.counter_display, false);
+      expect(groups.map((group) => group.ids)).toEqual([[otherBoaId, BOA]]);
+    }
     useGameStore.setState({ gameState: pre, waitingFor: pre.waiting_for });
-    mountCard(BEAR).card.setAttribute("data-grouped-ids", `${BOA} ${BEAR}`);
+    mountCard(otherBoaId).card.setAttribute("data-grouped-ids", pre.battlefield.join(" "));
     render(<AnimationOverlay containerRef={containerRef} />);
-    await deliver(pre, [REGENERATED(BOA), REGENERATED(BEAR)]);
+    await deliver(pre, [REGENERATED(BOA), REGENERATED(otherBoaId)]);
     await advanceFrames(64);
     expect(rings()).toHaveLength(1);
     const originalRing = rings()[0];
 
-    const post = { ...pre, objects: buildObjectMap({ ...permanent(BOA, false), incarnation: 2 }, copy) };
     await deliver(post, [leave, returnToBoard]);
     await advanceFrames(64);
     expect(rings()).toHaveLength(1);
@@ -434,7 +443,8 @@ describe("regeneration ring after a committed batch", () => {
 
   it("retains regeneration in history without starting a cue for merged catch-up", async () => {
     const pre = board(false, BOA);
-    const post = { ...pre, objects: buildObjectMap({ ...permanent(BOA, false), incarnation: 2 }) };
+    const post = board(true, BOA);
+    const regenerated = REGENERATED(BOA);
     useGameStore.setState({ gameState: pre, waitingFor: pre.waiting_for });
     const commit = vi.spyOn(useGameStore.getState(), "commitEngineSnapshot");
     const heard = vi.fn();
@@ -444,12 +454,12 @@ describe("regeneration ring after a committed batch", () => {
     }, events, []);
     try {
       const calls = Array.from({ length: 5 }, () => queue(pre, [{ type: "LifeChanged", data: { player_id: 1, amount: -1 } }]));
-      calls.push(queue(board(true, BOA), [REGENERATED(BOA)]), queue(post, [leave, returnToBoard]));
+      calls.push(queue(post, [regenerated]));
       await vi.runAllTimersAsync();
       await Promise.all(calls);
       expect(commit).toHaveBeenCalledTimes(5);
       expect(useGameStore.getState().gameState).toBe(post);
-      expect(useGameStore.getState().eventHistory).toContainEqual(REGENERATED(BOA));
+      expect(useGameStore.getState().eventHistory).toContainEqual(regenerated);
       expect(heard).not.toHaveBeenCalled();
     } finally {
       unsubscribe();
