@@ -3,14 +3,17 @@ import { useLayoutEffect, useRef, useState } from "react";
 import type { ObjectId } from "../../adapter/types.ts";
 import { subscribeDrawMotion } from "../../animation/cardFlightTiming.ts";
 import {
+  applyOverhang,
   animateTileParts,
   cloneTileCopy,
   copyTileFace,
+  dropOverhangHits,
   faceKey,
   findTurnTile,
   fitMarkers,
   giveDepth,
   liftTileParts,
+  measureOverhang,
   mirrorTilePaint,
   occurrenceKey,
   RING_ATTRIBUTE,
@@ -22,6 +25,7 @@ import {
   transformsInView,
   turningObjects,
   turnTiming,
+  type Overhang,
   type TilePictureRequest,
   type TurningObject,
 } from "../../animation/cardTurn.ts";
@@ -50,6 +54,9 @@ interface Turn extends TurningObject, TileHolder {
   batch: ReadonlySet<string>;
   /** Paints the tile's glow and outline while its parts move. */
   ring?: HTMLElement;
+  /** The marks sticking out of the old face, which is what is seen until the turn is edge-on, and of the new. */
+  oldHits: Overhang | null;
+  newHits?: Overhang | null;
   /** The picture wait is over and the tile's parts are moving. */
   moving: boolean;
   frame?: number;
@@ -98,6 +105,20 @@ export function CardTurnLayer() {
       return kept.length === current.length ? current : kept;
     });
 
+    /** Only a waiting turn is covered, so the old face's marks are the ones seen. */
+    const cover = (turn: Turn, tile: HTMLElement): boolean => {
+      if (!coverTile(turn, tile)) return false;
+      applyOverhang(tile, turn.oldHits);
+      return true;
+    };
+    const disown = (turn: Turn) => {
+      if (turn.tile && holdsTile(turn)) {
+        turn.tile.removeAttribute(RING_ATTRIBUTE);
+        dropOverhangHits(turn.tile);
+      }
+      disownTile(turn);
+    };
+
     /** Ends a turn, finished or not: the tile shows the current card. */
     const release = (turn: Turn) => {
       if (turns.get(turn.id) !== turn) return;
@@ -105,8 +126,7 @@ export function CardTurnLayer() {
       if (turn.frame !== undefined) cancelAnimationFrame(turn.frame);
       for (const animation of turn.animations) animation.cancel();
       turn.ring?.remove();
-      if (holdsTile(turn)) turn.tile!.removeAttribute(RING_ATTRIBUTE);
-      disownTile(turn);
+      disown(turn);
     };
     const releaseAll = () => {
       for (const turn of [...turns.values()]) release(turn);
@@ -122,8 +142,8 @@ export function CardTurnLayer() {
       if (tile && tileMembers(tile).every((member) => turn.batch.has(member))) {
         if (tile === turn.tile) return true;
         if (!turn.moving) {
-          disownTile(turn);
-          if (coverTile(turn, tile)) return true;
+          disown(turn);
+          if (cover(turn, tile)) return true;
         }
       }
       release(turn);
@@ -141,12 +161,15 @@ export function CardTurnLayer() {
         duration: turn.timing.openMs, easing: OPEN_EASING,
       });
       for (const animation of closing) animation.cancel();
+      applyOverhang(tile, turn.newHits ?? null);
       turn.animations.push(...opening);
       whenEnded(opening, () => release(turn));
     };
     const close = (turn: Turn, tile: HTMLElement) => {
       const { closeMs, openMs } = turn.timing;
       turn.moving = true;
+      // Measured before any part turns. The old face's click area stays until the new face comes round.
+      turn.newHits = measureOverhang(tile);
       // Before the parts are animated, so the ring is one of them.
       turn.ring = ringTile(tile);
       const closing = animateTileParts(tile, "rotate", ["y 0deg", "y 90deg"], {
@@ -195,7 +218,7 @@ export function CardTurnLayer() {
       }
       for (const [tile, turn] of placed) {
         // An attached card stands still in its host's turn, so it has its own here.
-        if (coverTile(turn, tile)) watch(turn);
+        if (cover(turn, tile)) watch(turn);
         else release(turn);
       }
     };
@@ -252,9 +275,11 @@ export function CardTurnLayer() {
         if (again.has(object.id) || !tile || covered.has(tile) || tile.classList.contains("invisible")) continue;
         const copy = copies.get(tile) ?? copyTileFace(tile);
         copies.set(tile, copy);
+        // Read before React repaints the tile with the new face.
+        const oldHits = measureOverhang(tile);
         const turn: Turn = {
           ...object, copy, face: faceKey(next.gameState.objects[object.id]),
-          timing, batch, tile: null, moving: false, animations: [], end: () => release(turn),
+          timing, batch, tile: null, moving: false, animations: [], oldHits, end: () => release(turn),
         };
         turns.set(object.id, turn);
       }

@@ -578,6 +578,7 @@ describe("MeldForgeAnimation handoff", () => {
     expect(lookedUp()).toEqual(new Set([GISELA, BRUNA, RESULT]));
   });
 
+  // Face-down cards as meld inputs/result are a state the game cannot produce; kept only to prove no name is looked up.
   it("loads nothing of a face-down card ahead of the forge", () => {
     seedPair({ face_down: true });
     vi.mocked(useCardImage).mockClear();
