@@ -37634,6 +37634,17 @@ fn resolution_payment_transaction_wire_version() -> u32 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GameEnd {
     pub winner: Option<PlayerId>,
+    pub cause: GameEndCause,
+}
+
+/// What ended the game.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GameEndCause {
+    /// CR 104.2 + CR 104.3 + CR 104.4a: the game's own win, loss and draw conditions.
+    Rules,
+    /// CR 104.4b + CR 732.4: a loop of mandatory actions the engine declared a draw; CR 732.2a +
+    /// CR 704.5a: or one it ended for the winner its repetitions decide.
+    MandatoryLoop,
 }
 
 /// Serde skip predicate for `GameState::stack_bound_reveals`: an empty lease

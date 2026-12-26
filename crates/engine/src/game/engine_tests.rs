@@ -14246,7 +14246,10 @@ fn a_finished_match_retires_the_payment_before_the_transition() {
     let mut state = GameState::new_two_player(7);
     state.match_config.match_type = MatchType::Bo3;
     state.waiting_for = WaitingFor::GameOver { winner: Some(P0) };
-    state.game_end = Some(GameEnd { winner: Some(P0) });
+    state.game_end = Some(GameEnd {
+        winner: Some(P0),
+        cause: crate::types::game_state::GameEndCause::Rules,
+    });
     state.payment_transaction = Some(Box::new(ResolutionPaymentTransaction {
         wire_version: 1,
         owner: P0,

@@ -42,8 +42,8 @@ use engine::types::actions::{GameAction, PriorityYieldOp, ReplacementAutoChoice}
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
-    ActionResult, AutoMayChoice, AutoPassRequest, CastPaymentMode, GameEnd, GameRng, GameState,
-    LoopDecision, LoopDetectionMode, MayTriggerAutoChoiceScope, PersistedGameState,
+    ActionResult, AutoMayChoice, AutoPassRequest, CastPaymentMode, GameEnd, GameEndCause, GameRng,
+    GameState, LoopDecision, LoopDetectionMode, MayTriggerAutoChoiceScope, PersistedGameState,
     PriorityPassingMode, RandomDraw, StackEntryKind, WaitingFor, YieldScope,
 };
 use engine::types::identifiers::ObjectId;
@@ -3382,7 +3382,10 @@ fn a_caged_sun_land_retriggering_itself_is_a_draw_on_every_route() {
         );
         assert_eq!(
             run.runner.state().game_end,
-            Some(GameEnd { winner: None }),
+            Some(GameEnd {
+                winner: None,
+                cause: GameEndCause::MandatoryLoop,
+            }),
             "{route:?}"
         );
         assert_eq!(run.game_overs(), 1, "{route:?}");
@@ -3405,7 +3408,13 @@ fn two_caged_suns_end_the_game_once() {
         "reach: the Forest's mana ability produced"
     );
     assert_eq!(run.game_overs(), 1);
-    assert_eq!(run.runner.state().game_end, Some(GameEnd { winner: None }));
+    assert_eq!(
+        run.runner.state().game_end,
+        Some(GameEnd {
+            winner: None,
+            cause: GameEndCause::MandatoryLoop,
+        })
+    );
 }
 
 /// CR 605.1b: a Caged Sun that is not a land, or whose color the Forest does not add, does not

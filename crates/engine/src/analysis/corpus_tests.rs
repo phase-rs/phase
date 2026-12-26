@@ -35,7 +35,9 @@ use crate::types::ability::{
     AbilityDefinition, AbilityKind, Effect, QuantityExpr, TargetFilter, TargetRef,
 };
 use crate::types::actions::GameAction;
-use crate::types::game_state::{CastPaymentMode, GameState, LoopDetectionMode, WaitingFor};
+use crate::types::game_state::{
+    CastPaymentMode, GameEndCause, GameState, LoopDetectionMode, WaitingFor,
+};
 use crate::types::identifiers::ObjectId;
 use crate::types::mana::ManaType;
 use crate::types::match_config::MatchConfig;
@@ -338,6 +340,7 @@ fn judge_compares_reading_against_expectation() {
         assert!(is_failed(&celebrant_refused(Some(Driven::Resolved))));
         assert!(is_failed(&celebrant_refused(Some(Driven::GameOver {
             winner: Some(P0),
+            cause: GameEndCause::MandatoryLoop,
             falling: vec![ResourceAxis::Life(P1)],
         }))));
     }
@@ -351,9 +354,18 @@ fn judge_compares_reading_against_expectation() {
     assert!(is_failed(&judged(heliod, Some(lethal_to_p1(18)))));
     assert!(is_failed(&judged(heliod, None)));
 
-    let ended = |name: &str, winner: Option<PlayerId>, falling: Vec<ResourceAxis>| {
-        judged(name, Some(Driven::GameOver { winner, falling }))
-    };
+    let ended =
+        |name: &str, winner: Option<PlayerId>, cause: GameEndCause, falling: Vec<ResourceAxis>| {
+            judged(
+                name,
+                Some(Driven::GameOver {
+                    winner,
+                    cause,
+                    falling,
+                }),
+            )
+        };
+    let mandatory = GameEndCause::MandatoryLoop;
     let declared_by = |status: &RowStatus, winner: Option<PlayerId>| {
         matches!(
             status,
@@ -365,31 +377,56 @@ fn judge_compares_reading_against_expectation() {
     };
     let p1_falling = || vec![ResourceAxis::Life(P1)];
     assert!(declared_by(
-        &ended(SANGUINE_EXQUISITE, Some(P0), p1_falling()),
+        &ended(SANGUINE_EXQUISITE, Some(P0), mandatory, p1_falling()),
         Some(P0)
     ));
-    assert!(is_failed(&ended(SANGUINE_EXQUISITE, Some(P0), vec![])));
+    assert!(is_failed(&ended(
+        SANGUINE_EXQUISITE,
+        Some(P0),
+        GameEndCause::Rules,
+        p1_falling()
+    )));
+    assert!(is_failed(&ended(
+        SANGUINE_EXQUISITE,
+        Some(P0),
+        mandatory,
+        vec![]
+    )));
     assert!(is_failed(&ended(
         SANGUINE_EXQUISITE,
         Some(P1),
+        mandatory,
         vec![ResourceAxis::Life(P0)]
     )));
-    assert!(is_failed(&ended(SANGUINE_EXQUISITE, None, vec![])));
+    assert!(is_failed(&ended(
+        SANGUINE_EXQUISITE,
+        None,
+        mandatory,
+        vec![]
+    )));
     assert!(is_failed(&corpus::judge(
         named(SANGUINE_EXQUISITE),
         &Expect::DetectorDeclaredEnd { winner: None },
         Some(Driven::GameOver {
             winner: Some(P0),
+            cause: mandatory,
             falling: p1_falling(),
         }),
     )));
     assert!(declared_by(
-        &ended(WORLDGORGER_MANDATORY, None, vec![]),
+        &ended(WORLDGORGER_MANDATORY, None, mandatory, vec![]),
         None
     ));
     assert!(is_failed(&ended(
         WORLDGORGER_MANDATORY,
+        None,
+        GameEndCause::Rules,
+        vec![]
+    )));
+    assert!(is_failed(&ended(
+        WORLDGORGER_MANDATORY,
         Some(P0),
+        mandatory,
         p1_falling()
     )));
 
@@ -673,7 +710,7 @@ fn every_offered_family_is_answered_by_a_response() {
         let (held, state) = board(db, Some(response))
             .unwrap_or_else(|| panic!("{name}: board"))
             .against(response, corpus::Stance::Holds);
-        let status = corpus::judge(row, expect, held);
+        let status = corpus::judge(row, expect, held.ok());
         assert!(
             matches!(status, corpus::RowStatus::Confirmed { .. }),
             "{name} held: {status:?}"
@@ -688,9 +725,11 @@ fn every_offered_family_is_answered_by_a_response() {
             .unwrap_or_else(|| panic!("{name}: board"))
             .against(response, corpus::Stance::Casts);
         match &cast {
-            None => panic!("{name} cast: drive did not finish"),
-            Some(corpus::Driven::Offered { .. }) => panic!("{name} cast: {cast:?}"),
-            Some(
+            Err(failure) => panic!("{name} cast: {failure:?}"),
+            Ok(corpus::Driven::Offered { .. } | corpus::Driven::SpanConfirmed) => {
+                panic!("{name} cast: {cast:?}")
+            }
+            Ok(
                 corpus::Driven::Refused(_)
                 | corpus::Driven::NoSpanNamed
                 | corpus::Driven::Resolved
@@ -2424,7 +2463,7 @@ fn a_restored_node_is_named_from_its_first_play_since_it_was_last_restored() {
         view.offered.map(|span| (span.start, span.end)),
         Some((second[0], returns[1]))
     );
-    assert!(matches!(reading, Some(corpus::Driven::Offered { .. })));
+    assert!(matches!(reading, Ok(corpus::Driven::Offered { .. })));
 }
 
 /// CR 701.17a + CR 603.2: on Emiel the Blessed + Su-Chi + Kiki-Jiki, Mirror Breaker + Altar of
@@ -2435,12 +2474,11 @@ fn a_restored_node_is_named_from_its_first_play_since_it_was_last_restored() {
 #[test]
 fn a_mill_an_observer_reads_is_not_offered_with_its_library() {
     let db = card_db();
-    let library_offered = |reading: &Option<corpus::Driven>| {
-        matches!(
-            reading,
-            Some(corpus::Driven::Offered { certificate, .. })
-                if certificate.unbounded.contains(&ResourceAxis::LibraryDelta(P1))
-        )
+    let library_offered = |reading: &Result<corpus::Driven, corpus::DriveFailure>| match reading {
+        Ok(corpus::Driven::Offered { certificate, .. }) => certificate
+            .unbounded
+            .contains(&ResourceAxis::LibraryDelta(P1)),
+        other => panic!("the drive ends offered: {other:?}"),
     };
     let (bare, _) = corpus::emiel_kiki_dementia_board(db, "Grizzly Bears", &[])
         .expect(
@@ -2505,7 +2543,7 @@ fn drake_offer(attendants: usize) -> Box<LoopCertificate> {
     let (reading, _) = corpus::drake_attendants_board(card_db(), attendants)
         .expect("Vedalken Orrery + Omniscience + Soul's Attendant + Shrieking Drake's board")
         .played_to();
-    let Some(corpus::Driven::Offered { certificate, .. }) = reading else {
+    let Ok(corpus::Driven::Offered { certificate, .. }) = reading else {
         panic!("{attendants} Soul's Attendants offered: {reading:?}");
     };
     certificate
@@ -2549,6 +2587,59 @@ fn separately_placed_attendant_triggers_keep_the_offered_repetition() {
         life_per_repetition(&certificate),
         Some(1),
         "{certificate:?}"
+    );
+}
+
+/// CR 104.4a: Earthquake ("Earthquake deals X damage to each creature without flying and each
+/// player.") for 1 with both players at 1 life draws the game by the rules, which is no
+/// detector-declared end, while Worldgorger Dragon + Animate Dead's declared draw is (CR 104.4b +
+/// CR 732.4).
+#[test]
+fn a_simultaneous_loss_draw_is_no_detector_declared_end() {
+    use crate::game::scenario_db::GameScenarioDbExt;
+    use crate::types::game_state::{GameEnd, GameEndCause};
+    use crate::types::zones::Zone;
+    let db = card_db();
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let quake = scenario.add_real_card(P0, "Earthquake", Zone::Hand, db);
+    for _ in 0..2 {
+        scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db);
+    }
+    for seat in [P0, P1] {
+        for _ in 0..5 {
+            scenario.add_real_card(seat, "Island", Zone::Library, db);
+        }
+        scenario.with_life(seat, 1);
+    }
+    let mut runner = scenario.build();
+    runner.cast(quake).x(1).resolve();
+    let state = runner.state();
+    assert_eq!(
+        state.game_end,
+        Some(GameEnd {
+            winner: None,
+            cause: GameEndCause::Rules,
+        }),
+        "reach: the game was drawn"
+    );
+    assert!(state.players.iter().all(|player| player.life <= 0));
+    let (row, expect) = declared(WORLDGORGER_MANDATORY);
+    let status = corpus::judge(row, expect, corpus::offered_or_over(state));
+    assert!(
+        matches!(status, corpus::RowStatus::Failed { .. }),
+        "{status:?}"
+    );
+    let status = corpus::drive_row(db, row_idx(WORLDGORGER_MANDATORY)).status;
+    assert!(
+        matches!(
+            status,
+            corpus::RowStatus::Confirmed {
+                by: corpus::Confirmation::DetectorDeclaredEnd { winner: None },
+                ..
+            }
+        ),
+        "{status:?}"
     );
 }
 

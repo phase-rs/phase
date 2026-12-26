@@ -1991,6 +1991,7 @@ mod tests {
         let (mut ended_state, mut ended_events) = make_state(21);
         ended_state.game_end = Some(GameEnd {
             winner: Some(PlayerId(0)),
+            cause: crate::types::game_state::GameEndCause::Rules,
         });
         let wf = ended_state.waiting_for.clone();
         run_post_action_pipeline(&mut ended_state, &mut ended_events, &wf, true, false)

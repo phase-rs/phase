@@ -4410,7 +4410,14 @@ fn mandatory_outcome(
                         &delta.unbounded_axes_for(winner),
                         &delta.rising_unbounded_axes_for(winner, state),
                     );
-                    super::elimination::end_game(state, Some(winner), &mut result.events);
+                    super::elimination::end_game(
+                        state,
+                        crate::types::game_state::GameEnd {
+                            winner: Some(winner),
+                            cause: crate::types::game_state::GameEndCause::MandatoryLoop,
+                        },
+                        &mut result.events,
+                    );
                     return true;
                 }
                 MandatoryDecision::Keep(verdict) => {
@@ -4422,7 +4429,14 @@ fn mandatory_outcome(
     };
     match verdict {
         Witnessed::Declared => {
-            super::elimination::end_game(state, None, &mut result.events);
+            super::elimination::end_game(
+                state,
+                crate::types::game_state::GameEnd {
+                    winner: None,
+                    cause: crate::types::game_state::GameEndCause::MandatoryLoop,
+                },
+                &mut result.events,
+            );
             true
         }
         Witnessed::Offered {
@@ -7008,7 +7022,14 @@ fn apply_confirmed_shortcut(
         // CR 104.4b + CR 732.4: only a period whose in-loop actions are all mandatory is
         // offered without end, and every player accepted it, so the game is a draw.
         crate::analysis::decision_template::IterationCount::WithoutEnd => {
-            super::elimination::end_game(state, None, &mut result.events);
+            super::elimination::end_game(
+                state,
+                crate::types::game_state::GameEnd {
+                    winner: None,
+                    cause: crate::types::game_state::GameEndCause::MandatoryLoop,
+                },
+                &mut result.events,
+            );
             result.waiting_for = state.waiting_for.clone();
             Ok(())
         }
@@ -13289,7 +13310,15 @@ fn run_auto_pass_loop_with_event_limit(
                                 // repeated a prior state with no way to stop — a
                                 // draw. CR 801.16: limited-range partial draw N/A
                                 // while format_config.range_of_influence is None.
-                                super::elimination::end_game(state, None, &mut result.events);
+                                super::elimination::end_game(
+                                    state,
+                                    crate::types::game_state::GameEnd {
+                                        winner: None,
+                                        cause:
+                                            crate::types::game_state::GameEndCause::MandatoryLoop,
+                                    },
+                                    &mut result.events,
+                                );
                                 result.waiting_for = state.waiting_for.clone();
                                 return Ok(advanced);
                             }

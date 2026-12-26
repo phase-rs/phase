@@ -9712,7 +9712,10 @@ mod tests {
     fn a_refused_replay_ends_the_loop_only_when_it_settled_or_the_game_ended() {
         let empty = GameState::new_two_player(7);
         let mut ended = with_stack(&[1]);
-        ended.game_end = Some(crate::types::game_state::GameEnd { winner: None });
+        ended.game_end = Some(crate::types::game_state::GameEnd {
+            winner: None,
+            cause: crate::types::game_state::GameEndCause::Rules,
+        });
         assert_eq!(
             (
                 halt(&empty, &OfferRefusal::NoRecurrence),

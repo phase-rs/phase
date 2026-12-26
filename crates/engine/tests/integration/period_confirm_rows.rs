@@ -42,9 +42,9 @@ use engine::types::counter::CounterType;
 use engine::types::events::{GameEvent, LossReason};
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{
-    AutoMayChoice, CastPaymentMode, GameEnd, GameState, LoopDetectionMode, ManaChoice,
-    MayTriggerAutoChoiceScope, MayTriggerAutoChoiceSelector, PersistedGameState, StackEntryKind,
-    WaitingFor, YieldTarget,
+    AutoMayChoice, CastPaymentMode, GameEnd, GameEndCause, GameState, LoopDetectionMode,
+    ManaChoice, MayTriggerAutoChoiceScope, MayTriggerAutoChoiceSelector, PersistedGameState,
+    StackEntryKind, WaitingFor, YieldTarget,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::interaction::{
@@ -3682,7 +3682,10 @@ fn an_altar_period_taken_to_lethal_in_a_best_of_three_reaches_sideboarding() {
         let state = runner.state();
         assert_eq!(
             state.game_end,
-            Some(GameEnd { winner: Some(P0) }),
+            Some(GameEnd {
+                winner: Some(P0),
+                cause: GameEndCause::Rules,
+            }),
             "{payoff}"
         );
         assert_eq!(eliminated(state), [P1], "{payoff}");

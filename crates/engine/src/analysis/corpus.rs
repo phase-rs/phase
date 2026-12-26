@@ -30,7 +30,8 @@ use crate::types::ability::{AbilityDefinition, AbilityKind, TargetRef};
 use crate::types::actions::{GameAction, PrecastCopyShortcutResponse};
 use crate::types::counter::CounterType;
 use crate::types::game_state::{
-    CastPaymentMode, GameState, LoopDetectionMode, ManaChoice, ManaChoicePrompt, WaitingFor,
+    CastPaymentMode, GameEnd, GameEndCause, GameState, LoopDetectionMode, ManaChoice,
+    ManaChoicePrompt, WaitingFor,
 };
 use crate::types::identifiers::ObjectId;
 use crate::types::mana::{ManaColor, ManaType};
@@ -136,14 +137,31 @@ pub enum Driven {
     },
     Refused(OfferRefusal),
     NoSpanNamed,
+    /// The confirmer confirmed the newest span, which the engine did not offer.
+    SpanConfirmed,
     /// A control's cards resolved (its reach guard holds) and its step named no span.
     Resolved,
     GameOver {
         winner: Option<PlayerId>,
+        /// What ended the game.
+        cause: GameEndCause,
         /// The winner's unbounded axes the loop detector marked falling; empty for a game end no
         /// detector declared.
         falling: Vec<ResourceAxis>,
     },
+}
+
+/// Why a drive stopped before a reading.
+#[derive(Debug)]
+#[allow(dead_code)] // Read through `Debug` when a test panics with the failure.
+pub(crate) enum DriveFailure {
+    /// The engine rejected the driver's action.
+    Rejected {
+        action: Box<GameAction>,
+        error: Box<crate::game::engine::EngineError>,
+    },
+    /// The driver acted to its budget without P0 getting priority after its stop.
+    Exhausted,
 }
 
 impl Deferral {
@@ -983,6 +1001,7 @@ pub(crate) fn judge(row: &ComboRow, expect: &Expect, driven: Option<Driven>) -> 
             Expect::DetectorDeclaredEnd { winner: declared },
             Driven::GameOver {
                 winner: Some(winner),
+                cause: GameEndCause::MandatoryLoop,
                 falling,
             },
         ) if *declared == Some(winner)
@@ -1003,6 +1022,7 @@ pub(crate) fn judge(row: &ComboRow, expect: &Expect, driven: Option<Driven>) -> 
             Expect::DetectorDeclaredEnd { winner: None },
             Driven::GameOver {
                 winner: None,
+                cause: GameEndCause::MandatoryLoop,
                 falling,
             },
         ) => RowStatus::Confirmed {
@@ -1020,6 +1040,7 @@ pub(crate) fn judge(row: &ComboRow, expect: &Expect, driven: Option<Driven>) -> 
             driven @ (Driven::Offered { .. }
             | Driven::Refused(_)
             | Driven::NoSpanNamed
+            | Driven::SpanConfirmed
             | Driven::Resolved
             | Driven::GameOver { .. }),
         ) => RowStatus::Failed {
@@ -2502,14 +2523,15 @@ pub(crate) fn offered_or_over(state: &GameState) -> Option<Driven> {
             certificate: Box::new(certificate.clone()),
             count: schema.iteration_count.clone(),
         }),
-        WaitingFor::GameOver { winner } => Some(game_over(state, *winner)),
+        WaitingFor::GameOver { .. } => state.game_end.map(|end| game_over(state, end)),
         _ => None,
     }
 }
 
-/// A game end, with the axes the loop detector that declared `winner`'s win marked falling for that
-/// player.
-fn game_over(state: &GameState, winner: Option<PlayerId>) -> Driven {
+/// A game end, with the axes the loop detector that declared the winner's win marked falling for
+/// that player.
+fn game_over(state: &GameState, end: GameEnd) -> Driven {
+    let GameEnd { winner, cause } = end;
     let falling = winner
         .map(|winner| {
             let rising = state.unbounded_rising.get(&winner);
@@ -2523,17 +2545,21 @@ fn game_over(state: &GameState, winner: Option<PlayerId>) -> Driven {
                 .collect()
         })
         .unwrap_or_default();
-    Driven::GameOver { winner, falling }
+    Driven::GameOver {
+        winner,
+        cause,
+        falling,
+    }
 }
 
-/// The confirmer's verdict on the newest span the current window's trace names; `None` for a
-/// span it confirms, which the engine would have offered.
-fn newest_span_verdict(state: &GameState) -> Option<Driven> {
+/// The confirmer's verdict on the newest span the current window's trace names.
+fn newest_span_verdict(state: &GameState) -> Driven {
     match crate::game::play_trace::current_named(state).last() {
-        None => Some(Driven::NoSpanNamed),
-        Some(span) => crate::game::period_confirm::confirm(state, *span)
-            .err()
-            .map(Driven::Refused),
+        None => Driven::NoSpanNamed,
+        Some(span) => match crate::game::period_confirm::confirm(state, *span) {
+            Ok(_) => Driven::SpanConfirmed,
+            Err(refusal) => Driven::Refused(refusal),
+        },
     }
 }
 
@@ -2622,7 +2648,7 @@ fn drive_mana_outlet_offer(
             return Some(reading);
         }
     }
-    newest_span_verdict(runner.state())
+    Some(newest_span_verdict(runner.state()))
 }
 
 /// Food Chain's "Add X mana of any one color, where X is 1 plus the exiled creature's mana value"
@@ -2769,7 +2795,7 @@ pub(crate) fn drive_grove_marvin_offer(db: &CardDatabase) -> Option<Driven> {
             }
         }
     }
-    newest_span_verdict(runner.state())
+    Some(newest_span_verdict(runner.state()))
 }
 
 /// Actions past a driver's stop within which P0 must get priority again.
@@ -2781,21 +2807,26 @@ fn answer_to_offer(
     runner: &mut GameRunner,
     stop: usize,
     answer: impl Fn(&GameState) -> GameAction,
-) -> Option<Driven> {
+) -> Result<Driven, DriveFailure> {
     for acted in 0..stop + STOP_TAIL {
         let state = runner.state();
         if let Some(reading) = offered_or_over(state) {
-            return Some(reading);
+            return Ok(reading);
         }
         if acted >= stop
             && matches!(state.waiting_for, WaitingFor::Priority { player } if player == P0)
         {
-            return newest_span_verdict(state);
+            return Ok(newest_span_verdict(state));
         }
         let action = answer(state);
-        runner.act(action).ok()?;
+        if let Err(error) = runner.act(action.clone()) {
+            return Err(DriveFailure::Rejected {
+                action: Box::new(action),
+                error: Box::new(error),
+            });
+        }
     }
-    None
+    Err(DriveFailure::Exhausted)
 }
 
 /// No attack, no block, triggers in the order put, and every other priority passed.
@@ -2856,6 +2887,7 @@ pub(crate) fn drive_charger_umbra_offer(db: &CardDatabase) -> Option<Driven> {
         }
         _ => pass_or_decline(state),
     })
+    .ok()
 }
 
 /// CR 500.8 + CR 302.6: Najeela, the Blade-Blossom's "{W}{U}{B}{R}{G}: ... After this phase, there
@@ -2915,6 +2947,7 @@ pub(crate) fn drive_najeela_urtet_offer(db: &CardDatabase) -> Option<Driven> {
         }
         _ => pass_or_decline(state),
     })
+    .ok()
 }
 
 /// CR 500.7: Time Warp on its caster each precombat main, with Ghostly Flicker blinking
@@ -3008,6 +3041,7 @@ pub(crate) fn drive_archaeomancer_time_warp_offer(db: &CardDatabase) -> Option<D
             _ => pass_or_decline(state),
         }
     })
+    .ok()
 }
 
 /// CR 722.3c + CR 603.2 + CR 400.7: Blazing Firesinger ("This creature enters prepared.") casts
@@ -3052,6 +3086,7 @@ pub(crate) fn drive_kitten_firesinger_offer(db: &CardDatabase) -> Option<Driven>
         },
         _ => pass_or_decline(state),
     })
+    .ok()
 }
 
 /// Drive one live drain cascade of `cards` to its first `GameOver`: a detector-declared win from
@@ -3060,7 +3095,9 @@ fn drive_live_drain(db: &CardDatabase, cards: &[&str]) -> Option<Driven> {
     let mut board = build_drain_board(db, cards, 200)?;
     seed_lifegain_cascade(&mut board);
     let trace = drive_pass_priority(&mut board, 40);
-    first_gameover_beat(&trace).map(|(_, winner)| game_over(board.runner.state(), Some(winner)))
+    first_gameover_beat(&trace)?;
+    let state = board.runner.state();
+    state.game_end.map(|end| game_over(state, end))
 }
 
 // ===========================================================================
@@ -3132,7 +3169,7 @@ fn scored(play: Play, score: Score) -> impl Fn(&GameState) -> GameAction {
 
 /// Plays `runner` with [`scored`] to `stop`.
 fn played(mut runner: GameRunner, stop: usize, play: Play, score: Score) -> Option<Driven> {
-    answer_to_offer(&mut runner, stop, scored(play, score))
+    answer_to_offer(&mut runner, stop, scored(play, score)).ok()
 }
 
 /// A row's two-seat board, built and not yet played.
@@ -3167,7 +3204,7 @@ impl Board {
 
     /// The board played to its reading, and the state it stopped at.
     #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn played_to(mut self) -> (Option<Driven>, GameState) {
+    pub(crate) fn played_to(mut self) -> (Result<Driven, DriveFailure>, GameState) {
         let reading = answer_to_offer(&mut self.runner, self.stop, scored(self.play, self.score));
         (reading, self.runner.state().clone())
     }
@@ -3179,7 +3216,7 @@ impl Board {
         mut self,
         response: &Response,
         stance: Stance,
-    ) -> (Option<Driven>, GameState) {
+    ) -> (Result<Driven, DriveFailure>, GameState) {
         let answer = scored(self.play, self.score);
         let reading = answer_to_offer(&mut self.runner, self.stop, |state| match stance {
             Stance::Casts => response_action(state, response).unwrap_or_else(|| answer(state)),
@@ -3245,7 +3282,7 @@ fn control(
     score: Score,
     reached: fn(&GameState) -> bool,
 ) -> Option<Driven> {
-    let reading = answer_to_offer(&mut runner, stop, scored(play, score))?;
+    let reading = answer_to_offer(&mut runner, stop, scored(play, score)).ok()?;
     if !reached(runner.state()) {
         return None;
     }
@@ -3253,6 +3290,7 @@ fn control(
         Driven::NoSpanNamed => Driven::Resolved,
         other @ (Driven::Offered { .. }
         | Driven::Refused(_)
+        | Driven::SpanConfirmed
         | Driven::Resolved
         | Driven::GameOver { .. }) => other,
     })
@@ -5078,19 +5116,20 @@ fn drive_chatterfang_soultrader(db: &CardDatabase) -> Option<Driven> {
             i32::from(squirrel) * 3 + names_card(s, a, "Grizzly Bears") * 2
         },
     );
-    match answer_to_offer(&mut runner, OFFER_STOP, &answer)? {
+    match answer_to_offer(&mut runner, OFFER_STOP, &answer).ok()? {
         Driven::Offered {
             count: IterationCount::Fixed(17),
             ..
         } => {}
-        Driven::Offered { .. }
+        other @ (Driven::Offered { .. }
         | Driven::Refused(_)
         | Driven::NoSpanNamed
         | Driven::Resolved
-        | Driven::GameOver { .. } => return None,
+        | Driven::GameOver { .. }
+        | Driven::SpanConfirmed) => return Some(other),
     }
     runner.act(GameAction::DeclineShortcut).ok()?;
-    answer_to_offer(&mut runner, 40, &answer)
+    answer_to_offer(&mut runner, 40, &answer).ok()
 }
 
 /// Ashnod's Altar "Sacrifice a creature: Add {C}{C}" and Cathodion's "When this creature dies, add
@@ -5446,7 +5485,7 @@ fn drive_krenko_assault_altar(db: &CardDatabase) -> Option<Driven> {
     );
     let mut first = None;
     for _ in 0..KRENKO_DECLINES {
-        let reading = answer_to_offer(&mut runner, OFFER_STOP, &answer)?;
+        let reading = answer_to_offer(&mut runner, OFFER_STOP, &answer).ok()?;
         match &reading {
             Driven::Offered { certificate, .. }
                 if !certificate.unbounded.contains(&ResourceAxis::CombatPhases) =>
@@ -5457,6 +5496,7 @@ fn drive_krenko_assault_altar(db: &CardDatabase) -> Option<Driven> {
             Driven::Offered { .. }
             | Driven::Refused(_)
             | Driven::NoSpanNamed
+            | Driven::SpanConfirmed
             | Driven::Resolved
             | Driven::GameOver { .. } => return Some(reading),
         }
