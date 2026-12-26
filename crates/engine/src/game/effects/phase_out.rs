@@ -30,7 +30,7 @@ use crate::types::game_state::GameState;
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::player::PlayerId;
 
-/// CR 702.26a: Resolve `Effect::PhaseOut` by phasing out every targeted
+/// CR 702.26b: Resolve `Effect::PhaseOut` by phasing out every targeted
 /// permanent (or every permanent matching the effect's mass filter, e.g.
 /// "All permanents you control phase out" from Teferi's Protection). Phased-
 /// out objects remain on the battlefield (CR 702.26d); we delegate to

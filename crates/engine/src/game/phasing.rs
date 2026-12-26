@@ -38,11 +38,13 @@ pub fn phase_out_object(
     phase_out_objects(state, &[object_id], cause, events)
 }
 
-/// CR 702.26b + CR 702.26h: Phase out several permanents as one simultaneous
-/// batch. Every root settles before any status is read for events.
+/// Phase out several permanents as one simultaneous batch. CR 702.26b defines
+/// the status change; CR 702.26g and CR 702.26h determine which attachments
+/// phase out indirectly. Every root settles before any status is read for events.
 ///
-/// Events and the returned ids follow root order, each root before its cascade;
-/// an object already phased out is skipped.
+/// Events and returned ids follow the order in which objects first transition
+/// to phased out as the roots and their cascades are traversed. A later cascade
+/// can change a same-batch object's cause without moving its entry.
 pub fn phase_out_objects(
     state: &mut GameState,
     object_ids: &[ObjectId],
@@ -90,8 +92,8 @@ pub fn phase_out_objects(
 }
 
 /// Settle one root and its attachment cascade into `phased`. A fresh `seen`
-/// per root lets a later root still apply the CR 702.26h correction to an
-/// earlier root's status.
+/// per root lets a later root revisit an object that phased out earlier in
+/// the same batch and apply CR 702.26h's simultaneous-overlap rule.
 fn settle_phase_out(
     state: &mut GameState,
     root: ObjectId,

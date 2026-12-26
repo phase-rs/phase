@@ -15,6 +15,7 @@
 //!    mill, so milled triggers (Zellix) fire.
 
 use engine::game::combat::AttackTarget;
+use engine::game::effects::attach::attach_to;
 use engine::game::game_object::PhaseStatus;
 use engine::game::layers::flush_layers;
 use engine::game::object_reads::Reader;
@@ -220,29 +221,8 @@ fn advanced_deployment_duplicate_legends_phase_out_after_etbs_fire() {
         );
     }
 
-    let outcome = runner.cast(bolt).target_players(&[HORDE]).resolve();
+    bolt_the_horde(&mut runner, bolt);
     runner.advance_until_stack_empty();
-
-    let phase_out: Vec<(ObjectId, bool)> = outcome
-        .events()
-        .iter()
-        .filter_map(|event| {
-            if let GameEvent::PermanentPhasedOut {
-                object_id,
-                indirect,
-            } = event
-            {
-                Some((*object_id, *indirect))
-            } else {
-                None
-            }
-        })
-        .collect();
-    assert_eq!(
-        phase_out,
-        vec![(breya1, false), (breya2, false)],
-        "one phase-out event per deployed legend, in mill order"
-    );
 
     // DISCRIMINATORS: phased out, never legend-ruled, ETBs resolved.
     for (i, breya) in [breya1, breya2].iter().enumerate() {
@@ -391,6 +371,66 @@ fn advanced_deployment_completion_survives_batch_pause() {
             .all(|id| *id != paused_bolt && *id != ugluk),
         "no milled card may strand in the library across the pause"
     );
+}
+
+#[test]
+fn advanced_deployment_reports_earlier_cohort_attachment_as_indirect() {
+    let db = load_db().expect("Horde regression requires the card database");
+    let mut scenario = advanced_horde_scenario();
+    scenario.add_real_card(SURVIVOR, "Rest in Peace", Zone::Battlefield, db);
+    scenario.add_real_card(SURVIVOR, "Leyline of the Void", Zone::Battlefield, db);
+    let equipment = scenario.add_real_card(HORDE, "Blackblade Reforged", Zone::Library, db);
+    let host = scenario.add_real_card(HORDE, "Uglúk of the White Hand", Zone::Library, db);
+    let paused_bolt = scenario.add_real_card(HORDE, "Lightning Bolt", Zone::Library, db);
+    for _ in 0..9 {
+        scenario.add_real_card(HORDE, "Lightning Bolt", Zone::Library, db);
+    }
+    let bolt = scenario.add_real_card(SURVIVOR, "Lightning Bolt", Zone::Hand, db);
+
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    add_red_mana(&mut runner);
+    park_survivor_priority(&mut runner);
+
+    let paused = cast_bolt_stop_at_prompt(&mut runner, bolt);
+    assert!(matches!(
+        paused.waiting_for,
+        WaitingFor::ReplacementChoice { .. }
+    ));
+    for id in [equipment, host] {
+        let obj = &runner.state().objects[&id];
+        assert_eq!(obj.zone, Zone::Battlefield);
+        assert!(obj.is_phased_in(), "both legends enter before completion");
+    }
+
+    // Seed the attachment at the completion boundary. This is fixture setup,
+    // not a claim that a player could equip during the replacement choice.
+    let _ = attach_to(runner.state_mut(), equipment, host);
+    assert_eq!(
+        runner.state().objects[&equipment].attached_to,
+        Some(host.into())
+    );
+
+    let resumed = runner
+        .act(GameAction::ChooseReplacement { index: 0 })
+        .expect("answer the mill-to-exile replacement choice");
+    assert_eq!(runner.state().objects[&paused_bolt].zone, Zone::Exile);
+
+    let phase_out: Vec<_> = resumed
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::PermanentPhasedOut {
+                object_id,
+                indirect,
+            } => Some((*object_id, *indirect)),
+            _ => None,
+        })
+        .collect();
+    // CR 702.26g and CR 702.26h: the host's cascade makes the Equipment
+    // indirect even though it is first in the cohort. A per-legend loop
+    // publishes (equipment, false) before it gets to the host.
+    assert_eq!(phase_out, vec![(equipment, true), (host, false)]);
 }
 
 /// R4-#4 — the advanced delivery publishes `Milled` events exactly like

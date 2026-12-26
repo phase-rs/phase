@@ -449,6 +449,7 @@ fn untap_indirectness_follows_the_phasing_set() {
 
     let mut events = Vec::new();
     execute_untap_step_phasing(runner.state_mut(), &mut events);
+    // CR 702.26a phases out Shuko, not Bears; CR 702.26g takes the Curse with Shuko.
     assert_eq!(
         phase_out_pairs(&events),
         vec![(shuko, false), (curse, true)]
@@ -484,6 +485,7 @@ fn untap_phasing_equipment_alone_stays_direct() {
 
     let mut events = Vec::new();
     execute_untap_step_phasing(runner.state_mut(), &mut events);
+    // CR 702.26a phases out Shuko directly; CR 702.26g phases out its Aura indirectly.
     assert_eq!(
         phase_out_pairs(&events),
         vec![(shuko, false), (curse, true)]
@@ -511,6 +513,8 @@ fn mass_phase_out_keeps_host_before_attachment_event_order() {
 
     fund(&mut runner, P0, ManaType::White, 3);
     let outcome = runner.cast(prot).resolve();
+    // CR 702.26g and CR 702.26h make Shuko's simultaneous phase-out indirect.
+    // Host-first event order is an engine convention, not a rules requirement.
     assert_eq!(
         phase_out_pairs(outcome.events()),
         vec![(bears, false), (shuko, true)],
@@ -574,6 +578,9 @@ fn mass_phase_out_batch_corrects_gap_chain_attachment() {
 
     fund(&mut runner, P0, ManaType::White, 3);
     let outcome = runner.cast(prot).resolve();
+    // CR 702.26g cascades from Bears through Shuko; CR 702.26h makes the Curse
+    // indirect despite the spell also phasing it out directly. The engine
+    // retains the Curse's first encounter position when correcting its flag.
     assert_eq!(
         phase_out_pairs(outcome.events()),
         vec![(curse, true), (bears, false), (shuko, true)]
