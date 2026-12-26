@@ -469,8 +469,8 @@ pub fn is_acting(state: &GameState, player: PlayerId) -> bool {
 
 /// Deployment shape of this `phase-server` instance. Selected once at startup
 /// from `--single-user`; never per-session, because a session cannot prove it
-/// is unobserved — `SpectatorJoin` admits any started game by code, with no
-/// `public` / password / `ai_seats` check. Deriving capability from the seat
+/// is unobserved — `SpectatorJoin` admits started games by code, subject to the
+/// recorded password requirement and spectator capacity. Deriving capability from the seat
 /// mix would therefore open sandbox on a *shared* server to any client that
 /// created an all-AI game.
 ///
@@ -478,7 +478,8 @@ pub fn is_acting(state: &GameState, player: PlayerId) -> bool {
 /// likewise a two-variant `Copy` enum selected from the same CLI flag.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostingMode {
-    /// A shared instance: other humans may join or spectate any session.
+    /// A shared instance: other humans may join or spectate sessions subject to
+    /// their admission rules.
     Shared,
     /// The desktop shell's sidecar. `SingleUser` asserts that no other client
     /// can reach this instance at all, and that assertion rests on the spawn
