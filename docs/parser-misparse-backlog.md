@@ -949,7 +949,6 @@ per-player target announcement.
 - Firkraag, Cunning Instigator
 - Firmament Sage
 - First Response
-- Flood of Tears
 - Flutterfox
 - Forceful Cultivator
 - Foriysian Totem

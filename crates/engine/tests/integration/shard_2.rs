@@ -448,6 +448,7 @@ mod council_of_four_nth_per_turn;
 mod count_form_draw_replacement;
 mod count_slot_fail_closed_runtime;
 mod counted_return_to_hand_cost;
+mod counted_returns_this_way;
 mod counter_added_ledger_repeats;
 mod counter_anaphor_binds_to_recipient;
 mod counter_anaphor_created_token_binding;
