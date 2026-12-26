@@ -44,6 +44,10 @@
     "confirm": "Take the shortcut",
     "accept": "Accept",
     "shorten": "Shorten it",
+    "shortenExplain": "Jeśli go skrócisz, wskazane przez ciebie miejsce stanie się nowym punktem końcowym. Jeśli skrót tam się zakończy, musisz podjąć inną decyzję w grze niż zaproponowana; nie musisz jej teraz wybierać.",
+    "watchSubtitle": "{{proposer}}: propozycja skrótu pętli. Oczekiwanie, aż {{responder}} go zaakceptuje lub skróci.",
+    "shortenedBy": "Skrócony przez {{player}}.",
+    "inFlight": "Aktualizowanie gry…",
     "decline": "Decline the shortcut",
     "withoutEnd": "Repeat without end. If every player accepts, the game is a draw.",
     "fixedCount_one": "Repeat at most once.",
@@ -2323,6 +2327,18 @@
       "more": "Zapłać jeszcze raz (łącznie {{total}})",
       "stop": "Zakończ na {{declared}}"
     },
+    "teamwork": {
+      "question": "Użyć teamwork {{power}}?",
+      "pay": "Użyj teamwork {{power}}",
+      "description": "Przekręć dowolną liczbę stworów pod twoją kontrolą o łącznej sile co najmniej {{power}}",
+      "without": "Kontynuuj bez teamwork"
+    },
+    "conspire": {
+      "question": "Użyć conspire?",
+      "pay": "Użyj conspire",
+      "description": "Przekręć dwa odkręcone stwory pod twoją kontrolą, z których każdy ma wspólny kolor z tym czarem",
+      "without": "Kontynuuj bez conspire"
+    },
     "casualty": {
       "question": "Zapłacić za casualty {{power}}?",
       "pay": "Zapłać za casualty {{power}}",
@@ -3063,7 +3079,11 @@
   "coinFlip": {
     "keep": {
       "title": "Krark's Thumb",
-      "subtitle": "Flip two coins and ignore one — choose which result to keep.",
+      "subtitle_one": "Zachowaj jedną z monet i zignoruj pozostałe.",
+      "subtitle_few": "Wszystkie {{count}} rzuty leżą na stole. Zachowaj po jednej monecie z każdego i zignoruj pozostałe.",
+      "subtitle_many": "Wszystkie {{count}} rzutów leży na stole. Zachowaj po jednej monecie z każdego i zignoruj pozostałe.",
+      "subtitle_other": "Wszystkie {{count}} rzutu leży na stole. Zachowaj po jednej monecie z każdego i zignoruj pozostałe.",
+      "flipLabel": "Rzut {{number}}",
       "heads": "Heads",
       "tails": "Tails"
     },

@@ -44,6 +44,10 @@
     "confirm": "Take the shortcut",
     "accept": "Accept",
     "shorten": "Shorten it",
+    "shortenExplain": "Se você o encurtar, o ponto que indicar se torna o novo ponto final. Se o atalho terminar ali, você deverá fazer uma escolha de jogo diferente da proposta; não precisa escolhê-la agora.",
+    "watchSubtitle": "{{proposer}} propôs um atalho de loop. Aguardando {{responder}} aceitá-lo ou encurtá-lo.",
+    "shortenedBy": "Encurtado por {{player}}.",
+    "inFlight": "Atualizando a partida…",
     "decline": "Decline the shortcut",
     "withoutEnd": "Repeat without end. If every player accepts, the game is a draw.",
     "fixedCount_one": "Repeat at most once.",
@@ -2323,6 +2327,18 @@
       "more": "Pagar mais uma vez ({{total}} no total)",
       "stop": "Parar em {{declared}}"
     },
+    "teamwork": {
+      "question": "Usar trabalho em equipe {{power}}?",
+      "pay": "Usar trabalho em equipe {{power}}",
+      "description": "Vire qualquer número de criaturas que você controla com poder total igual ou superior a {{power}}",
+      "without": "Continuar sem trabalho em equipe"
+    },
+    "conspire": {
+      "question": "Conspirar?",
+      "pay": "Conspirar",
+      "description": "Vire duas criaturas desviradas que você controla e que tenham, cada uma, uma cor em comum com esta mágica",
+      "without": "Continuar sem conspirar"
+    },
     "casualty": {
       "question": "Pagar baixa {{power}}?",
       "pay": "Pagar baixa {{power}}",
@@ -3063,7 +3079,11 @@
   "coinFlip": {
     "keep": {
       "title": "Krark's Thumb",
-      "subtitle": "Flip two coins and ignore one — choose which result to keep.",
+      "subtitle_one": "Mantenha uma das moedas e ignore as demais.",
+      "subtitle_few": "Os {{count}} lançamentos estão na mesa. Mantenha uma moeda de cada um e ignore as demais.",
+      "subtitle_many": "Os {{count}} lançamentos estão na mesa. Mantenha uma moeda de cada um e ignore as demais.",
+      "subtitle_other": "Os {{count}} lançamentos estão na mesa. Mantenha uma moeda de cada um e ignore as demais.",
+      "flipLabel": "Lançamento {{number}}",
       "heads": "Heads",
       "tails": "Tails"
     },

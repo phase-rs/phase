@@ -8,6 +8,10 @@
 // The auto-trait (`Send`) proof for the im-backed `GameState` exceeds the default
 // recursion limit of 128 (a future-incompatibility error on newer toolchains).
 #![recursion_limit = "512"]
+// Debug builds of these tests allocate stack frames above clippy's 512 KB
+// `large_unopt_stack_frames` default. Test threads run with RUST_MIN_STACK = 16 MiB
+// (.cargo/config.toml).
+#![allow(clippy::large_unopt_stack_frames)]
 
 pub mod support;
 
@@ -100,6 +104,7 @@ mod issue_6677_wakandan_royal_guard;
 mod issue_6691_enters_under_their_control;
 mod issue_6732_offer_turn_face_up;
 mod issue_6769_serras_emissary_reanimation;
+mod issue_6770_manabond_lands_from_revealed_hand;
 mod issue_680_shalai_and_hallar_forgotten_ancient;
 mod issue_680_shalai_upkeep_move;
 mod issue_688_mind_into_matter;
@@ -239,6 +244,7 @@ mod judgment_bolt_where_x_damage_runtime;
 mod kaheera_companion_condition;
 mod kaho_minamo_historian_linked_exile;
 mod kaito_integration;
+mod kallist_rhoka_copy_exchange;
 mod kamahls_summons_reveal;
 mod kamigawa_flip_cards;
 mod karona_false_god;
@@ -273,7 +279,9 @@ mod kozilek_broken_reality_manifest_from_hands;
 mod krark_clan_ironworks_castability;
 mod krark_thumb_coin_flip;
 mod krark_thumb_multiple_coin_flip_replacements;
+mod krarks_thumb_printed_card;
 mod kroxa_titan_nonland_discard_life_loss;
+mod kumenas_awakening_instead_only;
 mod kutzils_flanker_mode_one_counter;
 mod kwain_drew_this_way_gains_life;
 mod kylox_voltstrider;
@@ -399,6 +407,7 @@ mod mana_target_recipient_and_count_source;
 mod mana_trigger_intervening_if_inline;
 mod mana_values_among_graveyard_condition;
 mod mandatory_reflexive_modal_parent;
+mod mandatory_single_pick_optionality;
 mod manifest_dread_that_creature_anaphor;
 mod marauding_raptor_dinosaur_pump;
 mod maraxus_team_pump_anthem;
@@ -437,6 +446,7 @@ mod mill_rest_in_peace_redirect;
 mod mill_this_way_graveyard_destination;
 mod millennium_calendar_untap_count_trigger;
 mod mimeoplasm_interactive_exile;
+mod miniaturizer_equipment_copy;
 mod minimus_containment_treasure_grant;
 mod mirkwood_nurturer;
 mod mirror_box_same_name_anthem;
@@ -562,6 +572,8 @@ mod optional_chain_link_prompt_description;
 mod optional_discard_infeasibility;
 mod optional_effect_captured_source_name;
 mod optional_effect_remember_legal_actions;
+mod optional_mill_infeasibility;
+mod optional_payment_counted_scale;
 mod optional_replacement_decline_keeps_resident_drain;
 mod optional_replacement_decline_unreplaced_event;
 mod oracle_of_the_alpha_conjure_power_nine;
@@ -636,6 +648,7 @@ mod perpetual_trigger_subject_binding;
 mod peter_parker_modal_back_face_cast;
 mod phantom_general_token_anthem;
 mod phase_out_declined_targets;
+mod phased_out_activated_abilities;
 mod phased_out_attachment_predicates;
 mod phased_out_permanent_gains_no_control;
 mod phyrexian_fleshgorger_ward;
@@ -655,6 +668,7 @@ mod planet_station_thresholds;
 mod play_card_during_resolution;
 mod play_with_fire_damage_scry;
 mod player_action_recording_after_choice;
+mod player_cant_follow_up;
 mod player_hexproof_shroud_grants;
 mod player_leaves_game_ltb_triggers;
 mod player_lost_reasons;
@@ -680,6 +694,7 @@ mod predators_hour_quoted_duration;
 mod prepared_effect_condition_exact_source;
 mod prepared_linked_copy_sba;
 mod prepared_state_serde;
+mod prevented_damage_hits;
 mod priest_of_forgotten_gods_each_target_player;
 mod priest_of_the_crossing_died_under_control;
 mod printed_ability_order;

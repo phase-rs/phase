@@ -8,6 +8,7 @@ import initEngine, { apply_seat_mutation } from "@wasm/engine";
 import type * as EngineModule from "@wasm/engine";
 import type * as WasmAdapterModule from "../wasm-adapter";
 import type * as ConnectionModule from "../../network/connection";
+import type * as AiDeckCatalogModule from "../../services/aiDeckCatalog";
 import type * as PersistenceModule from "../../services/gamePersistence";
 import type { DataConnection } from "peerjs";
 import type { SeatMutation, SeatMutationResult, SeatState, SeatView } from "../../multiplayer/seatTypes";
@@ -21,6 +22,7 @@ import type { HostingSettings } from "../../stores/multiplayerStore";
 const lifecycle = vi.hoisted(() => ({
   initialize: vi.fn<() => Promise<void>>(async () => {}),
   inputs: [] as string[],
+  admit: vi.fn(async (printings: unknown) => printings),
   connect: null as null | ((connection: DataConnection) => void),
 }));
 
@@ -40,6 +42,7 @@ vi.mock("../wasm-adapter", async (original) => {
         return engine.apply_seat_mutation(state, mutation);
       },
       evaluateDeckFormatGate: async () => ({ compatible: true, reasons: [] }),
+      admitDeckPrintings: lifecycle.admit,
       releaseHostSession: async () => {},
     }),
   };
@@ -60,7 +63,8 @@ vi.mock("../../services/gamePersistence", async (original) => ({
   ...await original<typeof PersistenceModule>(),
   saveP2PHostSession: async () => {},
 }));
-vi.mock("../../services/aiDeckCatalog", () => ({
+vi.mock("../../services/aiDeckCatalog", async (original) => ({
+  ...await original<typeof AiDeckCatalogModule>(),
   useAiDeckCatalog: () => ({
     candidates: [{
       id: "queue-deck", name: "Queue deck", source: "bundled",
@@ -81,6 +85,17 @@ const deck = { main_deck: ["Forest"], sideboard: [], commander: [] };
 const ai = { type: "Ai" as const, data: { difficulty: "Medium", deck: { type: "DeckList" as const, data: deck } } };
 function fill(seatIndex: number): SeatMutation {
   return { type: "SetKind", data: { seatIndex, kind: ai, expectedKind: { type: "WaitingHuman" } } };
+}
+/** Holds the next guest's admission before it takes a seat, so a seat change made meanwhile waits behind it. */
+function holdAdmission() {
+  const started = deferred();
+  const release = deferred();
+  lifecycle.admit.mockImplementationOnce(async (printings: unknown) => {
+    started.resolve();
+    await release.promise;
+    return printings;
+  });
+  return { started: started.promise, release: release.resolve };
 }
 const hosts: P2PHostAdapter[] = [];
 function privateState(host: P2PHostAdapter) {
@@ -152,6 +167,7 @@ beforeAll(async () => {
 beforeEach(() => {
   lifecycle.initialize.mockReset().mockResolvedValue(undefined);
   lifecycle.inputs.length = 0;
+  lifecycle.admit.mockReset().mockImplementation(async (printings: unknown) => printings);
 });
 afterEach(() => {
   cleanup();
@@ -164,13 +180,19 @@ describe("conditional waiting-seat assignments through the real WASM reducer (lo
   it("queues assignment behind admission, publishes the no-op, and still permits explicit replacement", async () => {
     const ready = deferred();
     lifecycle.initialize.mockImplementationOnce(() => ready.promise);
+    const admission = holdAdmission();
     const host = makeHost();
     const initializing = host.initialize();
-    const guest = await join();
+    // The guest arrives while the host is starting. Seat controls appear only once it has started.
+    const joining = join();
+    ready.resolve();
+    await initializing;
+    await admission.started;
     expect(privateState(host).pregameSeatState.seats[1].type).toBe("WaitingHuman");
     const assignment = host.applySeatMutation(fill(1));
-    ready.resolve();
-    await Promise.all([initializing, assignment]);
+    admission.release();
+    await assignment;
+    const guest = await joining;
     await settled(host);
     expect(JSON.parse(lifecycle.inputs[0]).seats[1].type).toBe("JoinedHuman");
     retainGuest(host, guest);
@@ -201,21 +223,24 @@ describe("conditional waiting-seat assignments through the real WASM reducer (lo
   });
 
   it("Add AI sends its captured waiting intent through queued admission", async () => {
-    const ready = deferred();
-    lifecycle.initialize.mockImplementationOnce(() => ready.promise);
+    const admission = holdAdmission();
     const host = makeHost();
-    const initializing = host.initialize();
-    const guest = await join();
+    await host.initialize();
+    const joining = join();
+    await admission.started;
     let submitted: Promise<void> | undefined;
-    renderControls(host, (mutation) => { submitted = host.applySeatMutation(mutation); }, (mutation) => host.applySeatMutation(mutation));
+    renderControls(host, (mutation) => { void host.applySeatMutation(mutation); }, (mutation) => (submitted = host.applySeatMutation(mutation)));
     fireEvent.click(screen.getAllByRole("button", { name: "Add AI" })[0]);
-    expect(submitted).toBeDefined();
-    ready.resolve();
-    await Promise.all([initializing, submitted]);
+    // Add AI prepares a deck first, then submits through the async path. The
+    // preparation alone may take 5 s (PREPARATION_MS, deckSubmission.ts).
+    await vi.waitFor(() => expect(submitted).toBeDefined(), { timeout: 10_000 });
+    admission.release();
+    await submitted;
+    const guest = await joining;
     await settled(host);
     retainGuest(host, guest);
     await publishedMutation(guest);
-  });
+  }, 20_000);
 
   it("Fill With AI retains a later captured seat claimed during its first await, then dispatches Start", async () => {
     const host = makeHost();

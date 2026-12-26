@@ -91,6 +91,7 @@ fn restored_automation_log_entry(seq: u32) -> GameLogEntry {
         category: LogCategory::Stack,
         segments: vec![LogSegment::Text("automated stack resolution".to_string())],
         presentation: Default::default(),
+        token_image_ref: None,
     }
 }
 
@@ -9459,6 +9460,7 @@ fn test_mana_ability_during_mana_payment_stays_in_mana_payment() {
         convoked_creatures: Vec::new(),
         delved_cards: Vec::new(),
         deferred_sacrificed_permanents: Vec::new(),
+        deferred_exiled_objects: Default::default(),
         deferred_tapped_permanents: Vec::new(),
         unpaid_replicate_energy: 0,
         pinned_pool_units: Vec::new(),
@@ -9922,6 +9924,7 @@ fn taps_for_mana_multiplier_fires_once_on_color_choice_mana_payment_resume() {
         convoked_creatures: Vec::new(),
         delved_cards: Vec::new(),
         deferred_sacrificed_permanents: Vec::new(),
+        deferred_exiled_objects: Default::default(),
         deferred_tapped_permanents: Vec::new(),
         unpaid_replicate_energy: 0,
         pinned_pool_units: Vec::new(),

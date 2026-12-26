@@ -44,6 +44,10 @@
     "confirm": "Take the shortcut",
     "accept": "Accept",
     "shorten": "Shorten it",
+    "shortenExplain": "If you shorten it, the place you name becomes the new ending point. If the shortcut ends there, you must make a different game choice than the one proposed; you don't have to choose it now.",
+    "watchSubtitle": "{{proposer}} proposed a loop shortcut. Waiting for {{responder}} to accept it or shorten it.",
+    "shortenedBy": "Shortened by {{player}}.",
+    "inFlight": "Updating the game…",
     "decline": "Decline the shortcut",
     "withoutEnd": "Repeat without end. If every player accepts, the game is a draw.",
     "fixedCount_one": "Repeat at most once.",
@@ -2364,6 +2368,18 @@
       "more": "Pay once more ({{total}} total)",
       "stop": "Stop at {{declared}}"
     },
+    "teamwork": {
+      "question": "Use teamwork {{power}}?",
+      "pay": "Use teamwork {{power}}",
+      "description": "Tap any number of creatures you control with total power {{power}} or more",
+      "without": "Continue without teamwork"
+    },
+    "conspire": {
+      "question": "Conspire?",
+      "pay": "Conspire",
+      "description": "Tap two untapped creatures you control that each share a color with this spell",
+      "without": "Continue without conspiring"
+    },
     "casualty": {
       "question": "Pay casualty {{power}}?",
       "pay": "Pay casualty {{power}}",
@@ -3104,7 +3120,11 @@
   "coinFlip": {
     "keep": {
       "title": "Krark's Thumb",
-      "subtitle": "Flip two coins and ignore one — choose which result to keep.",
+      "subtitle_one": "Keep one of the coins and ignore the rest.",
+      "subtitle_few": "All {{count}} flips are on the table. Keep one coin of each and ignore the rest.",
+      "subtitle_many": "All {{count}} flips are on the table. Keep one coin of each and ignore the rest.",
+      "subtitle_other": "All {{count}} flips are on the table. Keep one coin of each and ignore the rest.",
+      "flipLabel": "Flip {{number}}",
       "heads": "Heads",
       "tails": "Tails"
     },

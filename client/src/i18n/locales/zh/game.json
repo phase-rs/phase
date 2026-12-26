@@ -1200,7 +1200,11 @@
     },
     "keep": {
       "heads": "正面",
-      "subtitle": "抛两枚硬币并忽略其中一枚 —— 选择要保留哪个结果。",
+      "subtitle_one": "保留其中一枚硬币，忽略其余的。",
+      "subtitle_few": "全部{{count}}次抛掷的结果都已揭晓。每次保留一枚硬币，忽略其余的。",
+      "subtitle_many": "全部{{count}}次抛掷的结果都已揭晓。每次保留一枚硬币，忽略其余的。",
+      "subtitle_other": "全部{{count}}次抛掷的结果都已揭晓。每次保留一枚硬币，忽略其余的。",
+      "flipLabel": "第{{number}}次抛掷",
       "tails": "反面",
       "title": "Krark's Thumb"
     }
@@ -1322,6 +1326,10 @@
     "respondSubtitle": "对手提议使用循环捷径。你可以接受，或指定该序列停止的位置。",
     "respondTitle": "有人提议循环捷径",
     "shorten": "缩短循环",
+    "shortenExplain": "如果你缩短循环，你指定的位置将成为新的终点。若捷径在该处结束，你必须做出与提议不同的游戏选择；现在无需决定是什么选择。",
+    "watchSubtitle": "{{proposer}} 提议了循环捷径。正在等待 {{responder}} 接受或缩短。",
+    "shortenedBy": "已由 {{player}} 缩短。",
+    "inFlight": "正在更新游戏…",
     "withoutEnd": "无限重复。若所有玩家都接受，本局游戏为平局。",
     "winKind": {
       "Advantage": "此循环能产生无限的优势。",
@@ -2331,6 +2339,18 @@
       },
       "more": "再支付一次（共{{total}}次）",
       "stop": "支付{{declared}}次后停止"
+    },
+    "teamwork": {
+      "question": "使用团队合作{{power}}？",
+      "pay": "使用团队合作{{power}}",
+      "description": "横置任意数量由你操控且力量总和为{{power}}或以上的生物",
+      "without": "不使用团队合作并继续"
+    },
+    "conspire": {
+      "question": "协力？",
+      "pay": "协力",
+      "description": "横置两个由你操控且各自与此咒语有共通颜色的未横置生物",
+      "without": "不协力并继续"
     },
     "casualty": {
       "question": "支付催命{{power}}？",

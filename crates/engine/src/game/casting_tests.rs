@@ -17090,6 +17090,7 @@ mod omniscience_alt_cost_2432 {
             shards: vec![ManaCostShard::Blue],
             generic: 1,
         }));
+        obj.base_keywords = obj.keywords.clone();
         obj_id
     }
 
@@ -34868,12 +34869,19 @@ fn escape_phyrexian_cost_deducts_life_after_exile() {
         None,
         &mut events,
     )
-    .expect("exile cost payment should succeed");
+    .expect("exile cost selection should succeed");
 
-    // CR 107.4f + CR 601.2h: After the exile portion is paid, the Phyrexian
-    // {U/P} shard is `LifeOnly` (empty pool, 20 life), so the engine pauses to
-    // let the caster confirm or cancel rather than silently deducting life
-    // (issue #704). Submitting `PayLife` finalizes the cast and deducts 2 life.
+    // CR 107.4f + CR 601.2g + CR 601.2h: With empty pool and no mana sources,
+    // the Phyrexian {U/P} shard is `LifeOnly` (payable only with 2 life, not
+    // mana), so the Auto cast opens no `ManaPayment` window and pauses directly
+    // at `PhyrexianPayment` to let the caster confirm or cancel (issue #704).
+    // The three escape cards remain in the graveyard until the commit completes.
+    assert!(
+        chosen
+            .iter()
+            .all(|id| state.objects[id].zone == Zone::Graveyard),
+        "CR 601.2h: the escape exile waits for the commit"
+    );
     match waiting2 {
         WaitingFor::PhyrexianPayment { shards, .. } => {
             assert_eq!(shards.len(), 1);
@@ -34913,6 +34921,12 @@ fn escape_phyrexian_cost_deducts_life_after_exile() {
             } if *player_id == PlayerId(0)
         )),
         "must emit LifeChanged -2 for Phyrexian life payment"
+    );
+    assert!(
+        chosen
+            .iter()
+            .all(|id| state.objects[id].zone == Zone::Exile),
+        "CR 702.138a: the three escape cards are exiled when the cost is paid"
     );
 }
 
@@ -40790,6 +40804,7 @@ mod alt_cost_reduction_509 {
         obj.mana_cost = printed.clone();
         obj.base_mana_cost = printed;
         obj.keywords.push(Keyword::Warp(warp));
+        obj.base_keywords = obj.keywords.clone();
         obj_id
     }
 
@@ -41042,8 +41057,8 @@ mod alt_cost_reduction_509 {
 
     /// Test 3 — auto-skip `normal_affordable && !alt_affordable`. The reduced
     /// printed cost is affordable but the warp cost is not, so the cast
-    /// auto-routes to the normal path via `handle_warp_cost_choice(Normal)`
-    /// with no prompt.
+    /// goes ahead as the sole payable option, `CastingVariant::Normal`, with no
+    /// prompt.
     #[test]
     fn warp_auto_skips_to_normal_when_only_printed_affordable() {
         let mut state = setup_game_at_main_phase();
