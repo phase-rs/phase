@@ -100,6 +100,16 @@ These blocks are designed for interactive use, where a non-zero exit from `tilt-
 
 The one-shot audit binaries (`cargo coverage`, `cargo semantic-audit`, `cargo parser-gaps`, `cargo rules-audit`) are not continuous Tilt resources — invoke them directly in both modes.
 
+## Engine route lists
+
+`scripts/check-engine-authorities.sh` section (F) fails when engine code bypasses the one route for a kind of change: a static scan, an effect handler, a dropped effect error, a zone-change approval, a filter answer, a replacement delivery, a cost, a paused instruction. The remaining old sites are listed in `scripts/engine-routes/<rule>.tsv`, one row per function.
+
+- The gate names a new site: take the route its message gives. Do not add a row to get past it, except when a listed function must match on a new cost kind (`13j`) or event kind (`12o`). A `kept:` row is only for code that inspects, is the route itself, or builds what the route reads.
+- You removed a site: run `python3 scripts/engine_route_census.py --prune` and commit the deleted rows in the same PR.
+- You renamed or moved a listed function: edit its row before you run `--prune`, which would delete it.
+- A list conflicts in a merge: keep both sides, then run `--prune`.
+- You removed a rule's last open row: set its `phases` to `()` in `scripts/engine_route_census.py`. Any new open row is then an error.
+
 ## Build & Development Commands
 
 Run `./scripts/setup.sh` for full onboarding (Scryfall sidecars → card data → WASM → pnpm install). Auto-detects Tilt and defers WASM + card-data to `tilt up` when present. Flags: `--agent` skips Scryfall art for LLM contributors (see `docs/AI-CONTRIBUTOR.md`); `--no-tilt` forces the inline build path.

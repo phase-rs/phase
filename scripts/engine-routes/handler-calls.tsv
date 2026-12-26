@@ -1,0 +1,36 @@
+# 5b
+5b	crates/engine/src/game/effects/mod.rs	optional_instruction_is_infeasible	cast_from_zone::resolve	2
+# 5c
+5c	crates/engine/src/ai_support/evoke.rs	counter_would_succeed	counter::resolve	1
+5c	crates/engine/src/ai_support/evoke.rs	destroy_would_succeed	destroy::resolve	1
+5c	crates/engine/src/game/augment.rs	resolve_choose_augment_and_combine	augment::resolve_combine_host	1
+5c	crates/engine/src/game/boss.rs	apply_one_hero_event_step	bounce::resolve	1
+5c	crates/engine/src/game/boss.rs	apply_one_hero_event_step	life::resolve_gain	1
+5c	crates/engine/src/game/boss.rs	apply_one_hero_event_step	life::resolve_lose	1
+5c	crates/engine/src/game/boss.rs	gain_boss_life	life::resolve_gain	1
+5c	crates/engine/src/game/casting.rs	activate_with_cost_carrier_inner	grant_permission::resolve	1
+5c	crates/engine/src/game/casting_costs.rs	push_activated_ability_to_stack	grant_permission::resolve	1
+5c	crates/engine/src/game/effects/choose_counter_adjustment.rs	resolve	choose_one_of::resolve	1
+5c	crates/engine/src/game/effects/counters.rs	resolve_move	choose_one_of::resolve	1
+5c	crates/engine/src/game/effects/encore.rs	resolve	token_copy::resolve	1
+5c	crates/engine/src/game/effects/exile_resolving_spell.rs	grant_plotted	grant_permission::resolve	1
+5c	crates/engine/src/game/effects/forage.rs	resolve	choose_one_of::resolve	1
+5c	crates/engine/src/game/effects/gift_delivery.rs	create_gift_token	token::resolve	1
+5c	crates/engine/src/game/effects/investigate.rs	resolve	token::resolve	1
+5c	crates/engine/src/game/effects/myriad.rs	resolve	token_copy::resolve	1
+5c	crates/engine/src/game/effects/populate.rs	create_token_copy	token_copy::resolve	1
+5c	crates/engine/src/game/effects/put_chosen_counter.rs	resolve	counters::resolve_add	1
+5c	crates/engine/src/game/engine_debug.rs	apply_debug_action	proliferate::resolve	1
+5c	crates/engine/src/game/engine_debug.rs	apply_debug_action	reveal_top::resolve	1
+5c	crates/engine/src/game/engine_debug.rs	apply_debug_action	token_copy::resolve	1
+5c	crates/engine/src/game/engine_resolution_choices.rs	grant_search_found_permission_after_delivery	grant_permission::resolve	1
+5c	crates/engine/src/game/horde.rs	amass_revealed_army	amass::resolve	1
+5c	crates/engine/src/game/horde.rs	cast_revealed_nontoken	cast_from_zone::resolve	1
+# kept:inspects
+# kept:route
+kept:route	crates/engine/src/game/effects/change_zone.rs	resolve	change_zone::resolve_with_arrivals	1
+kept:route	crates/engine/src/game/effects/change_zone.rs	resolve_all	change_zone::resolve_all_with_arrivals	1
+kept:route	crates/engine/src/game/effects/choose_from_zone.rs	resolve_for_each_category_put_counter	choose_from_zone::resolve_for_each_category	1
+kept:route	crates/engine/src/game/effects/dig.rs	resolve	dig::resolve_with_look	1
+kept:route	crates/engine/src/game/effects/roll_die.rs	resolve	roll_die::resolve_step	1
+# kept:builds

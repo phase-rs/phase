@@ -38,6 +38,12 @@
 #       A diff ratchet on these named APIs, not a proof of complete routing.
 #       Its view is SCOPE minus EVENT_REFERENT_EXCLUDES (only the authority
 #       itself), not the keyword exemptions.
+#   (F) Engine routes: code that bypasses the one route for a static scan, an
+#       effect handler, an effect error, a filter answer, a cost, a zone-change
+#       approval, a replacement delivery, a pause, or a post-replacement
+#       continuation. FULL-TREE: each remaining site is a row of
+#       scripts/engine-routes/<rule>.tsv. A site with no row fails, and so does
+#       a row whose site is gone. See scripts/engine_route_census.py.
 #
 # Allowed files (the authorities themselves and the layer/copy machinery that
 # must read raw keyword state): see SCOPE_EXCLUDES below.
@@ -253,14 +259,15 @@ if ! python3 "$(dirname "$0")/draw_replacement_census.py" --producers --check; t
     FAIL=1
 fi
 
-# (D) Post-replacement continuation producer/consumer surface — full-tree
-# ratchet against the frozen baseline. Plan 03's CR 121.2 draw state machine
-# reaches this surface through delayed replacement work, and CR 616.1g requires
-# that work to run only after the replacement's modified event is handled. A
-# `Template` or `Resolved` continuation can hold arbitrary ability work, so this
-# freezes every syntactic construction, installation, stash, and dispatch site
-# rather than pretending source inspection can prove a site cannot reach Draw.
-if ! python3 "$(dirname "$0")/post_replacement_continuation_census.py" --check; then
+# (F0) The route census's own suite: a rule that can no longer fail would read
+# as migration progress, as in (B0).
+if ! python3 "$(dirname "$0")/engine_route_census_tests.py"; then
+    FAIL=1
+fi
+
+# (F) Engine routes: full-tree lists of the code that still bypasses the one
+# route for a kind of change. See scripts/engine_route_census.py.
+if ! python3 "$(dirname "$0")/engine_route_census.py" --check; then
     FAIL=1
 fi
 

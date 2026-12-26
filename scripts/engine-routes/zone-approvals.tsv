@@ -1,0 +1,11 @@
+# 4a
+4a	crates/engine/src/game/effects/destroy.rs	deliver_destruction_zone_change	approve_post_replacement	1
+4a	crates/engine/src/game/engine.rs	commit_land_play	approve_post_replacement	1
+4a	crates/engine/src/game/engine_payment_choices.rs	pay_top_library_exile_cost	approve_post_replacement	1
+4a	crates/engine/src/game/engine_replacement.rs	handle_replacement_choice_inner	approve_post_replacement	1
+4a	crates/engine/src/game/sacrifice.rs	deliver_sacrifice_zone_change	approve_post_replacement	1
+4a	crates/engine/src/game/sba.rs	perform_creature_deaths	approve_post_replacement	3
+4a	crates/engine/src/game/stack.rs	finish_stack_resolution	approve_post_replacement	1
+# kept:inspects
+# kept:route
+# kept:builds
