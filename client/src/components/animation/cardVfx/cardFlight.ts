@@ -721,7 +721,7 @@ class CardFlightEffect implements CardFlight {
         this.grow.stage({
           x: from.x + origin.left, y: from.y + origin.top, angleDeg: from.angleDeg,
           scaleX: 1, scaleY: 1, flip: 0, t: 0, progress: 0, from, toWidth: from.w,
-        });
+        }, from.w * RADIUS_FRACTION);
       }
     }
     return this.grow;

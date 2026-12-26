@@ -56,6 +56,7 @@ function CardTileFallback({ cardName }: { cardName: string | null }) {
 }
 
 const fill = { width: "100%", height: "100%", objectFit: "cover" } as const;
+const BOARD_FLIGHT_RADIUS = 8;
 
 function boardFlightZIndex(layer: BoardFlightLayer | undefined): number {
   if (layer === "drawer") return GAME_Z.mobileHandDrawer + 1;
@@ -127,7 +128,7 @@ export function CastArcAnimation({
       if (!startsMidFlight) created?.stage?.({
         x: origin.x, y: origin.y, angleDeg: origin.angleDeg, scaleX: 1, scaleY: 1,
         flip: 0, t: 0, progress: 0, from: origin, toWidth: origin.w,
-      });
+      }, BOARD_FLIGHT_RADIUS);
       growRef.current = created;
       return created;
     };
@@ -299,7 +300,7 @@ export function CastArcAnimation({
     <div ref={clipRef} style={{ position: "fixed", inset: 0, pointerEvents: "none", zIndex }}>
     <div ref={nodeRef} data-board-card-flight={mode} aria-hidden="true" style={{
       position: "fixed", left: 0, top: 0, pointerEvents: "none", zIndex,
-      visibility: "hidden", borderRadius: 8, overflow: "hidden",
+      visibility: "hidden", borderRadius: BOARD_FLIGHT_RADIUS, overflow: "hidden",
     }}>
       <div style={fill}>
       {/* The stack face leaves upright; only the face that arrives turns as the resting cards do. */}
@@ -329,7 +330,7 @@ export function BoardFlightStill({
     <div data-board-card-flight={mode} data-board-card-still={mode} aria-hidden="true" style={{
       position: "fixed", left: 0, top: 0, width: pose.w, height: pose.h,
       pointerEvents: "none", zIndex: boardFlightZIndex(board.layer),
-      borderRadius: 8, overflow: "hidden",
+      borderRadius: BOARD_FLIGHT_RADIUS, overflow: "hidden",
       transform: `translate(${pose.x - pose.w / 2}px, ${pose.y - pose.h / 2}px) rotate(${pose.angleDeg}deg)`,
     }}>
       <CastCardImage snapshot={snapshot} sleeve={board.startBack} />

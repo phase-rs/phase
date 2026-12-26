@@ -274,7 +274,7 @@ it("keeps the first picture deadline when a surviving flight hands off to Classi
   const { advance } = frames();
   const due = 100;
   const firstLook = due + GROW_READY_MAX_MS + 30;
-  const deadline = firstLook + GROW_READY_MAX_MS;
+  const deadline = firstLook + GROW_LATE_LOOK_MS;
   const departure = new GrowDeparture(due);
   const signal = new AbortController().signal;
   const growMember = departure.join(signal);

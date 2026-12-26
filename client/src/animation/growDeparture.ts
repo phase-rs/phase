@@ -1,4 +1,4 @@
-import { GROW_READY_MAX_MS } from "./growMotion.ts";
+import { growWaitEndMs } from "./growMotion.ts";
 
 export type GrowReadiness = "wait" | "grow" | "today";
 
@@ -84,7 +84,7 @@ export class GrowDeparture {
     this.lastLook = now;
     // The commit can consume the original slot before any renderer sees it.
     // A cold batch still needs time to build a picture per frame and prepaint.
-    this.deadline ??= Math.max(this.leaveAtMs, now) + GROW_READY_MAX_MS;
+    this.deadline ??= growWaitEndMs(this.leaveAtMs, now);
     const states = active.map(({ read }) => read?.(now) ?? "wait");
     if (states.every((state) => state === "grow")) return this.verdict = "grow";
     const refused = states.indexOf("today");

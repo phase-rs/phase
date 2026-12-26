@@ -46,8 +46,8 @@ export interface GrowTile {
   /** `wait` while the printing list or a picture is loading, `today` when this
    *  card flies as it did before. */
   poll(phase?: "prepare"): GrowReadiness;
-  /** Positions the decoded picture behind the source before it can take over. */
-  stage?(pose: GrowPaint): void;
+  /** Positions the decoded picture behind the source, clipped to its outline. */
+  stage?(pose: GrowPaint, radius: number): void;
   hide?(): void;
   reason?(): GrowFallbackReason;
   /** Draws one frame. */
@@ -167,7 +167,7 @@ const artOf = (root: HTMLElement) => root.querySelector<HTMLImageElement>("img.o
 const loaded = (img: HTMLImageElement) => img.complete && img.naturalWidth > 0;
 
 interface Picture {
-  preparePaint(pose: GrowPaint): () => GrowPaintResult;
+  preparePaint(pose: GrowPaint, restingRadius?: number): () => GrowPaintResult;
   hide(): void;
   stale(phase?: "prepared"): GrowFallbackReason | undefined;
   surface(): HTMLElement;
@@ -473,7 +473,7 @@ function buildPicture(
   };
   return {
     decoded: Promise.all(Array.from(root.querySelectorAll<HTMLImageElement>("img[src], img[srcset]"), (img) => img.decode())),
-    preparePaint(pose) {
+    preparePaint(pose, restingRadius) {
       const turned = Math.cos(pose.flip);
       const { x, y, angleDeg, scaleX, scaleY, t } = pose;
       const done = t >= 1;
@@ -488,6 +488,10 @@ function buildPicture(
         setFlightStyle(root, "transform", still && turned === 1
           ? `translate(${x}px, ${y}px)`
           : `translate(${x}px, ${y}px) rotate(${angleDeg}deg) scale(${scaleX * turned}, ${scaleY})`);
+        // The zero-size root sits at the card's centre. Expand the clip to the
+        // resting card's edges so the staged layers stay behind its corners.
+        setFlightStyle(root, "clipPath", restingRadius === undefined ? ""
+          : `inset(${-pose.from.h / 2}px ${-pose.from.w / 2}px round ${restingRadius}px)`);
         setFlightStyle(root, "opacity", String(opacity));
 
         const k = pose.toWidth / W;
@@ -523,7 +527,7 @@ export function createGrowTile(
   let picture: Picture | null = null;
   let prepared = false;
   let retried = false;
-  let restPose: GrowPaint | undefined;
+  let rest: { pose: GrowPaint; radius: number } | undefined;
   let cancelStage: (() => void) | undefined;
   let staged = false;
   let sourceDecode: "idle" | "pending" | "ready" | "failed" = "idle";
@@ -596,11 +600,11 @@ export function createGrowTile(
         return refuse("decode-failed");
       }
       if (decodeState !== "ready") return waiting("decode-pending");
-      if (restPose && !staged) {
+      if (rest && !staged) {
         const current = picture;
-        const pose = restPose;
+        const { pose, radius } = rest;
         cancelStage ??= scheduleFlightWrite(() => {
-          current.preparePaint(pose)();
+          current.preparePaint(pose, radius)();
           // A later frame may take over the already painted pose.
           cancelStage = scheduleFlightFrame(() => { staged = true; return undefined; });
         });
@@ -650,7 +654,7 @@ export function createGrowTile(
       () => {
         if (picture !== built) return;
         decodeState = "ready";
-        if (restPose) poll("prepare");
+        if (rest) poll("prepare");
       },
       () => { if (picture === built) decodeState = "failed"; },
     );
@@ -659,7 +663,7 @@ export function createGrowTile(
 
   return {
     poll,
-    stage(pose) { restPose = pose; },
+    stage(pose, radius) { rest = { pose, radius }; },
     hide() { picture?.hide(); },
     reason: () => reason,
     paint: (pose) => preparePaint(pose)(),

@@ -288,8 +288,10 @@ describe.each(["Classic", "WebGL"] as const)("%s departures over real permanent 
     try {
       for (let now = 16; now <= 144; now += 16) await landing.frame(now);
       const prepared = landing.roots();
+      const restingRadius = renderer === "Classic" ? 8 : FROM.w * 0.046;
       for (const root of prepared) {
         expect(root?.style.opacity).toBe("1");
+        expect(root?.style.clipPath).toBe(`inset(-44px -31.5px round ${restingRadius}px)`);
         expect(root?.querySelector<HTMLImageElement>("img")?.naturalWidth).toBeGreaterThan(0);
       }
       const restingTransforms = prepared.map((root) => root?.style.transform);
@@ -325,6 +327,7 @@ describe.each(["Classic", "WebGL"] as const)("%s departures over real permanent 
         expect(root).toBe(prepared[i]);
         expect(root?.style.transform).not.toBe(restingTransforms[i]);
         expect(root?.style.opacity).toBe("1");
+        expect(root?.style.clipPath).toBe("");
       });
       expect(landing.onFallback).not.toHaveBeenCalled();
     } finally {
