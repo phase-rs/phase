@@ -139,7 +139,7 @@ const loaded = (img: HTMLImageElement) => img.complete && img.naturalWidth > 0;
 
 interface Picture {
   preparePaint(pose: GrowPaint): () => GrowPaintResult;
-  changedWhileResting(): boolean;
+  restingChange(): "resized" | "changed" | null;
   handOver(remove: () => void): boolean;
   remove(): void;
 }
@@ -149,8 +149,12 @@ function buildPicture(
   id: ObjectId, face: HTMLImageElement, el: HTMLElement, art: HTMLImageElement, zIndex: number,
 ): Picture & { decoded: Promise<unknown> } {
   const style = getComputedStyle(el);
-  const W = parseFloat(style.width) || el.offsetWidth;
-  const H = parseFloat(style.height) || el.offsetHeight;
+  // Layout dimensions ignore seat zoom and transforms, unlike the flight aim.
+  const layoutWidth = el.offsetWidth;
+  const layoutHeight = el.offsetHeight;
+  const W = parseFloat(style.width) || layoutWidth;
+  const H = parseFloat(style.height) || layoutHeight;
+  const resized = () => el.offsetWidth !== layoutWidth || el.offsetHeight !== layoutHeight;
   // The requested addresses, not `currentSrc`: while a replacement picture
   // loads, `currentSrc` still names the picture it replaces.
   const url = face.src;
@@ -392,16 +396,17 @@ function buildPicture(
   };
   return {
     decoded: Promise.all(Array.from(root.querySelectorAll("img"), async (img) => img.decode())),
-    changedWhileResting() {
+    restingChange() {
       markDirty(observer.takeRecords());
-      return changed || staleNow();
+      if (resized() && permanentSurface(id) === el) return "resized";
+      return changed || staleNow() ? "changed" : null;
     },
     preparePaint(pose) {
       markDirty(observer.takeRecords());
       const { x, y, angleDeg, scaleX, scaleY, t, toWidth, toHeight } = pose;
       const done = t >= 1;
       // Use the flight's live aim, not a second measurement of the endpoint.
-      if (staleNow() || Math.abs(toWidth / toHeight / (W / H) - 1) > 0.01) return () => "stale";
+      if (staleNow() || resized() || Math.abs(toWidth / toHeight / (W / H) - 1) > 0.01) return () => "stale";
       const turned = Math.cos(pose.flip);
       const arriving = Math.min(1, Math.max(0, (t - DIM_FROM) / (1 - DIM_FROM)));
       const opacity = turned > 0 && arriving > 0 ? 1 + (areaOpacity(el) - 1) * arriving : 1;
@@ -437,7 +442,7 @@ function buildPicture(
     },
     handOver(drop) {
       markDirty(observer.takeRecords());
-      if (staleNow() || el.closest(COVERED_TILE)) return false;
+      if (staleNow() || resized() || el.closest(COVERED_TILE)) return false;
       checkUnveil = () => {
         if (!el.isConnected || el.offsetWidth === 0 || el.closest(COVERED_TILE)) drop();
         else {
@@ -508,9 +513,10 @@ export function createGrowTile(
     poll() {
       if (refused) return "today";
       if (travelling) return picture ? "grow" : "today";
-      if (picture && picture.changedWhileResting()) {
+      const change = picture?.restingChange();
+      if (change) {
         remove();
-        if (retried) return refuse();
+        if (change === "resized" || retried) return refuse();
         retried = true;
       }
       if (picture) {

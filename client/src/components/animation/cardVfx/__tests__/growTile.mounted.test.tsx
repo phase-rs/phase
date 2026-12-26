@@ -312,7 +312,51 @@ describe("grow tile over a mounted PermanentCard", () => {
     }
   });
 
-  it.each(["Classic", "WebGL"])("%s uses one final aim for a smaller, moved tile on the same node", async (renderer) => {
+  it.each(["Classic", "WebGL"])("%s lands the flying card when the same tile is refit", async (renderer) => {
+    const takeoff = 16;
+    const end = takeoff + BOARD_LAND_MS + BOARD_LAND_PRESS_MS;
+    for (const phase of ["resting", "travelling", "pressed"] as const) {
+      const { tile, unmount } = mountTile();
+      tile.style.visibility = "hidden";
+      let aim = TO;
+      const complete = vi.fn(() => { tile.style.visibility = ""; });
+      const flight = renderer === "Classic" ? mountClassicFlight(complete, () => aim) : mountWebGlFlight(tile, complete, () => aim);
+
+      try {
+        flight.frame(0);
+        await settle();
+        const picture = document.querySelector("[data-grow-tile]");
+        expect(picture).toBeInTheDocument();
+        if (phase !== "resting") {
+          flight.frame(takeoff);
+          if (phase === "pressed") flight.frame(end - 1);
+          expect(picture).toBeVisible();
+          expect(flight.fullCardVisible()).toBe(false);
+        }
+
+        // Simulate an ancestor-driven refit: the layout box shrinks without
+        // changing the tile's aspect or observed markup.
+        aim = { ...TO, w: TO.w * 0.9, h: TO.h * 0.9 };
+        Object.defineProperty(tile, "offsetWidth", { value: aim.w });
+        Object.defineProperty(tile, "offsetHeight", { value: aim.h });
+
+        flight.frame(phase === "resting" ? takeoff : phase === "travelling" ? takeoff + BOARD_LAND_MS / 2 : end);
+        expect(picture, phase).not.toBeInTheDocument();
+        expect(flight.fullCardVisible(), phase).toBe(true);
+        expect(tile.style.visibility, phase).toBe("hidden");
+        expect(complete, phase).not.toHaveBeenCalled();
+
+        flight.frame(phase === "pressed" ? end + 16 : end);
+        expect(complete, phase).toHaveBeenCalledTimes(1);
+        expect(tile.style.visibility, phase).toBe("");
+      } finally {
+        flight.dispose();
+        unmount();
+      }
+    }
+  });
+
+  it.each(["Classic", "WebGL"])("%s uses one final aim for a zoomed, moved tile on the same node", async (renderer) => {
     const { tile } = mountTile();
     tile.style.visibility = "hidden";
     const box = vi.fn(() => new DOMRect(450, 360, TO.w, TO.h));
@@ -333,8 +377,7 @@ describe("grow tile over a mounted PermanentCard", () => {
       const picture = paintedGrowPicture();
       delete seat.dataset.seatHeld;
       const next = new DOMRect(460, 365, TO.w * 0.9, TO.h * 0.9);
-      tile.style.width = `${next.width}px`;
-      tile.style.height = `${next.height}px`;
+      seat.style.zoom = "0.9";
       box.mockClear().mockReturnValue(next);
 
       flight.frame(end);
