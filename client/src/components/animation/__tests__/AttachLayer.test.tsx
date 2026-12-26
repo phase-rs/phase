@@ -518,7 +518,9 @@ describe("AttachLayer", () => {
     expect(clips(layer)).toBe("");
     expect(seen()).toBe(false);
 
-    opponentHand.title = "box:90,210,100,80";
+    // Both hands cross the sink copies and extend past the host's right edge.
+    opponentHand.title = "box:178,250,50,80";
+    ownHand.title = "box:178,355,50,100";
     view.container.append(opponentHand, ownHand);
     await pass(512);
     expect(drawn()).toContain(layer);
@@ -526,8 +528,10 @@ describe("AttachLayer", () => {
     expect(clips(layer)).toContain("M 106 300");
     expect(drawn()).toHaveLength(2);
     for (const sink of drawn()) {
-      expect(clips(sink)).toContain("M 94.7 210");
-      expect(clips(sink)).toContain("M 258.29 355");
+      // The behind copy cuts the host first, splitting the overlapping hand paths.
+      // The opponent's top and our bottom edges still appear in both clips.
+      expect(clips(sink)).toContain(" 225.65 250 ");
+      expect(clips(sink)).toContain(" 225.65 455 ");
     }
     expect(seen()).toBe(false);
 
