@@ -12881,7 +12881,10 @@ mod tests {
             conditions.as_slice(),
             [
                 AbilityCondition::ControllerControlsMatching { .. },
-                AbilityCondition::ZoneChangedThisWay { .. }
+                AbilityCondition::ZoneChangedThisWay {
+                    destination: Some(Zone::Hand),
+                    ..
+                }
             ]
         ));
     }

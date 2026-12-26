@@ -4059,6 +4059,16 @@ fn drain_pending_change_zone_iteration(state: &mut GameState, events: &mut Vec<G
                 );
             }
         }
+        // CR 608.2c: the paused instruction published only what had moved before
+        // the pause; a later "this way" reads every object the instruction moved.
+        state.last_zone_changed_ids =
+            crate::types::game_state::settled_logical_zone_change_records(
+                &logical_zone_change_group,
+            )
+            .into_iter()
+            .map(|record| record.object_id)
+            .collect();
+        state.supersede_discard_zone_change_ledger();
         events.push(GameEvent::EffectResolved {
             kind: effect_kind,
             source_id,

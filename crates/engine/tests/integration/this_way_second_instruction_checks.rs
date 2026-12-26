@@ -1,5 +1,5 @@
 //! "If ... this way" checks on a second instruction (Rowdy Crew, Vengeful
-//! Rebirth), part of phase-rs/phase#12759.
+//! Rebirth, Cache Grab), part of phase-rs/phase#12759.
 //!
 //! CR 608.2c: the second instruction happens only when what the first one
 //! actually did satisfies the check. Every row has three players and answers
@@ -40,6 +40,13 @@ drop. It's green.)\nWhen Glade of the Pump Spells enters the battlefield, up to 
 creature gets +2/+2 and gains trample until end of turn.\n{T}: Add {G}{G}.";
 const CREMATE: &str = "Exile target card from a graveyard.\nDraw a card.";
 const MURDER: &str = "Destroy target creature.";
+const CACHE_GRAB: &str = "Mill four cards. You may put a permanent card from among the cards \
+milled this way into your hand. If you control a Squirrel or returned a Squirrel card to your \
+hand this way, create a Food token. (To mill four cards, put the top four cards of your library \
+into your graveyard. A Food token is an artifact with \"{2}, {T}, Sacrifice this token: You gain \
+3 life.\")";
+const TOSKI: &str = "This spell can't be countered.\nIndestructible\nToski attacks each combat if \
+able.\nWhenever a creature you control deals combat damage to a player, draw a card.";
 
 fn cost(shards: Vec<ManaCostShard>, generic: u32) -> ManaCost {
     ManaCost::Cost { shards, generic }
@@ -270,7 +277,7 @@ fn rowdy_crew_gets_only_two_counters_for_two_shared_types() {
     assert_eq!(plus_counters(&runner, crew), 2);
 }
 
-/// CR 701.9a: a card exiled instead of reaching the graveyard was discarded.
+/// CR 614.6: Rest in Peace changes only where the discarded card goes.
 #[test]
 fn rowdy_crew_counts_discards_exiled_by_rest_in_peace() {
     let (runner, crew, _) = rowdy_crew(Library::Creatures, Discards::RestInPeace);
@@ -496,6 +503,28 @@ fn vengeful_rebirth_with_both_targets_gone_goes_to_the_graveyard() {
     assert_eq!(zone(&game.runner, game.spell), Zone::Graveyard);
 }
 
+/// CR 903.9b: P0 answers whether the commander goes to `wanted`.
+fn choose_commander_zone(runner: &mut GameRunner, events: &mut Vec<GameEvent>, wanted: &str) {
+    let index = match &runner.state().waiting_for {
+        WaitingFor::ReplacementChoice {
+            player, candidates, ..
+        } => {
+            assert_eq!(*player, P0);
+            candidates
+                .iter()
+                .position(|c| c.description.to_ascii_lowercase().contains(wanted))
+                .unwrap_or_else(|| panic!("no {wanted:?} option: {candidates:?}"))
+        }
+        other => panic!("expected the commander's choice, got {other:?}"),
+    };
+    events.extend(
+        runner
+            .act(GameAction::ChooseReplacement { index })
+            .expect("choose the commander's destination")
+            .events,
+    );
+}
+
 /// CR 903.9b + CR 614.6: a commander put into the command zone instead of the
 /// hand was not returned to hand.
 #[test]
@@ -530,24 +559,7 @@ fn vengeful_rebirth_checks_where_a_returned_commander_went() {
         );
         let mut events = Vec::new();
         resolve(&mut runner, &mut events);
-        let index = match &runner.state().waiting_for {
-            WaitingFor::ReplacementChoice {
-                player, candidates, ..
-            } => {
-                assert_eq!(*player, P0);
-                candidates
-                    .iter()
-                    .position(|c| c.description.to_ascii_lowercase().contains(wanted))
-                    .unwrap_or_else(|| panic!("no {wanted:?} option: {candidates:?}"))
-            }
-            other => panic!("expected the commander's choice, got {other:?}"),
-        };
-        events.extend(
-            runner
-                .act(GameAction::ChooseReplacement { index })
-                .expect("choose the commander's destination")
-                .events,
-        );
+        choose_commander_zone(&mut runner, &mut events, wanted);
         resolve(&mut runner, &mut events);
         assert_complete(&runner);
 
@@ -560,4 +572,79 @@ fn vengeful_rebirth_checks_where_a_returned_commander_went() {
         );
         assert_eq!(zone(&runner, spell), Zone::Exile);
     }
+}
+
+// --- Cache Grab -------------------------------------------------------------
+
+/// Mills a Squirrel commander, chooses it and sends it to `wanted`. Returns its
+/// final zone and P0's number of Foods.
+fn cache_grab_squirrel_commander(wanted: &str) -> (Zone, usize) {
+    let mut scenario = GameScenario::new_with_format(FormatConfig::commander(), 3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Cache Grab", true, CACHE_GRAB)
+        .with_mana_cost(cost(vec![ManaCostShard::Green], 1))
+        .id();
+    scenario.add_basic_land(P0, ManaColor::Green);
+    scenario.add_basic_land(P0, ManaColor::Green);
+    let commander = scenario
+        .add_creature_to_library_top(P0, "Toski, Bearer of Secrets", 1, 1)
+        .as_legendary()
+        .with_subtypes(vec!["Squirrel"])
+        .from_oracle_text_with_keywords(&["Indestructible"], TOSKI)
+        .commander()
+        .with_mana_cost(cost(vec![ManaCostShard::Green], 3))
+        .id();
+    scenario.add_creature_to_library_top(P0, "Grizzly Bears", 2, 2);
+    scenario.add_creature_to_library_top(P0, "Hill Giant", 3, 3);
+    scenario.add_creature_to_library_top(P0, "Earth Elemental", 4, 5);
+    let mut runner = scenario.build();
+
+    cast(&mut runner, P0, spell, &[]);
+    let mut events = Vec::new();
+    resolve(&mut runner, &mut events);
+    match &runner.state().waiting_for {
+        WaitingFor::EffectZoneChoice { player, cards, .. } => {
+            assert_eq!(*player, P0);
+            assert_eq!(cards.len(), 4, "every milled card is a permanent card");
+            assert!(cards.contains(&commander));
+        }
+        other => panic!("expected the milled card choice, got {other:?}"),
+    }
+    events.extend(
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![commander],
+            })
+            .expect("choose the commander")
+            .events,
+    );
+    choose_commander_zone(&mut runner, &mut events, wanted);
+    resolve(&mut runner, &mut events);
+    assert_complete(&runner);
+
+    let foods = runner
+        .state()
+        .objects
+        .values()
+        .filter(|object| {
+            object.zone == Zone::Battlefield && object.controller == P0 && object.name == "Food"
+        })
+        .count();
+    (zone(&runner, commander), foods)
+}
+
+/// CR 608.2c: the commander was returned to hand.
+#[test]
+fn cache_grab_makes_a_food_for_a_squirrel_commander_put_into_hand() {
+    assert_eq!(cache_grab_squirrel_commander("hand"), (Zone::Hand, 1));
+}
+
+/// CR 903.9b + CR 614.6: the commander was not returned to hand.
+#[test]
+fn cache_grab_makes_no_food_for_a_squirrel_commander_put_into_the_command_zone() {
+    assert_eq!(
+        cache_grab_squirrel_commander("command zone"),
+        (Zone::Command, 0)
+    );
 }
