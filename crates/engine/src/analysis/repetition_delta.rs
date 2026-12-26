@@ -1412,6 +1412,8 @@ pub(crate) enum Allocator {
     TrackedSetPublication,
     /// The identity of one damage instruction, minted as it begins.
     DamageDeliveryOwner,
+    /// The presentation identity of a damage batch, minted as it begins.
+    DamageBatch,
     /// The identity of one Attach operation, minted as it begins.
     AttachOperation,
     DrawSequenceFrame,
@@ -1442,6 +1444,7 @@ impl Allocator {
             Self::TrackedSet => state.next_tracked_set_id,
             Self::TrackedSetPublication => state.tracked_set_publication_generation,
             Self::DamageDeliveryOwner => state.next_damage_delivery_owner_id,
+            Self::DamageBatch => state.resolution_stack.last_damage_batch_id(),
             Self::AttachOperation => state.next_attach_operation_id,
             Self::DrawSequenceFrame => state.resolution_stack.next_draw_sequence_frame_id(),
             Self::DiscardFrame => state.resolution_stack.next_discard_frame_id(),
@@ -1466,6 +1469,7 @@ impl Allocator {
             Self::TrackedSet => state.next_tracked_set_id = value,
             Self::TrackedSetPublication => state.tracked_set_publication_generation = value,
             Self::DamageDeliveryOwner => state.next_damage_delivery_owner_id = value,
+            Self::DamageBatch => state.resolution_stack.restore_last_damage_batch_id(value),
             Self::AttachOperation => state.next_attach_operation_id = value,
             Self::DrawSequenceFrame => state
                 .resolution_stack
@@ -8349,6 +8353,7 @@ fn advance_identities(
                 | Allocator::TrackedSet
                 | Allocator::TrackedSetPublication
                 | Allocator::DamageDeliveryOwner
+                | Allocator::DamageBatch
                 | Allocator::AttachOperation
                 | Allocator::DrawSequenceFrame
                 | Allocator::DiscardFrame

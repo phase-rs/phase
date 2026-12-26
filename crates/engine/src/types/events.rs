@@ -3000,6 +3000,25 @@ pub enum GameEvent {
 }
 
 impl GameEvent {
+    /// A retained trigger context describes the firing, independently of
+    /// the damage report sent to the client.
+    pub(crate) fn clear_damage_batch_id(&mut self) {
+        match self {
+            Self::DamageDealt {
+                damage_batch_id, ..
+            }
+            | Self::DamagePrevented {
+                damage_batch_id, ..
+            } => {
+                *damage_batch_id = DisplayOnly::default();
+            }
+            Self::AbilityTriggered { causes, .. } => {
+                causes.iter_mut().for_each(Self::clear_damage_batch_id);
+            }
+            _ => {}
+        }
+    }
+
     /// CR 702.122b + CR 702.171c: the object the paying creatures referred to,
     /// independent of whether the ability affected it when it resolved.
     pub(crate) fn crew_or_saddle_source(&self) -> Option<ObjectIncarnationRef> {

@@ -2909,6 +2909,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                 }),
         )
     {
+        event.clear_damage_batch_id();
         redact_hidden_zone_change_event(event, &hidden_zone_change_ids);
         redact_observed_face_down_entry_event(event, &face_down_observed_ids);
         redact_spell_cast_event(event, state, viewer);
@@ -5055,6 +5056,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // Apply the same cast mask to retained events and rebuilt prompt copies.
     let no_hidden_ids = HashSet::new();
     let mut redact_retained_event = |event: &mut GameEvent| {
+        event.clear_damage_batch_id();
         project_retained_pile_event(event, viewer);
         redact_retained_conjure_event(event, &can_view_private_for_player);
         redact_spell_cast_event(event, state, viewer);

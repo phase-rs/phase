@@ -1589,7 +1589,7 @@ pub struct ResolutionStack {
         default,
         skip_serializing_if = "crate::types::display_only::DisplayOnly::is_none"
     )]
-    last_damage_batch_id: crate::types::display_only::DisplayOnly<Option<u32>>,
+    last_damage_batch_id: crate::types::display_only::DisplayOnly<Option<u64>>,
     /// Presentation identity scoped to delivery of a standalone damage result.
     #[serde(skip)]
     pub(crate) damage_result_batch_id: crate::types::display_only::DisplayOnly<Option<u32>>,
@@ -1700,14 +1700,19 @@ macro_rules! paused_ability {
 
 impl ResolutionStack {
     pub(crate) fn allocate_damage_batch_id(&mut self) -> u32 {
-        // Consumers compare these wrapping identities within one event stream.
-        let id = self
-            .last_damage_batch_id
-            .get()
-            .unwrap_or_default()
-            .wrapping_add(1);
-        *self.last_damage_batch_id.get_mut() = Some(id);
-        id
+        // Keep the high-water mark for repetition strides. The event wire uses
+        // its low 32 bits as a wrapping identity within one stream.
+        let id = self.last_damage_batch_id().wrapping_add(1);
+        self.restore_last_damage_batch_id(id);
+        id as u32
+    }
+
+    pub(crate) fn last_damage_batch_id(&self) -> u64 {
+        self.last_damage_batch_id.get().unwrap_or_default()
+    }
+
+    pub(crate) fn restore_last_damage_batch_id(&mut self, id: u64) {
+        *self.last_damage_batch_id.get_mut() = (id != 0).then_some(id);
     }
 
     pub fn is_empty(&self) -> bool {
