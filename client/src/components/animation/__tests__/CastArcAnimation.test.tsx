@@ -258,14 +258,21 @@ it("writes movement without assigning unchanged Classic flight styles", () => {
   render(<CastArcAnimation snapshot={null} mode="cast" board={{ ...growBoard(), aim: () => ({ ...FROM, x: TO.x }) }} onComplete={vi.fn()} />);
   advance(0);
   const node = document.querySelector<HTMLElement>("[data-board-card-flight]")!;
-  const width = vi.spyOn(node.style, "width", "set");
-  const height = vi.spyOn(node.style, "height", "set");
-  const alpha = vi.spyOn(node.style, "opacity", "set");
-  const visibility = vi.spyOn(node.style, "visibility", "set");
-  const transform = vi.spyOn(node.style, "transform", "set");
+  // Spying on a style property cannot be undone in this DOM; watch the whole object.
+  const writes: string[] = [];
+  const style = node.style;
+  Object.defineProperty(node, "style", {
+    configurable: true,
+    value: new Proxy(style, {
+      get: (target, property) => Reflect.get(target, property, target),
+      set: (target, property, value) => {
+        writes.push(String(property));
+        return Reflect.set(target, property, value, target);
+      },
+    }),
+  });
   advance(boardFlightMs("cast") / 4);
-  expect(transform).toHaveBeenCalledTimes(1);
-  for (const setter of [width, height, alpha, visibility]) expect(setter).not.toHaveBeenCalled();
+  expect(writes).toEqual(["transform"]);
 });
 
 it("clips and turns a Classic return into an opponent's hand row like a draw", () => {
