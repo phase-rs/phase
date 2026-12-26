@@ -529,7 +529,7 @@ fn citadel_siege_controller_still_targets() {
             .map(|_| ManaUnit::new(ManaType::White, ObjectId(0), false, vec![]))
             .collect(),
     );
-    let creature = scenario.add_creature(P1, "Bear", 2, 2).id();
+    let creature = add_creatures(&mut scenario, P1, 2)[0];
     let mut runner = scenario.build();
     let card_id = runner.state().objects[&siege].card_id;
     runner
