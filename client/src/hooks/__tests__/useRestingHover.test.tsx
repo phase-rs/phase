@@ -820,4 +820,40 @@ describe("useRestingHover", () => {
       }
     },
   );
+
+  it.each(["hit", "miss"] as const)(
+    "leaves a hover that is still dwelling to its own dwell when a flight lands first, with a %s at its end",
+    (end) => {
+      vi.useFakeTimers();
+      const onRest = vi.fn();
+      const Probe = () => {
+        const { resting, handlers } = useRestingHover(onRest);
+        return <div data-testid="probe" data-resting={resting} {...handlers} />;
+      };
+      const removed = vi.spyOn(window, "removeEventListener");
+      const view = render(<Probe />);
+      const probe = view.getByTestId("probe");
+      const elementFromPoint = vi.fn(() => (end === "hit" ? probe : document.body));
+      Object.defineProperty(document, "elementFromPoint", { configurable: true, writable: true, value: elementFromPoint });
+      const advance = (ms: number) => act(() => vi.advanceTimersByTime(ms));
+
+      startReorderFlight("flight");
+      act(() => landReorder("flight"));
+      advance(8);
+      fireEvent.pointerMove(probe, { pointerId: 1, pointerType: "mouse", buttons: 0, clientX: 0, clientY: 0 });
+      // The landing's frame ends with half of the dwell still to run.
+      advance(8);
+      expect(elementFromPoint).not.toHaveBeenCalled();
+      expect(onRest).not.toHaveBeenCalled();
+      expect(removed).not.toHaveBeenCalled();
+
+      advance(8);
+      expect(elementFromPoint).toHaveBeenCalledTimes(1);
+      expect(onRest).toHaveBeenCalledTimes(end === "hit" ? 1 : 0);
+      expect(probe.dataset.resting).toBe(String(end === "hit"));
+      for (const type of ["pointermove", "pointerout", "pointercancel"]) {
+        expect(removed).toHaveBeenCalledWith(type, expect.any(Function), true);
+      }
+    },
+  );
 });
