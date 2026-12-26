@@ -6,7 +6,8 @@
     "mulliganBottom": "La posición 1 queda encima de este montón. La última carta queda en el fondo de tu biblioteca."
   },
   "animation": {
-    "hiddenCard": "Carta oculta"
+    "hiddenCard": "Carta oculta",
+    "regenerated": "Regenerada"
   },
   "priorZoneChoices": {
     "heading": "Elecciones anteriores",
@@ -2731,6 +2732,12 @@
     "keep": "No descartar una tierra"
   },
   "choicePrompt": {
+    "payQuestion": "¿Pagar {{cost}}?",
+    "payPlayerQuestion": "¿Hacer que {{player}} pague {{cost}}?",
+    "pay": "Pagar {{cost}}",
+    "dontPay": "No pagar",
+    "payPlayer": "Hacer que {{player}} pague {{cost}}",
+    "declinePlayer": "Hacer que {{player}} rechace el pago",
     "step": {
       "lookAtTop_one": "Mirar {{count}} carta",
       "lookAtTop_few": "Mirar {{count}} cartas",
