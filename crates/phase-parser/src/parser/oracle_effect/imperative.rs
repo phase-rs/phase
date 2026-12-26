@@ -12900,14 +12900,30 @@ pub(super) fn parse_shuffle_ast(
             )
             .parse(lower)
             .is_ok();
-            // CR 701.24c + CR 400.6: a quantified typed phrase may leave an
-            // unbound remainder ("each card not put onto the battlefield this
-            // way" — Guess Who it Is!) or span owners whose population is not
-            // yet bound (Teferi, Temporal Pilgrim -12). Do not widen it to a
-            // battlefield-wide ChangeZoneAll; park the clause as unsupported.
+            // CR 701.24c + CR 400.6: a quantified phrase is a population. It is
+            // movable only when its "they control" names a player an earlier
+            // clause announced (Teferi, Temporal Pilgrim -12). Otherwise park
+            // the clause rather than widen it to a battlefield-wide move.
             if all {
-                return Some(ShuffleImperativeAst::Unimplemented {
-                    text: text.to_string(),
+                let (population, rest) = parse_target_with_ctx(&target_phrase, ctx);
+                let announced = matches!(
+                    &population,
+                    TargetFilter::Typed(TypedFilter {
+                        controller: Some(ControllerRef::DeclaredPlayer { .. }),
+                        ..
+                    })
+                );
+                return Some(if announced && rest.trim().is_empty() {
+                    ShuffleImperativeAst::TargetedChangeZoneToLibrary {
+                        target: population,
+                        origin: Some(Zone::Battlefield),
+                        all: true,
+                        multi_target: None,
+                    }
+                } else {
+                    ShuffleImperativeAst::Unimplemented {
+                        text: text.to_string(),
+                    }
                 });
             }
             return Some(ShuffleImperativeAst::ChangeZoneToLibrary {
