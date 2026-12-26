@@ -1402,9 +1402,9 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             rest_split_top_count,
             enter_with_counters,
             second_keep,
-            // `ChooseFromZoneConstraint` (distinct card types / total mana value /
-            // shared-quality relation) is a leaf selection constraint, no AST.
-            constraint: _,
+            // Of the constraints only `MatchEachFilter` carries AST (its slot
+            // filters); the rest are leaf values.
+            constraint,
         } => {
             let mut acc = Axes::NONE;
             acc = acc.or(scan_target_filter(player, target_ctx, mode));
@@ -1421,6 +1421,14 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
                 acc = acc.or(scan_quantity_expr(split, mode));
             }
             acc = acc.or(scan_target_filter(filter, target_ctx, mode));
+            if let Some(crate::types::ability::ChooseFromZoneConstraint::MatchEachFilter {
+                filters,
+            }) = constraint
+            {
+                for slot in filters {
+                    acc = acc.or(scan_target_filter(slot, target_ctx, mode));
+                }
+            }
             // Entry counters read what their counts read (mirrors ChangeZone).
             for (_counter_type, qty) in enter_with_counters {
                 acc = acc.or(scan_quantity_expr(qty, mode));
@@ -2641,6 +2649,14 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             acc = acc.or(scan_zone_owner(*zone_owner));
             acc = acc.or(scan_zone_choice_candidate_source(*candidate_source, *zone));
             acc = acc.or(scan_reciprocal_zone_choice_role(*reciprocal_role));
+            if let Some(crate::types::ability::ChooseFromZoneConstraint::MatchEachFilter {
+                filters,
+            }) = constraint
+            {
+                for slot in filters {
+                    acc = acc.or(scan_target_filter(slot, target_ctx, mode));
+                }
+            }
             if matches!(constraint, Some(crate::types::ability::ChooseFromZoneConstraint::SharesQualities {
                 qualities, relation: _,
             }) if qualities.iter().any(|quality| matches!(

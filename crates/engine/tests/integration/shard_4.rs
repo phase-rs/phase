@@ -103,6 +103,7 @@ mod issue_6643_party_dude_opponents_attacked;
 mod issue_6677_wakandan_royal_guard;
 mod issue_6691_enters_under_their_control;
 mod issue_6732_offer_turn_face_up;
+mod issue_6760_creature_and_or_land_slots;
 mod issue_6769_serras_emissary_reanimation;
 mod issue_6770_manabond_lands_from_revealed_hand;
 mod issue_6771_breakthrough_keep_and_discard;

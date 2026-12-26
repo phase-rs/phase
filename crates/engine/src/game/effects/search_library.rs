@@ -221,7 +221,7 @@ pub fn selection_satisfies_constraint(
     }
 }
 
-fn selection_matches_each_filter(
+pub(crate) fn selection_matches_each_filter(
     state: &GameState,
     chosen: &[crate::types::identifiers::ObjectId],
     filters: &[TargetFilter],
@@ -230,6 +230,8 @@ fn selection_matches_each_filter(
     // A short (or empty) selection is legal as long as every chosen card can
     // claim a distinct, matching, unused filter slot — leftover slots stay
     // unfilled. Over-selection (more cards than slots) is still illegal.
+    // For a non-search "and/or" choice the short set is legal because of the
+    // printed "and/or" (CR 608.2d), not CR 701.23b.
     if chosen.len() > filters.len() {
         return false;
     }

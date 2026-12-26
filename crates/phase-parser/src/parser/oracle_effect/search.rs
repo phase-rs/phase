@@ -1,9 +1,9 @@
 use crate::parser::oracle_nom::error::{oracle_err, OracleError, OracleResult};
 use nom::branch::alt;
 use nom::bytes::complete::{tag, take_till1, take_until};
-use nom::character::complete::space1;
-use nom::combinator::{all_consuming, map, opt, peek, rest, value, verify};
-use nom::multi::separated_list1;
+use nom::character::complete::{anychar, space1};
+use nom::combinator::{all_consuming, eof, map, opt, peek, recognize, rest, value, verify};
+use nom::multi::{many_till, separated_list1};
 use nom::sequence::{preceded, terminated};
 use nom::Parser;
 
@@ -600,87 +600,94 @@ fn parse_filter_region_delimiter<'a>(input: &'a str, delimiter: &'static str) ->
     Some(before)
 }
 
-// (nom `alt` arm that consumes the conjunction, amount pushed back onto
-// the remainder so the "basic" supertype stays on the following segment)
-#[derive(Clone, Copy)]
-enum Conjunction {
-    AndA,
-    AndAn,
-    AndBasic,
-    CommaA,
-    CommaAn,
-    CommaAndA,
-    CommaAndAn,
-    CommaBasic,
-    CommaAndBasic,
+/// The separator between two items of a card-description list.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ListJoiner {
+    List,
+    And,
+    AndOr,
 }
 
-/// Split a filter-region string (no action chain) on article/basic
-/// conjunctions using a nom `take_until` scan. For basic variants the supertype
-/// stays attached to the following segment by re-prepending `"basic "` to the
-/// remainder after consuming the shared delimiter prefix. Returns a
-/// single-segment vector when no conjunction matches.
-fn split_filter_conjunctions(filter_region: &str) -> Vec<&str> {
+/// ", a " / " and an " / ", and/or a " / ", basic ": a separator plus the
+/// article opening the next item. "basic " is only peeked, so the supertype
+/// stays on that item. Without "and" the separator needs its comma.
+fn parse_list_joiner(input: &str) -> OracleResult<'_, ListJoiner> {
+    let (after_separator, comma) = opt(tag(",")).parse(input)?;
+    let (after_separator, _) = tag(" ").parse(after_separator)?;
+    let (after_joiner, joiner) = alt((
+        value(ListJoiner::AndOr, tag("and/or ")),
+        value(ListJoiner::And, tag("and ")),
+        value(ListJoiner::List, tag("")),
+    ))
+    .parse(after_separator)?;
+    if joiner == ListJoiner::List && comma.is_none() {
+        return Err(oracle_err(input));
+    }
+    let (rest, _) = alt((
+        value((), tag("a ")),
+        value((), tag("an ")),
+        value((), peek(tag("basic "))),
+    ))
+    .parse(after_joiner)?;
+    Ok((rest, joiner))
+}
+
+/// Split at every separator `is_boundary` admits. Returns the trimmed items and
+/// the separators between them.
+fn split_at_list_joiners(
+    text: &str,
+    is_boundary: fn(ListJoiner) -> bool,
+) -> (Vec<&str>, Vec<ListJoiner>) {
     let mut segments = Vec::new();
-    let mut remaining = filter_region;
+    let mut joiners = Vec::new();
+    let mut remaining = text;
     loop {
-        let Some((rest, before, conj)) = parse_next_filter_conjunction(remaining) else {
+        let mut scan = (
+            recognize(many_till(
+                anychar::<_, OracleError<'_>>,
+                peek(verify(parse_list_joiner, |joiner: &ListJoiner| {
+                    is_boundary(*joiner)
+                })),
+            )),
+            parse_list_joiner,
+        );
+        let Ok((rest, (before, joiner))) = scan.parse(remaining) else {
             segments.push(remaining.trim());
             break;
         };
         segments.push(before.trim());
-        remaining = match conj {
-            Conjunction::AndA
-            | Conjunction::AndAn
-            | Conjunction::CommaA
-            | Conjunction::CommaAn
-            | Conjunction::CommaAndA
-            | Conjunction::CommaAndAn => rest,
-            // Keep the "basic " supertype attached to the following segment.
-            // SAFETY: `rest` is a suffix of `remaining`, so stepping back
-            // "basic ".len() bytes yields a well-aligned slice that begins with
-            // "basic …".
-            Conjunction::AndBasic | Conjunction::CommaBasic | Conjunction::CommaAndBasic => {
-                let start = remaining.len() - rest.len() - "basic ".len();
-                &remaining[start..]
-            }
-        };
+        joiners.push(joiner);
+        remaining = rest;
     }
-    segments
+    (segments, joiners)
 }
 
-fn parse_next_filter_conjunction(input: &str) -> Option<(&str, &str, Conjunction)> {
-    [
-        (", and basic ", Conjunction::CommaAndBasic),
-        (", and an ", Conjunction::CommaAndAn),
-        (", and a ", Conjunction::CommaAndA),
-        (", basic ", Conjunction::CommaBasic),
-        (", an ", Conjunction::CommaAn),
-        (", a ", Conjunction::CommaA),
-        (" and basic ", Conjunction::AndBasic),
-        (" and an ", Conjunction::AndAn),
-        (" and a ", Conjunction::AndA),
-    ]
-    .into_iter()
-    .filter_map(|(delimiter, conjunction)| {
-        parse_filter_conjunction_delimiter(input, delimiter, conjunction)
-    })
-    .min_by_key(|(_, before, _)| before.len())
+/// Split a filter-region string (no action chain) on article/basic
+/// conjunctions. "and/or" is not a boundary here. Returns a single-segment
+/// vector when no conjunction matches.
+fn split_filter_conjunctions(filter_region: &str) -> Vec<&str> {
+    split_at_list_joiners(filter_region, |joiner| joiner != ListJoiner::AndOr).0
 }
 
-fn parse_filter_conjunction_delimiter<'a>(
-    input: &'a str,
-    delimiter: &'static str,
-    conjunction: Conjunction,
-) -> Option<(&'a str, &'a str, Conjunction)> {
-    let mut scan = (
-        take_until::<_, _, OracleError<'_>>(delimiter),
-        tag(delimiter),
-    );
-    let Ok((rest, (before, _))) = scan.parse(input) else {
-        return None;
-    };
-    Some((rest, before, conjunction))
+fn is_single_card_description(segment: &str) -> bool {
+    nom_primitives::scan_contains(segment, "card named ")
+        || many_till(anychar::<_, OracleError<'_>>, terminated(tag("card"), eof))
+            .parse(segment)
+            .is_ok()
+}
+
+/// CR 608.2d: "[a] X card, a Y card, and/or a Z card" offers one optional pick
+/// per description. `text` starts after the first article. `None` unless every
+/// item is a single card description and only the last separator is "and/or".
+pub(super) fn split_and_or_card_slots(text: &str) -> Option<Vec<&str>> {
+    let (segments, joiners) = split_at_list_joiners(text, |_| true);
+    let (last, earlier) = joiners.split_last()?;
+    (*last == ListJoiner::AndOr
+        && earlier.iter().all(|joiner| *joiner == ListJoiner::List)
+        && segments
+            .iter()
+            .all(|segment| is_single_card_description(segment)))
+    .then_some(segments)
 }
 
 /// Locate `tag_prefix` at a word boundary in `lower` and return the byte offset of
