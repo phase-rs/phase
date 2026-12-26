@@ -37,6 +37,7 @@ use crate::types::counter::CounterType;
 use crate::types::display_only::DisplayOnly;
 use crate::types::events::PreventedHit;
 use crate::types::events::{DamageResultSource, GameEvent};
+use crate::types::game_record::DamageDealer;
 use crate::types::game_state::{
     prevented_shares, CombatPreventionTally, DamageIntercept, DamageRecord, DistributionScope,
     DrainStatus, EventLosses, GameState, HeldBatchRider, PendingContinuation,
@@ -421,6 +422,16 @@ fn no_damage_source_resolved(ability: &ResolvedAbility, events: &mut Vec<GameEve
 }
 
 impl DamageContext {
+    pub(crate) fn record_source_name(&self, state: &mut GameState) {
+        if let Some(incarnation) = self.source_incarnation {
+            crate::game::game_record::record_damage_source_name(
+                state,
+                ObjectIncarnationRef::of(self.source_id, incarnation),
+                self.source_name.as_deref(),
+            );
+        }
+    }
+
     fn named_source(&self) -> NamedDamageSource {
         NamedDamageSource {
             snapshot: DamageContextSnapshot::from(self),
@@ -787,6 +798,7 @@ pub(crate) fn apply_damage_to_target(
         DamageGateOutcome::Gated => return Ok(DamageResult::Applied(0)),
     };
 
+    ctx.record_source_name(state);
     match replacement::replace_event(state, proposed, events) {
         ReplacementResult::Execute(event) => Ok(apply_damage_after_replacement(
             state, ctx, event, is_combat, events,
@@ -1249,6 +1261,12 @@ pub(crate) fn apply_damage_after_replacement(
                     state,
                     *player_id,
                     ctx.source_id,
+                    DamageDealer::new(
+                        ctx.source_id,
+                        ctx.source_incarnation,
+                        ctx.controller,
+                        actual_amount,
+                    ),
                     actual_amount,
                     events,
                 )
@@ -3263,11 +3281,38 @@ impl BatchPortion {
 /// survivor is delivered and processed into its results, and the instruction's
 /// `EffectResolved` (`kind`) follows the last. When a player's answer is needed (a rider's
 /// prompt or a CR 616.1 order choice in replacement, a choice in delivery) the rest of the batch
-/// is parked as one `Effect::ResumeDamageBatch` that resumes here, so the phases keep their
-/// order through every pause.
+/// is parked as one `Effect::ResumeDamageBatch` that resumes in `run_damage_batch`, so the phases
+/// keep their order through every pause.
 ///
 /// CR 608.2c: reports who places the instruction's tail (`DamageTail`): the park decides it,
 /// and completion leaves it to the chain.
+fn start_damage_batch(
+    state: &mut GameState,
+    ability: &ResolvedAbility,
+    kind: EffectKind,
+    portions: Vec<BatchPortion>,
+    parked: ParkedDamageBatch,
+    events: &mut Vec<GameEvent>,
+) -> Result<DamageTail, EffectError> {
+    // Capture all opening sources before any leg can pause. A legacy continuation
+    // portion belongs to an instruction that has already started.
+    if !legacy_damage_portion(ability) {
+        for portion in &portions {
+            let (ctx, deals_damage) = match portion {
+                BatchPortion::Gated { ctx, event } => (
+                    ctx,
+                    matches!(event, ProposedEvent::Damage { amount: 1.., .. }),
+                ),
+                BatchPortion::Ungated { ctx, amount, .. } => (ctx, *amount > 0),
+            };
+            if deals_damage {
+                ctx.record_source_name(state);
+            }
+        }
+    }
+    run_damage_batch(state, ability, kind, Vec::new(), portions, parked, events)
+}
+
 fn run_damage_batch(
     state: &mut GameState,
     ability: &ResolvedAbility,
@@ -5212,11 +5257,10 @@ pub(crate) fn run_object_damage_batch(
             amount,
         })
         .collect();
-    run_damage_batch(
+    start_damage_batch(
         state,
         ability,
         kind,
-        Vec::new(),
         portions,
         ParkedDamageBatch {
             schedule,
@@ -5312,11 +5356,10 @@ fn run_internal_damage_batch(
         })
         .collect();
     replacement::with_damage_batch(state, &ability, |state| {
-        run_damage_batch(
+        start_damage_batch(
             state,
             &ability,
             EffectKind::DealDamage,
-            Vec::new(),
             portions,
             ParkedDamageBatch {
                 schedule: DamageBatchSchedule {
@@ -8853,11 +8896,10 @@ fn resolve_each_target_power_damage(
             event,
         })
         .collect();
-    run_damage_batch(
+    start_damage_batch(
         state,
         ability,
         EffectKind::from(&ability.effect),
-        Vec::new(),
         portions,
         ParkedDamageBatch::default(),
         events,
@@ -10041,11 +10083,10 @@ fn resolve_each_deals_equal_to_power_portions(
             })
         })
         .collect();
-    run_damage_batch(
+    start_damage_batch(
         state,
         ability,
         EffectKind::from(&ability.effect),
-        Vec::new(),
         portions,
         ParkedDamageBatch::default(),
         events,
@@ -10250,11 +10291,10 @@ fn resolve_each_source_deals_damage_portions(
             amount,
         })
         .collect();
-    run_damage_batch(
+    start_damage_batch(
         state,
         ability,
         EffectKind::from(&ability.effect),
-        Vec::new(),
         portions,
         ParkedDamageBatch::default(),
         events,

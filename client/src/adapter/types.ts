@@ -5169,6 +5169,24 @@ export interface DepartedPlayer {
   /** The commander whose combat damage they lost to and who controlled it then. Absent unless
    *  it is certain which one it was, and every player could see it. */
   commander?: { name: string; controller: PlayerId };
+  /** The one card that made them lose. Absent when more than one did, when it is not certain
+   *  that one did alone, and when not every player could see it. */
+  final_blow?: FinalBlow;
+}
+
+/** The same for all teammates who leave together. */
+export interface FinalBlow {
+  card: ShownCard;
+  /** Who controlled it then. */
+  controller: PlayerId;
+  /** `LifeLoss` and `Poison` are not sent yet. */
+  cause: "Damage" | "LifeLoss" | "Poison" | "CommanderDamage";
+  /** What it did since the last check for a loss, not its total: for `Damage` the damage it
+   *  dealt, whatever life that cost; for `CommanderDamage` only the damage to each player it
+   *  reached the limit on, leaving out a teammate still below the limit. */
+  amount: number;
+  /** Who took that amount. Absent when several teammates did. */
+  taken_by?: PlayerId;
 }
 
 /** One life total's place; tied standings share a place. */
@@ -5202,15 +5220,19 @@ export interface FinishedGame {
   damage_partial?: boolean;
 }
 
-/** The damage all cards of one name dealt to opponents of the player who controlled them. */
-export interface TopCard {
-  player: PlayerId;
+/** What every player could see of a card when it dealt damage. */
+export interface ShownCard {
   name: string;
   display_source?: "Card" | "Token";
   printed_ref?: PrintedCardRef;
   printing?: CardPrinting;
   token_image_ref?: TokenImageRef;
   token_art?: TokenArtDescriptor;
+}
+
+/** The damage all cards of one name dealt to opponents of the player who controlled them. */
+export interface TopCard extends ShownCard {
+  player: PlayerId;
   damage: number;
 }
 

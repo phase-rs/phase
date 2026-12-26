@@ -83,7 +83,7 @@ fn has_siege_type(obj: &crate::game::game_object::GameObject) -> bool {
 /// of them, a behavior change with nothing to do with an in-flight ENTRY. It
 /// also cannot express the other half of this gate: `pending_replacement`, which
 /// is a parked event rather than a `WaitingFor` variant at all.
-fn mid_resolution_entry_pauses_sba(state: &GameState) -> bool {
+pub(super) fn mid_resolution_entry_pauses_sba(state: &GameState) -> bool {
     // CR 704.4: a resolution carrier that is paused on a player prompt (an
     // "each opponent may sacrifice" fan-out waiting on the next opponent, for
     // instance) is reached only by the player-loss safety net in
@@ -385,6 +385,9 @@ fn run_state_based_action_iterations(
         if mid_resolution_entry_pauses_sba(state) {
             return (DepartureResume::Settled, performed || any_performed);
         }
+
+        // Not before the guard above: a resolution paused there is one event still under way.
+        super::game_record::forget_loss_notes(state);
 
         // CR 903.9a: A commander in graveyard or exile (since last SBA check) may
         // be put into the command zone by its owner. This pauses the SBA loop to

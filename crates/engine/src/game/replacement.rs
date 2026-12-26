@@ -4084,6 +4084,7 @@ fn prevention_shield_route(
 
 /// CR 614.5 + CR 614.9: split an exact, validated share after marking the
 /// replacement. Both portions inherit the entire history of this occurrence.
+/// The child retains the parent's source incarnation and its recorded name for loss attribution.
 fn split_redirect(
     event: &mut ProposedEvent,
     destination: TargetRef,
@@ -7063,6 +7064,7 @@ fn lose_life_applier(
             amount,
             applied,
             damage_source,
+            dealer,
         } = event
         else {
             return ApplyResult::Modified(event);
@@ -7082,6 +7084,7 @@ fn lose_life_applier(
             amount: new_amount,
             applied,
             damage_source,
+            dealer,
         });
     }
 
@@ -7095,6 +7098,7 @@ fn lose_life_applier(
                 amount,
                 applied,
                 damage_source,
+                dealer,
             },
             Effect::LoseLife {
                 amount: replacement_amount,
@@ -7108,6 +7112,7 @@ fn lose_life_applier(
                     amount: new_amount,
                     applied: applied.clone(),
                     damage_source: *damage_source,
+                    dealer: *dealer,
                 });
             }
         }
@@ -28756,6 +28761,7 @@ mod tests {
                     amount: 1,
                     applied: HashSet::new(),
                     damage_source: Default::default(),
+                    dealer: Default::default(),
                 },
                 vec![
                     ReplacementEvent::LoseLife,
@@ -30836,6 +30842,7 @@ mod tests {
             amount,
             applied: HashSet::new(),
             damage_source: Default::default(),
+            dealer: Default::default(),
         }
     }
 
@@ -42017,6 +42024,7 @@ mod tests {
             amount: 3,
             applied: HashSet::new(),
             damage_source: Default::default(),
+            dealer: Default::default(),
         };
         let mut events = Vec::new();
         let result = replace_event(&mut state, proposed, &mut events);
@@ -42085,6 +42093,7 @@ mod tests {
                         amount: 3,
                         applied: HashSet::new(),
                         damage_source: Default::default(),
+                        dealer: Default::default(),
                     },
                     &mut events,
                 );
@@ -42121,6 +42130,7 @@ mod tests {
                 amount: 3,
                 applied: HashSet::new(),
                 damage_source: Default::default(),
+                dealer: Default::default(),
             },
             &mut events,
         );
@@ -42152,6 +42162,7 @@ mod tests {
                 amount: 3,
                 applied: HashSet::new(),
                 damage_source: Default::default(),
+                dealer: Default::default(),
             },
             &mut events,
         );
@@ -42196,6 +42207,7 @@ mod tests {
             amount: 3,
             applied: HashSet::new(),
             damage_source: Default::default(),
+            dealer: Default::default(),
         };
         let mut events = Vec::new();
         let result = replace_event(&mut state, proposed, &mut events);

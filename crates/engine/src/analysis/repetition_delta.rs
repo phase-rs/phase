@@ -748,6 +748,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         game_record: _,
         // Display-only: the game's damage per card. No rule reads it.
         damage_tally: _,
+        // Display-only: what brought each player closer to a loss. No rule reads it.
+        loss_notes: _,
         game_number,
         current_starting_player,
         next_game_chooser,

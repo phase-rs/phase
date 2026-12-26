@@ -40089,6 +40089,11 @@ declare_game_state! {
     /// `game_record`, and no viewer receives it.
     #[serde(default, skip_serializing_if = "DisplayOnly::is_none")]
     pub damage_tally: DisplayOnly<Option<Arc<super::game_record::DamageTally>>>,
+    /// What has brought each player closer to a loss since the last check for one; `None` until
+    /// that check in a game saved before these notes existed. Written only by
+    /// `game::game_record`. Display-only like `game_record`, and no viewer receives it.
+    #[serde(default, skip_serializing_if = "DisplayOnly::is_none")]
+    pub loss_notes: DisplayOnly<Option<Arc<super::game_record::LossNotes>>>,
     #[serde(default = "default_game_number")]
     pub game_number: u8,
     #[serde(default)]
@@ -47196,12 +47201,7 @@ impl PendingReplacement {
     /// CR 708.5: the source of a parked token event may be face down by now, so the choosing
     /// player's view must not name the card it copied.
     pub(crate) fn redact_copied_faces(&mut self) {
-        let boundary = self.delivery_boundary.as_deref_mut().map(|boundary| {
-            let (ReplacementBoundary::Event(event)
-            | ReplacementBoundary::FinalSpellMove { event, .. }) = boundary;
-            event
-        });
-        for event in std::iter::once(&mut self.proposed).chain(boundary) {
+        for event in self.events_mut() {
             if let ProposedEvent::CreateToken { spec, appended, .. } = event {
                 spec.copied_face = None;
                 for batch in appended {
@@ -47209,6 +47209,25 @@ impl PendingReplacement {
                 }
             }
         }
+    }
+
+    /// The damage behind a waiting life loss is for the engine alone.
+    pub(crate) fn redact_loss_dealer(&mut self) {
+        for event in self.events_mut() {
+            if let ProposedEvent::LifeLoss { dealer, .. } = event {
+                *dealer = Default::default();
+            }
+        }
+    }
+
+    /// The mutable proposal and its pinned boundary.
+    fn events_mut(&mut self) -> impl Iterator<Item = &mut ProposedEvent> {
+        let boundary = self.delivery_boundary.as_deref_mut().map(|boundary| {
+            let (ReplacementBoundary::Event(event)
+            | ReplacementBoundary::FinalSpellMove { event, .. }) = boundary;
+            event
+        });
+        std::iter::once(&mut self.proposed).chain(boundary)
     }
 
     /// CR 730.3c: the mutable proposal or its pinned boundary can name a
@@ -53064,6 +53083,7 @@ impl GameState {
             match_forfeit_result: None,
             game_record: Default::default(),
             damage_tally: DisplayOnly::new(Some(Arc::default())),
+            loss_notes: DisplayOnly::new(Some(Arc::default())),
             game_number: default_game_number(),
             current_starting_player: starting_player,
             next_game_chooser: None,
@@ -57991,6 +58011,8 @@ impl GameState {
             game_record: _,
             // Display-only: the game's damage per card. No rule reads it.
             damage_tally: _,
+            // Display-only: what brought each player closer to a loss since the last check.
+            loss_notes: _,
             game_number: _,
             current_starting_player: _,
             next_game_chooser: _,
@@ -59487,6 +59509,9 @@ fn _gamestate_partition_is_total(s: &GameState) {
         // `damage_tally`: EXCLUDED (display-only history). No rule reads it; this turn's hits are
         // compared through `damage_dealt_this_turn`.
         damage_tally: _,
+        // `loss_notes`: EXCLUDED (display-only). No rule reads them; the totals they are about are
+        // compared.
+        loss_notes: _,
         game_number: _,
         current_starting_player: _,
         next_game_chooser: _,
@@ -88994,6 +89019,72 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         parked.redact_copied_faces();
         assert!(parked.delivery_boundary.is_some());
         assert_eq!(faces(&parked), 0);
+    }
+
+    /// The damage behind a waiting life loss is private engine metadata.
+    /// Filtering redacts both stored copies, the proposal and the pinned delivery
+    /// boundary, and no dealer key remains on the wire.
+    #[test]
+    fn redacting_a_loss_dealer_covers_both_stored_copies() {
+        use crate::types::game_record::DamageDealer;
+
+        let dealer = DamageDealer::new(ObjectId(7), Some(3), PlayerId(0), 2)
+            .expect("reach guard: a source with an incarnation");
+        let mut parked = pending_life_gain_replacement(UnrepresentablePolicy::IgnoreImpossible);
+        parked.proposed = ProposedEvent::LifeLoss {
+            player_id: PlayerId(1),
+            amount: 2,
+            applied: HashSet::new(),
+            damage_source: DamageResultSource::default(),
+            dealer: DisplayOnly::new(Some(dealer)),
+        };
+        parked.pin_delivery_boundary();
+
+        let dealer_of = |event: &ProposedEvent| match event {
+            ProposedEvent::LifeLoss { dealer, .. } => dealer.get().is_some(),
+            other => panic!("reach guard: a life loss, got {other:?}"),
+        };
+        let boundary_event = |parked: &PendingReplacement| match parked.delivery_boundary.as_deref()
+        {
+            Some(
+                ReplacementBoundary::Event(event)
+                | ReplacementBoundary::FinalSpellMove { event, .. },
+            ) => event.clone(),
+            None => panic!("reach guard: the delivery boundary is pinned"),
+        };
+        assert!(
+            dealer_of(&parked.proposed),
+            "reach guard: the proposal carries its dealer"
+        );
+        assert!(
+            dealer_of(&boundary_event(&parked)),
+            "reach guard: the pinned boundary carries its dealer"
+        );
+        let before = serde_json::to_string(&parked).expect("serialize the parked record");
+        assert_eq!(
+            before.matches("\"dealer\"").count(),
+            2,
+            "reach guard: both copies serialize the dealer: {before}"
+        );
+
+        parked.redact_loss_dealer();
+        assert!(
+            !dealer_of(&parked.proposed),
+            "the proposal's dealer is redacted"
+        );
+        assert!(
+            !dealer_of(&boundary_event(&parked)),
+            "the pinned boundary's dealer is redacted"
+        );
+        assert!(
+            parked.delivery_boundary.is_some(),
+            "the pinned boundary is kept"
+        );
+        let after = serde_json::to_string(&parked).expect("serialize the parked record");
+        assert!(
+            !after.contains("\"dealer\""),
+            "no dealer key remains on the wire: {after}"
+        );
     }
 
     /// Wire shape of the parked token-substitute record: it round-trips, is

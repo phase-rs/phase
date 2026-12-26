@@ -117,6 +117,7 @@ pub fn resolve(
                 amount: nonland_count,
                 applied: HashSet::new(),
                 damage_source: Default::default(),
+                dealer: Default::default(),
             };
 
             match replacement::replace_event(state, proposed, events) {

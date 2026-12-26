@@ -2,9 +2,9 @@
 //!
 //! History for the end-of-game screen. No game rule reads it. Written only by
 //! `game::game_record`, and public: every viewer receives the same record. Only
-//! [`DamageTally`] is never sent; the best of its cards are published when the game ends.
+//! [`DamageTally`] and [`LossNotes`] are never sent; what they lead to is published in the record.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use super::card::{PrintedCardRef, TokenArtDescriptor, TokenImageRef};
 use super::card_printing::SharedPrinting;
 use super::events::LossReason;
-use super::identifiers::ObjectId;
+use super::identifiers::{ObjectId, ObjectIncarnationRef};
 use super::object_data::DisplaySource;
 use super::player::PlayerId;
 
@@ -55,6 +55,37 @@ pub struct DepartedPlayer {
     /// which one it was, and every player could see it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commander: Option<LethalCommander>,
+    /// The one card that made them lose. Absent when more than one did, when it is not certain
+    /// that one did alone, and when not every player could see it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub final_blow: Option<FinalBlow>,
+}
+
+/// CR 704.5a + CR 903.10a: the one source that brought a player from above the limit to a loss
+/// since the check before. Teammates who leave together have the same one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FinalBlow {
+    pub card: Arc<ShownCard>,
+    /// Who controlled it then.
+    pub controller: PlayerId,
+    pub cause: BlowCause,
+    /// What it did since that check, not the total: for `Damage` the damage it dealt, whatever
+    /// life that cost; for `CommanderDamage` only the damage to each player it reached the
+    /// limit on, leaving out a teammate still below the limit.
+    pub amount: u32,
+    /// Who took that amount. Absent when several teammates did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taken_by: Option<PlayerId>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BlowCause {
+    Damage,
+    /// CR 119.3: life lost without damage. No version writes it yet.
+    LifeLoss,
+    /// CR 704.5c: poison counters. No version writes it yet.
+    Poison,
+    CommanderDamage,
 }
 
 /// A commander as it was when it dealt its last combat damage to the player who lost.
@@ -182,6 +213,120 @@ pub struct DamageTally {
 pub struct SeenCommanderHit {
     pub commander: ObjectId,
     pub player: PlayerId,
+}
+
+/// What has brought each player closer to a loss since the last check for one. Never sent to a
+/// viewer.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LossNotes {
+    #[serde(default)]
+    pub notes: Vec<LossNote>,
+    /// Each source's name when its first hit entered delivery, including unknown names.
+    #[serde(default, with = "first_name_entries")]
+    pub first_names: BTreeMap<ObjectIncarnationRef, Option<String>>,
+}
+
+// Keep the sequence of source/name records used by saved games, in source order.
+mod first_name_entries {
+    use super::{BTreeMap, ObjectIncarnationRef};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    struct FirstName<Name> {
+        source: ObjectIncarnationRef,
+        name: Option<Name>,
+    }
+
+    pub(super) fn serialize<S: Serializer>(
+        names: &BTreeMap<ObjectIncarnationRef, Option<String>>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(names.iter().map(|(&source, name)| FirstName {
+            source,
+            name: name.as_deref(),
+        }))
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<BTreeMap<ObjectIncarnationRef, Option<String>>, D::Error> {
+        let mut names = BTreeMap::new();
+        for FirstName { source, name } in Vec::<FirstName<String>>::deserialize(deserializer)? {
+            names.entry(source).or_insert(name);
+        }
+        Ok(names)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LossNote {
+    pub total: LossTotal,
+    /// Where the total stood before the first change noted here.
+    pub before: TotalBefore,
+    pub by: NotedSource,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TotalBefore {
+    Safe,
+    /// It already meant a loss, which something held back.
+    AtLimit,
+}
+
+/// A total a loss is checked against.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LossTotal {
+    /// A life total, by the first seat that shares it.
+    Life(PlayerId),
+    /// CR 704.5c / CR 704.6b: a poison total, by the first seat that shares it. No version
+    /// writes it yet.
+    Poison(PlayerId),
+    /// CR 903.10a: the combat damage of one commander to one player.
+    Commander {
+        player: PlayerId,
+        commander: ObjectId,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NotedSource {
+    Alone {
+        source: ObjectIncarnationRef,
+        controller: PlayerId,
+        /// What every player saw of it. Absent if one of its hits was hidden from someone.
+        card: Option<Arc<ShownCard>>,
+        cause: BlowCause,
+        amount: u32,
+        /// Absent when several teammates took it.
+        taken_by: Option<PlayerId>,
+    },
+    /// More than one source, or one nobody named.
+    SeveralOrUnknown,
+}
+
+/// The damage behind a life loss, carried by the proposed loss for [`LossNotes`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DamageDealer {
+    pub source: ObjectIncarnationRef,
+    pub controller: PlayerId,
+    /// The damage dealt, before anything changed the life loss.
+    pub damage: u32,
+}
+
+impl DamageDealer {
+    /// `None` without an incarnation: the id may belong to a later object (CR 400.7).
+    pub fn new(
+        source_id: ObjectId,
+        incarnation: Option<u64>,
+        controller: PlayerId,
+        damage: u32,
+    ) -> Option<Self> {
+        Some(Self {
+            source: ObjectIncarnationRef::of(source_id, incarnation?),
+            controller,
+            damage,
+        })
+    }
 }
 
 /// One life total's place in a finished game.

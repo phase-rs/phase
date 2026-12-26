@@ -149,6 +149,17 @@ fn authority_matrix() -> Value {
             "derivability": "DisplayOnly count of the damage each card dealt to opponents, for the end screen. No rule reads it. The DamageDealt ledger applier adds each hit, a loop the engine rules won marks it incomplete, and the viewer projection clears it on its clone.",
             "rebuild_entry": "crate::game::game_record::count_damage"
         }));
+    // The compressed P0 snapshot also predates the notes of what brought each player closer to a
+    // loss.
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "loss_notes",
+            "classification": "derived",
+            "derivability": "DisplayOnly notes of what brought each player closer to a loss since the last check, for the end screen. No rule reads them. Written where a life loss settles and where commander damage is credited, emptied by each check; the viewer projection clears them on its clone.",
+            "rebuild_entry": "crate::game::game_record::note_life_loss"
+        }));
     matrix["fields"]
         .as_array_mut()
         .expect("CR733 authority matrix must contain a fields array")

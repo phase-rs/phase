@@ -16,23 +16,28 @@ use engine::game::game_object::{AttachTarget, DisplaySource};
 use engine::game::match_flow::{apply_trusted_match_forfeit, apply_trusted_match_settlement};
 use engine::game::merge::MergeSide;
 use engine::game::object_reads::Reader;
+use engine::game::players;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::{filter_state_for_unseated_viewer, filter_state_for_viewer};
 use engine::game::zones::create_object;
-use engine::types::ability::{AbilityTag, Effect, ManaProduction, TargetRef};
+use engine::types::ability::{
+    AbilityTag, Effect, ManaProduction, QuantityModification, ReplacementDefinition, TargetRef,
+};
 use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::card::PrintedCardRef;
 use engine::types::card_printing::CardPrinting;
+use engine::types::counter::CounterType;
 use engine::types::display_only::DisplayOnly;
-use engine::types::events::LossReason;
+use engine::types::events::{GameEvent, LossReason};
 use engine::types::format::{ChallengeDeck, FormatConfig};
 use engine::types::game_record::{
-    DamageCount, DamageTally, FinishedGame, GameDeparture, GameRecord, LethalCommander, TopCard,
+    BlowCause, DamageCount, DamageTally, DepartedPlayer, FinishedGame, GameDeparture, GameRecord,
+    LethalCommander, LossTotal, NotedSource, TopCard, TotalBefore,
 };
 use engine::types::game_state::{
-    CastPaymentMode, CastingVariant, FaceState, GameState, LoopDetectionMode, PersistedGameState,
-    PersistedRestoreFinalization, TrustedGameStateEnvelope, WaitingFor,
+    CastPaymentMode, CastingVariant, FaceState, GameState, LoopDetectionMode, ManaChoice,
+    PersistedGameState, PersistedRestoreFinalization, TrustedGameStateEnvelope, WaitingFor,
 };
 use engine::types::identifiers::{CardId, ObjectId};
 use engine::types::mana::{ManaColor, ManaType, ManaUnit};
@@ -40,7 +45,9 @@ use engine::types::match_config::{
     DeckCardCount, MatchConfig, MatchForfeitCause, MatchPhase, MatchType,
 };
 use engine::types::phase::Phase;
-use engine::types::player::PlayerId;
+use engine::types::player::{PlayerCounterKind, PlayerId};
+use engine::types::proposed_event::ProposedEvent;
+use engine::types::replacements::ReplacementEvent;
 use engine::types::zones::Zone;
 
 use crate::support::shared_card_db;
@@ -555,7 +562,7 @@ fn cast_earthquake(runner: &mut GameRunner, caster: PlayerId, earthquake: Object
     runner.cast(earthquake).x(1).resolve();
 }
 
-/// Plays on, without attackers or blockers, until `done`.
+/// Plays on, without attackers or blockers, until `done`. Teams draw in candidate order.
 fn play_until(runner: &mut GameRunner, what: &str, done: impl Fn(&GameRunner) -> bool) {
     for _ in 0..80 {
         if done(runner) {
@@ -567,6 +574,12 @@ fn play_until(runner: &mut GameRunner, what: &str, done: impl Fn(&GameRunner) ->
             }
             WaitingFor::DeclareBlockers { .. } => {
                 runner.declare_blockers(&[]).expect("no block");
+            }
+            WaitingFor::ChooseDrawStepOrder { candidates, .. } => {
+                let chosen = *candidates.first().expect("a team draw candidate");
+                runner
+                    .act(GameAction::ChooseDrawStepPlayer { player: chosen })
+                    .expect("choose the next teammate to draw");
             }
             WaitingFor::Priority { .. } => pass(runner),
             other => panic!("unsupported prompt while waiting for {what}: {other:?}"),
@@ -603,8 +616,15 @@ fn attack(runner: &mut GameRunner, attackers: &[ObjectId]) {
 /// The active player attacks `defender` with `attackers`, unblocked.
 fn attack_player(runner: &mut GameRunner, attackers: &[ObjectId], defender: PlayerId) {
     declare_attack_on(runner, attackers, defender);
+    play_out_combat(runner);
+}
+
+/// Until combat is over, or the game.
+fn play_out_combat(runner: &mut GameRunner) {
     play_until(runner, "the end of combat", |runner| {
-        runner.state().phase == Phase::PostCombatMain
+        let state = runner.state();
+        state.phase == Phase::PostCombatMain
+            || matches!(state.waiting_for, WaitingFor::GameOver { .. })
     });
 }
 
@@ -625,7 +645,12 @@ fn damage_ability(runner: &GameRunner, source: ObjectId) -> usize {
     runner.state().objects[&source]
         .abilities
         .iter()
-        .position(|ability| matches!(*ability.effect, Effect::DealDamage { .. }))
+        .position(|ability| {
+            matches!(
+                *ability.effect,
+                Effect::DealDamage { .. } | Effect::DamageEachPlayer { .. }
+            )
+        })
         .expect("reach guard: a damage ability")
 }
 
@@ -2158,6 +2183,40 @@ fn an_emblem_is_shown_as_the_card_that_made_it() {
     );
 }
 
+/// CR 114.3: Chandra's emblem triggers on the Shock and kills before it resolves; the final blow is
+/// the card that made the emblem.
+#[test]
+fn an_emblems_last_hit_names_the_card_that_made_it() {
+    let mut scenario = duel();
+    let chandra = on_board(&mut scenario, P0, "Chandra, Torch of Defiance");
+    let shock = in_hand(&mut scenario, P0, "Shock");
+    let mut runner = scenario.build();
+    let plus_two_red = two_red_mana_ability(&runner, chandra);
+    let ultimate = emblem_ability(&runner, chandra);
+    for _ in 0..3 {
+        runner.activate(chandra, plus_two_red).resolve();
+        next_turn_of(&mut runner, P1);
+        next_turn_of(&mut runner, P0);
+    }
+    runner.activate(chandra, ultimate).resolve();
+    set_life(&mut runner, &[P1], 5);
+    ready(&mut runner, P0, &[RED]);
+    runner.cast(shock).target_player(P1).resolve();
+    assert_over(&runner, false);
+    let state = runner.state();
+    assert_eq!(state.objects[&shock].zone, Zone::Stack);
+    assert_eq!(
+        final_blow(state, P1),
+        blow(
+            "Chandra, Torch of Defiance",
+            P0,
+            BlowCause::Damage,
+            5,
+            Some(P1)
+        )
+    );
+}
+
 /// CR 114.3 + CR 608.2h: an emblem made by a copy of Chandra credits Chandra
 /// with her picture, and the copy never appears in the published record.
 #[test]
@@ -2784,6 +2843,7 @@ fn a_loss_to_two_commanders_at_the_limit_names_neither() {
         "reach guard: Alena hit in both damage steps"
     );
     assert_eq!(left_with(&runner, P2, LossReason::CommanderDamage), None);
+    assert_eq!(final_blow(state, P2), None);
 }
 
 /// Ghalta has hit P2 on turns 5 and 8 while P2 controls Platinum Angel, so P2 has 24 commander
@@ -3475,4 +3535,3362 @@ fn a_drawn_game_is_not_the_result_of_a_match_settled_without_a_winner() {
     let decided = settled(state);
     assert_eq!(finished(&decided), first);
     assert_eq!(shown(&decided), None, "settled during game two");
+}
+
+// The one card that made a player lose.
+
+/// `player`'s departure as `state` recorded it.
+fn departed_player(state: &GameState, player: PlayerId) -> DepartedPlayer {
+    let recorded = record(state);
+    recorded
+        .departures
+        .iter()
+        .flat_map(|departure| &departure.players)
+        .find(|departed| departed.player == player)
+        .cloned()
+        .unwrap_or_else(|| panic!("reach guard: {player:?} has left the game"))
+}
+
+/// A departed player's final blow as (card name, controller, cause, amount, taken_by).
+fn final_blow(
+    state: &GameState,
+    player: PlayerId,
+) -> Option<(String, PlayerId, BlowCause, u32, Option<PlayerId>)> {
+    departed_player(state, player).final_blow.map(|blow| {
+        (
+            blow.card.name.clone(),
+            blow.controller,
+            blow.cause,
+            blow.amount,
+            blow.taken_by,
+        )
+    })
+}
+
+/// The same tuple a named final blow is asserted against.
+fn blow(
+    name: &str,
+    controller: PlayerId,
+    cause: BlowCause,
+    amount: u32,
+    taken_by: Option<PlayerId>,
+) -> Option<(String, PlayerId, BlowCause, u32, Option<PlayerId>)> {
+    Some((name.to_owned(), controller, cause, amount, taken_by))
+}
+
+/// A saved batch's remaining raw portion reads the live source name at delivery.
+/// Resuming it must neither replace the first name nor invent one for an older save.
+#[test]
+fn resumed_damage_batch_does_not_capture_a_changed_source_name() {
+    use engine::game::effects::resolve_ability_chain;
+    use engine::types::ability::{EffectKind, RawDamagePortion, ResolvedAbility};
+    use engine::types::identifiers::ObjectIncarnationRef;
+
+    for first_name_saved in [true, false] {
+        let mut scenario = GameScenario::new();
+        let source = scenario.add_creature(P0, "Original name", 2, 2).id();
+        let mut runner = scenario.build();
+        let state = runner.state_mut();
+        let before = state.players[1].life;
+        let reference = ObjectIncarnationRef::of(source, state.objects[&source].incarnation);
+        let carrier = ResolvedAbility::new(
+            Effect::ResumeDamageBatch {
+                kind: EffectKind::DamageAll,
+                replaced: Vec::new(),
+                remaining: vec![RawDamagePortion {
+                    source,
+                    target: TargetRef::Player(P1),
+                    amount: 1,
+                }],
+                awaiting: None,
+            },
+            Vec::new(),
+            source,
+            P0,
+        );
+        let saved_name = first_name_saved.then(|| Some("Original name".to_owned()));
+        if let Some(name) = &saved_name {
+            Arc::make_mut(
+                state
+                    .loss_notes
+                    .get_mut()
+                    .as_mut()
+                    .expect("live loss notes"),
+            )
+            .first_names
+            .insert(reference, name.clone());
+        }
+
+        let dealer = state
+            .objects
+            .get_mut(&source)
+            .expect("the same source is live");
+        dealer.name = "Changed name".to_owned();
+        dealer.base_name.clone_from(&dealer.name);
+        resolve_ability_chain(state, &carrier, &mut Vec::new(), 0).expect("resume the saved batch");
+
+        assert_eq!(state.players[1].life, before - 1);
+        assert_eq!(
+            state.damage_dealt_this_turn.iter().next().map(|hit| (
+                hit.source_id,
+                hit.source_incarnation,
+                hit.source_name.as_str(),
+                hit.amount,
+            )),
+            Some((source, Some(reference.incarnation), "Changed name", 1)),
+            "reach guard: the same incarnation dealt the pending portion under its live name"
+        );
+        assert_eq!(
+            state
+                .loss_notes
+                .get()
+                .as_ref()
+                .expect("live loss notes")
+                .first_names
+                .get(&reference),
+            saved_name.as_ref(),
+        );
+    }
+}
+
+/// This turn's damage `source` dealt to `player`, as amounts.
+fn hit_amounts(state: &GameState, source: ObjectId, player: PlayerId) -> Vec<u32> {
+    state
+        .damage_dealt_this_turn
+        .iter()
+        .filter(|hit| hit.source_id == source && hit.target == TargetRef::Player(player))
+        .map(|hit| hit.amount)
+        .collect()
+}
+
+/// One attacker alone names the card; two at the same life are two sources.
+#[test]
+fn one_attacker_names_the_final_blow_and_two_name_nobody() {
+    let mut scenario = duel();
+    let bears = on_board(&mut scenario, P0, "Grizzly Bears");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P1], 2);
+    attack(&mut runner, &[bears]);
+    assert_over(&runner, false);
+    let state = runner.state();
+    let left = departed_player(state, P1);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    assert_eq!(left.life, Some(0));
+    assert_eq!(combat_hits_on(state, P1, bears), [("Grizzly Bears", P0, 2)]);
+    assert_eq!(
+        final_blow(state, P1),
+        blow("Grizzly Bears", P0, BlowCause::Damage, 2, Some(P1))
+    );
+
+    let mut scenario = duel();
+    let bears = [(); 2].map(|()| on_board(&mut scenario, P0, "Grizzly Bears"));
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P1], 2);
+    attack(&mut runner, &bears);
+    assert_over(&runner, false);
+    let state = runner.state();
+    let left = departed_player(state, P1);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    assert_eq!(left.life, Some(-2), "two hits of 2 from 2 life");
+    assert_eq!(
+        combat_hits_on(state, P1, bears[0]),
+        [("Grizzly Bears", P0, 2)]
+    );
+    assert_eq!(
+        combat_hits_on(state, P1, bears[1]),
+        [("Grizzly Bears", P0, 2)]
+    );
+    assert_eq!(final_blow(state, P1), None);
+}
+
+/// CR 615.1 + CR 120.3a: a hit prevented completely leaves no note beside one that
+/// lands in the same combat damage step. P0 attacks P1 with Hill Giant ({3}{R}, red,
+/// 3/3) and Grizzly Bears ({1}{G}, green, 2/2). P1 activates Circle of Protection: Red
+/// ("{1}: The next time a red source of your choice would deal damage to you this
+/// turn, prevent that damage.") choosing Hill Giant, so all 3 of the Giant's damage is
+/// prevented and the Bears' 2 is dealt; the final blow names the Bears alone.
+#[test]
+fn a_prevented_hit_beside_a_landed_one_names_only_the_landed_hit() {
+    let mut scenario = duel();
+    let giant = on_board(&mut scenario, P0, "Hill Giant");
+    let bears = on_board(&mut scenario, P0, "Grizzly Bears");
+    let circle = on_board(&mut scenario, P1, "Circle of Protection: Red");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P1], 2);
+    ready(&mut runner, P1, &[WHITE]);
+    let prevention = runner.state().objects[&circle]
+        .abilities
+        .iter()
+        .position(|ability| matches!(*ability.effect, Effect::PreventDamage { .. }))
+        .expect("reach guard: Circle of Protection: Red's prevention ability");
+    let activated = runner.activate(circle, prevention).resolve();
+    let WaitingFor::DamageSourceChoice {
+        player, options, ..
+    } = activated.final_waiting_for()
+    else {
+        panic!(
+            "reach guard: the Circle asks for its source, got {:?}",
+            activated.final_waiting_for()
+        );
+    };
+    assert_eq!(*player, P1);
+    assert!(
+        options.contains(&giant),
+        "the red attacker is offered: {options:?}"
+    );
+    assert!(
+        !options.contains(&bears),
+        "the green attacker is not offered: {options:?}"
+    );
+    runner
+        .act(GameAction::ChooseDamageSource { source: giant })
+        .expect("P1 prevents Hill Giant's damage");
+    assert!(
+        runner.state().stack.is_empty(),
+        "reach guard: the Circle's ability resolves"
+    );
+    assert_eq!(runner.life(P1), 2, "reach guard: no damage yet");
+
+    attack_player(&mut runner, &[giant, bears], P1);
+    assert_over(&runner, false);
+    let state = runner.state();
+    let left = departed_player(state, P1);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    assert_eq!(left.life, Some(0));
+    assert!(
+        combat_hits_on(state, P1, giant).is_empty(),
+        "the red hit was prevented: {:?}",
+        combat_hits_on(state, P1, giant)
+    );
+    assert_eq!(combat_hits_on(state, P1, bears), [("Grizzly Bears", P0, 2)]);
+    assert!(
+        hit_amounts(state, giant, P1).is_empty(),
+        "nothing of Hill Giant's damage reached P1"
+    );
+    assert_eq!(hit_amounts(state, bears, P1), [2]);
+    assert_eq!(
+        final_blow(state, P1),
+        blow("Grizzly Bears", P0, BlowCause::Damage, 2, Some(P1))
+    );
+}
+
+/// A spell that takes a player from above the limit to it names its damage; an earlier spell is
+/// not added to it.
+#[test]
+fn one_bolt_names_itself_and_an_earlier_bolt_is_not_added() {
+    let mut scenario = duel();
+    let bolt = in_hand(&mut scenario, P0, "Lightning Bolt");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P1], 3);
+    cast_at(&mut runner, P0, bolt, &[RED], TargetRef::Player(P1));
+    assert_over(&runner, false);
+    let state = runner.state();
+    assert_eq!(departed_player(state, P1).life, Some(0));
+    assert_eq!(hit_amounts(state, bolt, P1), [3]);
+    assert_eq!(
+        final_blow(state, P1),
+        blow("Lightning Bolt", P0, BlowCause::Damage, 3, Some(P1))
+    );
+
+    let mut scenario = duel();
+    let bolts = [(); 2].map(|()| in_hand(&mut scenario, P0, "Lightning Bolt"));
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P1], 6);
+    cast_at(&mut runner, P0, bolts[0], &[RED], TargetRef::Player(P1));
+    assert_eq!(
+        runner.life(P1),
+        3,
+        "reach guard: the first Bolt hit and left the limit"
+    );
+    assert_eq!(hit_amounts(runner.state(), bolts[0], P1), [3]);
+    cast_at(&mut runner, P0, bolts[1], &[RED], TargetRef::Player(P1));
+    assert_over(&runner, false);
+    let state = runner.state();
+    let left = departed_player(state, P1);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    assert_eq!(left.life, Some(0));
+    assert_eq!(hit_amounts(state, bolts[1], P1), [3]);
+    assert_eq!(
+        final_blow(state, P1),
+        blow("Lightning Bolt", P0, BlowCause::Damage, 3, Some(P1)),
+        "only the second Bolt is since the last check"
+    );
+}
+
+/// Char aimed at its controller hits the same player twice in one resolution, so the damage adds
+/// up under the one card.
+#[test]
+fn one_spell_that_hits_twice_names_itself_once() {
+    let mut scenario = duel();
+    let char = in_hand(&mut scenario, P0, "Char");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P0], 6);
+    cast_at(
+        &mut runner,
+        P0,
+        char,
+        &[RED, RED, RED],
+        TargetRef::Player(P0),
+    );
+    assert_over(&runner, false);
+    let state = runner.state();
+    let left = departed_player(state, P0);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    assert_eq!(left.life, Some(0));
+    assert_eq!(hit_amounts(state, char, P0), [4, 2]);
+    assert_eq!(
+        final_blow(state, P0),
+        blow("Char", P0, BlowCause::Damage, 6, Some(P0))
+    );
+}
+
+/// A gain turned into a life loss in the same resolution as the hit names nobody: Lightning Helix
+/// at its controller under Furnace of Rath deals 6, and P1's Tainted Remedy turns its gain of 3
+/// into a loss of 3. Without Tainted Remedy the gain leaves 0 life and the Helix is named.
+#[test]
+fn a_loss_in_the_same_resolution_as_a_hit_names_nobody() {
+    let mut scenario = duel();
+    on_board(&mut scenario, P0, "Furnace of Rath");
+    let helix = in_hand(&mut scenario, P0, "Lightning Helix");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P0], 3);
+    cast_at(&mut runner, P0, helix, &[RED, WHITE], TargetRef::Player(P0));
+    assert_over(&runner, false);
+    let state = runner.state();
+    let left = departed_player(state, P0);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    assert_eq!(left.life, Some(0), "6 damage then 3 life gained");
+    assert_eq!(hit_amounts(state, helix, P0), [6]);
+    assert_eq!(
+        final_blow(state, P0),
+        blow("Lightning Helix", P0, BlowCause::Damage, 6, Some(P0))
+    );
+
+    let mut scenario = duel();
+    on_board(&mut scenario, P0, "Furnace of Rath");
+    let remedy = on_board(&mut scenario, P1, "Tainted Remedy");
+    let helix = in_hand(&mut scenario, P0, "Lightning Helix");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P0], 3);
+    cast_at(&mut runner, P0, helix, &[RED, WHITE], TargetRef::Player(P0));
+    assert_over(&runner, false);
+    let state = runner.state();
+    assert_eq!(
+        state.objects[&remedy].zone,
+        Zone::Battlefield,
+        "reach guard: Tainted Remedy is there"
+    );
+    let left = departed_player(state, P0);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    assert_eq!(left.life, Some(-6), "6 damage then 3 life lost");
+    assert_eq!(hit_amounts(state, helix, P0), [6]);
+    assert_eq!(final_blow(state, P0), None);
+}
+
+/// Exsanguinate kills by life loss alone, so nobody is named; the same life killed by Lightning
+/// Bolt is the Bolt's.
+#[test]
+fn a_drain_that_kills_names_nobody() {
+    let mut scenario = duel();
+    let exsanguinate = in_hand(&mut scenario, P0, "Exsanguinate");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P1], 2);
+    ready(&mut runner, P0, &[BLACK; 4]);
+    runner.cast(exsanguinate).x(2).resolve();
+    assert_over(&runner, false);
+    let state = runner.state();
+    let left = departed_player(state, P1);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    assert_eq!(left.life, Some(0));
+    assert!(state.damage_dealt_this_turn.is_empty(), "nothing hit P1");
+    assert_eq!(final_blow(state, P1), None);
+
+    let mut scenario = duel();
+    let bolt = in_hand(&mut scenario, P0, "Lightning Bolt");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P1], 2);
+    cast_at(&mut runner, P0, bolt, &[RED], TargetRef::Player(P1));
+    assert_over(&runner, false);
+    let state = runner.state();
+    let left = departed_player(state, P1);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    assert_eq!(left.life, Some(-1));
+    assert_eq!(hit_amounts(state, bolt, P1), [3]);
+    assert_eq!(
+        final_blow(state, P1),
+        blow("Lightning Bolt", P0, BlowCause::Damage, 3, Some(P1))
+    );
+}
+
+/// Platinum Angel holds the loss at 0 life; when it leaves in a later resolution, or in the
+/// combat of another small hit, nobody is named. Without the Angel the first hit is named.
+#[test]
+fn platinum_angel_holds_back_the_final_blow() {
+    let mut scenario = duel();
+    let shock = in_hand(&mut scenario, P0, "Shock");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P1], 2);
+    cast_at(&mut runner, P0, shock, &[RED], TargetRef::Player(P1));
+    assert_over(&runner, false);
+    let state = runner.state();
+    assert_eq!(
+        departed_player(state, P1).reasons,
+        BTreeSet::from([LossReason::LifeTotal])
+    );
+    assert_eq!(departed_player(state, P1).life, Some(0));
+    assert_eq!(hit_amounts(state, shock, P1), [2]);
+    assert_eq!(
+        final_blow(state, P1),
+        blow("Shock", P0, BlowCause::Damage, 2, Some(P1))
+    );
+
+    let mut scenario = duel();
+    let shock = in_hand(&mut scenario, P0, "Shock");
+    let murder = in_hand(&mut scenario, P0, "Murder");
+    let angel = on_board(&mut scenario, P1, "Platinum Angel");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P1], 2);
+    cast_at(&mut runner, P0, shock, &[RED], TargetRef::Player(P1));
+    assert_eq!(runner.life(P1), 0, "reach guard: the Angel holds the loss");
+    assert_eq!(runner.state().objects[&angel].zone, Zone::Battlefield);
+    cast_at(
+        &mut runner,
+        P0,
+        murder,
+        &[BLACK; 3],
+        TargetRef::Object(angel),
+    );
+    assert_over(&runner, false);
+    let state = runner.state();
+    let left = departed_player(state, P1);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    assert_eq!(left.life, Some(0));
+    assert_eq!(hit_amounts(state, shock, P1), [2]);
+    assert_eq!(state.objects[&angel].zone, Zone::Graveyard);
+    assert_eq!(final_blow(state, P1), None);
+
+    let mut scenario = duel();
+    let shock = in_hand(&mut scenario, P0, "Shock");
+    let yargle = on_board(&mut scenario, P0, "Yargle and Multani");
+    let bears = on_board(&mut scenario, P0, "Grizzly Bears");
+    let angel = on_board(&mut scenario, P1, "Platinum Angel");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P1], 2);
+    cast_at(&mut runner, P0, shock, &[RED], TargetRef::Player(P1));
+    assert_eq!(runner.life(P1), 0, "reach guard: the Angel holds the loss");
+    declare_attack_on(&mut runner, &[yargle, bears], P1);
+    play_until(&mut runner, "the blockers", |runner| {
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareBlockers { .. }
+        )
+    });
+    runner
+        .declare_blockers(&[(angel, yargle)])
+        .expect("block Yargle");
+    play_out_combat(&mut runner);
+    assert_over(&runner, false);
+    let state = runner.state();
+    let left = departed_player(state, P1);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    assert_eq!(left.life, Some(-2), "0 life, then 2 from the Bears");
+    assert_eq!(state.objects[&angel].zone, Zone::Graveyard);
+    assert_eq!(hit_amounts(state, bears, P1), [2]);
+    assert!(
+        combat_hits_on(state, P1, yargle).is_empty(),
+        "Yargle hit the Angel"
+    );
+    assert_eq!(final_blow(state, P1), None);
+}
+
+/// The team shares the one card; two sources name nobody. Earthquake on teammates adds both
+/// hits under the one spell and has no single taker.
+#[test]
+fn a_two_headed_team_shares_the_final_blow() {
+    let mut scenario = card_game(FormatConfig::two_headed_giant(), 4);
+    let bears = on_board(&mut scenario, P0, "Grizzly Bears");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P2, P3], 1);
+    attack_player(&mut runner, &[bears], P2);
+    assert_over(&runner, false);
+    let state = runner.state();
+    let both = blow("Grizzly Bears", P0, BlowCause::Damage, 2, Some(P2));
+    for player in [P2, P3] {
+        let left = departed_player(state, player);
+        assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+        assert_eq!(left.life, Some(0));
+        assert_eq!(final_blow(state, player), both);
+    }
+    assert_eq!(combat_hits_on(state, P2, bears), [("Grizzly Bears", P0, 2)]);
+    assert!(combat_hits_on(state, P3, bears).is_empty());
+
+    let mut scenario = card_game(FormatConfig::two_headed_giant(), 4);
+    let bears = on_board(&mut scenario, P0, "Grizzly Bears");
+    let giant = on_board(&mut scenario, P0, "Hill Giant");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P2], 2);
+    set_life(&mut runner, &[P3], 3);
+    play_until(&mut runner, "the attack", |runner| {
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareAttackers { .. }
+        )
+    });
+    runner
+        .declare_attackers(&[
+            (bears, AttackTarget::Player(P2)),
+            (giant, AttackTarget::Player(P3)),
+        ])
+        .expect("declare the attack");
+    play_out_combat(&mut runner);
+    assert_over(&runner, false);
+    let state = runner.state();
+    for player in [P2, P3] {
+        let left = departed_player(state, player);
+        assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+        assert_eq!(left.life, Some(0));
+        assert_eq!(final_blow(state, player), None);
+    }
+    assert_eq!(combat_hits_on(state, P2, bears), [("Grizzly Bears", P0, 2)]);
+    assert_eq!(combat_hits_on(state, P3, giant), [("Hill Giant", P0, 3)]);
+
+    let mut scenario = card_game(FormatConfig::two_headed_giant(), 4);
+    let quake = in_hand(&mut scenario, P0, "Earthquake");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P2, P3], 1);
+    cast_earthquake(&mut runner, P0, quake);
+    assert_over(&runner, false);
+    let state = runner.state();
+    let both = blow("Earthquake", P0, BlowCause::Damage, 2, None);
+    for player in [P2, P3] {
+        let left = departed_player(state, player);
+        assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+        assert_eq!(left.life, Some(0));
+        assert_eq!(final_blow(state, player), both);
+    }
+    assert_eq!(hit_amounts(state, quake, P2), [1]);
+    assert_eq!(hit_amounts(state, quake, P3), [1]);
+}
+
+/// Ghalta's hit that takes P2 to 0 life and past 21 commander damage names Ghalta, and it stays
+/// named with life left over beside another attacker. Life 0 from an ordinary attacker names
+/// nobody, and a loss held back by Platinum Angel names nobody while the commander is named.
+#[test]
+fn a_commander_at_the_limit_names_itself() {
+    let mut scenario = commander_game(["Forest", "Island", "Plains"]);
+    let ghalta = commander_in_command_zone(&mut scenario, P0, "Ghalta, Primal Hunger");
+    commander_in_command_zone(&mut scenario, P1, "Kess, Dissident Mage");
+    commander_in_command_zone(&mut scenario, P2, "Kenrith, the Returned King");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P2], 18);
+    cast_commander(&mut runner, ghalta, &[GREEN; 12]);
+    next_round(&mut runner);
+    attack_player(&mut runner, &[ghalta], P2);
+    assert_eq!(runner.life(P2), 6, "reach guard: the first hit");
+    assert_eq!(commander_damage_on(runner.state(), P2, ghalta), 12);
+    next_round(&mut runner);
+    attack_player(&mut runner, &[ghalta], P2);
+    let state = runner.state();
+    assert_eq!(runner.life(P2), -6);
+    assert_eq!(commander_damage_on(state, P2, ghalta), 24);
+    let left = departed_player(state, P2);
+    assert_eq!(
+        left.reasons,
+        BTreeSet::from([LossReason::LifeTotal, LossReason::CommanderDamage])
+    );
+    assert_eq!(left.life, Some(-6));
+    assert_eq!(left.commander, commander_named("Ghalta, Primal Hunger", P0));
+    assert_eq!(
+        combat_hits_on(state, P2, ghalta),
+        [("Ghalta, Primal Hunger", P0, 12)]
+    );
+    assert_eq!(
+        final_blow(state, P2),
+        blow(
+            "Ghalta, Primal Hunger",
+            P0,
+            BlowCause::CommanderDamage,
+            12,
+            Some(P2)
+        )
+    );
+
+    let mut scenario = commander_game(["Forest", "Island", "Plains"]);
+    let ghalta = commander_in_command_zone(&mut scenario, P0, "Ghalta, Primal Hunger");
+    commander_in_command_zone(&mut scenario, P1, "Kess, Dissident Mage");
+    commander_in_command_zone(&mut scenario, P2, "Kenrith, the Returned King");
+    let bears = on_board(&mut scenario, P0, "Grizzly Bears");
+    let mut runner = scenario.build();
+    cast_commander(&mut runner, ghalta, &[GREEN; 12]);
+    next_round(&mut runner);
+    attack_player(&mut runner, &[ghalta], P2);
+    next_round(&mut runner);
+    attack_player(&mut runner, &[ghalta, bears], P2);
+    let state = runner.state();
+    assert_eq!(runner.life(P2), 14, "plenty of life left");
+    assert_eq!(commander_damage_on(state, P2, ghalta), 24);
+    assert_eq!(
+        left_with(&runner, P2, LossReason::CommanderDamage),
+        commander_named("Ghalta, Primal Hunger", P0)
+    );
+    assert_eq!(
+        final_blow(state, P2),
+        blow(
+            "Ghalta, Primal Hunger",
+            P0,
+            BlowCause::CommanderDamage,
+            12,
+            Some(P2)
+        )
+    );
+
+    let mut scenario = commander_game(["Forest", "Island", "Plains"]);
+    let ghalta = commander_in_command_zone(&mut scenario, P0, "Ghalta, Primal Hunger");
+    commander_in_command_zone(&mut scenario, P1, "Kess, Dissident Mage");
+    commander_in_command_zone(&mut scenario, P2, "Kenrith, the Returned King");
+    let bears = on_board(&mut scenario, P0, "Grizzly Bears");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P2], 26);
+    cast_commander(&mut runner, ghalta, &[GREEN; 12]);
+    next_round(&mut runner);
+    attack_player(&mut runner, &[ghalta], P2);
+    assert_eq!(runner.life(P2), 14);
+    next_round(&mut runner);
+    attack_player(&mut runner, &[ghalta, bears], P2);
+    let state = runner.state();
+    assert_eq!(runner.life(P2), 0);
+    assert_eq!(commander_damage_on(state, P2, ghalta), 24);
+    let left = departed_player(state, P2);
+    assert_eq!(
+        left.reasons,
+        BTreeSet::from([LossReason::LifeTotal, LossReason::CommanderDamage])
+    );
+    assert_eq!(left.life, Some(0));
+    assert_eq!(left.commander, commander_named("Ghalta, Primal Hunger", P0));
+    assert_eq!(
+        combat_hits_on(state, P2, ghalta),
+        [("Ghalta, Primal Hunger", P0, 12)]
+    );
+    assert_eq!(combat_hits_on(state, P2, bears), [("Grizzly Bears", P0, 2)]);
+    assert_eq!(final_blow(state, P2), None);
+
+    let mut scenario = commander_game(["Forest", "Island", "Plains"]);
+    let naturalize = in_hand(&mut scenario, P0, "Naturalize");
+    let (mut runner, ghalta, angel) = ghalta_through_an_angel(scenario);
+    cast_at(
+        &mut runner,
+        P0,
+        naturalize,
+        &[GREEN, GREEN],
+        TargetRef::Object(angel),
+    );
+    let state = runner.state();
+    assert_eq!(state.turn_number, 8);
+    assert_eq!(runner.life(P2), 16);
+    assert_eq!(commander_damage_on(state, P2, ghalta), 24);
+    assert_eq!(
+        left_with(&runner, P2, LossReason::CommanderDamage),
+        commander_named("Ghalta, Primal Hunger", P0)
+    );
+    assert_eq!(
+        combat_hits_on(state, P2, ghalta),
+        [("Ghalta, Primal Hunger", P0, 12)]
+    );
+    assert_eq!(final_blow(state, P2), None);
+
+    // Twin without the Angel: the second hit itself takes P2 out and is named.
+    let mut scenario = commander_game(["Forest", "Island", "Plains"]);
+    let ghalta = commander_in_command_zone(&mut scenario, P0, "Ghalta, Primal Hunger");
+    commander_in_command_zone(&mut scenario, P1, "Kess, Dissident Mage");
+    commander_in_command_zone(&mut scenario, P2, "Kenrith, the Returned King");
+    let mut runner = scenario.build();
+    cast_commander(&mut runner, ghalta, &[GREEN; 12]);
+    next_round(&mut runner);
+    attack_player(&mut runner, &[ghalta], P2);
+    next_round(&mut runner);
+    attack_player(&mut runner, &[ghalta], P2);
+    let state = runner.state();
+    assert_eq!(runner.life(P2), 16);
+    assert_eq!(commander_damage_on(state, P2, ghalta), 24);
+    assert_eq!(
+        final_blow(state, P2),
+        blow(
+            "Ghalta, Primal Hunger",
+            P0,
+            BlowCause::CommanderDamage,
+            12,
+            Some(P2)
+        )
+    );
+}
+
+/// Shield Broker lets P1 survive 24 commander damage by taking Platinum Angel. In the third
+/// combat, the Angel blocks Colossapede and loses its shield counter during damage delivery.
+/// It returns to P0 before the loss check, while Ghalta's latest hit is still in the notes.
+#[test]
+fn a_commander_hit_at_the_limit_behind_an_angel_names_nobody() {
+    let mut scenario = GameScenario::new_with_format(FormatConfig::commander(), 2, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    for (player, land, count) in [(P0, "Forest", 97), (P1, "Island", 98)] {
+        for _ in 0..count {
+            scenario.add_real_card(player, land, Zone::Library, db());
+        }
+    }
+    let ghalta = commander_in_command_zone(&mut scenario, P0, "Ghalta, Primal Hunger");
+    commander_in_command_zone(&mut scenario, P1, "Kenrith, the Returned King");
+    let colossapede = on_board(&mut scenario, P0, "Colossapede");
+    let angel = on_board(&mut scenario, P0, "Platinum Angel");
+    let broker = in_hand(&mut scenario, P1, "Shield Broker");
+    let mut runner = scenario.build();
+    cast_commander(&mut runner, ghalta, &[GREEN; 12]);
+    next_turn_of(&mut runner, P1);
+    ready(&mut runner, P1, &[BLUE; 5]);
+    runner.cast(broker).target_object(angel).resolve();
+
+    next_turn_of(&mut runner, P0);
+    attack_player(&mut runner, &[ghalta], P1);
+    assert_eq!(
+        commander_damage_on(runner.state(), P1, ghalta),
+        12,
+        "reach guard: the first commander hit"
+    );
+    next_turn_of(&mut runner, P0);
+    attack_player(&mut runner, &[ghalta], P1);
+    let state = runner.state();
+    assert_eq!(commander_damage_on(state, P1, ghalta), 24);
+    assert_eq!(runner.life(P1), 16);
+    assert_eq!(state.objects[&angel].controller, P1);
+    assert!(engine::game::sba::player_has_cant_lose(state, P1));
+    assert!(!state.players[1].is_eliminated);
+    assert!(
+        state
+            .loss_notes
+            .get()
+            .as_ref()
+            .is_some_and(|kept| kept.notes.is_empty()),
+        "reach guard: the loss check at 24 cleared the notes and the Angel kept P1 alive"
+    );
+
+    next_turn_of(&mut runner, P0);
+    assert_eq!(
+        runner.state().objects[&angel]
+            .counters(Reader::Outside)
+            .get(&CounterType::Shield),
+        Some(&1)
+    );
+    declare_attack_on(&mut runner, &[ghalta, colossapede], P1);
+    play_until(&mut runner, "the blockers", |runner| {
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareBlockers { .. }
+        )
+    });
+    runner
+        .declare_blockers(&[(angel, colossapede)])
+        .expect("block Colossapede");
+    let combat = runner.combat_damage();
+    assert!(
+        combat.events().iter().any(|event| matches!(
+            event,
+            GameEvent::CounterRemoved {
+                object_id,
+                counter_type: CounterType::Shield,
+                count: 1,
+                ..
+            } if *object_id == angel
+        )),
+        "reach guard: combat removes the Angel's only shield"
+    );
+    assert_over(&runner, false);
+    let state = runner.state();
+    assert_eq!(
+        (state.objects[&angel].zone, state.objects[&angel].controller),
+        (Zone::Battlefield, P0),
+        "reach guard: the Angel survives and returns to P0"
+    );
+    assert_eq!(runner.life(P1), 4);
+    assert_eq!(commander_damage_on(state, P1, ghalta), 36);
+    assert_eq!(
+        combat_hits_on(state, P1, ghalta),
+        [("Ghalta, Primal Hunger", P0, 12)]
+    );
+    // The terminal loss check returns before clearing the notes it used.
+    let total = LossTotal::Commander {
+        player: P1,
+        commander: ghalta,
+    };
+    let note = state
+        .loss_notes
+        .get()
+        .as_ref()
+        .and_then(|kept| kept.notes.iter().find(|note| note.total == total))
+        .expect("reach guard: the loss check saw a note for Ghalta's third hit");
+    assert_eq!(note.before, TotalBefore::AtLimit);
+    assert!(
+        matches!(
+            &note.by,
+            NotedSource::Alone {
+                controller: P0,
+                card: Some(card),
+                amount: 12,
+                taken_by: Some(P1),
+                ..
+            } if card.name == "Ghalta, Primal Hunger"
+        ),
+        "reach guard: the at-limit note could name Ghalta"
+    );
+    let left = departed_player(state, P1);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::CommanderDamage]));
+    assert_eq!(left.life, Some(4));
+    assert_eq!(left.commander, commander_named("Ghalta, Primal Hunger", P0));
+    assert_eq!(final_blow(state, P1), None);
+}
+
+/// Yargle and Multani has infect through Phyresis and P2 controls Solemnity, so its 18 damage is
+/// combat damage that makes no poison counters. On turn 8 it (18 more commander damage) and Grizzly
+/// Bears (2 life) take P2 to 0 life and 36 commander damage in one combat damage step: the life
+/// note is the Bears alone and the commander note is the commander alone, so neither is named.
+#[test]
+fn two_sources_behind_one_loss_name_nobody() {
+    let mut scenario = commander_game(["Forest", "Island", "Plains"]);
+    let yargle = commander_in_command_zone(&mut scenario, P0, "Yargle and Multani");
+    commander_in_command_zone(&mut scenario, P1, "Kess, Dissident Mage");
+    commander_in_command_zone(&mut scenario, P2, "Kenrith, the Returned King");
+    on_board(&mut scenario, P2, "Solemnity");
+    let bears = on_board(&mut scenario, P0, "Grizzly Bears");
+    let phyresis = in_hand(&mut scenario, P0, "Phyresis");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P2], 2);
+    cast_commander(
+        &mut runner,
+        yargle,
+        &[BLACK, BLACK, GREEN, GREEN, GREEN, GREEN],
+    );
+    cast_at(
+        &mut runner,
+        P0,
+        phyresis,
+        &[BLACK, BLACK],
+        TargetRef::Object(yargle),
+    );
+    assert_eq!(
+        runner.state().objects[&phyresis].attached_to,
+        Some(AttachTarget::Object(yargle)),
+        "reach guard: Phyresis enchants the commander"
+    );
+    next_round(&mut runner);
+    assert_eq!(
+        (runner.state().turn_number, runner.state().active_player),
+        (5, P0),
+        "reach guard: P0's turn 5"
+    );
+    attack_player(&mut runner, &[yargle], P2);
+    let state = runner.state();
+    assert_eq!(
+        state.players[2].poison_counters, 0,
+        "reach guard: Solemnity stops the poison counters"
+    );
+    assert_eq!(runner.life(P2), 2, "reach guard: infect deals no life loss");
+    assert_eq!(commander_damage_on(state, P2, yargle), 18);
+    assert_eq!(
+        combat_hits_on(state, P2, yargle),
+        [("Yargle and Multani", P0, 18)],
+        "reach guard: the infect hit is still combat damage"
+    );
+    next_round(&mut runner);
+    assert_eq!(
+        (runner.state().turn_number, runner.state().active_player),
+        (8, P0),
+        "reach guard: P0's turn 8"
+    );
+    attack_player(&mut runner, &[yargle, bears], P2);
+    let state = runner.state();
+    assert_eq!(
+        state.players[2].poison_counters, 0,
+        "reach guard: Solemnity still stops the poison counters"
+    );
+    assert_eq!(
+        runner.life(P2),
+        0,
+        "reach guard: Grizzly Bears took the last 2 life"
+    );
+    assert_eq!(commander_damage_on(state, P2, yargle), 36);
+    assert_eq!(
+        combat_hits_on(state, P2, yargle),
+        [("Yargle and Multani", P0, 18)]
+    );
+    assert_eq!(combat_hits_on(state, P2, bears), [("Grizzly Bears", P0, 2)]);
+    let left = departed_player(state, P2);
+    assert_eq!(
+        left.reasons,
+        BTreeSet::from([LossReason::LifeTotal, LossReason::CommanderDamage])
+    );
+    assert_eq!(left.life, Some(0));
+    assert_eq!(left.commander, commander_named("Yargle and Multani", P0));
+    assert_eq!(final_blow(state, P2), None);
+}
+
+/// A face-down creature that deals the last damage names nobody, and no viewer receives
+/// its name or a final_blow key. Turned face up first, it is named.
+#[test]
+fn a_face_down_attacker_names_nobody() {
+    let mut scenario = duel();
+    let hidden = in_hand(&mut scenario, P0, "Willbender");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P1], 1);
+    give_printing(&mut runner, hidden, "1");
+    play_face_down(&mut runner, hidden);
+    attack(&mut runner, &[hidden]);
+    assert_over(&runner, false);
+    let state = runner.state();
+    let left = departed_player(state, P1);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    assert_eq!(left.life, Some(-1));
+    assert_eq!(hit_amounts(state, hidden, P1), [2]);
+    assert_eq!(final_blow(state, P1), None);
+    for viewer in [None, Some(P0), Some(P1)] {
+        let wire = record_wire(&runner, viewer);
+        assert!(!wire.contains("Willbender"), "viewer {viewer:?}: {wire}");
+        assert!(!wire.contains("final_blow"), "viewer {viewer:?}: {wire}");
+    }
+
+    let mut scenario = duel();
+    let willbender = in_hand(&mut scenario, P0, "Willbender");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P1], 1);
+    play_face_down(&mut runner, willbender);
+    ready(&mut runner, P0, &[BLUE, BLUE]);
+    runner
+        .act(GameAction::TurnFaceUp {
+            object_id: willbender,
+            x: Some(0),
+        })
+        .expect("turn it face up");
+    runner.advance_until_stack_empty();
+    attack(&mut runner, &[willbender]);
+    assert_over(&runner, false);
+    let state = runner.state();
+    let left = departed_player(state, P1);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    assert_eq!(left.life, Some(0));
+    assert_eq!(hit_amounts(state, willbender, P1), [1]);
+    assert_eq!(
+        final_blow(state, P1),
+        blow("Willbender", P0, BlowCause::Damage, 1, Some(P1))
+    );
+}
+
+/// Bloodletter of Aclazotz doubles the life P1 loses during P0's turn; the amount is the damage
+/// Lightning Bolt dealt, 3, not the 6 life.
+#[test]
+fn a_doubled_loss_names_the_damage_dealt() {
+    let mut scenario = duel();
+    on_board(&mut scenario, P0, "Bloodletter of Aclazotz");
+    let bolt = in_hand(&mut scenario, P0, "Lightning Bolt");
+    let mut runner = scenario.build();
+    assert_eq!(
+        (runner.state().active_player, runner.state().turn_number),
+        (P0, 2),
+        "Bloodletter applies during its controller's turn"
+    );
+    set_life(&mut runner, &[P1], 6);
+    cast_at(&mut runner, P0, bolt, &[RED], TargetRef::Player(P1));
+    assert_over(&runner, false);
+    let state = runner.state();
+    let left = departed_player(state, P1);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    assert_eq!(left.life, Some(0), "3 damage cost 6 life");
+    assert_eq!(hit_amounts(state, bolt, P1), [3]);
+    assert_eq!(
+        final_blow(state, P1),
+        blow("Lightning Bolt", P0, BlowCause::Damage, 3, Some(P1))
+    );
+}
+
+/// Act of Treason gives the thief the creature until end of turn; its kill names the thief.
+#[test]
+fn a_stolen_creature_names_its_thief() {
+    let mut scenario = duel();
+    let giant = on_board(&mut scenario, P1, "Hill Giant");
+    let treason = in_hand(&mut scenario, P0, "Act of Treason");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P1], 3);
+    cast_at(
+        &mut runner,
+        P0,
+        treason,
+        &[RED, RED, RED],
+        TargetRef::Object(giant),
+    );
+    assert_eq!(runner.state().objects[&giant].controller, P0);
+    assert_eq!(runner.state().objects[&giant].owner, P1);
+    attack(&mut runner, &[giant]);
+    assert_over(&runner, false);
+    let state = runner.state();
+    let left = departed_player(state, P1);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    assert_eq!(left.life, Some(0));
+    assert_eq!(combat_hits_on(state, P1, giant), [("Hill Giant", P0, 3)]);
+    assert_eq!(
+        final_blow(state, P1),
+        blow("Hill Giant", P0, BlowCause::Damage, 3, Some(P1))
+    );
+}
+
+/// Players who leave in one check each get the card that killed them; two non-teammates killed
+/// by one Earthquake get it with their own amounts and takers.
+#[test]
+fn two_players_out_in_one_check_each_name_their_own_card() {
+    let mut scenario = card_game(FormatConfig::free_for_all(), 3);
+    let bears = on_board(&mut scenario, P0, "Grizzly Bears");
+    let giant = on_board(&mut scenario, P0, "Hill Giant");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P1], 2);
+    set_life(&mut runner, &[P2], 3);
+    play_until(&mut runner, "the attack", |runner| {
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareAttackers { .. }
+        )
+    });
+    runner
+        .declare_attackers(&[
+            (bears, AttackTarget::Player(P1)),
+            (giant, AttackTarget::Player(P2)),
+        ])
+        .expect("declare the attack");
+    play_out_combat(&mut runner);
+    assert_over(&runner, false);
+    let state = runner.state();
+    for (player, name, source, amount) in [
+        (P1, "Grizzly Bears", bears, 2),
+        (P2, "Hill Giant", giant, 3),
+    ] {
+        let left = departed_player(state, player);
+        assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+        assert_eq!(left.life, Some(0));
+        assert_eq!(combat_hits_on(state, player, source), [(name, P0, amount)]);
+        assert_eq!(
+            final_blow(state, player),
+            blow(name, P0, BlowCause::Damage, amount, Some(player))
+        );
+    }
+
+    let mut scenario = card_game(FormatConfig::free_for_all(), 3);
+    let quake = in_hand(&mut scenario, P0, "Earthquake");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P1, P2], 1);
+    cast_earthquake(&mut runner, P0, quake);
+    assert_over(&runner, false);
+    let state = runner.state();
+    for player in [P1, P2] {
+        let left = departed_player(state, player);
+        assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+        assert_eq!(left.life, Some(0));
+        assert_eq!(hit_amounts(state, quake, player), [1]);
+        assert_eq!(
+            final_blow(state, player),
+            blow("Earthquake", P0, BlowCause::Damage, 1, Some(player))
+        );
+    }
+}
+
+/// Mogg Fanatic sacrifices itself for its damage, so it has left by the time P1 loses; the source
+/// is named without its printing.
+#[test]
+fn a_source_that_left_is_named_without_a_printing() {
+    let mut scenario = duel();
+    let mogg = on_board(&mut scenario, P0, "Mogg Fanatic");
+    let mut runner = scenario.build();
+    give_printing(&mut runner, mogg, "1");
+    let printed = runner.state().objects[&mogg].printed_ref.clone();
+    assert!(printed.is_some(), "reach guard: the card's printing id");
+    set_life(&mut runner, &[P1], 1);
+    ready(&mut runner, P0, &[]);
+    let ability = damage_ability(&runner, mogg);
+    runner.activate(mogg, ability).target_player(P1).resolve();
+    assert_over(&runner, false);
+    let state = runner.state();
+    assert_eq!(state.objects[&mogg].zone, Zone::Graveyard);
+    assert_eq!(hit_amounts(state, mogg, P1), [1]);
+    let left = departed_player(state, P1);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    assert_eq!(left.life, Some(0));
+    let named = left.final_blow.expect("Mogg Fanatic is named");
+    assert_eq!(named.card.name, "Mogg Fanatic");
+    assert_eq!(named.card.printed_ref, printed);
+    assert_eq!(
+        named.card.printing, None,
+        "a source that left keeps no printing"
+    );
+    assert_eq!(
+        (named.controller, named.cause, named.amount, named.taken_by),
+        (P0, BlowCause::Damage, 1, Some(P1))
+    );
+}
+
+/// Conceding at 1 life after the hit has been checked, losing by drawing from an empty library
+/// the same turn, and conceding at 0 life while the hit's life gain waits for a replacement order
+/// all name nobody; a hit that kills on its own is named. Conceding at 0 life with no replacement
+/// pending is tested separately.
+#[test]
+fn conceding_or_drawing_from_an_empty_library_names_nobody() {
+    let hit_that_kills = || {
+        let mut scenario = duel();
+        let shock = in_hand(&mut scenario, P0, "Shock");
+        let mut runner = scenario.build();
+        set_life(&mut runner, &[P1], 2);
+        cast_at(&mut runner, P0, shock, &[RED], TargetRef::Player(P1));
+        assert_over(&runner, false);
+        let state = runner.state();
+        assert_eq!(
+            departed_player(state, P1).reasons,
+            BTreeSet::from([LossReason::LifeTotal])
+        );
+        assert_eq!(departed_player(state, P1).life, Some(0));
+        assert_eq!(hit_amounts(state, shock, P1), [2]);
+        final_blow(state, P1)
+    };
+    let killed = blow("Shock", P0, BlowCause::Damage, 2, Some(P1));
+    assert_eq!(hit_that_kills(), killed);
+
+    let mut scenario = duel();
+    let shock = in_hand(&mut scenario, P0, "Shock");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P1], 3);
+    cast_at(&mut runner, P0, shock, &[RED], TargetRef::Player(P1));
+    assert_eq!(runner.life(P1), 1, "reach guard: the hit left 1 life");
+    concede(&mut runner, P1);
+    assert_over(&runner, false);
+    let state = runner.state();
+    let left = departed_player(state, P1);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::Conceded]));
+    assert_eq!(left.life, Some(1));
+    assert_eq!(hit_amounts(state, shock, P1), [2]);
+    assert_eq!(final_blow(state, P1), None);
+
+    let mut scenario = GameScenario::new_n_player(2, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let shock = in_hand(&mut scenario, P0, "Shock");
+    let recall = in_hand(&mut scenario, P0, "Ancestral Recall");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P1], 5);
+    cast_at(&mut runner, P0, shock, &[RED], TargetRef::Player(P1));
+    assert_eq!(runner.life(P1), 3, "reach guard: the hit");
+    cast_at(&mut runner, P0, recall, &[BLUE], TargetRef::Player(P1));
+    assert_over(&runner, false);
+    let state = runner.state();
+    let left = departed_player(state, P1);
+    assert_eq!(
+        left.reasons,
+        BTreeSet::from([LossReason::DrewFromEmptyLibrary])
+    );
+    assert_eq!(left.life, Some(3), "the hit left 3 life");
+    assert_eq!(hit_amounts(state, shock, P1), [2]);
+    assert_eq!(final_blow(state, P1), None);
+
+    let (mut runner, helix, _, _) = helix_at_gain_choice();
+    let noted = runner
+        .state()
+        .loss_notes
+        .get()
+        .as_ref()
+        .expect("reach guard: the hit is noted at the pause");
+    assert!(
+        !noted.notes.is_empty(),
+        "reach guard: the hit is noted at the pause"
+    );
+    concede(&mut runner, P1);
+    assert_eq!(
+        runner.state().eliminated_players,
+        vec![P1],
+        "P0 and P2 play on"
+    );
+    let state = runner.state();
+    let left = departed_player(state, P1);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::Conceded]));
+    assert_eq!(left.life, Some(0), "the hit left P1 at 0 life");
+    assert_eq!(hit_amounts(state, helix, P1), [3]);
+    assert_eq!(final_blow(state, P1), None);
+}
+
+/// P1 at 0 life, hit by Magma Jet and waiting for P0's scry, concedes before any check takes
+/// them out: only the concession decides the loss, so Magma Jet is not named.
+#[test]
+fn conceding_during_a_scry_names_nobody() {
+    let mut scenario = card_game(FormatConfig::free_for_all(), 3);
+    let jet = in_hand(&mut scenario, P0, "Magma Jet");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P1], 2);
+    ready(&mut runner, P0, &[RED, RED]);
+    runner.cast(jet).target_player(P1).commit();
+    play_until(&mut runner, "P0's scry", |runner| {
+        matches!(runner.state().waiting_for, WaitingFor::ScryChoice { .. })
+    });
+    let state = runner.state();
+    let WaitingFor::ScryChoice { player, .. } = &state.waiting_for else {
+        unreachable!("reach guard stopped at the scry");
+    };
+    assert_eq!(*player, P0, "P0 chooses for Magma Jet's scry");
+    assert_eq!(runner.life(P1), 0, "reach guard: Magma Jet dealt 2");
+    assert_eq!(
+        hit_amounts(state, jet, P1),
+        [2],
+        "reach guard: Magma Jet's hit is recorded"
+    );
+    assert!(
+        state.pending_replacement.is_none(),
+        "reach guard: no replacement is pending"
+    );
+    assert!(state.pending_damage_post_loss.is_none());
+    assert!(state.pending_damage_post_counter.is_none());
+    assert!(
+        state.active_batch_delivery().is_none(),
+        "reach guard: no staged batch is choosing"
+    );
+    assert!(
+        derive_views(state, None).game_record.is_none(),
+        "reach guard: nobody has left yet"
+    );
+    let notes = state
+        .loss_notes
+        .get()
+        .as_ref()
+        .expect("reach guard: Magma Jet's hit is noted")
+        .notes
+        .clone();
+    assert_eq!(notes.len(), 1, "reach guard: only the life note: {notes:?}");
+    assert_eq!(notes[0].total, LossTotal::Life(P1));
+    assert_eq!(notes[0].before, TotalBefore::Safe);
+    assert!(
+        matches!(
+            &notes[0].by,
+            NotedSource::Alone {
+                controller,
+                cause,
+                amount,
+                taken_by,
+                ..
+            } if *controller == P0
+                && *cause == BlowCause::Damage
+                && *amount == 2
+                && *taken_by == Some(P1)
+        ),
+        "reach guard: Magma Jet alone is behind the 2: {:?}",
+        notes[0].by
+    );
+
+    concede(&mut runner, P1);
+    assert_eq!(
+        runner.state().eliminated_players,
+        vec![P1],
+        "P0 and P2 play on"
+    );
+    assert!(
+        !matches!(runner.state().waiting_for, WaitingFor::GameOver { .. }),
+        "reach guard: the game goes on"
+    );
+    let state = runner.state();
+    let left = departed_player(state, P1);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::Conceded]));
+    assert_eq!(left.life, Some(0));
+    assert_eq!(hit_amounts(state, jet, P1), [2]);
+    assert_eq!(final_blow(state, P1), None);
+}
+
+/// The engine's emergency loss check can remove the scrying player. An opponent
+/// at 0 life stays until the spell finishes.
+#[test]
+fn magma_jet_names_the_card_only_after_scry_settles() {
+    for target in [P0, P1] {
+        let mut scenario = card_game(FormatConfig::free_for_all(), 3);
+        let jet = in_hand(&mut scenario, P0, "Magma Jet");
+        let mut runner = scenario.build();
+        set_life(&mut runner, &[target], 2);
+        ready(&mut runner, P0, &[RED, RED]);
+        runner.cast(jet).target_player(target).commit();
+        play_until(
+            &mut runner,
+            "the scry or an emergency departure",
+            |runner| {
+                matches!(runner.state().waiting_for, WaitingFor::ScryChoice { .. })
+                    || runner.state().eliminated_players.contains(&target)
+            },
+        );
+
+        let expected = if target == P0 {
+            assert_eq!(runner.state().eliminated_players, [P0]);
+            None
+        } else {
+            let WaitingFor::ScryChoice { player, cards } = &runner.state().waiting_for else {
+                panic!("P0 must scry before P1 leaves");
+            };
+            assert_eq!(*player, P0);
+            assert_eq!(runner.life(P1), 0);
+            assert!(runner.state().eliminated_players.is_empty());
+            let cards = cards.clone();
+            runner
+                .act(GameAction::SelectCards { cards })
+                .expect("finish Magma Jet's scry");
+            blow("Magma Jet", P0, BlowCause::Damage, 2, Some(P1))
+        };
+        let state = runner.state();
+        let left = departed_player(state, target);
+        assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+        assert_eq!(left.life, Some(0));
+        assert_eq!(final_blow(state, target), expected, "target {target:?}");
+    }
+}
+
+/// P0 can cast Lightning Helix at P1, who is at 3 life; its gain of 3 life then has to be ordered
+/// between P1's Tainted Remedy and P0's Boon Reflection.
+fn helix_board() -> (GameRunner, ObjectId, ObjectId, ObjectId) {
+    let mut scenario = card_game(FormatConfig::free_for_all(), 3);
+    let helix = in_hand(&mut scenario, P0, "Lightning Helix");
+    let bolt = in_hand(&mut scenario, P0, "Lightning Bolt");
+    let remedy = on_board(&mut scenario, P1, "Tainted Remedy");
+    on_board(&mut scenario, P0, "Boon Reflection");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P1, P2], 3);
+    (runner, helix, bolt, remedy)
+}
+
+/// The Helix of `helix_board` has hit P1 for 3, and its gain waits for an order.
+fn helix_at_gain_choice() -> (GameRunner, ObjectId, ObjectId, ObjectId) {
+    let (mut runner, helix, bolt, remedy) = helix_board();
+    play_helix_to_gain_choice(&mut runner, helix);
+    (runner, helix, bolt, remedy)
+}
+
+fn play_helix_to_gain_choice(runner: &mut GameRunner, helix: ObjectId) {
+    ready(runner, P0, &[RED, WHITE]);
+    runner.cast(helix).target_player(P1).commit();
+    for _ in 0..16 {
+        if matches!(
+            runner.state().waiting_for,
+            WaitingFor::ReplacementChoice { .. }
+        ) {
+            break;
+        }
+        pass(runner);
+    }
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ReplacementChoice { .. }
+        ),
+        "reach guard: the gain waits for its order"
+    );
+    assert_eq!(runner.life(P1), 0, "reach guard: the hit landed");
+    assert_eq!(hit_amounts(runner.state(), helix, P1), [3]);
+}
+
+/// Answers the gain-replacement choice with P1's Tainted Remedy and lets the spell finish.
+fn answer_tainted_remedy(runner: &mut GameRunner, remedy: ObjectId) {
+    let WaitingFor::ReplacementChoice { candidates, .. } = &runner.state().waiting_for else {
+        panic!(
+            "reach guard: a replacement choice, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    let index = candidates
+        .iter()
+        .position(|candidate| candidate.source_id == remedy)
+        .expect("reach guard: Tainted Remedy is a candidate");
+    runner
+        .act(GameAction::ChooseReplacement { index })
+        .expect("choose Tainted Remedy");
+    runner.advance_until_stack_empty();
+}
+
+/// A save while the gain waits for the replacement choice keeps the hit's note; without the
+/// notes in the save nobody is named, and a later kill is named again.
+#[test]
+fn a_saved_replacement_choice_keeps_the_notes() {
+    let (runner, helix, bolt, remedy) = helix_at_gain_choice();
+    let saved = save(runner.state());
+    assert!(
+        saved["state"].get("loss_notes").is_some(),
+        "reach guard: the running notes are saved"
+    );
+    let mut loaded = GameRunner::from_state(restore(saved.clone()));
+    answer_tainted_remedy(&mut loaded, remedy);
+    assert_eq!(
+        loaded.life(P0),
+        17,
+        "Tainted Remedy turned the gain into a loss"
+    );
+    let state = loaded.state();
+    let left = departed_player(state, P1);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    assert_eq!(left.life, Some(0));
+    assert_eq!(hit_amounts(state, helix, P1), [3]);
+    assert_eq!(
+        final_blow(state, P1),
+        blow("Lightning Helix", P0, BlowCause::Damage, 3, Some(P1))
+    );
+
+    let mut older = saved;
+    older["state"]
+        .as_object_mut()
+        .expect("the state")
+        .remove("loss_notes")
+        .expect("the notes an older version did not write");
+    let mut loaded = GameRunner::from_state(restore(older));
+    answer_tainted_remedy(&mut loaded, remedy);
+    assert_eq!(loaded.life(P0), 17);
+    let state = loaded.state();
+    let left = departed_player(state, P1);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    assert_eq!(left.life, Some(0));
+    assert_eq!(hit_amounts(state, helix, P1), [3]);
+    assert_eq!(final_blow(state, P1), None);
+
+    cast_at(&mut loaded, P0, bolt, &[RED], TargetRef::Player(P2));
+    assert_over(&loaded, false);
+    let state = loaded.state();
+    let left = departed_player(state, P2);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    assert_eq!(left.life, Some(0));
+    assert_eq!(hit_amounts(state, bolt, P2), [3]);
+    assert_eq!(
+        final_blow(state, P2),
+        blow("Lightning Bolt", P0, BlowCause::Damage, 3, Some(P2)),
+        "the next check clears the missing notes"
+    );
+}
+
+/// The running notes are withheld from every filtered state and from every viewer's bytes while
+/// the real state holds the hit.
+#[test]
+fn the_running_notes_are_never_sent() {
+    let (runner, ..) = helix_at_gain_choice();
+    let state = runner.state();
+    let notes = &state
+        .loss_notes
+        .get()
+        .as_ref()
+        .expect("reach guard: the hit is noted")
+        .notes;
+    assert!(!notes.is_empty());
+    for viewer in [None, Some(P0), Some(P1), Some(P2)] {
+        let filtered = match viewer {
+            Some(viewer) => filter_state_for_viewer(state, viewer),
+            None => filter_state_for_unseated_viewer(state),
+        };
+        assert!(filtered.loss_notes.get().is_none(), "viewer {viewer:?}");
+        let wire = serde_json::to_string(&ClientGameStateRef::wrap(state, viewer)).expect("wire");
+        assert!(!wire.contains("loss_notes"), "viewer {viewer:?}");
+    }
+}
+
+/// Answers the open replacement-order choice of `player` by applying `source` first.
+fn choose_replacement_first(runner: &mut GameRunner, player: PlayerId, source: ObjectId) {
+    let WaitingFor::ReplacementChoice {
+        player: chooser,
+        candidates,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "reach guard: a replacement choice, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(
+        *chooser, player,
+        "reach guard: {player:?} orders the damage"
+    );
+    let index = candidates
+        .iter()
+        .position(|candidate| candidate.source_id == source)
+        .expect("reach guard: the source is offered");
+    runner
+        .act(GameAction::ChooseReplacement { index })
+        .expect("choose the replacement order");
+}
+
+/// Metamorphic Alteration ({1}{U}: "Enchant creature / As this Aura enters, choose a creature. /
+/// Enchanted creature is a copy of the chosen creature.") makes P0's Grizzly Bears a copy of
+/// Colossapede, and it deals the last damage as Colossapede. Its hit is noted after the other
+/// attacker's: Boggart Ram-Gang (wither) leaves counters on its blocker, and P1 orders P0's
+/// Vorinclex and their own Winding Constrictor for them. When P2, who owns the Aura, gives up at
+/// that choice (CR 800.4a), the attacker is Grizzly Bears again before its hit is noted. That is
+/// not what dealt the damage (CR 510.2), so nobody is named.
+#[test]
+fn a_copy_is_named_as_it_was_when_it_dealt_the_damage() {
+    for aura_owner_leaves in [false, true] {
+        let mut scenario = card_game(FormatConfig::free_for_all(), 3);
+        let ram_gang = on_board(&mut scenario, P0, "Boggart Ram-Gang");
+        let bears = on_board(&mut scenario, P0, "Grizzly Bears");
+        on_board(&mut scenario, P0, "Vorinclex, Monstrous Raider");
+        let giant = on_board(&mut scenario, P1, "Hill Giant");
+        let constrictor = on_board(&mut scenario, P1, "Winding Constrictor");
+        let colossapede = on_board(&mut scenario, P2, "Colossapede");
+        let alteration = in_hand(&mut scenario, P2, "Metamorphic Alteration");
+        let mut runner = scenario.build();
+        for player in [P1, P2] {
+            next_turn_of(&mut runner, player);
+        }
+        ready(&mut runner, P2, &[BLUE, ManaType::Colorless]);
+        runner
+            .cast(alteration)
+            .target_object(bears)
+            .copy_target(colossapede)
+            .resolve();
+        assert_eq!(
+            runner.state().objects[&bears].name,
+            "Colossapede",
+            "reach guard: the Bears are a copy"
+        );
+        next_turn_of(&mut runner, P0);
+        set_life(&mut runner, &[P1], 5);
+
+        declare_attack_on(&mut runner, &[ram_gang, bears], P1);
+        play_until(&mut runner, "the blockers", |runner| {
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::DeclareBlockers { .. }
+            )
+        });
+        runner
+            .declare_blockers(&[(giant, ram_gang)])
+            .expect("block Boggart Ram-Gang");
+        play_until(&mut runner, "the counter order", |runner| {
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::ReplacementChoice { .. }
+            )
+        });
+        assert_eq!(
+            runner.life(P1),
+            5,
+            "reach guard: the copy's hit comes after the choice"
+        );
+        if aura_owner_leaves {
+            concede(&mut runner, P2);
+            assert_eq!(
+                runner.state().objects[&bears].name,
+                "Grizzly Bears",
+                "reach guard: the Aura left with its owner"
+            );
+        }
+        choose_replacement_first(&mut runner, P1, constrictor);
+        play_until(&mut runner, "P1 is out", |runner| {
+            runner.state().players[1].is_eliminated
+        });
+
+        let state = runner.state();
+        let left = departed_player(state, P1);
+        assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+        assert_eq!(left.life, Some(0));
+        assert_eq!(hit_amounts(state, bears, P1), [5]);
+        let named = blow("Colossapede", P0, BlowCause::Damage, 5, Some(P1));
+        assert_eq!(
+            final_blow(state, P1),
+            named.filter(|_| !aura_owner_leaves),
+            "the Aura's owner left: {aura_owner_leaves}"
+        );
+    }
+}
+
+/// The same with nobody leaving: P1 owns the Aura and sacrifices it in the middle of the combat
+/// damage. P1's blocker is Dralnu, Lich Lord ("If damage would be dealt to Dralnu, sacrifice that
+/// many permanents instead."), and P1 chooses the permanents before any damage is dealt. The
+/// counters from Boggart Ram-Gang ask P1 once more before the copy's hit is noted.
+#[test]
+fn a_copy_whose_aura_is_sacrificed_before_its_hit_is_not_named() {
+    for aura_is_sacrificed in [false, true] {
+        let mut scenario = card_game(FormatConfig::free_for_all(), 3);
+        let hill_giant = on_board(&mut scenario, P0, "Hill Giant");
+        let ram_gang = on_board(&mut scenario, P0, "Boggart Ram-Gang");
+        let bears = on_board(&mut scenario, P0, "Grizzly Bears");
+        on_board(&mut scenario, P0, "Vorinclex, Monstrous Raider");
+        let dralnu = on_board(&mut scenario, P1, "Dralnu, Lich Lord");
+        let constrictor = on_board(&mut scenario, P1, "Winding Constrictor");
+        let blocker = on_board(&mut scenario, P1, "Hill Giant");
+        let mut given_up = [(); 3].map(|()| on_board(&mut scenario, P1, "Hill Giant"));
+        let colossapede = on_board(&mut scenario, P2, "Colossapede");
+        let alteration = in_hand(&mut scenario, P1, "Metamorphic Alteration");
+        let mut runner = scenario.build();
+        next_turn_of(&mut runner, P1);
+        ready(&mut runner, P1, &[BLUE, ManaType::Colorless]);
+        runner
+            .cast(alteration)
+            .target_object(bears)
+            .copy_target(colossapede)
+            .resolve();
+        for player in [P2, P0] {
+            next_turn_of(&mut runner, player);
+        }
+        set_life(&mut runner, &[P1], 5);
+
+        declare_attack_on(&mut runner, &[hill_giant, ram_gang, bears], P1);
+        play_until(&mut runner, "the blockers", |runner| {
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::DeclareBlockers { .. }
+            )
+        });
+        runner
+            .declare_blockers(&[(dralnu, hill_giant), (blocker, ram_gang)])
+            .expect("block the other two attackers");
+        play_until(&mut runner, "P1's sacrifice", |runner| {
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::EffectZoneChoice { .. }
+            )
+        });
+        if aura_is_sacrificed {
+            given_up[0] = alteration;
+        }
+        runner
+            .act(GameAction::SelectCards {
+                cards: given_up.to_vec(),
+            })
+            .expect("sacrifice three permanents");
+        assert_eq!(
+            runner.state().objects[&bears].name,
+            if aura_is_sacrificed {
+                "Grizzly Bears"
+            } else {
+                "Colossapede"
+            },
+            "reach guard: the copy ends with its Aura"
+        );
+        assert_eq!(runner.life(P1), 5, "reach guard: its hit is still to come");
+        choose_replacement_first(&mut runner, P1, constrictor);
+        play_until(&mut runner, "P1 is out", |runner| {
+            runner.state().players[1].is_eliminated
+        });
+
+        let state = runner.state();
+        let left = departed_player(state, P1);
+        assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+        assert_eq!(hit_amounts(state, bears, P1), [5]);
+        let named = blow("Colossapede", P0, BlowCause::Damage, 5, Some(P1));
+        assert_eq!(
+            final_blow(state, P1),
+            named.filter(|_| !aura_is_sacrificed),
+            "the Aura was sacrificed: {aura_is_sacrificed}"
+        );
+    }
+}
+
+/// Lightning-Rig Crew: "{T}: This creature deals 1 damage to each opponent." Metamorphic
+/// Alteration makes P0's Grizzly Bears a copy of it, and P1 orders Furnace of Rath ("deals double
+/// that damage") and Torbran ("deals that much damage plus 2") for their hit. P3, who owns the
+/// Aura, concedes at P2's ordering choice (CR 800.4a). Furnace alone applies to the green Bears.
+/// P2's hit comes from Grizzly Bears, different from the name recorded when damage began, so
+/// nobody is named.
+#[test]
+fn a_copys_ability_names_nobody_once_the_copy_ends_between_its_hits() {
+    for aura_owner_leaves in [false, true] {
+        let mut scenario = card_game(FormatConfig::free_for_all(), 4);
+        let bears = on_board(&mut scenario, P0, "Grizzly Bears");
+        let furnace = on_board(&mut scenario, P0, "Furnace of Rath");
+        on_board(&mut scenario, P0, "Torbran, Thane of Red Fell");
+        let crew = on_board(&mut scenario, P3, "Lightning-Rig Crew");
+        let alteration = in_hand(&mut scenario, P3, "Metamorphic Alteration");
+        let mut runner = scenario.build();
+        for player in [P1, P2, P3] {
+            next_turn_of(&mut runner, player);
+        }
+        ready(&mut runner, P3, &[BLUE, ManaType::Colorless]);
+        runner
+            .cast(alteration)
+            .target_object(bears)
+            .copy_target(crew)
+            .resolve();
+        next_turn_of(&mut runner, P0);
+        set_life(&mut runner, &[P2], 2);
+
+        ping(&mut runner, bears);
+        play_until(&mut runner, "P1's damage order", |runner| {
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::ReplacementChoice { player: P1, .. }
+            )
+        });
+        choose_replacement_first(&mut runner, P1, furnace);
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::ReplacementChoice { player: P2, .. }
+            ),
+            "reach guard: P2 still has to order the damage"
+        );
+        assert_eq!(hit_amounts(runner.state(), bears, P1), [4]);
+        assert_eq!(runner.life(P2), 2, "reach guard: P2's hit is still to come");
+        assert!(hit_amounts(runner.state(), bears, P2).is_empty());
+        if aura_owner_leaves {
+            concede(&mut runner, P3);
+            assert_eq!(
+                runner.state().objects[&bears].name,
+                "Grizzly Bears",
+                "reach guard: the Aura left with its owner"
+            );
+        } else {
+            choose_replacement_first(&mut runner, P2, furnace);
+            if matches!(
+                runner.state().waiting_for,
+                WaitingFor::ReplacementChoice { .. }
+            ) {
+                choose_replacement_first(&mut runner, P3, furnace);
+            }
+        }
+        play_until(&mut runner, "P2 is out", |runner| {
+            runner.state().players[2].is_eliminated
+        });
+
+        let state = runner.state();
+        let left = departed_player(state, P2);
+        assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+        let (last_name, dealt) = if aura_owner_leaves {
+            ("Grizzly Bears", 2)
+        } else {
+            ("Lightning-Rig Crew", 4)
+        };
+        let hits: Vec<_> = state
+            .damage_dealt_this_turn
+            .iter()
+            .filter(|hit| hit.source_id == bears)
+            .filter_map(|hit| match hit.target {
+                TargetRef::Player(player @ (P1 | P2)) => {
+                    Some((player, hit.source_name.as_str(), hit.amount))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            hits,
+            [(P1, "Lightning-Rig Crew", 4), (P2, last_name, dealt)],
+            "reach guard: the two hits record the source's name when dealt"
+        );
+        let named = blow("Lightning-Rig Crew", P0, BlowCause::Damage, 4, Some(P2));
+        assert_eq!(
+            final_blow(state, P2),
+            named.filter(|_| !aura_owner_leaves),
+            "the Aura's owner left: {aura_owner_leaves}"
+        );
+    }
+}
+
+/// Orcish Artillery's two damage clauses resolve on either side of the Lich's exile choice.
+/// The copy has the Artillery's name for the first clause. If its Aura leaves at the choice,
+/// the second clause can kill the controller after the creature has reverted to Grizzly Bears.
+#[test]
+fn a_copys_ability_names_nobody_once_the_copy_ends_between_damage_clauses() {
+    for aura_owner_leaves in [false, true] {
+        let mut scenario = card_game(FormatConfig::free_for_all(), 3);
+        let bears = on_board(&mut scenario, P0, "Grizzly Bears");
+        let artillery = on_board(&mut scenario, P2, "Orcish Artillery");
+        on_board(&mut scenario, P1, "Nefarious Lich");
+        let graveyard = ["Hill Giant", "Grizzly Bears", "Colossapede"]
+            .map(|name| scenario.add_real_card(P1, name, Zone::Graveyard, db()));
+        let alteration = in_hand(&mut scenario, P2, "Metamorphic Alteration");
+        let mut runner = scenario.build();
+        next_turn_of(&mut runner, P1);
+        next_turn_of(&mut runner, P2);
+        ready(&mut runner, P2, &[BLUE, ManaType::Colorless]);
+        runner
+            .cast(alteration)
+            .target_object(bears)
+            .copy_target(artillery)
+            .resolve();
+        next_turn_of(&mut runner, P0);
+        set_life(&mut runner, &[P0], 3);
+        assert_eq!(runner.state().objects[&bears].name, "Orcish Artillery");
+
+        ping(&mut runner, bears);
+        let lich_choice = |runner: &GameRunner| {
+            matches!(
+                &runner.state().waiting_for,
+                WaitingFor::EffectZoneChoice {
+                    player: P1,
+                    count: 2,
+                    min_count: 2,
+                    cards,
+                    ..
+                } if cards.len() == 3 && graveyard.iter().all(|card| cards.contains(card))
+            )
+        };
+        play_until(
+            &mut runner,
+            "P1 chooses two cards for Nefarious Lich",
+            lich_choice,
+        );
+        assert_eq!(runner.life(P0), 3, "reach guard: the self-hit still waits");
+        assert!(hit_amounts(runner.state(), bears, P1).is_empty());
+        if aura_owner_leaves {
+            concede(&mut runner, P2);
+            assert_eq!(runner.state().objects[&bears].name, "Grizzly Bears");
+            assert!(
+                lich_choice(&runner),
+                "reach guard: P1 still owns the exile choice"
+            );
+            assert_eq!(runner.life(P0), 3, "reach guard: the self-hit still waits");
+        }
+        runner
+            .act(GameAction::SelectCards {
+                cards: graveyard[..2].to_vec(),
+            })
+            .expect("exile two cards instead of taking damage");
+        play_until(&mut runner, "the Artillery's controller is out", |runner| {
+            runner.state().players[0].is_eliminated
+        });
+
+        let state = runner.state();
+        assert_eq!(state.objects[&graveyard[0]].zone, Zone::Exile);
+        assert_eq!(state.objects[&graveyard[1]].zone, Zone::Exile);
+        assert_eq!(state.objects[&graveyard[2]].zone, Zone::Graveyard);
+        assert!(hit_amounts(state, bears, P1).is_empty());
+        assert_eq!(hit_amounts(state, bears, P0), [3]);
+        let left = departed_player(state, P0);
+        assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+        assert_eq!(left.life, Some(0));
+        assert_eq!(
+            final_blow(state, P0),
+            blow("Orcish Artillery", P0, BlowCause::Damage, 3, Some(P0))
+                .filter(|_| !aura_owner_leaves),
+        );
+    }
+}
+
+/// Fiery Confluence's two damage modes hit P1 and P2 twice. P1 goes out at its second damage-
+/// order prompt, while P2 has taken one hit and waits on the second; P2's final blow keeps both
+/// hits.
+#[test]
+fn a_repeated_mode_keeps_both_hits_while_another_player_leaves() {
+    let mut scenario = card_game(FormatConfig::free_for_all(), 3);
+    let furnace = on_board(&mut scenario, P0, "Furnace of Rath");
+    on_board(&mut scenario, P0, "Torbran, Thane of Red Fell");
+    let confluence = in_hand(&mut scenario, P0, "Fiery Confluence");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P1], 4);
+    set_life(&mut runner, &[P2], 8);
+    ready(&mut runner, P0, &[RED; 4]);
+    runner.cast(confluence).modes(&[0, 1, 1]).commit();
+
+    play_until(&mut runner, "P1's first damage order", |runner| {
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ReplacementChoice { .. }
+        )
+    });
+    choose_replacement_first(&mut runner, P1, furnace);
+    assert_eq!(
+        runner.life(P1),
+        -2,
+        "reach guard: the first hit kills P1 on paper"
+    );
+
+    play_until(&mut runner, "P2's first damage order", |runner| {
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ReplacementChoice { .. }
+        )
+    });
+    choose_replacement_first(&mut runner, P2, furnace);
+    assert_eq!(runner.life(P2), 2, "reach guard: P2 survives the first hit");
+
+    let state = runner.state();
+    let left = departed_player(state, P1);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    assert_eq!(left.life, Some(-2));
+    assert_eq!(
+        final_blow(state, P1),
+        None,
+        "the rest of the spell still waits"
+    );
+    assert!(
+        matches!(
+            &state.waiting_for,
+            WaitingFor::ReplacementChoice { player, .. } if *player == P2
+        ),
+        "reach guard: P2 begins its second hit at the pause"
+    );
+    assert_eq!(runner.life(P2), 2, "reach guard: P2's first hit only");
+    let mut older = save(state);
+    older["state"]
+        .as_object_mut()
+        .expect("the state")
+        .remove("loss_notes")
+        .expect("the notes an older version did not write");
+    choose_replacement_first(&mut runner, P2, furnace);
+
+    assert_over(&runner, false);
+    let state = runner.state();
+    let left = departed_player(state, P2);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    assert_eq!(left.life, Some(-4));
+    assert_eq!(hit_amounts(state, confluence, P2), [6, 6]);
+    assert_eq!(
+        final_blow(state, P2),
+        blow("Fiery Confluence", P0, BlowCause::Damage, 12, Some(P2))
+    );
+
+    // A save without the notes doesn't know of the first hit, so the second is not alone.
+    let mut loaded = GameRunner::from_state(restore(older));
+    choose_replacement_first(&mut loaded, P2, furnace);
+    assert_over(&loaded, false);
+    assert_eq!(hit_amounts(loaded.state(), confluence, P2), [6, 6]);
+    assert_eq!(final_blow(loaded.state(), P2), None);
+}
+
+/// A life loss that itself waits for a choice keeps its source through a save, and only the engine
+/// knows it. No printed cards make the engine ask for an order here: the nearest, Bloodletter of
+/// Aclazotz, doubles a life loss, and two doublings give the same result in either order. So these
+/// two replacements are made up.
+#[test]
+fn a_waiting_life_loss_keeps_its_source_to_itself() {
+    let mut scenario = duel();
+    let bolt = in_hand(&mut scenario, P0, "Lightning Bolt");
+    // No two printed cards in the test data need an order for one life loss.
+    let modifiers = scenario
+        .add_creature(P1, "Life-Loss Modifiers", 0, 1)
+        .with_replacement_definition(
+            ReplacementDefinition::new(ReplacementEvent::LoseLife)
+                .quantity_modification(QuantityModification::DOUBLE),
+        )
+        .with_replacement_definition(
+            ReplacementDefinition::new(ReplacementEvent::LoseLife)
+                .quantity_modification(QuantityModification::Plus { value: 1 }),
+        )
+        .id();
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P1], 3);
+    ready(&mut runner, P0, &[RED]);
+    runner.cast(bolt).target_player(P1).commit();
+    play_until(&mut runner, "the order of the two replacements", |runner| {
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ReplacementChoice { .. }
+        )
+    });
+    assert_eq!(runner.life(P1), 3, "reach guard: the loss itself waits");
+
+    let names_its_dealer = |state: &GameState| {
+        state.pending_replacement.as_ref().map(|pending| {
+            let ProposedEvent::LifeLoss { dealer, .. } = &pending.proposed else {
+                panic!("reach guard: a life loss waits: {:?}", pending.proposed);
+            };
+            dealer.get().is_some()
+        })
+    };
+    let state = runner.state();
+    assert_eq!(names_its_dealer(state), Some(true));
+    let sent = [P0, P1].map(|viewer| names_its_dealer(&filter_state_for_viewer(state, viewer)));
+    assert_eq!(sent, [None, Some(false)], "only P1 orders them");
+    let unseated = filter_state_for_unseated_viewer(state);
+    assert_eq!(names_its_dealer(&unseated), None);
+
+    let mut loaded = GameRunner::from_state(restore(save(state)));
+    choose_replacement_first(&mut loaded, P1, modifiers);
+    loaded.advance_until_stack_empty();
+    assert_over(&loaded, false);
+    assert!(
+        departed_player(loaded.state(), P1).life < Some(-3),
+        "more than the Bolt's 3"
+    );
+    assert_eq!(
+        final_blow(loaded.state(), P1),
+        blow("Lightning Bolt", P0, BlowCause::Damage, 3, Some(P1))
+    );
+}
+
+/// P0 casts Chandra's Fury at P1, who controls a Hill Giant and a Winding Constrictor. When
+/// `torment` is set, Everlasting Torment makes the Fury's 1 damage to each of them wither, and
+/// Doubling Season with Winding Constrictor turns the `-1/-1` counters into a CR 616.1 order for
+/// P1.
+fn fury_counter_order(
+    life: i32,
+    torment: bool,
+) -> (GameRunner, ObjectId, ObjectId, ObjectId, ObjectId) {
+    let mut scenario = duel();
+    let fury = in_hand(&mut scenario, P0, "Chandra's Fury");
+    if torment {
+        on_board(&mut scenario, P0, "Everlasting Torment");
+    }
+    let giant = on_board(&mut scenario, P1, "Hill Giant");
+    let doubling = on_board(&mut scenario, P1, "Doubling Season");
+    let constrictor = on_board(&mut scenario, P1, "Winding Constrictor");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P1], life);
+    ready(&mut runner, P0, &[RED; 5]);
+    runner.cast(fury).target_player(P1).commit();
+    (runner, fury, giant, doubling, constrictor)
+}
+
+/// P1 loses to Chandra's Fury's 4 damage while its 1 damage to each creature waits on the
+/// `-1/-1` counter order: nobody is named for the unfinished spell, and the same board's order is
+/// offered while P1 survives.
+#[test]
+fn a_player_out_while_a_counter_order_waits_names_nobody() {
+    let (mut runner, fury, giant, doubling, constrictor) = fury_counter_order(5, true);
+    play_until(&mut runner, "the counter order", |runner| {
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ReplacementChoice { .. }
+        )
+    });
+    let state = runner.state();
+    assert_eq!(runner.life(P1), 1, "reach guard: the 4 damage left 1 life");
+    assert_eq!(hit_amounts(state, fury, P1), [4]);
+    let WaitingFor::ReplacementChoice {
+        player, candidates, ..
+    } = &state.waiting_for
+    else {
+        unreachable!("reach guard stopped at the choice");
+    };
+    assert_eq!(*player, P1, "P1 orders the counters on their creature");
+    assert!(
+        candidates
+            .iter()
+            .any(|candidate| candidate.source_id == doubling),
+        "reach guard: Doubling Season is offered"
+    );
+    assert!(
+        candidates
+            .iter()
+            .any(|candidate| candidate.source_id == constrictor),
+        "reach guard: Winding Constrictor is offered"
+    );
+    let stash = state
+        .pending_damage_post_counter
+        .as_ref()
+        .expect("reach guard: the counters wait behind the damage");
+    assert!(
+        matches!(&stash.target, TargetRef::Object(id) if *id == giant || *id == constrictor),
+        "reach guard: a P1 creature's counters wait: {:?}",
+        stash.target
+    );
+
+    let (mut runner, fury, _, _, _) = fury_counter_order(4, true);
+    play_until(&mut runner, "the game over", |runner| {
+        matches!(runner.state().waiting_for, WaitingFor::GameOver { .. })
+    });
+    assert_over(&runner, false);
+    let state = runner.state();
+    let left = departed_player(state, P1);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    assert_eq!(left.life, Some(0));
+    assert_eq!(hit_amounts(state, fury, P1), [4]);
+    assert_eq!(final_blow(state, P1), None);
+    for viewer in [None, Some(P0), Some(P1)] {
+        let wire = record_wire(&runner, viewer);
+        assert!(!wire.contains("final_blow"), "viewer {viewer:?}: {wire}");
+    }
+
+    let (mut runner, fury, ..) = fury_counter_order(4, false);
+    play_until(&mut runner, "the game over", |runner| {
+        matches!(runner.state().waiting_for, WaitingFor::GameOver { .. })
+    });
+    assert_over(&runner, false);
+    let state = runner.state();
+    let left = departed_player(state, P1);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    assert_eq!(left.life, Some(0));
+    assert_eq!(hit_amounts(state, fury, P1), [4]);
+    assert_eq!(
+        final_blow(state, P1),
+        blow("Chandra's Fury", P0, BlowCause::Damage, 4, Some(P1))
+    );
+}
+
+/// Electrolyze takes its caster's last life and makes them draw from an empty library in one
+/// resolution: two reasons, so nobody is named. With a card in the library the damage alone is.
+#[test]
+fn a_draw_in_the_same_resolution_as_the_last_damage_names_nobody() {
+    let mut scenario = GameScenario::new_n_player(2, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let electrolyze = in_hand(&mut scenario, P0, "Electrolyze");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P0], 1);
+    assert!(
+        runner.state().players[0].library.is_empty(),
+        "reach guard: P0's library is empty"
+    );
+    ready(&mut runner, P0, &[BLUE, RED, RED]);
+    runner
+        .cast(electrolyze)
+        .target_players(&[P0, P1])
+        .distribute_among(&[(TargetRef::Player(P0), 1), (TargetRef::Player(P1), 1)])
+        .resolve();
+    assert_over(&runner, false);
+    let state = runner.state();
+    let left = departed_player(state, P0);
+    assert_eq!(
+        left.reasons,
+        BTreeSet::from([LossReason::LifeTotal, LossReason::DrewFromEmptyLibrary])
+    );
+    assert_eq!(left.life, Some(0));
+    assert_eq!(hit_amounts(state, electrolyze, P0), [1]);
+    assert_eq!(final_blow(state, P0), None);
+
+    let mut scenario = duel();
+    let electrolyze = in_hand(&mut scenario, P0, "Electrolyze");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P0], 1);
+    assert!(
+        !runner.state().players[0].library.is_empty(),
+        "reach guard: P0 has a card to draw"
+    );
+    ready(&mut runner, P0, &[BLUE, RED, RED]);
+    runner
+        .cast(electrolyze)
+        .target_players(&[P0, P1])
+        .distribute_among(&[(TargetRef::Player(P0), 1), (TargetRef::Player(P1), 1)])
+        .resolve();
+    assert_over(&runner, false);
+    let state = runner.state();
+    let left = departed_player(state, P0);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    assert_eq!(left.life, Some(0));
+    assert_eq!(hit_amounts(state, electrolyze, P0), [1]);
+    assert_eq!(
+        final_blow(state, P0),
+        blow("Electrolyze", P0, BlowCause::Damage, 1, Some(P0))
+    );
+}
+
+/// A duel where P0 holds `count` copies of Prologue to Phyresis and enough cards in the library
+/// for their draws.
+fn poison_prologues(count: usize) -> (GameScenario, Vec<ObjectId>) {
+    let mut scenario = duel();
+    for _ in 0..count {
+        scenario.add_real_card(P0, "Mountain", Zone::Library, db());
+    }
+    let prologues = (0..count)
+        .map(|_| in_hand(&mut scenario, P0, "Prologue to Phyresis"))
+        .collect();
+    (scenario, prologues)
+}
+
+/// P0 casts each Prologue to Phyresis; P1 gets one poison counter per cast.
+fn cast_prologues(runner: &mut GameRunner, prologues: &[ObjectId]) {
+    for &prologue in prologues {
+        ready(runner, P0, &[BLUE, BLUE]);
+        runner.cast(prologue).resolve();
+    }
+}
+
+/// Bloodroot Apothecary's last 3 damage names it while the poison stays under ten; the same hit
+/// that also brings poison to ten, and Glistener Elf's infect that brings poison to ten with
+/// life left, name nobody.
+#[test]
+fn a_toxic_hit_names_itself_unless_poison_reaches_ten() {
+    let (mut scenario, prologues) = poison_prologues(1);
+    let apothecary = on_board(&mut scenario, P0, "Bloodroot Apothecary");
+    let mut runner = scenario.build();
+    cast_prologues(&mut runner, &prologues);
+    set_life(&mut runner, &[P1], 3);
+    assert_eq!(
+        runner.state().players[1].poison_counters,
+        1,
+        "reach guard: the Prologue gave a poison counter"
+    );
+    attack(&mut runner, &[apothecary]);
+    assert_over(&runner, false);
+    let state = runner.state();
+    let left = departed_player(state, P1);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    assert_eq!(left.life, Some(0));
+    assert_eq!(state.players[1].poison_counters, 3, "3 damage and toxic 2");
+    assert_eq!(hit_amounts(state, apothecary, P1), [3]);
+    assert_eq!(
+        final_blow(state, P1),
+        blow("Bloodroot Apothecary", P0, BlowCause::Damage, 3, Some(P1)),
+        "the damage dealt, not the 2 poison counters"
+    );
+
+    let (mut scenario, prologues) = poison_prologues(8);
+    let apothecary = on_board(&mut scenario, P0, "Bloodroot Apothecary");
+    let mut runner = scenario.build();
+    cast_prologues(&mut runner, &prologues);
+    set_life(&mut runner, &[P1], 3);
+    assert_eq!(
+        runner.state().players[1].poison_counters,
+        8,
+        "reach guard: eight poison counters"
+    );
+    attack(&mut runner, &[apothecary]);
+    assert_over(&runner, false);
+    let state = runner.state();
+    let left = departed_player(state, P1);
+    assert_eq!(
+        left.reasons,
+        BTreeSet::from([LossReason::LifeTotal, LossReason::Poison])
+    );
+    assert_eq!(left.life, Some(0));
+    assert_eq!(state.players[1].poison_counters, 10);
+    assert_eq!(hit_amounts(state, apothecary, P1), [3]);
+    assert_eq!(final_blow(state, P1), None);
+
+    let (mut scenario, prologues) = poison_prologues(9);
+    let elf = on_board(&mut scenario, P0, "Glistener Elf");
+    let mut runner = scenario.build();
+    cast_prologues(&mut runner, &prologues);
+    assert_eq!(runner.life(P1), 20, "reach guard: plenty of life");
+    assert_eq!(
+        runner.state().players[1].poison_counters,
+        9,
+        "reach guard: nine poison counters"
+    );
+    attack(&mut runner, &[elf]);
+    assert_over(&runner, false);
+    let state = runner.state();
+    let left = departed_player(state, P1);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::Poison]));
+    assert_eq!(left.life, Some(20), "infect deals no life damage");
+    assert_eq!(state.players[1].poison_counters, 10);
+    assert_eq!(hit_amounts(state, elf, P1), [1]);
+    assert_eq!(final_blow(state, P1), None);
+}
+
+/// Lightning Helix is taken back while its hit is still noted: the notes are again those from
+/// before it, and the Lightning Bolt that then kills P1 names only itself.
+#[test]
+fn a_takeback_over_a_hit_leaves_no_note_of_it() {
+    use engine::game::takeback::{
+        RewindTarget, TakebackLedger, TakebackOutcome, TakebackResolution,
+    };
+
+    let (mut runner, helix, bolt, _) = helix_board();
+    let before_hit = runner.state().clone();
+    let mut ledger = TakebackLedger::new(before_hit.game_number);
+    ledger.record_point(P0, before_hit.clone());
+    play_helix_to_gain_choice(&mut runner, helix);
+    assert_ne!(
+        runner.state().loss_notes.get(),
+        before_hit.loss_notes.get(),
+        "reach guard: the hit is noted"
+    );
+
+    let outcome = ledger.request(runner.state_mut(), P0, RewindTarget::LastAction, &[]);
+    assert_eq!(outcome, Ok(TakebackOutcome::Pending));
+    let outcome = ledger.respond(runner.state_mut(), P1, true, &[]);
+    assert_eq!(outcome, Ok(TakebackOutcome::Pending));
+    let outcome = ledger.respond(runner.state_mut(), P2, true, &[]);
+    assert_eq!(
+        outcome,
+        Ok(TakebackOutcome::Resolved(TakebackResolution::Approved))
+    );
+    let state = runner.state();
+    assert_eq!(state.players[1].life, 3, "the Helix is taken back");
+    assert_eq!(state.objects[&helix].zone, Zone::Hand);
+    assert_eq!(state.loss_notes.get(), before_hit.loss_notes.get());
+
+    cast_at(&mut runner, P0, bolt, &[RED], TargetRef::Player(P1));
+    let state = runner.state();
+    let left = departed_player(state, P1);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    assert_eq!(left.life, Some(0));
+    assert!(hit_amounts(state, helix, P1).is_empty());
+    assert_eq!(hit_amounts(state, bolt, P1), [3]);
+    assert_eq!(
+        final_blow(state, P1),
+        blow("Lightning Bolt", P0, BlowCause::Damage, 3, Some(P1))
+    );
+}
+
+/// A face-down Willbender and a Grizzly Bears attacking a player at 2 life in the same combat
+/// name nobody, and no viewer receives a final blow. The Bears alone are named.
+#[test]
+fn a_face_down_attacker_beside_a_public_one_names_nobody() {
+    let mut scenario = duel();
+    let hidden = in_hand(&mut scenario, P0, "Willbender");
+    let bears = on_board(&mut scenario, P0, "Grizzly Bears");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P1], 2);
+    play_face_down(&mut runner, hidden);
+    attack(&mut runner, &[hidden, bears]);
+    assert_over(&runner, false);
+    let state = runner.state();
+    let left = departed_player(state, P1);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    assert_eq!(left.life, Some(-2), "4 damage from 2 life");
+    assert_eq!(hit_amounts(state, hidden, P1), [2]);
+    assert_eq!(combat_hits_on(state, P1, bears), [("Grizzly Bears", P0, 2)]);
+    assert_eq!(final_blow(state, P1), None);
+    for viewer in [None, Some(P0), Some(P1)] {
+        let wire = record_wire(&runner, viewer);
+        assert!(!wire.contains("Willbender"), "viewer {viewer:?}: {wire}");
+        assert!(!wire.contains("final_blow"), "viewer {viewer:?}: {wire}");
+    }
+
+    let mut scenario = duel();
+    let bears = on_board(&mut scenario, P0, "Grizzly Bears");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P1], 2);
+    attack(&mut runner, &[bears]);
+    assert_over(&runner, false);
+    let state = runner.state();
+    let left = departed_player(state, P1);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    assert_eq!(left.life, Some(0));
+    assert_eq!(combat_hits_on(state, P1, bears), [("Grizzly Bears", P0, 2)]);
+    assert_eq!(
+        final_blow(state, P1),
+        blow("Grizzly Bears", P0, BlowCause::Damage, 2, Some(P1))
+    );
+}
+
+/// One source visible at one hit and face down at the next names nobody, even under a given
+/// name: an equipped creature with double strike hits P1 in the first-strike step, Cyber
+/// Conversion turns it face down between the steps, and its regular hit kills P1 from a hidden
+/// source that still carries the name Witness Protection gave it.
+#[test]
+fn a_public_hit_then_a_face_down_hit_names_nobody() {
+    let mut scenario = duel();
+    let bears = on_board(&mut scenario, P0, "Grizzly Bears");
+    let fireshrieker = on_board(&mut scenario, P0, "Fireshrieker");
+    let aura = in_hand(&mut scenario, P0, "Witness Protection");
+    let conversion = in_hand(&mut scenario, P0, "Cyber Conversion");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P1], 2);
+    cast_at(&mut runner, P0, aura, &[BLUE], TargetRef::Object(bears));
+    equip(&mut runner, fireshrieker, bears, &[RED; 2]);
+    declare_attack_on(&mut runner, &[bears], P1);
+    play_until(&mut runner, "the first strike", |runner| {
+        runner.between_combat_damage_steps()
+    });
+    let state = runner.state();
+    assert_eq!(runner.life(P1), 1, "reach guard: the visible hit left 1");
+    assert!(
+        !state.objects[&bears].face_down,
+        "reach guard: the source is still face up"
+    );
+    assert_eq!(
+        combat_hits_on(state, P1, bears),
+        [("Legitimate Businessperson", P0, 1)],
+        "reach guard: the visible hit landed"
+    );
+    assert_eq!(hit_amounts(state, bears, P1), [1]);
+
+    cast_at(
+        &mut runner,
+        P0,
+        conversion,
+        &[BLUE, BLUE],
+        TargetRef::Object(bears),
+    );
+    assert!(
+        runner.state().objects[&bears].face_down,
+        "reach guard: the source is face down"
+    );
+    assert_eq!(
+        runner.state().objects[&bears].name,
+        "Legitimate Businessperson",
+        "reach guard: the given name stays on the hidden source"
+    );
+    assert_eq!(
+        runner.state().objects[&fireshrieker].attached_to,
+        Some(AttachTarget::Object(bears)),
+        "reach guard: Fireshrieker still gives it double strike"
+    );
+
+    play_out_combat(&mut runner);
+    assert_over(&runner, false);
+    let state = runner.state();
+    let left = departed_player(state, P1);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    assert_eq!(left.life, Some(0), "1 more from 1 life");
+    assert_eq!(
+        combat_hits_on(state, P1, bears),
+        [
+            ("Legitimate Businessperson", P0, 1),
+            ("Legitimate Businessperson", P0, 1)
+        ],
+        "reach guard: one public hit and one face-down hit"
+    );
+    assert_eq!(hit_amounts(state, bears, P1), [1, 1]);
+    assert_eq!(final_blow(state, P1), None);
+    for viewer in [None, Some(P0), Some(P1)] {
+        let wire = record_wire(&runner, viewer);
+        assert!(!wire.contains("final_blow"), "viewer {viewer:?}: {wire}");
+    }
+}
+
+/// P0 is the archenemy. The Mountains in the libraries fit all three commanders.
+fn archenemy_commander_game() -> GameScenario {
+    let mut scenario = card_game(FormatConfig::archenemy_commander(), 3);
+    commander_in_command_zone(&mut scenario, P0, "Kenrith, the Returned King");
+    commander_in_command_zone(&mut scenario, P1, "Kess, Dissident Mage");
+    commander_in_command_zone(&mut scenario, P2, "Alena, Kessig Trapper");
+    scenario
+}
+
+/// Archenemy Commander's heroes share one life total, so the archenemy's one attacker kills both
+/// and both get the same final blow, taken by the hero who was hit. Two attackers, one on each
+/// hero, name nobody.
+#[test]
+fn archenemy_heroes_share_the_final_blow() {
+    let mut scenario = archenemy_commander_game();
+    let bears = on_board(&mut scenario, P0, "Grizzly Bears");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P1, P2], 1);
+    attack_player(&mut runner, &[bears], P2);
+    assert_over(&runner, false);
+    let state = runner.state();
+    let both = blow("Grizzly Bears", P0, BlowCause::Damage, 2, Some(P2));
+    for player in [P1, P2] {
+        let left = departed_player(state, player);
+        assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+        assert_eq!(left.life, Some(0));
+        assert_eq!(final_blow(state, player), both);
+    }
+    assert_eq!(combat_hits_on(state, P2, bears), [("Grizzly Bears", P0, 2)]);
+    assert!(combat_hits_on(state, P1, bears).is_empty());
+
+    let mut scenario = archenemy_commander_game();
+    let bears = on_board(&mut scenario, P0, "Grizzly Bears");
+    let giant = on_board(&mut scenario, P0, "Hill Giant");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P1], 2);
+    set_life(&mut runner, &[P2], 3);
+    play_until(&mut runner, "the attack", |runner| {
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareAttackers { .. }
+        )
+    });
+    runner
+        .declare_attackers(&[
+            (bears, AttackTarget::Player(P1)),
+            (giant, AttackTarget::Player(P2)),
+        ])
+        .expect("declare the attack");
+    play_out_combat(&mut runner);
+    assert_over(&runner, false);
+    let state = runner.state();
+    for player in [P1, P2] {
+        let left = departed_player(state, player);
+        assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+        assert_eq!(left.life, Some(0));
+        assert_eq!(final_blow(state, player), None);
+    }
+    assert_eq!(combat_hits_on(state, P1, bears), [("Grizzly Bears", P0, 2)]);
+    assert_eq!(combat_hits_on(state, P2, giant), [("Hill Giant", P0, 3)]);
+}
+
+/// A four-player Two-Headed Giant Commander game in P0's precombat main phase, with
+/// teams P0+P1 and P2+P3. P0 has a green commander, P1 has Alena, P2 has Kenrith,
+/// and P3 has Akroma. Each library holds four basics in its commander's color identity.
+fn two_headed_giant_commander_game(p0_commander: &str) -> (GameScenario, ObjectId) {
+    let mut scenario =
+        GameScenario::new_with_format(FormatConfig::two_headed_giant_commander(), 4, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    for (seat, land) in [
+        (P0, "Forest"),
+        (P1, "Mountain"),
+        (P2, "Plains"),
+        (P3, "Plains"),
+    ] {
+        for _ in 0..4 {
+            scenario.add_real_card(seat, land, Zone::Library, db());
+        }
+    }
+    let commander = commander_in_command_zone(&mut scenario, P0, p0_commander);
+    commander_in_command_zone(&mut scenario, P1, "Alena, Kessig Trapper");
+    commander_in_command_zone(&mut scenario, P2, "Kenrith, the Returned King");
+    commander_in_command_zone(&mut scenario, P3, "Akroma, Angel of Wrath");
+    (scenario, commander)
+}
+
+/// Gives `representative`'s team priority and `mana` to `representative`. Two-Headed
+/// Giant teams share a turn, so priority parks on the team's representative and one
+/// team passes with `pass_holding_team`.
+fn ready_team(runner: &mut GameRunner, representative: PlayerId, mana: &[ManaType]) {
+    for _ in 0..4 {
+        if runner.state().waiting_for
+            == (WaitingFor::Priority {
+                player: representative,
+            })
+        {
+            break;
+        }
+        runner
+            .pass_holding_team()
+            .expect("reach guard: the holding team passes priority");
+    }
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority {
+            player: representative
+        },
+        "reach guard: {representative:?}'s team has priority"
+    );
+    for &kind in mana {
+        runner.state_mut().add_mana_to_pool(
+            representative,
+            ManaUnit::new(kind, ObjectId(0), false, vec![]),
+        );
+    }
+}
+
+/// CR 903.10a + CR 810.9 + CR 120.3a: one commander's one hit is behind both the
+/// opponents' shared life loss and P2's commander-damage loss. P2 is already at 12
+/// commander damage from Ghalta, and the opponents' shared life total is 20 (10 each).
+/// Harm's Way ({W}, "The next 2 damage that a source of your choice would deal to you
+/// and/or permanents you control this turn is dealt to any target instead."), cast by
+/// P2 and aimed at its teammate P3, sends 2 of Ghalta's 12 damage to P3: P2 takes 10
+/// (reaching 22 commander damage), P3 takes 2, and the shared total falls from 8 to
+/// -4. Both opponents leave with the same final blow: Ghalta, cause CommanderDamage,
+/// the 10 that reached P2's commander total, taken by P2; the 2 on P3 is not in it.
+#[test]
+fn one_commander_behind_a_shared_life_and_a_commander_loss_names_itself() {
+    let (mut scenario, ghalta) = two_headed_giant_commander_game("Ghalta, Primal Hunger");
+    let harms_way = in_hand(&mut scenario, P2, "Harm's Way");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P2, P3], 10);
+    assert_eq!(
+        players::team_life_total(runner.state(), P2),
+        20,
+        "reach guard: the opponents share a life total of 20"
+    );
+    cast_commander(&mut runner, ghalta, &[GREEN; 12]);
+    for player in [P2, P0] {
+        next_turn_of(&mut runner, player);
+    }
+    assert_eq!(
+        (runner.state().turn_number, runner.state().active_player),
+        (4, P0),
+        "reach guard: P0's turn 4"
+    );
+
+    attack_player(&mut runner, &[ghalta], P2);
+    let state = runner.state();
+    assert_eq!(
+        players::team_life_total(state, P2),
+        8,
+        "reach guard: the first 12 of the shared 20"
+    );
+    assert_eq!(commander_damage_on(state, P2, ghalta), 12);
+    assert_eq!(commander_damage_on(state, P3, ghalta), 0);
+    assert_eq!(
+        combat_hits_on(state, P2, ghalta),
+        [("Ghalta, Primal Hunger", P0, 12)]
+    );
+    assert!(
+        !state.players[2].is_eliminated,
+        "reach guard: P2 survives at 8 shared life and 12 commander damage"
+    );
+
+    for player in [P2, P0] {
+        next_turn_of(&mut runner, player);
+    }
+    assert_eq!(
+        (runner.state().turn_number, runner.state().active_player),
+        (6, P0),
+        "reach guard: P0's turn 6"
+    );
+    assert_eq!(
+        players::team_life_total(runner.state(), P2),
+        8,
+        "reach guard: no damage between the two attacks"
+    );
+
+    ready_team(&mut runner, P2, &[WHITE]);
+    let cast = runner.cast(harms_way).target_player(P3).commit().resolve();
+    let WaitingFor::DamageSourceChoice {
+        player, options, ..
+    } = cast.final_waiting_for()
+    else {
+        panic!(
+            "reach guard: Harm's Way asks for its source, got {:?}",
+            cast.final_waiting_for()
+        );
+    };
+    assert_eq!(*player, P2, "P2 chooses the source of its own redirection");
+    assert!(
+        options.contains(&ghalta),
+        "Ghalta is a legal redirection source: {options:?}"
+    );
+    runner
+        .act(GameAction::ChooseDamageSource { source: ghalta })
+        .expect("P2 redirects 2 of Ghalta's damage to P3");
+    assert!(
+        runner.state().stack.is_empty(),
+        "reach guard: Harm's Way resolves"
+    );
+    assert_eq!(
+        runner.state().objects[&harms_way].zone,
+        Zone::Graveyard,
+        "reach guard: Harm's Way is in the graveyard"
+    );
+
+    attack_player(&mut runner, &[ghalta], P2);
+    assert_over(&runner, false);
+    let state = runner.state();
+    // Both heads have left. Use the damage records for the split and the departure records
+    // below for their shared life at the loss.
+    assert_eq!(
+        combat_hits_on(state, P2, ghalta),
+        [("Ghalta, Primal Hunger", P0, 10)],
+        "reach guard: 10 combat damage reached P2"
+    );
+    assert_eq!(
+        combat_hits_on(state, P3, ghalta),
+        [("Ghalta, Primal Hunger", P0, 2)],
+        "reach guard: 2 combat damage was redirected to P3"
+    );
+    assert_eq!(
+        commander_damage_on(state, P2, ghalta),
+        22,
+        "12 + 10; the redirected 2 left"
+    );
+    assert_eq!(
+        commander_damage_on(state, P3, ghalta),
+        2,
+        "the redirected 2"
+    );
+    let both = blow(
+        "Ghalta, Primal Hunger",
+        P0,
+        BlowCause::CommanderDamage,
+        10,
+        Some(P2),
+    );
+    for player in [P2, P3] {
+        let left = departed_player(state, player);
+        assert_eq!(
+            left.reasons,
+            BTreeSet::from([LossReason::LifeTotal, LossReason::CommanderDamage]),
+            "player {player:?}"
+        );
+        assert_eq!(left.life, Some(-4), "player {player:?}");
+        assert_eq!(final_blow(state, player), both, "player {player:?}");
+    }
+    assert_eq!(
+        departed_player(state, P2).commander,
+        commander_named("Ghalta, Primal Hunger", P0)
+    );
+    assert_eq!(departed_player(state, P3).commander, None);
+}
+
+/// CR 810.8a + CR 810.9 + CR 903.10a: two heads reach the commander limit in
+/// the same combat without running out of shared life. Both hits count in the final blow.
+#[test]
+fn both_heads_at_the_commander_limit_share_the_final_blow() {
+    let (mut scenario, ghalta) = two_headed_giant_commander_game("Ghalta, Primal Hunger");
+    let harms_way = in_hand(&mut scenario, P2, "Harm's Way");
+    let wall = in_hand(&mut scenario, P3, "Wall of Omens");
+    // P3 draws on four team turns and once from Wall of Omens.
+    scenario.add_real_card(P3, "Plains", Zone::Library, db());
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P2, P3], 30);
+    assert_eq!(players::team_life_total(runner.state(), P2), 60);
+    cast_commander(&mut runner, ghalta, &[GREEN; 12]);
+
+    for (turn, defender, life, damage_p2, damage_p3) in [(4, P2, 48, 12, 0), (6, P3, 36, 12, 12)] {
+        next_turn_of(&mut runner, P2);
+        next_turn_of(&mut runner, P0);
+        assert_eq!(runner.state().turn_number, turn);
+        assert!(!runner.state().objects[&ghalta].tapped);
+        attack_player(&mut runner, &[ghalta], defender);
+        let state = runner.state();
+        assert_eq!(hit_amounts(state, ghalta, defender), [12]);
+        assert_eq!(players::team_life_total(state, P2), life);
+        assert_eq!(commander_damage_on(state, P2, ghalta), damage_p2);
+        assert_eq!(commander_damage_on(state, P3, ghalta), damage_p3);
+    }
+
+    next_turn_of(&mut runner, P2);
+    assert_eq!(runner.state().turn_number, 7);
+    let hand_before = runner.state().players[3].hand.len();
+    let wall_card = runner.state().objects[&wall].card_id;
+    for _ in 0..2 {
+        runner
+            .state_mut()
+            .add_mana_to_pool(P3, ManaUnit::new(WHITE, ObjectId(0), false, vec![]));
+    }
+    engine::game::engine::apply(
+        runner.state_mut(),
+        P3,
+        GameAction::CastSpell {
+            object_id: wall,
+            card_id: wall_card,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        },
+    )
+    .expect("reach guard: P3 casts Wall of Omens on the team's turn");
+    assert_eq!(runner.state().objects[&wall].zone, Zone::Stack);
+    play_until(
+        &mut runner,
+        "Wall of Omens and its draw to resolve",
+        |runner| {
+            let state = runner.state();
+            state.objects[&wall].zone == Zone::Battlefield
+                && state.stack.is_empty()
+                && state.players[3].hand.len() == hand_before
+        },
+    );
+    assert_eq!(runner.state().objects[&wall].controller, P3);
+    assert_eq!(runner.state().turn_number, 7);
+
+    next_turn_of(&mut runner, P0);
+    assert_eq!(runner.state().turn_number, 8);
+    assert!(!runner.state().objects[&ghalta].tapped);
+    declare_attack_on(&mut runner, &[ghalta], P3);
+    play_until(&mut runner, "P3 to block", |runner| {
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareBlockers { player: P3, .. }
+        )
+    });
+    runner
+        .declare_blockers(&[(wall, ghalta)])
+        .expect("reach guard: P3 blocks Ghalta with Wall of Omens");
+    // CR 702.19b: assign lethal to the Wall before trampling over to P3.
+    play_until(&mut runner, "Ghalta's trample assignment", |runner| {
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::AssignCombatDamage { .. }
+        )
+    });
+    let WaitingFor::AssignCombatDamage {
+        player,
+        attacker_id,
+        total_damage,
+        blockers,
+        defending_player,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        unreachable!("the trample assignment prompt was reached");
+    };
+    assert_eq!((*player, *attacker_id, *total_damage), (P0, ghalta, 12));
+    assert_eq!(*defending_player, P3);
+    assert_eq!(blockers.len(), 1);
+    assert_eq!(
+        (blockers[0].blocker_id, blockers[0].lethal_minimum),
+        (wall, 4)
+    );
+    runner
+        .act(GameAction::AssignCombatDamage {
+            mode: Default::default(),
+            assignments: vec![(wall, 4)],
+            trample_damage: 8,
+            controller_damage: 0,
+        })
+        .expect("reach guard: assign 4 to the Wall and 8 to P3");
+    play_out_combat(&mut runner);
+    let state = runner.state();
+    assert_eq!(state.objects[&wall].zone, Zone::Graveyard);
+    assert_eq!(hit_amounts(state, ghalta, P3), [8]);
+    assert_eq!(players::team_life_total(state, P2), 28);
+    assert_eq!(commander_damage_on(state, P2, ghalta), 12);
+    assert_eq!(commander_damage_on(state, P3, ghalta), 20);
+
+    next_turn_of(&mut runner, P2);
+    next_turn_of(&mut runner, P0);
+    assert_eq!(runner.state().turn_number, 10);
+    assert!(!runner.state().objects[&ghalta].tapped);
+    ready_team(&mut runner, P2, &[WHITE]);
+    let cast = runner.cast(harms_way).target_player(P3).commit().resolve();
+    let WaitingFor::DamageSourceChoice {
+        player, options, ..
+    } = cast.final_waiting_for()
+    else {
+        panic!(
+            "reach guard: Harm's Way asks for its source, got {:?}",
+            cast.final_waiting_for()
+        );
+    };
+    assert_eq!(*player, P2);
+    assert!(options.contains(&ghalta));
+    // CR 614.9: the redirected 2 damage still comes from Ghalta.
+    runner
+        .act(GameAction::ChooseDamageSource { source: ghalta })
+        .expect("reach guard: P2 redirects 2 of Ghalta's damage to P3");
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(runner.state().objects[&harms_way].zone, Zone::Graveyard);
+
+    attack_player(&mut runner, &[ghalta], P2);
+    assert_over(&runner, false);
+    let state = runner.state();
+    let both = blow(
+        "Ghalta, Primal Hunger",
+        P0,
+        BlowCause::CommanderDamage,
+        12,
+        None,
+    );
+    for (player, amount) in [(P2, 10), (P3, 2)] {
+        assert_eq!(hit_amounts(state, ghalta, player), [amount]);
+        assert_eq!(commander_damage_on(state, player, ghalta), 22);
+        let left = departed_player(state, player);
+        assert!(!left.with_teammate, "{player:?} lost independently");
+        assert_eq!(left.reasons, BTreeSet::from([LossReason::CommanderDamage]));
+        assert_eq!(left.life, Some(16), "shared life at {player:?}'s departure");
+        assert_eq!(final_blow(state, player), both, "player {player:?}");
+    }
+    assert_eq!(
+        record(state).departures.len(),
+        1,
+        "both heads leave together"
+    );
+}
+
+/// Puts a real card into `player`'s hand in a game that is already running. Such a game was
+/// started by the match or the challenge deck, not by a scenario, so its hands are dealt at random.
+fn card_in_hand(state: &mut GameState, player: PlayerId, name: &str) -> ObjectId {
+    let face = db()
+        .get_face_by_name(name)
+        .unwrap_or_else(|| panic!("{name} is in the card fixture"));
+    let id = engine::game::deck_loading::create_object_from_card_face(state, face, player);
+    engine::game::zones::remove_from_zone(state, id, Zone::Library, player);
+    engine::game::zones::add_to_zone(state, id, Zone::Hand, player);
+    state.objects.get_mut(&id).expect("the card").zone = Zone::Hand;
+    id
+}
+
+/// Game one's killing Bolt keeps its final blow in the finished game, while game two starts with
+/// no running notes and names its own Shock for its own 2 damage.
+#[test]
+fn the_next_game_starts_without_the_old_notes() {
+    let mut scenario = GameScenario::new_n_player(2, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_life(P1, 3);
+    scenario.with_mana_pool(P0, mana_pool(ManaType::Red, 1));
+    let bolt = scenario.add_bolt_to_hand(P0);
+    let mut runner = best_of_three(scenario);
+    runner.cast(bolt).target_player(P1).resolve();
+    let state = runner.state();
+    assert_eq!(state.match_phase, MatchPhase::BetweenGames);
+    let first = record(state);
+    let game_one_blow = first.finished[0].departures[0].players[0]
+        .final_blow
+        .as_ref()
+        .expect("reach guard: game one's Bolt is named");
+    assert_eq!(
+        (
+            game_one_blow.card.name.as_str(),
+            game_one_blow.controller,
+            game_one_blow.cause,
+            game_one_blow.amount,
+            game_one_blow.taken_by
+        ),
+        ("Lightning Bolt", P0, BlowCause::Damage, 3, Some(P1))
+    );
+
+    start_the_next_game(&mut runner);
+    let state = runner.state();
+    assert_eq!(state.match_phase, MatchPhase::InGame);
+    assert!(
+        state
+            .loss_notes
+            .get()
+            .as_ref()
+            .is_some_and(|notes| notes.notes.is_empty()),
+        "game two starts with empty notes"
+    );
+    while let WaitingFor::MulliganDecision { pending, .. } = &runner.state().waiting_for {
+        let seat = pending.first().expect("a seat still decides").player;
+        engine::game::engine::apply(
+            runner.state_mut(),
+            seat,
+            GameAction::MulliganDecision {
+                choice: engine::types::actions::MulliganChoice::Keep,
+            },
+        )
+        .expect("keep the opening hand");
+    }
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "reach guard: game two's first turn begins, got {:?}",
+        runner.state().waiting_for
+    );
+    let shock = card_in_hand(runner.state_mut(), P0, "Shock");
+    assert_eq!(runner.state().objects[&shock].zone, Zone::Hand);
+    set_life(&mut runner, &[P1], 2);
+    cast_at(&mut runner, P0, shock, &[RED], TargetRef::Player(P1));
+    assert_over(&runner, false);
+    let state = runner.state();
+    let left = departed_player(state, P1);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    assert_eq!(left.life, Some(0));
+    assert_eq!(hit_amounts(state, shock, P1), [2]);
+    assert_eq!(
+        final_blow(state, P1),
+        blow("Shock", P0, BlowCause::Damage, 2, Some(P1))
+    );
+    let second = record(state);
+    assert_eq!(
+        second.finished[0].departures[0].players[0]
+            .final_blow
+            .as_ref()
+            .map(|blow| (blow.card.name.as_str(), blow.amount)),
+        Some(("Lightning Bolt", 3)),
+        "game one still keeps its Bolt"
+    );
+}
+
+/// Fiery Confluence deals 2 damage to P1 and destroys the Platinum Angel that protects them, all
+/// before the next check. A player already at 0 did not lose to those 2; one at 2 did.
+#[test]
+fn a_hit_on_a_player_already_at_the_limit_is_not_the_blow() {
+    for (life_before_shock, named) in [
+        (2, None),
+        (
+            4,
+            blow("Fiery Confluence", P0, BlowCause::Damage, 2, Some(P1)),
+        ),
+    ] {
+        let mut scenario = duel();
+        let shock = in_hand(&mut scenario, P0, "Shock");
+        let confluence = in_hand(&mut scenario, P0, "Fiery Confluence");
+        let angel = on_board(&mut scenario, P1, "Platinum Angel");
+        let mut runner = scenario.build();
+        set_life(&mut runner, &[P1], life_before_shock);
+        cast_at(&mut runner, P0, shock, &[RED], TargetRef::Player(P1));
+        assert_eq!(runner.life(P1), life_before_shock - 2);
+        ready(&mut runner, P0, &[RED; 4]);
+        runner
+            .cast(confluence)
+            .modes(&[0, 1, 2])
+            .target_object(angel)
+            .resolve();
+        assert_over(&runner, false);
+        let state = runner.state();
+        assert_eq!(state.objects[&angel].zone, Zone::Graveyard);
+        assert_eq!(hit_amounts(state, confluence, P1), [2]);
+        let left = departed_player(state, P1);
+        assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+        assert_eq!(left.life, Some(life_before_shock - 4));
+        assert_eq!(final_blow(state, P1), named);
+    }
+}
+
+/// A Horde game with one survivor at 2 life, the given number of Cyberman Patrols on the
+/// Horde's side, and the Horde's next turn still to begin.
+fn horde_patrol_game(patrols: usize) -> (GameRunner, Vec<ObjectId>) {
+    let mut scenario = GameScenario::new_with_format(
+        FormatConfig::horde(ChallengeDeck::CybermanHorde.default_ruleset()),
+        2,
+        42,
+    );
+    scenario.at_phase(Phase::PreCombatMain);
+    for _ in 0..4 {
+        scenario.add_real_card(P1, "Mountain", Zone::Library, db());
+    }
+    let patrols = (0..patrols)
+        .map(|_| on_board(&mut scenario, P0, "Cyberman Patrol"))
+        .collect();
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P1], 2);
+    next_turn_of(&mut runner, P0);
+    (runner, patrols)
+}
+
+/// A Horde creature that deals the last damage to a survivor is named; two of them name nobody.
+#[test]
+fn a_horde_creature_that_kills_a_survivor_is_named() {
+    let (mut runner, patrols) = horde_patrol_game(1);
+    let patrol = patrols[0];
+    attack_player(&mut runner, &[patrol], P1);
+    assert_over(&runner, false);
+    let state = runner.state();
+    let left = departed_player(state, P1);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    assert_eq!(left.life, Some(0));
+    assert_eq!(
+        combat_hits_on(state, P1, patrol),
+        [("Cyberman Patrol", P0, 2)]
+    );
+    assert_eq!(
+        final_blow(state, P1),
+        blow("Cyberman Patrol", P0, BlowCause::Damage, 2, Some(P1))
+    );
+
+    let (mut runner, patrols) = horde_patrol_game(2);
+    attack_player(&mut runner, &patrols, P1);
+    assert_over(&runner, false);
+    let state = runner.state();
+    let left = departed_player(state, P1);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    assert_eq!(left.life, Some(-2), "two hits of 2 from 2 life");
+    for patrol in patrols {
+        assert_eq!(
+            combat_hits_on(state, P1, patrol),
+            [("Cyberman Patrol", P0, 2)]
+        );
+    }
+    assert_eq!(final_blow(state, P1), None);
+}
+
+/// A Turtle Team-Up Boss game at the second hero's precombat main, with stage 1 deployed.
+fn boss_game() -> GameState {
+    let mut state = GameState::new(
+        FormatConfig::horde(ChallengeDeck::TurtleTeamUpHorde.default_ruleset()),
+        3,
+        42,
+    );
+    load_deck_into_state(&mut state, &DeckPayload::default());
+    state.turn_number = 4;
+    state.active_player = P1;
+    state.phase = Phase::PreCombatMain;
+    state.priority_player = P1;
+    state.waiting_for = WaitingFor::Priority { player: P1 };
+    state
+}
+
+/// P1 casts a fresh Lightning Bolt at the Boss.
+fn bolt_the_boss(runner: &mut GameRunner) {
+    let bolt = card_in_hand(runner.state_mut(), P1, "Lightning Bolt");
+    cast_at(runner, P1, bolt, &[RED], TargetRef::Player(P0));
+}
+
+/// Casts Bolts at the Boss until `stage` clears; returns the life it had before the last Bolt.
+fn clear_boss_stage(runner: &mut GameRunner, stage: u8) -> i32 {
+    let mut before = 0;
+    for _ in 0..20 {
+        if runner.state().boss_stage != stage {
+            break;
+        }
+        before = runner.life(P0);
+        bolt_the_boss(runner);
+    }
+    assert_ne!(runner.state().boss_stage, stage, "stage {stage} clears");
+    before
+}
+
+/// A Boss taken to 0 life clears an early stage with no departure, and on the last stage the
+/// Boss seat departs with the Bolt that did it named.
+#[test]
+fn a_boss_that_falls_to_a_bolt_is_named_only_on_the_last_stage() {
+    let mut runner = GameRunner::from_state(boss_game());
+    assert_eq!(runner.state().boss_stage, 1);
+    assert!(
+        matches!(runner.life(P0), 20 | 25),
+        "reach guard: stage 1 starts at 20, or 25 with Leatherhead"
+    );
+    for stage in 1..=2 {
+        let before = clear_boss_stage(&mut runner, stage);
+        assert!(
+            (1..=3).contains(&before),
+            "the last Bolt of stage {stage} took {before} life to 0"
+        );
+        let state = runner.state();
+        assert_eq!(state.boss_stage, stage + 1);
+        assert!(!state.players[0].is_eliminated, "no stage clear is a loss");
+        assert!(
+            derive_views(state, None).game_record.is_none(),
+            "stage {stage} clear records no departure"
+        );
+    }
+
+    let mut before = 0;
+    for _ in 0..20 {
+        if matches!(runner.state().waiting_for, WaitingFor::GameOver { .. }) {
+            break;
+        }
+        before = runner.life(P0);
+        bolt_the_boss(&mut runner);
+    }
+    assert_over(&runner, false);
+    assert!(
+        (1..=3).contains(&before),
+        "the last Bolt took {before} life to 0"
+    );
+    let state = runner.state();
+    let left = departed_player(state, P0);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    assert_eq!(left.life, Some(before - 3));
+    assert_eq!(
+        final_blow(state, P0),
+        blow("Lightning Bolt", P1, BlowCause::Damage, 3, Some(P0))
+    );
+}
+
+/// A Laboratory Maniac win from Electrolyze's draw follows its damage in one resolution; the hit
+/// that also took P1 out names nobody. Without the Maniac the hit is named.
+#[test]
+fn a_win_in_the_same_resolution_as_the_last_hit_names_nobody() {
+    let mut scenario = GameScenario::new_n_player(2, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    on_board(&mut scenario, P0, "Laboratory Maniac");
+    let electrolyze = in_hand(&mut scenario, P0, "Electrolyze");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P1], 1);
+    ready(&mut runner, P0, &[BLUE, RED, RED]);
+    runner
+        .cast(electrolyze)
+        .target_players(&[P0, P1])
+        .distribute_among(&[(TargetRef::Player(P0), 1), (TargetRef::Player(P1), 1)])
+        .resolve();
+    assert_over(&runner, false);
+    let state = runner.state();
+    let left = departed_player(state, P1);
+    assert_eq!(left.life, Some(0));
+    assert!(
+        left.reasons.contains(&LossReason::OpponentWon),
+        "the win left P1 with {:?}",
+        left.reasons
+    );
+    assert_eq!(hit_amounts(state, electrolyze, P1), [1]);
+    assert_eq!(final_blow(state, P1), None);
+
+    let mut scenario = duel();
+    let electrolyze = in_hand(&mut scenario, P0, "Electrolyze");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P1], 1);
+    ready(&mut runner, P0, &[BLUE, RED, RED]);
+    runner
+        .cast(electrolyze)
+        .target_players(&[P0, P1])
+        .distribute_among(&[(TargetRef::Player(P0), 1), (TargetRef::Player(P1), 1)])
+        .resolve();
+    assert_over(&runner, false);
+    let state = runner.state();
+    let left = departed_player(state, P1);
+    assert_eq!(left.life, Some(0));
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    assert_eq!(hit_amounts(state, electrolyze, P1), [1]);
+    assert_eq!(
+        final_blow(state, P1),
+        blow("Electrolyze", P0, BlowCause::Damage, 1, Some(P1))
+    );
+}
+
+/// Passes priority to the optional payment offer, answering any target prompt for `target`.
+fn reach_optional_payment(runner: &mut GameRunner, target: PlayerId) {
+    for _ in 0..12 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::OptionalEffectChoice { .. } => return,
+            WaitingFor::TargetSelection { .. } | WaitingFor::TriggerTargetSelection { .. } => {
+                runner
+                    .act(GameAction::SelectTargets {
+                        targets: vec![TargetRef::Player(target)],
+                    })
+                    .expect("target the player");
+            }
+            WaitingFor::Priority { .. } => pass(runner),
+            other => panic!("unexpected prompt before the payment: {other:?}"),
+        }
+    }
+    panic!("the optional payment never arrived");
+}
+
+/// Answers any deferred target prompt and passes priority until the damage settles.
+fn settle_optional_hit(runner: &mut GameRunner, target: PlayerId) {
+    for _ in 0..8 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::GameOver { .. } => return,
+            WaitingFor::TargetSelection { .. } | WaitingFor::TriggerTargetSelection { .. } => {
+                runner
+                    .act(GameAction::SelectTargets {
+                        targets: vec![TargetRef::Player(target)],
+                    })
+                    .expect("target the player");
+            }
+            WaitingFor::Priority { .. } => pass(runner),
+            other => panic!("unexpected prompt after the payment: {other:?}"),
+        }
+    }
+    panic!("the optional damage never settled");
+}
+
+/// Mana Confluence pays the {1} with 1 life in the same resolution as Embersmith's 1 damage;
+/// a Mountain pays it instead, leaving the hit alone.
+#[test]
+fn a_life_payment_inside_the_hit_names_nobody() {
+    let mut scenario = duel();
+    on_board(&mut scenario, P0, "Embersmith");
+    let confluence = on_board(&mut scenario, P0, "Mana Confluence");
+    let artifact = in_hand(&mut scenario, P0, "Ornithopter");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P0], 2);
+    runner.cast(artifact).target_player(P0).commit();
+    reach_optional_payment(&mut runner, P0);
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: confluence,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate Mana Confluence");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ChooseManaColor { player, .. } if player == P0
+        ),
+        "reach guard: Mana Confluence offers a color, got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::ChooseManaColor {
+            choice: ManaChoice::SingleColor(ManaType::Red),
+            count: 1,
+        })
+        .expect("choose red");
+    assert_eq!(runner.life(P0), 1, "reach guard: the cost paid 1 life");
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("pay {1}");
+    settle_optional_hit(&mut runner, P0);
+    assert_over(&runner, false);
+    let state = runner.state();
+    let left = departed_player(state, P0);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    assert_eq!(left.life, Some(0));
+    assert_eq!(final_blow(state, P0), None);
+
+    let mut scenario = duel();
+    on_board(&mut scenario, P0, "Embersmith");
+    on_board(&mut scenario, P0, "Mountain");
+    let artifact = in_hand(&mut scenario, P0, "Ornithopter");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P0], 1);
+    runner.cast(artifact).target_player(P0).commit();
+    reach_optional_payment(&mut runner, P0);
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("pay {1}");
+    settle_optional_hit(&mut runner, P0);
+    assert_over(&runner, false);
+    let state = runner.state();
+    let left = departed_player(state, P0);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    assert_eq!(left.life, Some(0));
+    assert_eq!(
+        final_blow(state, P0),
+        blow("Embersmith", P0, BlowCause::Damage, 1, Some(P0))
+    );
+}
+
+/// Biorhythm sets P1's life total to the zero creatures they control, so nobody is named;
+/// Shock taking the same 2 life names itself.
+#[test]
+fn a_life_total_set_to_zero_names_nobody() {
+    let mut scenario = duel();
+    on_board(&mut scenario, P0, "Grizzly Bears");
+    let biorhythm = in_hand(&mut scenario, P0, "Biorhythm");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P1], 2);
+    ready(&mut runner, P0, &[GREEN; 8]);
+    runner.cast(biorhythm).resolve();
+    assert_over(&runner, false);
+    let state = runner.state();
+    let left = departed_player(state, P1);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    assert_eq!(left.life, Some(0));
+    assert_eq!(final_blow(state, P1), None);
+
+    let mut scenario = duel();
+    let shock = in_hand(&mut scenario, P0, "Shock");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P1], 2);
+    cast_at(&mut runner, P0, shock, &[RED], TargetRef::Player(P1));
+    assert_over(&runner, false);
+    let state = runner.state();
+    let left = departed_player(state, P1);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    assert_eq!(left.life, Some(0));
+    assert_eq!(
+        final_blow(state, P1),
+        blow("Shock", P0, BlowCause::Damage, 2, Some(P1))
+    );
+}
+
+/// Mirelurk Queen gives P1 two rad counters; P1's precombat main mills two nonland cards and
+/// loses 2 life, so nobody is named. Shock taking the same 2 life names itself.
+#[test]
+fn rad_counter_life_loss_names_nobody() {
+    let mut scenario = GameScenario::new_n_player(2, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    for _ in 0..4 {
+        scenario.add_real_card(P1, "Grizzly Bears", Zone::Library, db());
+    }
+    for _ in 0..4 {
+        scenario.add_real_card(P1, "Mountain", Zone::Library, db());
+    }
+    let queen = in_hand(&mut scenario, P0, "Mirelurk Queen");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P1], 2);
+    cast_at(&mut runner, P0, queen, &[BLUE; 5], TargetRef::Player(P1));
+    assert_eq!(
+        runner.state().players[1].player_counter(&PlayerCounterKind::Rad),
+        2,
+        "reach guard: Mirelurk Queen gave two rad counters"
+    );
+    next_turn_of(&mut runner, P1);
+    assert_eq!(
+        runner.state().players[1].player_counter(&PlayerCounterKind::Rad),
+        2,
+        "reach guard: the rad trigger waits in P1's precombat main"
+    );
+    runner.advance_until_stack_empty();
+    assert_over(&runner, false);
+    let state = runner.state();
+    let left = departed_player(state, P1);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    assert_eq!(left.life, Some(0));
+    assert_eq!(final_blow(state, P1), None);
+
+    let mut scenario = duel();
+    let shock = in_hand(&mut scenario, P0, "Shock");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P1], 2);
+    cast_at(&mut runner, P0, shock, &[RED], TargetRef::Player(P1));
+    assert_over(&runner, false);
+    let state = runner.state();
+    let left = departed_player(state, P1);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    assert_eq!(left.life, Some(0));
+    assert_eq!(
+        final_blow(state, P1),
+        blow("Shock", P0, BlowCause::Damage, 2, Some(P1))
+    );
+}
+
+/// Phage's combat-damage trigger says the damaged player loses the game and resolves after the
+/// hit, so the loss names nobody; a lethal 4 damage from Phage names Phage.
+#[test]
+fn a_phage_hit_that_also_loses_the_game_names_nobody() {
+    for (life, named) in [
+        (5, None),
+        (
+            4,
+            blow("Phage the Untouchable", P0, BlowCause::Damage, 4, Some(P1)),
+        ),
+    ] {
+        let mut scenario = duel();
+        let phage = on_board(&mut scenario, P0, "Phage the Untouchable");
+        let mut runner = scenario.build();
+        set_life(&mut runner, &[P1], life);
+        attack(&mut runner, &[phage]);
+        assert_over(&runner, false);
+        let state = runner.state();
+        let left = departed_player(state, P1);
+        assert_eq!(left.life, Some(life - 4));
+        assert_eq!(
+            left.reasons.contains(&LossReason::EffectStatedLoss),
+            life == 5,
+            "reach guard: the trigger resolves only when P1 survives the hit"
+        );
+        assert_eq!(final_blow(state, P1), named);
+    }
+}
+
+/// Two positions from real play that differ only in the display-only notes compare equal.
+#[test]
+fn the_notes_do_not_take_part_in_state_equality() {
+    let (runner, ..) = helix_at_gain_choice();
+    let noted = runner.state().clone();
+    assert!(
+        noted
+            .loss_notes
+            .get()
+            .as_ref()
+            .is_some_and(|notes| !notes.notes.is_empty()),
+        "reach guard: the hit is noted at the replacement choice"
+    );
+    let mut bare = noted.clone();
+    bare.loss_notes = DisplayOnly::new(Some(Arc::default()));
+    assert_ne!(noted.loss_notes.get(), bare.loss_notes.get());
+    assert_eq!(noted.loss_notes, bare.loss_notes);
+    assert_eq!(noted, bare);
 }

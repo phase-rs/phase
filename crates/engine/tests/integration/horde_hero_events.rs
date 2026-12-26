@@ -2323,6 +2323,7 @@ fn start_rampage_and_wait_for_replacement(runner: &mut GameRunner) -> Vec<GameEv
 #[test]
 fn partial_redirect_rampage_resumes_before_running_later_steps() {
     use engine::types::game_state::PersistedGameState;
+    use engine::types::identifiers::ObjectIncarnationRef;
     use engine::types::proposed_event::ProposedEvent;
 
     let mut state = hero_event_game();
@@ -2358,6 +2359,22 @@ fn partial_redirect_rampage_resumes_before_running_later_steps() {
         other => panic!("expected Rampage damage, got {other:?}"),
     };
     assert_eq!(event_target(&runner), 1);
+    let source = &runner.state().objects[&rampage];
+    let reference = ObjectIncarnationRef::of(rampage, source.incarnation);
+    let notes = runner
+        .state()
+        .loss_notes
+        .get()
+        .as_ref()
+        .expect("live loss notes");
+    assert_eq!(
+        notes
+            .first_names
+            .get(&reference)
+            .and_then(|name| name.as_deref()),
+        Some("Event: Bebop's Rampage"),
+        "the first proposed damage captured Rampage's name before the batch paused"
+    );
     assert_eq!(
         runner.state().objects[&nomads].damage_marked(Reader::Outside),
         0
@@ -2852,6 +2869,178 @@ fn partial_redirect_rampage_resumes_after_dralnu_sacrifice_choice() {
         GameEvent::PermanentSacrificed { object_id, player_id: HERO1, .. } if *object_id == dralnu
     )).expect("Dralnu was sacrificed instead of taking the redirected damage");
     assert!(sacrifice < later_hit);
+}
+
+/// CR 614.9 + CR 120.3a + CR 810.8c: the redirected point is still Rampage's
+/// damage, and it takes the heroes' last shared life.
+#[test]
+fn rampage_redirect_to_hero_records_final_blow() {
+    use engine::game::deck_loading::{create_object_from_card_face, load_horde_library};
+    use engine::game::derived_views::derive_views;
+    use engine::game::functioning_abilities::active_replacements;
+    use engine::game::token_presets::known_token_preset_by_id;
+    use engine::game::zones::move_to_zone;
+    use engine::types::ability::{DamageRedirectTarget, PreventionAmount, ShieldKind};
+    use engine::types::events::LossReason;
+    use engine::types::game_record::BlowCause;
+    use engine::types::mana::{ManaType, ManaUnit};
+
+    let db = crate::support::shared_card_db().expect("integration card database");
+    let mut state = hero_event_game();
+    load_horde_library(&mut state, db, HORDE, ChallengeDeck::TurtleTeamUpHorde);
+    let rampage_index = state.players[0]
+        .library
+        .iter()
+        .position(|id| state.objects[id].name == "Event: Bebop's Rampage")
+        .expect("the real Turtle Team-Up deck contains Rampage");
+    let rampage = state.players[0].library.remove(rampage_index);
+    // The first Boss Action can spend more of the seeded wave before priority.
+    // Queue real creature cards behind Rampage so a second Event cannot alter the loss.
+    let followers: Vec<_> = state.players[0]
+        .library
+        .iter()
+        .copied()
+        .filter(|id| {
+            state.objects[id]
+                .card_types
+                .core_types
+                .contains(&CoreType::Creature)
+        })
+        .take(3)
+        .collect();
+    assert_eq!(followers.len(), 3);
+    for follower in followers.into_iter().rev() {
+        state.players[0].library.retain(|id| *id != follower);
+        state.players[0].library.push_front(follower);
+    }
+    state.players[0].library.push_front(rampage);
+    let image = state.objects[&rampage].token_image_ref.as_ref().unwrap();
+    let preset = known_token_preset_by_id(&image.preset_id).expect("Rampage's own preset");
+    assert_eq!(
+        preset.rules_text.as_deref(),
+        Some("Bebop's Rampage deals 2 damage to each creature the heroes control.")
+    );
+
+    let face = db
+        .get_face_by_name("Zhalfirin Crusader")
+        .expect("printed Crusader in the integration fixture");
+    assert_eq!(
+        face.oracle_text.as_deref(),
+        Some(concat!(
+            "Flanking (Whenever a creature without flanking blocks this creature, ",
+            "the blocking creature gets -1/-1 until end of turn.)\n",
+            "{1}{W}: The next 1 damage that would be dealt to this creature this turn ",
+            "is dealt to any target instead."
+        ))
+    );
+    let crusader = create_object_from_card_face(&mut state, face, HERO1);
+    move_to_zone(&mut state, crusader, Zone::Battlefield, &mut Vec::new());
+    state.players[1].life = 1;
+    state.players[2].life = 0;
+
+    let mut runner = GameRunner::from_state(state);
+    runner
+        .act(GameAction::PassPriority)
+        .expect("Boss passes upkeep priority");
+    assert_eq!(runner.state().phase, Phase::Upkeep);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: HERO1 }
+    ));
+    for mana in [ManaType::White, ManaType::Colorless] {
+        assert!(runner
+            .state_mut()
+            .add_mana_to_pool(HERO1, ManaUnit::new(mana, crusader, false, vec![]))
+            .is_some());
+    }
+    runner.activate(crusader, 0).target_player(HERO1).resolve();
+    assert_eq!(runner.state().phase, Phase::Upkeep);
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(team_life_total(runner.state(), HERO1), 1);
+    assert!(
+        active_replacements(runner.state()).any(|(_, host, shield)| {
+            host.id == crusader
+                && shield.event == ReplacementEvent::DamageDone
+                && !shield.is_consumed
+                && shield.valid_card == Some(TargetFilter::SelfRef)
+                && shield.redirect_target == Some(TargetFilter::SpecificPlayer { id: HERO1 })
+                && matches!(
+                    shield.shield_kind,
+                    ShieldKind::Redirection {
+                        recipient: DamageRedirectTarget::ChosenTarget,
+                        amount: PreventionAmount::Next(1),
+                        lifetime,
+                    } if lifetime.is_one_opportunity()
+                )
+        }),
+        "reach guard: Crusader hosts a live one-point redirect to the hero"
+    );
+    assert_eq!(runner.state().players[0].library.front(), Some(&rampage));
+
+    let mut events = runner.advance_to_phase_collecting_events(Phase::PreCombatMain);
+    assert_eq!(runner.state().phase, Phase::PreCombatMain);
+    for _ in 0..12 {
+        match runner.state().waiting_for {
+            WaitingFor::GameOver { .. } => break,
+            WaitingFor::Priority { .. } => {
+                events.extend(
+                    runner
+                        .pass_holding_team()
+                        .expect("pass through Boss Action"),
+                );
+            }
+            ref other => panic!("unexpected prompt during Boss Action: {other:?}"),
+        }
+    }
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::GameOver {
+            winner: Some(HORDE)
+        }
+    ));
+    let hits: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::DamageDealt {
+                source_id,
+                target,
+                amount,
+                is_combat: false,
+                ..
+            } if *source_id == rampage => Some((target.clone(), *amount)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(hits.len(), 2, "reach guard: Rampage split into two hits");
+    assert!(hits.contains(&(TargetRef::Object(crusader), 1)));
+    assert!(hits.contains(&(TargetRef::Player(HERO1), 1)));
+
+    let record = derive_views(runner.state(), None)
+        .game_record
+        .expect("reach guard: the game record exists");
+    let departed = record
+        .departures
+        .iter()
+        .flat_map(|row| &row.players)
+        .find(|player| player.player == HERO1)
+        .expect("reach guard: the hero left the game");
+    assert!(departed.reasons.contains(&LossReason::LifeTotal));
+    assert_eq!(
+        departed.final_blow.as_ref().map(|blow| (
+            blow.card.name.as_str(),
+            blow.controller,
+            blow.cause,
+            blow.amount,
+            blow.taken_by,
+        )),
+        Some((
+            "Event: Bebop's Rampage",
+            HORDE,
+            BlowCause::Damage,
+            1,
+            Some(HERO1)
+        )),
+    );
 }
 
 /// CR 608.2c + CR 615.12: the actual Rampage instruction deals both
