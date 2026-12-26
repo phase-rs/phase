@@ -191,7 +191,7 @@ async function verifyPoolBoard(page: Page, total: number) {
   return { highCount, lowCount };
 }
 
-test("Sealed deckbuilding orders and filters physical pool cards in WASM", async ({ page }) => {
+test("Sealed deckbuilding orders and filters physical pool cards in WASM", { tag: "@smoke" }, async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
   await serveDraftData(page);
   await page.goto("/draft");
