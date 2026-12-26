@@ -140,7 +140,6 @@ per-player target announcement.
 - Angel of Unity
 - Animus of Night's Reach
 - Apocalypse Chime
-- Appetite for Brains
 - Arashin Sunshield
 - Arc Spitter
 - Arcade Gannon
@@ -4276,7 +4275,6 @@ are outside the detector's class.
 - There and Back Again
 - Timeless Dragon
 - Timeless Witness
-- Transgress the Mind
 - Tsabo Tavoc
 - Turtles Forever
 - Unwavering Initiate
