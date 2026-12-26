@@ -3,7 +3,7 @@
 //! casts it. A printed {0} (Black Lotus) is payable, and so is an alternative cost of another
 //! kind (CR 118.6a).
 
-use crate::support::shared_card_db;
+use crate::support::{restore, save, shared_card_db};
 use engine::ai_support::legal_actions;
 use engine::game::combat::AttackTarget;
 use engine::game::keywords::effective_keyword_instances;
@@ -102,11 +102,35 @@ fn assert_refused(r: &mut GameRunner, card: ObjectId) {
     assert!(matches!(r.state().waiting_for, WaitingFor::Priority { .. }));
 }
 
-/// The control beside a refused card, cast on a copy of the board.
-fn assert_control(r: &GameRunner, card: ObjectId) -> GameRunner {
+/// The control beside a refused card: on a copy of the board, its cast is paid and it
+/// resolves. Returns that board and the cards chosen for a cost other than mana.
+fn assert_control(r: &GameRunner, card: ObjectId) -> (GameRunner, Vec<ObjectId>) {
     let mut copy = GameRunner::from_state(r.state().clone());
-    assert_castable(&mut copy, card);
-    copy
+    let paid = assert_resolves(&mut copy, card);
+    (copy, paid)
+}
+
+/// `card` is cast from the graveyard, paid with the first cards a cost asks for, and
+/// resolves: Divination draws two cards, a permanent card enters. Returns those cards.
+fn assert_resolves(r: &mut GameRunner, card: ObjectId) -> Vec<ObjectId> {
+    assert_castable(r, card);
+    let mut paid = vec![];
+    if let WaitingFor::PayCost { choices, count, .. } = r.state().waiting_for.clone() {
+        paid = choices.into_iter().take(count).collect();
+        let cards = paid.clone();
+        r.act(GameAction::SelectCards { cards })
+            .expect("the cost is paid");
+    }
+    let hand = r.state().players[0].hand.len();
+    settle(r, None);
+    let object = &r.state().objects[&card];
+    if object.name == DIVINATION {
+        assert_eq!(object.zone, Zone::Exile);
+        assert_eq!(r.state().players[0].hand.len(), hand + 2);
+    } else {
+        assert_eq!(object.zone, Zone::Battlefield, "{}", object.name);
+    }
+    paid
 }
 
 /// `card` is in a graveyard, is offered, and P0 begins to cast it: it is on the stack.
@@ -139,6 +163,8 @@ fn settle(r: &mut GameRunner, target: Option<TargetRef>) {
                     target: target.clone(),
                 }
             }
+            // CR 702.180a: no creature is tapped for harmonize.
+            WaitingFor::HarmonizeTapChoice { .. } => GameAction::HarmonizeTap { creature_id: None },
             other => panic!("unexpected prompt {other:?}"),
         };
         r.act(action).expect("the answer is accepted");
@@ -165,8 +191,9 @@ fn discard_to_careful_study(r: &mut GameRunner, study: ObjectId, cards: &[Object
 
 /// P0 has `source` on the battlefield, a land in hand, and `refused`,
 /// `control` and three Ornithopters in the graveyard: `control` is castable
-/// and each `refused` is refused.
-fn assert_static(source: &str, refused: &[&str], control: &str) {
+/// and each `refused` is refused. Returns the board after `control` and the cards
+/// chosen for its cost.
+fn assert_static(source: &str, refused: &[&str], control: &str) -> (GameRunner, Vec<ObjectId>) {
     let mut cards = vec![
         (P0, source, Zone::Battlefield),
         (P0, "Forest", Zone::Hand),
@@ -176,10 +203,10 @@ fn assert_static(source: &str, refused: &[&str], control: &str) {
     cards.extend(refused.iter().map(|&name| (P0, name, Zone::Graveyard)));
     let (mut r, ids) = board(&cards);
     fund(&mut r, "WUBRGCC");
-    assert_control(&r, ids[2]);
     for &card in &ids[6..] {
         assert_refused(&mut r, card);
     }
+    assert_control(&r, ids[2])
 }
 
 #[test]
@@ -192,9 +219,7 @@ fn yawgmoths_will_does_not_cast_a_card_with_no_mana_cost() {
     fund(&mut r, "BCCUU");
     cast(&mut r, ids[0]).expect("Yawgmoth's Will is cast");
     settle(&mut r, None);
-    let mut control = assert_control(&r, ids[2]);
-    settle(&mut control, None);
-    assert_eq!(control.state().objects[&ids[2]].zone, Zone::Battlefield);
+    assert_control(&r, ids[2]);
     assert_refused(&mut r, ids[1]);
 }
 
@@ -217,7 +242,11 @@ fn six_does_not_retrace_a_card_with_no_mana_cost() {
 /// CR 702.138a: the granted escape cost includes the card's mana cost.
 #[test]
 fn underworld_breach_does_not_escape_a_card_with_no_mana_cost() {
-    assert_static("Underworld Breach", &[BLOOM, VISION], LOTUS);
+    let (r, paid) = assert_static("Underworld Breach", &[BLOOM, VISION], LOTUS);
+    assert_eq!(paid.len(), 3, "the escape cost exiles three cards");
+    for card in paid {
+        assert_eq!(r.state().objects[&card].zone, Zone::Exile);
+    }
 }
 
 /// CR 702.138a + CR 118.9a: escape casts the card only for the escape cost, here
@@ -455,7 +484,7 @@ fn granted_by_mage(mage: &str, mana: &str, other: &str, card: &str, keyword: Key
     if card == VISION {
         assert_refused(&mut r, ids[0]);
     } else {
-        assert_castable(&mut r, ids[0]);
+        assert_resolves(&mut r, ids[0]);
     }
 }
 
@@ -486,20 +515,23 @@ fn songcrafter_mage_does_not_harmonize_a_card_with_no_mana_cost() {
     }
 }
 
-/// CR 702.187b: the granted mayhem cost is the card's mana cost, for a card
-/// discarded this turn.
+/// CR 702.187b + CR 118.9a: the granted mayhem cost is the card's mana cost, for a card
+/// discarded this turn, and As Foretold's cost can't replace it.
 #[test]
 fn green_goblin_does_not_mayhem_a_card_with_no_mana_cost() {
-    let (mut r, ids) = board(&[
-        (P0, "Green Goblin", Zone::Battlefield),
-        (P0, "Careful Study", Zone::Hand),
-        (P0, BLOOM, Zone::Hand),
-        (P0, LOTUS, Zone::Hand),
-    ]);
-    discard_to_careful_study(&mut r, ids[1], &ids[2..]);
-    fund(&mut r, "CC");
-    assert_control(&r, ids[3]);
-    assert_refused(&mut r, ids[2]);
+    for other in ["Forest", "As Foretold"] {
+        let (mut r, ids) = board(&[
+            (P0, "Green Goblin", Zone::Battlefield),
+            (P0, "Careful Study", Zone::Hand),
+            (P0, BLOOM, Zone::Hand),
+            (P0, LOTUS, Zone::Hand),
+            (P0, other, Zone::Battlefield),
+        ]);
+        discard_to_careful_study(&mut r, ids[1], &ids[2..4]);
+        fund(&mut r, "CC");
+        assert_control(&r, ids[3]);
+        assert_refused(&mut r, ids[2]);
+    }
 }
 
 /// CR 701.17c: Ark of Hunger's permission applies to the card in the graveyard.
@@ -517,7 +549,7 @@ fn ark_of_hunger_does_not_cast_a_milled_card_with_no_mana_cost() {
         if card == BLOOM {
             assert_refused(&mut r, ids[1]);
         } else {
-            assert_castable(&mut r, ids[1]);
+            assert_resolves(&mut r, ids[1]);
         }
     }
 }
@@ -584,7 +616,7 @@ fn filigree_racer_does_not_jump_start_a_card_with_no_mana_cost() {
         if card == VISION {
             assert_refused(&mut r, ids[3]);
         } else {
-            assert_castable(&mut r, ids[3]);
+            assert_resolves(&mut r, ids[3]);
         }
     }
 }
@@ -686,6 +718,90 @@ fn the_grim_captains_locker_escape_stays_payable_beside_underworld_breachs() {
     }
 }
 
+/// CR 118.6 + CR 601.2h + CR 733.1: a game saved at a prompt of a graveyard cast for a
+/// missing mana cost, which an older version announced for nothing, takes the cast back.
+/// The same cast for a printed {0} goes on.
+#[test]
+fn a_saved_cast_for_a_missing_mana_cost_is_taken_back() {
+    for (granter, mana, name) in [
+        ("Underworld Breach", "", VISION),
+        ("Underworld Breach", "", BLOOM),
+        ("Snapcaster Mage", "UC", VISION),
+        ("Songcrafter Mage", "GUR", VISION),
+        ("Green Goblin", "", VISION),
+        ("Yawgmoth's Will", "BCC", VISION),
+    ] {
+        for missing in [true, false] {
+            let mayhem = granter == "Green Goblin";
+            let start = if mayhem { Zone::Hand } else { Zone::Graveyard };
+            let from = if mana.is_empty() {
+                Zone::Battlefield
+            } else {
+                Zone::Hand
+            };
+            let (mut r, ids) = board(&[
+                (P0, granter, from),
+                (P0, name, start),
+                (P0, "Careful Study", start),
+                (P0, "Ornithopter", start),
+                (P0, "Ornithopter", Zone::Graveyard),
+            ]);
+            let card = ids[1];
+            if mayhem {
+                discard_to_careful_study(&mut r, ids[2], &[card, ids[3]]);
+            } else if !mana.is_empty() {
+                fund(&mut r, mana);
+                cast(&mut r, ids[0]).expect("the granting spell is cast");
+                settle(&mut r, Some(TargetRef::Object(card)));
+            }
+            assert_refused(&mut r, card);
+            let graveyard = r.state().players[0].graveyard.clone();
+
+            // Announced as the older version did: for no mana.
+            set_mana_cost(&mut r, card, ManaCost::zero());
+            assert_castable(&mut r, card);
+            if missing {
+                set_mana_cost(&mut r, card, ManaCost::NoCost);
+            }
+            let mut saved = save(&r);
+            if missing && name == VISION {
+                let pending = &mut saved["state"]["waiting_for"]["data"]["pending_cast"];
+                for cost in ["cost", "base_cost"] {
+                    assert_eq!(pending[cost]["type"], "Cost", "{granter}");
+                    pending[cost] = serde_json::json!({ "type": "NoCost" });
+                }
+            }
+            let mut r = GameRunner::from_state(restore(&saved).expect("the save loads"));
+
+            let action = match r.state().waiting_for.clone() {
+                WaitingFor::TargetSelection { .. } if name == VISION => GameAction::ChooseTarget {
+                    target: Some(TargetRef::Player(P0)),
+                },
+                WaitingFor::PayCost { choices, count, .. } if name == BLOOM => {
+                    let cards = choices.into_iter().take(count).collect();
+                    GameAction::SelectCards { cards }
+                }
+                other => panic!("unexpected prompt {other:?}"),
+            };
+            r.act(action).expect("the prompt is answered");
+            if missing {
+                assert!(r.state().stack.is_empty(), "{granter}: the cast goes on");
+                assert_eq!(r.state().players[0].graveyard, graveyard, "{granter}");
+                assert_refused(&mut r, card);
+            } else {
+                let mut stack = r.state().stack.iter();
+                assert!(stack.any(|entry| entry.id == card), "{granter}");
+            }
+        }
+    }
+}
+
+fn set_mana_cost(r: &mut GameRunner, card: ObjectId, cost: ManaCost) {
+    let object = r.state_mut().objects.get_mut(&card).expect("the card");
+    object.base_mana_cost = cost.clone();
+    object.mana_cost = cost;
+}
+
 /// CR 118.6a + CR 608.2g + CR 608.2n: "without paying its mana cost" may be paid
 /// instead, and the card is cast while Memory Plunder resolves, which goes to the
 /// graveyard before the card does anything.
@@ -744,6 +860,8 @@ fn memory_plunder_casts_a_card_with_no_mana_cost() {
     let resolving = r.state().resolving_stack_entry.as_ref();
     assert_eq!(resolving.map(|entry| entry.id), Some(plunder));
     assert_eq!(r.state().objects[&plunder].zone, Zone::Stack);
+    let top = r.state().stack.back().expect("Vision is on the stack");
+    assert_eq!((top.id, top.controller), (vision, P0));
     let target = Some(TargetRef::Player(P0));
     r.act(GameAction::ChooseTarget { target })
         .expect("Vision's target");

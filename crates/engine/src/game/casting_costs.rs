@@ -5624,12 +5624,42 @@ pub(crate) fn validate_restored_replicate_payment(state: &GameState) -> Result<(
     Ok(())
 }
 
+/// CR 118.6 + CR 601.2h + CR 733.1: take back a cast whose announced flashback, escape,
+/// harmonize or mayhem cost is equal to a mana cost the card doesn't have. Preparation
+/// announces none, but a game saved before it refused them can resume at a prompt of one.
+fn reverse_unpayable_announced_cost(
+    state: &GameState,
+    player: PlayerId,
+    pending: &PendingCast,
+) -> Result<(), EngineError> {
+    let unpayable = match (pending.casting_variant, &pending.alternative_cost_keyword) {
+        // Their cost is only mana, so the cost read at announcement answers.
+        (CastingVariant::Harmonize | CastingVariant::Mayhem, _) => {
+            matches!(pending.cost, ManaCost::NoCost)
+        }
+        (_, Some(keyword)) => !super::keywords::alternative_cost_instance_is_payable(
+            state,
+            pending.object_id,
+            keyword,
+        ),
+        (_, None) => false,
+    };
+    if unpayable {
+        return Err(EngineError::SpellCastReversed {
+            player,
+            pending: Box::new(pending.clone()),
+        });
+    }
+    Ok(())
+}
+
 pub(crate) fn finish_pending_cost_or_cast(
     state: &mut GameState,
     player: PlayerId,
     mut pending: PendingCast,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
+    reverse_unpayable_announced_cost(state, player, &pending)?;
     pending.object_cost_origin = AdditionalCostOrigin::Other;
     if pending.activation_ability_index.is_none()
         && pending.casting_variant == CastingVariant::Normal
@@ -14545,6 +14575,7 @@ pub(super) fn finish_pending_cast_cost_or_pay(
     let skip_redetection = pending.additional_cost_flow.is_some()
         || !pending.additional_cost_queue.is_empty()
         || (pending.additional_cost_decided && !pending.keyword_queue_before_targets);
+    reverse_unpayable_announced_cost(state, player, &pending)?;
     // CR 118.6a + CR 601.2b: a card with no mana cost is cast only through its
     // alternative. One that stopped being payable since admission (its
     // permanent sacrificed for a cost decided before targets) cancels the
