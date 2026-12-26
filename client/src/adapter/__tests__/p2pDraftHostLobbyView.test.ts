@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { P2PDraftHost } from "../p2p-draft-host";
-import type { DraftKind, DraftProcedure } from "../draft-adapter";
+import type { DraftKind, DraftLobbyMetadata, DraftProcedure, PodPolicy, PoolInput, TournamentFormat } from "../draft-adapter";
+import { draftLobbyMetadataFixture } from "./draftProcedureFixture";
+import { DRAFT_PROTOCOL_VERSION, validateDraftMessage } from "../../network/draftProtocol";
 // draft-core's workspace operations cannot load under vitest; contract-faithful
 // fakes stand in for them (and for the preparation that loads them).
 vi.mock("../draft-adapter", async (importOriginal) => ({
@@ -62,23 +64,34 @@ describe("P2PDraftHost pre-draft lobby view", () => {
     kind: Exclude<DraftKind, "Quick">,
     procedure: DraftProcedure,
     podSize: number,
+    options?: {
+      poolInput?: PoolInput;
+      tournamentFormat?: TournamentFormat;
+      podPolicy?: PodPolicy;
+      lobbyMetadata?: DraftLobbyMetadata;
+    },
   ) {
+    const poolInput = (options?.poolInput ?? { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } }) as PoolInput;
+    const podPolicy = options?.podPolicy ?? "Competitive";
     const host = new P2PDraftHost(
       { id: "host" } as never,
       () => () => {},
-      { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } } as never,
+      poolInput,
       kind,
       podSize,
       "Host",
-      "Swiss",
-      "Competitive",
+      options?.tournamentFormat ?? "Swiss",
+      podPolicy,
     );
     const draftProcedure = vi.fn(async () => procedure);
-    (host as unknown as { adapter: unknown }).adapter = { draftProcedure };
+    const draftLobbyMetadata = vi.fn(async () => options?.lobbyMetadata ?? draftLobbyMetadataFixture({
+      pack_count: procedure.packs_per_player,
+    }));
+    (host as unknown as { adapter: unknown }).adapter = { draftProcedure, draftLobbyMetadata };
 
     await host.initialize();
     const view = await host.getHostView();
-    return { view, draftProcedure };
+    return { view, draftProcedure, draftLobbyMetadata };
   }
 
   /**
@@ -162,5 +175,82 @@ describe("P2PDraftHost pre-draft lobby view", () => {
     );
 
     await expect(host.getHostView()).rejects.toThrow("before initialize()");
+  });
+
+  it("delegates lobby source, pack codes, pack count, and pick clock to DraftAdapter.draftLobbyMetadata", async () => {
+    const poolInput: PoolInput = {
+      type: "Set",
+      data: {
+        pools: [{ code: "ISD" }, { code: "DKA" }, { code: "AVR" }],
+        sequence: ["isd", "dka", "avr"],
+      },
+    };
+    const projected: DraftLobbyMetadata = {
+      source: {
+        type: "Set",
+        data: { layout: { UniformByRound: { codes: ["ISD", "DKA", "AVR"] } } },
+      },
+      pack_count: 3,
+      pack_set_codes: ["ISD", "DKA", "AVR"],
+      pick_clock: "Untimed",
+    };
+    const { view, draftLobbyMetadata } = await lobbyViewFor("Traditional", TRADITIONAL_PROCEDURE, 8, {
+      poolInput,
+      tournamentFormat: "SingleElimination",
+      podPolicy: "Casual",
+      lobbyMetadata: projected,
+    });
+
+    expect(draftLobbyMetadata).toHaveBeenCalledWith(poolInput, "Traditional", "Casual");
+    expect(view.source).toEqual(projected.source);
+    expect(view.pack_set_codes).toEqual(["ISD", "DKA", "AVR"]);
+    expect(view.pack_count).toBe(3);
+    expect(view.tournament_format).toBe("SingleElimination");
+    expect(view.pod_policy).toBe("Casual");
+    expect(view.pick_clock).toBe("Untimed");
+    expect(view.post_draft_play).toBe("TournamentPairings");
+
+    const decoded = validateDraftMessage({
+      type: "draft_welcome",
+      draftProtocolVersion: DRAFT_PROTOCOL_VERSION,
+      draftToken: "tok-1",
+      seatIndex: 1,
+      view,
+      draftCode: "ABC123",
+      workspaceState: null,
+    });
+    expect(decoded.type).toBe("draft_welcome");
+    if (decoded.type === "draft_welcome") {
+      expect(decoded.view.source).toEqual(view.source);
+      expect(decoded.view.pod_policy).toBe("Casual");
+      expect(decoded.view.pick_clock).toBe("Untimed");
+      expect(decoded.view.tournament_format).toBe("SingleElimination");
+    }
+  });
+
+  it("refuses initialize when engine lobby metadata violates the guest wire contract", async () => {
+    const onGuestConnected = vi.fn(() => vi.fn());
+    const host = new P2PDraftHost(
+      { id: "host" } as never,
+      onGuestConnected,
+      { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } } as never,
+      "Traditional",
+      4,
+      "Host",
+      "Swiss",
+      "Competitive",
+    );
+    (host as unknown as { adapter: unknown }).adapter = {
+      draftProcedure: vi.fn(async () => TRADITIONAL_PROCEDURE),
+      draftLobbyMetadata: vi.fn(async () => ({
+        source: { type: "Cube", data: { id: "custom-cube", name: "Bad Cube" } },
+        pack_count: 300,
+        pack_set_codes: [],
+        pick_clock: "Timed",
+      })),
+    };
+
+    await expect(host.initialize()).rejects.toThrow(/pack_count must be a u8 count/);
+    expect(onGuestConnected).not.toHaveBeenCalled();
   });
 });

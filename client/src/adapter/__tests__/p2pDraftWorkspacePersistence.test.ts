@@ -26,6 +26,7 @@ vi.mock("../../services/draftPersistence", () => persistenceMocks);
 vi.mock("../draft-adapter", async (importOriginal) => ({
   // draft-core's workspace operations: contract-faithful fakes.
   ...(await import("../../test/helpers/draftWorkspaceEngineFake")).draftWorkspaceEngineFakeExports,
+  DRAFT_KINDS: (await importOriginal<typeof import("../draft-adapter")>()).DRAFT_KINDS,
   draftViewPresentation: (await importOriginal<typeof import("../draft-adapter")>()).draftViewPresentation,
   isSharedStackDistribution: (await importOriginal<typeof import("../draft-adapter")>()).isSharedStackDistribution,
   DraftAdapter: vi.fn().mockImplementation(function () {
@@ -113,9 +114,22 @@ function makeHost(persistenceId?: string): P2PDraftHost {
     persistenceId,
     "ABCDE",
   );
-  (host as unknown as { procedure: { packs_per_player: number; min_deck_size: number } }).procedure = {
+  const hostInternals = host as unknown as { procedure: unknown; lobbyMetadata: unknown };
+  hostInternals.procedure = {
+    launch_capability: "None",
+    distribution: "PickAndPass",
+    commanders_required: 0,
+    pick_selection_mode: "Direct",
     packs_per_player: 3,
     min_deck_size: 40,
+    post_draft_play: "TournamentPairings",
+    match_config: { match_type: "Bo1" },
+  };
+  hostInternals.lobbyMetadata = {
+    source: { type: "Set", data: { layout: { UniformByRound: { codes: ["TST"] } } } },
+    pack_count: 3,
+    pack_set_codes: ["TST", "TST", "TST"],
+    pick_clock: "Timed",
   };
   return host;
 }
@@ -416,10 +430,18 @@ describe("P2P draft workspace persistence", () => {
       packs_per_player: 3,
       min_deck_size: 40,
       launch_capability: "None",
+      distribution: "PickAndPass",
       commanders_required: 0,
       pick_selection_mode: "Direct",
+      post_draft_play: "TournamentPairings",
       match_config: { match_type: "Bo1" },
     } as const));
+    (privateHost.adapter as unknown as Record<string, unknown>).draftLobbyMetadata = vi.fn(async () => ({
+      source: { type: "Set", data: { layout: { UniformByRound: { codes: ["TST"] } } } },
+      pack_count: 3,
+      pack_set_codes: ["TST", "TST", "TST"],
+      pick_clock: "Timed",
+    }));
     privateHost.adapter.getViewForSeat = vi.fn()
       .mockResolvedValueOnce(firstView.promise)
       .mockImplementation(async (seat) => seat === 0
