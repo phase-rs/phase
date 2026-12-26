@@ -393,10 +393,29 @@ fn advanced_deployment_reports_earlier_cohort_attachment_as_indirect() {
     park_survivor_priority(&mut runner);
 
     let paused = cast_bolt_stop_at_prompt(&mut runner, bolt);
-    assert!(matches!(
-        paused.waiting_for,
-        WaitingFor::ReplacementChoice { .. }
-    ));
+    let WaitingFor::ReplacementChoice {
+        player, candidates, ..
+    } = &paused.waiting_for
+    else {
+        panic!(
+            "expected a mill replacement choice, got {:?}",
+            paused.waiting_for
+        );
+    };
+    assert_eq!(*player, HORDE, "the Horde must choose its mill replacement");
+    assert_eq!(candidates.len(), 2, "expected exactly two mill redirects");
+    for name in ["Rest in Peace", "Leyline of the Void"] {
+        assert!(
+            candidates
+                .iter()
+                .any(|candidate| candidate.source_name == name),
+            "the mill prompt must offer {name}, got {candidates:?}"
+        );
+    }
+    assert!(
+        runner.state().active_batch_delivery().is_some(),
+        "the deployment batch must be parked at the replacement choice"
+    );
     for id in [equipment, host] {
         let obj = &runner.state().objects[&id];
         assert_eq!(obj.zone, Zone::Battlefield);
@@ -414,6 +433,15 @@ fn advanced_deployment_reports_earlier_cohort_attachment_as_indirect() {
     let resumed = runner
         .act(GameAction::ChooseReplacement { index: 0 })
         .expect("answer the mill-to-exile replacement choice");
+    assert!(
+        matches!(resumed.waiting_for, WaitingFor::Priority { .. }),
+        "the answered mill replacement must return to priority, got {:?}",
+        resumed.waiting_for
+    );
+    assert!(
+        runner.state().active_batch_delivery().is_none(),
+        "the deployment batch must no longer be parked"
+    );
     assert_eq!(runner.state().objects[&paused_bolt].zone, Zone::Exile);
 
     let phase_out: Vec<_> = resumed

@@ -578,9 +578,10 @@ fn mass_phase_out_batch_corrects_gap_chain_attachment() {
 
     fund(&mut runner, P0, ManaType::White, 3);
     let outcome = runner.cast(prot).resolve();
-    // CR 702.26g cascades from Bears through Shuko; CR 702.26h makes the Curse
-    // indirect despite the spell also phasing it out directly. The engine
-    // retains the Curse's first encounter position when correcting its flag.
+    // CR 702.26g cascades from Bears through Shuko; under CR 702.26h the Curse
+    // only phases out indirectly, though the spell would otherwise phase it
+    // out directly. The engine retains the Curse's first encounter position
+    // when correcting its flag.
     assert_eq!(
         phase_out_pairs(outcome.events()),
         vec![(curse, true), (bears, false), (shuko, true)]
