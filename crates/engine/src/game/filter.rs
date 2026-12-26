@@ -11600,8 +11600,9 @@ fn spell_object_matches_property(
         } => false,
         // CR 101.2 + CR 607.2a: the proposed spell's name against the source's
         // linked exile. CR 709.4a: a fused spell's record names only its left
-        // half; no printed Fuse card shares a half name with another card, so an
-        // exiled card naming either half also carries the left name.
+        // half. The only Fuse card sharing a half name with another card is
+        // Fear // Loathing, by its left half, so an exiled card naming either
+        // half also carries the left name.
         FilterProp::SameNameAsExiledBySource => context.is_some_and(|context| {
             shares_name_with_linked_exile(
                 context.state,
@@ -25327,11 +25328,10 @@ mod tests {
     /// exiled card has no name, so it names no land, "including another object
     /// with no name" (CR 201.2a).
     ///
-    /// Reach: doubly latent. The candidates are battlefield lands, and a nameless
-    /// one exists only through the Yedora "it's a Forest land" profile
-    /// (CR 708.2a sentence 2); the reference is a *linked* exiled object, and no
-    /// printed imprint shape exiles a face-down permanent. The row is therefore a
-    /// unit-level boundary built by pushing the link directly.
+    /// Reach: a nameless candidate is a face-down permanent or spell (Mindreaver
+    /// reads spells). A nameless reference is a unit-level boundary: these cards
+    /// exile face up, so the linked card has its name in exile. The rows push the
+    /// link directly.
     ///
     /// Failure shape before the fix: R16 and R18's first half matched, because
     /// `"".eq_ignore_ascii_case("")` is `true`.
