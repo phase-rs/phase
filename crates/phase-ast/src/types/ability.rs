@@ -16156,7 +16156,8 @@ pub enum QuantityRef {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from_zones: Option<Vec<Zone>>,
     },
-    /// CR 500: Number of turns this player has taken so far in the game.
+    /// CR 500: Number of turns this player, or their team under shared team turns (CR 805.4), has
+    /// taken so far in the game.
     /// Resolved against the controller/scope player.
     TurnsTaken,
     /// CR 400.7 + CR 700.4: Count this turn's zone-change records that match
@@ -20906,8 +20907,8 @@ pub enum ParsedCondition {
     /// cap cannot diverge between the static and restriction readings.
     HasMaxSpeed,
     /// CR 102.1: "The active player is the player whose turn it is." True when
-    /// the scoped player is the active player — gates a casting/restriction
-    /// predicate on "if it's your turn". For "if it's not your turn" the parser
+    /// it is the scoped player's turn, their team's on a shared team turn (CR 805.4a) — gates
+    /// a casting/restriction predicate on "if it's your turn". For "if it's not your turn" the parser
     /// wraps this leaf with `ParsedCondition::Not`. Mirrors
     /// `AbilityCondition::IsYourTurn` (the structural analogue at the
     /// ability-resolution layer), the same way `ParsedCondition::And` mirrors
@@ -20917,18 +20918,8 @@ pub enum ParsedCondition {
     /// scoped player is not on — "a player's opponents are all players not on
     /// their team", so the turn genuinely belongs to an opponent.
     ///
-    /// Deliberately NOT `Not(IsYourTurn)`. `IsYourTurn` compares the scoped
-    /// player against the single `active_player` SEAT, but under the shared
-    /// team turns option (CR 805.4: "Each team takes turns rather than each
-    /// player" — always on in Two-Headed Giant, CR 810.2) a turn belongs to a
-    /// TEAM. When a teammate holds `active_player` the active team is still the
-    /// scoped player's own team, yet `Not(IsYourTurn)` reports it as an
-    /// opponent's turn and wrongly opens an opponent-turn window.
-    ///
-    /// For the same reason this is not a `PlayerRelation` parameterization of
-    /// `IsYourTurn`: the two predicates are asked at different granularities
-    /// (seat vs team), so they are independent leaves rather than two values of
-    /// one scope axis.
+    /// Not the same as Not(IsYourTurn): after the active player leaves, the turn has no active
+    /// player (CR 800.4j), so it is neither your turn nor an opponent's.
     ///
     /// Team membership is never re-derived here — evaluation delegates to the
     /// single authority `crate::game::players::is_opponent`.
