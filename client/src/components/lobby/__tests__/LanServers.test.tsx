@@ -122,13 +122,17 @@ describe("LAN controls", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Add server" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(/already/i);
     vi.mocked(getLanServerStatus).mockResolvedValue(stopped);
+    // The last operation still holds the buttons when its result first shows.
+    await waitFor(() => expect(screen.getByRole("button", { name: "Stop LAN hosting" })).toBeEnabled());
     fireEvent.click(screen.getByRole("button", { name: "Stop LAN hosting" }));
     await screen.findByRole("button", { name: "Start LAN hosting" });
     expect(useMultiplayerStore.getState().userLobbySources.map((source) => source.url)).toContain(url);
     for (let i = 1; i < MAX_USER_LOBBY_SOURCES; i++) useMultiplayerStore.getState().addUserLobbySource(`wss://server${i}.test/ws`);
     vi.mocked(discoverLanServers).mockResolvedValue([{ name: "Extra", url: "ws://10.0.0.3:9374/ws", channel: null }]);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Find LAN servers" })).toBeEnabled());
     fireEvent.click(screen.getByRole("button", { name: "Find LAN servers" }));
     await screen.findByText("Extra");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Add server" })).toBeEnabled());
     fireEvent.click(screen.getByRole("button", { name: "Add server" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(String(MAX_USER_LOBBY_SOURCES));
   });

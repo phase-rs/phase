@@ -309,6 +309,7 @@ const wasmMock = vi.hoisted(() => ({
 
 vi.mock("@wasm/draft", async () => {
   const {
+    analyzePickPreviewFake,
     analyzeWorkspaceDeckFake,
     planWorkspaceSuggestionFake,
     resolveDeckRegistrationFake,
@@ -321,6 +322,7 @@ vi.mock("@wasm/draft", async () => {
     plan_workspace_suggestion: vi.fn((json: string) => planWorkspaceSuggestionFake(JSON.parse(json))),
     resolve_deck_registration: vi.fn((json: string) => resolveDeckRegistrationFake(JSON.parse(json))),
     analyze_workspace_deck: vi.fn((json: string) => analyzeWorkspaceDeckFake(JSON.parse(json))),
+    analyze_pick_preview: vi.fn((json: string) => analyzePickPreviewFake(JSON.parse(json))),
   };
 });
 
