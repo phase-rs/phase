@@ -12,7 +12,7 @@ use engine::game::ability_utils::{
 };
 use engine::game::casting::{
     activated_ability_definitions, activation_source_and_activator_are_structurally_eligible,
-    cast_spell_face_choice_available, effective_spell_cost,
+    cast_spell_face_choice_available, effective_spell_cost, effective_spell_keywords,
     for_each_structurally_selectable_alternate_spell_payload,
     has_potentially_authorizing_object_cast_permission, spell_cost_is_payable_from_pool,
     spell_has_effective_keywords, spell_objects_available_to_cast,
@@ -44,9 +44,10 @@ use engine::game::triggers::{
 };
 use engine::types::ability::{
     AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind, ActivationRestriction,
-    ContinuousModification, ControllerRef, CostCategory, Effect, PtValue, ResolvedAbility,
-    SpellStackToGraveyardReplacement, TargetFilter, TargetRef, TargetSelectionMode,
-    TriggerConstraint, TriggerDefinition, TypeFilter, TypedFilter,
+    CardTypeSetSource, ContinuousModification, ControllerRef, CostCategory, Effect, PtValue,
+    QuantityExpr, QuantityRef, ResolvedAbility, SpellStackToGraveyardReplacement, TargetFilter,
+    TargetRef, TargetSelectionMode, TriggerCondition, TriggerConstraint, TriggerDefinition,
+    TurnJournalKind, TurnWindow, TypeFilter, TypedFilter,
 };
 use engine::types::ability_visit::visit_ability_def;
 use engine::types::actions::GameAction;
@@ -1303,7 +1304,8 @@ fn has_relevant_functioning_trigger(state: &GameState, spell_id: ObjectId) -> bo
 ///
 /// CR 603.2b: an "at the beginning of" ability triggers because its phase or step
 /// begins, so no commitment causes it. What it reads when it triggers is not asked
-/// here, so a caller may weigh a candidate by this but not forbid it.
+/// here, so a caller may weigh a candidate by this but not forbid it
+/// ([`cast_may_pay_off_elsewhere`] is the check for that).
 ///
 /// CR 603.7a: a delayed trigger (Glimpse of Nature) belongs to no object, and what it
 /// waits for is not read, so any one counts.
@@ -1313,6 +1315,97 @@ pub(crate) fn cast_may_fire_trigger(state: &GameState, spell_id: ObjectId) -> bo
             !matches!(definition.mode, TriggerMode::Phase)
                 && !trigger_is_proven_irrelevant(spell, definition)
         })
+}
+
+/// Whether casting `spell_id` may be worth it even if the spell's own instructions do
+/// nothing. A caller may forbid a cast when this is `false`.
+///
+/// Beyond [`cast_may_fire_trigger`], this counts what the cast itself sets off (CR 601.2i:
+/// cascade, storm, "when you cast this spell"), a card that is used again from the
+/// graveyard, and an "at the beginning of" ability of the caster's that reads what was
+/// cast this turn (Arclight Phoenix). It also counts a cast that is still open to become
+/// something else: the other half of a split card (CR 709.3), or an overload, which
+/// reaches what can't be targeted (CR 702.96b).
+pub(crate) fn cast_may_pay_off_elsewhere(state: &GameState, spell_id: ObjectId) -> bool {
+    let Some(spell) = state.objects.get(&spell_id) else {
+        return true;
+    };
+    let caster = spell.controller;
+    cast_may_fire_trigger(state, spell_id)
+        || cast_spell_face_choice_available(spell)
+        || active_trigger_definitions(state, spell)
+            .any(|active| trigger_definition_functions_in_zone(active.definition, Zone::Stack))
+        || effective_spell_keywords(state, caster, spell_id)
+            .iter()
+            .any(|keyword| {
+                matches!(
+                    keyword,
+                    Keyword::Cascade
+                        | Keyword::Storm
+                        | Keyword::Ripple(_)
+                        | Keyword::Casualty(_)
+                        | Keyword::Conspire
+                        | Keyword::Replicate(_)
+                        | Keyword::Demonstrate
+                        | Keyword::Flashback(_)
+                        | Keyword::JumpStart
+                        | Keyword::Retrace
+                        | Keyword::Escape(_)
+                        | Keyword::Harmonize(_)
+                        | Keyword::Dredge(_)
+                        | Keyword::Overload(_)
+                )
+            })
+        || state.objects.values().any(|object| {
+            object.controller == caster
+                && object.zone != Zone::Library
+                && active_trigger_definitions(state, object).any(|active| {
+                    matches!(active.definition.mode, TriggerMode::Phase)
+                        && trigger_definition_functions_in_zone(active.definition, object.zone)
+                        && trigger_reads_spells_cast_this_turn(active.definition)
+                })
+        })
+}
+
+/// Whether the trigger's condition or its effects count the spells cast this turn.
+/// [`trigger_definition_has_cast_unstable_consumer`] is no substitute: it holds for
+/// almost every "at the beginning of" trigger, Phyrexian Arena's included.
+fn trigger_reads_spells_cast_this_turn(
+    definition: &engine::types::ability::TriggerDefinition,
+) -> bool {
+    let counts_spells = |expr: &QuantityExpr| {
+        expr.any_ref(&mut |qty| {
+            matches!(
+                qty,
+                QuantityRef::SpellsCast {
+                    window: TurnWindow::ThisTurn,
+                    ..
+                } | QuantityRef::DistinctCardTypes {
+                    source: CardTypeSetSource::TurnJournal {
+                        journal: TurnJournalKind::SpellsCast,
+                        ..
+                    }
+                }
+            )
+        })
+    };
+    definition.condition.as_ref().is_some_and(|condition| {
+        condition.any_leaf(|leaf| match leaf {
+            TriggerCondition::QuantityComparison { lhs, rhs, .. } => {
+                counts_spells(lhs) || counts_spells(rhs)
+            }
+            TriggerCondition::CastSpellThisTurn { .. } => true,
+            _ => false,
+        })
+    }) || definition.execute.as_deref().is_some_and(|execute| {
+        collect_definition_effects_with(execute, ModeWalk::All)
+            .into_iter()
+            .any(|effect| {
+                let mut counted = false;
+                effect.for_each_quantity_expr(&mut |expr| counted |= counts_spells(expr));
+                counted
+            })
+    })
 }
 
 fn has_functioning_trigger(

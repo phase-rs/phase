@@ -18,8 +18,8 @@
 //! (`CopyValuePolicy`) score 100 + delta to keep their existing target-aware
 //! preference and override this generic preference.
 //!
-//! A burn spell announced for 0 does nothing at all, so that one amount is
-//! penalised instead of merely ranked last ([`burn_for_nothing`]).
+//! A spell that does nothing at all when announced for 0 (burn, a sweeper) has that one
+//! amount penalised instead of merely ranked last ([`cast_for_nothing`]).
 //!
 //! An X paid with life ("pay X life") is legal up to the whole life total
 //! (CR 119.4), and paying all of it loses the game before the spell resolves
@@ -39,7 +39,6 @@ use engine::ai_support::CandidateAction;
 use engine::game::combat::{unblocked_attackers, AttackTarget};
 use engine::game::effects::deal_damage::CreatureDamageForecast;
 use engine::game::filter::{matches_target_filter, FilterContext};
-use engine::game::keywords::object_has_effective_keyword_kind;
 use engine::game::object_reads::Reader;
 use engine::game::players::{is_opponent, opponents, team_life_total, teammates};
 use engine::game::sba::player_has_cant_lose;
@@ -54,13 +53,13 @@ use engine::types::game_state::{
     CastPaymentMode, DistributionUnit, GameState, PendingCast, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
-use engine::types::keywords::{Keyword, KeywordKind};
+use engine::types::keywords::Keyword;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 
 use crate::eval::evaluate_creature;
 use crate::features::DeckFeatures;
-use crate::tactical_gate::cast_may_fire_trigger;
+use crate::tactical_gate::cast_may_pay_off_elsewhere;
 
 use super::activation::turn_only;
 use super::context::{PolicyContext, PolicySweep};
@@ -68,10 +67,8 @@ use super::effect_classify::targets_creatures_only;
 use super::registry::{DecisionKind, PolicyId, PolicyReason, PolicyVerdict, TacticalPolicy};
 use super::stack_awareness::is_creature_permanent_controlled_by;
 use super::strategy_helpers::{can_pay_ward_cost, ward_cost_against_ai};
-use super::x_reference::{
-    effect_references_x, quantity_is_proven_zero_at_x_zero, spell_object_references_x,
-    X_ZERO_WASTE_PENALTY,
-};
+use super::x_cast_gate::spell_does_nothing_at_x_zero;
+use super::x_reference::{effect_references_x, spell_object_references_x, X_ZERO_WASTE_PENALTY};
 
 pub struct XValuePolicy;
 
@@ -132,7 +129,7 @@ impl TacticalPolicy for XValuePolicy {
     ) -> PolicyVerdict {
         LifePrompt::read(ctx)
             .and_then(|(prompt, x)| prompt.verdict(ctx, sweep, x))
-            .or_else(|| burn_for_nothing(ctx))
+            .or_else(|| cast_for_nothing(ctx, sweep))
             .unwrap_or_else(|| PolicyVerdict::Score {
                 delta: self.score(ctx),
                 reason: PolicyReason::new("x_value_score"),
@@ -140,15 +137,13 @@ impl TacticalPolicy for XValuePolicy {
     }
 }
 
-/// The verdict on announcing X=0 for a spell that only deals X damage, when more
-/// could be paid and an opponent could be hit. `None` for every other X.
+/// The verdict on announcing X=0 for a spell that then does nothing, when more could be
+/// paid. `None` for every other X.
 ///
-/// A payoff for casting the spell at all leaves X=0 to the generic preference: a
-/// trigger, or a flashback to stock the graveyard for (CR 702.34a, Conflagrate).
-fn burn_for_nothing(ctx: &PolicyContext<'_>) -> Option<PolicyVerdict> {
+/// A payoff for casting the spell at all leaves X=0 to the generic preference.
+fn cast_for_nothing(ctx: &PolicyContext<'_>, sweep: &mut PolicySweep<'_>) -> Option<PolicyVerdict> {
     let (
         WaitingFor::ChooseXValue {
-            player,
             max: 1..,
             pending_cast,
             ..
@@ -158,36 +153,15 @@ fn burn_for_nothing(ctx: &PolicyContext<'_>) -> Option<PolicyVerdict> {
     else {
         return None;
     };
-    let ability = &pending_cast.ability;
-    let Effect::DealDamage { amount, target, .. } = &ability.effect else {
-        return None;
-    };
     let (state, spell) = (ctx.state, pending_cast.object_id);
-    let only_deals_x_damage = pending_cast.activation_ability_index.is_none()
+    (pending_cast.activation_ability_index.is_none()
         && x_payment(pending_cast) == XPayment::Mana
-        && ability.sub_ability.is_none()
-        && ability.else_ability.is_none()
-        && amount.contains_x()
-        && quantity_is_proven_zero_at_x_zero(amount);
-    let can_hit_an_opponent = || {
-        find_legal_targets(state, target, *player, spell)
-            .iter()
-            .any(|target| match target {
-                TargetRef::Player(id) => is_opponent(state, *player, *id),
-                TargetRef::Object(id) => state
-                    .objects
-                    .get(id)
-                    .is_some_and(|object| is_opponent(state, *player, object.controller)),
-            })
-    };
-    (only_deals_x_damage
-        && !object_has_effective_keyword_kind(state, spell, KeywordKind::Flashback)
-        && !cast_may_fire_trigger(state, spell)
-        && can_hit_an_opponent())
+        && !cast_may_pay_off_elsewhere(state, spell)
+        && spell_does_nothing_at_x_zero(ctx, &mut sweep.stack, state.objects.get(&spell)?))
     .then(|| {
         PolicyVerdict::critical(
             X_ZERO_WASTE_PENALTY,
-            PolicyReason::new("x_zero_burn_deals_nothing"),
+            PolicyReason::new("x_zero_cast_does_nothing"),
         )
     })
 }

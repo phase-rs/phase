@@ -424,7 +424,7 @@ fn announces_target(node: &ResolvedAbility) -> bool {
 }
 
 /// "Exile target player's graveyard."
-fn is_player_graveyard_exile(effect: &Effect) -> bool {
+pub(super) fn is_player_graveyard_exile(effect: &Effect) -> bool {
     matches!(
         effect,
         Effect::ChangeZoneAll {

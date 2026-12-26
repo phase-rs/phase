@@ -73,6 +73,9 @@ use super::ability_utils::{
 use super::casting_costs::{self, check_additional_cost_or_pay};
 use super::effects::change_targets::aura_enchant_filter;
 use super::effects::spellbook::copied_from;
+use super::effects::{
+    evaluate_condition, instead_declined_continuation, is_instead_override, InsteadDeclined,
+};
 use super::engine::{apply_for_seat_with_mode, PublicFinalizeMode};
 use super::engine::{EngineError, PriorityAnnouncementFacadeAccess, PriorityPrincipal};
 use super::filter::object_has_no_abilities;
@@ -3682,7 +3685,7 @@ fn matches_via_origin_scoped_branch(
     }
 }
 
-pub(crate) fn effective_spell_keywords(
+pub fn effective_spell_keywords(
     state: &GameState,
     caster: PlayerId,
     object_id: ObjectId,
@@ -38564,6 +38567,60 @@ pub fn ability_condition_currently_met(
     ))
 }
 
+/// CR 608.2c: the effects `ability` would carry out if it resolved now, with each
+/// "instead" settled by the current game state: the replacement alone when its condition
+/// holds, otherwise the replaced effect and what follows a declined replacement. `None`
+/// when an "instead" depends on something not known yet, such as a chosen target or a
+/// cost still to be paid. Other conditions are not read, so both of their branches count.
+///
+/// A decision aid like [`ability_condition_currently_met`]: never a legality gate.
+pub fn effects_currently_carried_out<'a>(
+    state: &GameState,
+    ability: &'a ResolvedAbility,
+) -> Option<Vec<&'a Effect>> {
+    let mut effects = Vec::new();
+    push_carried_out_effects(
+        state,
+        ability,
+        ability.else_ability.as_deref(),
+        &mut effects,
+    )?;
+    Some(effects)
+}
+
+/// `other_branch` is the alternative to `ability`. A replacement stores what follows it
+/// when declined in its own `else_ability`, so that is never the alternative to it.
+fn push_carried_out_effects<'a>(
+    state: &GameState,
+    ability: &'a ResolvedAbility,
+    other_branch: Option<&'a ResolvedAbility>,
+    effects: &mut Vec<&'a Effect>,
+) -> Option<()> {
+    let sub = ability.sub_ability.as_deref();
+    let next = match sub.filter(|sub| is_instead_override(sub)) {
+        None => sub,
+        Some(replacement) => {
+            let Some(AbilityCondition::ConditionInstead { inner }) = &replacement.condition else {
+                return None;
+            };
+            if !ability_condition_is_board_state_evaluable(inner) {
+                return None;
+            }
+            if evaluate_condition(inner, state, ability) {
+                return push_carried_out_effects(state, replacement, other_branch, effects);
+            }
+            instead_declined_continuation(replacement).map(|declined| match declined {
+                InsteadDeclined::Else(next) | InsteadDeclined::Tail(next) => next,
+            })
+        }
+    };
+    effects.push(&ability.effect);
+    for branch in [next, other_branch].into_iter().flatten() {
+        push_carried_out_effects(state, branch, branch.else_ability.as_deref(), effects)?;
+    }
+    Some(())
+}
+
 /// True when `condition` resolves purely from persistent board/controller state,
 /// so evaluating it before the ability is activated is meaningful (no chosen
 /// targets, no cast/trigger event, no spell context). Conservative by design: any
@@ -38617,6 +38674,16 @@ fn quantity_ref_is_board_state_relative(qty: &QuantityRef) -> bool {
             super::quantity::player_scope_is_source_context_previewable(player)
         }
         QuantityRef::LifeAboveStarting => true,
+        // CR 205.2a: the card types among the cards in a zone (delirium).
+        QuantityRef::DistinctCardTypes {
+            source: CardTypeSetSource::Zone { scope, .. },
+        } => match scope {
+            CountScope::Controller
+            | CountScope::Owner
+            | CountScope::All
+            | CountScope::Opponents => true,
+            CountScope::ScopedPlayer | CountScope::SourceChosenPlayer => false,
+        },
         QuantityRef::ObjectCount { filter }
         | QuantityRef::ObjectCountDistinct { filter, .. }
         | QuantityRef::CountersOnObjects { filter, .. } => !filter_references_target_player(filter),
