@@ -1222,7 +1222,7 @@ pub(crate) fn energy_available_for_payment(
         .map_or(0, |payer| payer.energy.saturating_sub(held))
 }
 
-/// CR 701.26a + CR 118.3: `payer` taps `id` to pay a cost, honoring any `StaticMode::CantTap`
+/// CR 701.26a + CR 118.1: `payer` taps `id` to pay a cost, honoring any `StaticMode::CantTap`
 /// ("can't become tapped") restriction. Single authority for every cost-driven
 /// creature/permanent tap ({T} activation costs, convoke, crew, station, saddle,
 /// harmonize, tap-N additional costs, {T} mana abilities) so the restriction is

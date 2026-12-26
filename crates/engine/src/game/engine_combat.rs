@@ -427,11 +427,9 @@ pub(super) fn apply_attack_enlist(
         return Ok(());
     };
     let snapshot = CostPaidObjectSnapshot::capture(obj, obj.snapshot_public_characteristics());
-    // CR 508.1g: the attacking creature's controller pays its optional costs.
-    let payer = state
-        .objects
-        .get(&attacker)
-        .map_or(obj.controller, |attacker| attacker.controller);
+    // CR 702.154a + CR 109.5: "you may tap up to one untapped creature you control":
+    // the attacking creature's controller pays.
+    let payer = attack_cost_decider(state, attacker);
 
     // CR 508.1g + CR 702.154b + CR 701.26a: the enlisted creature is tapped to
     // pay an optional attack cost, so route it through the single tap-cost

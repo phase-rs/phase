@@ -1765,7 +1765,7 @@ pub enum GameEvent {
     PermanentTapped {
         object_id: ObjectId,
         /// CR 701.26a: the player who tapped it: whoever carries out the effect
-        /// (CR 608.2c), pays the cost (CR 118.3) or declares the attack
+        /// (CR 608.2c), pays the cost (CR 118.1) or declares the attack
         /// (CR 508.1f). `None` when it was not recorded: a legacy event, or a tap
         /// resumed from a replacement choice.
         #[serde(default, skip_serializing_if = "Option::is_none")]

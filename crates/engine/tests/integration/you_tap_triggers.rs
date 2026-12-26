@@ -491,7 +491,7 @@ fn lifetap_sees_an_opponents_forest_tapped_for_mana() {
     }
 }
 
-/// CR 118.3: the player who pays a tap cost taps. Crew, a mana ability's
+/// CR 118.1: the player who pays a tap cost taps. Crew, a mana ability's
 /// tap-a-creature cost, and convoke.
 #[test]
 fn an_opponents_tap_cost_becomes_tapped_but_is_not_you_tapping() {
