@@ -2045,8 +2045,9 @@ fn an_older_save_does_not_bind_ward_to_a_later_activation() {
     assert_refused_as_unnamed(restore_aged(&board.runner, LegacyTargeter::Absent));
 }
 
-/// `save` as a version that did not record departed abilities (before 0.134.0)
-/// would have written it.
+/// Removes both departure tables from a v0.149.0 fixture to exercise the
+/// missing-history fallback. v0.133.0 recorded departed activated abilities
+/// but did not record departed triggered abilities.
 fn without_departure_records(mut save: serde_json::Value) -> serde_json::Value {
     let state = save["state"].as_object_mut().expect("a saved state");
     state.remove("departed_activated_abilities");
