@@ -42,25 +42,26 @@ function passOfferKey({ gameSessionGeneration, gameState, waitingFor }: PassWind
 }
 
 /** Record when the button first drew its current offer. */
-export function drawPassWindow(shown: DrawnPassWindow | null | undefined, key: string | null, canPress?: DrawnPassWindow["canPress"]): DrawnPassWindow | null {
+export function drawPassWindow(shown: DrawnPassWindow | null | undefined, key: string | null, canPress?: () => boolean): DrawnPassWindow | null {
   if (key === null) return null;
   return shown?.key === key ? shown : { key, at: performance.now(), canPress };
 }
 
 export function pressAnswersWindow(shown: DrawnPassWindow | null, key: string | null, began: number): boolean {
-  return shown !== null && shown.key === key && began >= shown.at && (shown.canPress?.(began) ?? true);
+  return shown !== null && shown.key === key && began >= shown.at && (shown.canPress?.() ?? true);
 }
 
 /** The main button reports what it draws: a window's key, `null` for none, `undefined` once it is gone. */
-export function showPassWindow(key: string | null | undefined, canPress?: DrawnPassWindow["canPress"]): void {
+export function showPassWindow(key: string | null | undefined, canPress?: () => boolean): void {
   passPresses.shown = key === undefined ? undefined : drawPassWindow(passPresses.shown, key, canPress);
 }
 
 /** When the press behind an event began, on `performance.now()`'s clock. */
 export function pressTime(event: { timeStamp: number }): number {
   const now = performance.now();
-  // A blocked page hands the event over late: its own time is the honest one. Ignore unset and epoch-based stamps.
-  return event.timeStamp > 0 && event.timeStamp <= now ? event.timeStamp : now;
+  // A blocked page hands the event over late: its own time is the honest one. Beyond ten seconds it is no late event but
+  // another clock, and a press on that clock would never count again.
+  return event.timeStamp > 0 && event.timeStamp <= now && now - event.timeStamp < 10_000 ? event.timeStamp : now;
 }
 
 /**

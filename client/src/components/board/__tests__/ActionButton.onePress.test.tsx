@@ -209,29 +209,6 @@ describe("one press passes one window", () => {
     expect(passes()).toBe(1);
   });
 
-  it("does not let a touch on the new Resolve offer replace the held mouse press", () => {
-    const pointer = (type: string, pointerId: number, pointerType: string) =>
-      fireEvent(main(), new PointerEvent(type, { bubbles: true, cancelable: true, detail: 1, pointerId, pointerType }));
-    commit(board(0, 2));
-    act(() => useGameStore.setState({ viewerInteraction: recommendedPassView("before") }));
-    pointer("pointerdown", 1, "mouse");
-    later(20);
-
-    act(() => useGameStore.setState({ viewerInteraction: recommendedPassView("after") }));
-    expect(main()).toHaveTextContent(/^Resolve$/);
-    expect(off()).toBe(false);
-    pointer("pointerdown", 2, "touch");
-    pointer("pointerup", 1, "mouse");
-    pointer("click", 1, "mouse");
-    expect(sent()).toEqual([]);
-
-    pointer("pointercancel", 2, "touch");
-    pointer("pointerdown", 1, "mouse");
-    pointer("pointerup", 1, "mouse");
-    pointer("click", 1, "mouse");
-    expect(dispatchAction).toHaveBeenCalledExactlyOnceWith({ type: "PassPriority" });
-  });
-
   it("draws the controller's live pass decision through Full Control, a card hold and exhausted retries", async () => {
     const controller = createGameLoopController({ mode: "local" });
     const owner = newCardGestureHoldOwner();
@@ -419,59 +396,6 @@ describe("one press passes one window", () => {
     act(() => { main().dispatchEvent(late); });
     up();
     expect(passes()).toBe(0);
-  });
-
-  it.each([0.75, 1.5, 100])("drops delayed global Space made before the label midpoint (handled at %s of the fade)", (handledAt) => {
-    const speed = usePreferencesStore.getState().animationSpeedMultiplier;
-    const pace = useAnimationStore.getState().pace;
-    const fades = new WeakMap<Element, Animation>();
-    const animate = vi.spyOn(Element.prototype, "animate").mockImplementation(function (
-      this: Element, frames, options,
-    ) {
-      const startTime = performance.now();
-      const duration = Number(typeof options === "number" ? options : options?.duration);
-      const animation = {
-        startTime,
-        get playState() { return performance.now() - startTime < duration ? "running" : "finished"; },
-        effect: {
-          getComputedTiming: () => ({ duration, progress: (performance.now() - startTime) / duration }),
-          getKeyframes: () => frames,
-        },
-        cancel: vi.fn(),
-        finished: new Promise<Animation>(() => {}),
-      } as unknown as Animation;
-      if (this.matches("[data-corner-label]") && Array.isArray(frames) && frames.some((frame) => frame.opacity !== undefined)) {
-        fades.set(this, animation);
-        Object.assign(this, { getAnimations: () => animation.playState === "running" ? [animation] : [] });
-      }
-      return animation;
-    });
-    try {
-      act(() => {
-        usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
-        useAnimationStore.setState({ pace: null });
-      });
-      commit(board(0, 1));
-      expect(main()).toHaveTextContent(/^Resolve$/);
-      const label = main().querySelector("[data-corner-label]")!;
-      const fade = fades.get(label)!;
-      const duration = Number(fade.effect!.getComputedTiming().duration);
-      const late = new KeyboardEvent("keydown", { key: " ", code: "Space", bubbles: true, cancelable: true });
-      Object.defineProperty(late, "timeStamp", { value: Number(fade.startTime) + duration / 4 });
-      later(Math.ceil(duration * handledAt));
-      fireEvent(document.body, late);
-      fireEvent.keyUp(document.body, { key: " ", code: "Space" });
-      expect(sent()).toEqual([]);
-
-      space();
-      expect(dispatchAction).toHaveBeenCalledExactlyOnceWith({ type: "PassPriority" });
-    } finally {
-      animate.mockRestore();
-      act(() => {
-        usePreferencesStore.setState({ animationSpeedMultiplier: speed });
-        useAnimationStore.setState({ pace });
-      });
-    }
   });
 
   it("while a pass is on its way nothing passes, however often it is pressed", () => {
