@@ -104,11 +104,12 @@ pub fn resolve(
     // CR 800.4b + CR 800.4d: a player who left the game while choosing the copies, or while
     // casting one of them, casts no further copies, and no further copies are created for them.
     // The copies they already owned left the game with them (CR 800.4a). The completion names
-    // the card that would have been offered, for `ReplayPlayer`.
+    // the card that v0.149.0 offered them. Only `ReplayPlayer` reads it; no viewer receives it.
     if !crate::game::players::is_alive(state, ability.controller) {
         let card = tracked_cards_to_copy(state, ability, target_filter)
-            .first()
-            .and_then(|card| state.capture_event_object_snapshot(*card));
+            .into_iter()
+            .find(|card| origin_permitted_a_copy(state, *card, ability.controller))
+            .and_then(|card| state.capture_event_object_snapshot(card));
         events.push(GameEvent::EffectResolved {
             kind: EffectKind::CastCopyOfCard,
             source_id: ability.source_id,
@@ -151,6 +152,7 @@ pub fn resolve(
     } else if source_ids.is_empty() {
         source_positions.clear();
         source_ids = tracked_cards_to_copy(state, ability, target_filter);
+        source_ids.retain(|id| copy_castable_from_original_zone(state, *id, ability.controller));
 
         if !source_ids.is_empty() {
             offer_copies(state, ability, source_ids);
@@ -451,8 +453,24 @@ fn tracked_cards_to_copy(
         .unwrap_or_default()
         .into_iter()
         .filter(|id| matches_target_filter(state, *id, &effective_filter, &ctx))
-        .filter(|id| copy_castable_from_original_zone(state, *id, ability.controller))
         .collect()
+}
+
+/// The one check v0.149.0 made on a tracked card before it offered `caster` a copy: whether the
+/// card may be cast from where it is (CR 113.6f). It offered a land too. Used only to recognize
+/// such an offer in an older recording; `copy_castable_from_original_zone` is today's check.
+fn origin_permitted_a_copy(
+    state: &GameState,
+    card: ObjectId,
+    caster: crate::types::player::PlayerId,
+) -> bool {
+    state.objects.get(&card).is_none_or(|card| {
+        crate::game::restrictions::restrictions_permit_cast_origin(
+            &card.casting_restrictions,
+            caster,
+            Some(crate::game::game_object::CastOrigin::of(card)),
+        )
+    })
 }
 
 /// Whether an instruction to cast a copy found a card for a player who had left the game. No
@@ -1792,6 +1810,55 @@ mod tests {
     /// in exile preserves its logical graveyard origin (`copied_from_zone`) for
     /// `OnlyFromZones` (`Haakon, Stromgald Scourge`), `cast_from_zone`,
     /// `spells_cast_this_turn_by_player`, and physical exile cleanup.
+    /// CR 113.6f: v0.149.0 never offered Haakon ("You may cast this card from your graveyard, but
+    /// not from anywhere else.") from exile. For a player who has left, the completion names the
+    /// card only where that engine offered it.
+    #[test]
+    fn a_departed_players_completion_names_only_a_card_that_was_offered() {
+        for (zone, offered) in [(Zone::Exile, false), (Zone::Graveyard, true)] {
+            let mut state = GameState::new_two_player(7);
+            let haakon = add_printed_card_in_zone(
+                &mut state,
+                PlayerId(0),
+                zone,
+                "Haakon, Stromgald Scourge",
+                vec![Supertype::Legendary],
+                vec![CoreType::Creature],
+                vec!["Zombie", "Knight"],
+                ManaCost::Cost {
+                    generic: 1,
+                    shards: vec![ManaCostShard::Black, ManaCostShard::Black],
+                },
+                "You may cast this card from your graveyard, but not from anywhere else.\nAs long as Haakon is on the battlefield, you may cast Knight spells from your graveyard.\nWhen Haakon dies, you lose 2 life.",
+            );
+            state
+                .tracked_object_sets
+                .insert(TrackedSetId(1), vec![haakon]);
+            state.players[0].is_eliminated = true;
+            let ability = ResolvedAbility::new(
+                Effect::CastCopyOfCard {
+                    target: TargetFilter::TrackedSet {
+                        id: TrackedSetId(0),
+                    },
+                    cost: ManaCost::zero(),
+                    count: None,
+                    constraint: None,
+                },
+                Vec::new(),
+                ObjectId(99),
+                PlayerId(0),
+            );
+            let mut events = Vec::new();
+            resolve(&mut state, &ability, &mut events).expect("the instruction ends");
+            assert_eq!(
+                departed_player_had_card_to_copy(&events),
+                offered,
+                "{zone:?}"
+            );
+            assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+        }
+    }
+
     #[test]
     fn cast_copy_from_graveyard_preserves_cr707_12_origin_for_haakon() {
         let haakon_text = "You may cast this card from your graveyard, but not from anywhere else.\nAs long as Haakon is on the battlefield, you may cast Knight spells from your graveyard.\nWhen Haakon dies, you lose 2 life.";

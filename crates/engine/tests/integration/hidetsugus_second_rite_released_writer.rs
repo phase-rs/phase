@@ -12,7 +12,8 @@
 //! that makes it.
 //!
 //! And it went on casting copies of cards for a player who had left the game. The same number
-//! refuses an older recording at that concession.
+//! refuses an older recording at that concession, or at the later step in which the copy was
+//! offered.
 //!
 //! Tests built on `recorded_from` record their own boards with printed cards, for steps that no
 //! file covers. What they say about earlier formats comes from reading the v0.149.0 source.
@@ -59,6 +60,8 @@ const WILDFIRE_DEVILS_AGAIN: &str =
     include_str!("../fixtures/card_copy_v0_149_v13_wildfire_devils_again.json");
 const WILDFIRE_DEVILS_PAIN_LAND: &str =
     include_str!("../fixtures/card_copy_v0_149_v13_wildfire_devils_pain_land.json");
+const WILDFIRE_DEVILS_LANDS: &str =
+    include_str!("../fixtures/card_copy_v0_149_v13_wildfire_devils_lands.json");
 
 const SECOND_RITE: &str = "Hidetsugu's Second Rite";
 
@@ -994,52 +997,66 @@ fn leaving_at_the_choice_of_the_card_to_copy_replays() {
     }
 }
 
-/// CR 800.4a + CR 800.4d: the same game, but P1 taps Shivan Reef ("{T}: Add {U} or {R}. This land
-/// deals 1 damage to you.") before passing. That made the waiting instruction of v0.149.0 find
-/// the Shock of the earlier trigger, and it offered P0, who had left, a copy. The recording ends
-/// at that offer and is refused at the pass. Now nobody is asked, and the game goes on.
+/// CR 800.4d: P0 leaves at the same choice, but P1 taps Shivan Reef ("{T}: Add {U} or {R}. This
+/// land deals 1 damage to you.") before passing. That made the waiting instruction of v0.149.0
+/// find the cards that were exiled before, and it offered P0, who had left, copies of them: the
+/// Shock of the earlier trigger, or two Mountains exiled with Reckless Impulse, which can't be cast.
+/// Each recording ends at that offer and is refused at the pass. Now nobody is asked, and the
+/// game goes on.
 #[test]
 fn an_offer_to_a_player_who_left_is_refused_at_the_step_that_made_it() {
-    let log: ReplayLog =
-        serde_json::from_str(WILDFIRE_DEVILS_PAIN_LAND).expect("decode the recording");
-    assert_eq!(log.format_version, Some(13), "the released writer's format");
-    let [.., concession, tap, pass] = &log.actions[..] else {
-        panic!("the recording has actions");
-    };
-    assert_eq!(concession.action, GameAction::Concede { player_id: P0 });
-    assert!(matches!(tap.action, GameAction::TapLandForMana { .. }));
-    assert_eq!((pass.actor, &pass.action), (P1, &PASS));
-    let last = log.actions.len() as u32 - 1;
-    let mut current = log.clone();
-
-    for version in [13, TARGET_LIFE_CHECK_FORMAT_VERSION - 1] {
-        let mut older = log.clone();
-        older.format_version = Some(version);
-        let mut player = play(older);
-        let tapped = player.seek(last).expect("the prefix replays");
-        assert_eq!(tapped.players[1].life, 19, "Shivan Reef dealt its damage");
-        assert_refused_for(&mut player, last, "who had left the game was offered");
-    }
-
-    current.format_version = Some(REPLAY_FORMAT_VERSION);
-    let mut player = play(current);
-    let mut state = player
-        .seek(last + 1)
-        .expect("the current format replays")
-        .clone();
-    let turn = state.turn_number;
-    for _ in 0..40 {
-        if state.turn_number > turn {
-            break;
-        }
-        let WaitingFor::Priority { player } = state.waiting_for else {
-            panic!("{:?}", state.waiting_for);
+    for (recording, offered) in [
+        (WILDFIRE_DEVILS_PAIN_LAND, vec!["Shock"]),
+        (WILDFIRE_DEVILS_LANDS, vec!["Mountain", "Mountain"]),
+    ] {
+        let log: ReplayLog = serde_json::from_str(recording).expect("decode the recording");
+        assert_eq!(log.format_version, Some(13), "the released writer's format");
+        let [.., concession, tap, pass] = &log.actions[..] else {
+            panic!("the recording has actions");
         };
-        assert_ne!(player, P0);
-        assert!(state.stack.is_empty(), "no copy is cast");
-        apply(&mut state, player, PASS).expect("pass priority");
+        assert_eq!(concession.action, GameAction::Concede { player_id: P0 });
+        assert!(matches!(tap.action, GameAction::TapLandForMana { .. }));
+        assert_eq!((pass.actor, &pass.action), (P1, &PASS));
+        let last = log.actions.len() as u32 - 1;
+
+        for version in [13, TARGET_LIFE_CHECK_FORMAT_VERSION - 1] {
+            let mut older = log.clone();
+            older.format_version = Some(version);
+            let mut player = play(older);
+            let left = player.seek(last - 1).expect("the concession replays");
+            let life = left.players[1].life;
+            let exiled = left.exile.iter().map(|id| &left.objects[id]);
+            let mut names: Vec<_> = exiled
+                .filter(|card| card.owner == P1)
+                .map(|card| card.name.as_str())
+                .collect();
+            assert_eq!(names.split_off(names.len() - offered.len()), offered);
+            let tapped = player.seek(last).expect("the prefix replays");
+            assert_eq!(tapped.players[1].life, life - 1, "Shivan Reef's damage");
+            assert_refused_for(&mut player, last, "who had left the game was offered");
+        }
+
+        let mut current = log;
+        current.format_version = Some(REPLAY_FORMAT_VERSION);
+        let mut player = play(current);
+        let mut state = player
+            .seek(last + 1)
+            .expect("the current format replays")
+            .clone();
+        let turn = state.turn_number;
+        for _ in 0..40 {
+            if state.turn_number > turn {
+                break;
+            }
+            let WaitingFor::Priority { player } = state.waiting_for else {
+                panic!("{:?}", state.waiting_for);
+            };
+            assert_ne!(player, P0);
+            assert!(state.stack.is_empty(), "no copy is cast");
+            apply(&mut state, player, PASS).expect("pass priority");
+        }
+        assert_eq!(state.turn_number, turn + 1, "the game goes on");
     }
-    assert_eq!(state.turn_number, turn + 1, "the game goes on");
 }
 
 /// A recording made now holds the target and replays to the end.

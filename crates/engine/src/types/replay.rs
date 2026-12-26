@@ -107,24 +107,25 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// the can't-untap lock or the exile clause, came back when the next object turned that face
 /// over. CR 712.8a and CR 710.4 describe the card after departure. Earlier formats kept it; they replay with the rules they were made with
 /// (see `StoredFaceCleanupRules`).
-/// Version 20 gives a spell the target player its leading "if target player has exactly N
-/// life" names, and checks that life total as the spell resolves (CR 601.2c, CR 608.2c;
-/// Hidetsugu's Second Rite). Earlier formats cast such a spell without a target, and it dealt
-/// its damage to its caster at any life total. `ReplayPlayer` rejects such a recording at the
-/// step that casts the spell, or stops at a prompt while it is being cast. While no player is
-/// a legal target the spell can no longer be cast. A step in which an older recording cast it (Sunforger), was offered it, or stopped for a player who
-/// could cast it is rejected too. Version 20 also creates the copy of an exiled card that the
-/// next instruction casts ("you may copy the exiled card. If you do, you may cast the copy",
-/// Spellbinder, Isochron Scepter), and those of "copy each card exiled with …" (Arcane
-/// Bombardment), in exile (CR 707.12). Earlier formats put that copy onto the
-/// stack first, and left it there if it wasn't cast. `ReplayPlayer` rejects such a recording at
-/// the step that makes the copy, or in which Arcane Bombardment has no card to copy; one that
-/// declines the copy, or never gets there, replays. Version 20 also finishes a resolution before
-/// anyone gets priority when a spell cast during it divides its effect (CR 608.2g, CR 601.2d), and
-/// `ReplayPlayer` rejects an older recording at that division, unless the cast goes back to the
-/// offer it came from (Invoke Calamity). Version 20 also ends the casting of copies for a player
-/// who has left the game (CR 800.4b, CR 800.4d); `ReplayPlayer` rejects an older recording at such
-/// a concession, or at the step that offered them a copy later (Wildfire Devils).
+/// Version 20 gives a spell the target player its leading "if target player has exactly N life"
+/// names, and checks that life total as the spell resolves (CR 601.2c, CR 608.2c; Hidetsugu's
+/// Second Rite). Earlier formats cast such a spell without a target, and it dealt its damage to
+/// its caster at any life total. `ReplayPlayer` rejects such a recording at the step that casts
+/// the spell, or stops at a prompt while it is being cast. While no player is a legal target
+/// the spell can no longer be cast. A step in which an older recording cast it (Sunforger), was
+/// offered it, or stopped for a player who could cast it is rejected too. Version 20 also
+/// creates the copy of an exiled card that the next instruction casts ("you may copy the exiled
+/// card. If you do, you may cast the copy", Spellbinder, Isochron Scepter), and those of "copy
+/// each card exiled with …" (Arcane Bombardment), in exile (CR 707.12). Earlier formats put
+/// that copy onto the stack first, and left it there if it wasn't cast. `ReplayPlayer` rejects
+/// such a recording at the step that makes the copy, or in which Arcane Bombardment has no card
+/// to copy; one that declines the copy, or never gets there, replays. Version 20 also finishes
+/// a resolution before anyone gets priority when a spell cast during it divides its effect
+/// (CR 608.2g, CR 601.2d), and `ReplayPlayer` rejects an older recording at that division,
+/// unless the cast goes back to the offer it came from (Invoke Calamity). Version 20 also ends
+/// the casting of copies for a player who has left the game (CR 800.4b, CR 800.4d);
+/// `ReplayPlayer` rejects an older recording at such a concession, or at the step that offered
+/// them a copy later (Wildfire Devils).
 pub const REPLAY_FORMAT_VERSION: u32 = TARGET_LIFE_CHECK_FORMAT_VERSION;
 
 /// First format version in which "if target player has exactly N life" targets that player.

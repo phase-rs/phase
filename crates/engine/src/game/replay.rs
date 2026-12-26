@@ -4562,10 +4562,10 @@ mod tests {
         );
     }
 
-    /// The second run of a step, submitted or inside a Resolve All boundary, starts from a copy
-    /// of the state and keeps the stored-face rule of the recording.
+    /// The copy of the state that a second run starts from has the stored-face rule of the
+    /// recording.
     #[test]
-    fn the_second_run_keeps_the_stored_face_rule_of_the_recording() {
+    fn the_second_run_starts_with_the_stored_face_rule_of_the_recording() {
         let db = shared_card_db();
         let mut scenario = GameScenario::new();
         let name = "Hidetsugu's Second Rite";
