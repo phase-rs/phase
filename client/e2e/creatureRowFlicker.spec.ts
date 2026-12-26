@@ -4,8 +4,7 @@
 import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
 
-// A crowded board beside the action rail must settle on one layout. With no input, the rows must not take turns:
-// the room kept for the rail used to follow where the cards were drawn, which that room changes.
+// A crowded board beside the action rail must settle without revisiting a layout it has left.
 function readContract(name: string): Record<string, unknown> {
   const value: unknown = JSON.parse(readFileSync(new URL(`../../fixtures/adapter-contract/${name}`, import.meta.url), "utf8"));
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${name} is not an object`);
@@ -77,7 +76,7 @@ const database = {
   },
 };
 
-/** The extra artifacts are distinct single-copy cards: seven copies of one artifact are not a legal deck. */
+/** Distinct artifact names give the support cards separate slots. */
 const ARTIFACTS = ["sol ring", "arcane signet", "mind stone", "fellwar stone", "thought vessel", "prismatic lens", "commander's sphere"] as const;
 
 function boardObject(id: number, owner: number, kind: "land" | "artifact" | "creature" | "commander",
@@ -119,10 +118,6 @@ function boardState(seats: Seat[]) {
   const hand = Array.from({ length: 5 }, (_, i) => ({ ...boardObject(5000 + i, 0, i % 2 ? "creature" : "land"), zone: "Hand" }));
   return {
     ...nativeDefaults, rng_seed: 1, turn_number: 5, active_player: 0, phase: "PreCombatMain",
-    // Standard seats two: a table with more seats uses a format that admits them.
-    format_config: seats.length > 2
-      ? { ...(nativeDefaults.format_config as object), format: "FreeForAll", min_players: 2, max_players: seats.length, team_based: false }
-      : nativeDefaults.format_config,
     lands_played_this_turn: 0,
     players: seats.map((_, id) => {
       const library: number[] = [];
@@ -181,77 +176,42 @@ function restore(page: Page) {
   return page.getByRole("button", { name: "Restore", exact: true }).dispatchEvent("click");
 }
 
-async function waitForRoom(page: Page, row = creatureRow) {
-  await expect(page.locator(row)).toHaveAttribute("data-rail-padded", "", { timeout: 5000 });
-  // Start after the row's deferred measurements and any entrance motion.
-  await page.waitForTimeout(1000);
-}
+type Trigger =
+  | { kind: "still" | "rail" }
+  | { kind: "added" | "removed" | "draw"; selector: string };
 
-type RailChange = {
-  started: boolean;
-  sawTransition: boolean;
-  departedEarly: boolean;
+type RowGeometry = {
+  paddingLeft: string;
+  paddingRight: string;
+  sizes: [string, number, number][];
 };
 
-/** Move the rail on the same DOM update as the card change. The recorded room is the room after each paint. */
-async function watchRoomRelease(page: Page, row: string, signal: string, when: "added" | "removed" | "flight") {
-  return page.evaluate(({ row, railSelector, signal, when }) => {
+type BoardFrame = {
+  sinceMove: number | null;
+  padded: boolean;
+  railClear: boolean;
+  lines: string;
+  footprintWidths: number[];
+  flightVisible: boolean;
+  drawLanded: boolean;
+  rows: RowGeometry[];
+};
+
+type BoardWatch = { frames: BoardFrame[]; settled: boolean; aimedAtDrawnCard: boolean };
+
+/** Sample after the rendering callbacks, when temporary padding changes made by a measurement are over. */
+function startBoardWatch(page: Page, trigger: Trigger, row = creatureRow) {
+  return page.evaluate(({ trigger, viewer, row, railSelector }) => {
+    const area = document.querySelector<HTMLElement>(viewer);
     const rail = document.querySelector<HTMLElement>(railSelector);
-    const lane = document.querySelector<HTMLElement>(row);
-    if (!rail || !lane || !lane.hasAttribute("data-rail-padded")) throw new Error("The starting row needs rail room");
-    const result: RailChange = { started: false, sawTransition: false, departedEarly: false };
-    const channel = new MessageChannel();
-    let startedAt = 0;
-    let frame = 0;
-    const changed = () => document.querySelector(signal) !== null;
-    const update = () => {
-      if (result.started || changed() !== (when !== "removed")) return;
-      result.started = true;
-      startedAt = performance.now();
-      // Translate the rail clear of the seat without changing its docked layout.
-      rail.style.translate = "200vw 0";
-      frame = requestAnimationFrame(tick);
-    };
-    const tick = () => {
-      channel.port2.postMessage(null);
-      frame = requestAnimationFrame(tick);
-    };
-    channel.port1.onmessage = () => {
-      const transitioning = when === "flight" ? changed() : performance.now() - startedAt < 400;
-      result.sawTransition ||= transitioning;
-      result.departedEarly ||= transitioning && !lane.hasAttribute("data-rail-padded");
-    };
-    const observer = new MutationObserver(update);
-    observer.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-grouped-ids"] });
-    (window as Window & { finishRailWatch?: () => Promise<RailChange> }).finishRailWatch = async () => {
-      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-      observer.disconnect();
-      cancelAnimationFrame(frame);
-      channel.port1.close();
-      channel.port2.close();
-      return result;
-    };
-  }, { row, railSelector, signal, when });
-}
-
-async function expectRoomReleased(page: Page, row: string) {
-  await expect(page.locator(row)).not.toHaveAttribute("data-rail-padded", "", { timeout: 5000 });
-  await expect(page.locator(row)).toBeVisible({ timeout: 5000 });
-  const seen = await page.evaluate(() => (window as Window & { finishRailWatch: () => Promise<RailChange> }).finishRailWatch());
-  expect(seen.started, "the card change triggered the rail move").toBe(true);
-  expect(seen.sawTransition, "at least one paint was sampled during the card change").toBe(true);
-  expect(seen.departedEarly, "the row kept its room while the card change was settling").toBe(false);
-}
-
-test("the creature row does not flip back between line layouts when the rail moves", async ({ page }) => {
-  await loadBoard(page, boardState(BOARD(24)), landscape);
-  await waitForRoom(page);
-
-  const seen = await page.evaluate(async ({ creatureRow, railSelector }) => {
-    const lane = document.querySelector<HTMLElement>(creatureRow)!;
-    const rail = document.querySelector<HTMLElement>(railSelector)!;
+    if (!area || !rail) throw new Error("The board and rail must be mounted");
+    const lane = () => document.querySelector<HTMLElement>(row);
+    const initialLane = lane();
+    if (!initialLane || (trigger.kind !== "still" && !initialLane.hasAttribute("data-rail-padded"))) {
+      throw new Error("The starting row must be present and have rail room before moving the rail");
+    }
     const cardSelector = '[data-permanent-card="1050"]';
-    const signature = () => {
+    const linesIn = (lane: HTMLElement) => {
       const cards = Array.from(lane.querySelectorAll<HTMLElement>("[data-permanent-card]"));
       const lines = new Map<number, string[]>();
       for (const card of cards) {
@@ -268,62 +228,225 @@ test("the creature row does not flip back between line layouts when the rail mov
       }
       return [...lines.values()].map((line) => line.join(",")).join("|");
     };
-    const layouts = [signature()];
-    const unpaddedReads: number[] = [];
-    const rect = Element.prototype.getBoundingClientRect;
-    Element.prototype.getBoundingClientRect = function () {
-      if (this.matches(cardSelector) && lane.contains(this) && !lane.hasAttribute("data-rail-padded")) {
-        unpaddedReads.push((this as HTMLElement).offsetWidth);
-      }
-      return rect.call(this);
-    };
-    const channel = new MessageChannel();
-    try {
+    const roundedBox = ({ x, y, width, height }: DOMRect) => [x, y, width, height].map(Math.round);
+    const frames: BoardFrame[] = [];
+    let movedAt: number | null = null;
+    let flight: HTMLElement | undefined;
+    let aimedAtDrawnCard = false;
+    const moveRail = () => {
+      if (movedAt !== null) return;
+      movedAt = performance.now();
+      // Translate the rail clear of the seat without changing its docked layout.
       rail.style.translate = "200vw 0";
-      const until = performance.now() + 1200;
-      do {
-        await new Promise<void>((resolve) => {
-          channel.port1.onmessage = () => resolve();
-          requestAnimationFrame(() => channel.port2.postMessage(null));
-        });
-        const next = signature();
-        if (next !== layouts[layouts.length - 1]) layouts.push(next);
-      } while (performance.now() < until);
-      return { layouts, firstMeasuredWidth: unpaddedReads[0], settledWidth: lane.querySelector<HTMLElement>(cardSelector)?.offsetWidth };
-    } finally {
-      Element.prototype.getBoundingClientRect = rect;
-      channel.port1.close();
-      channel.port2.close();
+    };
+    const visible = (element: HTMLElement) => {
+      const style = getComputedStyle(element);
+      return style.visibility === "visible" && style.display !== "none" && Number(style.opacity) > 0
+        && element.offsetWidth > 0 && element.offsetHeight > 0;
+    };
+    const update = () => {
+      if ((trigger.kind === "added" || trigger.kind === "removed")
+        && (document.querySelector(trigger.selector) !== null) === (trigger.kind === "added")) moveRail();
+    };
+    const observer = new MutationObserver(update);
+    if (trigger.kind === "added" || trigger.kind === "removed") {
+      observer.observe(area, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-grouped-ids"] });
     }
-  }, { creatureRow, railSelector });
 
-  expect(seen.layouts[0]).toContain("|");
-  expect(seen.layouts[seen.layouts.length - 1], "the wider row chose different line breaks").not.toBe(seen.layouts[0]);
-  expect(new Set(seen.layouts).size, `the row revisited a line layout: ${seen.layouts.join(" -> ")}`).toBe(seen.layouts.length);
-  expect(seen.settledWidth).toBeGreaterThan(0);
-  expect(seen.firstMeasuredWidth, "the rail measured the unpadded fit before painting it").toBe(seen.settledWidth);
+    // The footprint reads a card and every descendant in order. Match that batch in the release
+    // frame so a layout animation or another caller reading the card on its own cannot supply the width.
+    const rect = Element.prototype.getBoundingClientRect;
+    let footprintWidths: number[] = [];
+    let footprint: { descendants: NodeListOf<Element>; index: number; width: number } | undefined;
+    if (trigger.kind === "rail") {
+      Element.prototype.getBoundingClientRect = function (this: Element) {
+        if (footprint && this === footprint.descendants[footprint.index]) {
+          if (++footprint.index === footprint.descendants.length) {
+            footprintWidths.push(footprint.width);
+            footprint = undefined;
+          }
+        } else {
+          footprint = undefined;
+          if (movedAt !== null && this instanceof HTMLElement && this.matches(cardSelector)
+            && this.closest(row) && !this.closest("[data-rail-padded]")) {
+            footprint = { descendants: this.querySelectorAll("*"), index: 0, width: this.offsetWidth };
+          }
+        }
+        return rect.call(this);
+      };
+    }
+
+    const channel = new MessageChannel();
+    const startedAt = performance.now();
+    // Longer than the rail's deferred measure and the seat's delayed fit. Restart on each geometry change.
+    const quietMs = 1100;
+    let quietSince = startedAt;
+    let quietFrames = 0;
+    let previous = "";
+    let request = 0;
+    const done = new Promise<BoardWatch>((resolve) => {
+      const finish = (settled: boolean) => {
+        observer.disconnect();
+        cancelAnimationFrame(request);
+        channel.port1.close();
+        channel.port2.close();
+        if (trigger.kind === "rail") Element.prototype.getBoundingClientRect = rect;
+        resolve({ frames, settled, aimedAtDrawnCard });
+      };
+      const sample = () => {
+        const time = performance.now();
+        const currentLane = lane();
+        let flightVisible = false;
+        let drawLanded = false;
+        if (trigger.kind === "draw") {
+          const visibleFlights = Array.from(document.querySelectorAll<HTMLElement>("[data-hand-draw-flight]")).filter(visible);
+          // This turn draws the only card in the library. Follow one visible projection through its
+          // handoff, and confirm its live aim against the exact card's veiled destination.
+          if (!flight && visibleFlights.length === 1) {
+            [flight] = visibleFlights;
+            moveRail();
+          }
+          flightVisible = flight !== undefined && visibleFlights.includes(flight);
+          const target = document.querySelector<HTMLElement>(trigger.selector);
+          if (flightVisible && target && !visible(target)) {
+            const aim = flight?.getAttribute("data-draw-aim");
+            if (aim) {
+              const [x, y, width, height] = aim.split(",").map(Number);
+              const box = rect.call(target);
+              aimedAtDrawnCard ||= box.width > 0 && box.height > 0
+                && Math.abs(x + width / 2 - (box.left + box.width / 2)) < 8
+                && Math.abs(y + height / 2 - (box.top + box.height / 2)) < 8;
+            }
+          }
+          drawLanded = aimedAtDrawnCard && target !== null && visible(target);
+        }
+        const padded = currentLane?.hasAttribute("data-rail-padded") ?? false;
+        const railBox = rect.call(rail);
+        const areaBox = rect.call(area);
+        const railClear = railBox.width > 0 && railBox.left >= areaBox.right;
+        const geometry = Array.from(area.querySelectorAll<HTMLElement>("[data-rail-yield]"), (row) => {
+          const cards = Array.from(row.querySelectorAll<HTMLElement>("[data-permanent-card]"));
+          const sizes = cards.map((card): [string, number, number] =>
+            [card.dataset.groupedIds ?? card.dataset.permanentCard!, card.offsetWidth, card.offsetHeight]).sort();
+          const { paddingLeft, paddingRight } = row.style;
+          return {
+            row: { paddingLeft, paddingRight, sizes },
+            boxes: [row, ...cards].map((element) => roundedBox(rect.call(element))),
+            scroll: [row.scrollTop, row.scrollHeight],
+          };
+        });
+        const lines = currentLane && trigger.kind === "rail" ? linesIn(currentLane) : "";
+        frames.push({
+          sinceMove: movedAt === null ? null : time - movedAt, padded, railClear, lines, footprintWidths,
+          flightVisible, drawLanded, rows: geometry.map(({ row }) => row),
+        });
+        footprintWidths = [];
+        footprint = undefined;
+        const picture = JSON.stringify([geometry, roundedBox(railBox), padded, lines]);
+        const released = trigger.kind === "still" || (movedAt !== null && railClear && !padded
+          && (trigger.kind !== "draw" || (drawLanded && !flightVisible)));
+        if (picture !== previous || !currentLane?.offsetWidth || !released) {
+          quietSince = time;
+          quietFrames = 0;
+        } else {
+          quietFrames++;
+        }
+        previous = picture;
+        if (quietFrames >= 8 && time - quietSince >= quietMs) finish(true);
+        else if (time - startedAt >= 12_000) finish(false);
+        else queueFrame();
+      };
+      const queueFrame = () => {
+        request = requestAnimationFrame(() => channel.port2.postMessage(null));
+      };
+      channel.port1.onmessage = sample;
+      sample();
+      if (trigger.kind === "rail") moveRail();
+    });
+    Object.assign(window, { boardWatch: done });
+  }, { viewer, row, railSelector, trigger });
+}
+
+async function finishBoardWatch(page: Page) {
+  const seen = await page.evaluate(() => (window as unknown as { boardWatch: Promise<BoardWatch> }).boardWatch);
+  expect(seen.settled, "the board reached its expected end state and stayed still").toBe(true);
+  return seen;
+}
+
+async function stableBoard(page: Page, row = creatureRow) {
+  await startBoardWatch(page, { kind: "still" }, row);
+  return (await finishBoardWatch(page)).frames.at(-1)!;
+}
+
+async function waitForRoom(page: Page, row = creatureRow) {
+  await expect(page.locator(row)).toHaveAttribute("data-rail-padded", "", { timeout: 5000 });
+  const before = await stableBoard(page, row);
+  expect(before.padded, "the starting row still reserves rail room after settling").toBe(true);
+  return before;
+}
+
+async function expectRoomReleased(page: Page, kind: "restore" | "draw") {
+  const { frames, aimedAtDrawnCard } = await finishBoardWatch(page);
+  const moved = frames.filter((frame) => frame.sinceMove !== null);
+  expect(moved.length, "the card change triggered the rail move").toBeGreaterThan(0);
+  const landing = moved.findIndex((frame) => frame.drawLanded);
+  if (kind === "draw") {
+    expect(aimedAtDrawnCard, "the visible projection aimed at the drawn card's hand slot").toBe(true);
+    expect(moved.some((frame) => frame.flightVisible), "the drawn card was painted in flight").toBe(true);
+    expect(landing, "the drawn card became visible in hand after its flight").toBeGreaterThan(0);
+  }
+  // The restored row must keep its room during the debounce for the new contents.
+  const inTransition = kind === "draw" ? moved.slice(0, landing) : moved.filter(({ sinceMove }) => sinceMove! < 400);
+  expect(inTransition.length, "frames were painted before the row could release its room").toBeGreaterThan(0);
+  expect(inTransition.filter(({ padded }) => !padded).map(({ sinceMove }) => Math.round(sinceMove!)),
+    "the row released room during the card change, at these times in ms").toEqual([]);
+  const released = moved.findIndex(({ padded }) => !padded);
+  expect(released, "the row released its room").toBeGreaterThanOrEqual(0);
+  expect(moved[released]?.railClear, "the rail was clear when the row released its room").toBe(true);
+  expect(moved.slice(released).some(({ padded, railClear }) => padded || !railClear),
+    "the row stayed unpadded with the rail clear through settling").toBe(false);
+}
+
+test("the creature row does not flip back between line layouts when the rail moves", async ({ page }) => {
+  await loadBoard(page, boardState(BOARD(24)), landscape);
+  await waitForRoom(page);
+  await startBoardWatch(page, { kind: "rail" });
+  const { frames } = await finishBoardWatch(page);
+  const release = frames.findIndex(({ padded }) => !padded);
+  expect(release, "the creature row released its room").toBeGreaterThan(0);
+  expect(frames[release]?.railClear, "the rail was clear when the row released its room").toBe(true);
+  expect(frames.slice(release).every(({ padded, railClear }) => !padded && railClear),
+    "the row stayed unpadded with the rail clear through settling").toBe(true);
+  const layouts = frames.map(({ lines }) => lines).filter((lines, index, all) => index === 0 || lines !== all[index - 1]);
+  expect(layouts[0]).toContain("|");
+  expect(layouts.at(-1), "the wider row chose different line breaks").not.toBe(layouts[0]);
+  expect(new Set(layouts).size, `the row revisited a line layout: ${layouts.join(" -> ")}`).toBe(layouts.length);
+  const last = frames.at(-1)!;
+  const settledWidth = last.rows.flatMap(({ sizes }) => sizes).find(([id]) => id === "1050")?.[1];
+  expect(settledWidth, "the settled creature has a measurable width").toBeGreaterThan(0);
+  expect(frames[release]?.footprintWidths[0], "the release measurement used the settled unpadded fit").toBe(settledWidth);
 });
 
-test("an arriving creature keeps the row beside the rail until the board settles", async ({ page }) => {
+test("restoring one more creature keeps the row beside the rail until the board settles", async ({ page }) => {
   await loadBoard(page, boardState(BOARD(24)), landscape);
   await prepareRestore(page, boardState(BOARD(25)));
   await waitForRoom(page);
   await expect(page.locator(creature(1074))).toHaveCount(0);
-  await watchRoomRelease(page, creatureRow, creature(1074), "added");
+  await startBoardWatch(page, { kind: "added", selector: creature(1074) });
   await restore(page);
   await expect(page.locator(creature(1074))).toBeVisible({ timeout: 5000 });
-  await expectRoomReleased(page, creatureRow);
+  await expectRoomReleased(page, "restore");
 });
 
-test("a leaving creature keeps the row beside the rail until the board settles", async ({ page }) => {
+test("restoring one fewer creature keeps the row beside the rail until the board settles", async ({ page }) => {
   await loadBoard(page, boardState(BOARD(25)), landscape);
   await prepareRestore(page, boardState(BOARD(24)));
   await waitForRoom(page);
   await expect(page.locator(creature(1074))).toBeVisible({ timeout: 5000 });
-  await watchRoomRelease(page, creatureRow, creature(1074), "removed");
+  await startBoardWatch(page, { kind: "removed", selector: creature(1074) });
   await restore(page);
   await expect(page.locator(creature(1074))).toHaveCount(0, { timeout: 5000 });
-  await expectRoomReleased(page, creatureRow);
+  await expectRoomReleased(page, "restore");
 });
 
 function landState(played: boolean) {
@@ -339,7 +462,7 @@ function landState(played: boolean) {
   return state;
 }
 
-test("a played land joining a pile keeps the row beside the rail until the board settles", async ({ page }) => {
+test("restoring a land into an existing pile keeps the row beside the rail until the board settles", async ({ page }) => {
   const lands = `${viewer} [data-debug-label="Lands"]`;
   const pile = `${lands} [data-grouped-ids~="1000"]`;
   const played = `${pile}[data-grouped-ids~="5000"]`;
@@ -361,11 +484,12 @@ test("a played land joining a pile keeps the row beside the rail until the board
   await prepareRestore(page, landState(true));
   await waitForRoom(page, row);
   const face = await page.locator(pile).getAttribute("data-permanent-card");
-  await watchRoomRelease(page, row, played, "added");
+  await expect(page.locator(played)).toHaveCount(0);
+  await startBoardWatch(page, { kind: "added", selector: played }, row);
   await restore(page);
   await expect(page.locator(played)).toBeVisible({ timeout: 5000 });
   await expect(page.locator(played)).toHaveAttribute("data-permanent-card", face!, { timeout: 5000 });
-  await expectRoomReleased(page, row);
+  await expectRoomReleased(page, "restore");
 });
 
 test("a card filling the hand keeps the row beside the rail until the draw lands", async ({ page }) => {
@@ -375,47 +499,60 @@ test("a card filling the hand keeps the row beside the rail until the draw lands
   state.players[0].library = [5010];
   await loadBoard(page, state, landscape, { cardAnimationStyle: "classic" });
   await waitForRoom(page);
-  const flight = "[data-hand-draw-flight]";
   const drawn = '[data-draw-hand="0"] [data-draw-hand-card="5010"]';
+  await expect(page.locator("[data-hand-draw-flight]")).toHaveCount(0);
   await expect(page.locator(drawn)).toHaveCount(0);
-  await watchRoomRelease(page, creatureRow, flight, "flight");
+  await startBoardWatch(page, { kind: "draw", selector: drawn });
   const draw = page.getByRole("button", { name: "Go to Draw", exact: true });
   await draw.click();
   await expect(page.locator(drawn)).toBeVisible({ timeout: 5000 });
-  await expectRoomReleased(page, creatureRow);
+  await expectRoomReleased(page, "draw");
 });
 
-function rowGeometry(page: Page) {
-  return page.locator(`${viewer} [data-rail-yield]`).evaluateAll((rows) => rows.map((row) => {
-    const { paddingLeft, paddingRight } = (row as HTMLElement).style;
-    const sizes = Array.from(row.querySelectorAll<HTMLElement>("[data-permanent-card]"), (card) =>
-      [card.dataset.permanentCard, card.offsetWidth, card.offsetHeight] as const).sort();
-    return { paddingLeft, paddingRight, sizes };
-  }));
+async function expectCreatures(page: Page, seats: Seat[]) {
+  for (const [seat, { creatures, tokens }] of seats.entries()) {
+    const lane = page.getByTestId(`player-area-${seat}`).locator(':is([data-debug-label="Creatures"], [data-creature-row])');
+    const cards = lane.locator("[data-permanent-card], [data-grouped-ids]");
+    const expected = [
+      ...Array.from({ length: creatures }, (_, index) => String(1050 + seat * 100 + index)),
+      ...Array.from({ length: tokens }, (_, index) => String(3000 + seat * 100 + index)),
+    ].sort();
+    await expect.poll(() => cards.evaluateAll((faces) => Array.from(new Set(faces.flatMap((face) =>
+      (face.getAttribute("data-grouped-ids") ?? face.getAttribute("data-permanent-card") ?? "").split(/\s+/).filter(Boolean),
+    ))).sort()), { timeout: 5000, message: `seat ${seat} shows exactly the expected creatures` }).toEqual(expected);
+  }
 }
 
-test("creatures leaving a padded row leave the same card sizes and rail room as a fresh load", async ({ page }) => {
+test("restoring a smaller board gives it the same card sizes and rail room as a fresh load", async ({ page }) => {
+  test.setTimeout(55_000);
   const remaining = boardState(BOARD(2));
   await loadBoard(page, boardState(BOARD(24)), landscape);
   await prepareRestore(page, remaining);
-  await waitForRoom(page);
-  await expect(page.locator(creature(1073))).toBeVisible({ timeout: 5000 });
+  const crowded = (await waitForRoom(page)).rows;
+  await expectCreatures(page, BOARD(24));
   await restore(page);
-  await expect(page.locator(creature(1073))).toHaveCount(0, { timeout: 5000 });
-  await expect(page.locator(creature(1051))).toBeVisible({ timeout: 5000 });
-  await page.waitForTimeout(3000);
-  const settled = await rowGeometry(page);
+  await expectCreatures(page, BOARD(2));
+  const settled = (await stableBoard(page)).rows;
+  await expectCreatures(page, BOARD(2));
+
+  const room = (rows: RowGeometry[]) => rows.map(({ paddingLeft, paddingRight }) => [paddingLeft, paddingRight]);
+  const sizes = (rows: RowGeometry[]) => rows.map((row) => row.sizes);
+  const survivingBear = (rows: RowGeometry[]) => rows.flatMap((row) => row.sizes).find(([id]) => id === "1050");
+  const before = survivingBear(crowded);
+  const after = survivingBear(settled);
+  expect(before?.[1], "the same creature had a measurable size on the crowded board").toBeGreaterThan(0);
+  expect(after?.[1], "the same creature has a measurable size on the smaller board").toBeGreaterThan(0);
+  expect({ room: room(settled), bear: after }, "rail room or the surviving creature's size changed")
+    .not.toEqual({ room: room(crowded), bear: before });
 
   const fresh = await page.context().newPage();
   try {
     await loadBoard(fresh, remaining, landscape);
-    await expect(fresh.locator(creature(1051))).toBeVisible({ timeout: 5000 });
-    await fresh.waitForTimeout(3000);
-    const expected = await rowGeometry(fresh);
-    const room = (rows: typeof expected) => rows.map(({ paddingLeft, paddingRight }) => [paddingLeft, paddingRight]);
+    await expectCreatures(fresh, BOARD(2));
+    const expected = (await stableBoard(fresh)).rows;
+    await expectCreatures(fresh, BOARD(2));
     expect.soft(room(settled), "rail room after creatures leave matches a fresh load").toEqual(room(expected));
-    expect(settled.map((row) => row.sizes), "card sizes after creatures leave match a fresh load")
-      .toEqual(expected.map((row) => row.sizes));
+    expect(sizes(settled), "card sizes after creatures leave match a fresh load").toEqual(sizes(expected));
   } finally {
     await fresh.close();
   }
