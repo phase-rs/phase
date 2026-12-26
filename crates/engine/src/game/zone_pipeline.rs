@@ -10502,8 +10502,9 @@ impl IndividuallyNamedCards {
         ids.extend(
             state
                 .counter_added_this_turn
+                .entries()
                 .iter()
-                .map(|record| record.object_id),
+                .map(|entry| entry.record.object_id),
         );
         ids.extend(state.object_counter_placement_count_this_turn.keys());
         ids.extend(
