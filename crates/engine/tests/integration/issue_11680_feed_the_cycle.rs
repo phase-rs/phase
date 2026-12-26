@@ -2824,13 +2824,38 @@ fn held_cantor_excluded_from_auto_tap_and_bulk_mana_siblings() {
 /// Verbatim Oracle text (Scryfall, `{R}` Instant).
 const SONIC_SEIZURE: &str = "As an additional cost to cast this spell, discard a card at random.\nSonic Seizure deals 3 damage to any target.";
 
-/// The emblem Wrenn and Six's −7 creates, verbatim. The scenario has no
-/// command-zone emblem helper, so an enchantment carries the same static.
-const WRENN_AND_SIX_EMBLEM: &str = "Instant and sorcery cards in your graveyard have retrace.";
+/// Adds printed Wrenn and Six to `scenario` at loyalty 7 (`add_real_card` would
+/// enter it at its printed 3), builds, and activates its −7, so P0 has the
+/// emblem "Instant and sorcery cards in your graveyard have retrace."
+fn build_with_wrenn_and_six_emblem(mut scenario: GameScenario) -> GameRunner {
+    let wrenn_text = crate::support::shared_card_db()
+        .expect("integration fixture")
+        .get_face_by_name("Wrenn and Six")
+        .and_then(|face| face.oracle_text.as_deref())
+        .expect("Wrenn and Six's Oracle text");
+    let wrenn = scenario
+        .add_planeswalker_from_oracle(P0, "Wrenn and Six", "Wrenn", 7, wrenn_text)
+        .id();
+    let mut runner = scenario.build();
+    let ultimate = runner.state().objects[&wrenn]
+        .abilities
+        .iter()
+        .position(|ability| matches!(ability.cost, Some(AbilityCost::Loyalty { amount: -7 })))
+        .expect("Wrenn and Six's emblem ability");
+    runner.activate(wrenn, ultimate).resolve();
+    assert!(
+        runner.state().command_zone.iter().any(|id| {
+            let object = &runner.state().objects[id];
+            object.is_emblem && object.controller == P0
+        }),
+        "the −7 gives P0 the retrace emblem"
+    );
+    runner
+}
 
 /// P0 with Sonic Seizure in `seizure_zone`, `hand` (each a land when `true`)
-/// in hand, and one Mountain. With `retrace` the emblem's static is in play;
-/// with `omniscience`, Omniscience is.
+/// in hand, and one Mountain. With `retrace` P0 has Wrenn and Six's emblem;
+/// with `omniscience`, Omniscience is in play.
 fn sonic_seizure_board(
     seizure_zone: Zone,
     hand: &[bool],
@@ -2839,9 +2864,6 @@ fn sonic_seizure_board(
 ) -> (GameRunner, ObjectId, Vec<ObjectId>, ObjectId) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    if retrace {
-        scenario.add_enchantment_from_oracle(P0, "Wrenn and Six Emblem", WRENN_AND_SIX_EMBLEM);
-    }
     if omniscience {
         scenario.add_enchantment_from_oracle(P0, "Omniscience", OMNISCIENCE);
     }
@@ -2878,7 +2900,12 @@ fn sonic_seizure_board(
             }
         })
         .collect();
-    (scenario.build(), seizure, hand, mountain)
+    let runner = if retrace {
+        build_with_wrenn_and_six_emblem(scenario)
+    } else {
+        scenario.build()
+    };
+    (runner, seizure, hand, mountain)
 }
 
 fn offers_cast(runner: &GameRunner, spell: ObjectId) -> bool {
@@ -3298,7 +3325,6 @@ fn retraced_nostalgic_dreams_board(
 ) -> (GameRunner, ObjectId, ObjectId, Vec<ObjectId>) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    scenario.add_enchantment_from_oracle(P0, "Wrenn and Six Emblem", WRENN_AND_SIX_EMBLEM);
     let spell = scenario
         .add_spell_to_graveyard(P0, "Nostalgic Dreams", false)
         .from_oracle_text(NOSTALGIC_DREAMS)
@@ -3315,7 +3341,12 @@ fn retraced_nostalgic_dreams_board(
         .map(|_| counterspell_in_hand(&mut scenario))
         .collect();
     scenario.with_mana_pool(P0, mana(&[(ManaType::Green, 2)]));
-    (scenario.build(), spell, swamp, spells)
+    (
+        build_with_wrenn_and_six_emblem(scenario),
+        spell,
+        swamp,
+        spells,
+    )
 }
 
 /// Declare each target slot's first not-yet-chosen legal target.
@@ -3509,16 +3540,6 @@ fn retraced_nostalgic_dreams_offers_ai_discards_that_spare_the_land() {
 fn retraced_nostalgic_dreams_offers_twelve_rats_behind_the_swamp() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    let db = crate::support::shared_card_db().expect("integration fixture");
-    let wrenn_text = db
-        .get_face_by_name("Wrenn and Six")
-        .and_then(|face| face.oracle_text.as_deref())
-        .expect("Wrenn and Six's Oracle text");
-    // Wrenn and Six's printed text at loyalty 7, so its −7 is activatable now
-    // (`add_real_card` would enter it at its printed 3).
-    let wrenn = scenario
-        .add_planeswalker_from_oracle(P0, "Wrenn and Six", "Wrenn", 7, wrenn_text)
-        .id();
     let spell = real_card(&mut scenario, P0, "Nostalgic Dreams", Zone::Graveyard);
     for _ in 0..12 {
         real_card(&mut scenario, P0, "Forest", Zone::Graveyard);
@@ -3528,20 +3549,7 @@ fn retraced_nostalgic_dreams_offers_twelve_rats_behind_the_swamp() {
         .map(|_| real_card(&mut scenario, P0, "Rat Colony", Zone::Hand))
         .collect();
     scenario.with_mana_pool(P0, mana(&[(ManaType::Green, 2)]));
-    let mut runner = scenario.build();
-    let ultimate = runner.state().objects[&wrenn]
-        .abilities
-        .iter()
-        .position(|ability| matches!(ability.cost, Some(AbilityCost::Loyalty { amount: -7 })))
-        .expect("Wrenn and Six's emblem ability");
-    runner.activate(wrenn, ultimate).resolve();
-    assert!(
-        runner.state().command_zone.iter().any(|id| {
-            let object = &runner.state().objects[id];
-            object.is_emblem && object.controller == P0
-        }),
-        "the −7 gives P0 the retrace emblem"
-    );
+    let mut runner = build_with_wrenn_and_six_emblem(scenario);
     start_cast(&mut runner, spell);
     runner
         .act(GameAction::ChooseX { value: 12 })
@@ -3585,7 +3593,6 @@ fn retraced_nostalgic_dreams_offers_twelve_rats_behind_the_swamp() {
 fn retraced_devastating_dreams_discards_x_at_random_beside_retrace() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    scenario.add_enchantment_from_oracle(P0, "Wrenn and Six Emblem", WRENN_AND_SIX_EMBLEM);
     let spell = scenario
         .add_spell_to_graveyard(P0, "Devastating Dreams", false)
         .from_oracle_text(DEVASTATING_DREAMS)
@@ -3600,7 +3607,7 @@ fn retraced_devastating_dreams_discards_x_at_random_beside_retrace() {
         counterspell_in_hand(&mut scenario),
     ];
     scenario.with_mana_pool(P0, mana(&[(ManaType::Red, 2)]));
-    let mut runner = scenario.build();
+    let mut runner = build_with_wrenn_and_six_emblem(scenario);
     assert!(offers_cast(&runner, spell), "X=0 to 2 is payable");
     start_cast(&mut runner, spell);
     assert_eq!(announced_x_max(&runner), 2, "retrace keeps the Swamp");
@@ -3725,7 +3732,6 @@ fn escaped_gorex_exiles_a_spare_creature_card_for_its_discount() {
 fn retraced_living_destiny_reveals_the_land_retrace_then_discards() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    scenario.add_enchantment_from_oracle(P0, "Wrenn and Six Emblem", WRENN_AND_SIX_EMBLEM);
     let spell = scenario
         .add_spell_to_graveyard(P0, "Living Destiny", true)
         .from_oracle_text(LIVING_DESTINY)
@@ -3746,7 +3752,7 @@ fn retraced_living_destiny_reveals_the_land_retrace_then_discards() {
         })
         .id();
     scenario.with_mana_pool(P0, mana(&[(ManaType::Green, 1), (ManaType::Colorless, 3)]));
-    let mut runner = scenario.build();
+    let mut runner = build_with_wrenn_and_six_emblem(scenario);
     start_cast(&mut runner, spell);
     assert!(
         matches!(
@@ -4095,11 +4101,33 @@ fn pay_printed_then_escape_exile(
     (prompts, replacements)
 }
 
+/// CR 400.7j + CR 608.2k: the committed `spell`'s singular cost reference names
+/// `card` as its printed payment left it in exile.
+fn assert_printed_reference_in_exile(runner: &GameRunner, spell: ObjectId, card: ObjectId) {
+    let state = runner.state();
+    let snapshot = state
+        .stack
+        .iter()
+        .filter(|entry| entry.source_id == spell)
+        .find_map(|entry| entry.ability()?.cost_paid_object.as_ref())
+        .expect("the committed spell carries its cost reference");
+    assert_eq!(state.objects[&card].zone, Zone::Exile);
+    assert_eq!(
+        (
+            snapshot.object_id,
+            snapshot.cost_origin,
+            snapshot.live_object_id(state)
+        ),
+        (card, AdditionalCostOrigin::Printed, Some(card))
+    );
+}
+
 /// Corpse Lunge with Craw Wurm, Grizzly Bears and two Swamps in P0's graveyard
 /// and Colossal Dreadmaw on P1's battlefield; escaped through Underworld Breach
 /// when `escape`, else cast from hand. The printed exile takes `printed`, escape
 /// the other creature and the Swamps; competing exile replacements pause each
-/// exile when `pause`. Returns Dreadmaw's damage and zone.
+/// exile when `pause`. Checks the committed spell's reference names `printed`
+/// in exile, and returns Dreadmaw's damage and zone.
 fn corpse_lunge_at_dreadmaw(escape: bool, printed_takes_wurm: bool, pause: bool) -> (u32, Zone) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
@@ -4173,6 +4201,7 @@ fn corpse_lunge_at_dreadmaw(escape: bool, printed_takes_wurm: bool, pause: bool)
         "replacement choices {replacements}"
     );
     assert_cast_committed(&runner, lunge);
+    assert_printed_reference_in_exile(&runner, lunge, printed);
     drain_stack_with_replacements(&mut runner);
     let dreadmaw = &runner.state().objects[&dreadmaw];
     (dreadmaw.damage_marked(Reader::Outside), dreadmaw.zone)
@@ -4210,7 +4239,8 @@ fn escaped_corpse_lunge_reads_the_printed_exile_grizzly_bears() {
 /// Escaped Corpse Explosion through Underworld Breach, with Colossal Dreadmaw
 /// exiled for its printed cost, three Swamps for escape and P1's Griselbrand on
 /// the battlefield; competing exile replacements pause each exile when `pause`.
-/// Returns Griselbrand's marked damage.
+/// Checks the committed spell's reference names Dreadmaw in exile, and returns
+/// Griselbrand's marked damage.
 fn escaped_corpse_explosion_damage(pause: bool) -> u32 {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
@@ -4236,13 +4266,15 @@ fn escaped_corpse_explosion_damage(pause: bool) -> u32 {
         "replacement choices {replacements}"
     );
     assert_cast_committed(&runner, explosion);
+    assert_printed_reference_in_exile(&runner, explosion, dreadmaw);
     drain_stack_with_replacements(&mut runner);
     runner.state().objects[&griselbrand].damage_marked(Reader::Outside)
 }
 
 /// CR 608.2k + CR 400.7j: escaped Corpse Explosion deals damage equal to the
 /// power of the card its printed cost exiled (Colossal Dreadmaw, 6), not
-/// escape's cards, also when replacement choices pause the exile (CR 616.1).
+/// escape's cards, also when replacement choices pause the exile (CR 616.1),
+/// and its reference names Dreadmaw in exile right after payment.
 #[test]
 fn escaped_corpse_explosion_deals_the_printed_exile_power() {
     for pause in [false, true] {

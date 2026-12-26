@@ -21348,9 +21348,10 @@ fn finalize_cast_with_phyrexian_choices_inner(
             &payment.object_ids,
             "deferred exile selection must be live after commit validation",
         );
-        if let Some(mut snapshot) = cost_paid_snapshots.first().cloned() {
-            snapshot.cost_origin = payment.origin;
-            pending.ability.set_cost_paid_object_recursive(snapshot);
+        // CR 400.7j + CR 608.2k: bind and settle under this payment's own origin.
+        pending.object_cost_origin = payment.origin;
+        if let Some(snapshot) = cost_paid_snapshots.first() {
+            bind_paid_cost_object(&mut pending, snapshot.clone());
         }
         pending
             .ability
