@@ -986,6 +986,7 @@ pub(crate) fn apply_damage_after_replacement(
     let ProposedEvent::Damage {
         target: ref t,
         amount: actual_amount,
+        ref source_name,
         ..
     } = event
     else {
@@ -1253,6 +1254,7 @@ pub(crate) fn apply_damage_after_replacement(
                     DamageDealer::new(
                         ctx.source_id,
                         ctx.source_incarnation,
+                        source_name.as_deref(),
                         ctx.controller,
                         actual_amount,
                     ),
@@ -3144,6 +3146,7 @@ fn stash_remaining_damage_chain(
     remaining: impl IntoIterator<Item = (TargetRef, u32)>,
     dealt_before_pause: &[RecordedDamageDealt],
 ) {
+    crate::game::game_record::keep_first_name(state, damage_source_id);
     if ability.sub_ability.is_none() && crate::game::effects::is_damage_continuation_node(ability) {
         if let Some(owner) = current_damage_delivery_owner() {
             fold_snapshots_into_stack_awaiting_delivery(state, owner, dealt_before_pause);
@@ -3179,6 +3182,7 @@ fn park_recipients_behind_paused_rider(
     let nodes: Vec<ResolvedAbility> = remaining
         .into_iter()
         .filter_map(|(damage_source_id, target, amount)| {
+            crate::game::game_record::keep_first_name(state, damage_source_id);
             remaining_damage_chain(
                 state,
                 ability,
@@ -7447,6 +7451,7 @@ fn stash_remaining_distribution(
             );
         }
         RemainingDamageSplice::BeforeContinuation => {
+            crate::game::game_record::keep_first_name(state, damage_source_id);
             if ability.sub_ability.is_none()
                 && crate::game::effects::is_damage_continuation_node(ability)
             {

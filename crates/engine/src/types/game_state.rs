@@ -88121,7 +88121,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
     fn redacting_a_loss_dealer_covers_both_stored_copies() {
         use crate::types::game_record::DamageDealer;
 
-        let dealer = DamageDealer::new(ObjectId(7), Some(3), PlayerId(0), 2)
+        let dealer = DamageDealer::new(ObjectId(7), Some(3), Some("Shock"), PlayerId(0), 2)
             .expect("reach guard: a source with an incarnation");
         let mut parked = pending_life_gain_replacement(UnrepresentablePolicy::IgnoreImpossible);
         parked.proposed = ProposedEvent::LifeLoss {

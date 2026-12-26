@@ -14,8 +14,8 @@ use crate::types::display_only::DisplayOnly;
 use crate::types::events::LossReason;
 use crate::types::game_record::{
     BlowCause, DamageCount, DamageDealer, DamageTally, DepartedPlayer, FinalBlow, FinishedGame,
-    GameDeparture, GameRecord, GameStanding, LethalCommander, LossNote, LossNotes, LossTotal,
-    NotedSource, SeenCommanderHit, ShownCard, SourceLooks, TopCard, TotalBefore,
+    FirstName, GameDeparture, GameRecord, GameStanding, LethalCommander, LossNote, LossNotes,
+    LossTotal, NotedSource, SeenCommanderHit, ShownCard, TopCard, TotalBefore,
 };
 use crate::types::game_state::{
     DamageRecord, GameState, TriggerSourceContext, WaitingFor, ZoneChangeRecord,
@@ -76,16 +76,6 @@ pub(super) fn record_departure(
         players,
     };
     update(state, |record| record.departures.push(departure));
-    // A concession can come at any choice, and a loss can be applied while one is open.
-    let conceded = losses
-        .values()
-        .any(|reasons| reasons.contains(&LossReason::Conceded));
-    if conceded || super::sba::mid_resolution_entry_pauses_sba(state) {
-        if let Some(mut kept) = std::mem::take(&mut state.loss_notes).into_inner() {
-            Arc::make_mut(&mut kept).sources = SourceLooks::MayHaveChanged;
-            state.loss_notes = DisplayOnly::new(Some(kept));
-        }
-    }
 }
 
 /// The one card that makes `leaver` go out, or the teammate they leave with.
@@ -259,19 +249,10 @@ fn note_loss(
         LossTotal::Commander { .. } => BlowCause::CommanderDamage,
         LossTotal::Life(_) | LossTotal::Poison(_) => BlowCause::Damage,
     };
-    // No player leaving changes the name of a spell that is resolving.
-    let looks_as_dealt = |source: ObjectIncarnationRef| {
-        kept.sources == SourceLooks::AsDealt
-            || state.objects.get(&source.object_id).is_some_and(|object| {
-                object.incarnation == source.incarnation && object.zone == Zone::Stack
-            })
-    };
     let by = dealer.map_or(NotedSource::SeveralOrUnknown, |dealer| NotedSource::Alone {
         source: dealer.source,
         controller: dealer.controller,
-        card: card_shown_by(state, dealer.source)
-            .filter(|_| looks_as_dealt(dealer.source))
-            .map(Arc::new),
+        card: card_shown_by(state, &dealer).map(Arc::new),
         cause,
         amount: dealer.damage,
         taken_by: Some(player),
@@ -329,8 +310,32 @@ pub(super) fn forget_loss_notes(state: &mut GameState) {
     }
 }
 
-/// `source` as every player sees it now, or as it was when it left.
-fn card_shown_by(state: &GameState, source: ObjectIncarnationRef) -> Option<ShownCard> {
+/// Keeps the name of `source` while the rest of its damage waits on a choice.
+pub(super) fn keep_first_name(state: &mut GameState, source: ObjectId) {
+    let Some(first) = state.objects.get(&source).map(|object| FirstName {
+        source: ObjectIncarnationRef::of(source, object.incarnation),
+        name: object.name.clone(),
+    }) else {
+        return;
+    };
+    let Some(mut kept) = std::mem::take(&mut state.loss_notes).into_inner() else {
+        return;
+    };
+    if !kept
+        .first_names
+        .iter()
+        .any(|known| known.source == first.source)
+    {
+        Arc::make_mut(&mut kept).first_names.push(first);
+    }
+    state.loss_notes = DisplayOnly::new(Some(kept));
+}
+
+/// The source of the damage as every player sees it now, or as it was when it left. `None` if it
+/// no longer has the name it dealt the damage under: while the rest of the damage waits on a
+/// choice, a copy effect can end (CR 510.2 + CR 800.4a).
+fn card_shown_by(state: &GameState, dealer: &DamageDealer) -> Option<ShownCard> {
+    let source = dealer.source;
     let live = state
         .objects
         .get(&source.object_id)
@@ -341,6 +346,17 @@ fn card_shown_by(state: &GameState, source: ObjectIncarnationRef) -> Option<Show
         None => filter::exit_lki_for_incarnation(state, source.object_id, source.incarnation)
             .map_or("", |lki| lki.name.as_str()),
     };
+    let first_name = state.loss_notes.get().as_ref().and_then(|kept| {
+        kept.first_names
+            .iter()
+            .find(|first| first.source == source)
+            .map(|first| first.name.as_str())
+    });
+    if !name.is_empty()
+        && (dealer.name.as_deref() != Some(name) || first_name.is_some_and(|first| first != name))
+    {
+        return None;
+    }
     let public = public_source(state, source)?;
     shown_name(state, name, &public).map(|name| shown_card(name, &public))
 }
