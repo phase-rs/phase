@@ -12299,7 +12299,7 @@ pub(crate) fn apply_face_down_entry_profile(
         original.toughness = obj
             .copiable_base_toughness(Reader::Bookkeeping)
             .or(original.toughness);
-        obj.stashed_perpetual_base_pt = obj.perpetual_base_pt;
+        obj.set_stored_perpetual_base(obj.shown_perpetual_base());
         crate::game::morph::apply_face_down_creature_characteristics(obj, profile);
         // CR 708.2a: this object is now face down. `apply_face_down_creature_characteristics`
         // already raises the flag, but re-assert it here so the single authority is

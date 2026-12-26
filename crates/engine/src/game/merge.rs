@@ -2131,66 +2131,6 @@ mod tests {
         );
     }
 
-    // CR 730.2a + CR 708.2: a boosted card buried face down in a pile adds nothing to
-    // the pile when a setter such as Diminish makes it 1/1. The card has its bonus
-    // again once the pile leaves the battlefield (CR 708.9).
-    #[test]
-    fn a_buried_face_down_card_keeps_its_perpetual_bonus_out_of_the_pile() {
-        use crate::types::ability::{ContinuousModification, Duration, PerpetualModification};
-
-        let mut state = GameState::new_two_player(42);
-        let player = PlayerId(0);
-        let survivor = make_creature(&mut state, 1, player, "Battering Craghorn", 3, 1);
-        let mut events = Vec::new();
-        state
-            .objects
-            .get_mut(&survivor)
-            .unwrap()
-            .apply_perpetual_modification(
-                &PerpetualModification::ModifyPowerToughness {
-                    power: QuantityExpr::Fixed { value: 2 },
-                    toughness: QuantityExpr::Fixed { value: 2 },
-                    keywords: vec![],
-                },
-                &[],
-            );
-        assert!(
-            crate::game::effects::turn_face_down::turn_permanent_face_down(
-                &mut state,
-                survivor,
-                &FaceDownProfile::vanilla_2_2(),
-                &mut events,
-            )
-        );
-        let mutant = make_creature(&mut state, 2, player, "Cubwarden", 3, 5);
-        merge_object_onto(&mut state, mutant, survivor, MergeSide::Top, &mut events);
-        evaluate_layers(&mut state);
-        let power_toughness = |state: &GameState| {
-            let obj = &state.objects[&survivor];
-            (obj.power(Reader::Outside), obj.toughness(Reader::Outside))
-        };
-        assert!(!state.objects[&survivor].face_down);
-        assert_eq!(power_toughness(&state), (Some(3), Some(5)));
-
-        state.add_transient_continuous_effect(
-            survivor,
-            player,
-            Duration::UntilEndOfTurn,
-            TargetFilter::SpecificObject { id: survivor },
-            vec![
-                ContinuousModification::SetPower { value: 1 },
-                ContinuousModification::SetToughness { value: 1 },
-            ],
-            None,
-        );
-        evaluate_layers(&mut state);
-        assert_eq!(power_toughness(&state), (Some(1), Some(1)));
-
-        crate::game::zones::move_to_zone(&mut state, survivor, Zone::Graveyard, &mut events);
-        assert_eq!(state.objects[&survivor].name, "Battering Craghorn");
-        assert_eq!(power_toughness(&state), (Some(5), Some(3)));
-    }
-
     // CR 730.2b/c + CR 614.1d: a spell cast through Edgar, Master Machinist's
     // permission carries "that artifact enters tapped" while on the stack. If it
     // merges instead of entering, there is no entry to modify: the absorbed

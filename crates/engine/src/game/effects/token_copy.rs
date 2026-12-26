@@ -1086,7 +1086,7 @@ fn double_faces_of(obj: &GameObject, values: &CopiableValues) -> Option<CopiedDo
     let stored = stored_copyable_other_face(obj)?;
     // CR 712.8d/e/f: the token is up on the face its source showed.
     let up = crate::game::transform::face_up(obj);
-    let hidden = if obj.layer1_copy_effect.is_some() {
+    let (hidden, hidden_perpetual_base_pt) = if obj.layer1_copy_effect.is_some() {
         // CR 707.8a + CR 613.2: each face is the copied object's face "as modified
         // by any other copy effects that apply to that object", so under a Layer-1
         // copy effect the other face takes the copied values, as the face up does.
@@ -1095,13 +1095,14 @@ fn double_faces_of(obj: &GameObject, values: &CopiableValues) -> Option<CopiedDo
         let mut face = crate::game::printed_cards::snapshot_object_base_face(&scratch);
         face.layout_kind = stored.layout_kind;
         face.is_swap_snapshot = stored.is_swap_snapshot;
-        face
+        (face, values.perpetual_base_pt)
     } else {
         // CR 707.2: the stored face is that face's copiable values.
-        stored.clone()
+        (stored.clone(), obj.stored_perpetual_base())
     };
     Some(CopiedDoubleFaces {
         hidden: Box::new(hidden),
+        hidden_perpetual_base_pt,
         up,
     })
 }
@@ -1119,19 +1120,22 @@ fn double_faces_of(obj: &GameObject, values: &CopiableValues) -> Option<CopiedDo
 /// override (CR 707.9d), `extra_keywords` are granted (CR 707.9a) and `stamped`
 /// are stamped through the one copy-exception folder (CR 707.9b). Every one of
 /// them writes the face's base, so the exceptions survive the token's own
-/// transforms. Returns the face unchanged when all three are empty.
+/// transforms. Returns the face unchanged when all three are empty. `perpetual_base`,
+/// the face's power and toughness without a perpetual bonus (CR 208.4b), goes with it.
 pub(crate) fn fold_copy_exceptions_into_face(
     face: &BackFaceData,
+    perpetual_base: Option<(i32, i32)>,
     cda_overriding: &[ContinuousModification],
     extra_keywords: &[Keyword],
     stamped: &[ContinuousModification],
     all_creature_types: &[String],
-) -> BackFaceData {
+) -> (BackFaceData, Option<(i32, i32)>) {
     if cda_overriding.is_empty() && extra_keywords.is_empty() && stamped.is_empty() {
-        return face.clone();
+        return (face.clone(), perpetual_base);
     }
     let mut scratch = scratch_face_object();
     crate::game::printed_cards::apply_back_face_to_object(&mut scratch, face.clone());
+    scratch.set_shown_perpetual_base(perpetual_base);
     let pruned = super::copy_exception::prune_copy_exception_overridden_cdas(
         &scratch.base_static_definitions,
         &mut scratch.base_keywords,
@@ -1147,7 +1151,7 @@ pub(crate) fn fold_copy_exceptions_into_face(
     let mut folded = crate::game::printed_cards::snapshot_object_base_face(&scratch);
     folded.layout_kind = face.layout_kind;
     folded.is_swap_snapshot = face.is_swap_snapshot;
-    folded
+    (folded, scratch.shown_perpetual_base())
 }
 
 /// A detached object a stored face is installed on to be read back as a face. It
@@ -2264,13 +2268,16 @@ fn apply_copy_token_batch_on_board(
             // path's pause points.
             if copy_spec.double_faced.is_some() && !copy_spec.additional_modifications.is_empty() {
                 if let Some(face) = token.back_face.take() {
-                    token.back_face = Some(fold_copy_exceptions_into_face(
+                    let (face, perpetual_base) = fold_copy_exceptions_into_face(
                         &face,
+                        token.stored_perpetual_base(),
                         &[],
                         &[],
                         &copy_spec.additional_modifications,
                         &all_creature_types,
-                    ));
+                    );
+                    token.back_face = Some(face);
+                    token.set_stored_perpetual_base(perpetual_base);
                 }
             }
             ObjectIncarnationRef::from_object(token)
@@ -8557,8 +8564,9 @@ mod tests {
             set_power.clone(),
         ];
 
-        let folded = fold_copy_exceptions_into_face(
+        let (folded, _) = fold_copy_exceptions_into_face(
             &face,
+            None,
             std::slice::from_ref(&set_power),
             &[Keyword::Haste],
             &stamped,
@@ -8575,8 +8583,8 @@ mod tests {
         assert!(!folded.is_swap_snapshot);
 
         assert_eq!(
-            fold_copy_exceptions_into_face(&face, &[], &[], &[], &[]),
-            face,
+            fold_copy_exceptions_into_face(&face, Some((2, 2)), &[], &[], &[], &[]),
+            (face, Some((2, 2))),
             "no exceptions leave the face as it is"
         );
     }

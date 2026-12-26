@@ -435,7 +435,7 @@ pub(crate) fn materialize_spell_copy_values(state: &GameState, spell: &mut GameO
     spell.install_display_identity_as_base(&display);
     // CR 707.2: the printed card's other face isn't part of what was copied.
     spell.back_face = None;
-    spell.stashed_perpetual_base_pt = None;
+    spell.set_stored_perpetual_base(None);
     spell.modal_back_face = false;
     spell.transformed = false;
     crate::game::printed_cards::install_copiable_values_as_base(spell, &values);

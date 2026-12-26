@@ -9055,9 +9055,18 @@ mod tests {
     /// shape no writer produces, since the field is `skip_serializing`. Both
     /// strings are decoded by the production row decoder, `decode_row`.
     fn round_trip_through_disk(session: &GameSession, db: &Arc<CardDatabase>) -> GameSession {
+        round_trip_edited(session, db, |json| json)
+    }
+
+    /// [`round_trip_through_disk`] with `edit` applied to the session row in between.
+    fn round_trip_edited(
+        session: &GameSession,
+        db: &Arc<CardDatabase>,
+        edit: impl FnOnce(String) -> String,
+    ) -> GameSession {
         let snapshot = session.to_persisted();
         let pools_json = serde_json::to_string(&snapshot.deck_pools).unwrap();
-        let json = serde_json::to_string(&snapshot).unwrap();
+        let json = edit(serde_json::to_string(&snapshot).unwrap());
         let persisted = crate::persist::PersistedSession::decode_row(&json, &pools_json).unwrap();
         GameSession::from_persisted(persisted, db, &ComboTable::default())
             .expect("supported persisted format config")
@@ -9135,10 +9144,12 @@ mod tests {
     }
 
     /// Dina gives `card` +1/+1 and trample in hand. It is cast, `mode` answers its enter
-    /// trigger, and the session is saved and restored. Returns the restored permanent.
+    /// trigger, and the session is saved, edited by `edit` and restored. Returns the
+    /// restored permanent.
     fn boosted_by_dina_and_restored(
         card: &str,
         mode: Option<usize>,
+        edit: fn(String) -> String,
     ) -> engine::game::game_object::GameObject {
         use engine::types::identifiers::ObjectId;
         use engine::types::mana::{ManaType, ManaUnit};
@@ -9195,7 +9206,7 @@ mod tests {
         session.game_started = true;
         session.state = runner.state().clone();
         bind_fresh_interaction_session(&mut session.state, &code);
-        let restored = round_trip_through_disk(&session, &db);
+        let restored = round_trip_edited(&session, &db, edit);
         let twice = round_trip_through_disk(&restored, &db);
         assert_eq!(
             base_and_live(&twice.state.objects[&creature]),
@@ -9220,7 +9231,7 @@ mod tests {
     fn a_boosted_prankster_keeps_its_perpetual_edits_over_a_restart() {
         use engine::types::keywords::Keyword;
 
-        let prankster = boosted_by_dina_and_restored("High Fae Prankster", Some(1));
+        let prankster = boosted_by_dina_and_restored("High Fae Prankster", Some(1), |json| json);
         assert_eq!(
             base_and_live(&prankster),
             [Some(4), Some(1), Some(5), Some(2)]
@@ -9228,14 +9239,22 @@ mod tests {
         assert!(prankster.has_keyword(&Keyword::Trample));
     }
 
-    /// CR 613.4c + CR 208.4b: the same for a creature with only the bonus.
+    /// CR 613.4c + CR 208.4b: the same for a creature with only the bonus, also from a
+    /// session of an older version, which recorded no base without it.
     #[test]
     fn boosted_bears_keep_the_bonus_over_a_restart() {
         use engine::types::keywords::Keyword;
 
-        let bears = boosted_by_dina_and_restored("Grizzly Bears", None);
-        assert_eq!(base_and_live(&bears), [Some(2), Some(2), Some(3), Some(3)]);
-        assert!(bears.has_keyword(&Keyword::Trample));
+        let forget_base = |json: String| {
+            let recorded = r#""perpetual_pt_bases":{"shown":[2,2]},"#;
+            assert!(json.contains(recorded));
+            json.replace(recorded, "")
+        };
+        for edit in [|json| json, forget_base] {
+            let bears = boosted_by_dina_and_restored("Grizzly Bears", None, edit);
+            assert_eq!(base_and_live(&bears), [Some(2), Some(2), Some(3), Some(3)]);
+            assert!(bears.has_keyword(&Keyword::Trample));
+        }
     }
 
     #[test]

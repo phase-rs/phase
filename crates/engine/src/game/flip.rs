@@ -225,7 +225,7 @@ pub(crate) fn flipped_normal_copiable_values(obj: &GameObject) -> Option<Copiabl
         card_types: normal_face.card_types.clone(),
         power: normal_face.power,
         toughness: normal_face.toughness,
-        perpetual_base_pt: obj.stashed_perpetual_base_pt,
+        perpetual_base_pt: obj.stored_perpetual_base(),
         loyalty: normal_face.loyalty,
         printed_loyalty: normal_face.printed_loyalty,
         keywords: normal_face.keywords.clone(),

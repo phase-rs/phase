@@ -1963,47 +1963,6 @@ mod tests {
         assert_eq!(obj.color, vec![ManaColor::Green]);
     }
 
-    /// CR 708.8 + CR 208.4b: a card edited in hand keeps its perpetual base and its
-    /// perpetual bonus apart when it is played face down and turned face up.
-    #[test]
-    fn turn_face_up_restores_perpetual_base_and_bonus() {
-        use crate::types::ability::{PerpetualModification, QuantityExpr};
-
-        let mut state = GameState::new_two_player(42);
-        let player = PlayerId(0);
-        let id = setup_morph_creature(&mut state, player);
-        for modification in [
-            PerpetualModification::SetBasePowerToughness {
-                power: 1,
-                toughness: 1,
-            },
-            PerpetualModification::ModifyPowerToughness {
-                power: QuantityExpr::Fixed { value: 1 },
-                toughness: QuantityExpr::Fixed { value: 1 },
-                keywords: vec![],
-            },
-        ] {
-            let obj = state.objects.get_mut(&id).unwrap();
-            obj.apply_perpetual_modification(&modification, &[]);
-        }
-        let mut events = Vec::new();
-
-        play_face_down(&mut state, player, id, &mut events).unwrap();
-        turn_face_up(&mut state, player, id, &mut events).unwrap();
-
-        let obj = &state.objects[&id];
-        assert_eq!(
-            (
-                obj.effective_base_power(Reader::Outside),
-                obj.effective_base_toughness(Reader::Outside),
-                obj.power(Reader::Outside),
-                obj.toughness(Reader::Outside),
-            ),
-            (Some(1), Some(1), Some(2), Some(2)),
-            "base, then live"
-        );
-    }
-
     /// F1: turning a permanent face up issues a new timestamp (CR 613.7f). The
     /// error early-returns (wrong controller / not face down / off battlefield)
     /// all precede the write, so a rejected turn-up draws no timestamp.

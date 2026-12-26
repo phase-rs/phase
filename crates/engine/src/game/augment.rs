@@ -382,13 +382,13 @@ fn merged_copiable_values(
         ),
         // CR 208.4b: the same sum without the perpetual bonuses.
         perpetual_base_pt: (host_values.perpetual_base_pt.is_some()
-            || augment.perpetual_base_pt.is_some())
+            || augment.shown_perpetual_base().is_some())
         .then(|| {
             let host_base = host_values.perpetual_base_pt.unwrap_or((
                 host_values.power.unwrap_or(0),
                 host_values.toughness.unwrap_or(0),
             ));
-            let augment_base = augment.perpetual_base_pt.unwrap_or((
+            let augment_base = augment.shown_perpetual_base().unwrap_or((
                 augment
                     .copiable_base_power(Reader::Bookkeeping)
                     .unwrap_or(0),

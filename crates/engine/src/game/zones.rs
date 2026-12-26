@@ -9198,62 +9198,6 @@ mod tests {
         assert!(obj.back_face.is_none());
     }
 
-    /// CR 708.9: the revealed card has the base a perpetual effect gave it, not its
-    /// base plus the perpetual bonus.
-    #[test]
-    fn a_face_down_permanent_leaving_keeps_its_perpetual_base() {
-        use crate::game::object_reads::Reader;
-        use crate::types::ability::{PerpetualModification, QuantityExpr};
-        use crate::types::card_type::CoreType;
-
-        let mut state = setup();
-        let id = create_object(
-            &mut state,
-            CardId(3287),
-            PlayerId(0),
-            "Dina, Flesh Sower".to_string(),
-            Zone::Battlefield,
-        );
-        let obj = state.objects.get_mut(&id).unwrap();
-        obj.card_types.core_types.push(CoreType::Creature);
-        obj.set_power(Some(1));
-        obj.set_toughness(Some(1));
-        obj.sync_missing_base_characteristics();
-        for modification in [
-            PerpetualModification::SetBasePowerToughness {
-                power: 1,
-                toughness: 1,
-            },
-            PerpetualModification::ModifyPowerToughness {
-                power: QuantityExpr::Fixed { value: 1 },
-                toughness: QuantityExpr::Fixed { value: 1 },
-                keywords: vec![],
-            },
-        ] {
-            obj.apply_perpetual_modification(&modification, &[]);
-        }
-        let mut events = Vec::new();
-        crate::game::effects::turn_face_down::turn_permanent_face_down(
-            &mut state,
-            id,
-            &crate::types::ability::FaceDownProfile::vanilla_2_2(),
-            &mut events,
-        );
-        assert!(state.objects[&id].face_down);
-
-        move_to_zone(&mut state, id, Zone::Graveyard, &mut events);
-
-        let obj = &state.objects[&id];
-        assert_eq!(obj.name, "Dina, Flesh Sower");
-        assert_eq!(
-            (
-                obj.effective_base_power(Reader::Outside),
-                obj.effective_base_toughness(Reader::Outside),
-            ),
-            (Some(1), Some(1))
-        );
-    }
-
     /// CR 708.4: A face-down spell that resolves to the battlefield becomes a
     /// face-down permanent. CR 708.9 reveal only applies when it leaves the stack
     /// for a zone other than the battlefield.

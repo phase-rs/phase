@@ -1,4 +1,3 @@
-use crate::game::object_reads::Reader;
 use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
 
@@ -221,6 +220,7 @@ pub(crate) fn remove_stickers_from_copy(copy: &mut GameObject) {
 /// printed P/T.
 pub(crate) fn reset_pt_to_object_baseline(obj: &mut GameObject) {
     // CR 208.4b: a perpetual bonus is in the live values, not in the base.
+    obj.reset_pt_to_base();
     if let Some((power, toughness)) = obj
         .prototype_form
         .as_ref()
@@ -230,10 +230,6 @@ pub(crate) fn reset_pt_to_object_baseline(obj: &mut GameObject) {
         obj.set_toughness_with_perpetual_bonus(toughness);
         obj.set_layer_base_power(Some(power));
         obj.set_layer_base_toughness(Some(toughness));
-    } else {
-        obj.set_power(obj.copiable_base_power(Reader::Bookkeeping));
-        obj.set_toughness(obj.copiable_base_toughness(Reader::Bookkeeping));
-        obj.reset_layer_base_pt();
     }
 }
 
