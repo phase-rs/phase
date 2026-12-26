@@ -1638,14 +1638,22 @@ describe("StackEntry", () => {
     });
 
     it("names both of Electrolyze's player targets to a watcher", () => {
-      // Seat 0 cast Electrolyze at both players and assigned one damage to each.
+      // Seat 0 cast Electrolyze at both players on turn 5, with its three lands tapped.
       const { entry, object, details } = projectedElectrolyze as unknown as {
         entry: StackEntryType;
         object: GameObject;
         details: StackEntryDisplay;
       };
+      const lands = ["Island", "Mountain", "Mountain"].map((name, index) => buildGameObject({
+        id: 10 + index, card_id: 10 + index, name, zone: "Battlefield", tapped: true,
+        card_types: { supertypes: ["Basic"], core_types: ["Land"], subtypes: [name] },
+        entered_battlefield_turn: [1, 3, 5][index],
+      }));
       const gameState = createGameState({
-        objects: buildObjectMap(object),
+        turn_number: 5,
+        active_player: 0,
+        objects: buildObjectMap(object, ...lands),
+        battlefield: lands.map((land) => land.id),
         stack: [entry],
         derived: { stack_entry_details: { [entry.id]: details } },
       });

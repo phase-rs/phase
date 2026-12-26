@@ -185,42 +185,66 @@ const PROMPTS: { name: string; waitingFor: WaitingFor; shows: RegExp }[] = [
 ];
 
 function combatObjects(type: WaitingFor["type"]): GameObject[] {
+  const basicLands = (owner: number, startId: number, names: string[], turns: number[], tappedCount = 0) =>
+    names.map((name, index) => gameObjectFactory.withId(startId + index).land().named(name).ownedBy(owner).build({
+      card_types: { supertypes: ["Basic"], core_types: ["Land"], subtypes: [name] },
+      entered_battlefield_turn: turns[index],
+      tapped: index < tappedCount,
+    }));
   const gideon = gameObjectFactory.withId(8).ownedBy(1).named("Gideon, Ally of Zendikar")
     .legendary().withCost(["White", "White"], 2).colored("White").build({
       card_types: { supertypes: ["Legendary"], core_types: ["Planeswalker"], subtypes: ["Gideon"] },
-      loyalty: 4,
+      loyalty: 4, entered_battlefield_turn: 8,
     });
   const dragon = (id: number) => gameObjectFactory.creature(2, 2).withId(id).named(MELD_PAIR.expected_partner)
     .withCost([], 3).build({
-      card_id: 9, keywords: ["DoubleStrike"], base_keywords: ["DoubleStrike"],
+      card_id: 9,
+      keywords: ["DoubleStrike", { Unearth: { type: "Cost", shards: ["Red", "Red"], generic: 3 } }],
+      base_keywords: ["DoubleStrike", { Unearth: { type: "Cost", shards: ["Red", "Red"], generic: 3 } }],
       card_types: { supertypes: [], core_types: ["Artifact", "Creature"], subtypes: ["Phyrexian", "Dragon"] },
     });
   if (type === "MeldPairChoice") {
+    // Turn 11: Dragon Engine (turn 5), Mishra (turn 7) and Dragon Engine (turn 9) all attack.
     const mishra = gameObjectFactory.creature(3, 5).withId(7).named(MELD_PAIR.expected_source).tapped()
       .withCost(["Black", "Red"], 2).colored("Black", "Red").build({
         card_types: { supertypes: ["Legendary"], core_types: ["Creature"], subtypes: ["Phyrexian", "Human", "Artificer"] },
+        entered_battlefield_turn: 7,
       });
-    return [mishra, { ...dragon(9), tapped: true }, { ...dragon(10), tapped: true }];
+    return [
+      mishra,
+      { ...dragon(9), tapped: true, entered_battlefield_turn: 5 },
+      { ...dragon(10), tapped: true, entered_battlefield_turn: 9 },
+      ...basicLands(0, 20, ["Swamp", "Swamp", "Mountain", "Mountain", "Swamp", "Mountain"], [1, 3, 5, 7, 9, 11]),
+    ];
   }
   if (type === "MeldAttackTargetChoice") {
+    // Turn 9: Dragon Engine (turn 5) and Mishra (turn 7) attacked and melded; Gideon has been on the board since turn 8.
     const result = gameObjectFactory.creature(9, 9).withId(7).named(MELD_PAIR.result).tapped()
       .melded([7, 9]).colored("Black", "Red").build({
         card_types: { supertypes: ["Legendary"], core_types: ["Artifact", "Creature"], subtypes: ["Phyrexian", "Artificer"] },
+        entered_battlefield_turn: 9,
       });
-    return [result, gideon, dragon(9)];
+    return [
+      result,
+      gideon,
+      { ...dragon(9), entered_battlefield_turn: 5 },
+      ...basicLands(0, 20, ["Swamp", "Swamp", "Mountain", "Mountain", "Mountain"], [1, 3, 5, 7, 9]),
+      ...basicLands(1, 30, ["Plains", "Plains", "Plains", "Plains"], [2, 4, 6, 8], 4),
+    ];
   }
   if (type === "EntryAttackTargetChoice") {
-    // The attack trigger has put Ragavan onto the battlefield, awaiting its defender.
+    // Three players, turn 7: Kari Zev (cast on turn 4) attacks; its trigger has put Ragavan onto the battlefield.
     const ragavan = gameObjectFactory.creature(2, 1).withId(7).named("Ragavan").tapped().colored("Red").build({
-      card_id: 0, is_token: true, display_source: "Token", entered_battlefield_turn: 8,
+      card_id: 0, is_token: true, display_source: "Token", entered_battlefield_turn: 7,
       card_types: { supertypes: ["Legendary"], core_types: ["Creature"], subtypes: ["Monkey"] },
     });
     const kari = gameObjectFactory.creature(1, 3).withId(9).named("Kari Zev, Skyship Raider").tapped()
       .withCost(["Red"], 1).colored("Red").build({
         card_types: { supertypes: ["Legendary"], core_types: ["Creature"], subtypes: ["Human", "Pirate"] },
         keywords: ["FirstStrike", "Menace"], base_keywords: ["FirstStrike", "Menace"],
+        entered_battlefield_turn: 4,
       });
-    return [ragavan, kari];
+    return [ragavan, kari, ...basicLands(0, 20, ["Mountain", "Mountain"], [1, 4])];
   }
   return [];
 }
@@ -243,6 +267,13 @@ function showGame(route: "join" | "spectate", prompt: WaitingFor) {
   } : null;
   const tiny = prompt.type === "OpeningHandBottomCards";
   const dealt = prompt.type === "MulliganDecision" || tiny;
+  const position = prompt.type === "MeldPairChoice"
+    ? { turn: 11, life: [23, 17], hands: [3, 12] }
+    : prompt.type === "MeldAttackTargetChoice"
+    ? { turn: 9, life: [22, 18], hands: [4, 6] }
+    : prompt.type === "EntryAttackTargetChoice"
+    ? { turn: 7, life: [20, 20, 20], hands: [7, 9, 9] }
+    : null;
   const threeSeats = prompt.type === "EntryAttackTargetChoice";
   const seats = threeSeats ? [0, 1, 2] : [0, 1];
   const lands = seats.map((player) => tiny ? (player === 0 ? "Mountain" : "Plains") : "Forest");
@@ -264,9 +295,10 @@ function showGame(route: "join" | "spectate", prompt: WaitingFor) {
   ] : [];
   const deck = seats.map((player) => {
     const size = tiny ? 48 + player : 60 - permanents.filter((card) => card.owner === player && !card.is_token).length;
+    const handCount = position ? position.hands[player] : dealt ? 7 : 0;
     return Array.from({ length: size }, (_, index) => {
       const id = 100 + player * 100 + index;
-      const inHand = dealt && index < 7;
+      const inHand = index < handCount;
       const card = gameObjectFactory.withId(id).ownedBy(player);
       if (inHand && viewer === player) {
         return card.inHand().named(lands[player]).build({
@@ -284,21 +316,23 @@ function showGame(route: "join" | "spectate", prompt: WaitingFor) {
     ? { ...prompt, data: { ...prompt.data, eligible_companions: [] } }
     : prompt;
   const gameState = gameStateFactory
-    .withPlayers(...deck.map((cards, player) => playerFactory.withId(player).build({
+    .withPlayers(...deck.map((cards, player) => playerFactory.withId(player).withLife(position?.life[player] ?? 20).build({
       hand: cards.filter((card) => card.zone === "Hand").map((card) => card.id),
       library: cards.filter((card) => card.zone === "Library").map((card) => card.id),
     })))
     .withObjects(...deck.flat(), ...[...permanents, ...commanders].map((card) => ({ ...card, display_visible_to_viewer: true })))
     .waitingFor(waitingFor)
     .build({
-      ...(combat ? { combat, phase: "DeclareAttackers", turn_number: 8 } : {}),
+      ...(combat && position ? { combat, phase: "DeclareAttackers", turn_number: position.turn, active_player: 0 } : {}),
       ...(prompt.type === "BetweenGamesSideboard" ? {
         match_config: { match_type: "Bo3" },
         match_phase: "BetweenGames",
         match_score: { p0_wins: 0, p1_wins: 1, draws: 0 },
         game_number: 2,
       } : {}),
-      ...(prompt.type === "MeldAttackTargetChoice" ? { battlefield: [7, 8] } : {}),
+      ...(prompt.type === "MeldAttackTargetChoice"
+        ? { battlefield: permanents.filter((card) => card.id !== 9).map((card) => card.id) }
+        : {}),
       ...(tiny ? {
         format_config: buildFormatConfig({
           format: "TinyLeaders", deck_size: { type: "Exactly", data: 50 },

@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { GameState, ManaCost, Player, TargetRef } from "../../../adapter/types.ts";
+import type { GameEvent, GameObject, GameState, ManaCost, Player, TargetRef, WaitingFor } from "../../../adapter/types.ts";
 import { dispatchAction, dispatchActionWithOutcome } from "../../../game/dispatch.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { SPECTATOR_PLAYER_ID } from "../../../constants/game.ts";
@@ -53,6 +53,9 @@ const REVEALED = 403;
 const hiddenHandCard = (id: number, owner = 0) => gameObjectFactory.withId(id).inHand().named("Hidden Card").build({
   owner, controller: owner, card_id: 0, face_down: true, display_visible_to_viewer: false, entered_battlefield_turn: null,
 });
+const hiddenLibraryCard = (id: number, owner = 0) => gameObjectFactory.withId(id).inLibrary().named("Hidden Card").build({
+  owner, controller: owner, card_id: 0, face_down: true, display_visible_to_viewer: false, entered_battlefield_turn: null,
+});
 const bears = (id: number) => gameObjectFactory.withId(id).inHand().named("Grizzly Bears").creature(2, 2).colored("Green").build({
   card_id: REVEALED, card_types: { supertypes: [], core_types: ["Creature"], subtypes: ["Bear"] },
   mana_cost: { type: "Cost", generic: 1, shards: ["Green"] },
@@ -66,8 +69,11 @@ function setHands(gameMode: GameMode) {
   setGameStoreForTest({
     gameMode,
     gameState: gameStateFactory
-      .withPlayers(playerFactory.withId(0).build({ hand: [...HIDDEN, REVEALED] }), playerFactory.withId(1).build({ hand: [501] }))
-      .withObjects(...privateCards, bears(REVEALED), hiddenHandCard(501, 1))
+      .withPlayers(
+        playerFactory.withId(0).build({ hand: [...HIDDEN, REVEALED], library: [404] }),
+        playerFactory.withId(1).build({ hand: [501], library: [502] }),
+      )
+      .withObjects(...privateCards, bears(REVEALED), hiddenHandCard(501, 1), hiddenLibraryCard(404), hiddenLibraryCard(502, 1))
       .build({ public_revealed_cards: [REVEALED] }),
     legalActionsByObject: {},
   });
@@ -79,12 +85,42 @@ type HandProjection = Pick<GameState, "objects" | "battlefield" | "stack" | "wai
 };
 
 function handProjection(snapshot: HandProjection) {
-  return gameStateFactory.build({ ...snapshot, players: snapshot.players.map((player) => playerFactory.build(player)) });
+  // Turn 3: seat 1 cast Telepathy on turn 2, and seat 0 has just tapped two Plains for Disenchant.
+  const lands = [
+    { name: "Plains", owner: 0, entered: 1 },
+    { name: "Plains", owner: 0, entered: 3 },
+    { name: "Island", owner: 1, entered: 2 },
+  ].map(({ name, owner, entered }, index) => gameObjectFactory.withId(610 + index).land().named(name).ownedBy(owner)
+    .tapped().build({
+      card_types: { supertypes: ["Basic"], core_types: ["Land"], subtypes: [name] },
+      entered_battlefield_turn: entered,
+    }));
+  const telepathy = snapshot.objects["2"];
+  return gameStateFactory.build({
+    ...snapshot,
+    turn_number: 3,
+    active_player: 0,
+    next_object_id: 613,
+    objects: {
+      ...snapshot.objects,
+      ...(telepathy ? { "2": { ...telepathy, entered_battlefield_turn: 2 } } : {}),
+      ...Object.fromEntries(lands.map((land) => [String(land.id), land])),
+    },
+    battlefield: [...snapshot.battlefield, ...lands.map((land) => land.id)],
+    players: snapshot.players.map((player) => playerFactory.build(player)),
+  });
 }
 
 const drawerPromptTypes = ["TargetSelection", "TriggerTargetSelection", "ChooseXValue", "PayAmountChoice"] as const;
 
-function drawerPrompt(type: typeof drawerPromptTypes[number]) {
+type DrawerPrompt = {
+  waitingFor: WaitingFor;
+  permanents: GameObject[];
+  currentTriggerEvent?: GameEvent;
+  life?: number;
+};
+
+function drawerPrompt(type: typeof drawerPromptTypes[number]): DrawerPrompt {
   const source = gameObjectFactory.withId(601).ownedBy(1);
   const xCost = { type: "Cost", generic: 0, shards: ["X"] } satisfies ManaCost;
   const pending = buildPendingCast({ object_id: 601, card_id: 601, activation_ability_index: 0 });
@@ -92,53 +128,68 @@ function drawerPrompt(type: typeof drawerPromptTypes[number]) {
     target_slots: [buildTargetSelectionSlot({ legal_targets: legalTargets })],
     selection: buildTargetSelectionProgress({ current_legal_targets: legalTargets }),
   });
+  // Seat 1 is on turn 10: its five lands entered on its turns 2, 4, 6, 8 and 10.
+  const lands = ["Swamp", "Swamp", "Mountain", "Mountain", "Mountain"].map((name, index) =>
+    gameObjectFactory.withId(610 + index).land().named(name).ownedBy(1).build({
+      card_types: { supertypes: ["Basic"], core_types: ["Land"], subtypes: [name] },
+      entered_battlefield_turn: [2, 4, 6, 8, 10][index],
+      tapped: type === "TriggerTargetSelection" && index < 4,
+    }));
   switch (type) {
     case "TargetSelection": {
       const pyromancer = source.creature(1, 1).named("Prodigal Pyromancer").withCost(["Red"], 2).colored("Red").build({
         card_types: { supertypes: [], core_types: ["Creature"], subtypes: ["Human", "Wizard"] },
+        entered_battlefield_turn: 6,
       });
       return {
         waitingFor: targetSelectionWaitingForFactory.forPlayer(1).withData({
           pending_cast: pending, ...targetFields([{ Player: 0 }, { Player: 1 }, { Object: pyromancer.id }]),
         }).build(),
-        permanents: [pyromancer],
+        permanents: [pyromancer, ...lands],
       };
     }
     case "TriggerTargetSelection": {
       const chupacabra = source.creature(2, 2).named("Ravenous Chupacabra").withCost(["Black", "Black"], 2).colored("Black").build({
         card_types: { supertypes: [], core_types: ["Creature"], subtypes: ["Beast", "Horror"] },
+        entered_battlefield_turn: 10,
       });
-      const target = { ...bears(602), zone: "Battlefield" as const, entered_battlefield_turn: 1 };
+      const targets = [602, 603].map((id, index) => ({
+        ...bears(id), zone: "Battlefield" as const, entered_battlefield_turn: index === 0 ? 3 : 5,
+      }));
       return {
         waitingFor: triggerTargetSelectionWaitingForFactory.forPlayer(1).withData({
           trigger_controller: 1, source_id: chupacabra.id,
           description: "When this creature enters, destroy target creature an opponent controls.",
-          ...targetFields([{ Object: target.id }]),
+          ...targetFields(targets.map((target) => ({ Object: target.id }))),
         }).build(),
-        permanents: [chupacabra, target],
+        permanents: [chupacabra, ...targets, ...lands],
       };
     }
     case "ChooseXValue": {
-      const magus = source.creature(1, 2).named("Magus of the Candelabra").withCost(["Green"]).colored("Green").build({
-        card_types: { supertypes: [], core_types: ["Creature"], subtypes: ["Human", "Wizard"] },
+      const candelabra = source.named("Candelabra of Tawnos").withCost([], 1).build({
+        card_types: { supertypes: [], core_types: ["Artifact"], subtypes: [] },
+        entered_battlefield_turn: 2,
       });
       // Both viewers are outside the choosing seat, so the X range collapses to its minimum.
       return {
         waitingFor: chooseXValueWaitingForFactory.forPlayer(1).withData({
           min: 0, max: 0, pending_cast: { ...pending, cost: xCost, activation_residual: "XMana" },
         }).build(),
-        permanents: [magus],
+        permanents: [candelabra, ...lands],
       };
     }
     case "PayAmountChoice": {
       const well = source.named("Well of Lost Dreams").withCost([], 4).build({
         card_types: { supertypes: [], core_types: ["Artifact"], subtypes: [] },
+        entered_battlefield_turn: 8,
       });
       return {
         waitingFor: payAmountChoiceWaitingForFactory.forPlayer(1).withData({
           resource: { type: "ManaGeneric", data: { base_cost: xCost } }, min: 0, max: 3, source_id: well.id,
         }).build(),
-        permanents: [well],
+        permanents: [well, ...lands],
+        life: 23,
+        currentTriggerEvent: { type: "LifeChanged", data: { player_id: 1, amount: 3 } },
       };
     }
   }
@@ -190,7 +241,13 @@ describe("the hand of a player who is being watched", () => {
     expect(useUiStore.getState().inspectedObjectId).toBe(REVEALED);
   });
 
-  it.each(["preview", "drag", "return"] as const)("drops a card held on the phone once it is hidden during %s", (phase) => {
+  it.each([
+    { phase: "preview", replacesPrompt: false },
+    { phase: "drag", replacesPrompt: false },
+    { phase: "return", replacesPrompt: false },
+    { phase: "preview", replacesPrompt: true },
+    { phase: "drag", replacesPrompt: true },
+  ] as const)("drops a card held on the phone once it is hidden during $phase (prompt replaced: $replacesPrompt)", ({ phase, replacesPrompt }) => {
     layout.mobile = true;
     vi.useFakeTimers();
     // Unseated snapshots just before and after Disenchant destroys seat 1's Telepathy.
@@ -244,10 +301,10 @@ describe("the hand of a player who is being watched", () => {
     });
     try {
       // Keep the same priority prompt for the live hold cases to exercise visibility teardown.
-      // The refused return has no pointer and survives the normal prompt replacement on its own.
+      // The real delivery replaces it in the same update; the refused return also replaces it.
       act(() => useGameStore.setState({
         gameState: handProjection(after),
-        ...(phase === "return" ? { waitingFor: after.waiting_for } : {}),
+        ...(phase === "return" || replacesPrompt ? { waitingFor: after.waiting_for } : {}),
       }));
     } finally {
       unsubscribe();
@@ -256,7 +313,9 @@ describe("the hand of a player who is being watched", () => {
     expect(handCard(cardId)).toBe(card);
     expect(hand.querySelectorAll("[data-hand-card]")).toHaveLength(handCount);
     expect(card.querySelector("img")).toHaveAttribute("src", "card-back.png");
-    expect(slotAtRelease).toHaveBeenCalledExactlyOnceWith({ held: false, collapsed: false, ariaHidden: false });
+    if (!replacesPrompt) {
+      expect(slotAtRelease).toHaveBeenCalledExactlyOnceWith({ held: false, collapsed: false, ariaHidden: false });
+    }
 
     const expectReleased = () => {
       expect(document.querySelector("[data-held-hand-card]")).toBeNull();
@@ -315,7 +374,9 @@ describe("the hand of a player who is being watched", () => {
   });
 
   it.each(drawerPromptTypes)("keeps the watcher's drawer open for %s and closes the seated player's", (type) => {
-    const { waitingFor, permanents } = drawerPrompt(type);
+    const { waitingFor, permanents, currentTriggerEvent, life } = drawerPrompt(type);
+    const extras = currentTriggerEvent ? { current_trigger_event: currentTriggerEvent } : {};
+    const playerExtras = life === undefined ? {} : { life, life_gained_this_turn: 3 };
     for (const mode of ["spectate", "online"] as const) {
       setHands(mode);
       useUiStore.getState().setMobileHandOpen(true);
@@ -324,18 +385,22 @@ describe("the hand of a player who is being watched", () => {
 
       act(() => useGameStore.setState((s) => ({
         waitingFor,
-        gameState: s.gameState && {
+        gameState: s.gameState && ({
           ...s.gameState,
+          ...extras,
           waiting_for: waitingFor,
           active_player: 1,
           priority_player: 1,
+          turn_number: 10,
+          players: s.gameState.players.map((player) =>
+            player.id === 1 && life !== undefined ? ({ ...player, ...playerExtras } as Player) : player),
           battlefield: permanents.map((card) => card.id),
           objects: {
             ...s.gameState.objects,
             ...Object.fromEntries(permanents.map((card) => [card.id, { ...card, display_visible_to_viewer: true }])),
           },
-          next_object_id: 603,
-        },
+          next_object_id: 615,
+        } as GameState),
       })));
 
       expect(useUiStore.getState().mobileHandOpen).toBe(mode === "spectate");
