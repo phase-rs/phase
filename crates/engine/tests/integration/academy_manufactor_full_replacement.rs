@@ -501,7 +501,7 @@ fn copy_token_of_goldhound_replaced_by_predefined_clue_food_treasure() {
     assert_eq!(bear_tokens[0].toughness(Reader::Outside), Some(2));
 }
 
-/// VM-2b (CR 614.6 + CR 122.6a + CR 707.9e + CR 109.3): activating printed
+/// VM-2b (CR 614.6 + CR 122.6a + CR 109.3): activating printed
 /// Littjara Mirrorlake on Goldhound while controlling Academy Manufactor
 /// replaces the Treasure copy token with 1 Clue, 1 Food, and 1 Treasure.
 /// Mirrorlake's "except it enters with an additional +1/+1 counter on it" is
@@ -574,7 +574,7 @@ fn littjara_mirrorlake_copy_replaced_by_manufactor_keeps_entry_counter() {
                 .copied()
                 .unwrap_or(0),
             1,
-            "CR 614.6 + CR 122.6a + CR 707.9e: {} must enter with exactly one +1/+1 counter",
+            "CR 614.6 + CR 122.6a: {} must enter with exactly one +1/+1 counter",
             token.name
         );
     }

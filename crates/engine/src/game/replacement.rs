@@ -7442,7 +7442,7 @@ impl AppendedTokenBlocking {
 
 /// CR 614.1a + CR 614.6 + CR 509.4: split a token-appending replacement's
 /// resolved total across the admitted batch views of one owner. Only the
-/// canonical proportional form (`EventContextAmount`, Chatterfang/Bilbo) is
+/// canonical proportional form (`EventContextAmount`, Chatterfang) is
 /// split: each admitted batch gets its own count `c_i`, so each appended batch
 /// inherits its originating batch's creating-instruction riders
 /// (`blocking_attacker`, `tapped`, `enters_attacking`). Every other count
@@ -19516,7 +19516,7 @@ fn same_token_kind<'a>(
 ///
 /// A token-appending replacement's total is resolved once over every admitted
 /// batch, then dispatched on the typed count: the canonical proportional form
-/// (`EventContextAmount`, Chatterfang/Bilbo) is split per admitted batch so
+/// (`EventContextAmount`, Chatterfang) is split per admitted batch so
 /// each appended batch inherits its originating batch's creating-instruction
 /// riders; any other count gives the whole total to the first admitted batch.
 ///
@@ -19849,12 +19849,12 @@ impl SubstituteEntryTarget for CopyTokenSpec {
     }
 }
 
-/// CR 614.6 + CR 109.3 + CR 122.6a + CR 707.9: entry counters carried by the
+/// CR 614.6 + CR 109.3 + CR 122.6a: entry counters carried by the
 /// creating instruction and by the copy's own exceptions ("except it enters
 /// with an additional +1/+1 counter on it", Littjara Mirrorlake). The counter
 /// is a creating-instruction rider, not a copied characteristic (CR 109.3), so
 /// it survives full token substitution even after the copy payload is dropped
-/// (CR 614.6 + CR 707.9e). An `if_type` exception is evaluated against the
+/// (CR 614.6). An `if_type` exception is evaluated against the
 /// token actually created by the substitute, matching the copy-apply path's
 /// gate (`token_copy::apply_token_modifications`).
 fn creating_instruction_entry_counters(
