@@ -4409,9 +4409,10 @@ mod tests {
             "Return target creature to its owner's hand.",
         ));
         assert!(not_a_copy.sub_ability.is_none() && not_a_copy.condition.is_none());
-        // SYNTHETIC: no printed copy instruction has an "otherwise" branch, so
-        // this guard is reached only by a built one. The nearest printed card is
-        // Bitter Ordeal, whose copy is given Unsummon's instruction as the branch.
+        // SYNTHETIC: Gandalf, Westward Voyager prints a copy instruction with an
+        // "Otherwise" branch, but the parser leaves that branch unimplemented, so
+        // no parsed card reaches this guard yet. Bitter Ordeal's copy is given
+        // Unsummon's instruction as the branch instead.
         let mut with_else = plain.clone();
         with_else.else_ability = Some(Box::new(not_a_copy.clone()));
 
