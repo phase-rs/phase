@@ -87,6 +87,7 @@ mod angels_grace;
 mod angels_grace_2hg;
 mod anger_milled_into_graveyard;
 mod anger_of_the_gods_die_exile;
+mod animation_module_counter;
 mod announce_locked_x_runtime;
 mod announced_counter_recipient_set;
 mod announced_target_set_placement;
