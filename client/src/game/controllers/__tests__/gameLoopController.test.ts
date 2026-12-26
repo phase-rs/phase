@@ -48,6 +48,7 @@ let fullControl = false;
 
 vi.mock("../../../stores/preferencesStore", () => ({
   usePreferencesStore: {
+    subscribe: () => () => {},
     getState: () => ({
       aiSeats: [],
       animationSpeedMultiplier,

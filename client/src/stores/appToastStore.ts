@@ -11,6 +11,8 @@ export interface AppNotificationAnchor {
 export interface AppNotification {
   title: string;
   description: string;
+  /** Keep a recovery instruction visible until dismissed or replaced. */
+  persistent?: boolean;
   /** Viewport point for a notification attached to a rendered game object. */
   anchor?: AppNotificationAnchor;
 }

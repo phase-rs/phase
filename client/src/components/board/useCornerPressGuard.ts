@@ -11,7 +11,7 @@ const hidesWords = (animation: Animation) => {
 };
 
 /** True while the crossfade still shows the button's old words over it (or nothing yet, for a new button). */
-const wordsHidden = (button: HTMLElement) =>
+export const wordsHidden = (button: HTMLElement) =>
   [button, ...button.querySelectorAll<HTMLElement>("[data-corner-label]")]
     .some((el) => el.getAnimations?.().some(hidesWords) ?? false);
 

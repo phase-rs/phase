@@ -3,13 +3,15 @@ import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameState } from "../../../adapter/types";
+import { createGameLoopController } from "../../../game/controllers/gameLoopController";
 import { dispatchAction, dispatchResolveAll } from "../../../game/dispatch.ts";
 import { DOUBLE_PRESS_MS } from "../../../game/passPress.ts";
-import { forgetPassPresses, setAutomaticPass } from "../../../game/passPressState.ts";
+import { forgetPassPresses, setAutomaticPass, usePassPress } from "../../../game/passPressState.ts";
 import { useKeyboardShortcuts } from "../../../hooks/useKeyboardShortcuts";
 import { useGameStore } from "../../../stores/gameStore";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore";
 import { usePreferencesStore } from "../../../stores/preferencesStore";
+import { newCardGestureHoldOwner, useUiStore } from "../../../stores/uiStore";
 import { buildGameObject } from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState, buildPlayers, buildPriorityWaitingFor, buildStackEntry } from "../../../test/factories/gameStateFactory.ts";
 import { envelopeAutoPass, passTurnEnvelopes } from "../../../test/factories/passTurnEnvelopes";
@@ -120,14 +122,58 @@ describe("one press passes one window", () => {
   });
 
   it("a press that began on one window does not pass the one that took its place under the finger", () => {
+    const resolveOffer = (interactionId: string, stack: number): GameState => {
+      const state = board(0, stack);
+      return { ...state, derived: {
+        ...state.derived,
+        pass_submission: { interactionId, response: { type: "choose", data: { choiceId: "pass" } } },
+      } };
+    };
+    commit(resolveOffer("before", 2));
+    expect(main()).toHaveTextContent(/^Resolve$/);
+    expect(off()).toBe(false);
     down();
     later(20);
-    commit(board(0, 1));
-    later(400);
+    commit(resolveOffer("after", 1));
+    expect(main()).toHaveTextContent(/^Resolve$/);
+    expect(off()).toBe(false);
     up();
     expect(passes()).toBe(0);
     press();
     expect(passes()).toBe(1);
+  });
+
+  it("draws the controller's live pass decision through Full Control, a card hold and exhausted retries", async () => {
+    const controller = createGameLoopController({ mode: "local" });
+    const owner = newCardGestureHoldOwner();
+    vi.mocked(dispatchAction).mockRejectedValue(new Error("pass refused"));
+    try {
+      commit(board(0, 1), true);
+      act(() => controller.start());
+      expect(off()).toBe(true);
+
+      // Only the preference changes. The engine offer has not moved.
+      act(() => usePreferencesStore.setState({ priorityPassingMode: "FullControl" }));
+      expect(usePassPress.getState().automatic).toBe(false);
+      expect(off()).toBe(false);
+      act(() => usePreferencesStore.setState({ priorityPassingMode: "Standard" }));
+      expect(off()).toBe(true);
+
+      act(() => useUiStore.getState().acquireCardGestureHold(owner));
+      expect(off()).toBe(false);
+      later(1000);
+      expect(passes()).toBe(0);
+      act(() => useUiStore.getState().releaseCardGestureHold(owner));
+      expect(off()).toBe(true);
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+      expect(passes()).toBe(3);
+      expect(off()).toBe(false);
+      expect(main()).toHaveTextContent(/^Resolve$/);
+    } finally {
+      act(() => controller.dispose());
+      act(() => useUiStore.getState().releaseCardGestureHold(owner));
+    }
   });
 
   it("a key that went down before the window was there does not pass it when it is let go", () => {

@@ -24,9 +24,9 @@ export function passWindowKey(
 }
 
 /** The main button reports what it draws: a window's key, `null` for none, `undefined` once it is gone. */
-export function showPassWindow(key: string | null | undefined): void {
+export function showPassWindow(key: string | null | undefined, canPress = () => true): void {
   if (key === null || key === undefined) passPresses.shown = key;
-  else if (passPresses.shown?.key !== key) passPresses.shown = { key, at: performance.now() };
+  else if (passPresses.shown?.key !== key) passPresses.shown = { key, at: performance.now(), canPress };
 }
 
 /** When the press behind an event began, on `performance.now()`'s clock. */
@@ -45,6 +45,7 @@ export function passOnce(began: number): void {
   const store = useGameStore.getState(), { shown, last } = passPresses, game = store.gameSessionGeneration, line = passBoardLine(store);
   if (usePassPress.getState().sending === line) return;
   if (shown === null || (shown !== undefined && (shown.key !== passWindowKey(store) || began < shown.at))) return;
+  if (shown && !shown.canPress()) return;
   if (last.game === game && began - last.at < DOUBLE_PRESS_MS) return;
   passPresses.last = { at: began, game };
   const send = ++passPresses.sends;

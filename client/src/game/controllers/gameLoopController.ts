@@ -64,6 +64,7 @@ export function createGameLoopController(config: GameLoopConfig): GameLoopContro
   const staleStateWatchdog = createStaleStateWatchdog();
   let unsubscribe: (() => void) | null = null;
   let unsubscribeHold: (() => void) | null = null;
+  let unsubscribePriorityMode: (() => void) | null = null;
   // The engine's current pass offer this controller has scheduled or tried.
   // A new offer (new prompt, new top of stack) starts fresh attempts. A failed
   // submission leaves the offer unchanged, so the same offer is tried again, up
@@ -223,6 +224,9 @@ export function createGameLoopController(config: GameLoopConfig): GameLoopContro
     unsubscribeHold = useUiStore.subscribe((next, prev) => {
       if (isCardGestureHeld(next) !== isCardGestureHeld(prev)) onWaitingForChanged();
     });
+    unsubscribePriorityMode = usePreferencesStore.subscribe((next, prev) => {
+      if (next.priorityPassingMode !== prev.priorityPassingMode) onWaitingForChanged();
+    });
 
     // Process current state immediately
     onWaitingForChanged();
@@ -232,6 +236,8 @@ export function createGameLoopController(config: GameLoopConfig): GameLoopContro
 
   function stop(): void {
     active = false;
+    unsubscribePriorityMode?.();
+    unsubscribePriorityMode = null;
 
     staleStateWatchdog.stop();
     clearAutoPassTimeout();

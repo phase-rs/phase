@@ -10,25 +10,27 @@ import {
   useBindBlockOffer,
   useBlockDraft,
 } from "../../game/choiceDraft.ts";
-import { shouldAutoPass } from "../../game/autoPass.ts";
 import { passBoardLine, passOnce, passWindowKey, pressTime, showPassWindow } from "../../game/passPress.ts";
 import { usePassPress } from "../../game/passPressState.ts";
 import { dispatchPassTurn } from "../../game/passTurnRequest.ts";
 import { isPassWithheld } from "../../viewmodel/passAdmission.ts";
 import { usePriorityAttentionClass } from "../../hooks/usePriorityAttention.ts";
 import { useStateDisplay } from "../../hooks/useStateDisplay.ts";
-import { useEffectivePriorityPassingMode } from "../../stores/effectivePriorityPassingMode.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../stores/multiplayerStore.ts";
-import { holdsFullControl, usePreferencesStore } from "../../stores/preferencesStore.ts";
+import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { blockerAssignmentPairs, useUiStore } from "../../stores/uiStore.ts";
 import { buildAttacks, hasMultipleAttackTargets, getValidAttackTargets, getValidAttackTargetsByAttacker } from "../../utils/combat.ts";
 import { useCornerLabelFit } from "./useCornerLabelFit.ts";
 import { useCornerMotion } from "./useCornerMotion.ts";
-import { useCornerPressGuard } from "./useCornerPressGuard.ts";
+import { useCornerPressGuard, wordsHidden } from "./useCornerPressGuard.ts";
 import { GameplayTooltip } from "../ui/GameplayTooltip.tsx";
 import { AttackTargetPicker } from "../controls/AttackTargetPicker.tsx";
 import { ManaCostSymbols } from "../mana/ManaCostSymbols.tsx";
+
+const PASS_BUTTON_SELECTOR = "[data-corner-pass-button]";
+const canPressMain = (button: HTMLElement) =>
+  !button.matches(':disabled, [aria-disabled="true"]') && !wordsHidden(button);
 
 type ActionButtonMode =
   | "combat-attackers"
@@ -335,13 +337,9 @@ export function ActionButton() {
         : t("advance.passPriority");
 
   // A window the game passes by itself in a moment asks the player for nothing, so it does not light the main button, which
-  // keeps the words it had; everything else in the panel is as in any window of this player's. The
-  // rule is the automatic pass's own, and the game loop says whether it is still at it. One it gave up on is the player's.
-  const autoPassRecommended = useGameStore((s) => s.autoPassRecommended);
-  const fullControl = holdsFullControl(useEffectivePriorityPassingMode());
+  // keeps the words it had; everything else in the panel is as in any window of this player's.
   const windowKey = useGameStore(passWindowKey);
-  const passesItself = usePassPress((s) => s.automatic) && canActForWaitingState && gameState != null && waitingFor != null
-    && shouldAutoPass(gameState, waitingFor, fullControl, autoPassRecommended);
+  const passesItself = usePassPress((s) => s.automatic) && canActForWaitingState;
   // During the player's own Pass turn or Resolve All such a window offers nothing at all, only the stop.
   const mode = passesItself && stateDisplay.autoPass !== "none" ? "hidden" : getActionButtonMode(waitingFor, stackLength, canActForWaitingState);
   const attentionClass = usePriorityAttentionClass(canActForWaitingState);
@@ -809,6 +807,7 @@ export function ActionButton() {
             {engineOffers.length > 0 && <div className="corner-action-offers">{engineOffers}</div>}
             {/* Waiting offers no action: when priority arrives the button counts as a new offer, so a press made while Waiting still shows is dropped. */}
             <button {...corner("main", mainFace === "idle" ? "idle" : mainFace.label, mainFace === "idle" ? "idle" : mainFace.label, mainLooksOff ? "dim" : mainFace === "idle" ? "secondary" : mainFace.tone)}
+              data-corner-pass-button=""
               // `disabled` would take the focus off it (see disabledRows).
               disabled={primaryBlocked && !mainOff}
               aria-disabled={mainOff || undefined}
@@ -873,7 +872,12 @@ export function ActionButton() {
   const acts = (target: EventTarget) => open((target as Element).closest<HTMLElement>("button[data-corner-press]")?.dataset.cornerPress);
   // The pass keys and this button answer the window that is drawn, from the moment it is.
   const offered = !pending && !mainOff && (mode === "priority-empty" || mode === "priority-stack") && !passWithheld ? windowKey : null;
-  useLayoutEffect(() => { showPassWindow(offered); }, [offered]);
+  useLayoutEffect(() => {
+    showPassWindow(offered, () => {
+      const button = panelRef.current?.querySelector<HTMLButtonElement>(PASS_BUTTON_SELECTOR);
+      return button != null && canPressMain(button);
+    });
+  }, [offered]);
   useEffect(() => () => showPassWindow(undefined), []);
   // While held, a click on a settled button (a pointer, or a focused one's native Enter or Space activation) does nothing: the buttons'
   // actions are on their way or not theirs to take. A pointer press that began on a held row does nothing either,
@@ -902,7 +906,8 @@ export function ActionButton() {
     if (event.key !== " " && event.key !== "Enter") return;
     if (!event.repeat) {
       keyBegan.current = pressTime(event.nativeEvent);
-      if (held.holding && !acts(event.target)) refusedKeys.current.add(event.key);
+      const passButton = (event.target as Element).closest<HTMLElement>(PASS_BUTTON_SELECTOR);
+      if ((held.holding && !acts(event.target)) || (passButton && !canPressMain(passButton))) refusedKeys.current.add(event.key);
       else refusedKeys.current.delete(event.key);
     }
     if (refusedKeys.current.has(event.key) || (event.repeat && event.key === "Enter" && (event.target as Element).closest('[data-corner-slot="main"]'))) event.preventDefault();

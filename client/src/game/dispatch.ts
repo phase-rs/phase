@@ -768,6 +768,15 @@ function shouldShowActionError(err: unknown): boolean {
 
 export function reportActionError(err: unknown, action?: GameAction): void {
   if (!shouldShowActionError(err)) return;
+  if (action?.type === "CancelAutoPass" && err instanceof AdapterError
+    && (err.code === AdapterErrorCode.ACTION_NOT_SENT || err.code === "WS_CLOSED")) {
+    useAppNotificationStore.getState().showNotification({
+      title: i18n.t("actionError.stopUnconfirmed"),
+      description: i18n.t("actionError.stopAgain"),
+      persistent: true,
+    });
+    return;
+  }
   const title = i18n.t("actionError.title", {
     action: action ? actionLabel(action) : i18n.t("actionError.genericAction"),
   });

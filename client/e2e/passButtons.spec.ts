@@ -16,7 +16,7 @@ const objectDefaults = read("../../fixtures/adapter-contract/game_object.json");
 
 const game = (locale: string) => read(`../src/i18n/locales/${locale}/game.json`);
 
-type CardName = "forest" | "grizzly bears" | "calming licid" | "convulsing licid";
+type CardName = "forest" | "grizzly bears" | "calming licid" | "convulsing licid" | "lightning bolt";
 type EndCost = { type: "Cost"; shards: string[]; generic: number };
 interface CardData {
   name: string;
@@ -34,9 +34,9 @@ interface CardData {
   replacements?: unknown[];
   color_identity?: string[];
 }
-const cFixtureLines = readFileSync(new URL("../../crates/engine/tests/fixtures/integration_cards/c.jsonl", import.meta.url), "utf8").split("\n");
 const fixtureCard = (key: string): CardData => {
-  const line = cFixtureLines.find((entry) => entry.startsWith(`{"key":${JSON.stringify(key)},`));
+  const lines = readFileSync(new URL(`../../crates/engine/tests/fixtures/integration_cards/${key[0]}.jsonl`, import.meta.url), "utf8").split("\n");
+  const line = lines.find((entry) => entry.startsWith(`{"key":${JSON.stringify(key)},`));
   if (!line) throw new Error(`Missing card fixture: ${key}`);
   const parsed: unknown = JSON.parse(line);
   if (typeof parsed === "object" && parsed !== null && "card" in parsed && typeof parsed.card === "object" && parsed.card !== null) {
@@ -44,7 +44,7 @@ const fixtureCard = (key: string): CardData => {
   }
   throw new Error(`Malformed card fixture: ${key}`);
 };
-const CARD_IDS: Record<CardName, number> = { forest: 1, "grizzly bears": 2, "calming licid": 3, "convulsing licid": 4 };
+const CARD_IDS: Record<CardName, number> = { forest: 1, "grizzly bears": 2, "calming licid": 3, "convulsing licid": 4, "lightning bolt": 5 };
 const database: Record<CardName, CardData> = {
   forest: {
     name: "Forest", mana_cost: { type: "NoCost" }, card_type: { supertypes: ["Basic"], core_types: ["Land"], subtypes: ["Forest"] },
@@ -59,6 +59,7 @@ const database: Record<CardName, CardData> = {
   },
   "calming licid": fixtureCard("calming licid"),
   "convulsing licid": fixtureCard("convulsing licid"),
+  "lightning bolt": fixtureCard("lightning bolt"),
 };
 const ptNumber = (value: unknown): number | null => {
   if (value === null || value === undefined) return null;
@@ -82,7 +83,7 @@ const licidParts = (card: CardData): { modifications: unknown[]; endCost: EndCos
   if (shards.length !== cost.shards.length) throw new Error(`${card.name}: invalid end cost`);
   return { modifications: first.modifications, endCost: { type: "Cost", shards, generic: cost.generic } };
 };
-function object(name: CardName, id: number, owner: number, zone: "Hand" | "Battlefield" | "Library") {
+function object(name: CardName, id: number, owner: number, zone: "Hand" | "Battlefield" | "Library" | "Stack") {
   const card = database[name];
   const power = ptNumber(card.power);
   const toughness = ptNumber(card.toughness);
@@ -102,13 +103,21 @@ function object(name: CardName, id: number, owner: number, zone: "Hand" | "Battl
   };
 }
 
-// A made-up permanent (not a card) is the source, so no real card is given an ability it does not print.
-const STACK_SOURCE = "Test Stun Source";
-// A trigger of the viewer's own on the stack, for the stack scene (the engine holds it only under Full Control).
-const stackTrigger = {
-  effect: { type: "PutCounter", counter_type: "Stun", count: { type: "Fixed", value: 1 }, target: { type: "ParentTarget" } },
-  source_id: 101, controller: 0, targets: [], description: "Put a stun counter.",
-};
+/** A cast Lightning Bolt with one legal target (CR 115.4), using its parsed printed effect. */
+function bolt(id: number, target: { Player: number } | { Object: number }, caster = 0) {
+  const card = database["lightning bolt"];
+  const printed = card.abilities?.[0];
+  if (!printed || typeof printed !== "object" || !("effect" in printed)) throw new Error("Missing Lightning Bolt's spell effect");
+  const spell = object("lightning bolt", id, caster, "Stack");
+  const entry = {
+    id, source_id: id, controller: caster,
+    kind: { type: "Spell", data: {
+      card_id: spell.card_id, actual_mana_spent: 1, casting_variant: "Normal",
+      ability: { effect: printed.effect, source_id: id, controller: caster, targets: [target], description: card.oracle_text },
+    } },
+  };
+  return { spell, entry };
+}
 
 function state(seats: number, phase: string, { populated = false, active = 0, stack = false, yields = false } = {}) {
   const objects = populated ? [
@@ -117,7 +126,8 @@ function state(seats: number, phase: string, { populated = false, active = 0, st
     // A seat that draws from an empty library loses, so the Upkeep to Draw cases keep every library non-empty.
     ...Array.from({ length: seats * 5 }, (_, i) => object("forest", 200 + i, Math.floor(i / 5), "Library")),
   ] : [];
-  for (const o of objects) if (stack && o.id === 101) Object.assign(o, { name: STACK_SOURCE, base_name: STACK_SOURCE });
+  const pending = stack ? bolt(400, { Player: 1 }) : null;
+  if (pending) objects.push(pending.spell);
   return {
     ...native, rng_seed: 1, turn_number: 3, active_player: active, phase,
     // Standard is a fixed two-seat format (the engine rejects other counts); 3 and 4 seats are Free-for-All with that many seats.
@@ -130,9 +140,9 @@ function state(seats: number, phase: string, { populated = false, active = 0, st
     seat_order: Array.from({ length: seats }, (_, id) => id),
     objects: Object.fromEntries(objects.map((o) => [o.id, o])),
     battlefield: objects.filter((o) => o.zone === "Battlefield").map((o) => o.id),
-    stack: stack ? [{ id: 400, source_id: 101, controller: 0, kind: { type: "TriggeredAbility", data: { source_id: 101, ability: stackTrigger, source_name: STACK_SOURCE } } }] : [],
+    stack: pending ? [pending.entry] : [],
     // A standing yield makes the status row's "Auto-passing" chip render (it renders nothing without one).
-    ...(yields ? { priority_yields: [{ player: 0, target: { ThisObject: { source_id: 101, incarnation: null } } }] } : {}),
+    ...(yields ? { priority_yields: [{ player: 0, target: { ThisObject: { source_id: pending?.spell.id ?? 101, incarnation: null } } }] } : {}),
     exile: [], command_zone: [], next_object_id: 500,
     priority_player: 0, priority_passes: [],
     waiting_for: { type: "Priority", data: { player: 0 } },
@@ -1391,18 +1401,24 @@ for (const viewport of VIEWPORTS) {
 test.describe("one press, one pass", () => {
   test.use({ viewport: { width: 1440, height: 900 } });
   const mainButton = (page: Page) => page.locator('[data-action-button-panel] [data-corner-slot="main"]:not(.corner-action-fading *)');
-  /** The viewer's main phase with four triggers of their own on the stack, each held for them under Full Control. */
+  /** Four Lightning Bolts on the viewer's turn, all aimed at different legal targets. */
   const fourOnStack = () => {
-    const base = state(2, "PreCombatMain", { populated: true, stack: true });
-    return { ...base, stack: Array.from({ length: 4 }, (_, i) => ({
-      ...base.stack[0], id: 400 + i,
-      // Each puts another number of counters, so the engine draws four entries and not one pile of four.
-      kind: { type: "TriggeredAbility", data: { source_id: 101, source_name: STACK_SOURCE, description: `Put ${i + 1} stun counters.`, ability: {
-        ...stackTrigger, effect: { ...stackTrigger.effect, count: { type: "Fixed", value: i + 1 } }, description: `Put ${i + 1} stun counters.`,
-      } } },
-    })) };
+    const base = state(2, "PreCombatMain", { populated: true });
+    const spells = [{ Player: 0 }, { Player: 1 }, { Object: 101 }, { Object: 102 }]
+      .map((target, i) => bolt(400 + i, target));
+    return {
+      ...base,
+      objects: { ...base.objects, ...Object.fromEntries(spells.map(({ spell }) => [spell.id, spell])) },
+      stack: spells.map(({ entry }) => entry),
+    };
   };
-  const onStack = (page: Page) => page.evaluate(() => new Set(Array.from(document.querySelectorAll("[data-stack-entry]"), (entry) => entry.getAttribute("data-stack-entry"))).size);
+  const onStack = (page: Page) => page.evaluate(() => [...new Set(Array.from(
+    document.querySelectorAll("[data-stack-entry]"), (entry) => Number(entry.getAttribute("data-stack-entry")),
+  ))].sort((a, b) => a - b));
+  const stackIds = [400, 401, 402, 403];
+  const expectFourBolts = async (page: Page) => {
+    await expect(page.locator('[data-stack-entry][aria-label*="Lightning Bolt"]')).toHaveCount(4);
+  };
   type Faces = Window & { faces: string[] };
   /** Every face the main button shows from now on, frame by frame: its words, and whether it looks switched off. */
   const watchFaces = (page: Page) => page.evaluate(() => {
@@ -1422,25 +1438,28 @@ test.describe("one press, one pass", () => {
     test(`holding Space resolves one of four, at speed ${speed}, and the next press the next one`, async ({ page }) => {
       await load(page, fourOnStack(), "en", true, speed);
       await expect(mainButton(page)).toBeEnabled();
-      await expect.poll(() => onStack(page)).toBe(4);
+      await expectFourBolts(page);
       for (let i = 0; i < 40; i++) { await page.keyboard.down(" "); await page.waitForTimeout(33); }
       await page.waitForTimeout(2500);
-      expect(await onStack(page)).toBe(3);
+      expect(await onStack(page)).toEqual(stackIds.slice(0, 3));
       await page.keyboard.up(" ");
       await expect(mainButton(page)).toBeEnabled();
       await page.keyboard.press(" ");
-      await expect.poll(() => onStack(page)).toBe(2);
+      await expect.poll(() => onStack(page)).toEqual(stackIds.slice(0, 2));
     });
   }
 
   test("four calm clicks resolve four, and the button only ever says what it does", async ({ page }) => {
     await load(page, fourOnStack(), "en", true, 1);
     await expect(mainButton(page)).toBeEnabled();
+    await expectFourBolts(page);
     await watchFaces(page);
     for (let left = 3; left >= 0; left--) {
       await expect(mainButton(page)).toBeEnabled();
       await mainButton(page).click();
-      await expect.poll(() => onStack(page)).toBe(left);
+      await expect.poll(() => onStack(page)).toEqual(stackIds.slice(0, left));
+      // The next click starts outside the double-press interval, even if resolution is fast.
+      if (left > 0) await page.waitForTimeout(250);
     }
     await expect(mainButton(page)).toBeEnabled();
     const seen = await faces(page);
@@ -1470,6 +1489,36 @@ test.describe("one press, one pass", () => {
     deliver(mine, []);
     await expect(button).toHaveText(word);
     await expect(button).toBeEnabled();
+  });
+
+  test("a Stop queued behind an accepted pass tells the player to try again after reconnect", async ({ page }) => {
+    const held = read("../src/test-fixtures/pass-turn-envelopes/held-own-seat.json");
+    const armed = read("../src/test-fixtures/pass-turn-envelopes/armed-not-held.json");
+    const base = state(3, "PreCombatMain", { populated: true });
+    const { spell, entry } = bolt(400, { Player: 0 }, 1);
+    const mine = { ...base, objects: { ...base.objects, [spell.id]: spell }, stack: [entry], auto_pass: held.autoPass };
+    const theirs = { ...mine, priority_player: 1, waiting_for: { type: "Priority", data: { player: 1 } } };
+    let disconnect!: () => void;
+    const loseFirstPassReply = new Promise<void>((resolve) => { disconnect = resolve; });
+    const { actions, passes, sockets } = await openOnlineFixture(page, mine, {
+      database, playerCount: 3, legalActions: [{ type: "PassPriority" }], offersPass: true,
+      afterPass: theirs, resume: true, loseFirstPassReply,
+      passTurnInteractions: { before: held.viewerInteraction, after: armed.viewerInteraction },
+    });
+    const button = mainButton(page);
+    const stop = page.getByRole("button", { name: "Stop passing", exact: true });
+    await expect(button).toHaveText("Resolve");
+    await button.click();
+    await expect.poll(() => passes.length).toBe(1);
+    await stop.click();
+    expect(actions.some(({ action }) => action.type === "CancelAutoPass")).toBe(false);
+    disconnect();
+
+    await expect.poll(() => sockets.length).toBe(2);
+    await expect(page.locator("[data-action-button-panel]").getByRole("status")).toHaveText("Passing…");
+    await expect(stop).toBeEnabled();
+    await expect(page.getByText("If passing is still active after reconnecting, press Stop again.")).toBeVisible();
+    expect(actions.some(({ action }) => action.type === "CancelAutoPass")).toBe(false);
   });
 
   test("a Space let go on a held End turn ends nothing, and a fresh Space ends the turn once", async ({ page }) => {
@@ -1567,12 +1616,14 @@ test.describe("one press, one pass", () => {
   // Every animation the panel starts is held, and then stepped through, so that each frame of a change is looked at
   // however slow the machine is. `strength` is how strongly each word on the main button shows: a picture of the old
   // button lies over the new one and takes that much from it.
-  type Held = Window & { hold?: boolean };
+  type Held = Window & { hold?: boolean | "slow" };
   const holdAnimations = (page: Page) => page.addInitScript(() => {
     const animate = Element.prototype.animate;
     Element.prototype.animate = function (...args) {
       const animation = animate.apply(this, args);
-      if ((window as unknown as Held).hold) animation.pause();
+      const hold = (window as unknown as Held).hold;
+      if (hold === "slow") animation.playbackRate = 0.001;
+      else if (hold) animation.pause();
       return animation;
     };
   });
@@ -1588,6 +1639,64 @@ test.describe("one press, one pass", () => {
       each.currentTime = ms ?? Number(each.effect!.getComputedTiming().duration) * part * 0.999;
     }
   }, { ms, part });
+
+  async function pressThroughWaitingFade(page: Page, input: "pointer" | "global Space" | "focused Space" | "focused Enter") {
+    const mine = state(2, "PreCombatMain", { populated: true, stack: true });
+    const theirs = { ...mine, priority_player: 1, waiting_for: { type: "Priority", data: { player: 1 } } };
+    await holdAnimations(page);
+    const { deliver, passes } = await openOnlineFixture(page, theirs, {
+      database, playerCount: 2, afterPass: theirs, offersPass: true,
+      legalActions: [{ type: "PassPriority" }], preferences: { animationSpeedMultiplier: 1 },
+    });
+    const button = mainButton(page);
+    await expect(button).toHaveText("Waiting");
+    await page.evaluate(() => { (window as unknown as Held).hold = "slow"; });
+    deliver(mine, []);
+    await expect(button).toHaveText("Resolve");
+    await expect(button).toBeEnabled();
+    await expect.poll(() => button.evaluate((el) => el.getAnimations({ subtree: true })
+      .some((animation) => animation.playState === "running" && animation.playbackRate === 0.001))).toBe(true);
+    if (input.startsWith("focused")) {
+      // Set up keyboard focus independently of the page's tab order. Space and Enter below use native activation.
+      await button.evaluate((el: HTMLElement) => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", code: "Tab" }));
+        el.focus();
+        window.dispatchEvent(new KeyboardEvent("keyup", { key: "Tab", code: "Tab" }));
+      });
+      await expect(button).toBeFocused();
+    }
+    const key = input === "focused Enter" ? "Enter" : " ";
+    const press = async () => {
+      if (input !== "pointer") return page.keyboard.press(key);
+      const point = await mainBox(page);
+      await page.mouse.click(point.x + point.width / 2, point.y + point.height / 2);
+    };
+
+    await seek(page, null, 0.25);
+    if (input === "focused Space") await page.keyboard.down(key);
+    else await press();
+    await seek(page, null, 0.75);
+    if (input === "focused Space") await page.keyboard.up(key);
+    await page.waitForTimeout(300);
+    expect(passes).toHaveLength(0);
+    await expect(button).toBeEnabled();
+    await press();
+    await expect.poll(() => passes.length).toBe(1);
+  }
+
+  test("pointer and global Space answer Resolve only after the midpoint of its fade from Waiting", async ({ page }) => {
+    await pressThroughWaitingFade(page, "pointer");
+    const context = page.context();
+    await page.close();
+    const keyboardPage = await context.newPage();
+    await pressThroughWaitingFade(keyboardPage, "global Space");
+  });
+
+  for (const input of ["focused Space", "focused Enter"] as const) {
+    test(`${input} answers Resolve only after the midpoint of its fade from Waiting`, async ({ page }) => {
+      await pressThroughWaitingFade(page, input);
+    });
+  }
   const strengths = (page: Page) => page.evaluate(() => {
     const panel = document.querySelector("[data-action-button-panel]")!;
     const main = panel.querySelector('[data-corner-slot="main"]:not(.corner-action-fading *)')!;
