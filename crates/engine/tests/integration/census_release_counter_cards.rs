@@ -528,11 +528,18 @@ fn upkeep(mut s: GameScenario, source: ObjectId) -> GameRunner {
 // catalog can supply the same ability at resolution even if the parse lost it.
 #[test]
 fn replicating_ring_token_effect_grants_tap_for_one_mana_of_any_color() {
-    let face = shared_card_db()
-        .expect("printed fixture")
-        .get_face_by_name("Replicating Ring")
-        .expect("Replicating Ring");
-    let upkeep = face.triggers[0].execute.as_deref().expect("upkeep effect");
+    let parsed = engine::parser::oracle::parse_oracle_text(
+        r#"{T}: Add one mana of any color.
+At the beginning of your upkeep, put a night counter on this artifact. Then if it has eight or more night counters on it, remove all of them and create eight colorless snow artifact tokens named Replicated Ring with "{T}: Add one mana of any color.""#,
+        "Replicating Ring",
+        &[],
+        &["Artifact".to_string()],
+        &[],
+    );
+    let upkeep = parsed.triggers[0]
+        .execute
+        .as_deref()
+        .expect("upkeep effect");
     let statics = std::iter::successors(Some(upkeep), |a| a.sub_ability.as_deref())
         .find_map(|a| match a.effect.as_ref() {
             Effect::Token {
