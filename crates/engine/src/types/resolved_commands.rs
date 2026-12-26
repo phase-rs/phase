@@ -5415,11 +5415,10 @@ impl ResolvedRulesJournal {
                 }
             }
             ResolvedRulesCommand::ObjectCease(command) => {
-                // CR 704.5d/e: only a token or a copy of a card ceases to exist,
-                // and never from the battlefield or the stack. CR 800.4a: a
-                // departure takes the owner's objects out of every zone, among
-                // them a copy of a spell, which can move to no zone but leaves
-                // the stack itself.
+                // CR 704.5d/e: the state-based action removes tokens outside
+                // the battlefield and spell copies outside the stack.
+                // CR 800.4a: a departure also removes objects from the
+                // battlefield or stack, including a spell copy still on the stack.
                 if entry.node != command.cause
                     || (matches!(command.expected_zone, Zone::Battlefield | Zone::Stack)
                         && !matches!(command.cause, RulesExecutionNodeRef::PlayerLeave(_)))

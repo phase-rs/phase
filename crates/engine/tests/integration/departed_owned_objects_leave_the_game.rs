@@ -1,7 +1,6 @@
-//! CR 800.4a: when a player leaves the game, all objects that player owns leave the game with
-//! them. Outside the game is not a zone (CR 400.11), and nothing in the game can affect a card
-//! there (CR 400.11c), so the leaver's cards are in no zone a query reads. An object the leaver
-//! only controlled is exiled instead, and is an ordinary exiled card from then on.
+//! CR 800.4a: when a player leaves the game, all objects they own leave with them.
+//! Outside the game is not a zone (CR 400.11), so those cards are absent from exile queries.
+//! Objects the leaver still controls after their control effects end are exiled.
 //!
 //! Pull from Eternity ("Put target face-up exiled card into its owner's graveyard.") and
 //! Riftsweeper ("When this creature enters, choose target face-up exiled card. Its owner shuffles
@@ -354,9 +353,9 @@ fn a_departed_sources_ability_uses_its_last_known_power() {
     assert_eq!(runner.state().players[usize::from(P2.0)].life, before - 3);
 }
 
-/// CR 800.4a + CR 707.10: a copy of a spell is owned by the player under whose control it was put
-/// on the stack. No zone but the stack ever holds it, and it leaves the game from there. The
-/// journal of the turn records that, so the game can still be saved and restored.
+/// CR 800.4a + CR 707.10: a player owns the spell copy put on the stack under their control.
+/// If that player leaves while the copy is on the stack, it leaves the game with them.
+/// The journal records the removal so the game can be saved and restored.
 #[test]
 fn a_leavers_spell_copy_leaves_the_stack_and_the_game_can_be_saved() {
     let db = shared_card_db().expect("the integration card fixture is committed");
