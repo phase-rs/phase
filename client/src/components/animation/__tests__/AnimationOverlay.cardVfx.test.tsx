@@ -20,9 +20,13 @@ import {
 import { takeCardLanding } from "../../../animation/cardLanding.ts";
 import { rememberReleaseFromElement } from "../../../animation/releaseOrigin.ts";
 import { currentSnapshot } from "../../../hooks/useGameDispatch.ts";
+import * as cardImage from "../../../hooks/useCardImage.ts";
 import { GAME_Z } from "../../../constants/ui.ts";
 import { useStillPendingCast } from "../../../hooks/useStillPendingCast.ts";
+import { printingsShardKey } from "../../../services/printingsShard.ts";
+import { printingsShardUrl, residentOraclePrintings } from "../../../services/scryfall.ts";
 import { flightVeilCovers, useAnimationStore } from "../../../stores/animationStore.ts";
+import { useConnectivityStore } from "../../../stores/connectivityStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
@@ -80,7 +84,7 @@ vi.mock("../QuietRemovalAnimation.tsx", async (importOriginal) => {
 
 const warmers = vi.hoisted(() => ({
   useWarmGrowPrintings: vi.fn(),
-  GrowArtWarmers: vi.fn(() => null),
+  GrowArtWarmers: vi.fn<typeof import("../GrowArtWarmers.tsx").GrowArtWarmers>(() => null),
 }));
 vi.mock("../../../hooks/useWarmGrowPrintings.ts", () => ({ useWarmGrowPrintings: warmers.useWarmGrowPrintings }));
 vi.mock("../GrowArtWarmers.tsx", () => ({ GrowArtWarmers: warmers.GrowArtWarmers }));
@@ -312,6 +316,78 @@ describe("commit-owned cast and arrival", () => {
     renderOverlay();
     expect(warmers.useWarmGrowPrintings).toHaveBeenCalled();
     expect(warmers.GrowArtWarmers).toHaveBeenCalled();
+  });
+
+  it("plays a card with a missing printing list in Work Offline without warming or waiting", async () => {
+    const [printings, art, grow] = await Promise.all([
+      vi.importActual<typeof import("../../../hooks/useWarmGrowPrintings.ts")>("../../../hooks/useWarmGrowPrintings.ts"),
+      vi.importActual<typeof import("../GrowArtWarmers.tsx")>("../GrowArtWarmers.tsx"),
+      vi.importActual<typeof import("../../../animation/growEligibility.ts")>("../../../animation/growEligibility.ts"),
+    ]);
+    warmers.useWarmGrowPrintings.mockImplementation(printings.useWarmGrowPrintings);
+    warmers.GrowArtWarmers.mockImplementation(art.GrowArtWarmers);
+    growWarm.warm.mockImplementation(grow.warmGrowPrintings);
+
+    const oracleId = "3aea784b-b850-4d4f-8a17-93dec9f99697";
+    const shardKey = printingsShardKey(oracleId)!;
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 503 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const image = vi.spyOn(cardImage, "useCardImage").mockReturnValue({
+      src: "https://cards.scryfall.io/normal/front/1/2/12345678-1234-4321-8765-123456789abc.jpg",
+      isLoading: false, isRotated: false, isFlip: false,
+    });
+    const { forcedOffline, browserOnline } = useConnectivityStore.getState();
+    useConnectivityStore.setState({ forcedOffline: true, browserOnline: true });
+    try {
+      vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame", "performance"] });
+      layer.supported = false;
+      classic.render = true;
+      usePreferencesStore.setState({ cardAnimationStyle: "classic" });
+      const forest = gameObjectFactory.withId(X).named("Forest").land()
+        .params({ printed_ref: { oracle_id: oracleId, face_name: "Forest" } });
+      const before = forest.inHand().params({ incarnation: 3 }).build();
+      const after = forest.onBattlefield().params({ incarnation: 4 }).build();
+      const event = { type: "ZoneChanged", data: {
+        object_id: X, from: "Hand", to: "Battlefield", record: { entered_incarnation: 4 },
+      } } as const;
+      expect(residentOraclePrintings(oracleId)).toBeUndefined();
+      useGameStore.setState({ gameState: stateWith(before) });
+      const { container } = renderOverlay();
+      expect.soft(growWarm.warm, "hand printing warmer").not.toHaveBeenCalled();
+      expect.soft(image, "hand art warmer").not.toHaveBeenCalledWith("Forest", expect.objectContaining({ size: "art_crop" }));
+      growWarm.warm.mockClear();
+
+      const surface = landingSurface();
+      container.appendChild(surface);
+      act(() => seed(event, before, after));
+      commitPresentedState([event]);
+      const generation = useGameStore.getState().gameSessionGeneration;
+      act(() => takeCardLanding(X, 4, generation, 1, surface));
+      expect.soft(growWarm.warm, "overlay launch warmer").not.toHaveBeenCalled();
+      growWarm.warm.mockClear();
+
+      const shell = document.querySelector<HTMLElement>('[data-board-card-flight="resolve-permanent"]')!;
+      const faces = shell.querySelectorAll<HTMLImageElement>('img[alt="Forest"]');
+      expect(faces.length).toBeGreaterThan(0);
+      for (const face of faces) {
+        Object.defineProperties(face, { complete: { value: true }, naturalWidth: { value: 100 } });
+      }
+      act(() => vi.advanceTimersToNextFrame());
+      const firstPaint = shell.style.transform;
+      expect(firstPaint).not.toBe("");
+      act(() => vi.advanceTimersToNextFrame());
+      expect.soft(shell.style.transform, "travel on the next frame").not.toBe(firstPaint);
+      expect.soft(growWarm.warm, "grow tile warmer at takeoff").not.toHaveBeenCalled();
+      await act(async () => {});
+      expect(fetchMock).not.toHaveBeenCalledWith(printingsShardUrl(shardKey));
+    } finally {
+      cleanup();
+      image.mockRestore();
+      warmers.useWarmGrowPrintings.mockReset();
+      warmers.GrowArtWarmers.mockReset();
+      growWarm.warm.mockReset();
+      useConnectivityStore.setState({ forcedOffline, browserOnline });
+    }
   });
 
   // Llanowar Elves — “{T}: Add {G}.”

@@ -1,6 +1,5 @@
 import type { GameFormat, TokenImageRef } from "../adapter/types";
 import { formatMetadata } from "../data/formatRegistry";
-import { getEffectiveOffline } from "../stores/connectivityStore.ts";
 import type { CardImageSource, ImageRungs } from "./visualPacks/types.ts";
 import { localeArtShardPrefixWidth, oracleShardKey, printingsShardKey, printingsShardPrefixWidth, shardFamilyPrefixes } from "./printingsShard.ts";
 
@@ -727,9 +726,7 @@ function readShard<S>(
   const pending = (async (): Promise<ShardRead<S>> => {
     await parsedShardSlots.acquire();
     try {
-      // Check at dispatch because Work Offline can change while the read is queued.
-      const response = getEffectiveOffline() ? await globalThis.caches?.match(url) : await fetch(url);
-      if (!response) return { kind: "failed" };
+      const response = await fetch(url);
       if (!response.ok) return { kind: shardStatusOutcome(response.status) };
       const data: unknown = await response.json();
       return admit(data) ? { kind: "loaded", shard: data } : { kind: "failed" };

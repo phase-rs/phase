@@ -2354,27 +2354,6 @@ describe("per-oracle printings accessor", () => {
     expect(calledUrls(fetchMock)).toEqual([printingsShardUrl("3")]);
   });
 
-  it("reads printing shards from cache only in Work Offline", async () => {
-    const fetchMock = stubFetch();
-    const { getCardPrintings, printingsShardUrl } = await loadScryfallModule();
-    const { useConnectivityStore } = await import("../../stores/connectivityStore.ts");
-    const { forcedOffline, browserOnline } = useConnectivityStore.getState();
-    const match = vi.fn<(url: string) => Promise<Response | undefined>>().mockResolvedValue(undefined);
-    vi.stubGlobal("caches", { match });
-    useConnectivityStore.setState({ forcedOffline: true, browserOnline: true });
-    try {
-      const missing = await getCardPrintings(WITNESS_ORACLE);
-      expect(fetchMock).not.toHaveBeenCalled();
-      expect(missing).toEqual([]);
-      expect(match).toHaveBeenCalledWith(printingsShardUrl("3"));
-      match.mockImplementation(async (url) => printingsFixtureFetch(witnessCatalog)(url));
-      await expect(getCardPrintings(WITNESS_ORACLE)).resolves.toEqual(WITNESS_ROWS);
-      expect(fetchMock).not.toHaveBeenCalled();
-    } finally {
-      useConnectivityStore.setState({ forcedOffline, browserOnline });
-    }
-  });
-
   it("reads a resident full catalog without refetching it, and an oracle it lacks as [] without a shard", async () => {
     const fetchMock = stubFetch();
     const { getCardPrintings, loadPrintingsData } = await loadScryfallModule();
