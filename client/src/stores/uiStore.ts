@@ -5,6 +5,7 @@ import type {
   ObjectAction,
   ObjectId,
   PlayerId,
+  WaitingFor,
 } from "../adapter/types";
 import {
   DICE_RESULT_HOLD_MS,
@@ -343,6 +344,9 @@ function advanceScryOutcomeQueue(): void {
 }
 
 interface UiStoreState {
+  /** The prompt whose answer the engine has taken and whose animations are still
+   *  playing, before the board that follows it is committed. */
+  answeredPrompt: WaitingFor | null;
   selectedObjectId: ObjectId | null;
   hoveredObjectId: ObjectId | null;
   inspectedObjectId: ObjectId | null;
@@ -553,6 +557,7 @@ interface UiStoreState {
 }
 
 interface UiStoreActions {
+  setAnsweredPrompt: (prompt: WaitingFor | null) => void;
   selectObject: (id: ObjectId | null) => void;
   hoverObject: (id: ObjectId | null) => void;
   /** `timing` defaults to "hover" (subject to the configurable preview latency);
@@ -788,6 +793,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   abilityChoicePeeked: false,
   enchantmentsDialogPlayer: null,
   schemesDialogOpen: false,
+  answeredPrompt: null,
   schemesDialogPeeked: false,
   attachmentFanHostId: null,
   mobileHandOpen: false,
@@ -1316,6 +1322,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   setAbilityChoicePeeked: (peeked) => set({ abilityChoicePeeked: peeked }),
   setEnchantmentsDialogPlayer: (id) => set({ enchantmentsDialogPlayer: id }),
   setSchemesDialogOpen: (open) => set({ schemesDialogOpen: open }),
+  setAnsweredPrompt: (answeredPrompt) => set({ answeredPrompt }),
   setSchemesDialogPeeked: (peeked) => set({ schemesDialogPeeked: peeked }),
   setAttachmentFanHost: (id) => set({ attachmentFanHostId: id }),
   setMobileHandOpen: (open) => set({ mobileHandOpen: open }),
