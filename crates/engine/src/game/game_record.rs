@@ -14,8 +14,8 @@ use crate::types::display_only::DisplayOnly;
 use crate::types::events::LossReason;
 use crate::types::game_record::{
     BlowCause, DamageCount, DamageDealer, DamageTally, DepartedPlayer, FinalBlow, FinishedGame,
-    FirstName, GameDeparture, GameRecord, GameStanding, LethalCommander, LossNote, LossNotes,
-    LossTotal, NotedSource, SeenCommanderHit, ShownCard, TopCard, TotalBefore,
+    GameDeparture, GameRecord, GameStanding, LethalCommander, LossNote, LossNotes, LossTotal,
+    NotedSource, SeenCommanderHit, ShownCard, TopCard, TotalBefore,
 };
 use crate::types::game_state::{
     DamageRecord, GameState, TriggerSourceContext, WaitingFor, ZoneChangeRecord,
@@ -87,16 +87,11 @@ fn final_blow(
     leaver: PlayerId,
     losses: &BTreeMap<PlayerId, BTreeSet<LossReason>>,
 ) -> Option<FinalBlow> {
-    // The check at a prompt (`engine::reconcile_terminal_sba`) can take a player out in the
-    // middle of an event whose other half is still to come.
-    if state.pending_replacement.is_some()
+    // CR 704.4: the emergency check at a prompt can take a player out during an unfinished
+    // resolution. Only a settled check can attribute the loss.
+    if sba::mid_resolution_entry_pauses_sba(state)
         || state.pending_damage_post_loss.is_some()
         || state.pending_damage_post_counter.is_some()
-        || state
-            .resolution_stack
-            .staged_batch_owners()
-            .next()
-            .is_some()
         || state
             .resolution_stack
             .ability_continuations()
@@ -333,13 +328,12 @@ pub(super) fn record_damage_source_name(
     let Some(kept) = state.loss_notes.get_mut() else {
         return;
     };
-    if kept.first_names.iter().any(|known| known.source == source) {
+    if kept.first_names.contains_key(&source) {
         return;
     }
-    Arc::make_mut(kept).first_names.push(FirstName {
-        source,
-        name: name.map(str::to_owned),
-    });
+    Arc::make_mut(kept)
+        .first_names
+        .insert(source, name.map(str::to_owned));
 }
 
 /// The source as every player sees it now, or as it was when it left. The name must agree with
@@ -356,13 +350,14 @@ fn card_shown_by(state: &GameState, source: ObjectIncarnationRef) -> Option<Show
         None => filter::exit_lki_for_incarnation(state, source.object_id, source.incarnation)
             .map_or("", |lki| lki.name.as_str()),
     };
-    let first_name = state.loss_notes.get().as_ref().and_then(|kept| {
-        kept.first_names
-            .iter()
-            .find(|first| first.source == source)
-            .and_then(|first| first.name.as_deref())
-    });
-    if first_name != Some(name) {
+    let first_name = state
+        .loss_notes
+        .get()
+        .as_ref()?
+        .first_names
+        .get(&source)?
+        .as_deref()?;
+    if first_name != name {
         return None;
     }
     let public = public_source(state, source)?;
@@ -946,6 +941,33 @@ mod tests {
     const P0: PlayerId = PlayerId(0);
     const P1: PlayerId = PlayerId(1);
     const P2: PlayerId = PlayerId(2);
+
+    #[test]
+    fn first_damage_names_keep_unknown_incarnations_after_save() {
+        let mut state = GameState::new(FormatConfig::free_for_all(), 2, 1);
+        let first = ObjectIncarnationRef::of(ObjectId(7), 1);
+        let second = ObjectIncarnationRef::of(ObjectId(7), 2);
+        let known = serde_json::json!({"source": second, "name": "Grizzly Bears"});
+        let unknown = serde_json::json!({"source": first, "name": null});
+        let saved = serde_json::json!({"first_names": [known.clone(), unknown.clone()]});
+        let notes: LossNotes = serde_json::from_value(saved).expect("read the saved name entries");
+        state.loss_notes = DisplayOnly::new(Some(Arc::new(notes)));
+
+        record_damage_source_name(&mut state, first, Some("Too late"));
+        record_damage_source_name(&mut state, second, None);
+        let notes = state.loss_notes.get().as_ref().expect("the notes remain");
+        assert_eq!(notes.first_names.get(&first), Some(&None));
+        assert_eq!(
+            notes
+                .first_names
+                .get(&ObjectIncarnationRef::of(ObjectId(7), 3)),
+            None
+        );
+        assert_eq!(
+            serde_json::to_value(notes.as_ref()).expect("serialize the notes")["first_names"],
+            serde_json::json!([unknown, known]),
+        );
+    }
 
     fn recorded(state: &GameState) -> &GameRecord {
         let record = state.game_record.get().as_ref();

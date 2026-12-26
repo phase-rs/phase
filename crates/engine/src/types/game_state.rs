@@ -88653,9 +88653,9 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         assert_eq!(faces(&parked), 0);
     }
 
-    /// CR 119.3 + CR 903.10a: a waiting life loss keeps the damage behind it for
-    /// the engine alone. Filtering redacts both stored copies, the proposal and
-    /// the pinned delivery boundary, and no dealer key remains on the wire.
+    /// CR 119.3: a waiting life loss keeps the damage behind it for the engine alone.
+    /// Filtering redacts both stored copies, the proposal and the pinned delivery
+    /// boundary, and no dealer key remains on the wire.
     #[test]
     fn redacting_a_loss_dealer_covers_both_stored_copies() {
         use crate::types::game_record::DamageDealer;

@@ -4,7 +4,7 @@
 //! `game::game_record`, and public: every viewer receives the same record. Only
 //! [`DamageTally`] and [`LossNotes`] are never sent; what they lead to is published in the record.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -221,16 +221,41 @@ pub struct SeenCommanderHit {
 pub struct LossNotes {
     #[serde(default)]
     pub notes: Vec<LossNote>,
-    #[serde(default)]
-    pub first_names: Vec<FirstName>,
+    /// Each source's name when its first hit entered delivery, including unknown names.
+    #[serde(default, with = "first_name_entries")]
+    pub first_names: BTreeMap<ObjectIncarnationRef, Option<String>>,
 }
 
-/// A source's name when its first damage since the last completed loss check enters delivery.
-/// An unknown first name also occupies the entry so a later hit cannot supply it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FirstName {
-    pub source: ObjectIncarnationRef,
-    pub name: Option<String>,
+// Keep the sequence of source/name records used by saved games, in source order.
+mod first_name_entries {
+    use super::{BTreeMap, ObjectIncarnationRef};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    struct FirstName<Name> {
+        source: ObjectIncarnationRef,
+        name: Option<Name>,
+    }
+
+    pub(super) fn serialize<S: Serializer>(
+        names: &BTreeMap<ObjectIncarnationRef, Option<String>>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(names.iter().map(|(&source, name)| FirstName {
+            source,
+            name: name.as_deref(),
+        }))
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<BTreeMap<ObjectIncarnationRef, Option<String>>, D::Error> {
+        let mut names = BTreeMap::new();
+        for FirstName { source, name } in Vec::<FirstName<String>>::deserialize(deserializer)? {
+            names.entry(source).or_insert(name);
+        }
+        Ok(names)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

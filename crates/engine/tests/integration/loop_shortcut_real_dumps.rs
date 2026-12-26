@@ -550,13 +550,17 @@ fn niv_take_batched_reaches_the_performed_take() {
         .flat_map(|departure| &departure.players)
         .collect();
     assert_eq!(out.len(), 3, "reach");
+    let hits = &performed.damage_dealt_this_turn;
+    let new_hits = hits.len() - restored.damage_dealt_this_turn.len();
     for loser in out {
         let blow = loser.final_blow.as_ref().expect("one ping kills");
-        assert!(
-            blow.card.name.starts_with("Niv-Mizzet"),
-            "{}",
-            blow.card.name
-        );
+        let last_ping = hits
+            .iter()
+            .rev()
+            .take(new_hits)
+            .find(|hit| hit.target == TargetRef::Player(loser.player))
+            .expect("the played-out take hit this player");
+        assert_eq!(blow.card.name, last_ping.source_name, "{:?}", loser.player);
         assert_eq!(
             (blow.controller, blow.amount, blow.taken_by),
             (P0, 1, Some(loser.player))

@@ -4723,6 +4723,50 @@ fn conceding_during_a_scry_names_nobody() {
     assert_eq!(final_blow(state, P1), None);
 }
 
+/// CR 117.2e + CR 704.4: the emergency loss check can remove the scrying player, while
+/// an opponent at 0 life stays until the spell finishes.
+#[test]
+fn magma_jet_names_the_card_only_after_scry_settles() {
+    for target in [P0, P1] {
+        let mut scenario = card_game(FormatConfig::free_for_all(), 3);
+        let jet = in_hand(&mut scenario, P0, "Magma Jet");
+        let mut runner = scenario.build();
+        set_life(&mut runner, &[target], 2);
+        ready(&mut runner, P0, &[RED, RED]);
+        runner.cast(jet).target_player(target).commit();
+        play_until(
+            &mut runner,
+            "the scry or an emergency departure",
+            |runner| {
+                matches!(runner.state().waiting_for, WaitingFor::ScryChoice { .. })
+                    || runner.state().eliminated_players.contains(&target)
+            },
+        );
+
+        let expected = if target == P0 {
+            assert_eq!(runner.state().eliminated_players, [P0]);
+            None
+        } else {
+            let WaitingFor::ScryChoice { player, cards } = &runner.state().waiting_for else {
+                panic!("P0 must scry before P1 leaves");
+            };
+            assert_eq!(*player, P0);
+            assert_eq!(runner.life(P1), 0);
+            assert!(runner.state().eliminated_players.is_empty());
+            let cards = cards.clone();
+            runner
+                .act(GameAction::SelectCards { cards })
+                .expect("finish Magma Jet's scry");
+            blow("Magma Jet", P0, BlowCause::Damage, 2, Some(P1))
+        };
+        let state = runner.state();
+        let left = departed_player(state, target);
+        assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+        assert_eq!(left.life, Some(0));
+        assert_eq!(final_blow(state, target), expected, "target {target:?}");
+    }
+}
+
 /// P0 can cast Lightning Helix at P1, who is at 3 life; its gain of 3 life then has to be ordered
 /// between P1's Tainted Remedy and P0's Boon Reflection.
 fn helix_board() -> (GameRunner, ObjectId, ObjectId, ObjectId) {
