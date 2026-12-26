@@ -251,7 +251,6 @@ per-player target announcement.
 - Destined Confrontation
 - Detention Sphere
 - Devoted Sultai
-- Devout Harpist
 - Dewdrop Cure
 - Dimension X Pizzasaur
 - Diplomatic Escort
@@ -483,7 +482,6 @@ per-player target announcement.
 - Mimeoplasm, Revered One
 - Mindlink Mech
 - Mindreaver
-- Miracle Worker
 - Mirko, Obsessive Theorist
 - Mishra, Excavation Prodigy
 - Misinformation
@@ -534,7 +532,6 @@ per-player target announcement.
 - Penumbra Umbra
 - Pestilent Cauldron
 - Phyrexian Furnace
-- Piety Charm
 - Plague Nurse
 - Plague Wight
 - Planar Engineering
@@ -603,7 +600,6 @@ per-player target announcement.
 - Sacred Guide
 - Sanctum Spirit
 - Sandsower
-- Savaen Elves
 - Scalar Scholar
 - Scarab of the Unseen
 - Scarlet Witch, Chaotic Avenger
@@ -616,7 +612,6 @@ per-player target announcement.
 - Seal of the Guildpact
 - Seasinger
 - Second Guess
-- Seedling Charm
 - Selective Snare
 - Sentinel of Lost Lore
 - Serene Remembrance

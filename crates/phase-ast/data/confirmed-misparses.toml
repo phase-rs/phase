@@ -1683,7 +1683,6 @@ face = [
   { key = "seatower imprisonment", class = "target_wrong", clauses = ["Enchant creature or planeswalker you don't control"] },
   { key = "second guess", class = "dropped_qualifier", clauses = ["Counter target spell that's the second spell cast this turn."] },
   { key = "security rhox", class = "cost_wrong", clauses = ["Spend only mana produced by Treasures to cast it this way."] },
-  { key = "seedling charm", class = "target_wrong", clauses = ["Return target Aura attached to a creature to its owner's hand."] },
   { key = "seeds of innocence", class = "wrong_player", clauses = ["The controller of each of those artifacts gains life equal to its mana value."] },
   { key = "sekki, seasons' guide", class = "missing_effect", clauses = ["If damage would be dealt to Sekki, prevent that damage, remove that many +1/+1 counters from Sekki, and create that many 1/1 colorless Spirit creature tokens."] },
   { key = "selective snare", class = "dropped_qualifier", clauses = ["Return X target creatures of the creature type of your choice to their owner's hand."] },
