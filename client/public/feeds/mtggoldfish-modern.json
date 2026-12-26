@@ -5,7 +5,7 @@
   "icon": "G",
   "format": "modern",
   "version": 1,
-  "updated": "2026-12-25T00:00:00Z",
+  "updated": "2026-12-26T00:00:00Z",
   "source": "https://www.mtggoldfish.com/metagame/modern",
   "decks": [
     {
@@ -939,15 +939,15 @@
       "main": [
         {
           "count": 4,
-          "name": "Solitude"
+          "name": "Phelia, Exuberant Shepherd"
+        },
+        {
+          "count": 3,
+          "name": "Flickerwisp"
         },
         {
           "count": 4,
-          "name": "Overlord of the Balemurk"
-        },
-        {
-          "count": 2,
-          "name": "Ephemerate"
+          "name": "Thoughtseize"
         },
         {
           "count": 4,
@@ -955,51 +955,19 @@
         },
         {
           "count": 4,
-          "name": "Flooded Strand"
-        },
-        {
-          "count": 3,
-          "name": "Flickerwisp"
-        },
-        {
-          "count": 1,
-          "name": "Shadowy Backstreet"
-        },
-        {
-          "count": 4,
           "name": "Fatal Push"
+        },
+        {
+          "count": 2,
+          "name": "Ephemerate"
         },
         {
           "count": 2,
           "name": "Plains"
         },
         {
-          "count": 2,
-          "name": "Thoughtseize"
-        },
-        {
-          "count": 1,
-          "name": "Meticulous Archive"
-        },
-        {
-          "count": 1,
-          "name": "Watery Grave"
-        },
-        {
-          "count": 1,
-          "name": "Witch Enchanter"
-        },
-        {
-          "count": 2,
-          "name": "Teferi, Time Raveler"
-        },
-        {
-          "count": 1,
-          "name": "Swamp"
-        },
-        {
-          "count": 1,
-          "name": "Boggart Trawler"
+          "count": 4,
+          "name": "Flooded Strand"
         },
         {
           "count": 1,
@@ -1007,7 +975,7 @@
         },
         {
           "count": 2,
-          "name": "Thoughtseize"
+          "name": "Teferi, Time Raveler"
         },
         {
           "count": 1,
@@ -1018,66 +986,82 @@
           "name": "Undercity Sewers"
         },
         {
+          "count": 1,
+          "name": "Shadowy Backstreet"
+        },
+        {
+          "count": 1,
+          "name": "Meticulous Archive"
+        },
+        {
+          "count": 1,
+          "name": "Watery Grave"
+        },
+        {
           "count": 2,
-          "name": "Godless Shrine"
+          "name": "Prismatic Ending"
         },
         {
           "count": 3,
           "name": "Emperor of Bones"
         },
         {
-          "count": 3,
-          "name": "Witch Enchanter"
+          "count": 4,
+          "name": "Solitude"
+        },
+        {
+          "count": 1,
+          "name": "Godless Shrine"
         },
         {
           "count": 4,
-          "name": "Phelia, Exuberant Shepherd"
+          "name": "Overlord of the Balemurk"
         },
         {
-          "count": 2,
+          "count": 4,
           "name": "Quantum Riddler"
         },
         {
           "count": 1,
-          "name": "Quantum Riddler"
+          "name": "Boggart Trawler"
+        },
+        {
+          "count": 4,
+          "name": "Witch Enchanter"
         },
         {
           "count": 1,
-          "name": "Quantum Riddler"
+          "name": "Godless Shrine"
         },
         {
-          "count": 2,
-          "name": "Pest Control"
+          "count": 1,
+          "name": "Swamp"
         }
       ],
       "sideboard": [
         {
-          "count": 4,
-          "name": "Consign to Memory"
+          "count": 2,
+          "name": "Nihil Spellbomb"
         },
         {
           "count": 3,
           "name": "Wrath of the Skies"
         },
         {
-          "count": 1,
-          "name": "Teferi, Time Raveler"
+          "count": 4,
+          "name": "Consign to Memory"
         },
         {
-          "count": 1,
+          "count": 2,
+          "name": "White Orchid Phantom"
+        },
+        {
+          "count": 2,
+          "name": "Clarion Conqueror"
+        },
+        {
+          "count": 2,
           "name": "High Noon"
-        },
-        {
-          "count": 2,
-          "name": "Sanctifier en-Vec"
-        },
-        {
-          "count": 2,
-          "name": "High Noon"
-        },
-        {
-          "count": 2,
-          "name": "Damping Sphere"
         }
       ]
     },
@@ -1224,142 +1208,126 @@
       ],
       "main": [
         {
-          "count": 4,
-          "name": "Fear of Missing Out"
-        },
-        {
-          "count": 4,
-          "name": "Mishra's Bauble"
-        },
-        {
-          "count": 4,
-          "name": "Detective's Phoenix"
-        },
-        {
           "count": 1,
-          "name": "Nihil Spellbomb"
-        },
-        {
-          "count": 1,
-          "name": "Fatal Push"
-        },
-        {
-          "count": 4,
-          "name": "Thoughtseize"
-        },
-        {
-          "count": 2,
-          "name": "Unholy Heat"
-        },
-        {
-          "count": 1,
-          "name": "Blood Moon"
-        },
-        {
-          "count": 4,
-          "name": "Street Wraith"
-        },
-        {
-          "count": 4,
-          "name": "Lightning Bolt"
-        },
-        {
-          "count": 2,
-          "name": "Troll of Khazad-dum"
-        },
-        {
-          "count": 2,
-          "name": "Verdant Catacombs"
+          "name": "Blood Crypt"
         },
         {
           "count": 3,
-          "name": "Bloodstained Mire"
-        },
-        {
-          "count": 4,
-          "name": "Moonshadow"
-        },
-        {
-          "count": 2,
           "name": "Swamp"
         },
         {
           "count": 4,
-          "name": "Dark Matter Manipulator"
+          "name": "Boggart Trawler"
         },
         {
-          "count": 1,
-          "name": "Mountain"
+          "count": 3,
+          "name": "Swamp"
+        },
+        {
+          "count": 3,
+          "name": "Fell the Profane"
         },
         {
           "count": 2,
-          "name": "Raucous Theater"
+          "name": "Force of Despair"
         },
         {
           "count": 2,
+          "name": "Graveyard Trespasser"
+        },
+        {
+          "count": 3,
           "name": "Polluted Delta"
         },
         {
           "count": 3,
-          "name": "Blood Crypt"
+          "name": "March of Wretched Sorrow"
         },
         {
           "count": 4,
-          "name": "Nethergoyf"
+          "name": "Necrodominance"
+        },
+        {
+          "count": 4,
+          "name": "Orcish Bowmasters"
         },
         {
           "count": 2,
-          "name": "Marsh Flats"
+          "name": "Inquisition of Kozilek"
+        },
+        {
+          "count": 1,
+          "name": "Raucous Theater"
+        },
+        {
+          "count": 4,
+          "name": "Salt Vampire"
+        },
+        {
+          "count": 2,
+          "name": "Sheoldred, the Apocalypse"
+        },
+        {
+          "count": 2,
+          "name": "Sheoldred's Edict"
+        },
+        {
+          "count": 4,
+          "name": "Soul Spike"
+        },
+        {
+          "count": 4,
+          "name": "Fatal Push"
+        },
+        {
+          "count": 4,
+          "name": "Bloodstained Mire"
+        },
+        {
+          "count": 1,
+          "name": "Swamp"
+        },
+        {
+          "count": 4,
+          "name": "Thoughtseize"
         }
       ],
       "sideboard": [
         {
-          "count": 1,
-          "name": "Fatal Push"
-        },
-        {
-          "count": 1,
-          "name": "Ingot Chewer"
-        },
-        {
-          "count": 1,
-          "name": "Ob Nixilis, the Adversary"
-        },
-        {
-          "count": 1,
-          "name": "Blood Moon"
-        },
-        {
           "count": 2,
-          "name": "Void Mirror"
-        },
-        {
-          "count": 2,
-          "name": "Glistening Deluge"
+          "name": "Ashiok, Dream Render"
         },
         {
           "count": 1,
           "name": "Nihil Spellbomb"
         },
         {
-          "count": 1,
-          "name": "Inquisition of Kozilek"
+          "count": 2,
+          "name": "Dauthi Voidwalker"
         },
         {
           "count": 1,
-          "name": "Sheoldred, the Apocalypse"
+          "name": "Chalice of the Void"
+        },
+        {
+          "count": 2,
+          "name": "Disruptor Flute"
+        },
+        {
+          "count": 2,
+          "name": "Force of Despair"
         },
         {
           "count": 2,
           "name": "Meltdown"
         },
         {
-          "count": 1,
-          "name": "Liliana, the Last Hope"
+          "count": 2,
+          "name": "Blood Moon"
         },
         {
           "count": 1,
-          "name": "Strategic Betrayal"
+          "name": "The Meathook Massacre"
         }
       ]
     },
