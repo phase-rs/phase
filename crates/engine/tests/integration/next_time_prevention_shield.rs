@@ -80,6 +80,15 @@ fn circle_red(scenario: &mut GameScenario) -> ObjectId {
         .id()
 }
 
+/// MTGJSON lists "Protection" as a keyword; without it the parser does not read the first
+/// line as one, and the activated ability is no longer ability 0.
+fn pilgrim(scenario: &mut GameScenario, name: &str, text: &str) -> ObjectId {
+    scenario
+        .add_creature(P0, name, 1, 3)
+        .from_oracle_text_with_keywords(&["Protection"], text)
+        .id()
+}
+
 fn red_instant(scenario: &mut GameScenario, player: PlayerId, name: &str, text: &str) -> ObjectId {
     scenario
         .add_spell_to_hand_from_oracle(player, name, true, text)
@@ -187,7 +196,7 @@ fn assert_quiet(runner: &GameRunner) {
 }
 
 /// P0 is asked for the damage source and names `source`.
-fn choose_source(runner: &mut GameRunner, source: ObjectId) {
+fn choose_source(runner: &mut GameRunner, source: ObjectId) -> Vec<GameEvent> {
     let WaitingFor::DamageSourceChoice {
         player, options, ..
     } = runner.state().waiting_for.clone()
@@ -199,11 +208,12 @@ fn choose_source(runner: &mut GameRunner, source: ObjectId) {
     };
     assert_eq!(player, P0);
     assert!(options.contains(&source), "offered {options:?}");
-    act(runner, GameAction::ChooseDamageSource { source });
+    let events = act(runner, GameAction::ChooseDamageSource { source });
     assert!(matches!(
         runner.state().waiting_for,
         WaitingFor::Priority { .. }
     ));
+    events
 }
 
 /// P0 activates `shield` for `mana` white mana, naming `source`.
@@ -550,9 +560,7 @@ fn only_the_chosen_of_two_different_shields_is_spent() {
 #[test]
 fn pilgrim_covers_every_recipient_of_one_activation() {
     let mut scenario = board();
-    let pilgrim = scenario
-        .add_creature_from_oracle(P0, "Pilgrim of Virtue", 1, 3, PILGRIM_OF_VIRTUE)
-        .id();
+    let pilgrim = pilgrim(&mut scenario, "Pilgrim of Virtue", PILGRIM_OF_VIRTUE);
     let source = pestilence(&mut scenario);
     let giant = scenario.add_creature(P1, "Hill Giant", 3, 3).id();
     let mut runner = scenario.build();
@@ -578,9 +586,7 @@ fn a_shield_choice_does_not_split_one_event() {
     let circle = scenario
         .add_enchantment_from_oracle(P0, "Circle of Protection: Black", CIRCLE_BLACK)
         .id();
-    let pilgrim = scenario
-        .add_creature_from_oracle(P0, "Pilgrim of Virtue", 1, 3, PILGRIM_OF_VIRTUE)
-        .id();
+    let pilgrim = pilgrim(&mut scenario, "Pilgrim of Virtue", PILGRIM_OF_VIRTUE);
     let source = pestilence(&mut scenario);
     let giant = scenario.add_creature(P1, "Hill Giant", 3, 3).id();
     let mut runner = scenario.build();
@@ -666,9 +672,7 @@ fn awe_strike_covers_every_recipient_of_a_sweeper() {
 #[test]
 fn pilgrim_covers_both_parts_of_trample_damage() {
     let mut scenario = board();
-    let pilgrim = scenario
-        .add_creature_from_oracle(P0, "Pilgrim of Justice", 1, 3, PILGRIM_OF_JUSTICE)
-        .id();
+    let pilgrim = pilgrim(&mut scenario, "Pilgrim of Justice", PILGRIM_OF_JUSTICE);
     let giant = scenario.add_creature(P0, "Hill Giant", 3, 3).id();
     let source = charging_monstrosaur(&mut scenario);
     let mut runner = scenario.build();
@@ -955,8 +959,23 @@ fn mercenaries_shield_protects_its_activator_once() {
 // Desperate Gambit
 // ---------------------------------------------------------------------------
 
+/// Whether each coin flipped in `events`, all by P0, was won.
+fn flips(events: &[GameEvent]) -> Vec<bool> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::CoinFlipped { player_id, won, .. } => {
+                assert_eq!(*player_id, P0);
+                Some(*won)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// P0's Desperate Gambit on P0's own Pyrohemia, with every flip coming up `won`. The printed
-/// text flips twice today, a separate defect, so the seed is one where the flips agree.
+/// text flips twice today, a separate defect, so the seed is one where the flips agree. After a
+/// won first flip the second comes after the source choice.
 fn gambit_on_pyrohemia(won: bool) -> (GameRunner, ObjectId, ObjectId) {
     for seed in 0..64 {
         let mut scenario = board();
@@ -967,21 +986,15 @@ fn gambit_on_pyrohemia(won: bool) -> (GameRunner, ObjectId, ObjectId) {
         runner.state_mut().rng = GameRng::seed_from_u64(seed);
         // The printed text is read as announcing a target; the source is chosen later.
         runner.cast(gambit).target_player(P1).commit();
-        let flips: Vec<bool> = resolve_top(&mut runner)
-            .iter()
-            .filter_map(|event| match event {
-                GameEvent::CoinFlipped { player_id, won, .. } => {
-                    assert_eq!(*player_id, P0);
-                    Some(*won)
-                }
-                _ => None,
-            })
-            .collect();
-        assert!(!flips.is_empty(), "the coin is flipped before the choice");
-        if flips.iter().any(|&flip| flip != won) {
+        let before = flips(&resolve_top(&mut runner));
+        assert!(!before.is_empty(), "the coin is flipped before the choice");
+        if before.contains(&!won) {
             continue;
         }
-        choose_source(&mut runner, source);
+        let after = flips(&choose_source(&mut runner, source));
+        if after.contains(&!won) {
+            continue;
+        }
         assert_quiet(&runner);
         return (runner, source, giant);
     }

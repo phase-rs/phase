@@ -5160,6 +5160,7 @@ fn damage_instruction_schedule(
     state: &GameState,
     ability: &ResolvedAbility,
     ctx: &DamageContext,
+    recipients: usize,
 ) -> Option<DamageBatchSchedule> {
     let pause_observers = if !legacy_damage_portion(ability)
         && replacement::damage_may_have_unpreventable_rider(
@@ -5175,16 +5176,18 @@ fn damage_instruction_schedule(
     // together before an amount-dependent replacement becomes applicable.
     // CR 615.8 + CR 608.2f + CR 616.1: a "the next time" shield covers every
     // recipient of one instruction, even across a replacement-order choice.
+    // Damage to a single recipient, with no excess to redirect, cannot be split.
+    let one_shot_may_be_split = (recipients > 1 || ctx.excess_recipient.is_some())
+        && replacement::damage_may_have_one_shot_shield(state);
     (pause_observers == DamagePauseObservers::All
         || replacement::damage_may_split(state)
         || (!legacy_damage_portion(ability)
-            && (replacement::damage_may_require_allocation(state)
-                || replacement::damage_may_have_one_shot_shield(state))))
-    .then_some(DamageBatchSchedule {
-        origin: DamageBatchOrigin::IndividualDamageInstruction,
-        pause_observers,
-        ..DamageBatchSchedule::default()
-    })
+            && (replacement::damage_may_require_allocation(state) || one_shot_may_be_split)))
+        .then_some(DamageBatchSchedule {
+            origin: DamageBatchOrigin::IndividualDamageInstruction,
+            pause_observers,
+            ..DamageBatchSchedule::default()
+        })
 }
 
 fn legacy_damage_portion(ability: &ResolvedAbility) -> bool {
@@ -7551,7 +7554,11 @@ fn resolve_with_splice(
     // Other implicit-target filters (`Controller`) keep the pre-existing
     // "fall back when targets are empty" semantic.
     let effective_targets = damage_recipients(state, ability);
-    if let Some(schedule) = damage_instruction_schedule(state, ability, &ctx) {
+    let recipients = ability
+        .distribution
+        .as_ref()
+        .map_or(effective_targets.len(), Vec::len);
+    if let Some(schedule) = damage_instruction_schedule(state, ability, &ctx, recipients) {
         let portions = collect_deal_damage_portions(ability, &ctx, effective_targets, num_dmg);
         return run_object_damage_batch(
             state,
@@ -8917,7 +8924,9 @@ fn resolve_all_portions(
         return Ok(DamageTail::Caller);
     };
 
-    if let Some(schedule) = damage_instruction_schedule(state, ability, &ctx) {
+    if let Some(schedule) =
+        damage_instruction_schedule(state, ability, &ctx, recipient_amounts.len())
+    {
         let portions = recipient_amounts
             .into_iter()
             .map(|(target, amount)| (ctx.clone(), target, amount))
@@ -9532,7 +9541,7 @@ fn resolve_each_player_portions(
         return Ok(DamageTail::Caller);
     };
 
-    if let Some(schedule) = damage_instruction_schedule(state, ability, &ctx) {
+    if let Some(schedule) = damage_instruction_schedule(state, ability, &ctx, player_ids.len()) {
         let portions =
             collect_player_damage_portions(state, ability, &ctx, amount_expr, player_ids);
         return run_object_damage_batch(
