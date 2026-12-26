@@ -42,7 +42,7 @@ pub(crate) enum EffectPolarity {
 }
 
 /// Flip a polarity. `Contextual` stays put — there's no opposite of "unknown."
-fn invert(polarity: EffectPolarity) -> EffectPolarity {
+pub(crate) fn invert(polarity: EffectPolarity) -> EffectPolarity {
     match polarity {
         EffectPolarity::Beneficial => EffectPolarity::Harmful,
         EffectPolarity::Harmful => EffectPolarity::Beneficial,
@@ -1803,7 +1803,7 @@ fn object_matches_effect_filter(
     }
 }
 
-fn player_impact(
+pub(crate) fn player_impact(
     state: Option<&GameState>,
     source_controller: Option<PlayerId>,
     source_id: Option<ObjectId>,
@@ -2234,6 +2234,8 @@ pub(crate) fn modification_polarity(m: &ContinuousModification) -> EffectPolarit
         ContinuousModification::GrantTrigger { trigger } => granted_trigger_polarity(trigger),
         ContinuousModification::RemoveKeyword { .. }
         | ContinuousModification::RemoveAllAbilities
+        // CR 613.1b: whoever controls the permanent loses it.
+        | ContinuousModification::ChangeController
         | ContinuousModification::RemoveType { .. }
         | ContinuousModification::RemoveSubtype { .. } => EffectPolarity::Harmful,
         // CR 113.10: a "<object> loses this ability" removal is always

@@ -2359,25 +2359,28 @@ fn incomplete_history() {
     }
 }
 
-/// X3c reaches the same pre-offer refusal on the parent revision. Keep this
-/// separate from successful nonmana prompts so it never counts as one.
+/// CR 702.33a + CR 701.61a: Traverse Valley's Forage kicker is paid through its exile branch; kicking exiles the three graveyard cards and declining keeps them.
 #[test]
 fn forage_kicker_baseline() {
-    let (mut s, id) = board("Traverse Valley", "G");
-    for n in [BEARS, LION, "Shock"] {
-        card(&mut s, P0, n, Zone::Graveyard);
+    for i in [0, 1] {
+        let (mut s, id) = board("Traverse Valley", "G");
+        let picks = [BEARS, LION, "Shock"].map(|n| card(&mut s, P0, n, Zone::Graveyard));
+        let mut r = start(s, id);
+        let AdditionalCost::Kicker { costs, .. } = offer(&r, id).0 else {
+            panic!("Traverse Valley")
+        };
+        assert_eq!(serde_json::to_value(costs).unwrap()[0]["type"], "OneOf");
+        legacy(&r);
+        answer(&mut r, i);
+        payment(&mut r, &picks);
+        finished(&r, id, if i == 0 { &[First] } else { &[] }, 1);
+        for pick in picks {
+            assert_eq!(
+                zone(&r, pick),
+                if i == 0 { Zone::Exile } else { Zone::Graveyard }
+            );
+        }
     }
-    let mut r = build(s);
-    let result = r.act(GameAction::CastSpell {
-        object_id: id,
-        card_id: r.state().objects[&id].card_id,
-        targets: vec![],
-        payment_mode: CastPaymentMode::Auto,
-    });
-    assert!(
-        matches!(result,Err(engine::game::engine::EngineError::ActionNotAllowed(ref reason)) if reason=="Cannot split unresolved choice cost")
-    );
-    legacy(&r);
 }
 
 /// The printed repeatable Optional is owned by Squad even after reload.

@@ -554,6 +554,344 @@ for (const seats of [2, 4]) {
   }
 }
 
+/** Record where every hand card's face is painted in the hand, frame by frame. The hand as a whole
+ *  can move to stay centred over the bar. */
+async function recordHandPaths(page: Page) {
+  await page.evaluate(() => {
+    const paths: Record<string, { x: number; y: number }[]> = {};
+    const previews: boolean[] = [];
+    const shifts: number[] = [];
+    Object.assign(window, { handPaths: paths, handPreviews: previews, handShifts: shifts });
+    const read = () => {
+      shifts.push(Number.parseFloat(document.documentElement.style.getPropertyValue("--band-centre-shift")) || 0);
+      previews.push(document.querySelector("[data-card-preview]") !== null);
+      const hand = document.querySelector("[data-player-hand]")!.getBoundingClientRect();
+      document.querySelectorAll("[data-hand-card]").forEach((card) => {
+        const face = card.querySelector("[data-hand-card-face]")!.getBoundingClientRect();
+        (paths[card.getAttribute("data-object-id")!] ??= []).push({ x: face.left + face.width / 2 - hand.left, y: face.top + face.height / 2 });
+      });
+    };
+    // Behind the frame's own callbacks, so this reads what the frame painted.
+    const frame = () => { setTimeout(read); requestAnimationFrame(frame); };
+    requestAnimationFrame(frame);
+  });
+}
+
+/** Per card: `extra`, how far it went sideways beyond the straight way from its first recorded place to its last,
+ *  and `off`, how far above or below both places it got. */
+const detours = (page: Page) => page.evaluate(() => {
+  const { handPaths } = window as unknown as { handPaths: Record<string, { x: number; y: number }[]> };
+  return Object.fromEntries(Object.entries(handPaths).map(([id, path]) => {
+    const last = path[path.length - 1];
+    const walked = path.slice(1).reduce((sum, { x }, i) => sum + Math.abs(x - path[i].x), 0);
+    const ys = path.map(({ y }) => y);
+    return [id, {
+      extra: walked - Math.abs(last.x - path[0].x),
+      off: Math.max(Math.min(path[0].y, last.y) - Math.min(...ys), Math.max(...ys) - Math.max(path[0].y, last.y)),
+    }];
+  }));
+});
+
+/** How far apart the places are at which the hand and the bar were centred. */
+const centreMoved = (page: Page) => page.evaluate(() => {
+  const { handShifts } = window as unknown as { handShifts: number[] };
+  return Math.max(...handShifts) - Math.min(...handShifts);
+});
+
+/** Whether the large preview showed while the card was still on its way. */
+const previewedOnItsWay = (page: Page, id: number) => page.evaluate((id) => {
+  const { handPaths, handPreviews } = window as unknown as { handPaths: Record<string, { x: number; y: number }[]>; handPreviews: boolean[] };
+  const path = handPaths[id];
+  const last = path[path.length - 1];
+  return path.some(({ x, y }, i) => handPreviews[i] && Math.hypot(x - last.x, y - last.y) > 3);
+}, id);
+
+for (const [name, width, height, hasTouch] of [
+  ["desktop", 1920, 1080, false], ["small window", 1100, 700, false], ["low window", 1200, 480, false], ["iPad landscape, finger", 1024, 768, true],
+  ["large iPad, finger", 1366, 1024, true],
+] as const) {
+  test.describe(`${name}, reorder path`, () => {
+    test.use({ viewport: { width, height }, hasTouch });
+
+    /** Down, across and up, by mouse or by finger. */
+    async function pointerOf(page: Page) {
+      const cdp = hasTouch ? await page.context().newCDPSession(page) : null;
+      const send = (type: string, x?: number, y?: number) =>
+        cdp!.send("Input.dispatchTouchEvent", { type: type as "touchStart", touchPoints: x === undefined ? [] : [{ x, y: y! }] });
+      let at = { x: 0, y: 0 };
+      return {
+        down: async (x: number, y: number) => {
+          at = { x, y };
+          if (cdp) await send("touchStart", x, y);
+          else { await page.mouse.move(x, y); await page.mouse.down(); }
+        },
+        to: async (x: number, y: number) => {
+          for (let i = 1; i <= 12; i++) {
+            const [px, py] = [at.x + (x - at.x) * i / 12, at.y + (y - at.y) * i / 12];
+            if (cdp) await send("touchMove", px, py);
+            else await page.mouse.move(px, py);
+          }
+          at = { x, y };
+        },
+        up: () => (cdp ? send("touchEnd") : page.mouse.up()),
+      };
+    }
+
+    /** Where every card of the hand rests. */
+    async function restingHand(page: Page) {
+      const boxes: { x: number; y: number }[] = [];
+      for (const id of await shownHand(page)) {
+        await restingBox(page, id);
+        boxes.push((await page.locator(`[data-hand-card][data-object-id="${id}"] [data-hand-card-face]`).boundingBox())!);
+      }
+      return boxes;
+    }
+
+    test("a dropped card goes straight to its new slot, and the others make way without turning round", async ({ page }) => {
+      await loadHand(page, 2);
+      const order = await shownHand(page);
+      const [first, second, third, fourth, last] = order;
+      const cardWidth = (await restingBox(page, first)).width;
+      const from = await pointOn(page, first);
+      const to = await pointOn(page, last);
+      const pointer = await pointerOf(page);
+      if (!hasTouch) {
+        // Picked up from its preview, which must not come back at the drop.
+        await page.mouse.move(from.x, from.y);
+        await expect(page.locator("[data-card-preview]")).toBeVisible();
+      }
+      await pointer.down(from.x, from.y);
+      await pointer.to(to.x + 5, from.y);
+      // Let the hand open its gap, and the pointer come to rest.
+      await page.waitForTimeout(500);
+      await recordHandPaths(page);
+      // A few frames of the hand as it stands before the drop.
+      await page.waitForTimeout(50);
+      await pointer.up();
+      await expect.poll(() => shownHand(page)).toEqual([second, third, fourth, first, last]);
+      // Outlasts every movement: a card that turns round late has to be on the record too.
+      await page.waitForTimeout(1000);
+
+      const extra = await detours(page);
+      // Sent home to its old slot first, the card walks the length of the hand twice.
+      for (const id of order) expect(extra[id].extra, id === first ? "the dropped card" : `card ${id}`).toBeLessThan(cardWidth / 4);
+      // The arc and the turning take up to 1.4% of a card's width. A shift applied along a card's own tilt takes over 3.5%.
+      for (const id of [second, third, fourth, last]) expect(extra[id].off, `card ${id} hopped`).toBeLessThan(cardWidth / 40);
+      expect(await previewedOnItsWay(page, first), "the large preview flashed over the table").toBe(false);
+
+      if (name !== "desktop") return;
+      await test.step("a card on the board hovered before the dropped one has landed still shows its preview", async () => {
+        // The spells in this hand are not offered, the forest is.
+        const forest = second;
+        const land = await pointOn(page, forest);
+        await page.mouse.dblclick(land.x, land.y);
+        const onBoard = page.getByTestId("player-area-0").locator(`[data-object-id="${forest}"]`).first();
+        await expect(onBoard).toBeVisible();
+        await expect(page.locator("[data-hand-card]")).toHaveCount(HAND.length - 1);
+        await page.mouse.move(width / 2, 8);
+        let before = "";
+        await expect.poll(async () => {
+          const box = JSON.stringify(await onBoard.boundingBox());
+          const still = box === before;
+          before = box;
+          return still;
+        }, { intervals: [250] }).toBe(true);
+        await restingBox(page, third);
+        const board = (await onBoard.boundingBox())!;
+        const grab = await pointOn(page, third);
+        const place = await pointOn(page, (await shownHand(page)).at(-1)!);
+        await page.mouse.move(grab.x, grab.y);
+        await page.mouse.down();
+        await page.mouse.move(place.x + 5, grab.y, { steps: 12 });
+        const atHover = await page.evaluateHandle(({ forest, third }) => {
+          const seen = { faceX: null as number | null };
+          document.addEventListener("pointerover", (event) => {
+            if (seen.faceX !== null || !(event.target as Element).closest(`[data-object-id="${forest}"]`)) return;
+            seen.faceX = document.querySelector(`[data-hand-card][data-object-id="${third}"] [data-hand-card-face]`)!.getBoundingClientRect().left;
+          }, true);
+          return seen;
+        }, { forest, third });
+        // Both at once: the pointer is over the land while the card still flies.
+        await Promise.all([page.mouse.up(), page.mouse.move(board.x + board.width / 2, board.y + board.height / 2)]);
+        await expect(page.locator("[data-card-preview]").locator('[alt="Forest"], [aria-label="Forest"]')).toBeVisible();
+        await restingBox(page, third);
+        const rest = (await page.locator(`[data-hand-card][data-object-id="${third}"] [data-hand-card-face]`).boundingBox())!.x;
+        const { faceX } = await atHover.jsonValue();
+        expect(faceX, "the pointer reached the land").not.toBeNull();
+        expect(Math.abs(faceX! - rest), "the card was still on its way then").toBeGreaterThan(3);
+      });
+    });
+
+    // With seven cards in the small window the hand is wider than the bar.
+    for (const count of name === "small window" ? [5, 7] : [5]) test(`${count} cards: the hand and the bar stay where they are when a card is dropped at either end`, async ({ page }) => {
+      await loadHand(page, 2, Array.from({ length: count }, (_, i) => HAND[i % HAND.length]));
+      const order = await shownHand(page);
+      const pointer = await pointerOf(page);
+      const drop = async (id: number, on: number, past: number, expected: number[]) => {
+        const from = await pointOn(page, id);
+        const to = await pointOn(page, on);
+        await pointer.down(from.x, from.y);
+        await pointer.to(to.x + past, from.y);
+        await page.waitForTimeout(500);
+        await recordHandPaths(page);
+        await page.waitForTimeout(50);
+        await pointer.up();
+        await expect.poll(() => shownHand(page)).toEqual(expected);
+        // Longer than the hand takes to find its centre again.
+        await page.waitForTimeout(1000);
+        return centreMoved(page);
+      };
+      const [first, second] = order;
+      const last = order[count - 1];
+      const right = await drop(first, last, 5, [...order.slice(1, -1), first, last]);
+      await restingHand(page);
+      const left = await drop(first, second, -5, order);
+      expect({ right, left }).toEqual({ right: 0, left: 0 });
+    });
+
+    test("a dropped card caught on its way still ends in a slot, and so does every other card", async ({ page }) => {
+      await loadHand(page, 2);
+      const order = await shownHand(page);
+      const before = await restingHand(page);
+      const from = await pointOn(page, order[0]);
+      // Just past the middle of the fourth card, whose place it takes: the pointer is on it in flight and at rest.
+      const fourth = await restingBox(page, order[3]);
+      const x = fourth.x + fourth.width / 2 + 2;
+      const pointer = await pointerOf(page);
+      await pointer.down(from.x, from.y);
+      await pointer.to(x, from.y);
+      await pointer.up();
+      const under = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest("[data-hand-card]")?.getAttribute("data-object-id"), [x, from.y]);
+      expect(under, "the dropped card is under the pointer").toBe(String(order[0]));
+      await pointer.down(x, from.y);
+      await pointer.to(from.x - 20, from.y);
+      await pointer.up();
+      if (!hasTouch) await page.mouse.move(width / 2, 8);
+      // Outlasts every movement: a card that leaves its slot again would be seen.
+      await page.waitForTimeout(1000);
+
+      // The engine's answer to the first drop ends a drag that is under way, so either order can stand.
+      expect([order, [order[1], order[2], order[3], order[0], order[4]]]).toContainEqual(await shownHand(page));
+      const after = await restingHand(page);
+      for (const [i, box] of after.entries()) {
+        expect(Math.hypot(box.x - before[i].x, box.y - before[i].y), `the card in slot ${i} rests there`).toBeLessThan(2);
+      }
+    });
+  });
+}
+
+/** Keep the first new order of the hand from the engine until `releaseReorder` is called. */
+async function holdFirstReorder(page: Page) {
+  await page.addInitScript(() => {
+    const send = Worker.prototype.postMessage as (...args: unknown[]) => void;
+    let seen = false;
+    const held: (() => void)[] = [];
+    Object.assign(window, { heldReorders: held, releaseReorder: () => held.forEach((post) => post()) });
+    Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]) {
+      const message = args[0] as { type?: string; request?: { command?: { kind?: string; action?: { type?: string } } } } | null;
+      const command = message?.type === "mutateLocal" ? message.request?.command : undefined;
+      if (!seen && command?.kind === "action" && command.action?.type === "ReorderHand") {
+        seen = true;
+        held.push(() => send.apply(this, args));
+        return;
+      }
+      send.apply(this, args);
+    } as typeof Worker.prototype.postMessage;
+  });
+}
+
+test.describe("desktop, a second drop during the first flight", () => {
+  test.use({ viewport: { width: 1366, height: 1024 } });
+
+  test("a card still on its way goes straight to the slot a second drop gives it", async ({ page }) => {
+    // Stepped frame by frame, so that a slow machine still makes the second drop in time.
+    await page.clock.install();
+    await holdFirstReorder(page);
+    // A full hand: its slots lie closer together than the first card still has to fly.
+    await loadHand(page, 2, Array.from({ length: 24 }, (_, i) => HAND[i % HAND.length]));
+    const order = await shownHand(page);
+    const [first, second, third] = order;
+    const [other, flying] = order.slice(-2);
+    const between = order.slice(3, -2);
+    const cardWidth = (await restingBox(page, flying)).width;
+    /** The middle of a card's face, across the hand. */
+    const faceX = (id: number) => page.evaluate((id) => {
+      const face = document.querySelector(`[data-hand-card][data-object-id="${id}"] [data-hand-card-face]`)!.getBoundingClientRect();
+      return face.left + face.width / 2 - document.querySelector("[data-player-hand]")!.getBoundingClientRect().left;
+    }, id);
+    /** The middle a drop is measured against: the card's slot, not the face that makes way. */
+    const centre = async (id: number) => {
+      const box = (await page.locator(`[data-hand-card][data-object-id="${id}"]`).boundingBox())!;
+      return box.x + box.width / 2;
+    };
+    await restingBox(page, third);
+    const thirdSlot = await faceX(third);
+
+    // Held at its left edge just short of the middle of the second card, it has a long way left to go.
+    const from = await pointOn(page, flying);
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.mouse.move(await centre(second) - 5, from.y, { steps: 12 });
+    await page.waitForTimeout(500);
+    await page.clock.pauseAt(await page.evaluate(() => Date.now()) + 1_000);
+    // A real clock moves on within a frame. Motion drops a render asked for twice at one timestamp, so on a
+    // frozen clock it leaves the transform it cleared for measuring at "none".
+    await page.evaluate(() => {
+      const now = performance.now.bind(performance);
+      let last = -1;
+      let calls = 0;
+      performance.now = () => {
+        const time = now();
+        if (time !== last) { last = time; calls = 0; }
+        return time + Math.min(++calls * 0.001, 8);
+      };
+    });
+
+    /** Let go, and step to the frame that shows the new order. The card's place one frame before it. */
+    const drop = async (expected: number[]) => {
+      await page.mouse.up();
+      let before = await faceX(flying);
+      for (let i = 0; i < 10 && (await shownHand(page)).join() !== expected.join(); i++) {
+        before = await faceX(flying);
+        await page.clock.runFor(16);
+      }
+      expect(await shownHand(page)).toEqual(expected);
+      return before;
+    };
+    await drop([first, flying, second, third, ...between, other]);
+    const grab = await pointOn(page, other);
+    // Just short of the middle of the first card, so in front of it.
+    const target = await centre(first) - 5;
+    await page.mouse.move(grab.x, grab.y);
+    await page.mouse.down();
+    for (const part of [0.5, 1]) {
+      await page.mouse.move(grab.x + (target - grab.x) * part, grab.y);
+      await page.clock.runFor(16);
+    }
+    const latest = [other, first, flying, second, third, ...between];
+    const before = await drop(latest);
+
+    const path = [await faceX(flying)];
+    expect(Math.abs(path[0] - before), "it starts from where it is painted").toBeLessThan(cardWidth / 8);
+    for (let i = 0; i < 90; i++) {
+      await page.clock.runFor(16);
+      path.push(await faceX(flying));
+    }
+    const walked = path.slice(1).reduce((sum, x, i) => sum + Math.abs(x - path[i]), 0);
+    // Two movements at once carried the card 3 px past its slot and back: 7.2 px of walking to no end. One
+    // spring passes its slot by a fraction of a pixel.
+    expect(walked - Math.abs(path[path.length - 1] - path[0]), "it turned round on its way").toBeLessThan(2);
+    expect(Math.abs(path[path.length - 1] - thirdSlot), "it rests in its latest slot").toBeLessThan(2);
+
+    // All of it before the engine answered the first drop. That answer changes nothing on screen.
+    expect(await page.evaluate(() => (window as unknown as { heldReorders: unknown[] }).heldReorders.length)).toBe(1);
+    await page.clock.resume();
+    await page.evaluate(() => (window as unknown as { releaseReorder: () => void }).releaseReorder());
+    await page.waitForTimeout(1000);
+    expect(await shownHand(page)).toEqual(latest);
+  });
+});
+
 for (const seats of [2, 4]) {
   test.describe(`${seats} players, iPad portrait, touch hold`, () => {
     test.use({ viewport: { width: 768, height: 1024 }, hasTouch: true });

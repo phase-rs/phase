@@ -51,6 +51,7 @@ import { kickerActions } from "./kickerFixture";
 import { capturedDeclaration, declarationCases, declarationProjection, actionFrames, protocolDeclaration } from "./buybackFixture";
 import { expectPaymentView, paymentDerived } from "./entryPaymentFixture";
 import { expectPonderView, ponderDerived } from "./ponderChoiceFixture";
+import { expectDerivedResult, resultDerivedSequences } from "./resultRecordFixtures";
 import { AdapterError, AdapterErrorCode, supportsMatchConcede, supportsTakeback, supportsTurnRewind } from "../types";
 import { STATE_CODEC_DECODE_TIMEOUT_MS, StateCodecRuntime, type StateCodecSession } from "../state-codec-runtime";
 import type { EngineModule } from "../engine-queries";
@@ -385,6 +386,13 @@ describe("WebSocketAdapter", () => {
     await initPromise;
   });
 
+  function stateChangedStates(listener: ReturnType<typeof vi.fn>): GameState[] {
+    return listener.mock.calls
+      .map(([event]) => event)
+      .filter((event: { type: string }) => event.type === "stateChanged")
+      .map((event: { snapshot: { state: GameState } }) => event.snapshot.state);
+  }
+
   it("hands a native bridge the sidecar's saying marker from a detached publication", async () => {
     // Toy Boat: the sidecar lapses a spoken payment with no command of this
     // seat's in flight, and its AI follow-up is withheld. The only evidence
@@ -600,6 +608,17 @@ describe("WebSocketAdapter", () => {
       }),
     },
     {
+      label: "AwaitedSeats",
+      acceptedEvent: "awaitedSeats",
+      frame: (fullKey?: { game_code: string; generation: number }) => ({
+        type: "AwaitedSeats",
+        data: {
+          seats: [{ player: 1, grace_seconds: 30 }],
+          ...(fullKey ? { full_key: fullKey } : {}),
+        },
+      }),
+    },
+    {
       label: "OpponentDisconnected",
       acceptedEvent: "opponentDisconnected",
       frame: (fullKey?: { game_code: string; generation: number }) => ({
@@ -671,6 +690,118 @@ describe("WebSocketAdapter", () => {
       expect(ws.close).toHaveBeenCalledOnce();
     } else {
       expect(ws.close).not.toHaveBeenCalled();
+    }
+  });
+
+  it("passes on each awaited seat with its grace seconds", () => {
+    const full_key = { game_code: "GAME01", generation: 1 };
+    ws.dispatchSynthetic(
+      "message",
+      JSON.stringify({
+        type: "GameCreated",
+        data: { game_code: "GAME01", player_token: "player-token", full_key },
+      }),
+    );
+    const listener = vi.fn();
+    adapter.onEvent(listener);
+
+    ws.dispatchSynthetic("message", JSON.stringify({
+      type: "AwaitedSeats",
+      data: { full_key, seats: [{ player: 2, grace_seconds: 57 }] },
+    }));
+    expect(listener).toHaveBeenCalledWith({
+      type: "awaitedSeats",
+      seats: [{ playerId: 2, graceSeconds: 57 }],
+    });
+
+    ws.dispatchSynthetic("message", JSON.stringify({
+      type: "AwaitedSeats",
+      data: { full_key, seats: [] },
+    }));
+    expect(listener).toHaveBeenLastCalledWith({ type: "awaitedSeats", seats: [] });
+  });
+
+  it.each([
+    { label: "no seats field", data: {} },
+    { label: "seats null", data: { seats: null } },
+    { label: "seats an object", data: { seats: {} } },
+    { label: "seats a string", data: { seats: "2" } },
+    { label: "a null entry", data: { seats: [null] } },
+    { label: "an entry without grace_seconds", data: { seats: [{ player: 1 }] } },
+    { label: "a player as text", data: { seats: [{ player: "1", grace_seconds: 30 }] } },
+    { label: "a negative player", data: { seats: [{ player: -1, grace_seconds: 30 }] } },
+    { label: "player 255", data: { seats: [{ player: 255, grace_seconds: 30 }] } },
+    { label: "negative grace_seconds", data: { seats: [{ player: 1, grace_seconds: -1 }] } },
+    { label: "fractional grace_seconds", data: { seats: [{ player: 1, grace_seconds: 1.5 }] } },
+    { label: "grace_seconds past u32", data: { seats: [{ player: 1, grace_seconds: 4_294_967_296 }] } },
+    { label: "the same seat twice", data: {
+      seats: [{ player: 1, grace_seconds: 0 }, { player: 1, grace_seconds: 30 }],
+    } },
+    { label: "one good entry followed by a bad one", data: {
+      seats: [{ player: 1, grace_seconds: 30 }, { player: 2 }],
+    } },
+  ])("keeps a pending join and the previous list when the awaited seats are malformed: $label", async ({ data }) => {
+    MockWebSocket.last = null;
+    const joining = new WebSocketAdapter("wss://localhost:9374/ws", "join", { main_deck: [], sideboard: [] },
+      "GAME01", undefined, undefined, undefined, { stateCodecSessionProvider: null });
+    const listener = vi.fn();
+    joining.onEvent(listener);
+    try {
+      const init = joining.initialize();
+      await vi.waitFor(() => expect(MockWebSocket.last).not.toBeNull());
+      const socket = MockWebSocket.last!;
+      let dispatched = false;
+      socket.send.mockImplementation((raw: string) => {
+        const frame: unknown = JSON.parse(raw);
+        if (
+          dispatched || typeof frame !== "object" || frame === null
+          || !("type" in frame) || frame.type !== "JoinGameWithPassword"
+        ) return;
+        dispatched = true;
+        socket.dispatchSynthetic("message", JSON.stringify({
+          type: "SessionAttached",
+          data: {
+            game_code: "GAME01",
+            player_id: 0,
+            player_token: "player-token",
+            full_key: REPLY_OWNERSHIP_FULL_KEY,
+          },
+        }));
+        socket.dispatchSynthetic("message", JSON.stringify({
+          type: "AwaitedSeats",
+          data: { full_key: REPLY_OWNERSHIP_FULL_KEY, seats: [{ player: 2, grace_seconds: 57 }] },
+        }));
+        socket.dispatchSynthetic("message", JSON.stringify({
+          type: "AwaitedSeats",
+          data: { full_key: REPLY_OWNERSHIP_FULL_KEY, ...data },
+        }));
+        socket.dispatchSynthetic("message", JSON.stringify({
+          type: "AwaitedSeats",
+          data: { full_key: REPLY_OWNERSHIP_FULL_KEY, seats: [{ player: 1, grace_seconds: 30 }] },
+        }));
+        socket.dispatchSynthetic("message", JSON.stringify({
+          type: "GameStarted",
+          data: {
+            state: createMockState(),
+            your_player: 0,
+            player_token: "token",
+            full_key: REPLY_OWNERSHIP_FULL_KEY,
+            state_revision: 1,
+          },
+        }));
+      });
+      await completeHandshake(joining);
+      await init;
+      expect(listener.mock.calls
+        .map(([event]) => event)
+        .filter((event) => event.type === "awaitedSeats")).toEqual([
+        { type: "awaitedSeats", seats: [{ playerId: 2, graceSeconds: 57 }] },
+        { type: "awaitedSeats", seats: [{ playerId: 1, graceSeconds: 30 }] },
+      ]);
+      expect(await joining.getState()).toEqual(createMockState());
+      expect(socket.close).not.toHaveBeenCalled();
+    } finally {
+      joining.dispose();
     }
   });
 
@@ -2742,6 +2873,39 @@ describe("WebSocketAdapter", () => {
     expect((await adapter.getSnapshot()).state.derived?.activation_preview_text).toEqual(update);
   });
 
+  // Native P2P seats use this adapter too, over `NativeEngineSocket`.
+  it.each(resultDerivedSequences())(
+    "replaces the result with each GameStarted and StateUpdate, $label",
+    async ({ frames }) => {
+      const listener = vi.fn();
+      adapter.onEvent(listener);
+      // A reconnect delivers the game in a second GameStarted, here with neither the first nor the
+      // last result.
+      const steps = [...frames.map((_, index) => index), 1];
+      for (const [step, frameIndex] of steps.entries()) {
+        const frame = frames[frameIndex];
+        const started = step === 0 || step === steps.length - 1;
+        const before = stateChangedStates(listener).length;
+        ws.dispatchSynthetic("message", JSON.stringify(started
+          ? {
+            type: "GameStarted",
+            data: { state: createMockState(), derived: structuredClone(frame), your_player: 0 },
+          }
+          : {
+            type: "StateUpdate",
+            data: { state: createMockState(), derived: structuredClone(frame), events: [], log_entries: [] },
+          }));
+        expectDerivedResult(await adapter.getState(), frame, `step ${step} frame ${frameIndex} in getState`);
+        expectDerivedResult(
+          (await adapter.getSnapshot()).state, frame, `step ${step} frame ${frameIndex} in getSnapshot`,
+        );
+        const emitted = stateChangedStates(listener).slice(before);
+        expect(emitted, `step ${step} frame ${frameIndex} in stateChanged`).toHaveLength(1);
+        expectDerivedResult(emitted[0], frame, `step ${step} frame ${frameIndex} in stateChanged`);
+      }
+    },
+  );
+
   it("retains own_touch unchanged across StateUpdate and GameStarted", async () => {
     const ownTouch = { target: { object_id: 7, incarnation: 0 }, from_revision: 10 };
     ws.dispatchSynthetic("message", JSON.stringify({
@@ -2772,12 +2936,6 @@ describe("WebSocketAdapter", () => {
     const teammates = { 0: [1], 1: [0], 2: [3], 3: [2] };
     function teamState() {
       return { ...createMockState(), format_config: { team_based: true } };
-    }
-    function stateChangedStates(listener: ReturnType<typeof vi.fn>): GameState[] {
-      return listener.mock.calls
-        .map(([event]) => event)
-        .filter((event: { type: string }) => event.type === "stateChanged")
-        .map((event: { snapshot: { state: GameState } }) => event.snapshot.state);
     }
 
     it("retains the engine teammates map across StateUpdate and GameStarted", () => {

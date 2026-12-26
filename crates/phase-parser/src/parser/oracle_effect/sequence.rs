@@ -9150,6 +9150,7 @@ pub(super) fn parse_intrinsic_continuation_ast(
                 enters_under: bind_control_clause(
                     fold_control_clauses(&full_lower),
                     name_entry_control_antecedent(None, ctx),
+                    ctx.entry_controller_for(destination),
                 ),
                 reveal: *reveal,
                 attach_host,

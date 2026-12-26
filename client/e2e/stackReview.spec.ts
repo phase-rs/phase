@@ -2332,8 +2332,9 @@ for (const size of [{ width: 768, height: 1024 }, { width: 1180, height: 820 }])
   }
 }
 
-// Focus can scroll the board despite its hidden overflow. The bubble's containing block
-// moves with that scroll on both axes; its panel gap and card anchor must stay unchanged.
+// Where overflow: clip is missing (Safari before 16) the board keeps overflow: hidden, and focus can
+// scroll it. The bubble's containing block moves with that scroll on both axes; its panel gap and
+// card anchor must stay unchanged.
 for (const dock of ["left", "right"] as const) {
   test(`bolt tab: the bubble stays beside the panel on a scrolled board, docked ${dock}`, async ({ page }) => {
     await page.setViewportSize({ width: 1180, height: 820 });
@@ -2346,6 +2347,7 @@ for (const dock of ["left", "right"] as const) {
     // Scroll both axes; make room if the board has none.
     const scrolled = await panel.evaluate((element) => {
       const board = element.closest<HTMLElement>(".contain-paint")!;
+      board.style.overflow = "hidden"; // that browser's board
       if (board.scrollWidth <= board.clientWidth + 16 || board.scrollHeight <= board.clientHeight + 32) {
         const room = document.createElement("div");
         room.style.cssText = "position:absolute;left:0;top:0;width:calc(100% + 64px);height:calc(100% + 64px);pointer-events:none";

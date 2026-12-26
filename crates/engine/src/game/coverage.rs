@@ -1421,6 +1421,7 @@ fn fmt_typed_filter(tf: &TypedFilter) -> String {
                 match chosen_by {
                     ChosenColorBy::Source => "chosen color",
                     ChosenColorBy::ObjectController => "color chosen by object controller",
+                    ChosenColorBy::SourceLinked => "linked chosen color",
                 }
                 .into(),
             ),
@@ -2453,12 +2454,11 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
             "times the repeated optional cost was paid this resolution".into()
         }
         QuantityRef::ManaSpentToCast { scope, metric } => match metric {
-            // CR 106.3: the per-color leaf names a concrete color, so render it
-            // in words. The other three metrics keep their existing `{metric:?}`
-            // rendering byte-identically.
             crate::types::ability::CastManaSpentMetric::OfColor { color } => format!(
                 "mana spent to cast ({scope:?}, {} mana)",
-                fmt_mana_color_full(color)
+                crate::game::mana_sources::mana_type_to_color(*color)
+                    .as_ref()
+                    .map_or("Colorless", fmt_mana_color_full)
             ),
             crate::types::ability::CastManaSpentMetric::Total
             | crate::types::ability::CastManaSpentMetric::DistinctColors
@@ -16898,6 +16898,36 @@ pub fn format_semantic_audit_markdown(summary: &SemanticAuditSummary) -> String 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn named_mana_spent_metric_round_trips_and_renders() {
+        use crate::types::ability::{CastManaObjectScope, CastManaSpentMetric};
+        use crate::types::mana::ManaType;
+
+        for (color, name) in [
+            (ManaType::White, "White"),
+            (ManaType::Blue, "Blue"),
+            (ManaType::Black, "Black"),
+            (ManaType::Red, "Red"),
+            (ManaType::Green, "Green"),
+            (ManaType::Colorless, "Colorless"),
+        ] {
+            let wire = serde_json::json!({"type": "OfColor", "color": name});
+            let metric = CastManaSpentMetric::OfColor { color };
+            assert_eq!(serde_json::to_value(&metric).unwrap(), wire);
+            assert_eq!(
+                serde_json::from_value::<CastManaSpentMetric>(wire).unwrap(),
+                metric
+            );
+            assert_eq!(
+                fmt_quantity_ref(&QuantityRef::ManaSpentToCast {
+                    scope: CastManaObjectScope::SelfObject,
+                    metric,
+                }),
+                format!("mana spent to cast (SelfObject, {name} mana)")
+            );
+        }
+    }
+
     #[test]
     fn library_arrangement_details_report_count_and_holder() {
         let details = effect_details(&Effect::ArrangeLibraryTop {

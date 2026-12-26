@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, renderHook } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { usePreviewDismiss } from "../../../hooks/usePreviewDismiss.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
@@ -87,6 +87,15 @@ afterEach(() => {
 });
 
 describe("PlayerHand slim hold patch", () => {
+  // The test DOM's hit test always finds nothing, which a hover rest reads as a miss. Without one it
+  // takes the card to be there.
+  beforeEach(() => {
+    Object.defineProperty(document, "elementFromPoint", { configurable: true, writable: true, value: undefined });
+  });
+  afterEach(() => {
+    Reflect.deleteProperty(document, "elementFromPoint");
+  });
+
   it("keeps a low-hovered end card through jitter and a click, then hands off one strip away", () => {
     vi.useFakeTimers();
     setFifteenCardHand();

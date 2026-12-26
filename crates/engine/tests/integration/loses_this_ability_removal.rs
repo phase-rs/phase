@@ -1411,7 +1411,7 @@ fn an_older_writers_slot_keyed_ashling_count_is_refused() {
     );
 
     assert_slot_keyed_refusal(
-        as_slot_keyed_save(save, ashling, 0, 30),
+        as_slot_keyed_save(save, ashling, 0, 31),
         "the ability is on Ashling",
     );
 
@@ -1432,7 +1432,7 @@ fn an_older_writers_slot_keyed_ashling_count_is_refused() {
         "reach: Turn to Frog emptied Ashling's abilities with its third activation on the stack"
     );
     assert_slot_keyed_refusal(
-        as_slot_keyed_save(capture_save(&runner), ashling, 0, 30),
+        as_slot_keyed_save(capture_save(&runner), ashling, 0, 31),
         "the ability is on the stack",
     );
 
@@ -1458,7 +1458,7 @@ fn an_older_writers_slot_keyed_ashling_count_is_refused() {
         capture_save(&reader_free),
         sorcerer,
         0,
-        30,
+        31,
     ))
     .expect("a slot-keyed count in a game with no reader of its own resolution count loads");
 }
@@ -1576,7 +1576,7 @@ fn a_slot_keyed_count_of_a_face_down_ashling_is_refused() {
         "reach: one resolution count"
     );
 
-    let wire = as_slot_keyed_save(capture_save(&runner), ashling, 0, 30);
+    let wire = as_slot_keyed_save(capture_save(&runner), ashling, 0, 31);
     assert_eq!(
         wire["state"]["ability_resolutions_this_turn"],
         serde_json::json!({ format!("{}_0", ashling.0): 2 }),
@@ -1584,7 +1584,7 @@ fn a_slot_keyed_count_of_a_face_down_ashling_is_refused() {
     );
     assert_eq!(
         wire["state"]["resolution_state_version"],
-        serde_json::Value::from(30)
+        serde_json::Value::from(31)
     );
     assert_slot_keyed_refusal(wire, "Ashling is face down");
 }
@@ -1659,7 +1659,7 @@ fn a_slot_keyed_count_of_a_token_copy_that_ceased_to_exist_is_refused() {
         "reach: Inner-Flame Igniter prints the reader"
     );
 
-    let wire = as_slot_keyed_save(capture_save(&runner), token, 0, 30);
+    let wire = as_slot_keyed_save(capture_save(&runner), token, 0, 31);
     assert_eq!(
         wire["state"]["ability_resolutions_this_turn"],
         serde_json::json!({ format!("{}_0", token.0): 2 }),
@@ -1667,7 +1667,7 @@ fn a_slot_keyed_count_of_a_token_copy_that_ceased_to_exist_is_refused() {
     );
     assert_eq!(
         wire["state"]["resolution_state_version"],
-        serde_json::Value::from(30)
+        serde_json::Value::from(31)
     );
     assert_slot_keyed_refusal(wire, "the token copy ceased to exist");
 }

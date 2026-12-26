@@ -2744,6 +2744,24 @@ impl Keyword {
         }
     }
 
+    /// CR 702.1d: "with [keyword ability]" means "with a [keyword ability]
+    /// ability", so "creature you control with modular" names a modular ability of
+    /// any number. Looks up the engine kind for a bare parameterized keyword through
+    /// the same parameter table as `FromStr`. The lookup returns one kind and does
+    /// not combine separate kinds such as `Cycling` and `Typecycling` (CR 702.29e).
+    ///
+    /// `None` when the parameter table does not read `name` with an empty
+    /// parameter (not a parameterized keyword, or one such as awaken or enchant
+    /// that needs its parameter), or when no kind-level test is exact for it (see
+    /// [`Keyword::kind_identifies_ability`]). Morph and ninjutsu are also `None`:
+    /// megamorph (CR 702.37b) and commander ninjutsu (CR 702.49d) are variants of
+    /// them with a kind of their own, which a test for one kind would leave out.
+    pub fn bare_parameterized_kind(name: &str) -> Option<KeywordKind> {
+        let Ok(keyword) = Keyword::from_str(&format!("{name}:"));
+        let has_separate_variant = matches!(keyword, Keyword::Morph(_) | Keyword::Ninjutsu(_));
+        (keyword.kind_identifies_ability() && !has_separate_variant).then(|| keyword.kind())
+    }
+
     /// CR 601.2f + CR 707.2: Keywords that only function while a player is
     /// casting a spell. A token created by `CopyTokenOf` was not cast, so these
     /// keywords are inert on the copy and are stripped at creation time so the

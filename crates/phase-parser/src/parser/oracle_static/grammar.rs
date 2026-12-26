@@ -901,7 +901,12 @@ pub(crate) fn parse_enchanted_equipped_predicate(
                             }),
                     );
                 } else if let Some(condition) = extract_cant_untap_condition(&pred_lower) {
-                    def.condition = Some(condition);
+                    // CR 502.3 + CR 611.3a: "it" is the enchanted creature
+                    // (Venarian Gold).
+                    def.condition = Some(rebind_source_object_quantities_to_recipient(
+                        condition,
+                        &pred_lower,
+                    ));
                 }
             }
             return vec![def];
@@ -955,8 +960,11 @@ pub(crate) fn parse_enchanted_equipped_predicate(
     {
         (
             body_tp,
-            super::shared::parse_unless_static_condition(&pred_tp, Some(&affected))
-                .map(rebind_source_object_quantities_to_recipient),
+            super::shared::parse_unless_static_condition(&pred_tp, Some(&affected)).map(
+                |condition| {
+                    rebind_source_object_quantities_to_recipient(condition, condition_tp.original)
+                },
+            ),
             condition_tp
                 .original
                 .trim()

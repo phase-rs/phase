@@ -24,6 +24,7 @@ use engine::game::functioning_abilities::{
     active_replacements, active_trigger_definitions, battlefield_active_triggers,
     game_active_statics, game_functioning_statics,
 };
+use engine::game::life_safety::{preview_commit_life_safety, CandidateLifeSafety};
 use engine::game::quantity::{
     ability_definition_has_only_unbound_variable_quantities_for_pre_cast,
     ability_definition_is_cast_stable_for_pre_cast, additional_cost_is_cast_stable_for_pre_cast,
@@ -240,6 +241,9 @@ fn assess_candidate(stack: &mut StackForecast<'_>, ctx: &PolicyContext<'_>) -> G
         GameAction::CastSpell { .. } | GameAction::ActivateAbility { .. } => {
             assess_pre_cast(stack, ctx)
         }
+        GameAction::CastPreparedCopy { .. } if first_action_loses_the_game(ctx) => {
+            GateDecision::Reject
+        }
         GameAction::ChooseX { .. } | GameAction::SelectModes { .. } => {
             assess_counter_announcement(ctx).unwrap_or(GateDecision::Allow)
         }
@@ -312,7 +316,19 @@ fn assess_candidate(stack: &mut StackForecast<'_>, ctx: &PolicyContext<'_>) -> G
     }
 }
 
+/// CR 704.5a: the AI loses while paying for the action, before it does anything.
+fn first_action_loses_the_game(ctx: &PolicyContext<'_>) -> bool {
+    matches!(
+        preview_commit_life_safety(ctx.state, ctx.candidate),
+        CandidateLifeSafety::Unsafe { .. }
+    )
+}
+
 fn assess_pre_cast(stack: &mut StackForecast<'_>, ctx: &PolicyContext<'_>) -> GateDecision {
+    if first_action_loses_the_game(ctx) {
+        return GateDecision::Reject;
+    }
+
     if zero_direct_spell_is_safe_to_reject(ctx) {
         return GateDecision::Reject;
     }
@@ -1076,6 +1092,35 @@ fn accepted_zero_recipient(
 }
 
 fn has_relevant_functioning_trigger(state: &GameState, spell_id: ObjectId) -> bool {
+    has_functioning_trigger(state, spell_id, |spell, definition| {
+        !trigger_is_proven_irrelevant(spell, definition)
+    })
+}
+
+/// Whether casting or activating `spell_id` may make an ability trigger.
+///
+/// CR 603.2b: an "at the beginning of" ability triggers because its phase or step
+/// begins, so no commitment causes it. What it reads when it triggers is not asked
+/// here, so a caller may weigh a candidate by this but not forbid it.
+///
+/// CR 603.7a: a delayed trigger (Glimpse of Nature) belongs to no object, and what it
+/// waits for is not read, so any one counts.
+pub(crate) fn cast_may_fire_trigger(state: &GameState, spell_id: ObjectId) -> bool {
+    !state.delayed_triggers.is_empty()
+        || has_functioning_trigger(state, spell_id, |spell, definition| {
+            !matches!(definition.mode, TriggerMode::Phase)
+                && !trigger_is_proven_irrelevant(spell, definition)
+        })
+}
+
+fn has_functioning_trigger(
+    state: &GameState,
+    spell_id: ObjectId,
+    is_relevant: fn(
+        &engine::game::game_object::GameObject,
+        &engine::types::ability::TriggerDefinition,
+    ) -> bool,
+) -> bool {
     let Some(spell) = state.objects.get(&spell_id) else {
         return true;
     };
@@ -1085,8 +1130,8 @@ fn has_relevant_functioning_trigger(state: &GameState, spell_id: ObjectId) -> bo
         return true;
     }
 
-    let battlefield_relevant = battlefield_active_triggers(state)
-        .any(|(_, active)| !trigger_is_proven_irrelevant(spell, active.definition));
+    let battlefield_relevant =
+        battlefield_active_triggers(state).any(|(_, active)| is_relevant(spell, active.definition));
     if battlefield_relevant {
         return true;
     }
@@ -1098,7 +1143,7 @@ fn has_relevant_functioning_trigger(state: &GameState, spell_id: ObjectId) -> bo
         ) && spell_identity_is_available_to_caster(state, spell.controller, object)
             && active_trigger_definitions(state, object).any(|active| {
                 trigger_definition_functions_in_zone(active.definition, object.zone)
-                    && !trigger_is_proven_irrelevant(spell, active.definition)
+                    && is_relevant(spell, active.definition)
             })
     })
 }
@@ -1146,7 +1191,7 @@ fn trigger_is_proven_irrelevant(
             && definition.valid_card == Some(TargetFilter::SelfRef))
 }
 
-fn target_filter_is_proven_disjoint_from_spell(
+pub(crate) fn target_filter_is_proven_disjoint_from_spell(
     filter: &TargetFilter,
     spell: &engine::game::game_object::GameObject,
 ) -> bool {

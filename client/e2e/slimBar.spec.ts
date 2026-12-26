@@ -1669,3 +1669,19 @@ test.describe("the life capsule of a legal target is a finger's target", () => {
       .toEqual([[{ Player: 0 }]]);
   });
 });
+
+// A browser that cannot work out --k drops the avatar's width and height; its picture must not set the size instead.
+test("the bar's avatar stays small when the strip's scale is not understood", async ({ page }) => {
+  await load(page, 1280, 790, "closed");
+  await page.addStyleTag({ content: "html:root { --k: calc(1px * 1px) !important; }" });
+  const avatar = page.locator(".two-mains-avatar").first();
+  await avatar.evaluate((node) => {
+    const img = document.createElement("img");
+    img.src = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="626" height="457"/>')}`;
+    node.replaceChildren(img);
+  });
+  await avatar.locator("img").evaluate((img: HTMLImageElement) => img.decode());
+  const box = (await avatar.boundingBox())!;
+  expect(box.width).toBeLessThanOrEqual(70);
+  expect(box.height).toBeLessThanOrEqual(70);
+});
