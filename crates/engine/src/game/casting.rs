@@ -36275,6 +36275,8 @@ fn player_may_begin_activating(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ActivationStructuralEligibility {
     Eligible,
+    /// CR 702.26b: a phased-out permanent is treated as though it does not exist.
+    PhasedOut,
     WrongActivator,
     NinjutsuFamily,
     WrongZone(Zone),
@@ -36301,8 +36303,8 @@ fn restriction_condition_states_activation_zone(
     }
 }
 
-/// CR 113.6 + CR 113.6b + CR 602.2: Classifies the immutable source-zone and activator
-/// prerequisites shared by activation legality and pre-cast payoff discovery.
+/// CR 113.6 + CR 113.6b + CR 602.2 + CR 702.26b: Classifies the source's existence, zone
+/// and activator prerequisites shared by activation legality and pre-cast payoff discovery.
 /// This deliberately runs before mutable restrictions, targets, and costs: a
 /// currently false restriction may be the payoff of the spell being assessed.
 fn activation_structural_eligibility(
@@ -36314,6 +36316,12 @@ fn activation_structural_eligibility(
     let Some(obj) = state.objects.get(&source_id) else {
         return ActivationStructuralEligibility::WrongActivator;
     };
+
+    // CR 702.26b + CR 702.26d: a phased-out permanent stays on the battlefield but is
+    // treated as though it does not exist, so none of its abilities can be activated.
+    if obj.is_phased_out_permanent() {
+        return ActivationStructuralEligibility::PhasedOut;
+    }
 
     // CR 602.2 + CR 108.4a: use controller_or_owner so off-zone cards and
     // command-zone emblems retain their respective activation authorities.
@@ -40016,6 +40024,11 @@ fn activate_with_cost_carrier_inner(
     };
     match activation_structural_eligibility(state, player, source_id, &ability_def) {
         ActivationStructuralEligibility::Eligible => {}
+        ActivationStructuralEligibility::PhasedOut => {
+            return Err(EngineError::ActionNotAllowed(
+                "Phased-out permanents cannot activate abilities (CR 702.26b)".to_string(),
+            ));
+        }
         ActivationStructuralEligibility::WrongActivator => {
             return Err(EngineError::NotYourPriority);
         }

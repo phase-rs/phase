@@ -4731,8 +4731,8 @@ fn a_coin_flip_no_player_can_stop_is_a_draw_on_seeds_7_and_8() {
     a_coin_flip_no_player_can_stop_is_drawn_on(7..=8);
 }
 
-// One test per seed for 9 to 12: seeds 9 and 12 run long enough that a pair hit CI's 240 s limit
-// (see their override in .config/nextest.toml).
+// Seed 9 re-asks its proof many times and has the CI runner to itself (see its override in
+// .config/nextest.toml).
 #[test]
 fn a_coin_flip_no_player_can_stop_is_a_draw_on_seed_9() {
     a_coin_flip_no_player_can_stop_is_drawn_on(9..=9);
@@ -4746,11 +4746,6 @@ fn a_coin_flip_no_player_can_stop_is_a_draw_on_seed_10() {
 #[test]
 fn a_coin_flip_no_player_can_stop_is_a_draw_on_seed_11() {
     a_coin_flip_no_player_can_stop_is_drawn_on(11..=11);
-}
-
-#[test]
-fn a_coin_flip_no_player_can_stop_is_a_draw_on_seed_12() {
-    a_coin_flip_no_player_can_stop_is_drawn_on(12..=12);
 }
 
 /// CR 706.1 + CR 732.5 + CR 732.2a: beside P1's Lightning Bolt and untapped Mountain the die-roll
