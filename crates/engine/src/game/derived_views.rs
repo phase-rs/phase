@@ -896,6 +896,12 @@ pub enum RepeatableCostKeyword {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum ChoiceQuestion {
+    /// CR 603.5 + CR 608.2g: an optional mana payment offered during resolution.
+    PayResolutionMana {
+        payer: PlayerRef,
+        cost: ManaCost,
+        description: String,
+    },
     /// CR 601.2b: announce this addition before payment.
     PayKeywordCost {
         family: KeywordCostFamily,
@@ -936,6 +942,10 @@ pub struct FixedDamageInstruction {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum ChoiceOutcomeLabel {
+    /// CR 118.12: choose whether to pay, without promising a later instruction.
+    ResolutionPayment {
+        answer: AutoMayChoice,
+    },
     /// CR 702.33d: declare this kicker.
     Kick {
         family: KickerFamily,
@@ -1092,7 +1102,8 @@ fn choice_default(
     outcomes: &[ChoiceOutcomeView; 2],
 ) -> Option<AutoMayChoice> {
     match question {
-        ChoiceQuestion::PayKeywordCost { .. }
+        ChoiceQuestion::PayResolutionMana { .. }
+        | ChoiceQuestion::PayKeywordCost { .. }
         | ChoiceQuestion::PayKicker { .. }
         | ChoiceQuestion::Generic { .. }
         | ChoiceQuestion::PayLifeForEntry { .. } => None,
@@ -1559,7 +1570,7 @@ fn choice_presentation(
         })
         .unwrap_or_default();
     let (question, outcomes) = frame
-        .and_then(|frame| typed_choice(state, frame, viewer, remember))
+        .and_then(|frame| typed_choice(state, &filtered.waiting_for, frame, viewer, remember))
         .unwrap_or_else(|| {
             use ChoiceOutcomeLabel as Label;
             (
@@ -1676,8 +1687,129 @@ fn direct_draw(
     })
 }
 
+/// CR 603.5 + CR 608.2c–d: quote only the entire optional cost at this
+/// instruction, in the ordinary suspended firing selected by the answer handler.
+/// CR 118.3 + CR 608.2g: funding can change before payment. This view neither
+/// probes affordability nor predicts whether a later instruction will run.
+///
+/// Refused shapes keep the generic question: a price that is scaled, contains
+/// X or repeats, a payer other than the controller or triggering player (such
+/// as Mtenda Lion's defending player), and a condition on the payment itself
+/// (Springheart Nantuko).
+fn resolution_payment(
+    state: &GameState,
+    filtered: &WaitingFor,
+    frame: &crate::types::resolution::OptionalEffectFrame,
+    payer: &TargetFilter,
+    viewer: PlayerId,
+) -> Option<ChoiceQuestion> {
+    use super::{effects, targeting};
+    use crate::types::ability::TriggerConstraint;
+    use crate::types::ability_visit::ability_tree_any;
+    use crate::types::triggers::TriggerMode;
+
+    let WaitingFor::OptionalEffectChoice {
+        player,
+        source_id,
+        description: Some(description),
+        ..
+    } = filtered
+    else {
+        return None;
+    };
+    let WaitingFor::OptionalEffectChoice {
+        player: asked,
+        source_id: source,
+        ..
+    } = &state.waiting_for
+    else {
+        return None;
+    };
+    if player != asked || source_id != source || description.trim().is_empty() {
+        return None;
+    }
+    let head = &frame.ability;
+    let captured = head.trigger_source.as_ref()?;
+    let event = frame.trigger_event.as_ref()?;
+    if frame.replacement_action.is_some()
+        || head.delayed_origin.is_some()
+        || !head.optional
+        || !super::engine_resolution_choices::has_direct_execution(head)
+        || effects::bound_to_a_player_by_an_instruction(head)
+        || head.condition.is_some()
+    {
+        return None;
+    }
+    let cost = effects::synchronous_mana_operand(&head.effect)?;
+    if !matches!(cost, ManaCost::Cost { .. }) {
+        return None;
+    }
+    // CR 118.12: a conjoined step can require more than the quoted mana. An
+    // unparsed one can hide part of the cost, such as "any number of times".
+    if let Some(child) = head.sub_ability.as_deref() {
+        if effects::is_step_of_optional_instruction(child)
+            || matches!(child.effect, Effect::Unimplemented { .. })
+        {
+            return None;
+        }
+    }
+
+    // CR 109.5: a phase binding alone cannot prove "your" turn. Descendants
+    // inherit the occurrence stamp, so require a unique matching execute root.
+    if matches!(
+        event,
+        GameEvent::PhaseChanged { .. } | GameEvent::PhaseChangedFor { .. }
+    ) {
+        if head.trigger_definition_ref.as_ref()?.source != captured.identity.reference {
+            return None;
+        }
+        let definition = head.triggered_definition()?;
+        let root = definition.execute.as_deref()?;
+        if definition.mode != TriggerMode::Phase
+            || definition.constraint != Some(TriggerConstraint::OnlyDuringYourTurn)
+            || !root.optional
+            || *root.effect != head.effect
+            || ability_tree_any(root, &|node| {
+                !std::ptr::eq(node, root) && node.effect == root.effect
+            })
+        {
+            return None;
+        }
+    }
+
+    // CR 723.5 + CR 723.5a: the submitter may decide for the payer and must use
+    // that player's resources. Use the singular event restored on answer to
+    // identify the payer.
+    let seat = match payer {
+        TargetFilter::Controller => targeting::resolve_effect_player_ref(state, head, payer)?,
+        TargetFilter::TriggeringPlayer => {
+            // allow-raw-event-referent: a player referent, read from the event the answer restores
+            let TargetRef::Player(id) = targeting::resolve_event_context_target_for_event_or_state(
+                state,
+                payer,
+                head.source_id,
+                Some(event),
+            )?
+            else {
+                return None;
+            };
+            id
+        }
+        _ => return None,
+    };
+    if seat != *player || !super::players::is_alive(state, seat) {
+        return None;
+    }
+    Some(ChoiceQuestion::PayResolutionMana {
+        payer: PlayerRef::relative(seat, viewer),
+        cost: cost.clone(),
+        description: description.clone(),
+    })
+}
+
 fn typed_choice(
     state: &GameState,
+    filtered: &WaitingFor,
     frame: &crate::types::resolution::OptionalEffectFrame,
     viewer: PlayerId,
     remember: bool,
@@ -1686,6 +1818,23 @@ fn typed_choice(
     use ChoiceOutcomeLabel as Label;
     let ability = &frame.ability;
     match &ability.effect {
+        Effect::PayCost { payer, .. } => {
+            let question = resolution_payment(state, filtered, frame, payer, viewer)?;
+            Some((
+                question,
+                neutral_outcomes(
+                    remember,
+                    Label::ResolutionPayment {
+                        answer: AutoMayChoice::Accept,
+                    },
+                    Label::AlwaysAccept,
+                    Label::ResolutionPayment {
+                        answer: AutoMayChoice::Decline,
+                    },
+                    Label::AlwaysDecline,
+                ),
+            ))
+        }
         Effect::Shuffle { target } if !matches!(target, TargetFilter::TrackedSet { .. }) => {
             let holder = super::effects::resolve_player_for_context_ref(state, ability, target)?;
             let library = PlayerRef::relative(holder, viewer);
