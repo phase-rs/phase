@@ -110,10 +110,8 @@ vi.mock("../../stores/gameStore", () => ({
 }));
 vi.mock("../../stores/multiplayerStore", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../stores/multiplayerStore")>();
-  const useMultiplayerStore = Object.assign(
-    <T,>(selector: (state: typeof mocks.multiplayerState) => T) => selector(mocks.multiplayerState),
-    { getState: () => mocks.multiplayerState },
-  );
+  const { create } = await import("zustand");
+  const useMultiplayerStore = create(() => mocks.multiplayerState);
   return { ...actual, findLobbyGameByCode: vi.fn(), useMultiplayerStore };
 });
 vi.mock("../../stores/multiplayerDraftStore", async (importOriginal) => ({
