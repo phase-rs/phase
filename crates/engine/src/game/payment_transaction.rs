@@ -1171,6 +1171,7 @@ fn hydrate_runtime_authorities(shadow: &mut GameState, live: &GameState) {
     shadow.card_db = live.card_db.clone();
     shadow.card_identity_rules = live.card_identity_rules;
     shadow.copied_card_data = live.copied_card_data;
+    shadow.stored_face_cleanup_rules = live.stored_face_cleanup_rules;
     shadow.card_face_registry = live.card_face_registry.clone();
     shadow.meld_pair_registry = live.meld_pair_registry.clone();
     shadow.booster_shelf = live.booster_shelf.clone();
@@ -1563,6 +1564,22 @@ pub(crate) fn admits(mut probe: GameState, actor: PlayerId, action: &GameAction)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// CR 400.7: a payment shadow of a replayed game follows the recording's clean-up rule,
+    /// not the rule a checkpoint or a fresh state holds.
+    #[test]
+    fn a_shadow_takes_the_live_stored_face_cleanup_rule() {
+        use crate::types::game_state::StoredFaceCleanupRules;
+
+        let mut live = GameState::new_two_player(7);
+        let mut shadow = live.clone();
+        live.stored_face_cleanup_rules = StoredFaceCleanupRules::StaysInStoredFace;
+        hydrate_runtime_authorities(&mut shadow, &live);
+        assert_eq!(
+            shadow.stored_face_cleanup_rules,
+            StoredFaceCleanupRules::StaysInStoredFace
+        );
+    }
 
     /// CR 104.3a + CR 118.12: a payment shadow runs in the live action's
     /// ingress window, keeps a failure it already recorded in this action
