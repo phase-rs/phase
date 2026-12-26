@@ -681,11 +681,25 @@ fn universes_beyond_violations(
     }
     let mut seen = BTreeSet::new();
     let mut reasons = Vec::new();
-    for name in all_deck_cards(request)
-        .chain(request.planar_deck.iter().map(String::as_str))
-        .chain(request.scheme_deck.iter().map(String::as_str))
-        .chain(request.attraction_deck.iter().map(String::as_str))
-        .chain(request.contraption_deck.iter().map(String::as_str))
+    // CR 903.5e: Commander-style requests submit Phase's builder-only
+    // Maybeboard in the sideboard slot; the engine drops it at load, so it is
+    // not part of the deck the gate rejects.
+    let sideboard = request
+        .sideboard
+        .iter()
+        .filter(|_| request.commander.is_empty());
+    for name in request
+        .main_deck
+        .iter()
+        .chain(sideboard)
+        .chain(request.commander.iter())
+        .chain(request.signature_spell.iter())
+        .chain(request.companion.iter())
+        .chain(request.planar_deck.iter())
+        .chain(request.scheme_deck.iter())
+        .chain(request.attraction_deck.iter())
+        .chain(request.contraption_deck.iter())
+        .map(String::as_str)
     {
         let display = display_name(db, name);
         if db.is_universes_beyond(name) && seen.insert(display.clone()) {

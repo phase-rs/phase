@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { FormatConfig } from "../../adapter/types";
 import {
-  roomUniversesBeyondMismatch,
+  deckHasUniversesBeyond,
   universesBeyondPolicyOf,
   withUniversesBeyondPolicy,
 } from "../universesBeyond";
@@ -51,16 +51,23 @@ describe("universesBeyondPolicyOf", () => {
   });
 });
 
-describe("roomUniversesBeyondMismatch", () => {
-  it("blocks only a banned player from a room that allows Universes Beyond", () => {
-    expect(roomUniversesBeyondMismatch(config("allowed"), true)).toBe(true);
-    expect(roomUniversesBeyondMismatch(config(), true)).toBe(true);
-    expect(roomUniversesBeyondMismatch(null, true)).toBe(true);
-    expect(roomUniversesBeyondMismatch(undefined, true)).toBe(true);
-    // Banned room + banned player: matched.
-    expect(roomUniversesBeyondMismatch(config("banned"), true)).toBe(false);
-    // A player who allows UB may join a banned room (the room's rule applies).
-    expect(roomUniversesBeyondMismatch(config("banned"), false)).toBe(false);
-    expect(roomUniversesBeyondMismatch(config("allowed"), false)).toBe(false);
+describe("deckHasUniversesBeyond", () => {
+  const ub = new Set(["the one ring", "lara croft, tomb raider"]);
+
+  it("checks deck contents, not a checkbox, and ignores a mixed-printings staple", () => {
+    expect(
+      deckHasUniversesBeyond(
+        { main: [{ name: "The One Ring" }, { name: "Sol Ring" }] },
+        ub,
+      ),
+    ).toBe(true);
+    expect(
+      deckHasUniversesBeyond(
+        { main: [{ name: "Sol Ring" }], sideboard: [{ name: "Lara Croft, Tomb Raider" }] },
+        ub,
+      ),
+    ).toBe(true);
+    expect(deckHasUniversesBeyond({ main: [{ name: "Sol Ring" }] }, ub)).toBe(false);
+    expect(deckHasUniversesBeyond(null, ub)).toBe(false);
   });
 });

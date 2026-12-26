@@ -21,6 +21,12 @@ A complete, legal, curated loaner deck is supplied for you:
 - Online play uses the game server's real matchmaking (`lobby-broker` queue):
   pressing Play joins the queue with the chosen loaner saved as your active deck.
   A **Play** prompt appears when an opponent is ready.
+- A small preference under the Play buttons, **Only face decks without
+  Universes Beyond cards**, is off by default (any opponent). When ticked, the
+  public queue matches on deck contents rather than a separate queue, and a
+  clean loaner matches a clean opponent even if they never touched the setting.
+  If the wait gets long, **Widen search to any deck** is offered explicitly;
+  the search never widens silently. Private rooms use the host's setting.
 - While waiting, **Practice vs AI while waiting** is available immediately; if
   nobody joins within ~45 seconds the button becomes a highlighted **Play a bot
   game now (queue stays open)** offer. The queue entry is never cancelled by
@@ -131,9 +137,10 @@ screen may show one non-blocking question beside Rematch:
 - No account is needed to join a queue, browse cards or share a result. Ranked
   queues for Standard, Pioneer and Modern use placement games (5 per queue),
   Bronze–Mythic tiers, MMR decay and 10-week seasons.
-- The Play page's site queue API accepts a Universes Beyond policy and pairs
-  only matching policies; the current online game-server queue passes the
-  format name directly.
+- The Play page's public queue pairs on deck contents for the optional
+  "Only face decks without Universes Beyond cards" preference (default: any
+  opponent; no queue split). Private rooms and bot games keep the host-chosen
+  engine policy. Data and telemetry notes: `docs/site/UNIVERSES_BEYOND.md`.
 - **Share a result** creates a self-contained `r1.` link with an OG/Twitter card
   and a 1200×630 PNG (`/r/<token>` and `/r/<token>/card.png`).
 

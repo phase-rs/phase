@@ -647,8 +647,14 @@ export function HostSetup({
     config: FormatConfig,
     savedId: string | null,
   ) => {
+    // Issue #12701: switching formats must not silently drop a host's
+    // Universes Beyond ban (FORMAT_DEFAULTS for other formats omit the field).
+    const preservedConfig =
+      formatConfig.universes_beyond === "banned" && config.universes_beyond !== "banned"
+        ? withUniversesBeyondPolicy(config, true)
+        : config;
     setSelectedFormat(format);
-    setLocalFormatConfig(config);
+    setLocalFormatConfig(preservedConfig);
     setSavedCustomFormatId(savedId);
     // Let multi-seat formats start at their own minimum (e.g. Commander's
     // min is 2, so it still defaults to a duel but users can bump up to 4).

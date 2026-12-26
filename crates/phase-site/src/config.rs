@@ -11,6 +11,10 @@ pub struct Config {
     pub onboarding_doc: PathBuf,
     /// Optional extra allowed Origin for local Vite dev.
     pub dev_origin: Option<String>,
+    /// Generated card export used to classify decks for the site queue's
+    /// "only face decks without Universes Beyond cards" preference. Missing
+    /// file degrades to the correction list only.
+    pub card_data_path: PathBuf,
 }
 
 impl Default for Config {
@@ -20,6 +24,7 @@ impl Default for Config {
             cookie_secure: false,
             onboarding_doc: PathBuf::from("docs/ONBOARDING.md"),
             dev_origin: None,
+            card_data_path: PathBuf::from("data/site/universes-beyond-cards.json"),
         }
     }
 }
@@ -37,6 +42,9 @@ impl Config {
                 .map(PathBuf::from)
                 .unwrap_or_else(|_| PathBuf::from("docs/ONBOARDING.md")),
             dev_origin: std::env::var("SITE_DEV_ORIGIN").ok(),
+            card_data_path: std::env::var("SITE_CARD_DATA")
+                .map(PathBuf::from)
+                .unwrap_or_else(|_| PathBuf::from("data/site/universes-beyond-cards.json")),
         }
     }
 }

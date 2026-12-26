@@ -650,6 +650,7 @@ pub fn validate_lobby_message(msg: &crate::protocol::LobbyClientMessage) -> Resu
         M::JoinQueue {
             format: _,
             display_name,
+            ..
         } => {
             validate_required_label("display_name", display_name, MAX_DISPLAY_NAME_LEN)?;
         }

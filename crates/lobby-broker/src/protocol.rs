@@ -1963,6 +1963,13 @@ pub enum LobbyClientMessage {
     JoinQueue {
         format: GameFormat,
         display_name: String,
+        /// Small preference, off by default: only match a deck with no
+        /// Universes Beyond cards (deck-contents matching, not a queue key).
+        #[serde(default)]
+        only_face_no_ub: bool,
+        /// Whether this player's active deck contains a Universes Beyond card.
+        #[serde(default)]
+        deck_has_ub: bool,
     },
     LeaveQueue,
     ClaimQueueMatch {
@@ -2861,6 +2868,8 @@ mod tests {
         let join = LobbyClientMessage::JoinQueue {
             format: engine::types::format::GameFormat::Standard,
             display_name: "Alice".into(),
+            only_face_no_ub: false,
+            deck_has_ub: false,
         };
         let json = serde_json::to_string(&join).unwrap();
         assert_eq!(

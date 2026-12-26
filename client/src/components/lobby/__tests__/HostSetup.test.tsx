@@ -656,6 +656,31 @@ describe("HostSetup", () => {
       }
     });
 
+    it("keeps a host's Universes Beyond ban across a format switch", async () => {
+      const user = userEvent.setup();
+      const onHost = vi.fn();
+      render(<HostSetup preparationEpoch={testPreparationEpoch} onHost={onHost} onBack={vi.fn()} connectionMode={connectionMode} onConnectionModeChange={vi.fn()} />);
+
+      const universesSwitch = screen.getByRole("switch", { name: "Universes Beyond cards" });
+      expect(universesSwitch).toBeChecked();
+      await user.click(universesSwitch);
+      expect(universesSwitch).not.toBeChecked();
+
+      await user.click(screen.getByRole("button", { name: "Format" }));
+      await user.click(screen.getByRole("option", { name: "Dandân" }));
+      await user.click(
+        screen.getByRole("button", {
+          name: connectionMode === "server" ? "Host Game" : "Host P2P Game",
+        }),
+      );
+      expect(onHost).toHaveBeenCalledWith(
+        expect.objectContaining({
+          formatConfig: expect.objectContaining({ universes_beyond: "banned" }),
+        }),
+        connectionMode === "server" ? DEFAULT_MULTIPLAYER_SERVER_URL : null,
+      );
+    });
+
     it("gives the password field an accessible name", async () => {
       const user = userEvent.setup();
       render(<HostSetup preparationEpoch={testPreparationEpoch} onHost={vi.fn()} onBack={vi.fn()} connectionMode={connectionMode} onConnectionModeChange={vi.fn()} />);

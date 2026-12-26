@@ -4,6 +4,7 @@ import { Link, useNavigate } from "react-router";
 import { AccountPanel } from "../components/site/AccountPanel";
 import { SiteNav } from "../components/site/SiteNav";
 import { FORMAT_DEFAULTS, useMultiplayerStore } from "../stores/multiplayerStore";
+import { usePreferencesStore } from "../stores/preferencesStore";
 import { useQueueStore } from "../stores/queueStore";
 import { DEFAULT_MULTIPLAYER_SERVER_URL } from "../config/multiplayerServer";
 import { launchAiGame } from "../services/aiGameLaunch";
@@ -13,6 +14,10 @@ import {
   practiceGameFormat,
   saveLoanerAsActiveDeck,
 } from "../services/loanerLaunch";
+import {
+  deckHasUniversesBeyond,
+  loadUniversesBeyondCards,
+} from "../services/universesBeyond";
 import {
   siteApi,
   SiteApiError,
@@ -128,6 +133,8 @@ export function PlayPage() {
   const queueStatus = useQueueStore((s) => s.status);
   const queueFormat = useQueueStore((s) => s.format);
   const queueLeave = useQueueStore((s) => s.leave);
+  const ubBanned = usePreferencesStore((s) => s.universesBeyondBanned);
+  const setUbBanned = usePreferencesStore((s) => s.setUniversesBeyondBanned);
 
   // If nobody joins within ~45 seconds, offer a practice game while keeping
   // the queue entry open. The offer never auto-cancels the queue.
@@ -209,7 +216,7 @@ export function PlayPage() {
   );
 
   const launchOnline = useCallback(
-    async (formatId: string, deck: PremadeDeck | null) => {
+    async (formatId: string, deck: PremadeDeck | null, forceAnyOpponent = false) => {
       const online = onlineGameFormat(formatId);
       if (!online) {
         setActionError(
@@ -232,10 +239,23 @@ export function PlayPage() {
           setActionError("No multiplayer server is configured for this build.");
           return;
         }
-        const ok = await useQueueStore.getState().join(online, origin);
+        const ubNames = await loadUniversesBeyondCards();
+        const deckHasUb = deckHasUniversesBeyond(deck, ubNames);
+        const wantsClean = forceAnyOpponent
+          ? false
+          : usePreferencesStore.getState().universesBeyondBanned;
+        const onlyFaceNoUb = wantsClean && !deckHasUb;
+        const ok = await useQueueStore.getState().join(online, origin, {
+          onlyFaceNoUb,
+          deckHasUb,
+        });
         if (ok) {
           setActionNote(
-            `Searching for a ${online} opponent with ${deck.name}. A Play button appears the moment a match is ready; you can practice vs AI while waiting.`,
+            onlyFaceNoUb
+              ? `Searching for a ${online} opponent whose deck has no Universes Beyond cards, with ${deck.name}. Leave the preference off to meet any opponent.`
+              : deckHasUb && wantsClean
+                ? `${deck.name} contains a Universes Beyond card, so the clean-opponent preference is not applied to this queue. Pick a UB-free loaner or leave the preference off.`
+                : `Searching for a ${online} opponent with ${deck.name}. A Play button appears the moment a match is ready; you can practice vs AI while waiting.`,
           );
         } else {
           setActionError("Could not join the online queue. Check your connection and try again.");
@@ -399,6 +419,22 @@ export function PlayPage() {
                   </button>
                 )}
               </div>
+              <label className="mt-3 flex cursor-pointer items-start gap-2 rounded-lg border border-slate-800 bg-slate-950/50 px-3 py-2">
+                <input
+                  type="checkbox"
+                  checked={ubBanned}
+                  onChange={(event) => setUbBanned(event.target.checked)}
+                  aria-label="Only face decks without Universes Beyond cards"
+                  className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer accent-amber-400"
+                />
+                <span className="flex flex-col text-xs">
+                  <span className="text-slate-200">Only face decks without Universes Beyond cards</span>
+                  <span className="text-slate-500">
+                    Off by default (any opponent). Public queue pairs on deck contents, not a
+                    separate queue; private rooms use the host&apos;s setting.
+                  </span>
+                </span>
+              </label>
               <p className="mt-2 text-xs text-slate-400">
                 {!selected
                   ? ""
@@ -439,6 +475,18 @@ export function PlayPage() {
                       }
                     >
                       {botOffer ? "Play a bot game now (queue stays open)" : "Practice vs AI while waiting"}
+                    </button>
+                  )}
+                  {botOffer && ubBanned && useQueueStore.getState().onlyFaceNoUb && firstDeck && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        queueLeave();
+                        void launchOnline(selectedFormat, firstDeck, true);
+                      }}
+                      className="rounded border border-sky-400/50 bg-sky-400/10 px-2 py-0.5 text-xs text-sky-200 hover:bg-sky-400/20"
+                    >
+                      Widen search to any deck
                     </button>
                   )}
                   <button

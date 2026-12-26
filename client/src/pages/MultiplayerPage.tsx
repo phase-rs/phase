@@ -12,8 +12,7 @@ import { useTranslation } from "react-i18next";
 import { useLocation, useNavigate } from "react-router";
 
 import type { GameFormat, JoinTargetInfo, UniversesBeyondPolicy } from "../adapter/types";
-import { usePreferencesStore } from "../stores/preferencesStore";
-import { roomUniversesBeyondMismatch } from "../services/universesBeyond";
+import { withUniversesBeyondPolicy } from "../services/universesBeyond";
 import { useAudioContext } from "../audio/useAudioContext";
 import { DiscordBadge } from "../components/chrome/DiscordBadge";
 import { ScreenChrome } from "../components/chrome/ScreenChrome";
@@ -574,13 +573,6 @@ function MultiplayerPageContent({
       while (true) {
         const result = await resolveGuestFromStore(code, origin, password);
         if (result.ok) {
-          if (roomUniversesBeyondMismatch(
-            result.peerInfo.format_config,
-            usePreferencesStore.getState().universesBeyondBanned,
-          )) {
-            showToast(t("page.roomUniversesBeyondMismatch"));
-            return null;
-          }
           return stripPeerIdPrefix(result.peerInfo.host_peer_id);
         }
         if (result.reason === "password_required") {
@@ -915,8 +907,11 @@ function MultiplayerPageContent({
     if (!queueHostHandoffPending) return;
     const handoff = useQueueStore.getState().consumeHostHandoff();
     if (!handoff) return;
-    const formatConfig = FORMAT_DEFAULTS[handoff.format];
-    if (!formatConfig) return;
+    const baseConfig = FORMAT_DEFAULTS[handoff.format];
+    if (!baseConfig) return;
+    const formatConfig = handoff.onlyFaceNoUb
+      ? withUniversesBeyondPolicy(baseConfig, true)
+      : baseConfig;
     const mp = useMultiplayerStore.getState();
     const settings: HostSettings = {
       displayName: mp.displayName || "Player",
@@ -1241,13 +1236,6 @@ function MultiplayerPageContent({
       }
       if (info.draft_metadata) {
         void handleJoinDraftFromLobby(trimmedCode, origin, resolvedPassword, info);
-        return;
-      }
-      if (roomUniversesBeyondMismatch(
-        info.format_config,
-        usePreferencesStore.getState().universesBeyondBanned,
-      )) {
-        showToast(t("page.roomUniversesBeyondMismatch"));
         return;
       }
       const action: PendingAction = {

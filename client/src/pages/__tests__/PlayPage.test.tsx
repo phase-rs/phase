@@ -26,6 +26,7 @@ vi.mock("../../services/siteClient", async (importOriginal) => {
 const queueState = vi.hoisted(() => ({
   status: "idle" as "idle" | "queued",
   format: null as string | null,
+  onlyFaceNoUb: false,
   leave: vi.fn(),
   join: vi.fn(),
 }));
@@ -51,6 +52,7 @@ const launchAiGame = vi.hoisted(() => vi.fn());
 vi.mock("../../services/aiGameLaunch", () => ({ launchAiGame }));
 
 import { PlayPage } from "../PlayPage";
+import { usePreferencesStore } from "../../stores/preferencesStore";
 
 function fmt(
   id: string,
@@ -220,11 +222,13 @@ beforeEach(() => {
   });
   queueState.status = "idle";
   queueState.format = null;
+  queueState.onlyFaceNoUb = false;
   queueState.leave.mockReset();
   queueState.join.mockReset();
   queueState.join.mockResolvedValue(true);
   launchAiGame.mockReset();
   localStorage.clear();
+  usePreferencesStore.setState({ universesBeyondBanned: false });
 });
 
 afterEach(cleanup);
@@ -276,10 +280,104 @@ describe("PlayPage", () => {
     });
     fireEvent.click(button);
     await waitFor(() =>
-      expect(queueState.join).toHaveBeenCalledWith("Pauper", "http://game.test"),
+      expect(queueState.join).toHaveBeenCalledWith("Pauper", "http://game.test", { onlyFaceNoUb: false, deckHasUb: false }),
     );
     expect(localStorage.getItem("phase-active-deck")).toBe("Loaner — Pauper Burn");
     expect(launchAiGame).not.toHaveBeenCalled();
+  });
+
+  it("clean-seeking pref sends onlyFaceNoUb when the chosen loaner is UB-free", async () => {
+    renderPage();
+    await screen.findAllByText(/House favourite/);
+    fireEvent.change(screen.getByLabelText("Format"), { target: { value: "pauper" } });
+    const checkbox = await screen.findByLabelText(
+      "Only face decks without Universes Beyond cards",
+    );
+    expect((checkbox as HTMLInputElement).checked).toBe(false);
+    fireEvent.click(checkbox);
+    expect((checkbox as HTMLInputElement).checked).toBe(true);
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Play online — free loaner deck/i }),
+    );
+    await waitFor(() =>
+      expect(queueState.join).toHaveBeenCalledWith("Pauper", "http://game.test", {
+        onlyFaceNoUb: true,
+        deckHasUb: false,
+      }),
+    );
+    expect((await screen.findByTestId("action-note")).textContent).toMatch(
+      /no Universes Beyond cards/,
+    );
+  });
+
+  it("a loaner holding a crossover card reports deckHasUb and never asks for a clean opponent", async () => {
+    const ubDeck = deck("pauper-ub", "Pauper Crossover", "pauper");
+    ubDeck.main.push({ name: "Lara Croft, Tomb Raider", count: 1 });
+    apiMock.premadeDecks.mockImplementation(async (formatId: string) =>
+      formatId === "pauper"
+        ? {
+            format_id: "pauper",
+            curated_count: 1,
+            ready: true,
+            min_curated_decks: 4,
+            fallback_available: false,
+            decks: [ubDeck],
+          }
+        : (premadesByFormat[formatId] ?? {
+            format_id: formatId,
+            curated_count: 0,
+            ready: false,
+            min_curated_decks: 4,
+            fallback_available: false,
+            decks: [],
+          }),
+    );
+    renderPage();
+    await screen.findAllByText(/House favourite/);
+    fireEvent.change(screen.getByLabelText("Format"), { target: { value: "pauper" } });
+    fireEvent.click(
+      await screen.findByLabelText("Only face decks without Universes Beyond cards"),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Play online — free loaner deck/i }),
+    );
+    await waitFor(() =>
+      expect(queueState.join).toHaveBeenCalledWith("Pauper", "http://game.test", {
+        onlyFaceNoUb: false,
+        deckHasUb: true,
+      }),
+    );
+    expect((await screen.findByTestId("action-note")).textContent).toMatch(
+      /contains a Universes Beyond card/,
+    );
+  });
+
+  it("offers an explicit widen action after a long clean-opponent wait", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      queueState.status = "queued";
+      queueState.format = "Pauper";
+      queueState.onlyFaceNoUb = true;
+      usePreferencesStore.setState({ universesBeyondBanned: true });
+      renderPage();
+      await screen.findAllByText(/House favourite/);
+      fireEvent.change(screen.getByLabelText("Format"), { target: { value: "pauper" } });
+      await screen.findByRole("button", { name: /Play online — free loaner deck/i });
+      expect(screen.queryByRole("button", { name: /Widen search to any deck/i })).toBeNull();
+      await vi.advanceTimersByTimeAsync(45_100);
+      const widen = await screen.findByRole("button", { name: /Widen search to any deck/i });
+      expect(widen).toBeTruthy();
+      fireEvent.click(widen);
+      await waitFor(() =>
+        expect(queueState.join).toHaveBeenCalledWith("Pauper", "http://game.test", {
+          onlyFaceNoUb: false,
+          deckHasUb: false,
+        }),
+      );
+      expect(queueState.leave).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("library-only formats cannot start play and never get a placeholder deck", async () => {
@@ -324,7 +422,7 @@ describe("PlayPage", () => {
     expect(excluded).toContain("heirloom");
     expect(excluded).toContain("classic-heirloom");
     await waitFor(() =>
-      expect(queueState.join).toHaveBeenCalledWith("Pauper", "http://game.test"),
+      expect(queueState.join).toHaveBeenCalledWith("Pauper", "http://game.test", { onlyFaceNoUb: false, deckHasUb: false }),
     );
     expect(await screen.findByTestId("action-note")).toBeTruthy();
   });

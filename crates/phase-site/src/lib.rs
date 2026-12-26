@@ -5,6 +5,7 @@ pub mod economy;
 pub mod enjoyment;
 pub mod ranked;
 pub mod share;
+pub mod universes_beyond;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -36,10 +37,14 @@ pub struct AppState {
     pub pool: Arc<EconomyPool>,
     pub premades: Arc<PremadeDecks>,
     pub clock: Arc<Clock>,
+    pub ub: Arc<universes_beyond::UniversesBeyondIndex>,
 }
 
 impl AppState {
     pub fn new(conn: Connection, cfg: Config) -> Self {
+        let ub = Arc::new(universes_beyond::UniversesBeyondIndex::load(Some(
+            &cfg.card_data_path,
+        )));
         Self {
             db: Arc::new(std::sync::Mutex::new(conn)),
             cfg: Arc::new(cfg),
@@ -47,6 +52,7 @@ impl AppState {
             pool: Arc::new(EconomyPool::load().expect("bundled economy pool must parse")),
             premades: Arc::new(PremadeDecks::load().expect("bundled premade decks must parse")),
             clock: Arc::new(Clock::default()),
+            ub,
         }
     }
 
@@ -99,6 +105,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/queue/leave", post(queue_leave))
         .route("/api/quick-match", get(quick_match))
         .route("/api/cards", get(cards_api))
+        .route("/api/universes-beyond", get(universes_beyond_api))
         .route(
             "/api/enjoyment",
             get(enjoyment::enjoyment_get).post(enjoyment::enjoyment_post),
@@ -589,17 +596,57 @@ async fn quick_match(State(state): State<AppState>, Query(q): Query<QuickMatchQu
     }
 }
 
-// ---------- queue (default premade; same-policy Universes Beyond) ----------
+// ---------- queue (default premade; deck-contents Universes Beyond preference) ----------
+
+async fn universes_beyond_api(State(state): State<AppState>) -> Response {
+    Json(json!({
+        "cards": state.ub.names(),
+        "source": "MTGJSON isUniversesBeyond + data/universes-beyond-overrides.json",
+    }))
+    .into_response()
+}
 
 #[derive(Deserialize)]
 struct QueueJoinBody {
     format_id: String,
+    /// Small matching preference, off by default: when true the player only
+    /// wants opponents whose *deck* contains no Universes Beyond cards. It is
+    /// not a queue key: players who leave this off still match anyone, and a
+    /// clean-seeking player matches a clean deck even if its owner never
+    /// touched the setting.
     #[serde(default)]
-    universes_beyond: Option<bool>,
+    only_face_no_ub: Option<bool>,
     #[serde(default)]
     deck: Option<ranked::DeckChoice>,
     #[serde(default)]
     guest_id: Option<String>,
+}
+
+/// Whether a queue deck choice contains a Universes Beyond card by the
+/// exported card flag (all printings UB) or the correction override.
+fn deck_choice_has_ub(state: &AppState, choice: &ranked::DeckChoice) -> bool {
+    let entries = match choice.kind.as_str() {
+        "premade" => choice
+            .premade_id
+            .as_deref()
+            .and_then(|id| state.premades.by_id(id))
+            .map(|d| {
+                d.main
+                    .iter()
+                    .chain(d.sideboard.iter())
+                    .map(|e| e.name.as_str())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default(),
+        _ => choice
+            .main
+            .iter()
+            .flatten()
+            .chain(choice.sideboard.iter().flatten())
+            .map(|e| e.name.as_str())
+            .collect(),
+    };
+    entries.into_iter().any(|name| state.ub.is_ub(name))
 }
 
 fn deck_identity_for_anon(
@@ -655,7 +702,7 @@ async fn queue_join(
     }
     let user = session_user(&state, &headers);
     let (identity, cookie) = deck_identity_for_anon(&state, &headers, body.guest_id.as_deref());
-    let ub = body.universes_beyond.unwrap_or(false);
+    let wants_clean = body.only_face_no_ub.unwrap_or(false);
     // Resolve deck. No deck => the first curated loaner for this format.
     // Readiness above guarantees at least MIN_CURATED_DECKS real decks; there
     // is no basic-land fallback.
@@ -681,6 +728,7 @@ async fn queue_join(
             }
         }
     };
+    let joiner_has_ub = deck_choice_has_ub(&state, &deck_choice);
     let (deck_kind, premade_id, deck_json) = match deck_choice.kind.as_str() {
         "premade" => {
             let pid = deck_choice.premade_id.clone().unwrap_or_default();
@@ -703,17 +751,38 @@ async fn queue_join(
     let now = state.clock.now_ms();
     let entry_id = auth::random_hex(12);
     let conn = db(&state);
-    // Try to pair with the oldest compatible waiting entry.
-    let waiting: Option<(String, Option<i64>, String)> = conn
-        .query_row(
-            "SELECT id, user_id, guest_id FROM queue_entries
-             WHERE format_id = ?1 AND universes_beyond = ?2 AND status = 'waiting' AND guest_id != ?3
-             ORDER BY joined_at_ms ASC, id ASC LIMIT 1",
-            params![&body.format_id, ub as i64, &identity],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .optional()
-        .unwrap();
+    // Try to pair with the oldest compatible waiting entry. Compatibility is
+    // about deck contents, not a queue key: only a player who asked for a clean
+    // opponent is filtered, and only against a deck that actually has UB cards.
+    // `queue_entries.universes_beyond` is the legacy column name; it now holds
+    // that `only_face_no_ub` preference (old 1 values map to the same intent).
+    let waiting_rows: Vec<(String, Option<i64>, String, String, i64)> = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, user_id, guest_id, deck_json, universes_beyond FROM queue_entries
+                 WHERE format_id = ?1 AND status = 'waiting' AND guest_id != ?2
+                 ORDER BY joined_at_ms ASC, id ASC",
+            )
+            .unwrap();
+        stmt.query_map(params![&body.format_id, &identity], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })
+        .unwrap()
+        .filter_map(|r| r.ok())
+        .collect()
+    };
+    let mut waiting: Option<(String, Option<i64>, String)> = None;
+    for (other_id, other_user, _other_guest, other_deck_json, other_clean) in waiting_rows {
+        let other_choice: ranked::DeckChoice =
+            serde_json::from_str(&other_deck_json).unwrap_or_default();
+        let other_has_ub = deck_choice_has_ub(&state, &other_choice);
+        let other_wants_clean = other_clean != 0;
+        if (wants_clean && other_has_ub) || (other_wants_clean && joiner_has_ub) {
+            continue;
+        }
+        waiting = Some((other_id, other_user, _other_guest));
+        break;
+    }
     let user_id = user.as_ref().map(|u| u.id);
     let label_for_opponent = match &user {
         Some(u) => u.display_name.clone().if_empty_then(&u.handle),
@@ -743,7 +812,7 @@ async fn queue_join(
             conn.execute(
                 "INSERT INTO queue_entries (id, user_id, guest_id, format_id, universes_beyond, deck_json, deck_kind, premade_id, joined_at_ms, status, match_token, opponent_label)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'matched', ?10, ?11)",
-                params![&entry_id, user_id, &identity, &body.format_id, ub as i64, &deck_json, &deck_kind, premade_id, now, &token, &other_label],
+                params![&entry_id, user_id, &identity, &body.format_id, wants_clean as i64, &deck_json, &deck_kind, premade_id, now, &token, &other_label],
             )
             .ok();
             matched_with = Some((token, other_label));
@@ -753,7 +822,7 @@ async fn queue_join(
         if let Err(e) = conn.execute(
             "INSERT INTO queue_entries (id, user_id, guest_id, format_id, universes_beyond, deck_json, deck_kind, premade_id, joined_at_ms, status)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'waiting')",
-            params![&entry_id, user_id, &identity, &body.format_id, ub as i64, &deck_json, &deck_kind, premade_id, now],
+            params![&entry_id, user_id, &identity, &body.format_id, wants_clean as i64, &deck_json, &deck_kind, premade_id, now],
         ) {
             return err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
         }
@@ -765,7 +834,8 @@ async fn queue_join(
     let mut resp = Json(json!({
         "entry_id": entry_id,
         "format_id": body.format_id,
-        "universes_beyond": ub,
+        "only_face_no_ub": wants_clean,
+        "deck_has_ub": joiner_has_ub,
         "status": status,
         "match_token": match_token,
         "opponent": opponent,
@@ -808,9 +878,9 @@ async fn queue_poll(State(state): State<AppState>, Query(q): Query<EntryQuery>) 
         .optional()
         .unwrap();
     match row {
-        Some((status, token, opponent, format_id, ub, deck_kind)) => Json(json!({
+        Some((status, token, opponent, format_id, only_face_no_ub, deck_kind)) => Json(json!({
             "entry_id": q.entry_id, "status": status, "match_token": token, "opponent": opponent,
-            "format_id": format_id, "universes_beyond": ub != 0, "deck_kind": deck_kind,
+            "format_id": format_id, "only_face_no_ub": only_face_no_ub != 0, "deck_kind": deck_kind,
         }))
         .into_response(),
         None => err(StatusCode::NOT_FOUND, "unknown queue entry"),
@@ -1497,7 +1567,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn queue_pairs_same_policy_and_never_self_matches() {
+    async fn queue_pairs_default_any_and_never_self_matches() {
         let app = app();
         let (status, headers, a) = call(
             &app,
@@ -1567,36 +1637,101 @@ mod tests {
         assert_eq!(poll["match_token"], b_out["match_token"]);
     }
 
+    fn custom_deck(name: &str) -> serde_json::Value {
+        json!({"kind": "custom", "main": [{"name": name, "count": 60}]})
+    }
+
     #[tokio::test]
-    async fn queue_does_not_match_across_universes_beyond_policy() {
+    async fn queue_default_is_any_opponent_and_clean_preference_matches_deck_contents() {
+        // 1. No preference on either side: two decks pair even when one has UB.
+        {
         let app = app();
-        let (_, _, a) = call(&app, "POST", "/api/queue/join", Some(json!({"format_id": "pauper", "universes_beyond": false, "guest_id": "guestAAA111"})), None).await;
+        let (_, _, a) = call(
+            &app,
+            "POST",
+            "/api/queue/join",
+            Some(json!({"format_id": "pauper", "deck": custom_deck("Lara Croft, Tomb Raider"), "guest_id": "guestAAA111"})),
+            None,
+        )
+        .await;
         assert_eq!(a["status"], "waiting");
+        assert_eq!(a["deck_has_ub"], true);
         let (_, _, b) = call(
             &app,
             "POST",
             "/api/queue/join",
-            Some(
-                json!({"format_id": "pauper", "universes_beyond": true, "guest_id": "guestBBB222"}),
-            ),
+            Some(json!({"format_id": "pauper", "deck": custom_deck("Sol Ring"), "guest_id": "guestBBB222"})),
             None,
         )
         .await;
-        assert_eq!(
-            b["status"], "waiting",
-            "different UB policies must not pair"
-        );
-        let (_, _, c) = call(
+        assert_eq!(b["status"], "matched", "default is any opponent, no queue split");
+        }
+
+        // 2. Clean-seeking player matches a clean deck even if its owner never
+        // set the preference.
+        {
+        let app = app();
+        let (_, _, a) = call(
             &app,
             "POST",
             "/api/queue/join",
-            Some(
-                json!({"format_id": "pauper", "universes_beyond": true, "guest_id": "guestCCC333"}),
-            ),
+            Some(json!({"format_id": "pauper", "only_face_no_ub": true, "deck": custom_deck("Sol Ring"), "guest_id": "guestCCC333"})),
             None,
         )
         .await;
-        assert_eq!(c["status"], "matched", "same UB policy should pair");
+        assert_eq!(a["status"], "waiting");
+        assert_eq!(a["only_face_no_ub"], true);
+        let (_, _, b) = call(
+            &app,
+            "POST",
+            "/api/queue/join",
+            Some(json!({"format_id": "pauper", "deck": custom_deck("Sol Ring"), "guest_id": "guestDDD444"})),
+            None,
+        )
+        .await;
+        assert_eq!(b["status"], "matched", "clean deck matches without touching the setting");
+        }
+
+        // 3. A UB deck does not match a clean-seeking player; a clean deck
+        // still does, and the UB deck stays waiting.
+        let app = app();
+        let (_, _, ub) = call(
+            &app,
+            "POST",
+            "/api/queue/join",
+            Some(json!({"format_id": "pauper", "deck": custom_deck("Lara Croft, Tomb Raider"), "guest_id": "guestEEE555"})),
+            None,
+        )
+        .await;
+        assert_eq!(ub["status"], "waiting");
+        let (_, _, clean_seeker) = call(
+            &app,
+            "POST",
+            "/api/queue/join",
+            Some(json!({"format_id": "pauper", "only_face_no_ub": true, "deck": custom_deck("Sol Ring"), "guest_id": "guestFFF666"})),
+            None,
+        )
+        .await;
+        assert_eq!(clean_seeker["status"], "waiting", "skips the UB deck");
+        let (_, _, clean_default) = call(
+            &app,
+            "POST",
+            "/api/queue/join",
+            Some(json!({"format_id": "pauper", "deck": custom_deck("Sol Ring"), "guest_id": "guestGGG777"})),
+            None,
+        )
+        .await;
+        assert_eq!(clean_default["status"], "matched", "default any matches the oldest compatible waiting entry");
+        let (_, _, poll) = call(
+            &app,
+            "GET",
+            &format!("/api/queue/poll?entry_id={}", clean_seeker["entry_id"].as_str().unwrap()),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(poll["status"], "waiting", "clean-seeking entry was skipped by the UB deck");
+        assert_eq!(poll["only_face_no_ub"], true);
     }
 
     #[tokio::test]
@@ -2345,7 +2480,7 @@ mod tests {
             &app,
             "POST",
             "/api/queue/join",
-            Some(json!({"format_id": "pauper", "universes_beyond": false, "guest_id": "qmwait01"})),
+            Some(json!({"format_id": "pauper", "only_face_no_ub": false, "guest_id": "qmwait01"})),
             None,
         )
         .await;

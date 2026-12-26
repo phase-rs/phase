@@ -12,6 +12,15 @@ export interface QueueHostHandoff {
   originUrl: string;
   pairId: string;
   claimToken: string;
+  /** The host joined the public queue asking to meet UB-free decks only. */
+  onlyFaceNoUb: boolean;
+}
+
+export interface QueueJoinOptions {
+  /** Small preference, off by default: only match decks without UB cards. */
+  onlyFaceNoUb?: boolean;
+  /** Whether the joining player's active deck contains a UB card. */
+  deckHasUb?: boolean;
 }
 
 interface QueueState {
@@ -27,9 +36,14 @@ interface QueueState {
    *  AI games so the panel can show them the moment it opens. */
   countsByServer: Record<string, Record<string, number>>;
   hostHandoffPending: boolean;
+  onlyFaceNoUb: boolean;
   detachLobby: (() => void) | null;
   detachAmbient: (() => void) | null;
-  join: (format: GameFormat, originUrl: string) => Promise<boolean>;
+  join: (
+    format: GameFormat,
+    originUrl: string,
+    options?: QueueJoinOptions,
+  ) => Promise<boolean>;
   leave: () => void;
   acceptMatch: () => string | null;
   consumeHostHandoff: () => QueueHostHandoff | null;
@@ -104,11 +118,14 @@ export const useQueueStore = create<QueueState>((set, get) => ({
   gameCode: null,
   countsByServer: {},
   hostHandoffPending: false,
+  onlyFaceNoUb: false,
   detachLobby: null,
   detachAmbient: null,
 
-  join: async (format, originUrl) => {
+  join: async (format, originUrl, options) => {
     if (get().status !== "idle") return false;
+    const onlyFaceNoUb = options?.onlyFaceNoUb ?? false;
+    const deckHasUb = options?.deckHasUb ?? false;
     set({
       status: "joining",
       format,
@@ -119,6 +136,7 @@ export const useQueueStore = create<QueueState>((set, get) => ({
       role: null,
       gameCode: null,
       hostHandoffPending: false,
+      onlyFaceNoUb,
       detachLobby: null,
       detachAmbient: null,
     });
@@ -262,7 +280,12 @@ export const useQueueStore = create<QueueState>((set, get) => ({
         socket.ws.send(
           JSON.stringify({
             type: "JoinQueue",
-            data: { format, display_name: mp.displayName || "Player" },
+            data: {
+              format,
+              display_name: mp.displayName || "Player",
+              only_face_no_ub: onlyFaceNoUb,
+              deck_has_ub: deckHasUb,
+            },
           }),
         );
       })().catch(() => fail("queue.connectFailed"));
@@ -324,6 +347,7 @@ export const useQueueStore = create<QueueState>((set, get) => ({
       originUrl: s.originUrl,
       pairId: s.pairId,
       claimToken: s.claimToken,
+      onlyFaceNoUb: s.onlyFaceNoUb,
     };
   },
 

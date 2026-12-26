@@ -700,11 +700,44 @@ impl CardDatabase {
     /// of it in the export is from a set MTGJSON flags `isUniversesBeyond`
     /// (stamped by the export generator). False for unknown names and for data
     /// generated before the flag existed.
+    /// Per-card corrections to the MTGJSON set-level flag (mixed products such
+    /// as Secret Lair and The List carry Universes Beyond cards without their
+    /// set being flagged). Small and source-controlled, not a full UB list.
     pub fn is_universes_beyond(&self, name: &str) -> bool {
-        self.universes_beyond_index.contains(&self.lookup_key(name))
+        let key = self.lookup_key(name);
+        if let Some(overridden) = Self::universes_beyond_override(&key) {
+            return overridden;
+        }
+        self.universes_beyond_index.contains(&key)
     }
 
-    /// CR 712.2 + CR 601.3e: whether the face stored under `key` (a
+    /// Per-card corrections to MTGJSON's set-level `isUniversesBeyond` flag.
+/// The set flag covers whole Universes Beyond products; mixed products
+/// (`SLD`, `PLIST`) need the occasional card-name override.
+    const UNIVERSES_BEYOND_OVERRIDES_JSON: &str =
+        include_str!("../../../../data/universes-beyond-overrides.json");
+
+fn universes_beyond_override(name_lower: &str) -> Option<bool> {
+    static OVERRIDES: OnceLock<HashMap<String, bool>> = OnceLock::new();
+    let map = OVERRIDES.get_or_init(|| {
+        let parsed: serde_json::Value =
+            serde_json::from_str(Self::UNIVERSES_BEYOND_OVERRIDES_JSON).unwrap_or(serde_json::Value::Null);
+        parsed
+            .get("overrides")
+            .and_then(|v| v.as_object())
+            .map(|obj| {
+                obj.iter()
+                    .filter_map(|(name, flag)| {
+                        flag.as_bool().map(|b| (name.to_lowercase(), b))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    });
+    map.get(name_lower).copied()
+}
+
+/// CR 712.2 + CR 601.3e: whether the face stored under `key` (a
     /// `face_iter` key, already normalized) is the card's FRONT face — the one
     /// a printed card presents outside the battlefield.
     ///
@@ -2493,14 +2526,31 @@ mod tests {
         mixed["universes_beyond"] = serde_json::json!(false);
         let mut legacy = face("Legacy Card");
         legacy["printings"] = serde_json::json!(["LTR"]);
+        // Secret Lair is a mixed product: MTGJSON does not flag the set, so
+        // the card arrives without `universes_beyond`; the correction file
+        // marks it UB at runtime (no export regeneration needed for a fix).
+        let mut crossover = face("Lara Croft, Tomb Raider");
+        crossover["printings"] = serde_json::json!(["SLD"]);
+        // A card with an in-universe printing next to a UB-set reprint stays
+        // in-universe: all-printings rule, not "appears in a UB set".
+        let mut in_universe = face("Mixed Card");
+        in_universe["printings"] = serde_json::json!(["LTR", "FDN"]);
+        in_universe["universes_beyond"] = serde_json::json!(false);
         let map = serde_json::json!({
             "the one ring": ub,
             "sol ring": mixed,
-            "legacy card": legacy
+            "legacy card": legacy,
+            "lara croft, tomb raider": crossover,
+            "mixed card": in_universe
         });
         let db = CardDatabase::from_json_str(&map.to_string()).unwrap();
         assert!(db.is_universes_beyond("The One Ring"));
+        assert!(
+            db.is_universes_beyond("Lara Croft, Tomb Raider"),
+            "override marks a Secret Lair crossover card UB"
+        );
         assert!(!db.is_universes_beyond("Sol Ring"));
+        assert!(!db.is_universes_beyond("Mixed Card"));
         assert!(!db.is_universes_beyond("Legacy Card"));
         assert!(!db.is_universes_beyond("Unknown Card"));
     }

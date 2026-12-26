@@ -1025,6 +1025,8 @@ impl Broker {
             LobbyClientMessage::JoinQueue {
                 format,
                 display_name,
+                only_face_no_ub,
+                deck_has_ub,
             } => {
                 if conn.queue_id.is_some() {
                     return vec![Outbound::ToSelf(LobbyServerMessage::error(
@@ -1032,7 +1034,14 @@ impl Broker {
                     ))];
                 }
                 let build_commit = conn.hello_build_commit().to_string();
-                match self.queues.join(format, display_name, build_commit, env) {
+                match self.queues.join_with_prefs(
+                    format,
+                    display_name,
+                    build_commit,
+                    only_face_no_ub,
+                    deck_has_ub,
+                    env,
+                ) {
                     Ok(outcome) => {
                         conn.queue_id = Some(outcome.entry.queue_id.clone());
                         let mut out = vec![
@@ -3984,6 +3993,8 @@ mod tests {
             LobbyClientMessage::JoinQueue {
                 format: engine::types::format::GameFormat::Standard,
                 display_name: "Waiter".into(),
+                only_face_no_ub: false,
+                deck_has_ub: false,
             },
             &env,
         );
@@ -8466,6 +8477,8 @@ mod tests {
                 LobbyClientMessage::JoinQueue {
                     format: engine::types::format::GameFormat::Standard,
                     display_name: "Alice".into(),
+                    only_face_no_ub: false,
+                    deck_has_ub: false,
                 },
                 &env,
             );
@@ -8479,6 +8492,8 @@ mod tests {
                 LobbyClientMessage::JoinQueue {
                     format: engine::types::format::GameFormat::Standard,
                     display_name: "Alice".into(),
+                    only_face_no_ub: false,
+                    deck_has_ub: false,
                 },
                 &env,
             );
@@ -9467,6 +9482,8 @@ mod tests {
             LobbyClientMessage::JoinQueue {
                 format: engine::types::format::GameFormat::Standard,
                 display_name: "Alice".into(),
+                only_face_no_ub: false,
+                deck_has_ub: false,
             },
             &env,
         );
@@ -9486,6 +9503,8 @@ mod tests {
             LobbyClientMessage::JoinQueue {
                 format: engine::types::format::GameFormat::Standard,
                 display_name: "Bob".into(),
+                only_face_no_ub: false,
+                deck_has_ub: false,
             },
             &env,
         );
@@ -9544,6 +9563,8 @@ mod tests {
             LobbyClientMessage::JoinQueue {
                 format: engine::types::format::GameFormat::Standard,
                 display_name: "Alice".into(),
+                only_face_no_ub: false,
+                deck_has_ub: false,
             },
             &env,
         );
@@ -9580,6 +9601,8 @@ mod tests {
             LobbyClientMessage::JoinQueue {
                 format: engine::types::format::GameFormat::Standard,
                 display_name: "Alice".into(),
+                only_face_no_ub: false,
+                deck_has_ub: false,
             },
             &env,
         );
@@ -9599,6 +9622,8 @@ mod tests {
             LobbyClientMessage::JoinQueue {
                 format: engine::types::format::GameFormat::Standard,
                 display_name: "Bob".into(),
+                only_face_no_ub: false,
+                deck_has_ub: false,
             },
             &env,
         );
@@ -9781,6 +9806,8 @@ mod tests {
             LobbyClientMessage::JoinQueue {
                 format: engine::types::format::GameFormat::Standard,
                 display_name: "Alice".into(),
+                only_face_no_ub: false,
+                deck_has_ub: false,
             },
             &env,
         );
@@ -9798,6 +9825,8 @@ mod tests {
             LobbyClientMessage::JoinQueue {
                 format: engine::types::format::GameFormat::Standard,
                 display_name: "Bob".into(),
+                only_face_no_ub: false,
+                deck_has_ub: false,
             },
             &env,
         );
@@ -9871,6 +9900,8 @@ mod tests {
             LobbyClientMessage::JoinQueue {
                 format: engine::types::format::GameFormat::Standard,
                 display_name: "Alice".into(),
+                only_face_no_ub: false,
+                deck_has_ub: false,
             },
             &env,
         );
@@ -9888,6 +9919,8 @@ mod tests {
             LobbyClientMessage::JoinQueue {
                 format: engine::types::format::GameFormat::Standard,
                 display_name: "Bob".into(),
+                only_face_no_ub: false,
+                deck_has_ub: false,
             },
             &env,
         );
@@ -9963,6 +9996,8 @@ mod tests {
             LobbyClientMessage::JoinQueue {
                 format: engine::types::format::GameFormat::Standard,
                 display_name: "Alice".into(),
+                only_face_no_ub: false,
+                deck_has_ub: false,
             },
             &env,
         );
@@ -9980,6 +10015,8 @@ mod tests {
             LobbyClientMessage::JoinQueue {
                 format: engine::types::format::GameFormat::Standard,
                 display_name: "Bob".into(),
+                only_face_no_ub: false,
+                deck_has_ub: false,
             },
             &env,
         );
@@ -10047,6 +10084,8 @@ mod tests {
             LobbyClientMessage::JoinQueue {
                 format: engine::types::format::GameFormat::Standard,
                 display_name: "Alice".into(),
+                only_face_no_ub: false,
+                deck_has_ub: false,
             },
             &env,
         );
@@ -10069,6 +10108,8 @@ mod tests {
             LobbyClientMessage::JoinQueue {
                 format: engine::types::format::GameFormat::Standard,
                 display_name: "Alice".into(),
+                only_face_no_ub: false,
+                deck_has_ub: false,
             },
             &env,
         );
@@ -10086,6 +10127,8 @@ mod tests {
             LobbyClientMessage::JoinQueue {
                 format: engine::types::format::GameFormat::Standard,
                 display_name: "Bob".into(),
+                only_face_no_ub: false,
+                deck_has_ub: false,
             },
             &env,
         );
@@ -10150,6 +10193,8 @@ mod tests {
             LobbyClientMessage::JoinQueue {
                 format: engine::types::format::GameFormat::Limited,
                 display_name: "Alice".into(),
+                only_face_no_ub: false,
+                deck_has_ub: false,
             },
             &env,
         );
@@ -10174,6 +10219,8 @@ mod tests {
             LobbyClientMessage::JoinQueue {
                 format: engine::types::format::GameFormat::Standard,
                 display_name: "Alice".into(),
+                only_face_no_ub: false,
+                deck_has_ub: false,
             },
             &env,
         );
@@ -10182,6 +10229,8 @@ mod tests {
             LobbyClientMessage::JoinQueue {
                 format: engine::types::format::GameFormat::Standard,
                 display_name: "Bob".into(),
+                only_face_no_ub: false,
+                deck_has_ub: false,
             },
             &env,
         );
@@ -10214,6 +10263,8 @@ mod tests {
             LobbyClientMessage::JoinQueue {
                 format: engine::types::format::GameFormat::Standard,
                 display_name: "Alice".into(),
+                only_face_no_ub: false,
+                deck_has_ub: false,
             },
             &env,
         );
@@ -10231,6 +10282,8 @@ mod tests {
             LobbyClientMessage::JoinQueue {
                 format: engine::types::format::GameFormat::Standard,
                 display_name: "Bob".into(),
+                only_face_no_ub: false,
+                deck_has_ub: false,
             },
             &env,
         );
@@ -10319,6 +10372,8 @@ mod tests {
             LobbyClientMessage::JoinQueue {
                 format: engine::types::format::GameFormat::Standard,
                 display_name: "Alice".into(),
+                only_face_no_ub: false,
+                deck_has_ub: false,
             },
             &env,
         );
@@ -10327,6 +10382,8 @@ mod tests {
             LobbyClientMessage::JoinQueue {
                 format: engine::types::format::GameFormat::Standard,
                 display_name: "Bob".into(),
+                only_face_no_ub: false,
+                deck_has_ub: false,
             },
             &env,
         );
@@ -10344,6 +10401,8 @@ mod tests {
             LobbyClientMessage::JoinQueue {
                 format: engine::types::format::GameFormat::Standard,
                 display_name: "Carol".into(),
+                only_face_no_ub: false,
+                deck_has_ub: false,
             },
             &env,
         );

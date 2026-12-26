@@ -48,6 +48,15 @@ pub struct QueueEntry {
     pub build_commit: String,
     pub joined_at_ms: u64,
     pub state: QueueEntryState,
+    /// Matching preference, off by default: only match an opponent whose deck
+    /// has no Universes Beyond cards (and who does not object to ours).
+    #[serde(default)]
+    pub only_face_no_ub: bool,
+    /// Whether this player's deck contains a Universes Beyond card. Sent by
+    /// the client because the broker does not validate decks; the room's
+    /// engine gate remains the authority on legality.
+    #[serde(default)]
+    pub deck_has_ub: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -83,10 +92,24 @@ impl QueuePair {
     }
 }
 
+/// Usage counters for the public-queue "only face decks without Universes
+/// Beyond cards" preference. Review after ~2 months: if few players use it,
+/// limit the option to private rooms. Carried in the queue snapshot.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct QueuePrefUsage {
+    pub joins: u64,
+    pub matches: u64,
+    pub abandons: u64,
+    pub wait_ms_total: u64,
+    pub wait_samples: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct QueueManager {
     entries: Vec<QueueEntry>,
     pairs: Vec<QueuePair>,
+    #[serde(default)]
+    pub pref_usage: QueuePrefUsage,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -140,11 +163,26 @@ impl QueueManager {
         build_commit: String,
         env: &impl BrokerEnv,
     ) -> Result<QueueJoinOutcome, String> {
+        self.join_with_prefs(format, display_name, build_commit, false, false, env)
+    }
+
+    pub fn join_with_prefs(
+        &mut self,
+        format: GameFormat,
+        display_name: String,
+        build_commit: String,
+        only_face_no_ub: bool,
+        deck_has_ub: bool,
+        env: &impl BrokerEnv,
+    ) -> Result<QueueJoinOutcome, String> {
         if !is_supported_queue_format(format) {
             return Err("queue format is not supported".to_string());
         }
         if self.entries.len() >= MAX_QUEUE_ENTRIES {
             return Err("queue is full".to_string());
+        }
+        if only_face_no_ub {
+            self.pref_usage.joins += 1;
         }
         let entry = QueueEntry {
             queue_id: env.new_token(),
@@ -153,6 +191,8 @@ impl QueueManager {
             display_name,
             build_commit,
             joined_at_ms: env.now_ms(),
+            only_face_no_ub,
+            deck_has_ub,
             state: QueueEntryState::Waiting,
         };
         self.entries.push(entry.clone());
@@ -181,6 +221,8 @@ impl QueueManager {
                 let guest = &self.entries[waiting[b]];
                 if check_build_commit(&host.build_commit, &guest.build_commit)
                     == BuildCommitCheck::Allow
+                    && !(host.only_face_no_ub && guest.deck_has_ub)
+                    && !(guest.only_face_no_ub && host.deck_has_ub)
                 {
                     chosen = Some((waiting[a], waiting[b]));
                     break 'outer;
@@ -190,6 +232,16 @@ impl QueueManager {
         let (host_index, guest_index) = chosen?;
         let host = self.entries[host_index].clone();
         let guest = self.entries[guest_index].clone();
+        if host.only_face_no_ub || guest.only_face_no_ub {
+            self.pref_usage.matches += 1;
+            let waited = env.now_ms().saturating_sub(if host.only_face_no_ub {
+                host.joined_at_ms
+            } else {
+                guest.joined_at_ms
+            });
+            self.pref_usage.wait_ms_total = self.pref_usage.wait_ms_total.saturating_add(waited);
+            self.pref_usage.wait_samples += 1;
+        }
         let pair = QueuePair {
             pair_id: env.new_token(),
             format,
@@ -217,6 +269,9 @@ impl QueueManager {
             return QueueLeaveOutcome::Missing;
         };
         let entry = self.entries.remove(pos);
+        if entry.only_face_no_ub && entry.state == QueueEntryState::Waiting {
+            self.pref_usage.abandons += 1;
+        }
         let mut cancelled_pair = None;
         if let QueueEntryState::Matched { pair_id } = entry.state {
             if let Some(pair_pos) = self.pairs.iter().position(|p| p.pair_id == pair_id) {
@@ -562,6 +617,76 @@ mod tests {
             .join(GameFormat::Limited, "Alice".into(), String::new(), &env)
             .is_err());
         assert!(q.is_empty());
+    }
+
+    #[test]
+    fn clean_preference_matches_deck_contents_without_a_queue_key() {
+        let env = FakeEnv::new();
+        let mut q = QueueManager::default();
+        // Default any: a UB deck waiting still matches a default clean joiner.
+        let ub = q
+            .join_with_prefs(
+                GameFormat::Pauper,
+                "UB".into(),
+                "build".into(),
+                false,
+                true,
+                &env,
+            )
+            .unwrap();
+        assert!(ub.pair.is_none());
+        let clean_seeker = q
+            .join_with_prefs(
+                GameFormat::Pauper,
+                "CleanSeeker".into(),
+                "build".into(),
+                true,
+                false,
+                &env,
+            )
+            .unwrap();
+        assert!(clean_seeker.pair.is_none(), "skips the waiting UB deck");
+        let default_clean = q
+            .join_with_prefs(
+                GameFormat::Pauper,
+                "DefaultClean".into(),
+                "build".into(),
+                false,
+                false,
+                &env,
+            )
+            .unwrap();
+        let pair = default_clean.pair.expect("default matches the UB deck");
+        assert_eq!(pair.host_name, "UB");
+        assert_eq!(pair.guest_name, "DefaultClean");
+
+        // A clean-seeking player matches a clean deck even when that owner
+        // never set the preference.
+        let mut q = QueueManager::default();
+        let seeker = q
+            .join_with_prefs(
+                GameFormat::Pauper,
+                "Seeker".into(),
+                "build".into(),
+                true,
+                false,
+                &env,
+            )
+            .unwrap();
+        assert!(seeker.pair.is_none());
+        let clean_default = q
+            .join_with_prefs(
+                GameFormat::Pauper,
+                "CleanDefault".into(),
+                "build".into(),
+                false,
+                false,
+                &env,
+            )
+            .unwrap();
+        let pair = clean_default.pair.expect("clean deck is compatible");
+        assert_eq!(pair.host_name, "Seeker");
+        assert_eq!(pair.guest_name, "CleanDefault");
     }
 
     #[test]

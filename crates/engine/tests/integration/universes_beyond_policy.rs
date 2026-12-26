@@ -152,6 +152,37 @@ fn resolved_format_config_carries_the_policy_without_a_request_override() {
 }
 
 #[test]
+fn universes_beyond_ignores_the_commander_maybeboard_slot() {
+    let db = db();
+    let mut maybeboard = request(sixty("Clean Card"), Some(UniversesBeyondPolicy::Banned));
+    maybeboard.sideboard = vec!["The One Ring".to_string()];
+    maybeboard.commander = vec!["Clean Card".to_string()];
+    let result = evaluate_deck_compatibility(&db, &maybeboard);
+    assert!(
+        !result
+            .selected_format_reasons
+            .iter()
+            .any(|reason| reason.contains("Universes Beyond")),
+        "builder-only Maybeboard must not trip the UB scan: {:?}",
+        result.selected_format_reasons
+    );
+
+    // Positive control: without a commander the same sideboard is a real
+    // sideboard and is still scanned.
+    let mut sideboard = request(sixty("Clean Card"), Some(UniversesBeyondPolicy::Banned));
+    sideboard.sideboard = vec!["The One Ring".to_string()];
+    let result = evaluate_deck_compatibility(&db, &sideboard);
+    assert!(
+        result
+            .selected_format_reasons
+            .iter()
+            .any(|reason| reason.contains("Universes Beyond")),
+        "got: {:?}",
+        result.selected_format_reasons
+    );
+}
+
+#[test]
 fn hint_path_agrees_with_the_gate() {
     let db = db();
     let full = evaluate_deck_compatibility(

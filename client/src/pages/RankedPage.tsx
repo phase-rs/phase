@@ -94,8 +94,10 @@ export function RankedPage() {
         <div>
           <h1 className="text-2xl font-bold text-white">Ranked</h1>
           <p className="mt-1 text-sm text-slate-400">
-            Three queues: Standard, Pioneer and Modern. You are matched with your Universes Beyond policy, and draft pick suggestions are
-            always off in ranked. A premade deck is supplied if you just want to click play.
+            Three queues: Standard, Pioneer and Modern. Draft pick suggestions are always off in
+            ranked. The optional clean-opponent preference (if you turn it on) matches on deck
+            contents; it never splits the queue. A premade deck is supplied if you just want to
+            click play.
           </p>
         </div>
 

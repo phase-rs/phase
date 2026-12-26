@@ -778,16 +778,39 @@ fn insert_face_with_priority(
 /// `isUniversesBeyond`. A card with any printing outside such sets (Sol Ring in
 /// 40K Commander and a core set) keeps the flag false — the rule is card identity,
 /// not "appears in a UB set". `SetCatalog::get` uppercases the code.
+const UNIVERSES_BEYOND_OVERRIDES_JSON: &str =
+    include_str!("../../../../data/universes-beyond-overrides.json");
+
+fn universes_beyond_overrides() -> &'static std::collections::HashMap<String, bool> {
+    static OVERRIDES: std::sync::OnceLock<std::collections::HashMap<String, bool>> =
+        std::sync::OnceLock::new();
+    OVERRIDES.get_or_init(|| {
+        let parsed: serde_json::Value =
+            serde_json::from_str(UNIVERSES_BEYOND_OVERRIDES_JSON).unwrap_or(serde_json::Value::Null);
+        parsed
+            .get("overrides")
+            .and_then(|v| v.as_object())
+            .map(|obj| {
+                obj.iter()
+                    .filter_map(|(name, flag)| flag.as_bool().map(|b| (name.to_lowercase(), b)))
+                    .collect()
+            })
+            .unwrap_or_default()
+    })
+}
+
 fn stamp_universes_beyond(
     face_index: &mut BTreeMap<String, CardExportEntry>,
     set_catalog: &engine::database::set_catalog::SetCatalog,
 ) {
-    for entry in face_index.values_mut() {
-        entry.universes_beyond = !entry.printings.is_empty()
+    let overrides = universes_beyond_overrides();
+    for (key, entry) in face_index.iter_mut() {
+        let from_sets = !entry.printings.is_empty()
             && entry
                 .printings
                 .iter()
                 .all(|code| set_catalog.get(code).is_some_and(|m| m.is_universes_beyond));
+        entry.universes_beyond = overrides.get(key).copied().unwrap_or(from_sets);
     }
 }
 

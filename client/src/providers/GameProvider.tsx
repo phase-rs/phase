@@ -630,6 +630,7 @@ export async function buildLocalAiDeckList(
     const survivorCatalog = await buildLegalAiDeckCatalog({
       selectedMatchType,
       selectedChallengeDeck: formatConfig.horde_ruleset?.challenge_deck ?? null,
+      universesBeyond: formatConfig.universes_beyond === "banned" ? "banned" : "allowed",
     });
     let hordePlayerDeck = deck;
     let hordePlayerDeclarations: SeatDeclarations = {
@@ -706,6 +707,7 @@ export async function buildLocalAiDeckList(
   const catalog = await buildLegalAiDeckCatalog({
     selectedFormat: formatConfig?.format,
     selectedMatchType,
+    universesBeyond: formatConfig?.universes_beyond === "banned" ? "banned" : "allowed",
   });
   if (catalog.candidates.length === 0) {
     throw new Error(

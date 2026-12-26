@@ -67,6 +67,14 @@ export function MenuPage() {
   return (
     <div className="menu-scene relative flex min-h-screen flex-col overflow-hidden">
       <PreviewBadge />
+      <div className="mx-auto mt-6 max-w-3xl px-4 text-center">
+        <p className="text-[0.7rem] font-semibold uppercase tracking-[0.2em] text-amber-300">
+          The place to play formats you can&apos;t find elsewhere
+        </p>
+        <h1 className="mt-2 text-2xl font-bold text-white sm:text-3xl">
+          Heirloom is the house format. No deck building required.
+        </h1>
+      </div>
       <div className="mx-auto mt-4 flex flex-wrap items-center justify-center gap-3 px-4">
         <Link
           to="/play"
@@ -114,7 +122,7 @@ export function MenuPage() {
           {t("shell.disclaimer")}
         </p>
 
-        <p className="text-[11px] tracking-wide text-slate-600">made with ❤️ by matt evans :: 2026</p>
+        <p className="text-[11px] tracking-wide text-slate-600">Phase Site — fan-run queue platform</p>
       </div>
 
       <LoadGameStateModal
