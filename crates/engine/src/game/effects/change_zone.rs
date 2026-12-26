@@ -231,7 +231,7 @@ pub(crate) fn paused_pick_attach_host(
     if !owns_paused_pick_frame(frame, source_id) {
         return None;
     }
-    frame.pending.search_attach_host.clone()
+    frame.pending.search_attach_host
 }
 
 fn owns_paused_pick_frame(
