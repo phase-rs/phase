@@ -3977,6 +3977,16 @@ pub(crate) fn blocked_attacker_from_event(
     attackers.all(|attacker| attacker == first).then_some(first)
 }
 
+/// CR 608.2d + CR 601.2c: the player who makes this ability's object choices:
+/// the printed chooser when there is one, otherwise the controller.
+pub(crate) fn target_choosing_player(state: &GameState, ability: &ResolvedAbility) -> PlayerId {
+    ability
+        .target_chooser
+        .as_ref()
+        .and_then(|chooser| resolve_effect_player_ref(state, ability, chooser))
+        .unwrap_or(ability.controller)
+}
+
 /// Resolve a player reference carried in an effect target slot.
 ///
 /// `TargetFilter::ParentTargetController` first consults the resolving

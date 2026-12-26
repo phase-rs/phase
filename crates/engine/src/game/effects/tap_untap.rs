@@ -366,14 +366,16 @@ fn prompt_resolution_tap_untap_choice(
         // the requested tap state. Controller is deliberately not part of the
         // test: "You untap up to six lands" (Time Spiral) is open to any
         // player's tapped lands. CR 101.2: a permanent that can't become
-        // untapped (Blossombind) is no legal untap pick either, so it is left
-        // out of the pool and the bounds alike.
+        // tapped, or can't become untapped (Blossombind), is no legal pick
+        // either, so it is left out of the pool and the bounds alike.
         .filter(|id| {
             state.objects.get(id).is_some_and(|obj| match effect_kind {
                 EffectKind::Untap => {
                     obj.tapped && !crate::game::replacement::untap_would_be_prevented(state, *id)
                 }
-                EffectKind::Tap => !obj.tapped,
+                EffectKind::Tap => {
+                    !obj.tapped && !crate::game::restrictions::object_cant_tap(state, *id)
+                }
                 _ => true,
             })
         })
@@ -399,14 +401,13 @@ fn prompt_resolution_tap_untap_choice(
         // That is not a no-candidate situation and must NOT be silently treated
         // as resolved — re-check the exact predicate and let it fall through to
         // the normal target path (`return false`) so the unresolved-choice
-        // failure is preserved. A non-empty-but-under-filled pool likewise falls
-        // through so partial selections keep their existing behavior.
+        // failure is preserved.
         Err(_) => {
-            if eligible.is_empty()
-                && !crate::game::ability_utils::multi_target_needs_quantity_choice(
-                    state, ability, spec,
-                )
+            if crate::game::ability_utils::multi_target_needs_quantity_choice(state, ability, spec)
             {
+                return false;
+            }
+            if eligible.is_empty() {
                 events.push(GameEvent::EffectResolved {
                     kind: effect_kind,
                     source_id: ability.source_id,
@@ -414,7 +415,12 @@ fn prompt_resolution_tap_untap_choice(
                 });
                 return true;
             }
-            return false;
+            // CR 609.3: a non-empty pool smaller than the required minimum does
+            // as much as possible: every eligible permanent is picked.
+            crate::game::ability_utils::MultiTargetBounds {
+                min: eligible.len(),
+                max: eligible.len(),
+            }
         }
     };
 
@@ -430,7 +436,7 @@ fn prompt_resolution_tap_untap_choice(
     state.set_waiting_for(WaitingFor::EffectZoneChoice {
         prior_choices: Default::default(),
         performed_by: None,
-        player: ability.controller,
+        player: crate::game::targeting::target_choosing_player(state, ability),
         cards: eligible,
         count: bounds.max,
         min_count: bounds.min,
