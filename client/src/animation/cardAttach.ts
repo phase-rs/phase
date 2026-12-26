@@ -2,7 +2,7 @@
  * An Aura, Equipment or Fortification that becomes attached comes up from below
  * its host, shows itself in front of it, and sinks behind it.
  */
-import type { GameEvent, GameState, ObjectId } from "../adapter/types.ts";
+import type { GameEvent, GameState, ObjectId, ViewerInteraction } from "../adapter/types.ts";
 import type { TileBox } from "./tilePose.ts";
 import { roundedBoxPath, type Shape } from "./tileShape.ts";
 
@@ -35,53 +35,80 @@ export interface AttachFrame {
 }
 
 /** The hosts that this update's attach events put cards on, as the board now has them. */
-export function attachedHosts(events: Iterable<GameEvent>, after: GameState): Map<ObjectId, ObjectId> {
+export function attachedHosts(
+  events: Iterable<GameEvent>, after: GameState, viewing: ViewerInteraction | null = null,
+): Map<ObjectId, ObjectId> {
   const hosts = new Map<ObjectId, ObjectId>();
   for (const event of events) {
     if (event.type !== "Attached" || !("Object" in event.data.target)) continue;
     const { attachment_id: id, target: { Object: hostId } } = event.data;
-    if (isAttachedTo(after, id, hostId)) hosts.set(id, hostId);
+    if (isAttachedTo(after, viewing, id, hostId)) hosts.set(id, hostId);
   }
   return hosts;
 }
 
+export function isAttachedTo(state: GameState, viewing: ViewerInteraction | null, id: ObjectId, hostId: ObjectId): boolean {
+  const object = state.objects[id];
+  const host = state.objects[hostId];
+  if (object?.zone !== "Battlefield" || host?.zone !== "Battlefield") return false;
+  return viewing
+    ? viewing.attachmentViews[hostId]?.cards.some(({ objectId }) => objectId === id) === true
+    : object.attached_to?.type === "Object" && object.attached_to.data === hostId;
+}
+
 type PowerToughnessEvent = Extract<GameEvent, { type: "PowerToughnessChanged" }>;
 
-/**
- * The creatures that this update's attachments go to, or leave for another one,
- * each with the readings of its power and toughness. They are shown when the
- * card arrives or lifts off, not when the update is presented.
- */
-export function attachReadings(events: readonly GameEvent[], after: GameState): Map<ObjectId, PowerToughnessEvent[]> {
-  const readings = new Map<ObjectId, PowerToughnessEvent[]>();
-  const hosts = attachedHosts(events, after);
-  if (hosts.size === 0) return readings;
-  for (const id of [...hosts.values(), ...leftHosts(events, hosts).values()]) readings.set(id, []);
+/** Only a plain attach may move the host's P/T presentation out of its ordinary step. */
+export function attachReadings(
+  events: readonly GameEvent[], after: GameState, viewing: ViewerInteraction | null = null,
+): { id: ObjectId; host: ObjectId; left: ObjectId | undefined; byHost: Map<ObjectId, PowerToughnessEvent[]> } | null {
+  let attach: Extract<GameEvent, { type: "Attached" }> | undefined;
   for (const event of events) {
-    if (event.type === "PowerToughnessChanged" && event.data.kind === "BoundaryPresentation") {
-      readings.get(event.data.object_id)?.push(event);
+    if (event.type !== "Attached") continue;
+    if (attach) return null;
+    attach = event;
+  }
+  if (!attach || !("Object" in attach.data.target)) return null;
+  const { attachment_id: id, target: { Object: host } } = attach.data;
+  if (!isAttachedTo(after, viewing, id, host)) return null;
+  let left: ObjectId | undefined;
+  let entering = false;
+  for (const event of events) {
+    switch (event.type) {
+      case "ZoneChanged":
+        if (event.data.from !== "Battlefield" && event.data.to !== "Battlefield") break;
+        if (entering || event.data.object_id !== id || event.data.from !== "Stack" || event.data.to !== "Battlefield") return null;
+        entering = true;
+        break;
+      case "Unattached":
+        if (left !== undefined || event.data.attachment_id !== id || !("Object" in event.data.old_target)
+          || event.data.old_target.Object === host) return null;
+        left = event.data.old_target.Object;
+        break;
+      case "TokenCreated":
+      case "ControllerChanged":
+      case "CreatureDestroyed":
+      case "PermanentSacrificed":
+      case "Melded":
+      case "Transformed":
+      case "Flipped":
+      case "TurnedFaceUp":
+      case "TurnedFaceDown":
+        return null;
     }
   }
-  return readings;
-}
-
-/** The hosts that the attachments in `hosts` came from, by attachment. */
-export function leftHosts(
-  events: readonly GameEvent[], hosts: ReadonlyMap<ObjectId, ObjectId>,
-): Map<ObjectId, ObjectId> {
-  const left = new Map<ObjectId, ObjectId>();
+  if (entering && left !== undefined) return null;
+  const byHost = new Map<ObjectId, PowerToughnessEvent[]>();
   for (const event of events) {
-    if (event.type !== "Unattached" || !("Object" in event.data.old_target)) continue;
-    const { attachment_id: id, old_target: { Object: hostId } } = event.data;
-    if (hosts.has(id) && hosts.get(id) !== hostId && !left.has(id)) left.set(id, hostId);
+    if (event.type !== "PowerToughnessChanged") continue;
+    const { object_id, kind, incarnation } = event.data;
+    if (object_id !== host && object_id !== left) return null;
+    if (kind !== "BoundaryPresentation" || !Number.isSafeInteger(incarnation) || (incarnation ?? -1) < 0) continue;
+    let readings = byHost.get(object_id);
+    if (!readings) byHost.set(object_id, readings = []);
+    readings.push(event);
   }
-  return left;
-}
-
-export function isAttachedTo(state: GameState, id: ObjectId, hostId: ObjectId): boolean {
-  const object = state.objects[id];
-  return object?.zone === "Battlefield" && state.objects[hostId]?.zone === "Battlefield"
-    && object.attached_to?.type === "Object" && object.attached_to.data === hostId;
+  return byHost.size > 0 ? { id, host, left, byHost } : null;
 }
 
 /** A convex outline, its points clockwise on screen. */
@@ -175,11 +202,11 @@ const easeOut = (t: number) => 1 - (1 - t) ** 3;
 const mix = (from: number, to: number, at: number) => from + (to - from) * at;
 const curve = (from: number, dip: number, to: number, at: number) =>
   (1 - at) ** 2 * from + 2 * (1 - at) * at * dip + at ** 2 * to;
-const mixPose = (from: AttachPose, to: AttachPose, at: number): AttachPose => ({
+const mixPose = (from: AttachPose, to: AttachPose, at: number, angle = to.angleDeg): AttachPose => ({
   x: mix(from.x, to.x, at),
   y: mix(from.y, to.y, at),
   w: mix(from.w, to.w, at),
-  angleDeg: mix(from.angleDeg, to.angleDeg, at),
+  angleDeg: mix(from.angleDeg, angle, at),
 });
 
 /** Half the height of the upright box around a turned card. */
@@ -193,7 +220,7 @@ function halfHeight({ w, h, angleDeg }: TileBox): number {
  * where they do in this frame. Without a `from` it only rises, from
  * `ATTACH_BELOW_MS` on.
  */
-export function attachFrame(from: AttachPose | null, host: TileBox, end: TileBox, clock: number): AttachFrame {
+export function attachFrame(from: AttachPose | null, host: TileBox, end: TileBox, clock: number, landingAngle = end.angleDeg): AttachFrame {
   const below: AttachPose = { ...end, y: host.y + halfHeight(host) + halfHeight(end) + GAP_PX };
   if (from && clock <= TRAVEL_MS) {
     const at = ease(clock / TRAVEL_MS);
@@ -214,7 +241,7 @@ export function attachFrame(from: AttachPose | null, host: TileBox, end: TileBox
   }
   const sunk = ease(Math.min(1, sinking / SINK_MS));
   return {
-    behind: { pose: mixPose(covered, end, sunk), opacity: 1 },
+    behind: { pose: mixPose(covered, end, sunk, landingAngle), opacity: 1 },
     front: { pose: { ...shown, w: shown.w * (1 - 0.12 * sunk) }, opacity: 1 - sunk },
   };
 }

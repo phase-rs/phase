@@ -982,6 +982,7 @@ async function runAction(
           skipDrawMotion: skipsDrawMotion(),
           quietRemovalPresentation: skipsDrawMotion() ? "instant" : useAnimationStore.getState().cardVfxReady ? "webgl" : "classic",
           attachmentsMove: tileEffectPace() !== null,
+          viewerInteraction: snapshot.legalResult.viewerInteraction,
         });
     const steps = normalized ?? [];
     // A stale reply's events are not this board's. A board the store already shows still wears its rings.
@@ -1893,6 +1894,7 @@ async function processRemoteUpdateInner(
         skipDrawMotion: skipsDrawMotion(),
         skipBoardMotion: skipsDrawMotion(),
         attachmentsMove: tileEffectPace() !== null,
+        viewerInteraction: snapshot.legalResult.viewerInteraction,
         quietRemovalPresentation: skipsDrawMotion() ? "instant" : useAnimationStore.getState().cardVfxReady ? "webgl" : "classic",
       });
   const steps = normalized ?? [];

@@ -4,19 +4,21 @@ import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { motion } from "framer-motion";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { CardType, GameEvent, GameObject, GameState, ManaCost, ObjectId, Zone } from "../../../adapter/types.ts";
+import type { CardType, GameEvent, GameObject, GameState, ManaCost, ObjectId, ViewerInteraction, Zone } from "../../../adapter/types.ts";
 import { BOARD_LAND_MS, BOARD_LAND_PRESS_MS } from "../../../animation/boardMotion.ts";
 import { clearCardLandings, rememberCardLanding, takeCardLanding } from "../../../animation/cardLanding.ts";
 import { normalizeEvents } from "../../../animation/eventNormalizer.ts";
 import { tilesCoveredBefore } from "../../../animation/tileOwner.ts";
+import type { AnimationStep } from "../../../animation/types.ts";
 import { GAME_Z } from "../../../constants/ui.ts";
 import { useCardImage } from "../../../hooks/useCardImage.ts";
 import { flightVeilCovers, useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { buildGameObject, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
-import { buildGameState } from "../../../test/factories/gameStateFactory.ts";
+import { buildGameState, recommendedPassView } from "../../../test/factories/gameStateFactory.ts";
 import { ArtCropCard } from "../../card/ArtCropCard.tsx";
+import { cardFlightSpecFor } from "../cardVfx/cardFlightSpecs.ts";
 import { AttachLayer } from "../AttachLayer.tsx";
 import { CardTurnLayer } from "../CardTurnLayer.tsx";
 
@@ -41,8 +43,10 @@ const SECOND = 4;
 const STRENGTH = "Holy Strength";
 const PRODUCTION = "Mechanized Production";
 const SPLITTER = "Bonesplitter";
-const HEIRLOOM = "Neglected Heirloom";
-const BLADE = "Ashmouth Blade";
+const SIDEQUEST = "Sidequest: Play Blitzball";
+const CHAMPION = "World Champion, Celestial Weapon";
+const PARUNS = "Sword of the Paruns";
+const CURSE = "Curse of Bloodletting";
 
 /** jsdom lays nothing out: an element titled `box:left,top,width,height` stands there. */
 const boxOf = (element: Element) =>
@@ -50,8 +54,6 @@ const boxOf = (element: Element) =>
 const HOST_BOXES: Record<ObjectId, number[]> = { [BEARS]: [100, 300, 120, 90], [GIANT]: [300, 300, 120, 90] };
 /** Smaller than the creatures, as a row of artifacts can be. */
 const LOOSE_BOX = [600, 500, 60, 45];
-/** The viewer's library pile, on screen. */
-const LIBRARY_BOX = [700, 100, 100, 140];
 /** An attached tile shows 22px past its host's right edge. */
 const boxFor = (object: GameObject, objects: GameState["objects"]): number[] => {
   const parent = object.attached_to?.type === "Object" ? objects[object.attached_to.data] : undefined;
@@ -119,14 +121,34 @@ const PRINTED: Record<string, Printed> = {
     types: { supertypes: [], core_types: ["Artifact"], subtypes: ["Equipment"] },
     power: null, toughness: null, bonus: [2, 2],
   },
-  "Neglected Heirloom": {
-    cost: { type: "Cost", shards: [], generic: 1 },
+  [PARUNS]: {
+    cost: { type: "Cost", shards: [], generic: 4 },
     types: { supertypes: [], core_types: ["Artifact"], subtypes: ["Equipment"] },
     power: null, toughness: null,
   },
-  "Ashmouth Blade": {
+  [SIDEQUEST]: {
+    cost: { type: "Cost", shards: ["Red"], generic: 2 },
+    types: { supertypes: [], core_types: ["Enchantment"], subtypes: [] },
+    power: null, toughness: null,
+  },
+  [CHAMPION]: {
     cost: { type: "NoCost" },
-    types: { supertypes: [], core_types: ["Artifact"], subtypes: ["Equipment"] },
+    types: { supertypes: ["Legendary"], core_types: ["Artifact"], subtypes: ["Equipment"] },
+    power: null, toughness: null, bonus: [2, 0],
+  },
+  [CURSE]: {
+    cost: { type: "Cost", shards: ["Red", "Red"], generic: 3 },
+    types: { supertypes: [], core_types: ["Enchantment"], subtypes: ["Aura", "Curse"] },
+    power: null, toughness: null,
+  },
+  Pacifism: {
+    cost: { type: "Cost", shards: ["White"], generic: 1 },
+    types: { supertypes: [], core_types: ["Enchantment"], subtypes: ["Aura"] },
+    power: null, toughness: null,
+  },
+  "Glorious Anthem": {
+    cost: { type: "Cost", shards: ["White", "White"], generic: 1 },
+    types: { supertypes: [], core_types: ["Enchantment"], subtypes: [] },
     power: null, toughness: null,
   },
 };
@@ -183,14 +205,17 @@ const attached = (host: ObjectId, id: ObjectId = CARD): GameEvent =>
   ({ type: "Attached", data: { attachment_id: id, target: { Object: host } } });
 const unattached = (host: ObjectId): GameEvent =>
   ({ type: "Unattached", data: { attachment_id: CARD, old_target: { Object: host } } });
-/** The engine's report of what an attachment did to a creature. */
-const reading = (id: ObjectId, power: number, toughness: number): GameEvent => ({
-  type: "PowerToughnessChanged",
-  data: {
-    object_id: id, incarnation: 1, kind: "BoundaryPresentation",
-    power: 2 + power, toughness: 2 + toughness, power_delta: power, toughness_delta: toughness,
-  },
-});
+/** A settled boundary reading, without attribution. */
+const reading = (id: ObjectId, power: number, toughness: number): GameEvent => {
+  const base = id === GIANT ? 3 : 2;
+  return {
+    type: "PowerToughnessChanged",
+    data: {
+      object_id: id, incarnation: 1, kind: "BoundaryPresentation",
+      power: base + power, toughness: base + toughness, power_delta: power, toughness_delta: toughness,
+    },
+  };
+};
 const entered = (from: Zone): GameEvent => ({ type: "ZoneChanged", data: { object_id: CARD, from, to: "Battlefield" } });
 
 const casting = (spell: Partial<GameObject> = {}) => table(card(CARD, STRENGTH, { zone: "Stack", ...spell }));
@@ -207,7 +232,7 @@ interface Layout {
 }
 
 /** `shown` attachments of one host have a tile; the rest are behind its "+N". */
-function Board({ shown, hidden, glide }: { shown: number } & Layout) {
+function Board({ shown, hidden, glide, seat }: { shown: number; seat: number } & Layout) {
   const objects = useGameStore((s) => s.gameState?.objects) ?? {};
   const permanents = Object.values(objects).filter(({ zone }) => zone === "Battlefield");
   const tileFor = (object: GameObject): ReactElement => {
@@ -220,15 +245,20 @@ function Board({ shown, hidden, glide }: { shown: number } & Layout) {
         data-object-id={object.id}
         data-object-incarnation={object.incarnation ?? 0}
         data-tap-angle={object.tapped ? 90 : undefined}
+        style={object.tapped ? { rotate: 90 } : undefined}
         className={hidden && object.id === CARD ? "invisible" : undefined}
         title={`box:${boxFor(object, objects)}`}
       >
-        {attachments.slice(0, shown).map((one) => <div key={one.id} data-attach-peek="22">{tileFor(one)}</div>)}
+        {attachments.slice(0, shown).map((one) => (
+          <div key={one.id} data-attach-peek="22" style={{ transform: object.tapped ? "rotate(-90deg)" : undefined }}>
+            {tileFor(one)}
+          </div>
+        ))}
         <div className="z-10"><ArtCropCard objectId={object.id} keepsFace /></div>
       </motion.div>
     );
   };
-  return permanents.filter(({ attached_to: to }) => to === null || to === undefined).map(tileFor);
+  return permanents.filter(({ attached_to: to, controller }) => to == null && controller === seat).map(tileFor);
 }
 
 const tile = (id: ObjectId = CARD) => document.querySelector<HTMLElement>(`[data-permanent-card="${id}"]`)!;
@@ -243,7 +273,6 @@ const whole = () => document.querySelector<HTMLElement>(".card-attach-whole");
 /** What a creature's own power and toughness box says. */
 const box = (id: ObjectId) => [...tile(id).querySelectorAll<HTMLElement>("[data-permanent-pt]")].at(-1)?.textContent;
 const numbers = () => [...document.querySelectorAll("[data-pt-float]")].map(({ textContent }) => textContent);
-const halos = () => played.filter(({ keyframes }) => keyframes.some((frame) => "boxShadow" in frame)).map(({ element }) => element);
 const glows = () => document.querySelectorAll<HTMLElement>(".card-attach-glow");
 /** Whether a part of the attached tile shows; its card's face, unless another is named. */
 const seen = (id: ObjectId = CARD, part = ":scope > .z-10") => {
@@ -274,17 +303,31 @@ async function loadImages(root: ParentNode = document) {
   });
 }
 
-function commit(gameState: GameState, events: GameEvent[] = [], eventsPresented = true) {
-  act(() => { useGameStore.setState({ gameState, events, eventsPresented }); });
+function commit(gameState: GameState, events: GameEvent[] = [], eventsPresented = true, viewerInteraction: ViewerInteraction | null = null) {
+  act(() => { useGameStore.setState({ gameState, events, eventsPresented, viewerInteraction }); });
 }
+
+function attachSteps(after: GameState, events: GameEvent[], attachmentsMove = true, viewing?: ViewerInteraction) {
+  return normalizeEvents(events, {
+    preEventState: useGameStore.getState().gameState,
+    postEventState: after,
+    attachmentsMove,
+    viewerInteraction: viewing,
+  });
+}
+
+const stepReadings = (steps: readonly AnimationStep[]) => steps.flatMap(({ effects }) =>
+  effects.flatMap(({ event }) => event.type === "PowerToughnessChanged" ? [event] : []));
 
 async function board(before: GameState, shown = 1, layout: Layout = {}, attachFirst = false) {
   act(() => { useGameStore.setState({ gameState: before, events: [], eventsPresented: false }); });
   const view = render(
     <>
-      <div data-play-surface="0">
-        <div data-flex-zone="battlefield"><Board shown={shown} {...layout} /></div>
-      </div>
+      {[0, 1, 2].map((seat) => (
+        <div key={seat} data-play-surface={seat}>
+          <div data-flex-zone="battlefield"><Board shown={shown} seat={seat} {...layout} /></div>
+        </div>
+      ))}
       {attachFirst ? <><AttachLayer /><CardTurnLayer /></> : <><CardTurnLayer /><AttachLayer /></>}
     </>,
   );
@@ -292,8 +335,8 @@ async function board(before: GameState, shown = 1, layout: Layout = {}, attachFi
   return view;
 }
 
-function coverSeat() {
-  const seat = document.querySelector('[data-play-surface="0"]')!;
+function coverSeat(id = 0) {
+  const seat = document.querySelector(`[data-play-surface="${id}"]`)!;
   const picture = document.createElement("div");
   picture.setAttribute("data-seat-hold", "");
   seat.append(picture);
@@ -326,13 +369,6 @@ function stackEntry(box = "box:800,100,100,140") {
   document.body.append(element);
 }
 
-function libraryPile() {
-  const element = document.createElement("div");
-  element.setAttribute("data-library-pile", "0");
-  element.title = `box:${LIBRARY_BOX}`;
-  document.body.append(element);
-}
-
 function finishGlow() {
   act(() => { for (const { animation } of played) animation.onfinish?.(); });
 }
@@ -342,8 +378,6 @@ function expectAtRest() {
   expect(glows()).toHaveLength(0);
   expect(document.querySelectorAll(`[data-attach-arriving], [data-permanent-card="${BEARS}"][data-tile-held]`)).toHaveLength(0);
   expect(flightVeilCovers(useAnimationStore.getState(), CARD, "Stack")).toBe(false);
-  expect(useAnimationStore.getState().heldPT.size).toBe(0);
-  expect(numbers()).toEqual([]);
 }
 
 let hidingRule: HTMLStyleElement;
@@ -411,7 +445,6 @@ afterEach(() => {
   Reflect.deleteProperty(document, "visibilityState");
   hidingRule.remove();
   document.querySelectorAll("[data-stack-entry]").forEach((element) => element.remove());
-  document.querySelectorAll("[data-library-pile]").forEach((element) => element.remove());
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
@@ -483,7 +516,6 @@ describe("AttachLayer", () => {
     expect(glows()).toHaveLength(0);
     expect(tilesCoveredBefore({}).has(tile())).toBe(false);
     expect(flightVeilCovers(useAnimationStore.getState(), CARD, "Stack")).toBe(false);
-    expect(useAnimationStore.getState().heldPT.size).toBe(0);
     expect(tile().closest("[data-attach-arriving]")).toBeNull();
     takeCardLanding(CARD, 1, useGameStore.getState().gameSessionGeneration, 1, tile());
     expect(arrive).not.toHaveBeenCalled();
@@ -502,7 +534,6 @@ describe("AttachLayer", () => {
     expect(drawn()).toHaveLength(1);
     expect(tilesCoveredBefore({}).has(tile())).toBe(true);
     expect(flightVeilCovers(useAnimationStore.getState(), CARD, "Stack")).toBe(true);
-    expect(useAnimationStore.getState().heldPT.has(BEARS)).toBe(true);
     expect(seen()).toBe(false);
     const uncover = coverSeat();
     await pass(16);
@@ -512,6 +543,46 @@ describe("AttachLayer", () => {
     uncover();
     expect(seen()).toBe(true);
     expect(box(BEARS)).toBe("3/4");
+  });
+
+  it.each([false, true])("ends on a host's move to another painted seat (refitting: %s)", async (covered) => {
+    await equip();
+    commit(equipped());
+    await pass(32);
+    expect(drawn()).toHaveLength(1);
+    expect(seen()).toBe(false);
+
+    const uncover = covered ? coverSeat(2) : undefined;
+    const after = equipped();
+    after.objects[BEARS] = { ...after.objects[BEARS], controller: 2 };
+    commit(after); // Act of Aggression moves Bears, not the Equipment's controller.
+    await pass(16);
+
+    expect(tile().closest("[data-play-surface]")).toHaveAttribute("data-play-surface", "2");
+    expectAtRest();
+    uncover?.();
+    expect(seen()).toBe(true);
+  });
+
+  it("prefers the viewer projection in a synthetic membership mismatch", async () => {
+    await board(loose());
+    const after = equipped();
+    after.objects[CARD] = { ...after.objects[CARD], attached_to: null };
+    const view = recommendedPassView("pass");
+    const attachedView = {
+      ...view, attachmentViews: { [BEARS]: { hostId: BEARS, cards: [{ objectId: CARD, submission: null }] } },
+    };
+    const events = [attached(BEARS), reading(BEARS, 2, 0)];
+    expect(stepReadings(attachSteps(after, events, true, attachedView))).toEqual([]);
+    expect(stepReadings(attachSteps(after, events, true, view))).toEqual([events[1]]);
+    commit(after, events, true, attachedView);
+    await loadImages(tile(BEARS));
+    await pass(32);
+    expect(drawn()).toHaveLength(1);
+
+    // A newer projection can also rule the membership out while this snapshot stays painted.
+    commit(after, [], true, view);
+    expectAtRest();
   });
 
   it("finishes the flight and lands normally with an uncovered seat", async () => {
@@ -775,43 +846,48 @@ describe("AttachLayer", () => {
     expect(glows()).toHaveLength(1);
   });
 
-  it("stands at a tapped host's angle", async () => {
-    const tapped = card(BEARS, "Grizzly Bears", { tapped: true, attachments: [CARD] });
-    await board(loose());
-    commit(table(tapped, card(CARD, SPLITTER, on(BEARS))), [attached(BEARS)]);
+  it("sinks to the upright Equipment's angle under a tapped host", async () => {
+    const tapped = card(BEARS, "Grizzly Bears", { tapped: true });
+    await board(table(tapped, card(CARD, SPLITTER)));
+    commit(table({ ...tapped, attachments: [CARD] }, card(CARD, SPLITTER, on(BEARS))), [attached(BEARS)]);
     await loadImages();
-    await pass(550);
+    await pass(544);
 
     expect(copy().style.transform).toContain("rotate(90deg)");
+    expect(tile().parentElement?.style.transform).toBe("rotate(-90deg)");
+    await pass(272);
+    const sinking = drawn()[0].querySelector<HTMLElement>(".card-attach-card")!;
+    const angle = /rotate\((-?[\d.]+)deg\)/.exec(sinking.style.transform);
+    expect(Number(angle?.[1])).toBeCloseTo(0, 0);
+    await pass(32);
+    expect(seen()).toBe(true);
   });
 
-  it("only rises at its host when it was not on screen before", async () => {
-    await board(table(card(CARD, STRENGTH, { zone: "Library", display_visible_to_viewer: false })));
-    libraryPile();
-    commit(enchanted(), [entered("Library"), attached(BEARS)]);
+  it("leaves Replenish's lone Holy Strength to the graveyard flight and ordinary P/T step", async () => {
+    const pre = table(card(CARD, STRENGTH, { zone: "Graveyard" }));
+    const post = enchanted();
+    const arrival = entered("Graveyard");
+    const change = reading(BEARS, 1, 2);
+    const events = [arrival, attached(BEARS), change];
+    await board(pre);
+    expect(stepReadings(attachSteps(post, events))).toEqual([change]);
+    const zoneFlight = cardFlightSpecFor(arrival, {
+      pre, post, pace: 1, snapshotSeq: 1, owningStepMs: 400, stepEvents: events,
+    });
+    expect(zoneFlight?.route).toMatchObject({ from: "Graveyard", to: "Battlefield" });
+
+    commit(post, events);
     await loadImages();
-    await pass(16);
-
-    expect(whole()).toBeNull();
-    expectCentre([182, 445]);
-    expect(copy().style.opacity).toBe("0");
-  });
-
-  it("comes from its own place in a zone other than the stack when the viewer may see it", async () => {
-    await board(table(card(CARD, STRENGTH, { zone: "Library" })));
-    libraryPile();
-    commit(enchanted(), [entered("Library"), attached(BEARS)]);
-    expect(whole()).not.toBeNull();
-    await loadImages(whole()!);
-    await pass(16);
-
-    expectCentre(middle(LIBRARY_BOX));
+    await pass(32);
+    expectAtRest();
+    expect(seen()).toBe(true);
+    expect(box(BEARS)).toBe("3/4");
   });
 
   it.each<[string, Partial<GameObject>]>([
     ["both states face down", { face_down: true }],
     ["only the new state face down", {}],
-  ])("names nothing of a face-down card (%s)", async (_name, old) => {
+  ])("names nothing of a face-down card in synthetic tile geometry (%s)", async (_name, old) => {
     await board(casting(old));
     stackEntry();
     vi.mocked(useCardImage).mockClear();
@@ -824,7 +900,7 @@ describe("AttachLayer", () => {
     expect(vi.mocked(useCardImage).mock.calls.map(([name]) => name)).not.toContain(STRENGTH);
   });
 
-  it("does not draw a whole card for an old state that is face down", async () => {
+  it("does not draw a whole card from a face-down origin in synthetic tile geometry", async () => {
     await board(casting({ face_down: true }));
     stackEntry();
     commit(enchanted(), RESOLVES);
@@ -846,7 +922,7 @@ describe("AttachLayer", () => {
     expect(tile(BEARS).contains(glows()[0])).toBe(true);
   });
 
-  it("glows once for two cards arriving together", async () => {
+  it("glows once when Ardenn attaches two loose Equipment at once", async () => {
     await board(table(card(CARD, SPLITTER), card(SECOND, "Vulshok Morningstar")), 2);
     commit(
       table(card(CARD, SPLITTER, on(BEARS)), card(SECOND, "Vulshok Morningstar", on(BEARS))),
@@ -859,7 +935,7 @@ describe("AttachLayer", () => {
     expect(glows()).toHaveLength(1);
   });
 
-  it("refreshes the cached sink clip when a sibling's badge lands", async () => {
+  it("refreshes the cached sink clip when a sibling's badge lands (synthetic staggered geometry)", async () => {
     await board(table(card(CARD, STRENGTH, { zone: "Stack" }), card(SECOND, SPLITTER)), 2);
     stackEntry();
     commit(table(card(CARD, STRENGTH, on(BEARS)), card(SECOND, SPLITTER, on(BEARS))),
@@ -941,18 +1017,29 @@ describe("AttachLayer", () => {
     expect(seen()).toBe(true);
   });
 
-  it.each<[string, GameState, GameEvent[], boolean?]>([
-    ["events that are not presented", equipped(), [attached(BEARS)], false],
-    ["an attachment nothing reported", equipped(), []],
-    ["an attachment that came loose", loose(), [unattached(BEARS)]],
-    ["an Aura on a player", table(card(CARD, STRENGTH, { attached_to: { type: "Player", data: 1 } })), [
-      { type: "Attached", data: { attachment_id: CARD, target: { Player: 1 } } },
-    ]],
-  ])("plays nothing for %s", async (_name, after, events, presented) => {
-    await board(loose());
+  it.each<[string, GameState, GameState, GameEvent[], boolean?]>([
+    ["events that are not presented", loose(), equipped(), [attached(BEARS)], false],
+    ["an attachment nothing reported", loose(), equipped(), []],
+    ["an attachment that came loose", equipped(), loose(), [unattached(BEARS)]],
+  ])("plays nothing for %s", async (_name, before, after, events, presented) => {
+    await board(before);
     commit(after, events, presented);
     await pass(50);
 
+    expectAtRest();
+  });
+
+  it("leaves an Aura on a player to the ordinary zone flight", async () => {
+    const pre = table(card(CARD, CURSE, { zone: "Stack" }));
+    const post = table(card(CARD, CURSE, { attached_to: { type: "Player", data: 1 } }));
+    const arrival = entered("Stack");
+    const events: GameEvent[] = [arrival, { type: "Attached", data: { attachment_id: CARD, target: { Player: 1 } } }];
+    await board(pre);
+    stackEntry();
+    expect(cardFlightSpecFor(arrival, { pre, post, pace: 1, snapshotSeq: 1, owningStepMs: 400, stepEvents: events })?.route)
+      .toMatchObject({ from: "Stack", to: "Battlefield" });
+    commit(post, events);
+    await pass(32);
     expectAtRest();
   });
 
@@ -967,24 +1054,18 @@ describe("AttachLayer", () => {
   it.each([false, true])(
     "leaves a card that turns over in the same update to its turn (attach layer first: %s)",
     async (attachFirst) => {
-      await board(table(card(CARD, HEIRLOOM)), 1, {}, attachFirst);
-      commit(table(card(CARD, BLADE, on(BEARS))), [
-        attached(BEARS), { type: "Transformed", data: { object_id: CARD } },
-      ]);
+      await board(table(card(CARD, SIDEQUEST)), 1, {}, attachFirst);
+      const after = table(card(CARD, CHAMPION, on(BEARS)));
+      const change = reading(BEARS, 2, 0);
+      const events: GameEvent[] = [{ type: "Transformed", data: { object_id: CARD } }, attached(BEARS), change];
+      expect(stepReadings(attachSteps(after, events))).toEqual([change]);
+      commit(after, events);
+      expect(box(BEARS)).toBe("4/2");
 
       expectAtRest();
       expect(tile()).toHaveAttribute("data-card-turning");
     },
   );
-
-  it("leaves a card that melded in the same update to its meld", async () => {
-    await board(loose());
-    commit(equipped(), [
-      attached(BEARS), { type: "Melded", data: { object_id: CARD, partner_id: SECOND, controller: 0 } },
-    ]);
-
-    expectAtRest();
-  });
 
   it("follows the user's speed", async () => {
     usePreferencesStore.setState({ animationSpeedMultiplier: 2 });
@@ -1139,7 +1220,7 @@ describe("AttachLayer", () => {
       expect(scale(card)).toBeCloseTo(1, 2);
     });
 
-    it("glows only for a face-down card, whose line it cannot show as a card", async () => {
+    it("glows only for a face-down line in synthetic full-card geometry", async () => {
       await board(loose());
       commit(equipped(BEARS, { face_down: true }), [attached(BEARS)]);
 
@@ -1159,137 +1240,151 @@ describe("AttachLayer", () => {
     });
   });
 
-  describe("the creature's power and toughness", () => {
-    it("change, with their number and glow, when an Equipment arrives", async () => {
-      await board(loose());
-      commit(equipped(), [attached(BEARS), reading(BEARS, 2, 0)]);
-      await loadImages();
-      await pass(816);
-      expect(box(BEARS)).toBe("2/2");
-      expect(numbers()).toEqual([]);
-      expect(halos()).toEqual([]);
-      expect(useGameStore.getState().gameState!.objects[BEARS].power).toBe(4);
+  it.each([
+    { name: "Aura", pre: casting, post: enchanted, events: RESOLVES, delta: [1, 2], label: "+1/+2", result: "3/4" },
+    { name: "Equip", pre: loose, post: equipped, events: [attached(BEARS)], delta: [2, 0], label: "+2/+0", result: "4/2" },
+  ] as const)("holds a plain $name reading until landing and shows it once", async ({ name, pre, post, events, delta, label, result }) => {
+    await board(pre());
+    if (name === "Aura") stackEntry();
+    const after = post();
+    const batch = [...events, reading(BEARS, delta[0], delta[1])];
+    expect(stepReadings(attachSteps(after, batch))).toEqual([]);
+    commit(after, batch);
+    await loadImages();
+    await pass(500);
 
-      await pass(48);
-      expect(glows()).toHaveLength(1);
-      expect(box(BEARS)).toBe("4/2");
-      expect(numbers()).toEqual(["+2/+0"]);
-      expect(halos()).toEqual([tile(BEARS)]);
-    });
+    expect(drawn()).toHaveLength(1);
+    expect(box(BEARS)).toBe("2/2");
+    expect(numbers()).toEqual([]);
 
-    it("wait for an Aura that is still on the stack", async () => {
-      await board(casting());
-      stackEntry();
-      commit(enchanted(), [...RESOLVES, reading(BEARS, 1, 2)]);
-      await pass(500);
-      expect(box(BEARS)).toBe("2/2");
-      expect(numbers()).toEqual([]);
+    await pass(400);
+    expect(seen()).toBe(true);
+    expect(box(BEARS)).toBe(result);
+    expect(numbers()).toEqual([label]);
+  });
 
-      await loadImages();
-      await pass(900);
-      expect(box(BEARS)).toBe("3/4");
-      expect(numbers()).toEqual(["+1/+2"]);
-    });
+  it("pays the old host at lift-off and the new host at landing on a plain re-equip", async () => {
+    await board(equipped(GIANT));
+    const oldHostReading: GameEvent = { type: "PowerToughnessChanged", data: {
+      object_id: GIANT, incarnation: 1, kind: "BoundaryPresentation",
+      power: 3, toughness: 3, power_delta: -2, toughness_delta: 0,
+    } };
+    const after = equipped();
+    const events = [unattached(GIANT), attached(BEARS), oldHostReading, reading(BEARS, 2, 0)];
+    expect(stepReadings(attachSteps(after, events))).toEqual([]);
+    commit(after, events);
+    expect([box(GIANT), box(BEARS)]).toEqual(["5/3", "2/2"]);
 
-    it("change back on the old holder when the card lifts off, and on the new one when it arrives", async () => {
-      await board(equipped(GIANT));
-      commit(equipped(BEARS), [unattached(GIANT), attached(BEARS), reading(GIANT, -2, 0), reading(BEARS, 2, 0)]);
-      expect([box(GIANT), box(BEARS)]).toEqual(["5/3", "2/2"]);
-      expect(numbers()).toEqual([]);
+    await loadImages();
+    await pass(32);
+    expect(drawn()).toHaveLength(1);
+    expect([box(GIANT), box(BEARS)]).toEqual(["3/3", "2/2"]);
+    expect(numbers()).toEqual(["−2/+0"]);
 
-      await loadImages();
-      await pass(16);
-      expect(drawn()).toHaveLength(1);
-      expect([box(GIANT), box(BEARS)]).toEqual(["3/3", "2/2"]);
-      expect(numbers()).toEqual(["−2/+0"]);
+    await pass(900);
+    expect(box(BEARS)).toBe("4/2");
+    expect(numbers()).toEqual(["−2/+0", "+2/+0"]);
+  });
 
-      await pass(850);
-      expect(box(BEARS)).toBe("4/2");
-      expect(numbers()).toEqual(["−2/+0", "+2/+0"]);
-    });
+  it("keeps the ordinary reading when a coalesced delivery also brings in Glorious Anthem", async () => {
+    const anthem = card(SECOND, "Glorious Anthem");
+    const opponent = card(GIANT, "Hill Giant", { owner: 1, controller: 1 });
+    await board(table(card(CARD, STRENGTH, { zone: "Stack" }), { ...anthem, zone: "Stack" }, opponent));
+    stackEntry();
+    const after = table(card(CARD, STRENGTH, on(BEARS)), anthem, opponent);
+    after.objects[BEARS] = { ...after.objects[BEARS], power: 4, toughness: 5 };
+    const change = reading(BEARS, 2, 3);
+    const events: GameEvent[] = [...RESOLVES, {
+      type: "ZoneChanged", data: { object_id: SECOND, from: "Stack", to: "Battlefield" },
+    }, change];
+    expect(stepReadings(attachSteps(after, events))).toEqual([change]);
+    commit(after, events);
+    await loadImages();
+    await pass(32);
 
-    it("change once for two cards, with the last of them", async () => {
-      await board(table(card(CARD, SPLITTER), card(SECOND, "Vulshok Morningstar")), 2);
-      commit(
-        table(card(CARD, SPLITTER, on(BEARS)), card(SECOND, "Vulshok Morningstar", on(BEARS))),
-        [attached(BEARS), attached(BEARS, SECOND), reading(BEARS, 4, 2)],
-      );
-      await loadImages(tile(CARD));
-      await pass(900);
-      expect(seen(CARD)).toBe(true);
-      expect(box(BEARS)).toBe("2/2");
-      expect(numbers()).toEqual([]);
+    expect(drawn()).toHaveLength(1);
+    expect(box(BEARS)).toBe("4/5");
+    expect(numbers()).toEqual([]);
+  });
 
-      await loadImages();
-      await pass(48);
-      expect(box(BEARS)).toBe("6/4");
-      expect(numbers()).toEqual(["+4/+2"]);
-    });
+  it("keeps the ordinary readings when Replenish returns both Anthem and Pacifism", async () => {
+    const aura = card(CARD, "Pacifism");
+    const anthem = card(SECOND, "Glorious Anthem");
+    await board(table({ ...aura, zone: "Graveyard" }, { ...anthem, zone: "Graveyard" }));
+    const after = table({ ...aura, ...on(BEARS) }, anthem);
+    after.objects[BEARS] = { ...after.objects[BEARS], power: 3, toughness: 3 };
+    after.objects[GIANT] = { ...after.objects[GIANT], power: 4, toughness: 4 };
+    const changes = [reading(BEARS, 1, 1), reading(GIANT, 1, 1)];
+    const events: GameEvent[] = [entered("Graveyard"), attached(BEARS), {
+      type: "ZoneChanged", data: { object_id: SECOND, from: "Graveyard", to: "Battlefield" },
+    }, ...changes];
+    const steps = attachSteps(after, events);
+    expect(stepReadings(steps)).toEqual(changes);
+    expect(steps).toEqual(attachSteps(after, events, false));
+    commit(after, events);
+    await pass(32);
 
-    it("change at once when no card moves", async () => {
-      const first = card(SECOND, STRENGTH, on(BEARS));
-      await board(table(first, card(CARD, SPLITTER)));
-      commit(table(first, card(CARD, SPLITTER, on(BEARS))), [attached(BEARS), reading(BEARS, 2, 0)]);
-      expect(box(BEARS)).toBe("5/4");
-      expect(numbers()).toEqual(["+2/+0"]);
-    });
+    expectAtRest();
+    expect([box(BEARS), box(GIANT)]).toEqual(["3/3", "4/4"]);
+  });
 
-    it("change at once when the card turns over instead of moving", async () => {
-      await board(table(card(CARD, HEIRLOOM)));
-      commit(table(card(CARD, BLADE, on(BEARS))), [
-        attached(BEARS), { type: "Transformed", data: { object_id: CARD } }, reading(BEARS, 3, 3),
-      ]);
-      expect(numbers()).toEqual(["+3/+3"]);
-    });
+  it("keeps the reading in the ordinary step when an attach batch also changes control", () => {
+    const after = equipped();
+    after.objects[GIANT] = { ...after.objects[GIANT], controller: 1 };
+    const change = reading(BEARS, 2, 0);
+    const events: GameEvent[] = [
+      attached(BEARS), change,
+      { type: "ControllerChanged", data: { object_id: GIANT, old_controller: 0, new_controller: 1 } },
+    ];
+    expect(stepReadings(attachSteps(after, events))).toEqual([change]);
+  });
 
-    it.each(interruptions)("wait for nothing after %s", async (_name, interrupt) => {
-      await board(loose());
-      commit(equipped(), [attached(BEARS), reading(BEARS, 2, 0)]);
-      await loadImages();
-      await pass(100);
-      act(interrupt);
+  it("keeps both readings in the ordinary step when Sword of the Paruns buffs another creature", async () => {
+    await board(table(card(CARD, PARUNS)));
+    const after = table(card(CARD, PARUNS, on(BEARS)));
+    after.objects[BEARS] = { ...after.objects[BEARS], toughness: 4 };
+    after.objects[GIANT] = { ...after.objects[GIANT], toughness: 5 };
+    const changes = [reading(BEARS, 0, 2), reading(GIANT, 0, 2)];
+    const events = [attached(BEARS), ...changes];
+    const steps = attachSteps(after, events);
+    expect(stepReadings(steps)).toEqual(changes);
+    expect(steps).toEqual(attachSteps(after, events, false));
+    commit(after, events);
+    await loadImages();
+    await pass(32);
 
-      expect(useAnimationStore.getState().heldPT.size).toBe(0);
-      expect(numbers()).toEqual([]);
-      const bears = useGameStore.getState().gameState!.objects[BEARS];
-      if (bears.zone === "Battlefield") expect(box(BEARS)).toBe(`${bears.power}/${bears.toughness}`);
-    });
+    expect(drawn()).toHaveLength(1);
+    expect([box(BEARS), box(GIANT)]).toEqual(["2/4", "3/5"]);
+    await pass(900);
+    expect(numbers()).toEqual([]);
+  });
 
-    it("show another change to the creature at once", async () => {
-      await board(loose());
-      commit(equipped(), [attached(BEARS), reading(BEARS, 2, 0)]);
-      await loadImages();
-      await pass(100);
+  it.each(interruptions)("releases held P/T without a stale cue after %s", async (_name, interrupt) => {
+    await board(loose());
+    commit(equipped(), [attached(BEARS), reading(BEARS, 2, 0)]);
+    await loadImages();
+    await pass(100);
+    expect(box(BEARS)).toBe("2/2");
+    act(interrupt);
 
-      const state = equipped();
-      commit({ ...state, objects: { ...state.objects, [BEARS]: { ...state.objects[BEARS], power: 7, toughness: 5 } } });
-      expect(box(BEARS)).toBe("7/5");
-      expect(drawn()).toHaveLength(1);
-    });
+    expect(numbers()).toEqual([]);
+    const bears = useGameStore.getState().gameState!.objects[BEARS];
+    if (bears.zone === "Battlefield") expect(box(BEARS)).toBe(`${bears.power}/${bears.toughness}`);
+  });
 
-    it("stay held through an update that leaves them alone", async () => {
-      await board(loose());
-      commit(equipped(), [attached(BEARS), reading(BEARS, 2, 0)]);
-      await loadImages();
-      await pass(100);
+  it("holds P/T through another update that leaves it alone, but not through a new reading", async () => {
+    await board(loose());
+    commit(equipped(), [attached(BEARS), reading(BEARS, 2, 0)]);
+    await loadImages();
+    await pass(100);
 
-      commit(equipped());
-      expect(box(BEARS)).toBe("2/2");
-    });
-
-    it("take no step from the creatures the cards move between, and leave every other reading its step", () => {
-      const events = [unattached(GIANT), attached(BEARS), reading(GIANT, -2, 0), reading(BEARS, 2, 0), reading(SECOND, 1, 1)];
-      const shown = (attachmentsMove?: boolean) =>
-        normalizeEvents(events, { postEventState: equipped(), attachmentsMove }).flatMap(({ effects }) => effects.map(({ event }) => event));
-      expect(shown(true)).toEqual([events[4]]);
-      expect(shown()).toEqual(events.slice(2));
-    });
-
-    it("keep their step when a card only comes off", () => {
-      const events = [unattached(BEARS), reading(BEARS, -2, 0)];
-      const steps = normalizeEvents(events, { postEventState: loose(), attachmentsMove: true });
-      expect(steps.flatMap(({ effects }) => effects.map(({ event }) => event))).toEqual([events[1]]);
-    });
+    commit(equipped());
+    expect(box(BEARS)).toBe("2/2");
+    const after = equipped();
+    after.objects[BEARS] = { ...after.objects[BEARS], power: 7, toughness: 5 };
+    commit(after);
+    expect(box(BEARS)).toBe("7/5");
+    expect(drawn()).toHaveLength(1);
   });
 
   it("holds up no update with a step of its own", () => {

@@ -1,4 +1,4 @@
-import type { GameEvent, GameState, ReportedLife } from "../adapter/types";
+import type { GameEvent, GameState, ReportedLife, ViewerInteraction } from "../adapter/types";
 import type { AnimationEvent, AnimationStep, CardAnimationStyle, PacingCategory, StepEffect } from "./types";
 import {
   cardDrawFlight, drawOwner, isCardDrawMove, isDrawEffect, planCardDrawSlots, withCountedDrawMoves,
@@ -150,6 +150,7 @@ interface NormalizeEventsOptions {
   /** Attachments move once the update commits (AttachLayer), which then shows
    *  what they do to their creatures' power and toughness: no step does. */
   attachmentsMove?: boolean;
+  viewerInteraction?: ViewerInteraction | null;
 }
 
 type AnnouncementState = Pick<GameState, "stack" | "has_pending_cast"> & Partial<Pick<GameState, "derived">>;
@@ -1285,9 +1286,13 @@ export function normalizeEvents(
   const skipIndices = meldPresentedZoneChanges(events, refuted);
   for (const index of [...forged, ...refuted]) skipIndices.add(index);
   const announcements = pausedSpellAnnouncements(events, options?.announcementState);
-  if (after && options?.attachmentsMove) {
-    const shownLater = new Set<GameEvent>([...attachReadings(events, after).values()].flat());
-    events.forEach((event, index) => { if (shownLater.has(event)) skipIndices.add(index); });
+  const attachment = after && options?.attachmentsMove ? attachReadings(reported, after, options.viewerInteraction) : null;
+  if (attachment) {
+    events.forEach((event, index) => {
+      if (event.type === "PowerToughnessChanged" && attachment.byHost.get(event.data.object_id)?.includes(event)) {
+        skipIndices.add(index);
+      }
+    });
   }
   const targetsIllegalReports: TargetsIllegalReport[] = [];
   for (const replacement of aggregateReplacements) {
