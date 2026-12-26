@@ -38,7 +38,8 @@ created card definitions.
   `#[serde(from)]` deserialize mirror of `AbilityTargeter`) reads it with
   `stack_entry: None`. Restore then names the entry where the saved stack
   establishes it, and refuses the save when a trigger that counters "that spell
-  or ability" (ward) is left without one
+  or ability" (ward) is left without one, for example because another ability of
+  the same source may have targeted and left the stack
   (`GameState::restore_or_refuse_legacy_targeting_events`). The same step
   handles the older events that carry no targeter at all.
 - **Added in:** 0.150.0.

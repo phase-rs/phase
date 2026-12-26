@@ -1653,25 +1653,30 @@ struct BallistaBoard {
     ballista: ObjectId,
     warded: ObjectId,
     spellskite: ObjectId,
+    stifle: ObjectId,
 }
 
 const P2: PlayerId = PlayerId(2);
 
-/// Three players: P0's Walking Ballista with three +1/+1 counters, P1's Adrix
-/// and Nev, P2's Spellskite.
+/// Three players: P0's Walking Ballista with three +1/+1 counters, Stifle in
+/// hand and the mana for it and for one ward cost, P1's Adrix and Nev, P2's
+/// Spellskite.
 fn ballista_board() -> BallistaBoard {
     let db = shared_card_db().expect("integration card fixture");
     let mut sc = GameScenario::new_n_player(3, 7);
     sc.at_phase(Phase::PreCombatMain);
     let ballista = sc.add_real_card(P0, "Walking Ballista", Zone::Battlefield, db);
     sc.with_counter(ballista, CounterType::Plus1Plus1, 3);
+    let stifle = sc.add_real_card(P0, "Stifle", Zone::Hand, db);
     let warded = warded(&mut sc);
     let spellskite = sc.add_real_card(P2, "Spellskite", Zone::Battlefield, db);
+    sc.with_mana_pool(P0, pool(&[(2, ManaType::Colorless), (1, ManaType::Blue)]));
     BallistaBoard {
         runner: build(sc),
         ballista,
         warded,
         spellskite,
+        stifle,
     }
 }
 
@@ -2027,25 +2032,120 @@ fn an_older_save_with_two_activations_of_one_source_is_refused() {
 /// own activation has left the stack.
 #[test]
 fn an_older_save_does_not_bind_ward_to_a_later_activation() {
-    let db = shared_card_db().expect("integration card fixture");
-    let mut sc = scenario();
-    let ballista = sc.add_real_card(P0, "Walking Ballista", Zone::Battlefield, db);
-    sc.with_counter(ballista, CounterType::Plus1Plus1, 3);
-    let stifle = sc.add_real_card(P0, "Stifle", Zone::Hand, db);
-    let warded = warded(&mut sc);
-    sc.with_mana_pool(P0, mana(1, ManaType::Blue));
-    let mut board = BallistaBoard {
-        runner: build(sc),
-        ballista,
-        warded,
-        spellskite: ballista,
-    };
+    let mut board = ballista_board();
     let first = shoot(&mut board);
     let _second = shoot(&mut board);
-    board.runner.cast(stifle).target_object(first).commit();
+    board
+        .runner
+        .cast(board.stifle)
+        .target_object(first)
+        .commit();
     resolve_top_entry(&mut board.runner);
     assert!(!on_stack(&board.runner, first));
     assert_refused_as_unnamed(restore_aged(&board.runner, LegacyTargeter::Absent));
+}
+
+/// `save` as a version that did not record departed abilities (before 0.134.0)
+/// would have written it.
+fn without_departure_records(mut save: serde_json::Value) -> serde_json::Value {
+    let state = save["state"].as_object_mut().expect("a saved state");
+    state.remove("departed_activated_abilities");
+    state.remove("departed_triggered_abilities");
+    save
+}
+
+/// A save the released v0.149.0 engine wrote with one activation of Walking
+/// Ballista and its ward trigger: only that activation can have targeted.
+/// Provenance: `ballista_ward_v0_149.provenance`.
+#[test]
+fn the_released_v0_149_save_with_one_activation_counters_it() {
+    const SAVE: &str = include_str!("../fixtures/ballista_ward_once_v0_149.json");
+    let state = serde_json::from_str::<PersistedGameState>(SAVE)
+        .expect("the save decodes")
+        .into_game_state()
+        .expect("the save restores");
+    let mut runner = GameRunner::from_state(state);
+    let activation = runner.state().stack[0].id;
+    let trace = decline_ward(&mut runner, P0);
+    assert!(!on_stack(&runner, activation));
+    assert_eq!(trace.countered(), vec![activation]);
+}
+
+/// A save the released v0.149.0 engine wrote. P0 paid ward for one activation of
+/// Walking Ballista, which is still on the stack. A second activation targeted
+/// too, was redirected to Spellskite and was countered, and its ward trigger is
+/// waiting. The save must not hand that trigger the activation P0 paid for,
+/// whether or not it records the second one's departure.
+/// Provenance: `ballista_ward_v0_149.provenance`.
+#[test]
+fn the_released_v0_149_save_does_not_bind_ward_to_the_activation_already_paid_for() {
+    const SAVE: &str = include_str!("../fixtures/ballista_ward_redirected_v0_149.json");
+    let save: serde_json::Value = serde_json::from_str(SAVE).expect("JSON");
+    let spellskite = 3;
+    let departed = &save["state"]["departed_activated_abilities"]["7"]["kind"]["data"]["ability"];
+    assert_eq!(
+        departed["targets"],
+        serde_json::json!([{ "Object": spellskite }]),
+        "the departed activation no longer declares the warded permanent"
+    );
+    for save in [save.clone(), without_departure_records(save)] {
+        let restored = serde_json::from_value::<PersistedGameState>(save)
+            .expect("the save decodes")
+            .into_game_state()
+            .map(GameRunner::from_state);
+        assert_refused_as_unnamed(restored);
+    }
+}
+
+/// The same position in three players, saved with ward waiting on the stack and
+/// again with ward resolving and its payment being asked.
+#[test]
+fn an_older_save_does_not_bind_ward_to_an_earlier_activation() {
+    let mut board = ballista_board();
+    let first = shoot(&mut board);
+    let mut trace = Trace::default();
+    for _ in 0..3 {
+        pass(&mut board.runner, &mut trace);
+    }
+    board
+        .runner
+        .act(GameAction::PayUnlessCost { pay: true })
+        .expect("P0 pays the first ward cost");
+    assert!(on_stack(&board.runner, first));
+
+    let second = shoot(&mut board);
+    redirect_to_spellskite(&mut board.runner, board.spellskite, second);
+    for _ in 0..3 {
+        if board.runner.state().waiting_for == (WaitingFor::Priority { player: P0 }) {
+            break;
+        }
+        pass(&mut board.runner, &mut trace);
+    }
+    board
+        .runner
+        .cast(board.stifle)
+        .target_object(second)
+        .commit();
+    resolve_top_entry(&mut board.runner);
+    assert!(!on_stack(&board.runner, second));
+    for shape in [LegacyTargeter::Absent, LegacyTargeter::Kind] {
+        assert_refused_as_unnamed(restore_aged(&board.runner, shape));
+    }
+
+    for _ in 0..3 {
+        pass(&mut board.runner, &mut trace);
+    }
+    assert!(matches!(
+        board.runner.state().waiting_for,
+        WaitingFor::UnlessPayment { player: P0, .. }
+    ));
+    for shape in [LegacyTargeter::Absent, LegacyTargeter::Kind] {
+        assert_refused_as_unnamed(restore_aged(&board.runner, shape));
+    }
+
+    // The current save names the second activation, so the first one stays.
+    settle(&mut board.runner, &mut trace);
+    assert!(on_stack(&board.runner, first));
 }
 
 /// The ability is placed after the restore, which is when its entry is named.

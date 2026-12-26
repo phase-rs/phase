@@ -27939,6 +27939,21 @@ impl GameState {
         })
     }
 
+    /// Whether an object id minted after `id` names neither an object nor a stack
+    /// entry any more, as an ability's does once it has left the stack.
+    fn has_lost_an_id_minted_after(&self, id: ObjectId) -> bool {
+        (id.0.saturating_add(1)..self.next_object_id)
+            .map(ObjectId)
+            .any(|later| {
+                !self.objects.contains_key(&later)
+                    && !self
+                        .stack
+                        .iter()
+                        .chain(&self.resolving_stack_entry)
+                        .any(|entry| entry.id == later)
+            })
+    }
+
     /// What the saved stack says about the entry that targeted, for a
     /// `BecomesTarget` event that does not name it. See
     /// [`Self::restore_or_refuse_legacy_targeting_events`].
@@ -27990,16 +28005,29 @@ impl GameState {
             (Some(only), None) => only,
             (Some(_), Some(_)) => return LegacyTargetingEntry::Ambiguous,
         };
-        // CR 603.3: a trigger is put on the stack above what caused it, so an
-        // entry above the trigger is a later one, and two triggers of one
-        // permanent can stand for two abilities, one of which has left.
-        let mut readers = Vec::new();
+        // Any other origin has left the stack. A recorded departure counts
+        // whatever it declares, because its target can have changed since it
+        // targeted (CR 115.7a). Versions before 0.134.0 did not record every
+        // departure, but each ability entry has an id of its own, so an origin
+        // placed after `entry` left an id that nothing in the save holds. So
+        // did one placed before it: `entry` set off a ward trigger too, which
+        // has either left the stack or is another reader below.
+        // A spell keeps its card's id, which says nothing about when it was
+        // cast. It needs no such check: the one printed spell with both a target
+        // and a targeting cast trigger, Supernatural Rescue, targets its
+        // caster's own creature, so it does not declare an opponent's.
         let mut contradicted = !declared(entry).contains(target)
             || self
                 .departed_activated_abilities
                 .values()
                 .chain(self.departed_triggered_abilities.values())
-                .any(|departed| is_candidate(departed) && declared(departed).contains(target));
+                .any(is_candidate)
+            || (!matches!(entry.kind, StackEntryKind::Spell { .. })
+                && self.has_lost_an_id_minted_after(entry.id));
+        // CR 603.3: a trigger is put on the stack above what caused it, so an
+        // entry above the trigger is a later one, and two triggers of one
+        // permanent can stand for two abilities, one of which has left.
+        let mut readers = Vec::new();
         for (index, reader) in self
             .stack
             .iter()
@@ -44751,7 +44779,8 @@ enum LegacyTargetingEntry {
     /// event's `source_id` is that spell, or the entry has left the stack.
     AsRecorded,
     Ability(AbilityTargeter),
-    /// More than one entry fits, or the one that fits may be a later one.
+    /// More than one entry fits, or the one that fits may not be the one that
+    /// targeted.
     Ambiguous,
 }
 
