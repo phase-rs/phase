@@ -55,7 +55,9 @@ fn wrenn_ultimate_emits_one_emblem_created() {
 
     let events =
         serde_json::to_value(outcome.events()).expect("transition events serialize to JSON");
-    let events = events.as_array().expect("transition events are a JSON array");
+    let events = events
+        .as_array()
+        .expect("transition events are a JSON array");
     assert_eq!(
         events
             .iter()
