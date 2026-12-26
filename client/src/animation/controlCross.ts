@@ -22,12 +22,14 @@ export const STILL_ATTRIBUTE = "data-control-still";
 const STAYS = "[data-permanent-count], [data-pile-ring], [data-attack-arrow], [data-tap-flash]";
 // The board normally supplies these above the card. The face, keyword
 // strip and status lane carry their own containers and selector context.
+// Both the board and flight inherit the document's unitless line-height.
+// Copying its resolved pixel value would fix it across descendant font sizes.
 const BOARD_PAINT = [
   "--card-w", "--card-h", "--art-crop-w", "--art-crop-h", "--card-radius",
   "--screen-scale", "--card-size-scale", "--deco-scale", "--seat-zoom", "--row-zoom", "--paint-row-zoom",
   "--count-clearance", "--count-card-block-clearance", "--count-tilt-sin",
   "--permanent-count-face-h", "--permanent-count-sword-left",
-  "color", "font-family", "font-size", "font-weight", "font-style", "font-stretch", "line-height",
+  "color", "font-family", "font-size", "font-weight", "font-style", "font-stretch",
   "letter-spacing", "text-align", "text-transform", "direction",
 ];
 // These data attributes select paint rules inside the clone. Leave live

@@ -224,6 +224,27 @@ describe("ControlCrossLayer", () => {
     }
   });
 
+  it("lets the flying counter badge inherit unitless line-height", () => {
+    const { getByTestId } = render(
+      <div style={{ fontSize: "16px", lineHeight: 1.5 }}>
+        <div data-testid="source">
+          <span style={{ fontSize: "10px" }}>+1/+1 x2</span>
+        </div>
+      </div>,
+    );
+    // Simulate the browser's resolved line-height at the tile. jsdom has no layout.
+    const computed = document.createElement("div").style;
+    computed.fontSize = "16px";
+    computed.lineHeight = "24px";
+    vi.spyOn(window, "getComputedStyle").mockReturnValueOnce(computed);
+
+    const { element } = pictureOf(readPicture(getByTestId("source"), 1));
+
+    expect(element.style.lineHeight).toBe("");
+    expect(element.style.fontSize).toBe("16px");
+    expect(element.querySelector("span")?.style.fontSize).toBe("10px");
+  });
+
   it.each([false, true])("only clones the landing when its face has changed (%s)", (newFace) => {
     show(board(card(1, 0)));
     const clone = vi.spyOn(Node.prototype, "cloneNode");

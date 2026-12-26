@@ -122,3 +122,65 @@ test("a press just after take-off keeps the landing tile under the pointer until
   await expect(tile.locator("[data-card-affordance-highlight]")).toHaveClass(/ring-white/);
   await page.clock.resume();
 });
+
+test("the full-card counter badge keeps its height at takeoff", async ({ page }) => {
+  const stateWithCounters = (treasonResolved: boolean) => {
+    const state = boardState(treasonResolved);
+    // Player 1 chose Khans for Citadel Siege, which put two +1/+1 counters on the Bears at their last combat.
+    return {
+      ...state,
+      turn_number: 6,
+      objects: {
+        ...state.objects,
+        [CARD]: { ...state.objects[CARD], counters: { P1P1: 2 }, power: 4, toughness: 4 },
+      },
+      derived: { counter_display: { [CARD]: { pills: [{ counter: "P1P1", count: 2 }] } } },
+    };
+  };
+
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.clock.install();
+  const { deliver } = await openOnlineFixture(page, stateWithCounters(false), {
+    database,
+    playerCount: 2,
+    yourPlayer: 0,
+    preferences: {
+      animationSpeedMultiplier: 2,
+      pacingMultipliers: { effects: 2, combat: 1, banners: 1 },
+      battlefieldCardDisplay: "full_card",
+    },
+  });
+
+  const liveTile = `[data-permanent-card="${CARD}"]:not([data-seat-hold] *)`;
+  const badgeText = /\+1\/\+1 x2/;
+  const sourceBadge = page.getByTestId("player-area-1").locator(liveTile)
+    .locator("span.bg-green-600").filter({ hasText: badgeText });
+  await expect(sourceBadge).toBeVisible({ timeout: 30_000 });
+  await page.evaluate(async () => { await document.fonts.ready; });
+  await pauseClock(page);
+  const boardHeight = await sourceBadge.evaluate((badge) => badge.getBoundingClientRect().height);
+  expect(boardHeight).toBeGreaterThan(0);
+
+  // Keep the source picture in the first flight frame even if the landing tile is ready to paint.
+  const deferLandingPicture = await page.addStyleTag({
+    content: `[data-testid="player-area-0"] ${liveTile} { opacity: 0 !important; }`,
+  });
+  try {
+    deliver(stateWithCounters(true), [
+      { type: "ControllerChanged", data: { object_id: CARD, old_controller: 1, new_controller: 0 } },
+    ]);
+    const picture = page.locator(`[data-control-cross="${CARD}"] [data-control-picture]`);
+    await expect.poll(async () => {
+      await page.clock.runFor(16);
+      return await picture.count();
+    }, { intervals: [20], timeout: 15_000 }).toBe(1);
+
+    const flightBadge = picture.locator("span.bg-green-600").filter({ hasText: badgeText });
+    const flightHeight = await flightBadge.evaluate((badge) => badge.getBoundingClientRect().height);
+    expect(Math.abs(flightHeight - boardHeight), `board ${boardHeight}px, flight ${flightHeight}px`).toBeLessThanOrEqual(1);
+  } finally {
+    await deferLandingPicture.evaluate((style) => style.parentNode?.removeChild(style));
+    await page.clock.resume();
+  }
+});
