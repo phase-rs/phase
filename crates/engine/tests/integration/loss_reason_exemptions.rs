@@ -17,7 +17,9 @@ use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::events::{GameEvent, LossReason};
 use engine::types::format::FormatConfig;
-use engine::types::game_state::{AutoPassRequest, DistributionScope, WaitingFor};
+use engine::types::game_state::{
+    AutoPassRequest, DistributionScope, LoopDetectionMode, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -541,6 +543,7 @@ fn transcendence_with_platinum_angel_never_loses() {
 #[test]
 fn transcendence_with_platinum_angel_is_a_draw() {
     let mut runner = transcendence_and_angel();
+    runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
     let mut events = resolve_one(&mut runner);
     events.extend(resolve_one(&mut runner));
     for _ in 0..60 {
