@@ -5995,9 +5995,25 @@ fn auto_advance_once(state: &mut GameState, events: &mut Vec<GameEvent>) -> Auto
             // CR 508.1: Active player declares attackers as a turn-based action.
             // Built from the single engine constraints authority (per-attacker
             // legal map + aggregate compat + display badges).
-            return AutoAdvanceStep::waiting(super::combat::build_declare_attackers_waiting_for(
-                state,
-            ));
+            // CR 805.10b: a new combat's declaration starts unstaged — shares
+            // never leak across combats. The clear runs ONLY on fresh step
+            // entry: this arm re-runs while the prompt is live (the loop
+            // re-enters every phase arm until it parks), and clearing there
+            // would wipe staged shares mid-declaration. On re-entry the
+            // prompt rebuilds for the next unstaged declarer from the ledger,
+            // exactly like the DeclareBlockers arm below.
+            if !matches!(
+                state.waiting_for,
+                crate::types::game_state::WaitingFor::DeclareAttackers { .. }
+            ) {
+                state.staged_attack_declarations.clear();
+                state.cached_attack_target_support = None;
+            }
+            let declarer = super::combat::next_attacking_player_to_declare_attackers(state)
+                .unwrap_or(state.active_player);
+            return AutoAdvanceStep::waiting(
+                super::combat::build_declare_attackers_waiting_for_cached(state, declarer),
+            );
         }
         Phase::DeclareBlockers => {
             // CR 509.1: Defending player declares blockers as a turn-based action.

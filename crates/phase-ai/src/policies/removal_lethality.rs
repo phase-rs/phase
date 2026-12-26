@@ -49,11 +49,13 @@ use engine::game::filter::{matches_target_filter, FilterContext};
 use engine::game::game_object::GameObject;
 use engine::game::object_reads::Reader;
 use engine::game::players::is_opponent;
-use engine::game::quantity::{resolve_quantity, resolve_quantity_with_targets_slice};
+use engine::game::quantity::{
+    resolve_quantity, resolve_quantity_with_targets, resolve_quantity_with_targets_slice,
+};
 use engine::game::targeting::find_legal_targets;
 use engine::types::ability::{
-    ControllerRef, DamageSource, Effect, QuantityExpr, TargetFilter, TargetRef, TypeFilter,
-    TypedFilter,
+    ControllerRef, DamageSource, Effect, QuantityExpr, ResolvedAbility, TargetFilter, TargetRef,
+    TypeFilter, TypedFilter,
 };
 use engine::types::card_type::CoreType;
 use engine::types::game_state::{DistributionUnit, WaitingFor};
@@ -224,6 +226,20 @@ pub(crate) enum PendingDamage<T = DamageOutcome> {
     Dealt(T),
 }
 
+/// CR 107.3a + CR 601.2b: the ability whose targets are being chosen. Its X is
+/// already announced, and only the ability itself carries it.
+fn announced_ability<'a>(ctx: &PolicyContext<'a>) -> Option<&'a ResolvedAbility> {
+    match &ctx.decision.waiting_for {
+        WaitingFor::TargetSelection { pending_cast, .. } => Some(&pending_cast.ability),
+        WaitingFor::TriggerTargetSelection { .. } => ctx
+            .state
+            .pending_trigger
+            .as_ref()
+            .map(|trigger| trigger.ability.as_ref()),
+        _ => None,
+    }
+}
+
 /// CR 120.3: resolve one `DealDamage` effect's amount against live game state.
 ///
 /// CR 120.3 + CR 208.1 + CR 601.2c: for a `DamageSource::Target` effect whose
@@ -231,7 +247,8 @@ pub(crate) enum PendingDamage<T = DamageOutcome> {
 /// power — the same bound source object the caller resolved.
 /// `resolve_quantity_with_targets_slice` resolves `QuantityRef::Power { scope:
 /// Target }` against the first entry of the passed slice, which is the declared
-/// source already bound in `selection.selected_slots[0]`. All other sources
+/// source already bound in `selection.selected_slots[0]`. An amount that reads X
+/// resolves against the [`announced_ability`] that carries it. All other sources
 /// resolve the amount against the source object (CR 120.3 default) or a fixed
 /// value.
 ///
@@ -252,6 +269,8 @@ fn resolve_damage_amount(
             source_id,
             &bound_target_slice(ctx),
         )
+    } else if let Some(ability) = announced_ability(ctx).filter(|_| amount.contains_x()) {
+        resolve_quantity_with_targets(ctx.state, amount, ability)
     } else {
         resolve_quantity(ctx.state, amount, ctx.ai_player, source_id)
     };
