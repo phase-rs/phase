@@ -449,62 +449,6 @@ export const buildPendingCast = (
   return { ...pendingCastFactory.build(), ...overrides };
 };
 
-type ModeChoiceWaitingFor = Extract<WaitingFor, { type: "ModeChoice" }>;
-class ModeChoiceWaitingForFactory extends PlayerWaitingForFactory<ModeChoiceWaitingFor> {
-  withModes(...mode_descriptions: string[]) {
-    return this.withData({
-      modal: {
-        min_choices: 1,
-        max_choices: 1,
-        mode_count: mode_descriptions.length,
-        mode_descriptions,
-        allow_repeat_modes: false,
-      },
-    });
-  }
-}
-export const modeChoiceWaitingForFactory = ModeChoiceWaitingForFactory.define((): ModeChoiceWaitingFor => ({
-  type: "ModeChoice",
-  data: {
-    player: 0,
-    pending_cast: buildPendingCast(),
-    modal: { min_choices: 1, max_choices: 1, mode_count: 1, mode_descriptions: ["Draw a card."], allow_repeat_modes: false },
-  },
-}));
-
-type MulliganDecisionWaitingFor = Extract<WaitingFor, { type: "MulliganDecision" }>;
-class MulliganDecisionWaitingForFactory extends WaitingForFactory<MulliganDecisionWaitingFor> {
-  withPendingPlayers(...players: PlayerId[]) {
-    return this.withData({
-      pending: players.map((player) => ({ player, mulligan_count: 0, phase: { type: "Declare" } })),
-    });
-  }
-}
-export const mulliganDecisionWaitingForFactory = MulliganDecisionWaitingForFactory.define((): MulliganDecisionWaitingFor => ({
-  type: "MulliganDecision",
-  data: { pending: [], free_first_mulligan: false },
-}));
-
-type PhysicalContestWaitingFor = Extract<WaitingFor, { type: "PhysicalContest" }>;
-class PhysicalContestWaitingForFactory extends WaitingForFactory<PhysicalContestWaitingFor> {}
-export const physicalContestWaitingForFactory = PhysicalContestWaitingForFactory.define((): PhysicalContestWaitingFor => ({
-  type: "PhysicalContest",
-  data: {
-    source_id: 1,
-    contest: {
-      id: 1,
-      kind: "Staring",
-      phase: "Pending",
-      config: { countdown_ms: 3000, inactivity_timeout_ms: 1000, reconnect_grace_ms: 5000, settle_window_ms: 100, max_active_ms: 60000 },
-      contestants: [
-        { player: 0, clicks: 0, last_activity_ms: 0, connection: "Connected" },
-        { player: 1, clicks: 0, last_activity_ms: 0, connection: "Connected" },
-      ],
-      clock_ms: 0,
-    },
-  },
-}));
-
 export const targetSelectionSlotFactory = Factory.define<TargetSelectionSlot>(() => ({
   legal_targets: [],
   optional: false,
@@ -1004,18 +948,6 @@ const eachPlayerCopyChosenWaitingForFactory = EachPlayerCopyChosenWaitingForFact
  * Use one variant method per chain.
  */
 export class WaitingForVariantFactory extends Factory<WaitingFor, WaitingForTransient> {
-  modeChoice(data: Partial<ModeChoiceWaitingFor["data"]> = {}) {
-    return this.variant(modeChoiceWaitingForFactory.withData(data).build());
-  }
-
-  mulliganDecision(...players: PlayerId[]) {
-    return this.variant(mulliganDecisionWaitingForFactory.withPendingPlayers(...players).build());
-  }
-
-  physicalContest(data: Partial<PhysicalContestWaitingFor["data"]> = {}) {
-    return this.variant(physicalContestWaitingForFactory.withData(data).build());
-  }
-
   priority(player: PlayerId = 0) {
     return this.variant(priorityWaitingForFactory.forPlayer(player).build());
   }
@@ -1371,18 +1303,6 @@ export class GameStateFactory extends Factory<GameState> {
   }
 
   // --- WaitingFor variants (each replaces `waiting_for` exactly) ---
-  modeChoice(data: Partial<ModeChoiceWaitingFor["data"]> = {}) {
-    return this.waitingFor(waitingForFactory.modeChoice(data).build());
-  }
-
-  mulliganDecision(...players: PlayerId[]) {
-    return this.waitingFor(waitingForFactory.mulliganDecision(...players).build());
-  }
-
-  physicalContest(data: Partial<PhysicalContestWaitingFor["data"]> = {}) {
-    return this.waitingFor(waitingForFactory.physicalContest(data).build());
-  }
-
   priority(player: PlayerId = 0) {
     return this.waitingFor(waitingForFactory.priority(player).build());
   }

@@ -81,6 +81,27 @@ describe("useLoopRecordingKey", () => {
     await waitFor(() => expect(keySends()).toEqual(["Held", "Released", "Held", "Released"]));
   });
 
+  it("reports Control edges while the log search has focus", async () => {
+    engineTakesSends();
+    useGameStore.setState({ gameState: engineState("Tournament") });
+    renderHook(() => useLoopRecordingKey());
+
+    const log = document.createElement("aside");
+    log.dataset.gameLogPanel = "";
+    const search = document.createElement("input");
+    log.append(search);
+    document.body.append(log);
+    try {
+      search.focus();
+      for (const type of ["keydown", "keyup"] as const) {
+        act(() => search.dispatchEvent(new KeyboardEvent(type, { key: "Control", bubbles: true })));
+      }
+      await waitFor(() => expect(keySends()).toEqual(["Held", "Released"]));
+    } finally {
+      log.remove();
+    }
+  });
+
   it("sends the engine's key shape: an all-turns hold, then a release", async () => {
     engineTakesSends();
     useGameStore.setState({ gameState: engineState("Tournament") });

@@ -532,6 +532,7 @@ export function GameLogPanel() {
                     {shownRows.map((row) => row.type === "entry" ? (
                       <LogEntry
                         key={row.key}
+                        rowSeq={row.key}
                         count={row.count}
                         entry={row.entry}
                         newest={row.entry.seq === newestSeq}

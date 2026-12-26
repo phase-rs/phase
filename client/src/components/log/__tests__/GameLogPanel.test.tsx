@@ -108,6 +108,7 @@ describe("GameLogPanel", () => {
       flexEditMode: false,
       inspectedObjectId: null,
       previewSticky: false,
+      altHeld: false,
     });
   });
 
@@ -691,8 +692,8 @@ describe("GameLogPanel", () => {
       ["lies face down and only the viewer may look at it", { ...BEARS, zone: "Battlefield", face_down: true, display_visible_to_viewer: true }],
       ["is in a library", { ...BEARS, name: "Hidden Card", zone: "Library" }],
       ["is a copy of another card now", { ...BEARS, name: "Serra Angel", zone: "Battlefield" }],
-    ] as const)("opens the named card when its object %s", (_, object) => {
-      openName("Grizzly Bears", object as Parameters<typeof buildGameObject>[0]);
+    ] satisfies [string, Parameters<typeof buildGameObject>[0]][])("opens the named card when its object %s", (_, object) => {
+      openName("Grizzly Bears", object);
       expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: null, inspectedCardName: "Grizzly Bears", previewSticky: true });
       const preview = document.querySelector<HTMLElement>("[data-card-preview]")!;
       expect(within(preview).getByRole("img", { name: "Grizzly Bears" })).toBeInTheDocument();
@@ -816,9 +817,12 @@ describe("GameLogPanel", () => {
 
     const closeLog = screen.getByRole("button", { name: "Close game log" });
     act(() => closeLog.focus());
-    await user.keyboard("{Control>}{Alt}");
+    await user.keyboard("{Control>}");
+    expect(within(preview).getByRole("img", { name: "Bala Ged Recovery" })).toBeInTheDocument();
+    await user.keyboard("{/Control}{Alt}");
+    expect(within(preview).getByText("Engine Parse")).toBeInTheDocument();
+    await user.keyboard("{Alt}");
     expect(within(preview).getByRole("img", { name: land.name })).toBeInTheDocument();
-    await user.keyboard("{/Control}");
     vi.spyOn(preview, "getBoundingClientRect").mockReturnValue(new DOMRect(100, 100, 300, 420));
     const hitTest = vi.spyOn(document, "elementFromPoint").mockReturnValue(closeLog);
     await user.pointer({ keys: "[MouseLeft]", target: closeLog, coords: { clientX: 1300, clientY: 30 } });
@@ -850,6 +854,30 @@ describe("GameLogPanel", () => {
       await user.keyboard("{PageUp}");
       expect(info.scrollTop).toBe(0);
 
+      const searchButton = screen.getByRole("button", { name: "Search game log" });
+      fireEvent.click(searchButton);
+      fireEvent.change(screen.getByRole("searchbox"), { target: { value: "no matching card" } });
+      expect(link).not.toBeInTheDocument();
+      fireEvent.click(searchButton);
+      const remounted = screen.getByRole("button", { name: "Bala Ged Sanctuary" });
+      act(() => remounted.focus());
+      await user.keyboard("{PageDown}");
+      expect(info.scrollTop).toBeGreaterThan(0);
+      await user.keyboard("{PageUp}");
+      expect(info.scrollTop).toBe(0);
+
+      // Appending an identical event updates the count, not the owning card link.
+      act(() => {
+        const history = useGameStore.getState().logHistory!;
+        useGameStore.setState({ logHistory: [...history, { ...history[0]!, seq: 1 }] });
+      });
+      expect(screen.getByText("2 times")).toBeInTheDocument();
+      expect(remounted).toHaveFocus();
+      await user.keyboard("{PageDown}");
+      expect(info.scrollTop).toBeGreaterThan(0);
+      await user.keyboard("{PageUp}");
+      expect(info.scrollTop).toBe(0);
+
       const pageDoesNotReachPreview = async (target: HTMLElement) => {
         act(() => target.focus());
         await user.keyboard("{PageDown}");
@@ -860,7 +888,18 @@ describe("GameLogPanel", () => {
       fireEvent.click(screen.getByRole("button", { name: "Search game log" }));
       await pageDoesNotReachPreview(screen.getByRole("searchbox"));
       fireEvent.click(screen.getByRole("button", { name: "Log options" }));
-      await pageDoesNotReachPreview(screen.getByRole("button", { name: "Details" }));
+      const details = screen.getByRole("button", { name: "Details" });
+      await pageDoesNotReachPreview(details);
+      fireEvent.click(details);
+      const otherLink = screen.getAllByRole("button", { name: "Bala Ged Sanctuary" })[1]!;
+      await pageDoesNotReachPreview(otherLink);
+
+      // Switching to another occurrence of the same card changes ownership
+      // without remounting the preview or producing another focus event.
+      fireEvent.click(otherLink);
+      expect(screen.getByText("PgUp / PgDn")).toBeVisible();
+      await user.keyboard("{PageDown}");
+      expect(info.scrollTop).toBeGreaterThan(0);
     } finally {
       vi.unstubAllGlobals();
     }
@@ -1018,10 +1057,10 @@ describe("GameLogPanel", () => {
     }
     useUiStore.setState({ selectedCardIds: [42] });
     render(<Table />);
-    await user.click(screen.getByRole("button", { name: "Game menu", exact: true }));
-    await user.click(screen.getByRole("button", { name: "Concede", exact: true }));
+    await user.click(screen.getByRole("button", { name: "Game menu" }));
+    await user.click(screen.getByRole("button", { name: "Concede" }));
     const confirmation = screen.getByRole("alertdialog");
-    const cancelButton = within(confirmation).getByRole("button", { name: "Cancel", exact: true });
+    const cancelButton = within(confirmation).getByRole("button", { name: "Cancel" });
     await waitFor(() => expect(cancelButton).toHaveFocus());
 
     await user.keyboard(key);
@@ -1100,6 +1139,19 @@ describe("GameLogPanel", () => {
     await user.click(screen.getAllByRole("button", { name: "Clear filters" })[0]!);
     expect(screen.queryByText("Filtered")).not.toBeInTheDocument();
     expect(entriesRegion()).toHaveFocus();
+  });
+
+  it("keeps the importance hierarchy on text-only events", () => {
+    useGameStore.setState({ logHistory: [
+      entry(0, "Main event"),
+      entry(1, "Context event", {
+        presentation: { importance: "Context", tone: "Neutral", boundary: "None", visibility: "Public" },
+      }),
+    ] });
+    render(<GameLogPanel />);
+
+    expect(screen.getByText("Main event").closest("[role=listitem]")).toHaveClass("text-gray-100");
+    expect(screen.getByText("Context event").closest("[role=listitem]")).toHaveClass("text-gray-200");
   });
 
   it("lights the newest row, and not an older one that a search leaves last", async () => {

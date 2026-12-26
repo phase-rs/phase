@@ -20,7 +20,3 @@ export function isLogPreviewOwner(target: EventTarget | null, previewOwner: stri
     && keyboardTarget(target)?.closest<HTMLElement>("[data-log-preview-owner]")?.dataset.logPreviewOwner === previewOwner;
 }
 
-/** A focused log card link can still operate the preview it opened. */
-export function previewShortcutAllowed(event: KeyboardEvent, previewOwner: string | null): boolean {
-  return !readingSurfaceOwnsKeyboard(event.target) || isLogPreviewOwner(event.target, previewOwner);
-}

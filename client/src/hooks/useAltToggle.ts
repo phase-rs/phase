@@ -1,5 +1,4 @@
 import { useEffect } from "react";
-import { previewShortcutAllowed } from "./gameKeyboardBoundary.ts";
 
 import { useUiStore } from "../stores/uiStore";
 
@@ -15,7 +14,6 @@ export function useAltToggle(): void {
     function onAltToggle(e: KeyboardEvent) {
       if (e.key !== "Alt" || e.repeat) return;
       const store = useUiStore.getState();
-      if (!previewShortcutAllowed(e, store.previewOwner)) return;
       e.preventDefault();
       store.setAltHeld(!store.altHeld);
     }

@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { GameLogEntry, LogSegment } from "../../../adapter/types.ts";
+import type { GameLogEntry, LogSegment, TokenImageRef } from "../../../adapter/types.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useConnectivityStore } from "../../../stores/connectivityStore.ts";
 import { loadScryfallData } from "../../../services/scryfall.ts";
@@ -162,7 +162,7 @@ describe("log row art", () => {
   it.each([
     ["a row hidden from players", entry([card("Island")], "HiddenInformation")],
     ["a row naming no card", entry([{ type: "Text", value: "Drew a card" }])],
-  ])("draws no tile for %s", (_case, row) => {
+  ] satisfies [string, GameLogEntry][])("draws no tile for %s", (_case, row) => {
     const { container } = render(<LogEntry entry={row} />);
     expect(art(container)).toBeNull();
     expect(images).not.toHaveBeenCalled();
@@ -170,14 +170,19 @@ describe("log row art", () => {
 });
 
 describe("joined rows", () => {
-  const made = (seq: number, preset: string) => ({
+  const image: TokenImageRef = {
+    preset_id: "soldier", scryfall_id: "printing", scryfall_oracle_id: "oracle", face_name: "Soldier",
+  };
+  const made = (seq: number, token_image_ref: TokenImageRef): GameLogEntry => ({
     ...entry([card("Soldier"), { type: "Text", value: " token is created" }]),
     seq,
-    token_image_ref: { scryfall_id: "", preset_id: preset },
+    token_image_ref,
   });
 
-  it("joins tokens of one picture and keeps another picture apart", () => {
-    const runs = logRuns([made(1, "white"), made(2, "white"), made(3, "red")]);
+  it.each([
+    "preset_id", "scryfall_id", "scryfall_oracle_id", "face_name",
+  ] as const)("joins equal pictures but separates a token with a different %s", (field) => {
+    const runs = logRuns([made(1, image), made(2, { ...image }), made(3, { ...image, [field]: "different" })]);
     expect([...runs.values()]).toEqual([1, 1, 3]);
   });
 });
@@ -219,7 +224,7 @@ describe("log turn heading", () => {
   it.each([
     [0, "Ann", "Your turn Turn 4"],
     [1, "Sorin", "Sorin Turn 4"],
-  ])("says whose turn it is for player %i", (player_id, name, heading) => {
+  ] satisfies [number, string, string][])("says whose turn it is for player %i", (player_id, name, heading) => {
     render(
       <LogDividerRow
         divider={{

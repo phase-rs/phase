@@ -66,6 +66,21 @@ describe("useShiftHeld", () => {
     expect(useUiStore.getState().shiftHeld).toBe(false);
   });
 
+  it("tracks Shift while the log search has focus", () => {
+    const { getByRole } = render(
+      <aside data-game-log-panel="">
+        <ShiftRegistration enabled />
+        <input type="search" />
+      </aside>,
+    );
+    const input = getByRole("searchbox");
+    input.focus();
+    fireEvent.keyDown(input, { key: "Shift" });
+    expect(useUiStore.getState().shiftHeld).toBe(true);
+    fireEvent.keyUp(input, { key: "Shift" });
+    expect(useUiStore.getState().shiftHeld).toBe(false);
+  });
+
   it("preserves global-mode behavior when explicit enablement is omitted", () => {
     usePreferencesStore.setState({ cardPreviewMode: "shift" });
     const { unmount } = renderHook(() => useShiftHeld());

@@ -43,6 +43,32 @@ describe("ResolutionProgressOverlay", () => {
     expect(screen.getByText("Resolved 80; omitted 200")).toBeInTheDocument();
   });
 
+  it("keeps the restored resolution row's tone and category without log art or list semantics", async () => {
+    useGameStore.setState({
+      restoredStackAutomation: {
+        outcome: "progressed",
+        automatedResolutionCount: 1,
+        omittedEventCount: 0,
+        logEntries: [{
+          seq: 1, turn: 1, phase: "PreCombatMain", category: "Stack",
+          presentation: { importance: "Essential", tone: "Informational", boundary: "None", visibility: "Public" },
+          segments: [
+            { type: "CardName", value: { object_id: 7, name: "Lightning Bolt" } },
+            { type: "Text", value: " resolves" },
+          ],
+        }],
+      },
+    });
+    const { container } = render(<ResolutionProgressOverlay />);
+
+    const card = await screen.findByText("Lightning Bolt");
+    expect(card).toHaveClass("text-yellow-200");
+    expect(card.closest("[data-category=Stack]")).toHaveClass("border-l-cyan-400", "text-gray-100");
+    expect(screen.getByText("↑")).toHaveAttribute("aria-hidden", "true");
+    expect(screen.queryByRole("listitem")).not.toBeInTheDocument();
+    expect(container.querySelector("[data-log-art]")).toBeNull();
+  });
+
   it("dismisses the one-shot presentation without dispatching an engine action", async () => {
     useGameStore.setState({
       restoredStackAutomation: {

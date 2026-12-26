@@ -162,6 +162,16 @@ describe("game log presentation", () => {
     expect([...logRuns([damage(1, 10), damage(2, 11), damage(3, 11)]).values()]).toEqual([1, 2, 2]);
   });
 
+  it("keeps identical text with different presentation in separate runs", () => {
+    const standard = entry("Essential");
+    const contextual = entry("Context", { seq: 2 });
+    const negative = entry("Context", {
+      seq: 3,
+      presentation: { importance: "Context", tone: "Negative", boundary: "None", visibility: "Public" },
+    });
+    expect([...logRuns([standard, contextual, negative]).values()]).toEqual([1, 2, 3]);
+  });
+
   it("uses typed importance for text hierarchy", () => {
     expect(importanceClass("Essential")).toBe("text-gray-100");
     expect(importanceClass("Context")).toBe("text-gray-200");

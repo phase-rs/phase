@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPoi
 import { movedPastPanStart } from "../game/cardGesture/release.ts";
 import { useGameStore } from "../stores/gameStore.ts";
 import { newCardGestureHoldOwner, useUiStore } from "../stores/uiStore.ts";
-import { gameKeyboardBoundary } from "./gameKeyboardBoundary.ts";
 
 export interface AimPoint { readonly x: number; readonly y: number }
 export interface AimLine { readonly from: AimPoint; readonly to: AimPoint; readonly valid: boolean }
@@ -117,7 +116,7 @@ export function useAimDrag(options: AimOptions) {
         if (code !== claimed) return;
         if (!e.repeat) { endClaim(); return; }
       } else {
-        if (e.key !== "Escape" || gameKeyboardBoundary(e)) return;
+        if (e.key !== "Escape") return;
         claimed = code;
         window.addEventListener("keyup", keyUp, true);
         cancel();

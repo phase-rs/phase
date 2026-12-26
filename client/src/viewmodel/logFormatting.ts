@@ -4,6 +4,8 @@ import type {
   LogCategory,
   LogImportance,
   LogPresentation,
+  LogTone,
+  TokenImageRef,
 } from "../adapter/types";
 
 export type LogView = "timeline" | "details" | "diagnostics";
@@ -77,17 +79,28 @@ export function filterLogByView(
   });
 }
 
+function sameTokenImage(a?: TokenImageRef, b?: TokenImageRef): boolean {
+  return a === b || (
+    a?.preset_id === b?.preset_id
+    && a?.scryfall_id === b?.scryfall_id
+    && (a?.scryfall_oracle_id ?? null) === (b?.scryfall_oracle_id ?? null)
+    && (a?.face_name ?? null) === (b?.face_name ?? null)
+  );
+}
+
 function sameSentence(a: GameLogEntry, b: GameLogEntry): boolean {
   if (
     a.game_number !== b.game_number || a.turn !== b.turn || a.phase !== b.phase || a.category !== b.category
     || a.segments.length !== b.segments.length
-    // Two tokens can share a name and not a picture.
-    || a.token_image_ref?.preset_id !== b.token_image_ref?.preset_id
-    || logPresentation(a).boundary !== "None" || logPresentation(b).boundary !== "None"
+    || !sameTokenImage(a.token_image_ref, b.token_image_ref)
   ) {
     return false;
   }
-  return a.segments.every((segment, index) => JSON.stringify(segment) === JSON.stringify(b.segments[index]));
+  const first = logPresentation(a);
+  const second = logPresentation(b);
+  return first.boundary === "None" && second.boundary === "None"
+    && first.importance === second.importance && first.tone === second.tone && first.visibility === second.visibility
+    && a.segments.every((segment, index) => JSON.stringify(segment) === JSON.stringify(b.segments[index]));
 }
 
 /**
@@ -187,6 +200,21 @@ export function timelineRows(
 export function turnPlayer(segments: GameLogEntry["segments"]) {
   const player = segments.find((segment) => segment.type === "PlayerName");
   return player?.type === "PlayerName" ? player.value : null;
+}
+
+export function toneClass(tone: LogTone): string {
+  switch (tone) {
+    case "Positive":
+      return "border-l-emerald-400 bg-emerald-950/25";
+    case "Negative":
+      return "border-l-red-400 bg-red-950/25";
+    case "Informational":
+      return "border-l-cyan-400 bg-cyan-950/25";
+    case "Diagnostic":
+      return "border-l-fuchsia-400 bg-fuchsia-950/25";
+    case "Neutral":
+      return "border-l-gray-600 bg-gray-800/25";
+  }
 }
 
 export function importanceClass(importance: LogImportance): string {

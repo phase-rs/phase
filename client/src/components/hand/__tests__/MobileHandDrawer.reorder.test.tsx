@@ -339,18 +339,23 @@ describe("mobile hand drawer reorder", () => {
   });
 
   describe("Escape during a drag", () => {
-    function DrawerWithShortcuts() {
+    function DrawerWithShortcuts({ withLog = false }: { withLog?: boolean }) {
       useKeyboardShortcuts();
-      return <MobileHandDrawer />;
+      return (
+        <>
+          <MobileHandDrawer />
+          {withLog && <aside data-game-log-panel=""><input type="search" /></aside>}
+        </>
+      );
     }
     const escape = { key: "Escape", code: "Escape" };
 
     /** A drag over the second card with the player's Resolve All armed, which Escape on the board cancels. */
-    const startDrag = () => {
+    const startDrag = (withLog = false) => {
       useGameStore.setState((s) => ({
         gameState: { ...s.gameState!, auto_pass: { 0: { type: "UntilStackEmpty" } } } as never,
       }));
-      render(<DrawerWithShortcuts />);
+      render(<DrawerWithShortcuts withLog={withLog} />);
       vi.spyOn(document, "elementFromPoint").mockReturnValue(document.querySelector('[data-drawer-slot="9"]'));
       const handle = screen.getByRole("button", { name: "Drag First to reorder" });
       fireEvent.pointerDown(handle, contact);
@@ -379,6 +384,19 @@ describe("mobile hand drawer reorder", () => {
       fireEvent.keyUp(at, escape);
       fireEvent.keyDown(at, escape);
       expect(useUiStore.getState().mobileHandOpen).toBe(false);
+    });
+
+    it("cancels the drag before Escape can reach the focused log", () => {
+      startDrag(true);
+      const search = screen.getByRole("searchbox");
+      act(() => search.focus());
+      expect(search).toHaveFocus();
+      expect(fireEvent.keyDown(search, escape)).toBe(false);
+      fireEvent.keyUp(search, escape);
+      expect(isCardGestureHeld(useUiStore.getState())).toBe(false);
+      expect(useUiStore.getState().mobileHandOpen).toBe(true);
+      fireEvent.pointerUp(window, { ...contact, clientX: 200 });
+      expect(dispatchAction).not.toHaveBeenCalled();
     });
 
     it("keeps the first press from a menu opened during the drag", () => {

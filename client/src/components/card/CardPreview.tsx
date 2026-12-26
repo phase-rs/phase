@@ -22,7 +22,7 @@ import { ABILITY_BLOCK_REASON_KEY } from "../../viewmodel/abilityBlockReason.ts"
 import { collectObjectActions } from "../../viewmodel/cardActionChoice.ts";
 import { abilityLabel, loyaltyBadge, spellCostDisplay, stripLoyaltyCostPrefix } from "../../viewmodel/costLabel.ts";
 import { useCardImage } from "../../hooks/useCardImage.ts";
-import { isLogPreviewOwner, previewShortcutAllowed, readingSurfaceOwnsKeyboard } from "../../hooks/gameKeyboardBoundary.ts";
+import { isLogPreviewOwner, readingSurfaceOwnsKeyboard } from "../../hooks/gameKeyboardBoundary.ts";
 import type { OwnerImageFace, SourcePrinting } from "../../hooks/useCardImage.ts";
 import { useOpenedPrinting } from "../../hooks/useOpenedPrinting.ts";
 import { useIsMobile } from "../../hooks/useIsMobile.ts";
@@ -710,7 +710,7 @@ function CardPreviewInner({
     if (typeof window === "undefined") return undefined;
 
     function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === "Control" && previewShortcutAllowed(event, useUiStore.getState().previewOwner)) {
+      if (event.key === "Control") {
         setCtrlHeld(true);
       }
     }
@@ -2405,10 +2405,17 @@ function PreviewInfoScroll({ objectId, passPointer, children }: {
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
     observer?.observe(available);
     observer?.observe(content);
+    // A different log link can open the same object after it already took focus.
+    const unsubscribe = useUiStore.subscribe((state, previous) => {
+      if (state.previewOwner !== previous.previewOwner || state.inspectedObjectId !== previous.inspectedObjectId) {
+        updateKeys();
+      }
+    });
     document.addEventListener("focusin", updateKeys);
     document.addEventListener("focusout", updateKeys);
     return () => {
       observer?.disconnect();
+      unsubscribe();
       document.removeEventListener("focusin", updateKeys);
       document.removeEventListener("focusout", updateKeys);
     };
