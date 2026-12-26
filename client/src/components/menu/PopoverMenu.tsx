@@ -76,6 +76,8 @@ interface PopoverMenuProps {
   onOpenChange?: (open: boolean) => void;
   /** While true the menu closes and stays closed — e.g. its host is leaving and has gone inert. */
   dismissed?: boolean;
+  /** Close without returning focus when the anchor or the trigger scrolls out of view. */
+  dismissWhenClipped?: RefObject<HTMLElement | null>;
   /** Keep the panel mounted for the stylesheet's fade (`--menu-exit-ms`) after closing.
    *  Opt-in for the docked bar's menus; by default the panel leaves at once so no copy
    *  of its live controls stays in the page. */
@@ -106,6 +108,7 @@ export function PopoverMenu({
   renderTrigger,
   onOpenChange,
   dismissed = false,
+  dismissWhenClipped,
   fadeOnClose = false,
   returnFocus,
   children,
@@ -330,6 +333,18 @@ export function PopoverMenu({
       window.removeEventListener("scroll", position, true);
     };
   }, [open, close, focusTrigger, ownsActivationKeys, position, variant]);
+
+  useEffect(() => {
+    const anchor = dismissWhenClipped?.current;
+    const trigger = triggerRef.current;
+    if (!open || !anchor || !trigger || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => !entry.isIntersecting)) changeOpen(false);
+    });
+    observer.observe(anchor);
+    observer.observe(trigger);
+    return () => observer.disconnect();
+  }, [changeOpen, dismissWhenClipped, open]);
 
   // Observed sizes are delivered after layout settles, so an arrangement that
   // hides the trigger only in passing does not close the panel.
