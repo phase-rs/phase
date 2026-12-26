@@ -102,7 +102,6 @@ export function CastArcAnimation({
   const departureRef = useRef<HTMLDivElement>(null);
   const growRef = useRef<GrowTile | null | undefined>(undefined);
   const exhaustedFace = useRef<AnimationImageSnapshot | null>(null);
-  const growPaintedRef = useRef(false);
   const takeoff = useRef<{ at: number; landing: LandingSpec | null; differ: boolean } | null>(null);
   const isPermanentArrival = mode === "resolve-permanent";
   const rowOwnerId = board.opponentRow === true ? board.ownerId ?? board.flight?.route.ownerId : undefined;
@@ -111,7 +110,6 @@ export function CastArcAnimation({
   useLayoutEffect(() => () => {
     growRef.current?.dispose();
     growRef.current = undefined;
-    growPaintedRef.current = false;
     takeoff.current = null;
   }, []);
   useLayoutEffect(() => {
@@ -124,7 +122,7 @@ export function CastArcAnimation({
     let landing = previousTakeoff ? previousTakeoff.landing : isPermanentArrival ? board.timing?.landing ?? null : null;
     let began = previousTakeoff?.at ?? board.timing?.startedAtMs;
     // A renderer taking over in flight has no grow picture ready at takeoff.
-    const mayGrow = began === undefined && canPrepareGrow(mode, board.timing);
+    const mayGrow = began === undefined && canPrepareGrow(board.objectId, mode, board.timing);
     const selfTimed = mode === "activation-copy" && board.timing === undefined;
     // Start a copy's clock on the tick after its first aimed paint. A long first
     // frame can reach the screen much later than its frame timestamp.
@@ -319,14 +317,7 @@ export function CastArcAnimation({
       return whileActive(() => {
         if (discardGrow) dropGrow();
         const grown = paintGrow?.();
-        if (grown === "stale") {
-          dropGrow();
-          if (growPaintedRef.current) {
-            onComplete();
-            return;
-          }
-        }
-        if (grown === "drawn") growPaintedRef.current = true;
+        if (grown === "stale") dropGrow();
         const fadeBefore = shownFade;
         const fadingOrRenamed = paint(grown === "drawn");
         lastDestination = destination;

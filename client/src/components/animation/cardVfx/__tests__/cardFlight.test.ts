@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FAN_SETTLE_MAX_MS } from "../../../../animation/cardFlightTiming.ts";
 import type { LandingSpec } from "../../../../animation/landingSpec.ts";
 import { useGameStore } from "../../../../stores/gameStore.ts";
+import { buildObjectMap, gameObjectFactory } from "../../../../test/factories/gameObjectFactory.ts";
 import { buildGameState } from "../../../../test/factories/gameStateFactory.ts";
 import { recordDrawRelease, resetDrawApproachEstimate } from "../../../../animation/drawApproach.ts";
 import { CARD_ASPECT } from "../../../../constants/ui.ts";
@@ -39,6 +40,10 @@ import { type EffectHost, fitPixelCamera } from "../cardVfxScene.ts";
 import * as growTile from "../growTile.ts";
 
 const X = 7;
+const GROW_STATE = buildGameState({
+  objects: buildObjectMap(gameObjectFactory.withId(X).creature().build()),
+  derived: { mana_values: { [X]: 6 } },
+});
 const FRAME_MS = 16;
 beforeEach(() => resetDrawApproachEstimate());
 afterEach(() => {
@@ -290,7 +295,7 @@ it("flies a committed cast board flight on the smoothstep with its swell, no tou
 });
 
 it("calls onTouchdown once for a growing permanent, never for a cast, and not on an abort", () => {
-  useGameStore.setState({ gameState: buildGameState({ derived: { mana_values: { [X]: 6 } } }) });
+  useGameStore.setState({ gameState: GROW_STATE });
   const front = readyGrowFront();
   const resolve = fly(
     { from: "Stack", to: "Battlefield", ownerId: 0 },
@@ -336,7 +341,7 @@ it("calls onTouchdown once for a growing permanent, never for a cast, and not on
 });
 
 it("touches down once before releasing when a board flight's next frame skips the whole press", () => {
-  useGameStore.setState({ gameState: buildGameState({ derived: { mana_values: { [X]: 6 } } }) });
+  useGameStore.setState({ gameState: GROW_STATE });
   const order: string[] = [];
   const harness = fly(
     { from: "Stack", to: "Battlefield", ownerId: 0 },
@@ -360,7 +365,7 @@ it("touches down once before releasing when a board flight's next frame skips th
 });
 
 it("paces a board landing's touchdown, press and release by the flight's pace", () => {
-  useGameStore.setState({ gameState: buildGameState({ derived: { mana_values: { [X]: 6 } } }) });
+  useGameStore.setState({ gameState: GROW_STATE });
   const complete = vi.fn();
   const harness = fly(
     { from: "Stack", to: "Battlefield", ownerId: 0 },

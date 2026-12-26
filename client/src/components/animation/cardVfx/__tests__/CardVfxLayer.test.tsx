@@ -692,7 +692,8 @@ describe("CardVfxLayer present contract", () => {
     async (_weight, name, manaValue, pressX, pressY) => {
       stubGrowPicture("grow");
       const { present } = await readyLayer();
-      useGameStore.setState({ gameState: buildGameState({ derived: { mana_values: { [X]: manaValue } } }) });
+      const objects = buildObjectMap(gameObjectFactory.withId(X).named(name).creature().build());
+      useGameStore.setState({ gameState: buildGameState({ objects, derived: { mana_values: { [X]: manaValue } } }) });
       // Llanowar Elves — 1/1 for {G}; Colossal Dreadmaw — 6/6 Dinosaur with trample for {4}{G}{G}.
       const image = face(X, name);
       const { flight, to, complete } = committedBoard(

@@ -408,7 +408,15 @@ describe("commit-owned cast and arrival", () => {
     // The landing veil covers the card during the flight and is gone at landing.
     expect(flightVeilCovers(useAnimationStore.getState(), X, "Battlefield")).toBe(true);
     expect(flightVeilCovers(useAnimationStore.getState(), X, from)).toBe(true);
-    if (offer?.kind === "flight") act(() => offer.board?.complete());
+    if (offer?.kind === "flight") {
+      const originalAim = offer.board?.aim();
+      surface.remove();
+      expect(offer.board?.aim()).toEqual(originalAim);
+      mountAnchor(container, "data-permanent-card", X, 420, 180);
+      expect(offer.board?.aim()?.x).toBe(440);
+      expect(flightVeilCovers(useAnimationStore.getState(), X, "Battlefield")).toBe(true);
+      act(() => offer.board?.complete());
+    }
     expect(flightVeilCovers(useAnimationStore.getState(), X, "Battlefield")).toBe(false);
     expect(flightVeilCovers(useAnimationStore.getState(), X, from)).toBe(false);
     expect(useAnimationStore.getState().flightVeiledObjectIds.has(X)).toBe(false);

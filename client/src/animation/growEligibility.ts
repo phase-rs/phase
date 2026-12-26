@@ -25,9 +25,10 @@ const NON_GROW_SUBTYPES: Readonly<Record<string, true>> = {
   Planet: true,
 };
 
-export function canPrepareGrow(mode: BoardFlightMode | undefined, timing?: BoardFlightTiming): boolean {
+export function canPrepareGrow(objectId: ObjectId, mode: BoardFlightMode | undefined, timing?: BoardFlightTiming): boolean {
   return mode === "resolve-permanent" && !timing?.skipGrow && timing?.startedAtMs === undefined
-    && usePreferencesStore.getState().battlefieldCardDisplay === "art_crop" && !skipsDrawMotion();
+    && usePreferencesStore.getState().battlefieldCardDisplay === "art_crop" && !skipsDrawMotion()
+    && growCandidate(objectId) !== null;
 }
 
 function hasNormalSingleFaceLayout(obj: GameObject): boolean {
@@ -42,6 +43,14 @@ function hasNormalSingleFaceLayout(obj: GameObject): boolean {
   if (cardTypes.core_types.some((type) => NON_GROW_CORE_TYPES[type] === true)) return false;
   if (cardTypes.subtypes.some((type) => NON_GROW_SUBTYPES[type] === true)) return false;
   return true;
+}
+
+function growCandidate(objectId: ObjectId): GameObject | null {
+  const obj = useGameStore.getState().gameState?.objects[objectId];
+  if (!obj || obj.face_down) return null;
+  if (obj.display_source === "Token"
+    || (obj.is_token === true && obj.display_source !== "Card")) return null;
+  return hasNormalSingleFaceLayout(obj) ? obj : null;
 }
 
 function oracleIdFor(obj: GameObject): string | null {
@@ -92,11 +101,8 @@ export function growVerdict(
 ): GrowVerdict {
   if (usePreferencesStore.getState().battlefieldCardDisplay !== "art_crop") return "today";
   if (skipsDrawMotion()) return "today";
-  const obj = useGameStore.getState().gameState?.objects[objectId];
-  if (!obj || obj.face_down) return "today";
-  if (obj.display_source === "Token"
-    || (obj.is_token === true && obj.display_source !== "Card")) return "today";
-  if (!hasNormalSingleFaceLayout(obj)) return "today";
+  const obj = growCandidate(objectId);
+  if (!obj) return "today";
   const identity = scryfallImageIdentity(shownImageUrl);
   if (!identity) return "today";
   const oracleId = oracleIdFor(obj);

@@ -17,6 +17,7 @@ import { landingAtTakeoff } from "../../../animation/landingSpec.ts";
 import type { BoardArcRequest } from "../../../animation/presenters/types.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
+import { buildObjectMap, gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState } from "../../../test/factories/gameStateFactory.ts";
 import { CastArcAnimation } from "../CastArcAnimation.tsx";
 import type { GrowPaint, GrowTile } from "../cardVfx/growTile.ts";
@@ -62,6 +63,8 @@ vi.mock("../flightStyle.ts", async (importOriginal) => {
 });
 
 const SNAPSHOT = { objectId: 7, cardName: "Llanowar Elves", faceIndex: 0, isToken: false };
+const LANDING_CARD = gameObjectFactory.withId(SNAPSHOT.objectId).named(SNAPSHOT.cardName).onBattlefield();
+const LANDING_OBJECTS = buildObjectMap(LANDING_CARD.creature(1, 1).build());
 const FROM = { x: 100, y: 200, w: 63, h: 88, angleDeg: 0 };
 const TO = { x: 360, y: 445, w: 120, h: 90, angleDeg: 0 };
 
@@ -115,6 +118,7 @@ function growBoard(
 
 beforeEach(() => {
   growMock.create.mockReset();
+  useGameStore.setState({ gameState: buildGameState({ objects: LANDING_OBJECTS }) });
 });
 
 afterEach(() => {
@@ -342,7 +346,7 @@ it("leaves a bottom-hand return unturned and unclipped", () => {
 
 it("lands a permanent on t^1.6 with its mana value's press; a cast and a spell fade stay on the smoothstep", () => {
   growMock.create.mockReturnValue(makeGrowTile().tile);
-  useGameStore.setState({ gameState: buildGameState({ derived: { mana_values: { 7: 6 } } }) });
+  useGameStore.setState({ gameState: buildGameState({ objects: LANDING_OBJECTS, derived: { mana_values: { 7: 6 } } }) });
   const from = { x: 100, y: 200, w: 63, h: 88, angleDeg: 0 };
   const to = { ...from, x: 300, y: 200 };
   const request = (): BoardArcRequest => ({
@@ -382,7 +386,7 @@ it("lands a permanent on t^1.6 with its mana value's press; a cast and a spell f
 it("presses a 4:3 art-crop resolve-permanent tile at its own size and place, completing once after the press", () => {
   growMock.create.mockReturnValue(makeGrowTile().tile);
   // Serra Angel — {3}{W}{W}.
-  useGameStore.setState({ gameState: buildGameState({ derived: { mana_values: { 7: 5 } } }) });
+  useGameStore.setState({ gameState: buildGameState({ objects: LANDING_OBJECTS, derived: { mana_values: { 7: 5 } } }) });
   const from = { x: 100, y: 200, w: 63, h: 88, angleDeg: 0 };
   const to = { x: 360, y: 445, w: 120, h: 90, angleDeg: 0 };
   const onComplete = vi.fn();
@@ -413,7 +417,7 @@ it("presses a 4:3 art-crop resolve-permanent tile at its own size and place, com
 it("paces a permanent landing's touchdown, press and completion by timeScale", () => {
   growMock.create.mockReturnValue(makeGrowTile().tile);
   // Colossal Dreadmaw — {4}{G}{G}: press 1.04 / 0.93.
-  useGameStore.setState({ gameState: buildGameState({ derived: { mana_values: { 7: 6 } } }) });
+  useGameStore.setState({ gameState: buildGameState({ objects: LANDING_OBJECTS, derived: { mana_values: { 7: 6 } } }) });
   const from = { x: 100, y: 200, w: 63, h: 88, angleDeg: 0 };
   const to = { ...from, x: 300, y: 200 };
   const onComplete = vi.fn();
@@ -526,7 +530,7 @@ it.each(["cast", "resolve-spell", "stack-transfer"] as const)(
   },
 );
 
-it("completes at once when a painted grow tile goes stale", () => {
+it("shows the card and completes after the press when a painted grow tile goes stale", () => {
   const fake = makeGrowTile("grow");
   fake.setPaintResult("drawn");
   growMock.create.mockReturnValue(fake.tile);
@@ -535,12 +539,18 @@ it("completes at once when a painted grow tile goes stale", () => {
   render(<CastArcAnimation
     snapshot={SNAPSHOT} mode="resolve-permanent" onComplete={onComplete} board={growBoard()}
   />);
-  loadedFace();
+  const shell = loadedFace().closest<HTMLElement>("[data-board-card-flight]")!;
   advance(0);
   expect(fake.paint).toHaveReturnedWith("drawn");
+  expect(shell.style.visibility).toBe("hidden");
   fake.setPaintResult("stale");
   advance(16);
+  expect(shell.style.visibility).toBe("visible");
   expect(fake.dispose).toHaveBeenCalledTimes(1);
+  const end = BOARD_LAND_MS + BOARD_LAND_PRESS_MS;
+  advance(end - 1);
+  expect(onComplete).not.toHaveBeenCalled();
+  advance(end);
   expect(fake.finish).not.toHaveBeenCalled();
   expect(onComplete).toHaveBeenCalledTimes(1);
 });
@@ -634,20 +644,27 @@ it.each([
   { label: "full-card display", display: "full_card", wait: 0 },
   { label: "a late picture", display: "art_crop", wait: GROW_READY_MAX_MS },
   { label: "a single card without a picture", display: "art_crop", wait: 0, missing: true },
+  { label: "a planeswalker with an unloaded picture", display: "art_crop", wait: 0, cold: true },
 ] as const)("matches main's Classic arc, press and release for $label", (row) => {
   const { display, wait } = row;
   const { battlefieldCardDisplay } = usePreferencesStore.getState();
   usePreferencesStore.setState({ battlefieldCardDisplay: display });
   try {
+    const planeswalker = LANDING_CARD.named("Jace, the Mind Sculptor").planeswalker().build();
+    if ("cold" in row) useGameStore.setState({
+      gameState: buildGameState({ objects: buildObjectMap(planeswalker) }),
+    });
     const grow = makeGrowTile("wait");
     growMock.create.mockReturnValue(grow.tile);
     const { advance } = frames();
     const complete = vi.fn();
-    const snapshot = "missing" in row ? { ...SNAPSHOT, cardName: "" } : SNAPSHOT;
+    const cardName = "missing" in row ? "" : "cold" in row ? planeswalker.name : SNAPSHOT.cardName;
+    const snapshot = { ...SNAPSHOT, cardName };
     render(<CastArcAnimation snapshot={snapshot} mode="resolve-permanent" onComplete={complete}
       board={growBoard({ leaveAtMs: 1000 })} />);
     const shell = document.querySelector<HTMLElement>("[data-board-card-flight]")!;
-    if (!("missing" in row)) loadedFace(shell);
+    if ("cold" in row) expect(shell.querySelector("img")?.naturalWidth).toBe(0);
+    else if (!("missing" in row)) loadedFace(shell);
     advance(1000);
     const takeoff = 1000 + wait;
     if (wait > 0) advance(takeoff);

@@ -6,6 +6,8 @@ import { BOARD_LAND_MS, BOARD_LAND_PRESS_MS, type BoardFlightTiming } from "../.
 import { GROW_LATE_LOOK_MS, GROW_READY_MAX_MS, TEXT_GONE_AT } from "../../../../animation/growMotion.ts";
 import { CARD_ASPECT } from "../../../../constants/ui.ts";
 import { useGameStore } from "../../../../stores/gameStore.ts";
+import { buildObjectMap, gameObjectFactory } from "../../../../test/factories/gameObjectFactory.ts";
+import { buildGameState } from "../../../../test/factories/gameStateFactory.ts";
 import type { Aim, CardPose } from "../cardAnchors.ts";
 import {
   type CardFlightParams,
@@ -28,6 +30,7 @@ vi.mock("../growTile.ts", () => ({
 }));
 
 const X = 7;
+const LANDING_CARD = gameObjectFactory.withId(X).onBattlefield();
 const CARD_H = 88;
 const CARD_W = CARD_H * CARD_ASPECT;
 const FROM: CardPose = { x: 100, y: 700, w: CARD_W, h: CARD_H, angleDeg: 0 };
@@ -141,6 +144,9 @@ function flyGrow(options: FlyOptions = {}) {
 
 beforeEach(() => {
   growMock.create.mockReset();
+  useGameStore.setState({
+    gameState: buildGameState({ objects: buildObjectMap(LANDING_CARD.creature().build()) }),
+  });
 });
 
 afterEach(() => {
@@ -351,15 +357,38 @@ it("paints in viewport coordinates and hides the GL card while paint claims the 
   expect(harness.host.scene.getObjectByName("card-flight")?.visible).toBe(true);
 });
 
-it("ends the flight on a stale tile without drawing the card again", () => {
+it("draws the card again and releases after the press when a painted grow tile goes stale", () => {
   const fake = setupGrow("grow");
-  fake.setPaintResult("stale");
+  fake.setPaintResult("drawn");
   const harness = flyGrow();
 
-  expect(harness.frame(0)).toBe(false);
-  expect(fake.paints).toHaveLength(1);
+  expect(harness.frame(0)).toBe(true);
+  expect(harness.host.scene.getObjectByName("card-flight")?.visible).toBe(false);
+  fake.setPaintResult("stale");
+  expect(harness.frame(16)).toBe(true);
+  expect(harness.host.scene.getObjectByName("card-flight")?.visible).toBe(true);
   expect(fake.dispose).toHaveBeenCalledTimes(1);
+  expect(harness.frame(PRESS_DONE_MS - 1)).toBe(true);
+  expect(harness.releases).toEqual([]);
+  expect(harness.frame(PRESS_DONE_MS)).toBe(false);
   expect(fake.finish).not.toHaveBeenCalled();
+  expect(harness.releases).toEqual(["land"]);
+});
+
+it("flies a planeswalker immediately with an unloaded front texture", () => {
+  useGameStore.setState({
+    gameState: buildGameState({ objects: buildObjectMap(LANDING_CARD.planeswalker().build()) }),
+  });
+  setupGrow("wait");
+  const timing: BoardFlightTiming = { leaveAtMs: 0 };
+  const harness = flyGrow({ board: { ...boardFor("resolve-permanent"), timing } });
+  expect(harness.faceImage.naturalWidth).toBe(0);
+  expect(harness.frame(0)).toBe(true);
+  expect(timing.startedAtMs).toBe(0);
+  expect(growMock.create).not.toHaveBeenCalled();
+  expect(harness.frame(PRESS_DONE_MS - 1)).toBe(true);
+  expect(harness.releases).toEqual([]);
+  expect(harness.frame(PRESS_DONE_MS)).toBe(false);
   expect(harness.releases).toEqual(["land"]);
 });
 

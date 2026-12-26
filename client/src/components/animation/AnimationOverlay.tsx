@@ -332,7 +332,7 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
             ? { kind: "cancelled-cast-return", complete }
             : "all");
           const launch = () => {
-            if (!settled && growWarmEnabled && canPrepareGrow(arc.mode, launchedTiming)
+            if (!settled && growWarmEnabled && canPrepareGrow(board.objectId, arc.mode, launchedTiming)
               && game.gameState?.objects[board.objectId]?.display_visible_to_viewer === true) {
               void warmGrowPrintings(board.objectId);
             }

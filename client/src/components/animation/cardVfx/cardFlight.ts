@@ -667,7 +667,7 @@ class CardFlightEffect implements CardFlight {
     if (this.grow === undefined) {
       const face = this.params.front?.image;
       const { board } = this.params;
-      this.grow = canPrepareGrow(board?.mode, board?.timing) && face instanceof HTMLImageElement
+      this.grow = canPrepareGrow(this.objectId, board?.mode, board?.timing) && face instanceof HTMLImageElement
         ? createGrowTile(this.objectId, face)
         : null;
     }
@@ -736,12 +736,7 @@ class CardFlightEffect implements CardFlight {
       const painted = this.grow.paint({
         x: x + origin.left, y: y + origin.top, angleDeg, scaleX, scaleY, flip, t, progress, from, toWidth: aim.pose.w,
       });
-      if (painted === "stale") {
-        // The tile changed under the flight: end it as at touchdown-end.
-        this.dropGrow();
-        this.release("land", { kind: "fading", startMs: nowMs, durationMs: 0, frame });
-        return false;
-      }
+      if (painted === "stale") this.dropGrow();
       this.card.visible = painted !== "drawn";
       this.growPaintedT = painted === "drawn" ? t : -1;
     }
