@@ -729,7 +729,10 @@ pub(crate) fn extract_target_filter(effect: &Effect) -> Option<&TargetFilter> {
         | Effect::Animate { target, .. }
         | Effect::DoublePT { target, .. }
         | Effect::DoublePTAll { target, .. }
-        | Effect::Regenerate { target, .. }
+        | Effect::Regenerate {
+            scope: EffectScope::Single,
+            target,
+        }
         | Effect::RemoveAllDamage { target, .. }
         // Harmful effects
         | Effect::Destroy { target, .. }

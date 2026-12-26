@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Effect::Regenerate gains scope (Single|All); a pre-bump peer reads a mass regeneration as a targeted one"
+}

@@ -33968,7 +33968,10 @@ fn has_typed_target_widened(effect: &Effect) -> bool {
         | Effect::Counter { target, .. }
         // CR 701.19a + CR 608.2c: "Regenerate target creature." announces a referent for
         // later text (Gaze of the Gorgon's "it").
-        | Effect::Regenerate { target }
+        | Effect::Regenerate {
+            scope: EffectScope::Single,
+            target,
+        }
         // CR 608.2c regression (review round on PR #8494): `Effect::SetLifeTotal`
         // is also the "a stat becomes equal to/becomes N" setter for a NAMED
         // TARGET object, not only a player's life total (Baffling Defenses:
@@ -41191,7 +41194,10 @@ fn inject_subject_target(effect: &mut Effect, subject: &SubjectPhraseAst, origin
         // causing "It deals 5 damage to any target" to target itself instead of the opponent.
         Effect::Pump { target, .. }
         | Effect::Destroy { target, .. }
-        | Effect::Regenerate { target, .. }
+        | Effect::Regenerate {
+            scope: EffectScope::Single,
+            target,
+        }
         | Effect::RemoveAllDamage { target, .. }
         | Effect::Counter { target, .. }
         // CR 701.26a/b: only single-target tap/untap carries an `Any` target to

@@ -3087,6 +3087,7 @@ fn approved_member_returned_as_a_new_incarnation_is_not_delivered() {
         &ResolvedAbility::new(
             Effect::Regenerate {
                 target: TargetFilter::SelfRef,
+                scope: engine::types::ability::EffectScope::Single,
             },
             vec![],
             spider,
