@@ -799,7 +799,8 @@ function captureStopRun(state: GameStore, actor: number): StopRun {
 export function reportActionError(err: unknown, action?: GameAction, stopRun?: StopRun): void {
   if (!shouldShowActionError(err)) return;
   if (action?.type === "CancelAutoPass" && err instanceof AdapterError
-    && (err.code === AdapterErrorCode.ACTION_NOT_SENT || err.code === "WS_CLOSED")) {
+    && (err.code === AdapterErrorCode.ACTION_NOT_SENT
+      || err.code === AdapterErrorCode.ACTION_OUTCOME_UNKNOWN || err.code === "WS_CLOSED")) {
     const stillRunning = stopRun ?? captureStopRun(useGameStore.getState(), getPlayerId());
     if (!stillRunning(useGameStore.getState())) return;
     const notification = {

@@ -4,6 +4,7 @@
 /// <reference lib="dom" />
 import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
+import type { Player } from "../src/adapter/types";
 import { expectCleanPanel, measureCornerPanel } from "./cornerPanelAudit";
 import { BOLT_SAVE, database as phoneCards } from "./phoneLayoutState";
 import { openOnlineFixture } from "./onlineGameFixture";
@@ -1489,6 +1490,58 @@ test.describe("one press, one pass", () => {
     deliver(mine, []);
     await expect(button).toHaveText(word);
     await expect(button).toBeEnabled();
+  });
+
+  test("releasing Enter preserves a held Space across a replacement Resolve offer", async ({ page }) => {
+    const empty = state(3, "PreCombatMain", { populated: true });
+    const theirs = { ...empty, priority_player: 1, waiting_for: { type: "Priority", data: { player: 1 } } };
+    const b = bolt(400, { Player: 0 }, 1);
+    const c = bolt(401, { Player: 0 }, 2);
+    const twoBolts = {
+      ...empty,
+      objects: { ...empty.objects, [b.spell.id]: b.spell, [c.spell.id]: c.spell },
+      stack: [b.entry, c.entry],
+    };
+    const afterConcession = {
+      ...empty,
+      players: empty.players.map((player: Player) => player.id === 2 ? { ...player, is_eliminated: true } : player),
+      objects: Object.fromEntries(Object.entries(twoBolts.objects).filter(([, card]) => card.owner !== 2)),
+      battlefield: empty.battlefield.filter((id) => id !== 103),
+      stack: [b.entry],
+    };
+    const { passes, deliver } = await openOnlineFixture(page, empty, {
+      database, playerCount: 3, legalActions: [{ type: "PassPriority" }], offersPass: true, afterPass: theirs,
+    });
+    const button = mainButton(page);
+    await expect(button).toBeEnabled();
+    await page.keyboard.press("Tab");
+    await button.focus();
+    await page.keyboard.down("Enter");
+    await expect.poll(() => passes).toEqual(["pass-0"]);
+    await expect(button).toHaveText("Waiting");
+    deliver(twoBolts, []);
+    await expect.poll(() => onStack(page)).toEqual([400, 401]);
+    await expect(button).toHaveText("Resolve");
+    await expect(button).toBeEnabled();
+    await button.focus();
+    await page.keyboard.down("Enter"); // A repeat on the new window is still the original press.
+    await page.keyboard.down(" ");
+    await page.keyboard.up("Enter");
+
+    // The authority publishes the state after C concedes (CR 800.4a).
+    deliver(afterConcession, []);
+    await expect.poll(() => onStack(page)).toEqual([400]);
+    await expect(button).toHaveText("Resolve");
+    await expect(button).toBeEnabled();
+    await expect(button).toBeFocused();
+    // Give the old keyup cleanup and the initial pass's double-press window time to expire.
+    await page.waitForTimeout(250);
+    await page.keyboard.up(" ");
+    await page.waitForTimeout(250);
+    expect(passes).toEqual(["pass-0"]);
+
+    await page.keyboard.press(" ");
+    await expect.poll(() => passes).toEqual(["pass-0", "pass-3"]);
   });
 
   test("a Stop queued behind an accepted pass tells the player to try again after reconnect", async ({ page }) => {

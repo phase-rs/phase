@@ -261,8 +261,19 @@ export function ActionButton() {
   useCornerMotion(panelRef);
   const pressGuard = useCornerPressGuard();
   const pressBegan = useRef(0);
-  /** When the key held down on one of the buttons went down. */
-  const keyBegan = useRef<number | null>(null);
+  const pointerBegan = useRef(0);
+  type PanelKey = "Enter" | " ";
+  type KeyPress = { button: HTMLButtonElement; began: number; refused: boolean; offer: string | undefined };
+  const keyPresses = useRef(new Map<PanelKey, KeyPress>());
+  const keyClick = useRef<{ key: PanelKey; press: KeyPress } | null>(null);
+  const clearKeys = useCallback(() => {
+    keyPresses.current.clear();
+    keyClick.current = null;
+  }, []);
+  useEffect(() => {
+    window.addEventListener("blur", clearKeys);
+    return () => window.removeEventListener("blur", clearKeys);
+  }, [clearKeys]);
   const priorityTooltipId = useId();
   const resolveTooltipId = useId();
   const resolveAllTooltipId = useId();
@@ -890,14 +901,19 @@ export function ActionButton() {
   // even when it ends after the hold (main's buttons were disabled when it began). Otherwise the press guard decides.
   const pressBeganHeld = useRef(false);
   const onPanelPointerDownCapture = (event: PointerEvent) => {
-    pressBegan.current = pressTime(event.nativeEvent);
+    pointerBegan.current = pressTime(event.nativeEvent);
     pressBeganHeld.current = held.holding && !acts(event.target);
     pressGuard.onPointerDownCapture(event);
   };
   const onPanelClickCapture = (event: MouseEvent) => {
-    // A key's click may come only when it is let go: the press began with the key.
-    if (event.detail === 0) pressBegan.current = keyBegan.current ?? pressTime(event.nativeEvent);
-    keyBegan.current = null;
+    const activation = keyClick.current;
+    if (event.detail === 0 && activation && activation.press.button === (event.target as Element).closest("button")) {
+      pressBegan.current = activation.press.began;
+      keyPresses.current.delete(activation.key);
+      keyClick.current = null;
+    } else {
+      pressBegan.current = event.detail > 0 ? pointerBegan.current : pressTime(event.nativeEvent);
+    }
     // Only the pointer's own click ends its press: a keyboard click in between leaves the record alone.
     const beganHeld = event.detail > 0 && pressBeganHeld.current;
     if (event.detail > 0) pressBeganHeld.current = false;
@@ -905,30 +921,52 @@ export function ActionButton() {
     event.preventDefault();
     event.stopPropagation();
   };
-  // A held button refuses a key from the moment it goes down, so nothing happens when it is let go either, even if the button
-  // acts again by then. A held Enter clicks a focused button again and again: the main button takes one pass per press.
-  const refusedKeys = useRef(new Set<string>());
+  // Native Enter activates on keydown and Space activates on keyup. Only the click
+  // produced by that event may take the timestamp. A canceled event has no click.
+  const expectKeyClick = (key: PanelKey, press: KeyPress) => {
+    const activation = { key, press };
+    keyClick.current = activation;
+    window.setTimeout(() => {
+      if (keyClick.current === activation) keyClick.current = null;
+      if (keyPresses.current.get(key) === press) keyPresses.current.delete(key);
+    });
+  };
   const onPanelKeyDownCapture = (event: KeyboardEvent) => {
     if (event.key !== " " && event.key !== "Enter") return;
+    const button = (event.target as Element).closest<HTMLButtonElement>("button[data-corner-press]");
+    if (!button) return;
     if (!event.repeat) {
-      keyBegan.current = pressTime(event.nativeEvent);
-      const passButton = (event.target as Element).closest<HTMLElement>(PASS_BUTTON_SELECTOR);
-      if ((held.holding && !acts(event.target)) || (passButton && !canPressMain(passButton))) refusedKeys.current.add(event.key);
-      else refusedKeys.current.delete(event.key);
+      keyPresses.current.set(event.key, {
+        button,
+        began: pressTime(event.nativeEvent),
+        refused: (held.holding && !acts(button)) || (button.matches(PASS_BUTTON_SELECTOR) && !canPressMain(button)),
+        offer: button.dataset.cornerPress,
+      });
     }
-    if (refusedKeys.current.has(event.key) || (event.repeat && event.key === "Enter" && (event.target as Element).closest('[data-corner-slot="main"]'))) event.preventDefault();
+    const press = keyPresses.current.get(event.key);
+    if (!press || press.button !== button || press.refused || (event.repeat && event.key === "Enter")) {
+      event.preventDefault();
+    } else if (event.key === "Enter") {
+      expectKeyClick(event.key, press);
+    }
   };
   const onPanelKeyUpCapture = (event: KeyboardEvent) => {
     if (event.key !== " " && event.key !== "Enter") return;
-    if (refusedKeys.current.delete(event.key)) event.preventDefault();
-    // The click of a Space comes right after this; a key the page took brings none and must leave no time behind.
-    const began = keyBegan.current;
-    window.setTimeout(() => { if (keyBegan.current === began) keyBegan.current = null; });
+    if (event.key === "Enter") return;
+    const button = (event.target as Element).closest<HTMLButtonElement>("button[data-corner-press]");
+    if (!button) return;
+    const press = keyPresses.current.get(event.key);
+    if (!press || press.refused || press.button !== button || press.offer !== button.dataset.cornerPress) {
+      keyPresses.current.delete(event.key);
+      event.preventDefault();
+      return;
+    }
+    expectKeyClick(event.key, press);
   };
 
   return (
     <>
-      <div ref={panelRef} className="corner-action-panel rounded-[9px] border border-white/10 bg-slate-950/92 shadow-[0_12px_32px_rgba(15,23,42,0.45)]" data-action-button-panel onPointerDownCapture={onPanelPointerDownCapture} onClickCapture={onPanelClickCapture} onKeyDownCapture={onPanelKeyDownCapture} onKeyUpCapture={onPanelKeyUpCapture} onBlurCapture={() => { keyBegan.current = null; }} data-corner-held={held.holding ? "" : undefined}>
+      <div ref={panelRef} className="corner-action-panel rounded-[9px] border border-white/10 bg-slate-950/92 shadow-[0_12px_32px_rgba(15,23,42,0.45)]" data-action-button-panel onPointerDownCapture={onPanelPointerDownCapture} onClickCapture={onPanelClickCapture} onKeyDownCapture={onPanelKeyDownCapture} onKeyUpCapture={onPanelKeyUpCapture} onBlurCapture={clearKeys} data-corner-held={held.holding ? "" : undefined}>
         {held.rows}
       </div>
 

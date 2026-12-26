@@ -20,7 +20,7 @@ import digChoiceFixture from "../../../../fixtures/adapter-contract/waiting_for_
 import { ContestOverlay } from "../../components/contest/ContestOverlay";
 import { useContestStore } from "../../stores/contestStore";
 import { useGameStore } from "../../stores/gameStore";
-import { buildGameState, buildStackEntry, gameStateFactory } from "../../test/factories/gameStateFactory";
+import { buildGameState, buildPassOffer, buildStackEntry, gameStateFactory } from "../../test/factories/gameStateFactory";
 import { trackSeatActivations } from "../../components/board/seatActivation";
 import { dispatchActionWithOutcome } from "../../game/dispatch";
 import { retainTouchTracking, UN_TOUCH_ATTRIBUTE, UN_TOUCH_INCARNATION_ATTRIBUTE } from "../../game/unTouch";
@@ -7780,7 +7780,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
 
     await vi.advanceTimersByTimeAsync(1_000);
     await expect(stranded).rejects.toMatchObject({
-      code: "P2P_ERROR",
+      code: "ACTION_OUTCOME_UNKNOWN",
       recoverable: true,
     });
     // The host is silent, not gone: nothing was sent after the action frame.
@@ -7796,12 +7796,14 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     // queue, so it can overlap a queued submit and take the single slot.
     const displaced = adapter.submitAction({ type: "PassPriority" }, 1);
     const displacedId = await lastRequestId(conn, "action");
-    const displacing = adapter.submitInteraction({} as never, 1);
+    const { pass_submission } = buildPassOffer();
+    if (!pass_submission) throw new Error("Missing pass submission fixture");
+    const displacing = adapter.submitInteraction(pass_submission, 1);
     const settled = vi.fn();
     void displacing.then(settled);
 
     await expect(displaced).rejects.toMatchObject({
-      code: "P2P_ERROR",
+      code: "ACTION_OUTCOME_UNKNOWN",
       recoverable: true,
     });
 

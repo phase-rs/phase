@@ -31,7 +31,7 @@ export async function openOnlineFixture(page: Page, initialState: Record<string,
   /** What the server says the viewer may do; by default nothing is offered. */
   legalActions?: GameAction[];
   legalActionsByObject?: Record<string, GameAction[]>;
-  /** The server offers the viewer its pass as a bound submission, a new one after each it takes. `passes` holds those taken. */
+  /** The server offers the viewer a bound pass. A new decision gets a new offer. `passes` holds those taken. */
   offersPass?: boolean;
   /** The board the server answers the first pass with, offering the viewer nothing: somebody else decides on it. */
   afterPass?: Record<string, unknown>;
@@ -50,6 +50,7 @@ export async function openOnlineFixture(page: Page, initialState: Record<string,
   const sockets: WebSocketRoute[] = [];
   const actions: { socket: WebSocketRoute; action: GameAction }[] = [];
   const passes: string[] = [];
+  let passOffer = 0;
   const theirs = () => state === afterPass || state === afterStop?.state;
   const projection = () => {
     if (afterStop && state === afterStop.state) return { viewer_interaction: afterStop.viewerInteraction };
@@ -62,7 +63,7 @@ export async function openOnlineFixture(page: Page, initialState: Record<string,
     derived: {
       ...(state.derived as Record<string, unknown> | undefined),
       pass_destination: { type: "Step", data: "BeginCombat" },
-      pass_submission: { interactionId: `pass-${passes.length}`, response: { type: "choose", data: { choiceId: "pass" } } },
+      pass_submission: { interactionId: `pass-${passOffer}`, response: { type: "choose", data: { choiceId: "pass" } } },
     },
   } : state);
   const sendStarted = (socket: WebSocketRoute) => socket.send(JSON.stringify({
@@ -80,6 +81,7 @@ export async function openOnlineFixture(page: Page, initialState: Record<string,
   /** Send an update the viewer did not ask for, as another seat's action does. */
   const deliver = (next: Record<string, unknown>, events: GameEvent[], logEntries?: GameLogEntry[]) => {
     state = next;
+    passOffer += 1;
     stateRevision += 1;
     sockets[sockets.length - 1].send(JSON.stringify({
       type: "StateUpdate",
@@ -120,8 +122,9 @@ export async function openOnlineFixture(page: Page, initialState: Record<string,
         }));
       } else if (message.type === "Interaction" && offersPass) {
         // Only the pass on offer is taken; the next board carries a new one.
-        if (message.data?.submission?.interactionId !== `pass-${passes.length}`) return;
+        if (message.data?.submission?.interactionId !== `pass-${passOffer}`) return;
         passes.push(message.data.submission.interactionId);
+        passOffer += 1;
         if (afterPass && passes.length === 1) state = afterPass;
         stateRevision += 1;
         if (loseFirstPassReply && passes.length === 1) {
