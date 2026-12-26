@@ -3780,7 +3780,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                     // branch, no characteristics; `source_id` above is copied
                     // the same way.
                     explore_completion,
-                    // CR 701.20e: which cards the entry check withheld is the chooser's alone.
+                    // This projection blanks every pile id, so the withheld ids go too.
                     entry_withheld: None,
                 };
             } else {
