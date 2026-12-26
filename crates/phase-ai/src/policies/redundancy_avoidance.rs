@@ -37,7 +37,8 @@
 //! - `Adapt` — the source already carries a +1/+1 counter (CR 701.46a's
 //!   built-in guard makes every further adapt a strict no-op).
 //! - `Regenerate` — every candidate target already carries an unconsumed
-//!   regeneration shield.
+//!   regeneration shield, or a mass regeneration that is the candidate's only
+//!   effect has an empty population.
 //!
 //! TODOs for follow-up shipments (exhaustive-match arms intentionally
 //! return `None` for these categories today):
@@ -176,6 +177,9 @@ const KIND_REGENERATE_ALREADY_SHIELDED: i64 = 13;
 /// separate so traces distinguish a redundant keyword from a redundant
 /// rule-modifying mode.
 const KIND_GENERIC_STATIC_MODE: i64 = 14;
+/// CR 609.3: a mass regeneration with no permanent in its population does
+/// nothing.
+const KIND_REGENERATE_NO_POPULATION: i64 = 15;
 
 pub struct RedundancyAvoidancePolicy;
 
@@ -223,7 +227,8 @@ impl TacticalPolicy for RedundancyAvoidancePolicy {
         // `Token { enter_with_counters }`.
         let mut total = 0.0;
         let mut last_fact: Option<(i64, i64)> = None;
-        for effect in ctx.effects_without_created_token_placements() {
+        let effects = ctx.effects_without_created_token_placements();
+        for &effect in &effects {
             if let Some((delta, kind_tag, extra)) = redundancy_delta(
                 ctx.state,
                 effect,
@@ -233,6 +238,21 @@ impl TacticalPolicy for RedundancyAvoidancePolicy {
             ) {
                 total += delta;
                 last_fact = Some((kind_tag, extra));
+            }
+        }
+
+        // CR 115.10a + CR 609.3: a mass regeneration needs no target, so it can
+        // be cast or activated with nothing to shield. Penalised only when it is
+        // all the candidate does: the walk reads every printed mode, and another
+        // mode or instruction may be the reason to cast it.
+        if let [Effect::Regenerate {
+            target,
+            scope: EffectScope::All,
+        }] = effects.as_slice()
+        {
+            if resolved_candidate_targets(ctx.state, source_id, target).is_empty() {
+                total += -3.0;
+                last_fact = Some((KIND_REGENERATE_NO_POPULATION, 0));
             }
         }
 
@@ -388,7 +408,9 @@ fn redundancy_delta(
         // CR 701.19a: a regeneration shield protects against the NEXT destruction
         // this turn; stacking a second one on a creature that already holds an
         // unconsumed shield buys only a second destruction in the same turn.
-        Effect::Regenerate { target } => regenerate_redundancy(state, source_id, target),
+        Effect::Regenerate { target, scope: _ } => {
+            regenerate_redundancy(state, source_id, target)
+        }
         Effect::Animate {
             keywords, target, ..
         } => animate_keyword_redundancy(state, source_id, keywords, target),
@@ -2436,6 +2458,7 @@ mod tests {
             "Drudge Skeletons",
             Effect::Regenerate {
                 target: TargetFilter::SelfRef,
+                scope: EffectScope::Single,
             },
         )
     }
@@ -3199,6 +3222,51 @@ Red-Eye — Whenever chaos ensues, for each opponent, goad up to one target crea
             .find(|(key, _)| *key == "effect_kind")
             .map(|(_, value)| *value);
         (delta, kind)
+    }
+
+    /// CR 609.3: a mass regeneration with nothing to shield does nothing, but
+    /// only a candidate that does nothing else is penalised for it.
+    #[test]
+    fn empty_mass_regeneration_is_penalised_only_when_it_is_the_whole_cast() {
+        for (name, oracle, want) in [
+            (
+                "Wrap in Vigor",
+                "Regenerate each creature you control.",
+                (-3.0, Some(KIND_REGENERATE_NO_POPULATION)),
+            ),
+            (
+                "Golgari Charm",
+                "Choose one \u{2014}\n\u{2022} All creatures get -1/-1 until end of turn.\n\u{2022} Destroy target enchantment.\n\u{2022} Regenerate each creature you control.",
+                (0.0, None),
+            ),
+            (
+                "Wail of the Nim",
+                "Choose one \u{2014}\n\u{2022} Regenerate each creature you control.\n\u{2022} Wail of the Nim deals 1 damage to each creature and each player.\nEntwine {B} (Choose both if you pay the entwine cost.)",
+                (0.0, None),
+            ),
+            (
+                "Dark Dabbling",
+                "Regenerate target creature. Draw a card. (The next time the creature would be destroyed this turn, instead tap it, remove it from combat, and heal all damage on it.)\nSpell mastery \u{2014} If there are two or more instant and/or sorcery cards in your graveyard, also regenerate each other creature you control.",
+                (0.0, None),
+            ),
+        ] {
+            let abilities = engine::parser::oracle::parse_oracle_text(
+                oracle,
+                name,
+                &[],
+                &["Instant".to_string()],
+                &[],
+            )
+            .abilities;
+            let mut state = GameState::new_two_player(0);
+            let (spell, card_id) =
+                put_object(&mut state, Zone::Hand, CoreType::Instant, abilities);
+            assert_eq!(
+                redundancy(&state, &cast_candidate(spell, card_id)),
+                want,
+                "{name}"
+            );
+        }
     }
 
     /// The created token's counter count is read when the placement resolves

@@ -589,7 +589,10 @@ fn effect_requires_targets(effect: &Effect) -> bool {
         | Effect::BecomeCopy { target, .. }
         | Effect::ExtraTurn { target, .. }
         | Effect::SkipNextStep { target, .. }
-        | Effect::Regenerate { target, .. }
+        | Effect::Regenerate {
+            scope: EffectScope::Single,
+            target,
+        }
         | Effect::RemoveAllDamage { target, .. }
         | Effect::DoublePT { target, .. }
         | Effect::Animate { target, .. }
@@ -968,6 +971,24 @@ mod tests {
     // (targeted/anaphoric "suspect target creature" / "it's no longer
     // suspected") declares a target, mirroring the engine's `target_filter()`
     // and the `SetTapState` `Single`/`All` split.
+    // CR 115.10a: "regenerate each creature you control" declares no target, so
+    // it neither requires nor exposes one.
+    #[test]
+    fn mass_regenerate_requires_and_exposes_no_target() {
+        let single = Effect::Regenerate {
+            target: TargetFilter::Typed(TypedFilter::creature()),
+            scope: EffectScope::Single,
+        };
+        let mass = Effect::Regenerate {
+            target: TargetFilter::Typed(TypedFilter::creature()),
+            scope: EffectScope::All,
+        };
+        assert!(effect_requires_targets(&single));
+        assert!(!effect_requires_targets(&mass));
+        assert!(crate::policies::effect_classify::extract_target_filter(&single).is_some());
+        assert!(crate::policies::effect_classify::extract_target_filter(&mass).is_none());
+    }
+
     #[test]
     fn mass_unsuspect_is_not_target_requiring() {
         // The non-None filter is identical across scopes (the mass clause still

@@ -25,7 +25,7 @@ use super::lower::{
     strip_trailing_where_x, WhereXBinding,
 };
 use super::mana::{try_parse_activate_only_condition, try_parse_add_mana_effect_with_context};
-use super::subject::parse_chosen_controller_target;
+use super::subject::{parse_chosen_controller_target, population_quantifier, population_scope};
 use super::token::try_parse_token;
 use super::{
     attach_controller_if_absent, hand_reveal_target_to_controller_ref, is_bare_object_pronoun,
@@ -84,14 +84,14 @@ use crate::types::zones::Zone;
 
 use super::super::oracle_quantity::parse_for_each_clause_expr_with_context;
 use super::super::oracle_target::{
-    fold_article_led_type_union, is_object_host_filter, linked_exile_return_mark,
-    match_mass_union_separator, parse_anaphoric_target_ref, parse_cards_zone_phrase_head,
-    parse_declared_damage_source_target, parse_definite_parent_reference, parse_event_context_ref,
-    parse_exiled_card_anaphor, parse_fight_target, parse_mass_type_union,
-    parse_return_target_with_syntax, parse_target, parse_target_with_ctx, parse_target_with_syntax,
-    parse_type_phrase_folding, parse_type_phrase_folding_with_ctx, parse_word_bounded,
-    resolve_pronoun_target, resolve_singular_exiled_card_target, starts_with_type_word,
-    TargetSyntax,
+    exclude_parent_target_from_others, fold_article_led_type_union, is_object_host_filter,
+    linked_exile_return_mark, match_mass_union_separator, parse_anaphoric_target_ref,
+    parse_cards_zone_phrase_head, parse_declared_damage_source_target,
+    parse_definite_parent_reference, parse_event_context_ref, parse_exiled_card_anaphor,
+    parse_fight_target, parse_mass_type_union, parse_return_target_with_syntax, parse_target,
+    parse_target_with_ctx, parse_target_with_syntax, parse_type_phrase_folding,
+    parse_type_phrase_folding_with_ctx, parse_word_bounded, resolve_pronoun_target,
+    resolve_singular_exiled_card_target, starts_with_type_word, TargetSyntax,
 };
 use super::super::oracle_util::{
     contains_possessive, contains_self_or_object_pronoun, merge_or_filters,
@@ -9344,6 +9344,30 @@ fn parse_copy_all_controlled_stack_entries(input: &str) -> OracleResult<'_, Targ
     Ok((input, filter))
 }
 
+/// CR 701.19a + CR 115.10a: the object of "regenerate ...". A quantified,
+/// untargeted population ("each creature you control") is `All`; everything
+/// else is `Single`. `None` when a population phrase leaves text unparsed, so
+/// the clause stays an honest gap instead of shielding too much.
+fn parse_regenerate_operand(rest: &str, ctx: &ParseContext) -> Option<(TargetFilter, EffectScope)> {
+    if population_quantifier(rest).is_ok() {
+        let (mut target, remainder, syntax) =
+            parse_target_with_syntax(rest, &mut ParseContext::default());
+        if syntax == TargetSyntax::Descriptor && population_scope(&target) == EffectScope::All {
+            if !remainder.trim().trim_end_matches('.').trim().is_empty() {
+                return None;
+            }
+            // CR 608.2c: an instant or sorcery is never one of the permanents,
+            // so its "each other" excludes the object the chain targeted.
+            if ctx.source_is_instant_or_sorcery() {
+                exclude_parent_target_from_others(&mut target);
+            }
+            return Some((target, EffectScope::All));
+        }
+    }
+    let (target, _) = parse_target(rest);
+    Some((target, EffectScope::Single))
+}
+
 pub(super) fn parse_utility_imperative_ast(
     text: &str,
     lower: &str,
@@ -9370,9 +9394,9 @@ pub(super) fn parse_utility_imperative_ast(
                 // referent for bare `it` in passive damage triggers.
                 object_pronoun_ref: ctx.object_pronoun_ref.clone(),
             }),
-            "regenerate" => Some(UtilityImperativeAst::Regenerate {
-                text: text.to_string(),
-            }),
+            // allow-noncombinator: existing arm on the verb the combinator above returned
+            "regenerate" => parse_regenerate_operand(&rest.to_lowercase(), ctx)
+                .map(|(target, scope)| UtilityImperativeAst::Regenerate { target, scope }),
             "copy" => {
                 // CR 707.9a + CR 707.10: peel a trailing "[,] except <body>"
                 // copy exception off the instruction BEFORE the copy source is
@@ -10401,15 +10425,7 @@ pub(super) fn lower_utility_imperative_ast(ast: UtilityImperativeAst) -> Effect 
             parent_target_available,
             object_pronoun_ref,
         } => parse_prevent_effect_with_context(&text, parent_target_available, object_pronoun_ref),
-        UtilityImperativeAst::Regenerate { text } => {
-            let lower = text.to_lowercase();
-            let rest = tag::<_, _, OracleError<'_>>("regenerate ")
-                .parse(&*lower)
-                .map(|(r, _)| r)
-                .unwrap_or(&lower);
-            let (target, _) = parse_target(rest);
-            Effect::Regenerate { target }
-        }
+        UtilityImperativeAst::Regenerate { target, scope } => Effect::Regenerate { target, scope },
         UtilityImperativeAst::Copy {
             target,
             multi_target: _,

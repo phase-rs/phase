@@ -5882,12 +5882,31 @@ pub(super) fn prepared_designation_subject(
         None => {}
     }
     let affected = &application.affected;
-    let scope = if !affected.is_context_ref() && affected.names_enumerable_population() {
+    (affected.clone(), population_scope(affected))
+}
+
+/// CR 115.10a: the scope an untargeted noun phrase earns. `All` only for a
+/// filter that names an enumerable population; a context reference or an
+/// attachment host ("enchanted creature", CR 303.4b) names one object.
+pub(super) fn population_scope(filter: &TargetFilter) -> EffectScope {
+    if !filter.is_context_ref()
+        && filter.names_enumerable_population()
+        && !filter.contains_source_attachment_host()
+    {
         EffectScope::All
     } else {
         EffectScope::Single
-    };
-    (affected.clone(), scope)
+    }
+}
+
+/// CR 115.10a: a leading "each" / "all" quantifier. "each of ..." distributes
+/// over objects named elsewhere, so it is not a population.
+pub(super) fn population_quantifier(input: &str) -> OracleResult<'_, &str> {
+    preceded(
+        not(tag::<_, _, OracleError<'_>>("each of ")),
+        alt((tag("each "), tag("all "))),
+    )
+    .parse(input)
 }
 
 /// CR 707.2 + CR 115.1 + CR 611.2c: map a parsed "<subject> become[s] a copy /
