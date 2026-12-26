@@ -594,6 +594,68 @@ describe("CardPreview chosen attributes", () => {
     }
   });
 
+  it("keeps the mouse zoom on the card it turns back to when the previous glide finishes in that frame", async () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1600 });
+    const cards = [201, 202].map((id) => battlefieldObject({ id, zone: "Hand", name: `Card ${id}` }));
+    useGameStore.setState({
+      gameState: buildGameState({ objects: buildObjectMap(...cards), next_object_id: 203 }),
+      spellCosts: {},
+    });
+    cards.forEach((card, index) => {
+      const source = document.createElement("div");
+      source.dataset.handCard = "";
+      source.dataset.objectId = String(card.id);
+      source.getBoundingClientRect = () => new DOMRect(700 + 150 * index, 580, 120, 168);
+      source.matches = (selector) => selector === ":hover";
+      document.body.append(source);
+    });
+    const preview = (index: number) => (
+      <CardPreview cardName={cards[index].name} objectId={cards[index].id} handSourceObjectId={cards[index].id} />
+    );
+    const nextPaint = (elapsed = 16) => new Promise<void>((resolve) => {
+      frame.setup(() => { frameData.timestamp += elapsed; });
+      frame.postRender(() => resolve());
+    });
+    const { container, rerender } = render(preview(0));
+    const zoom = container.querySelector<HTMLElement>("[data-card-preview]")!;
+    const painted = () => Number.parseFloat(zoom.style.left)
+      + Number.parseFloat(/translateX\(([-\d.]+)px\)/.exec(zoom.style.transform)?.[1] ?? "0");
+    const manualTiming = MotionGlobalConfig.useManualTiming;
+    MotionGlobalConfig.useManualTiming = true;
+    try {
+      await nextPaint();
+      await nextPaint();
+      await nextPaint(1000);
+      expect(zoom.style.transform).toBe("none");
+      const first = painted();
+
+      rerender(preview(1));
+      await nextPaint();
+      await nextPaint();
+      expect(painted()).toBeLessThan(first + 150);
+
+      // The rightward spring finishes in update. Move left before that frame
+      // paints and before Motion runs the completion microtask for the old x.
+      frame.preRender(() => { act(() => rerender(preview(0))); });
+      await nextPaint(1000);
+      expect(Number.parseFloat(zoom.style.left)).toBe(first);
+      expect(painted()).toBeCloseTo(first + 150, 0);
+
+      // Return after Motion has read any queued spring's start, before it ticks.
+      frame.preUpdate(() => { act(() => rerender(preview(1))); });
+      const returned: number[] = [];
+      for (let i = 0; i < 6; i++) {
+        await nextPaint();
+        returned.push(painted());
+      }
+      await nextPaint(1000);
+      expect(returned).toEqual(Array<number>(6).fill(first + 150));
+      expect(zoom.querySelector('[alt="Card 202"]')).not.toBeNull();
+    } finally {
+      MotionGlobalConfig.useManualTiming = manualTiming;
+    }
+  });
+
   it.each(["from an upright card to a sideways one", "from a sideways card to an upright one"] as const)("keeps the middle of the mouse's zoom where it was in the first frame %s", async (way) => {
     Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1600 });
     const cards = [[211, "Mountain"], [212, "Bottomless Pool // Locker Room"]].map(([id, name]) => battlefieldObject({

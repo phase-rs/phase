@@ -1119,6 +1119,7 @@ function CardPreviewInner({
   const mouseLedRef = useRef(false);
   const previewX = useMotionValue(0);
   const glideFromRef = useRef<{ x: number; velocity: number } | null>(null);
+  const glideAnimationRef = useRef<typeof previewX.animation>(undefined);
   const transformOrigin = touchHoldCard
     ? handOrigin
       ? "50% 100%"
@@ -1226,7 +1227,15 @@ function CardPreviewInner({
       const from = glideFromRef.current;
       const hold = () => {
         previewControls.set({ left: handPreviewLeft });
-        if (from) previewX.jump(from.x);
+        if (from) {
+          // A previous spring can finish in update and clear the new spring's
+          // MotionValue handle after postRender. Retain it so rebasing stops it too.
+          const previousGlide = glideAnimationRef.current;
+          const detachedGlide = previousGlide === previewX.animation ? undefined : previousGlide;
+          previewX.jump(from.x);
+          detachedGlide?.stop();
+          glideAnimationRef.current = undefined;
+        }
       };
       hold();
       // After the frame that draws the new face: Motion counts the time that
@@ -1241,6 +1250,7 @@ function CardPreviewInner({
             x: { ...springAtSpeed(SLIM_HAND_SPRING, mouseZoomSpeed), ...(from && { velocity: from.velocity }) },
           },
         });
+        glideAnimationRef.current = previewX.animation;
       };
       frame.update(hold);
       frame.postRender(glide);
