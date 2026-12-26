@@ -1451,7 +1451,7 @@ const RECONNECT_STEADY_STATE_MS = 60_000;
  * At the worker boundary it would have been, which is exactly why "notify" won
  * there.
  *
- * The code is `P2P_ERROR`, not `ENGINE_UNRESPONSIVE`: the latter is suppressed
+ * The code is `ACTION_OUTCOME_UNKNOWN`, not `ENGINE_UNRESPONSIVE`: the latter is suppressed
  * by `shouldShowActionError` in `dispatch.ts` and routes to `notifyEngineLost`,
  * the wrong surface for a peer that may simply be gone.
  *
