@@ -1949,7 +1949,7 @@ describe("ServerDraftAdapter", () => {
       { code: "WS_CLOSED", message: "Adapter disposed before draft started", recoverable: true },
     ]);
     await expect(adapter.submitInteraction(interactionSubmission("after-dispose"), 0)).rejects.toMatchObject({
-      code: "WS_ERROR",
+      code: AdapterErrorCode.ACTION_NOT_SENT, message: "WebSocket not connected", recoverable: false,
     });
   });
 
@@ -1962,7 +1962,7 @@ describe("ServerDraftAdapter", () => {
 
     expect(await pending()).toMatchObject({ code: "WS_CLOSED" });
     await expect(adapter.submitInteraction(interactionSubmission("after-close"), 0)).rejects.toMatchObject({
-      code: "WS_ERROR",
+      code: AdapterErrorCode.ACTION_NOT_SENT, message: "WebSocket not connected", recoverable: false,
     });
   });
 

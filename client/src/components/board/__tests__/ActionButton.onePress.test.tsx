@@ -301,22 +301,21 @@ describe("one press passes one window", () => {
   it("a key that went down before the window was there does not pass it when it is let go", () => {
     // Reached by Tab, the button owns its keys: the page's Space does not pass.
     fireEvent.keyDown(document.body, { key: "Tab", code: "Tab" });
+    expect(main()).toHaveTextContent("Go to Combat");
     main().focus();
-    fireEvent.keyDown(main(), { key: " ", code: "Space" });
+    expect(keyDown(main(), " ")).toBe(true);
     // Another key meanwhile changes nothing about when this one went down.
     fireEvent.keyDown(main(), { key: "Shift", code: "ShiftLeft" });
     fireEvent.keyUp(main(), { key: "Shift", code: "ShiftLeft" });
     later(20);
-    commit(board(0, 1));
+    // A new commit replaces the pass window while keeping the button's label.
+    commit(board(0));
     later(400);
-    // A Space's click comes from letting the key go.
-    fireEvent.keyUp(main(), { key: " ", code: "Space" });
-    fireEvent.click(main(), { detail: 0 });
+    expect(main()).toHaveTextContent("Go to Combat");
+    expect(keyUp(main(), " ")).toBe(true);
     expect(passes()).toBe(0);
-    later(0);
-    fireEvent.keyDown(main(), { key: " ", code: "Space" });
-    fireEvent.keyUp(main(), { key: " ", code: "Space" });
-    fireEvent.click(main(), { detail: 0 });
+    expect(keyDown(main(), " ")).toBe(true);
+    expect(keyUp(main(), " ")).toBe(true);
     expect(passes()).toBe(1);
   });
 
