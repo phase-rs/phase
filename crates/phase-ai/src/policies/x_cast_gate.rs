@@ -503,41 +503,40 @@ fn forecast_zero_cast(ctx: &PolicyContext<'_>, object_id: ObjectId) -> Option<Ga
     use engine::game::engine::apply_as_current_for_simulation;
     use engine::types::game_state::{StackEntryKind, WaitingFor};
 
-    engine::ai_support::with_simulation_probe(ctx.state, |mut board| {
-        // CR 601.2b + CR 601.2f: Only the pending announcement accounts for
-        // reductions that can make a positive X affordable.
-        apply_as_current_for_simulation(&mut board, ctx.candidate.action.clone()).ok()?;
-        if !matches!(&board.waiting_for, WaitingFor::ChooseXValue {
-            player, min: 0, max: 0, pending_cast, ..
-        } if *player == ctx.ai_player && pending_cast.object_id == object_id)
-        {
-            return None;
-        }
-        apply_as_current_for_simulation(&mut board, GameAction::ChooseX { value: 0 }).ok()?;
-        let spell = board.stack.front()?;
-        if board.stack.len() != 1
-            || spell.source_id != object_id
-            || !matches!(spell.kind, StackEntryKind::Spell { .. })
-        {
-            return None;
-        }
-        // CR 117.4 + CR 603.3: Never pass over a different entry. A cast
-        // trigger precludes the forecast, and a death trigger stays pending.
-        let spell_id = spell.id;
-        settle(
-            board,
-            |state| {
-                matches!(state.waiting_for, WaitingFor::Priority { .. })
-                    && !state.stack.iter().any(|entry| entry.id == spell_id)
-            },
-            |state| {
-                if state.stack.len() != 1 || state.stack.front()?.id != spell_id {
-                    return None;
-                }
-                pass_at_priority(state)
-            },
-        )
-    })
+    let mut board = engine::ai_support::simulation_scratch(ctx.state);
+    // CR 601.2b + CR 601.2f: Only the pending announcement accounts for
+    // reductions that can make a positive X affordable.
+    apply_as_current_for_simulation(&mut board, ctx.candidate.action.clone()).ok()?;
+    if !matches!(&board.waiting_for, WaitingFor::ChooseXValue {
+        player, min: 0, max: 0, pending_cast, ..
+    } if *player == ctx.ai_player && pending_cast.object_id == object_id)
+    {
+        return None;
+    }
+    apply_as_current_for_simulation(&mut board, GameAction::ChooseX { value: 0 }).ok()?;
+    let spell = board.stack.front()?;
+    if board.stack.len() != 1
+        || spell.source_id != object_id
+        || !matches!(spell.kind, StackEntryKind::Spell { .. })
+    {
+        return None;
+    }
+    // CR 117.4 + CR 603.3: Never pass over a different entry. A cast
+    // trigger precludes the forecast, and a death trigger stays pending.
+    let spell_id = spell.id;
+    settle(
+        board,
+        |state| {
+            matches!(state.waiting_for, WaitingFor::Priority { .. })
+                && !state.stack.iter().any(|entry| entry.id == spell_id)
+        },
+        |state| {
+            if state.stack.len() != 1 || state.stack.front()?.id != spell_id {
+                return None;
+            }
+            pass_at_priority(state)
+        },
+    )
 }
 
 fn gate_rejects(
