@@ -3102,6 +3102,24 @@ fn parse_static_line_multi_dispatch(text: &str) -> Vec<StaticDefinition> {
                 return defs;
             }
         }
+        // CR 704.5a + CR 704.5b + CR 611.3a: conditional loss exemption — "As long
+        // as this Equipment is attached to a creature, you don't lose the game for
+        // having 0 or less life" (Pact Weapon). Fail closed as above: without an
+        // enforceable condition the line falls through rather than exempting the
+        // player unconditionally.
+        if let Some(defs) = parse_loss_exemption_statics(&split.effect_text, &effect_lower) {
+            let gated: Option<Vec<_>> = defs
+                .into_iter()
+                .map(|def| {
+                    let condition = parse_static_condition(&split.condition_text)?;
+                    let condition = accept_enforceable_condition(&def.mode, condition)?;
+                    Some(def.condition(condition).description(stripped.to_string()))
+                })
+                .collect();
+            if let Some(defs) = gated {
+                return defs;
+            }
+        }
         // CR 509.1c + CR 604.1 + CR 611.3a: inverted static whose effect clause is a
         // BARE self-referential combat requirement — "As long as <cond>, it must be
         // blocked if able" (Frodo Baggins, Enkira), "As long as <cond>, it can't
@@ -3294,6 +3312,13 @@ fn parse_static_line_multi_dispatch(text: &str) -> Vec<StaticDefinition> {
     // Trials' reach this via `try_parse_emblem_creation` →
     // `parse_static_line_multi`). Sibling of the life-lock compound above.
     if let Some(defs) = parse_cant_win_lose_compound_statics(&stripped, &lower) {
+        return defs;
+    }
+
+    // CR 704.5a + CR 704.5b + CR 402.2: "<you|players> [have no maximum hand size
+    // and] don't lose the game for <reason>". The conjunct form (Marina Vendrell's
+    // Grimoire; Mine, Mine, Mine!) emits two statics, so it needs the multi path.
+    if let Some(defs) = parse_loss_exemption_statics(&stripped, &lower) {
         return defs;
     }
 

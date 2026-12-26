@@ -670,13 +670,16 @@ pub(crate) fn live_mandatory_loop_winner(
     // superseded and removed.
 
     // CR 101.2 firewalls, generalized. CR 104.3b + CR 101.2: NO faller may be a player
-    // who can't lose the game (Platinum Angel). CR 104.2b + CR 101.2: the winner can't
+    // who can't lose the game (Platinum Angel). CR 704.5a: a faller whose life drains may
+    // not be one who survives 0 life either (Phyrexian Unlife); that exemption does not
+    // save a faller who only gains poison (CR 704.5c). CR 104.2b + CR 101.2: the winner can't
     // be named if they can't win (Abyssal Persecutor). Evaluated on the LIVE
     // `cycle_end` so static effects see the real board.
-    if fallers
-        .iter()
-        .any(|&p| crate::game::sba::player_has_cant_lose(cycle_end, p))
-    {
+    if fallers.iter().any(|&p| {
+        crate::game::sba::player_has_cant_lose(cycle_end, p)
+            || (delta.life.get(&p).copied().unwrap_or(0) < 0
+                && crate::game::sba::player_survives_zero_life(cycle_end, p))
+    }) {
         return None;
     }
     if crate::game::static_abilities::player_has_cant_win(cycle_end, winner) {
@@ -1873,6 +1876,34 @@ mod tests {
             None,
             "a forced loss can't be applied to a player who can't lose"
         );
+    }
+
+    /// CR 704.5a + CR 704.5c: each loss exemption stops only its own loss. "Don't lose
+    /// the game for having 0 or less life" refuses a life faller but not a poison-only
+    /// one, and the empty-library exemption refuses neither.
+    #[test]
+    fn live_winner_loss_exemption_covers_only_its_own_loss() {
+        use crate::types::statics::{RuleModExemptionAction, StaticMode};
+        let winner_with = |action: Option<RuleModExemptionAction>, life: i64, poison: i64| {
+            let mut end = GameState::new_two_player(7);
+            if let Some(action) = action {
+                add_cant_static(&mut end, 1, 903, StaticMode::RuleModExemption { action });
+            }
+            assert!(!crate::game::sba::player_has_cant_lose(&end, pid(1)));
+            let start = end.clone();
+            let mut delta = ResourceVector::default();
+            delta.life.insert(pid(1), life);
+            delta.poison.insert(pid(1), poison);
+            delta.life.insert(pid(0), 1);
+            live_mandatory_loop_winner(&start, &end, &delta)
+        };
+        let zero_life = Some(RuleModExemptionAction::ZeroLife);
+        let empty_draw = Some(RuleModExemptionAction::EmptyLibraryDraw);
+        assert_eq!(winner_with(zero_life, -1, 0), None);
+        assert_eq!(winner_with(zero_life, 0, 1), Some(pid(0)));
+        assert_eq!(winner_with(None, -1, 0), Some(pid(0)));
+        assert_eq!(winner_with(None, 0, 1), Some(pid(0)));
+        assert_eq!(winner_with(empty_draw, -1, 0), Some(pid(0)));
     }
 
     /// U10 SOUNDNESS (CR 101.2 + CR 104.2b): the winner CAN'T WIN ⇒ None. Reverting
