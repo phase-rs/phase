@@ -886,6 +886,9 @@ fn mulldrifter_evoke_stays_offered_with_only_the_evoke_cost() {
 /// Verbatim Oracle text (Scryfall), Grief {2}{B}{B}. Not in the fixture.
 const GRIEF_ORACLE: &str = "Menace\nWhen this creature enters, target opponent reveals their hand. You choose a nonland card from it. That player discards that card.\nEvoke\u{2014}Exile a black card from your hand.";
 
+/// Verbatim Oracle text (Scryfall), Endurance {1}{G}{G}. Not in the fixture.
+const ENDURANCE_ORACLE: &str = "Flash\nReach\nWhen this creature enters, up to one target player puts all the cards from their graveyard on the bottom of their library in a random order.\nEvoke\u{2014}Exile a green card from your hand.";
+
 /// P0's main phase with `card` and `hand` in hand and the named cards in play and
 /// in the graveyard.
 fn non_mana_cost_board(
@@ -906,13 +909,16 @@ fn non_mana_cost_board(
             scenario.add_real_card(P0, name, zone, db);
         }
     }
-    let id = if card == "Grief" {
-        scenario
+    let id = match card {
+        "Grief" => scenario
             .add_creature_to_hand_from_oracle(P0, card, 3, 2, GRIEF_ORACLE)
             .with_mana_cost(cost(2, vec![ManaCostShard::Black, ManaCostShard::Black]))
-            .id()
-    } else {
-        scenario.add_real_card(P0, card, Zone::Hand, db)
+            .id(),
+        "Endurance" => scenario
+            .add_creature_to_hand_from_oracle(P0, card, 3, 4, ENDURANCE_ORACLE)
+            .with_mana_cost(cost(1, vec![ManaCostShard::Green, ManaCostShard::Green]))
+            .id(),
+        _ => scenario.add_real_card(P0, card, Zone::Hand, db),
     };
     (build(scenario), id)
 }
@@ -956,6 +962,7 @@ fn incarnations_without_a_card_to_exile_are_not_offered_beside_a_sacrificed_sour
         ("Grief", "Swamp"),
         ("Solitude", "Plains"),
         ("Subtlety", "Island"),
+        ("Endurance", "Forest"),
     ] {
         for board in [&[land][..], &["Lotus Petal"], &["Lotus Petal", land]] {
             let (runner, id) = non_mana_cost_board(card, &["Memnite", land], board, &[]);
@@ -981,6 +988,7 @@ fn incarnations_with_a_card_to_exile_are_evoked_beside_a_sacrificed_source() {
         ("Grief", "Duress"),
         ("Solitude", "Doomed Traveler"),
         ("Subtlety", "Force of Will"),
+        ("Endurance", "Llanowar Elves"),
     ] {
         let (runner, id) = non_mana_cost_board(card, &[pitch], &["Lotus Petal"], &[]);
         let offered = offered_cast(&runner, id).unwrap_or_else(|| panic!("{card} is offered"));
@@ -1008,13 +1016,55 @@ fn fury_without_a_red_card_is_cast_for_its_mana_cost() {
     assert_eq!(zone_of(&cast, "Black Lotus"), Zone::Graveyard);
 }
 
+/// CR 601.2g + CR 605.3a: the payment check sizes Krark-Clan Ironworks by one
+/// sacrifice and leaves out what Skirge Familiar's discards make, so it can't pay the
+/// printed cost here. By hand it is payable, so the card stays offered although its
+/// alternative cost is not payable.
+#[test]
+fn a_printed_cost_payable_only_by_hand_keeps_the_card_offered() {
+    let cases: [(&str, &[&str], &[&str]); 3] = [
+        (
+            "Fury",
+            &[],
+            &["Krark-Clan Ironworks", "Memnite", "Mountain", "Mountain"],
+        ),
+        (
+            "Fury",
+            &["Memnite", "Duress"],
+            &["Skirge Familiar", "Lotus Petal", "Mountain", "Mountain"],
+        ),
+        (
+            "Sabin, Master Monk",
+            &[],
+            &["Krark-Clan Ironworks", "Memnite", "Lotus Petal", "Mountain"],
+        ),
+    ];
+    for (card, hand, board) in cases {
+        let (runner, id) = non_mana_cost_board(card, hand, board, &[]);
+        let offered = offered_cast(&runner, id).unwrap_or_else(|| panic!("{card}, {board:?}"));
+        let cast = completed_cast(&runner, id, offered, &mut 5000)
+            .unwrap_or_else(|| panic!("{card} can be cast beside {board:?}"));
+        assert_eq!(
+            stacked_variant(&cast, id),
+            Some(CastingVariant::Normal),
+            "{card}, {board:?}"
+        );
+    }
+}
+
 /// CR 601.2b + CR 601.2h: the menu Omniscience opens lists evoke only when a card can
 /// be exiled for it.
 #[test]
 fn omniscience_menu_lists_evoke_only_with_a_card_to_exile() {
-    for (hand, evoke) in [("Memnite", false), ("Pyroblast", true)] {
-        let (runner, fury) =
-            non_mana_cost_board("Fury", &[hand], &["Omniscience", "Lotus Petal"], &[]);
+    let petal: &[&str] = &["Omniscience", "Lotus Petal"];
+    // {3}{R}{R} is payable here, which doesn't make evoke payable.
+    let lotus: &[&str] = &["Omniscience", "Black Lotus", "Mountain", "Mountain"];
+    for (board, hand, evoke) in [
+        (petal, "Memnite", false),
+        (lotus, "Memnite", false),
+        (petal, "Pyroblast", true),
+    ] {
+        let (runner, fury) = non_mana_cost_board("Fury", &[hand], board, &[]);
         let variants: Vec<CastingVariant> =
             engine::game::casting::current_casting_variant_choice_options(runner.state(), P0, fury)
                 .into_iter()

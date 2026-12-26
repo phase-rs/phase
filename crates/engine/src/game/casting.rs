@@ -27758,6 +27758,43 @@ fn alternative_cast_mana_is_payable(
         || optional_kicker_declaration_is_payable(state, player, prepared, None)
 }
 
+/// CR 601.2g + CR 605.3a: whether the printed cost of `object_id`, which the payment
+/// planner can't pay, might still be paid by activating mana abilities by hand. The
+/// planner sizes Krark-Clan Ironworks by one sacrifice and leaves out the mana of
+/// Skirge Familiar's discards, so its "no" is final only where the mana sources can be
+/// counted in full ([`mana_sources::reserved_offer_coverage`]) and don't suffice.
+///
+/// [`mana_sources::reserved_offer_coverage`]: super::mana_sources::reserved_offer_coverage
+fn printed_cost_may_be_payable_by_hand(
+    state: &GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+    probe: Option<&PriorityCastProbe>,
+) -> bool {
+    let Ok(printed) = prepare_casting_variant(
+        state,
+        player,
+        object_id,
+        CastingVariant::Normal,
+        CastingMode::Actual,
+        None,
+        InstanceElection::Announced(None),
+    ) else {
+        return false;
+    };
+    let cost = &printed.prepared.mana_cost;
+    !prepared_mana_is_payable(state, player, &printed.prepared, probe)
+        && (super::mana_sources::reserved_offer_coverage(state, player, object_id, cost, &[])
+            == super::mana_sources::ManaCoverage::MayFallShort
+            || reserved_assignment_payable(
+                state,
+                player,
+                object_id,
+                cost,
+                &PaymentReservation::NONE,
+            ))
+}
+
 /// Whether `prepared` can be cast now for the cost it was prepared with. Only the
 /// face it was prepared on is judged (CR 715.3a / CR 720.3a / CR 709.3a / CR 712.11c),
 /// so a cost menu never offers a cost that only the card's other face could pay
@@ -27936,7 +27973,18 @@ fn can_cast_prepared_now_with_probe(
         prepared.alternative_cost_keyword.as_ref(),
     ) {
         Ok(Some(residual)) if !residual.is_payable_for_spell(state, player, prepared.object_id) => {
-            return false;
+            // The cast handler falls back from an unpayable Evoke, Blitz or Bestow
+            // cost to the printed cost, so the offer also stands for that one while
+            // it might be paid by hand.
+            let falls_back_to_printed_cost = matches!(
+                prepared.casting_variant,
+                CastingVariant::Evoke | CastingVariant::Blitz | CastingVariant::Bestow
+            );
+            if !falls_back_to_printed_cost
+                || !printed_cost_may_be_payable_by_hand(state, player, prepared.object_id, probe)
+            {
+                return false;
+            }
         }
         Err(_) => return false,
         Ok(_) => {}
