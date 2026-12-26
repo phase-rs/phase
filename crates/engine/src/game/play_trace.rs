@@ -1527,6 +1527,7 @@ pub(crate) fn begin_action(
     metered(|| {
         let before = state.play_trace.clone();
         meter!(actions_recorded += 1);
+        crate::game::perf_counters::record_play_trace_action();
         // Every snapshot a reversal restores is this trace before the entry touches any field.
         let prior = trace_mut(state).clone();
         let at = prior.entries.len();

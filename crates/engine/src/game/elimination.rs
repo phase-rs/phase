@@ -1512,6 +1512,27 @@ pub(crate) fn eliminate_players(
                 }
             };
 
+        // CR 800.4a + CR 701.38a + CR 800.4g: an open vote carries its whole
+        // unresolved tally, ballot ledger and voter queue on its prompt. A
+        // departed voter casts no ballot; a departed controller's spell goes on
+        // under its controller now, and choices left without a "you" go to a
+        // substitute; permanents that left can no longer be voted for. Placed
+        // before the zone-choice settlement below, which prunes the candidates of
+        // a ballot this reseats, and before the generic dead-actor repoint, which
+        // would otherwise discard that state.
+        let vote_choice = match super::engine_resolution_choices::settle_vote_choice_after_departure(
+            state,
+            events,
+            departure_triggers,
+        ) {
+            Ok(settlement) => settlement,
+            Err(error) => {
+                tracing::error!(%error, "vote was not reconciled after a departure");
+                debug_assert!(false, "vote was not reconciled after a departure: {error}");
+                super::engine_resolution_choices::DepartureSettlement::NotSettled
+            }
+        };
+
         // CR 800.4a: The departed holders' libraries no longer take part.
         if let WaitingFor::LibraryTopArrangement { chooser, mut sets } = state.waiting_for.clone() {
             sets.retain(|set| !leaving_set.contains(&set.holder));
@@ -2002,6 +2023,10 @@ pub(crate) fn eliminate_players(
                     super::engine_resolution_choices::DepartureSettlement::NotSettled
                 )
                 && matches!(
+                    vote_choice,
+                    super::engine_resolution_choices::DepartureSettlement::NotSettled
+                )
+                && matches!(
                     private_pile_settlement,
                     super::engine_resolution_choices::DepartureSettlement::NotSettled
                 )
@@ -2080,6 +2105,7 @@ pub(crate) fn eliminate_players(
                 entry_attack_choice,
                 entry_blocking_choice,
                 resolution_player_choice,
+                vote_choice,
                 private_pile_settlement,
                 departed_seat_zone_choice,
                 departed_seat_optional_offer,
