@@ -207,6 +207,33 @@ describe("P2PDraftHost server backup", () => {
     expect(deleteCalls()[0]![0]).toBe(`${BACKUP_URL}/p2p-draft-backup/${(host as unknown as { draftCode: string }).draftCode}?host_peer_id=host-peer-abc`);
   });
 
+  it("strips pick_log and removed_pick_log_cards from the uploaded public backup", async () => {
+    const host = makeHost();
+    wireAdapter(host);
+    const adapter = (host as unknown as { adapter: Record<string, unknown> }).adapter;
+    adapter.exportSession = vi.fn().mockResolvedValue(JSON.stringify({
+      status: "Drafting",
+      config: { rng_seed: 99 },
+      pick_log: [[{ pack_number: 0, pick_number: 0, pack_instance_ids: ["secret-p1"], picked_instance_ids: ["secret-p1"] }]],
+      removed_pick_log_cards: [{ instance_id: "secret-burned", name: "Black Lotus" }],
+    }));
+
+    await host.startDraft();
+    await flushPersistQueue(host);
+
+    const postCall = fetchMock.mock.calls.find(
+      ([url, init]) => url === `${BACKUP_URL}/p2p-draft-backup` && (init as { method?: string } | undefined)?.method === "POST",
+    );
+    expect(postCall).toBeDefined();
+    const body = JSON.parse((postCall![1] as { body: string }).body) as { snapshot_json: string };
+    expect(body.snapshot_json).not.toContain("secret-p1");
+    expect(body.snapshot_json).not.toContain("secret-burned");
+    const parsedOuter = JSON.parse(body.snapshot_json) as { draftSessionJson?: string };
+    const parsedInner = JSON.parse(parsedOuter.draftSessionJson ?? "{}") as Record<string, unknown>;
+    expect(parsedInner.pick_log).toBeUndefined();
+    expect(parsedInner.removed_pick_log_cards).toBeUndefined();
+  });
+
   it("deletes the server backup when the host leaves the draft for good", async () => {
     const host = makeHost();
     wireAdapter(host);
