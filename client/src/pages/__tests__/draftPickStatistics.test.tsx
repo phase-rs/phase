@@ -30,7 +30,7 @@ function card(id: string, name: string, colors: string[], cmc: number, type_line
   return { instance_id: id, name, set_code: "TST", collector_number: id, rarity: "common", colors, cmc, type_line };
 }
 
-/** Cogwork Librarian {4}, colorless: the one printed card a pick can return to its booster pack (CR 905.2). */
+/** Cogwork Librarian {4}, colorless. Its ability returns it to the booster pack when used. */
 const librarian: DraftCardInstance = {
   ...card("librarian", "Cogwork Librarian", [], 4, "Artifact Creature — Construct"),
   draft_effect: "additional_pick",

@@ -732,7 +732,7 @@ pub struct DraftPickPreviewRequest {
     #[serde(default)]
     pub candidate_cards: Vec<DraftCardInstance>,
     /// Activated draft-effect card instance IDs in `pool` that leave the pool
-    /// when this pick commits (CR 905.2 + CR 905.2c).
+    /// when this pick commits, as their abilities instruct.
     /// Name one only when `candidate_cards` is a complete effect pick:
     /// `pick_pass::selection_requirements` sizes that pick from the session,
     /// which this stateless projection does not read.
@@ -1104,7 +1104,7 @@ fn section_count(
         .map_or(0, |section| section.count)
 }
 
-/// CR 905.2 + CR 905.2c: Project committing `candidate_cards` (and returning any
+/// Project committing `candidate_cards` (and returning any
 /// `activated_effect_ids` from `pool` back to the pack) using the same pool-change
 /// transition as the pick reducers, returning the projected analysis and signed
 /// curve, section, color, and mean-mana-value deltas.

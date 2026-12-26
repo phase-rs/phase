@@ -73,7 +73,7 @@ export interface PickPreview {
 }
 
 /**
- * CR 905.2: an active draft-effect card returns to the pack only when the pick
+ * Cogwork Librarian's ability returns it to the pack only when the pick
  * takes its additional card. So the effect is projected only with candidates as
  * many as the engine's count for that effect (`draftSelectionPickCount`, the
  * count the pack commits by). Until then, and for a lone unselected card being

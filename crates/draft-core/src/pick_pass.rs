@@ -3,7 +3,7 @@ use std::collections::HashSet;
 
 use crate::types::*;
 
-/// CR 905.2 + CR 905.2c: Apply the pool-side transition for a pick that adds
+/// Apply the pool-side transition for a pick that adds
 /// `picked_cards` to `pool` and returns each activated `AdditionalPick`
 /// draft-effect card in `effect_card_instance_ids` from `pool` (in request
 /// order). Validates every effect ID before mutating `pool` so failures leave

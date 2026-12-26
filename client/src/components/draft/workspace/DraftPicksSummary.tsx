@@ -38,7 +38,7 @@ export interface DraftPicksSummaryProps {
   colorCounts: DraftPoolColorCounts;
   /** Pack card(s) currently hovered or selected before committing a pick. */
   candidateCards?: readonly DraftCardInstance[];
-  /** Activated draft-effect card instance IDs returning to the pack on commit (CR 905.2c). */
+  /** Instance IDs of activated draft-effect cards that their abilities return to the pack on commit. */
   activatedEffectIds?: readonly string[];
   /** Compact presentation for space-constrained surfaces (tablet/phone drafting, PoolPanel). */
   presentation?: "default" | "compact";

@@ -154,7 +154,7 @@ interface PackDisplayProps {
   onPackCardHover?: (card: DraftCardInstance | null) => void;
   /** Fires when multi-card selections (e.g. pick-2 / draft effects) change so previews include all selected cards. */
   onAdditionalSelectedChange?: (instanceIds: readonly string[]) => void;
-  /** Fires when the active draft-effect card changes so pick previews project its removal (CR 905.2c). */
+  /** Fires when the active draft-effect card changes so pick previews project any removal its ability instructs. */
   onActiveEffectChange?: (effectCardInstanceId: string | null) => void;
   enableDraftEffects?: boolean;
   responsiveLayout?: ResponsiveDraftLayout;

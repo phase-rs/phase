@@ -285,7 +285,7 @@ export interface DraftWorkspaceProps {
   responsiveContext?: "draft" | "builder";
   /** Pack card(s) hovered or selected before committing, for live curve/stats preview. */
   candidateCards?: readonly DraftCardInstance[];
-  /** Activated draft-effect card instance IDs returning to the pack on commit (CR 905.2c). */
+  /** Instance IDs of activated draft-effect cards that their abilities return to the pack on commit. */
   activatedEffectIds?: readonly string[];
 }
 
