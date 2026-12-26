@@ -1924,7 +1924,7 @@ fn restore_legacy_swap_snapshot_provenance(state: &mut GameState) {
     }
 }
 
-/// Digital-only Alchemy (no CR entry): v0.150.0 and older counted a perpetual bonus as
+/// Digital-only Alchemy (no CR entry): v0.151.0 and older counted a perpetual bonus as
 /// base power and toughness (CR 208.4b) and recorded no base without it. Recover that
 /// base for each face where the save establishes it, and leave the others as saved.
 ///
