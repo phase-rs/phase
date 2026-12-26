@@ -63,17 +63,24 @@ vi.mock("../../game/dispatch.ts", () => ({
   currentSnapshot: new Map(),
 }));
 
-vi.mock("../../hooks/usePlayerId", () => ({
-  usePlayerId: () => 0,
-  usePerspectivePlayerId: () => 0,
-  useCanActForWaitingState: () => true,
-  // The shortcut listener calls this imperative form on the Space/priority
-  // path. Omitting it made the Space case throw instead of reaching the
-  // PassPriority branch the test is meant to rule out.
-  getCanActForWaitingState: () => true,
-  waitingPlayer: () => null,
-  getPlayerId: () => 0,
-}));
+vi.mock("../../hooks/usePlayerId", async (importOriginal) => {
+  // Spread the real module so pure helpers added later (e.g.
+  // resolveDeclareAttackersOwner, consumed by the attacker controls) keep
+  // working; only the seat/authorization reads stay mocked.
+  const actual = await importOriginal<typeof import("../../hooks/usePlayerId")>();
+  return {
+    ...actual,
+    usePlayerId: () => 0,
+    usePerspectivePlayerId: () => 0,
+    useCanActForWaitingState: () => true,
+    // The shortcut listener calls this imperative form on the Space/priority
+    // path. Omitting it made the Space case throw instead of reaching the
+    // PassPriority branch the test is meant to rule out.
+    getCanActForWaitingState: () => true,
+    waitingPlayer: () => null,
+    getPlayerId: () => 0,
+  };
+});
 
 vi.mock("../../hooks/useIsMobile", () => ({
   useIsMobile: () => false,
