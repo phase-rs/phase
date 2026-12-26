@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type * as FramerMotion from "framer-motion";
 import { StrictMode, type ReactNode } from "react";
@@ -198,7 +199,7 @@ const snapshot = (state: GameState) => ({
 });
 
 function readOptCopyUpdate() {
-  const path = fileURLToPath(new URL("../../../../../fixtures/adapter-contract/stack_copy_identity.json", import.meta.url));
+  const path = resolve(dirname(fileURLToPath(import.meta.url)), "../../../../../fixtures/adapter-contract/stack_copy_identity.json");
   const fixture: { reverberate_copies_opt_copy?: {
     before: unknown;
     after: unknown;
