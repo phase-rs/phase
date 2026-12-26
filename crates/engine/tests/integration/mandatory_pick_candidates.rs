@@ -8,7 +8,7 @@ use engine::types::ability::EffectKind;
 use engine::types::actions::GameAction;
 use engine::types::game_state::{CastOfferKind, CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaType, ManaUnit};
+use engine::types::mana::{parse_mtgjson_mana_cost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -16,6 +16,11 @@ use engine::types::zones::Zone;
 use crate::support::shared_card_db as load_db;
 
 const P2: PlayerId = PlayerId(2);
+
+const CAVALIER_OF_THORNS: &str = "Reach\nWhen this creature enters, reveal the top five cards of your library. Put a land card from among them onto the battlefield and the rest into your graveyard.\nWhen this creature dies, you may exile it. If you do, put another target card from your graveyard on top of your library.";
+const GYRUDA: &str = "Companion — Your starting deck contains only cards with even mana values. (If this card is your chosen companion, you may put it into your hand from outside the game for {3} as a sorcery.)\nWhen Gyruda enters, each player mills four cards. Put a creature card with an even mana value from among the milled cards onto the battlefield under your control.";
+const AURORA_AWAKENER: &str = "Trample\nVivid — When this creature enters, reveal cards from the top of your library until you reveal X permanent cards, where X is the number of colors among permanents you control. Put any number of those permanent cards onto the battlefield, then put the rest of the revealed cards on the bottom of your library in a random order.";
+const ANIMATE_ARTIFACT: &str = "Enchant artifact\nAs long as enchanted artifact isn't a creature, it's an artifact creature with power and toughness each equal to its mana value.";
 
 fn library(runner: &GameRunner, player: PlayerId) -> Vec<ObjectId> {
     runner.state().library_of(player).iter().copied().collect()
@@ -196,7 +201,10 @@ fn cavalier_reveal(with_forest: bool) -> CavalierReveal {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     mana(&mut scenario, ManaType::Green, 5);
-    let cavalier = scenario.add_real_card(P0, "Cavalier of Thorns", Zone::Hand, db);
+    let cavalier = scenario
+        .add_creature_to_hand_from_oracle(P0, "Cavalier of Thorns", 5, 6, CAVALIER_OF_THORNS)
+        .with_mana_cost(parse_mtgjson_mana_cost("{2}{G}{G}{G}"))
+        .id();
     scenario.add_real_card(P1, "Grafdigger's Cage", Zone::Battlefield, db);
     let arbor = scenario.add_real_card(P0, "Dryad Arbor", Zone::Library, db);
     let forest = with_forest.then(|| scenario.add_real_card(P0, "Forest", Zone::Library, db));
@@ -310,11 +318,11 @@ struct FetchQuest {
     milled: Vec<ObjectId>,
 }
 
-/// Casts Bramble Familiar's Fetch Quest from hand over a library of exactly `library` (top first)
-/// and resolves it.
-fn cast_fetch_quest(caged: bool, p1_creature: bool, library: &[&str]) -> FetchQuest {
+/// Casts Bramble Familiar's Fetch Quest from hand in a `players`-player game over a library of
+/// exactly `library` (top first) and resolves it.
+fn cast_fetch_quest(players: u8, caged: bool, p1_creature: bool, library: &[&str]) -> FetchQuest {
     let db = load_db().expect("fixture db");
-    let mut scenario = GameScenario::new();
+    let mut scenario = GameScenario::new_n_player(players, 42);
     scenario.at_phase(Phase::PreCombatMain);
     mana(&mut scenario, ManaType::Green, 7);
     let familiar = scenario.add_real_card(P0, "Bramble Familiar", Zone::Hand, db);
@@ -372,6 +380,7 @@ const SORCERIES: [&str; 3] = ["Divination", "Mind Rot", "Duress"];
 #[test]
 fn fetch_quest_puts_the_forest_when_the_creatures_are_caged() {
     let quest = cast_fetch_quest(
+        2,
         true,
         false,
         &[
@@ -395,6 +404,7 @@ fn fetch_quest_puts_the_forest_when_the_creatures_are_caged() {
 #[test]
 fn fetch_quest_puts_nothing_when_only_caged_creatures_are_milled() {
     let quest = cast_fetch_quest(
+        2,
         true,
         false,
         &[
@@ -428,7 +438,7 @@ const AURA_AND_FOREST: [&str; 7] = [
 /// and can't be chosen, so the Forest is the forced pick.
 #[test]
 fn fetch_quest_refuses_an_aura_with_no_host() {
-    let quest = cast_fetch_quest(false, false, &AURA_AND_FOREST);
+    let quest = cast_fetch_quest(2, false, false, &AURA_AND_FOREST);
     assert_at_empty_priority(&quest.runner);
     assert_eq!(zone(&quest.runner, quest.milled[1]), Zone::Battlefield);
     assert_eq!(zone(&quest.runner, quest.milled[0]), Zone::Graveyard);
@@ -437,7 +447,7 @@ fn fetch_quest_refuses_an_aura_with_no_host() {
 /// Control: with a creature to enchant, Pacifism and the Forest are both options.
 #[test]
 fn fetch_quest_offers_an_aura_with_a_host() {
-    let mut quest = cast_fetch_quest(false, true, &AURA_AND_FOREST);
+    let mut quest = cast_fetch_quest(2, false, true, &AURA_AND_FOREST);
     let (pacifism, forest) = (quest.milled[0], quest.milled[1]);
     let WaitingFor::EffectZoneChoice {
         cards,
@@ -464,6 +474,50 @@ fn fetch_quest_offers_an_aura_with_a_host() {
     assert!(matches!(aura.attached_to, Some(AttachTarget::Object(_))));
 }
 
+/// CR 800.4a + CR 303.4g + CR 608.2d: when the only creature's controller concedes, Pacifism has
+/// nothing left to enchant, so the Forest becomes the forced pick.
+#[test]
+fn fetch_quest_drops_an_aura_whose_only_host_left() {
+    let mut quest = cast_fetch_quest(3, false, true, &AURA_AND_FOREST);
+    let (pacifism, forest) = (quest.milled[0], quest.milled[1]);
+    let offer = |runner: &GameRunner| match runner.state().waiting_for.clone() {
+        WaitingFor::EffectZoneChoice {
+            cards,
+            count,
+            up_to,
+            ..
+        } => (cards, count, up_to),
+        other => panic!("expected EffectZoneChoice, got {other:?}"),
+    };
+    let (cards, ..) = offer(&quest.runner);
+    assert_eq!(sorted(cards), sorted(vec![pacifism, forest]));
+    quest
+        .runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("concede");
+    assert_eq!(offer(&quest.runner), (vec![forest], 1, false));
+    for refused in [vec![pacifism], vec![]] {
+        assert!(
+            quest
+                .runner
+                .act(GameAction::SelectCards {
+                    cards: refused.clone()
+                })
+                .is_err(),
+            "{refused:?} must be refused"
+        );
+    }
+    quest
+        .runner
+        .act(GameAction::SelectCards {
+            cards: vec![forest],
+        })
+        .expect("put the Forest");
+    assert_eq!(zone(&quest.runner, forest), Zone::Battlefield);
+    assert_eq!(zone(&quest.runner, pacifism), Zone::Graveyard);
+    assert_at_empty_priority(&quest.runner);
+}
+
 // ---- Gyruda, Doom of Depths (departure) ----
 
 struct GyrudaPick {
@@ -479,7 +533,10 @@ fn gyruda_pick(p2_bear: bool) -> GyrudaPick {
     let mut scenario = GameScenario::new_n_player(3, 7);
     scenario.at_phase(Phase::PreCombatMain);
     mana(&mut scenario, ManaType::Blue, 6);
-    let gyruda = scenario.add_real_card(P0, "Gyruda, Doom of Depths", Zone::Hand, db);
+    let gyruda = scenario
+        .add_creature_to_hand_from_oracle(P0, "Gyruda, Doom of Depths", 6, 6, GYRUDA)
+        .with_mana_cost(parse_mtgjson_mana_cost("{4}{U/B}{U/B}"))
+        .id();
     let p1_bears = (0..2)
         .map(|_| scenario.add_real_card(P1, "Grizzly Bears", Zone::Library, db))
         .collect();
@@ -618,6 +675,65 @@ fn aurora_awakener_offers_no_caged_creature() {
     let lib = library(&runner, P0);
     assert_eq!(lib[0], buried, "the unrevealed card is now on top");
     assert_eq!(sorted(lib[1..].to_vec()), sorted(vec![elves, divination]));
+}
+
+/// CR 800.4a + CR 303.4g + CR 608.2d: when the only artifact's controller concedes, the revealed
+/// Animate Artifact has nothing left to enchant and stops being an option.
+#[test]
+fn aurora_awakener_drops_an_aura_whose_only_host_left() {
+    let db = load_db().expect("fixture db");
+    let mut scenario = GameScenario::new_n_player(3, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    mana(&mut scenario, ManaType::Green, 7);
+    let aurora = scenario
+        .add_creature_to_hand_from_oracle(P0, "Aurora Awakener", 7, 7, AURORA_AWAKENER)
+        .with_mana_cost(parse_mtgjson_mana_cost("{6}{G}"))
+        .id();
+    scenario.add_real_card(P0, "Goblin Guide", Zone::Battlefield, db);
+    scenario.add_real_card(P1, "Ornithopter", Zone::Battlefield, db);
+    let forest = scenario.add_real_card(P0, "Forest", Zone::Library, db);
+    scenario.add_real_card(P0, "Duress", Zone::Library, db);
+    let aura = scenario
+        .add_spell_to_library_top(P0, "Animate Artifact", false)
+        .as_enchantment()
+        .with_subtypes(vec!["Aura"])
+        .from_oracle_text_with_keywords(&["Enchant"], ANIMATE_ARTIFACT)
+        .with_mana_cost(parse_mtgjson_mana_cost("{3}{U}"))
+        .id();
+    let mut runner = scenario.build();
+    runner.cast(aurora).resolve();
+    let selectable = |runner: &GameRunner| match runner.state().waiting_for.clone() {
+        WaitingFor::DigChoice {
+            selectable_cards,
+            kept_destination,
+            ..
+        } => {
+            assert_eq!(kept_destination, Some(Zone::Battlefield));
+            selectable_cards
+        }
+        other => panic!("expected DigChoice, got {other:?}"),
+    };
+    assert_eq!(sorted(selectable(&runner)), sorted(vec![aura, forest]));
+    runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("concede");
+    assert_eq!(selectable(&runner), vec![forest]);
+    assert!(
+        runner
+            .act(GameAction::SelectCards { cards: vec![aura] })
+            .is_err(),
+        "the hostless Aura must be refused"
+    );
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![forest],
+        })
+        .expect("put the Forest");
+    assert_eq!(zone(&runner, forest), Zone::Battlefield);
+    assert!(
+        library(&runner, P0).contains(&aura),
+        "the Aura stays in P0's library"
+    );
 }
 
 // ---- Muxus, Goblin Grandee (mass put) ----

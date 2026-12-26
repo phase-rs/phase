@@ -682,15 +682,12 @@ fn resolve_choose_any_number(
     // cleared automatically when each card changes zone during the choice's
     // resolution (CR 400.7, `zones::move_*` clears `revealed_cards`).
     // CR 608.2d: a card that can't be put onto the battlefield is not an option to put there.
+    let mut gate = (kept_destination == Zone::Battlefield)
+        .then(|| crate::game::zone_pipeline::BattlefieldPickGate::new(state, None, false, None));
     let selectable: Vec<ObjectId> = matched
         .iter()
         .copied()
-        .filter(|&id| {
-            kept_destination != Zone::Battlefield
-                || crate::game::zone_pipeline::can_put_onto_battlefield(
-                    state, id, None, false, None,
-                )
-        })
+        .filter(|&id| gate.as_mut().is_none_or(|gate| gate.admits(id)))
         .collect();
     state.set_waiting_for(WaitingFor::DigChoice {
         mode: crate::types::game_state::DigChoiceMode::Select,

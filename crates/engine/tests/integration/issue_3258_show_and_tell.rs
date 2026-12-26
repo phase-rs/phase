@@ -6,12 +6,20 @@
 //! Oracle: "Each player may put an artifact, creature, enchantment, or land
 //! card from their hand onto the battlefield."
 
+use engine::game::filter::{
+    battlefield_entry_projection_builds, reset_battlefield_entry_projection_builds,
+};
+use engine::game::game_object::AttachTarget;
 use engine::game::scenario::{GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
 use engine::types::game_state::{GameState, WaitingFor};
-use engine::types::mana::ManaCost;
+use engine::types::identifiers::ObjectId;
+use engine::types::mana::{parse_mtgjson_mana_cost, ManaCost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
+
+use crate::support::shared_card_db as load_db;
 
 const SHOW_AND_TELL_ORACLE: &str = "Each player may put an artifact, creature, enchantment, or land card from their hand onto the battlefield.";
 
@@ -328,5 +336,84 @@ fn show_and_tell_p0_declines_p1_accepts_from_own_hand() {
         runner.state().objects[&plains].zone,
         Zone::Battlefield,
         "P1's Plains should be on the battlefield"
+    );
+}
+
+/// CR 608.2d + CR 303.4f: equal Pacifisms in hand share one entry projection, the optional offer
+/// stops at the first legal Aura, and every Aura with a host is still offered.
+#[test]
+fn show_and_tell_projects_each_distinct_aura_once() {
+    let db = load_db().expect("fixture db");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(
+        P0,
+        (0..3)
+            .map(|_| ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    let show_and_tell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Show and Tell", false, SHOW_AND_TELL_ORACLE)
+        .with_mana_cost(parse_mtgjson_mana_cost("{2}{U}"))
+        .id();
+    let mut auras: Vec<ObjectId> = [
+        "Pacifism",
+        "Pacifism",
+        "Pacifism",
+        "Holy Strength",
+        "Holy Strength",
+    ]
+    .iter()
+    .map(|name| scenario.add_real_card(P0, name, Zone::Hand, db))
+    .collect();
+    let bears = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    let mut runner = scenario.build();
+
+    reset_battlefield_entry_projection_builds();
+    runner
+        .cast(show_and_tell)
+        .commit()
+        .stop_at_optional()
+        .resolve();
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player: P0, .. }
+        ),
+        "got {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(battlefield_entry_projection_builds(), 1);
+
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("accept");
+    let WaitingFor::EffectZoneChoice {
+        mut cards, count, ..
+    } = runner.state().waiting_for.clone()
+    else {
+        panic!(
+            "expected EffectZoneChoice, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(battlefield_entry_projection_builds(), 3);
+    cards.sort();
+    auras.sort();
+    assert_eq!((cards, count), (auras.clone(), 1));
+
+    let pacifism = auras
+        .into_iter()
+        .find(|id| runner.state().objects[id].name == "Pacifism")
+        .expect("a Pacifism");
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![pacifism],
+        })
+        .expect("put Pacifism");
+    let aura = &runner.state().objects[&pacifism];
+    assert_eq!(
+        (aura.zone, aura.attached_to),
+        (Zone::Battlefield, Some(AttachTarget::Object(bears)))
     );
 }

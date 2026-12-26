@@ -454,15 +454,14 @@ fn keep_options(
     // CR 107.3a + CR 601.2b: Use ability context so dynamic thresholds (e.g.
     // `CmcLE { Variable("X") }`) resolve against the caster's announced X.
     let ctx = FilterContext::from_ability(ability);
+    let mut gate = (destination == Some(Zone::Battlefield))
+        .then(|| crate::game::zone_pipeline::BattlefieldPickGate::new(state, None, false, None));
     cards
         .iter()
         .copied()
         .filter(|&id| {
             (matches!(filter, TargetFilter::Any) || matches_target_filter(state, id, filter, &ctx))
-                && (destination != Some(Zone::Battlefield)
-                    || crate::game::zone_pipeline::can_put_onto_battlefield(
-                        state, id, None, false, None,
-                    ))
+                && gate.as_mut().is_none_or(|gate| gate.admits(id))
         })
         .collect()
 }
