@@ -8871,57 +8871,43 @@ const LEGACY_COORDINATED_REVEAL_RESTORE_ERROR: &str = "RESTORE_INCOMPATIBLE_COOR
 
 const LEGACY_SLOT_KEYED_RESOLUTION_COUNT_RESTORE_ERROR: &str = "RESTORE_INCOMPATIBLE_SLOT_KEYED_RESOLUTION_COUNT: This saved game was made by an earlier version, which counted an activated ability's resolutions this turn in a form this version cannot attribute to that ability. An ability that counts how many times it has resolved this turn would count wrongly.";
 
-/// CR 602.2a + CR 113.2c: refuse an older writer's slot-keyed resolution count
-/// that an activated ability reading its own resolution count could read.
-///
-/// The slot key does not say whether it indexed the activated or the triggered
-/// list. A gone source's count has no reader: a returning card is a new object (CR 400.7).
+/// CR 611.3b: refuse an older writer's slot-keyed count while the saved game stores, anywhere, an activated ability that reads its own resolution count, since an effect hides that ability only until the effect ends.
 fn refuse_legacy_slot_keyed_activated_resolution_counts(state: &GameState) -> Result<(), String> {
-    use crate::types::ability::{AbilityKind, AbilityUseTally};
     use crate::types::game_state::AbilityResolutionKey;
 
-    fn chain_reads_own_resolutions(ability: &ResolvedAbility) -> bool {
-        ability
-            .condition
-            .as_ref()
-            .is_some_and(|condition| condition.reads_ability_use_count(AbilityUseTally::Resolved))
-            || ability
-                .child_links()
-                .any(|(_, child)| chain_reads_own_resolutions(child))
+    // A `Resolved` reader serializes without `tally`, on a sub-ability below the root that carries `"kind": "Activated"`.
+    fn holds_activated_reader(value: &Value, in_activated: bool) -> bool {
+        match value {
+            Value::Object(fields) => {
+                let in_activated =
+                    in_activated || fields.get("kind").and_then(Value::as_str) == Some("Activated");
+                (in_activated
+                    && fields.get("type").and_then(Value::as_str)
+                        == Some("AbilityUseCountThisTurn")
+                    && fields.get("tally").and_then(Value::as_str) != Some("Activated"))
+                    || fields
+                        .values()
+                        .any(|field| holds_activated_reader(field, in_activated))
+            }
+            Value::Array(items) => items
+                .iter()
+                .any(|item| holds_activated_reader(item, in_activated)),
+            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => false,
+        }
     }
 
-    let activated_could_read = |key: &AbilityResolutionKey| match key {
-        AbilityResolutionKey::Activated(_) => false,
-        AbilityResolutionKey::Indexed {
-            source,
-            ability_index,
-        } => {
-            state
-                .objects
-                .get(source)
-                .and_then(|object| object.abilities.get(*ability_index))
-                .is_some_and(|ability| {
-                    matches!(ability.kind, AbilityKind::Activated)
-                        && ability.reads_ability_use_count(AbilityUseTally::Resolved)
-                })
-                || state
-                    .stack
-                    .iter()
-                    .filter_map(|entry| entry.ability())
-                    .any(|ability| {
-                        ability.source_id == *source
-                            && ability.ability_index == Some(*ability_index)
-                            && ability.announced_usage_key.is_some()
-                            && chain_reads_own_resolutions(ability)
-                    })
-        }
-    };
-    if state
+    let slot_keyed = state
         .ability_resolutions_this_turn
         .keys()
-        .any(activated_could_read)
-    {
-        return Err(LEGACY_SLOT_KEYED_RESOLUTION_COUNT_RESTORE_ERROR.to_string());
+        .any(|key| match key {
+            AbilityResolutionKey::Activated(_) => false,
+            AbilityResolutionKey::Indexed { .. } => true,
+        });
+    if slot_keyed {
+        let saved = serde_json::to_value(state).map_err(|error| error.to_string())?;
+        if holds_activated_reader(&saved, false) {
+            return Err(LEGACY_SLOT_KEYED_RESOLUTION_COUNT_RESTORE_ERROR.to_string());
+        }
     }
     Ok(())
 }

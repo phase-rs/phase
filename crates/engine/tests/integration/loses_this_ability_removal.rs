@@ -6,32 +6,18 @@
 //!            lasts until the end of the game (`Duration::Permanent`).
 //! CR 113.7a: the activated ability that removes itself still finishes
 //!            resolving — "once activated or triggered, an ability exists on
-//!            the stack independently of its source", so the Conjure / the Aura
-//!            animation and attach all run.
+//!            the stack independently of its source", so the Aura animation and
+//!            attach run.
 //! CR 611.2c: the set of objects a resolution-created continuous effect affects
 //!            is fixed when it begins, so a second copy of the same card that
 //!            did not activate keeps its ability.
 //!
-//! Two cards, two shapes of the same clause:
+//! Calming Licid and Nurturing Licid drive the file, with the printed cards that
+//! grant their abilities.
 //!
-//! * **Great Fang Chroniclers** — "{3}{G}: Conjure a card named Muraganda
-//!   Petroglyphs onto the battlefield, then this creature loses this ability.
-//!   Activate only as a sorcery." The removal is the whole tail, and the cost
-//!   is mana-only, so a second activation is illegal *only* because the ability
-//!   is gone — the discriminating assertion of this file.
-//!
-//!   DEFERRED(Unit 2): the verbatim card writes the tail as an intra-sentence
-//!   ", then …" continuation, and `split_comma_clause_boundary`'s `then `
-//!   branch does not yet cut there (the subject-headed continuation arm is a
-//!   separate change). The fixture below therefore writes the same two
-//!   instructions as two sentences — the form the chunker already splits — so
-//!   the tail reaches the clause grammar. Everything downstream of that cut is
-//!   the production path. When the splitter lands, this constant becomes the
-//!   verbatim Oracle text with no other change.
-//!
-//! * **Calming Licid** — verbatim Oracle text, no deferral: "{W}, {T}: This
-//!   creature loses this ability and becomes an Aura enchantment with enchant
-//!   creature. …" The clause is already its own sentence, so the real card
+//! * **Calming Licid** — verbatim Oracle text: "{W}, {T}: This creature loses
+//!   this ability and becomes an Aura enchantment with enchant creature. …" The
+//!   clause is already its own sentence, so the real card
 //!   exercises the new modification today — including CR 116.2c's "You may pay
 //!   {W} to end this effect", which with a `Permanent` duration is the only way
 //!   the loss ever ends.
@@ -51,25 +37,19 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::filter_state_for_viewer;
 use engine::types::ability::{
-    AbilityDefinition, ContinuousModification, Duration, Effect, TargetRef,
+    AbilityDefinition, AbilityUseTally, ContinuousModification, Duration, Effect, TargetFilter,
+    TargetRef,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
 use engine::types::game_state::{CastPaymentMode, GameState, PersistedGameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::resolution::RESOLUTION_STATE_WIRE_VERSION;
 use engine::types::zones::Zone;
-
-/// DEFERRED(Unit 2) — see the module docs. Identical to the printed card except
-/// that the ", then" continuation is written as its own sentence.
-const GREAT_FANG_CHRONICLERS: &str = "Double team\n\
-{3}{G}: Conjure a card named Muraganda Petroglyphs onto the battlefield. \
-Then this creature loses this ability. Activate only as a sorcery.";
 
 /// Verbatim Oracle text.
 const CALMING_LICID: &str = "{W}, {T}: This creature loses this ability and becomes an Aura \
@@ -114,177 +94,7 @@ fn activation_is_legal(runner: &GameRunner, source: ObjectId, index: usize) -> b
         })
 }
 
-fn battlefield_has_named(runner: &GameRunner, name: &str) -> bool {
-    runner
-        .state()
-        .objects
-        .values()
-        .any(|o| o.zone == Zone::Battlefield && o.name == name)
-}
-
-/// Build the Great Fang Chroniclers board: the activator, a second
-/// non-activating copy (the multi-authority hostile fixture), enough mana
-/// for TWO activations so affordability can never be the reason the second one
-/// is refused, and `extra_p0` printed cards on P0's battlefield.
-fn chroniclers_board(extra_p0: &[&str]) -> Option<(GameRunner, ObjectId, ObjectId)> {
-    let db = shared_card_db()?;
-    let petroglyphs = db.get_face_by_name("Muraganda Petroglyphs")?.clone();
-
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PreCombatMain);
-    scenario.with_mana_pool(P0, mana(ManaType::Green, 8));
-    let activator = scenario
-        .add_creature(P0, "Great Fang Chroniclers", 2, 2)
-        .from_oracle_text_with_keywords(&["Double team"], GREAT_FANG_CHRONICLERS)
-        .id();
-    let bystander = scenario
-        .add_creature(P0, "Great Fang Chroniclers", 2, 2)
-        .from_oracle_text_with_keywords(&["Double team"], GREAT_FANG_CHRONICLERS)
-        .id();
-    for name in extra_p0 {
-        scenario.add_real_card(P0, name, Zone::Battlefield, db);
-    }
-    let mut runner = scenario.build();
-    // Conjure reads the outside-the-game face registry; a scenario-built card
-    // carries no printed ref, so seed it exactly as production rehydration does.
-    std::sync::Arc::make_mut(&mut runner.state_mut().card_face_registry)
-        .insert("muraganda petroglyphs".to_string(), petroglyphs);
-    Some((runner, activator, bystander))
-}
-
-/// THE DISCRIMINATING TEST. Activating the printed ability conjures, then
-/// removes that ability from the activating permanent only — so a second
-/// activation is no longer offered, while the identical second copy's is.
-///
-/// Revert probe: drop the `RemoveSourceAbility` apply arm in `layers.rs` (or the
-/// parser arm that emits it) and the "second activation is gone" assertion
-/// fails. Make the apply arm behave like `RemoveAllAbilities` and the Double
-/// team rows fail.
-#[test]
-fn great_fang_chroniclers_loses_only_its_own_activated_ability() {
-    let Some((mut runner, activator, bystander)) = chroniclers_board(&[]) else {
-        eprintln!("skipping: card-data fixture not generated");
-        return;
-    };
-    let index = costed_ability(&runner, activator).expect("the printed {3}{G} ability");
-    let bystander_index = costed_ability(&runner, bystander).expect("the printed {3}{G} ability");
-
-    // Reach-guards: BOTH copies' abilities are activatable before anything runs,
-    // so neither later negative can pass vacuously on cost or timing.
-    assert!(activation_is_legal(&runner, activator, index));
-    assert!(activation_is_legal(&runner, bystander, bystander_index));
-
-    let outcome = runner.activate(activator, index).resolve();
-    let conjured =
-        outcome.find_object(|o| o.zone == Zone::Battlefield && o.name == "Muraganda Petroglyphs");
-    assert!(
-        conjured.is_some(),
-        "CR 113.7a: the ability exists on the stack independently of its source \
-         — the Conjure happened"
-    );
-    runner.advance_until_stack_empty();
-    assert!(battlefield_has_named(&runner, "Muraganda Petroglyphs"));
-
-    // THE LOAD-BEARING ASSERTION (CR 613.1f): the ability removed itself, read
-    // off the production legality surface rather than the ability vector.
-    assert!(
-        !activation_is_legal(&runner, activator, index),
-        "CR 613.1f: the activated ability must be gone after it removes itself"
-    );
-    // PAIRED POSITIVE (CR 611.2c): the second, non-activating copy keeps its
-    // ability — the removal is bound to one object, not to the card. This also
-    // proves the mana and the sorcery-timing window are still satisfied, so the
-    // negative above is about the ability's absence and nothing else.
-    assert!(
-        activation_is_legal(&runner, bystander, bystander_index),
-        "CR 611.2c: the effect's affected set is the one object it named"
-    );
-
-    // PAIRED POSITIVE (surgical, not a wipe): Double team and its attack
-    // trigger are untouched.
-    let obj = &runner.state().objects[&activator];
-    assert!(
-        obj.keywords.contains(&Keyword::DoubleTeam),
-        "RemoveSourceAbility must not behave like RemoveAllAbilities, got {:?}",
-        obj.keywords
-    );
-    assert!(
-        !obj.trigger_definitions.is_empty(),
-        "the Double team attack trigger must survive the removal"
-    );
-}
-
-/// CR 611.2a: the removal states no duration, so it lasts until the end of the
-/// game — the installed effect must carry `Duration::Permanent`, and the loss
-/// must still hold after the turn that created it ends (CR 514.2 ends every
-/// "until end of turn" effect at that turn's cleanup step).
-///
-/// Revert probe (run): disable the `Duration::Permanent` default in
-/// `build_continuous_clause` and the installed effect comes out
-/// `UntilEndOfTurn` — the first assertion below fails. The turn-crossing half
-/// needs the explicit empty attack declaration: `advance_to_phase` stops at the
-/// first non-priority prompt, so without it the walk parks at
-/// `WaitingFor::DeclareAttackers` inside the SAME turn and the final assertion
-/// would pass without ever reaching a cleanup step.
-#[test]
-fn great_fang_chroniclers_ability_loss_outlives_the_turn() {
-    let Some((mut runner, activator, _bystander)) = chroniclers_board(&[]) else {
-        eprintln!("skipping: card-data fixture not generated");
-        return;
-    };
-    let index = costed_ability(&runner, activator).expect("the printed {3}{G} ability");
-    runner.activate(activator, index).resolve();
-    runner.advance_until_stack_empty();
-    assert!(
-        costed_ability(&runner, activator).is_none(),
-        "reach: the removal applied this turn"
-    );
-
-    // CR 611.2a, read off the installed effect itself.
-    assert!(
-        runner
-            .state()
-            .transient_continuous_effects
-            .iter()
-            .any(|tce| {
-                matches!(tce.duration, Duration::Permanent)
-                    && tce
-                        .modifications
-                        .iter()
-                        .any(|m| matches!(m, ContinuousModification::RemoveSourceAbility { .. }))
-            }),
-        "CR 611.2a: a removal stating no duration installs a Permanent effect, got {:?}",
-        runner
-            .state()
-            .transient_continuous_effects
-            .iter()
-            .map(|tce| (tce.duration.clone(), tce.modifications.clone()))
-            .collect::<Vec<_>>()
-    );
-
-    // Past this turn's cleanup (CR 514.2) and into the next turn. The empty
-    // declaration is what lets the phase walk leave combat.
-    let turn_before = runner.state().turn_number;
-    runner.advance_to_phase(Phase::DeclareAttackers);
-    runner
-        .declare_attackers(&[])
-        .expect("declaring no attackers is legal");
-    runner.advance_to_phase(Phase::Upkeep);
-    assert!(
-        runner.state().turn_number > turn_before,
-        "reach: the fixture actually crossed the turn boundary (turn {} -> {}, phase {:?})",
-        turn_before,
-        runner.state().turn_number,
-        runner.state().phase
-    );
-    assert!(
-        costed_ability(&runner, activator).is_none(),
-        "CR 611.2a: no stated duration means the loss lasts until end of game"
-    );
-}
-
-/// Verbatim Calming Licid: the same primitive, reached from a shipped card's
-/// own Oracle text with no deferral. The Licid's cost taps it, so legality
+/// Verbatim Calming Licid. The Licid's cost taps it, so legality
 /// alone cannot discriminate here; the assertion is on the post-layer ability
 /// set the activation pipeline produced, paired with the animation reach-guard
 /// and the second-copy hostile fixture.
@@ -327,6 +137,13 @@ fn calming_licid_loses_its_own_ability_when_it_becomes_an_aura() {
         "the Licid must lose its activated ability, got {:?}",
         animated.abilities
     );
+    assert_eq!(
+        animated.static_definitions.len(),
+        1,
+        "RemoveSourceAbility must not behave like RemoveAllAbilities: \"Enchanted creature \
+         can't attack\" stays, got {:?}",
+        animated.static_definitions
+    );
     // CR 611.2c: the other Licid, which did not activate, keeps its ability.
     assert_eq!(
         outcome.state().objects[&other_licid].abilities.len(),
@@ -367,6 +184,65 @@ fn calming_licid_loses_its_own_ability_when_it_becomes_an_aura() {
             .core_types
             .contains(&CoreType::Enchantment),
         "reach: the pay-to-end action ended the whole continuous effect"
+    );
+}
+
+/// CR 611.2a: the removal states no duration, so it installs a `Duration::Permanent`
+/// effect and the loss still holds after the turn's cleanup step (CR 514.2).
+///
+/// Revert probe: disable the `Duration::Permanent` default in `build_continuous_clause`
+/// and the installed effect is `UntilEndOfTurn`.
+#[test]
+fn calming_licid_ability_loss_outlives_the_turn() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(P0, mana(ManaType::White, 1));
+    let licid = scenario
+        .add_creature_from_oracle(P0, "Calming Licid", 2, 2, CALMING_LICID)
+        .id();
+    let host = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    // `cross_cleanup` declares attackers, so P0 needs a creature that can attack.
+    scenario.add_creature(P0, "Grizzly Bears", 2, 2);
+    let mut runner = scenario.build();
+
+    let index = costed_ability(&runner, licid).expect("the printed {W}, {T} ability");
+    runner
+        .activate(licid, index)
+        .target_objects(&[host])
+        .resolve();
+    runner.advance_until_stack_empty();
+    assert!(
+        costed_ability(&runner, licid).is_none(),
+        "reach: the removal applied this turn"
+    );
+    assert!(
+        runner
+            .state()
+            .transient_continuous_effects
+            .iter()
+            .any(|tce| {
+                matches!(tce.duration, Duration::Permanent)
+                    && tce
+                        .modifications
+                        .iter()
+                        .any(|m| matches!(m, ContinuousModification::RemoveSourceAbility { .. }))
+            }),
+        "CR 611.2a: a removal stating no duration installs a Permanent effect, got {:?}",
+        runner
+            .state()
+            .transient_continuous_effects
+            .iter()
+            .map(|tce| (tce.duration.clone(), tce.modifications.clone()))
+            .collect::<Vec<_>>()
+    );
+
+    cross_cleanup(&mut runner);
+    let after = &runner.state().objects[&licid];
+    assert!(
+        after.abilities.is_empty() && after.card_types.core_types.contains(&CoreType::Enchantment),
+        "CR 611.2a: the Licid is still an Aura without its ability, got {:?} {:?}",
+        after.abilities,
+        after.card_types
     );
 }
 
@@ -1484,12 +1360,12 @@ fn restore_save(wire: serde_json::Value) -> Result<GameState, String> {
 
 /// CR 602.2a + CR 113.2c: an earlier writer's slot-keyed count of Ashling the
 /// Pilgrim's activated ability is refused at load, whether the ability is on
-/// Ashling or on the stack; a slot-keyed count that no ability reading its own
-/// resolution count can read still loads, and the current save keeps the count.
+/// Ashling or on the stack; a slot-keyed count in a game with no such ability
+/// still loads, and the current save keeps the count.
 ///
 /// Revert probe: remove the `refuse_legacy_slot_keyed_activated_resolution_counts`
 /// call in `ResolutionStateWire::from_value` and the restamped Ashling saves load;
-/// refuse every activated slot and the Prodigal Sorcerer save is refused.
+/// drop the reader walk and the Prodigal Sorcerer-only save is refused.
 #[test]
 fn an_older_writers_slot_keyed_ashling_count_is_refused() {
     let Some(db) = shared_card_db() else {
@@ -1505,10 +1381,6 @@ fn an_older_writers_slot_keyed_ashling_count_is_refused() {
         .as_legendary()
         .with_subtypes(vec!["Elemental", "Shaman"])
         .from_oracle_text(ASHLING_THE_PILGRIM)
-        .id();
-    let sorcerer = scenario
-        .add_creature(P1, "Prodigal Sorcerer", 1, 1)
-        .from_oracle_text(PRODIGAL_SORCERER)
         .id();
     let frog = scenario.add_real_card(P1, "Turn to Frog", Zone::Hand, db);
     let mut runner = scenario.build();
@@ -1538,28 +1410,10 @@ fn an_older_writers_slot_keyed_ashling_count_is_refused() {
         "control: the third resolution deals 3 damage to each player"
     );
 
-    let assert_refused = |wire: serde_json::Value, what: &str| {
-        let error = restore_save(wire).map(|_| ()).expect_err(what);
-        assert!(
-            error.contains("RESTORE_INCOMPATIBLE_SLOT_KEYED_RESOLUTION_COUNT"),
-            "{what}: {error}"
-        );
-    };
-    assert_refused(
-        as_slot_keyed_save(save.clone(), ashling, 0, 30),
+    assert_slot_keyed_refusal(
+        as_slot_keyed_save(save, ashling, 0, 30),
         "the ability is on Ashling",
     );
-    assert!(
-        runner.state().objects[&sorcerer].abilities[0]
-            .cost
-            .is_some(),
-        "reach: Prodigal Sorcerer's slot 0 is its activated ability"
-    );
-    restore_save(as_slot_keyed_save(save.clone(), sorcerer, 0, 30))
-        .expect("an activated ability that does not read its resolution count loads");
-    let absent = ObjectId(runner.state().objects.keys().map(|id| id.0).max().unwrap() + 1000);
-    restore_save(as_slot_keyed_save(save, absent, 0, 30))
-        .expect("CR 400.7: a gone source's count has no reader, so it loads");
 
     activate_onto_stack(&mut runner, ashling, 0, ashling);
     runner
@@ -1577,49 +1431,299 @@ fn an_older_writers_slot_keyed_ashling_count_is_refused() {
                 .any(|ability| ability.source_id == ashling),
         "reach: Turn to Frog emptied Ashling's abilities with its third activation on the stack"
     );
-    assert_refused(
+    assert_slot_keyed_refusal(
         as_slot_keyed_save(capture_save(&runner), ashling, 0, 30),
         "the ability is on the stack",
     );
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let sorcerer = scenario
+        .add_creature(P0, "Prodigal Sorcerer", 1, 1)
+        .from_oracle_text(PRODIGAL_SORCERER)
+        .id();
+    let bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let mut reader_free = scenario.build();
+    reader_free
+        .activate(sorcerer, 0)
+        .target_objects(&[bears])
+        .resolve();
+    reader_free.advance_until_stack_empty();
+    assert_eq!(
+        reader_free.state().ability_resolutions_this_turn.len(),
+        1,
+        "reach: Prodigal Sorcerer's resolution was counted"
+    );
+    restore_save(as_slot_keyed_save(
+        capture_save(&reader_free),
+        sorcerer,
+        0,
+        30,
+    ))
+    .expect("a slot-keyed count in a game with no reader of its own resolution count loads");
 }
 
-/// CR 613.1f + CR 613.7: Great Fang Chroniclers losing its printed ability moves
-/// the boundary in front of Cryptolith Rite's earlier grant down with it.
+/// Inflates a committed `.json.gz` save.
+fn gunzip_fixture(gz: &[u8]) -> serde_json::Value {
+    use std::io::Read;
+    let mut json = String::new();
+    flate2::read::GzDecoder::new(gz)
+        .read_to_string(&mut json)
+        .expect("fixture .json.gz must inflate to UTF-8 JSON");
+    serde_json::from_str(&json).expect("fixture must be JSON")
+}
+
+fn assert_slot_keyed_refusal(wire: serde_json::Value, what: &str) {
+    let error = restore_save(wire).map(|_| ()).expect_err(what);
+    assert!(
+        error.contains("RESTORE_INCOMPATIBLE_SLOT_KEYED_RESOLUTION_COUNT"),
+        "{what}: {error}"
+    );
+}
+
+/// CR 611.3b: saves the released v0.145.0 engine wrote while Humility hid Ashling the Pilgrim's ability, on Ashling and on a Quicksilver Elemental that gained it, are refused.
+#[test]
+fn released_v0_145_saves_with_humility_hiding_ashlings_ability_are_refused() {
+    for (name, gz, counts) in [
+        (
+            "Ashling holds the ability",
+            &include_bytes!(
+                "../fixtures/legacy_saves/v0_145_0/ashling_humility_two_resolutions_two_player.json.gz"
+            )[..],
+            serde_json::json!({ "1_0": 2 }),
+        ),
+        (
+            "Quicksilver Elemental gained the ability",
+            &include_bytes!(
+                "../fixtures/legacy_saves/v0_145_0/quicksilver_ashling_humility_two_resolutions_two_player.json.gz"
+            )[..],
+            serde_json::json!({ "1_0": 1, "1_1": 2 }),
+        ),
+    ] {
+        let wire = gunzip_fixture(gz);
+        let state = &wire["state"];
+        assert_eq!(
+            state["resolution_state_version"],
+            serde_json::Value::from(25),
+            "{name}: reach: the v0.145.0 writer"
+        );
+        assert_eq!(
+            state["ability_resolutions_this_turn"], counts,
+            "{name}: reach: the slot-keyed counts"
+        );
+        let saved = &state["objects"]["1"];
+        assert!(
+            saved["abilities"].as_array().is_some_and(Vec::is_empty)
+                && saved["base_abilities"]
+                    .as_array()
+                    .is_some_and(|abilities| !abilities.is_empty()),
+            "{name}: reach: Humility emptied the holder's abilities but not its printed ones"
+        );
+        assert!(
+            state["stack"].as_array().is_some_and(Vec::is_empty),
+            "{name}: reach: saved with an empty stack"
+        );
+        assert_slot_keyed_refusal(wire, name);
+    }
+}
+
+/// CR 611.3b + CR 708.8: a slot-keyed count of a face-down Ashling the Pilgrim's ability is refused, since turning Ashling face up restores the ability.
+///
+/// Revert probe: check only each object's `abilities` and `base_abilities` for the reader and the save loads.
+#[test]
+fn a_slot_keyed_count_of_a_face_down_ashling_is_refused() {
+    let Some(db) = shared_card_db() else {
+        eprintln!("skipping: card-data fixture not generated");
+        return;
+    };
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(P0, mana(ManaType::Red, 8));
+    scenario.with_mana_pool(P1, mana(ManaType::Blue, 2));
+    let ashling = scenario
+        .add_creature(P0, "Ashling the Pilgrim", 1, 1)
+        .as_legendary()
+        .with_subtypes(vec!["Elemental", "Shaman"])
+        .from_oracle_text(ASHLING_THE_PILGRIM)
+        .id();
+    let conversion = scenario.add_real_card(P1, "Cyber Conversion", Zone::Hand, db);
+    let mut runner = scenario.build();
+    activate_and_resolve(&mut runner, ashling, 0);
+    activate_and_resolve(&mut runner, ashling, 0);
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes so P1 can cast");
+    runner.cast(conversion).target_object(ashling).commit();
+    runner.resolve_top();
+    runner.advance_until_stack_empty();
+
+    let obj = &runner.state().objects[&ashling];
+    assert!(
+        obj.face_down && obj.base_abilities.is_empty() && obj.abilities.is_empty(),
+        "reach: CR 708.2a: face-down Ashling has no abilities"
+    );
+    assert!(
+        obj.back_face.as_ref().is_some_and(|face| face
+            .abilities
+            .iter()
+            .any(|ability| ability.reads_ability_use_count(AbilityUseTally::Resolved))),
+        "reach: the reader is kept on Ashling's face-up characteristics"
+    );
+    assert!(runner.state().stack.is_empty(), "reach: the stack is empty");
+    assert_eq!(
+        runner.state().ability_resolutions_this_turn.len(),
+        1,
+        "reach: one resolution count"
+    );
+
+    let wire = as_slot_keyed_save(capture_save(&runner), ashling, 0, 30);
+    assert_eq!(
+        wire["state"]["ability_resolutions_this_turn"],
+        serde_json::json!({ format!("{}_0", ashling.0): 2 }),
+        "reach: the restamped count"
+    );
+    assert_eq!(
+        wire["state"]["resolution_state_version"],
+        serde_json::Value::from(30)
+    );
+    assert_slot_keyed_refusal(wire, "Ashling is face down");
+}
+
+/// Verbatim Oracle text (Inner-Flame Igniter); the card is not in the integration fixture.
+const INNER_FLAME_IGNITER: &str = "{2}{R}: Creatures you control get +1/+0 until end of turn. If this is the third time this ability has resolved this turn, creatures you control gain first strike until end of turn.";
+
+/// CR 113.7a + CR 704.5d: a slot-keyed count of a token copy of Inner-Flame Igniter that ceased to exist with its third activation on the stack is refused.
+///
+/// Revert probe: require the count's source in `state.objects` and the save loads.
+#[test]
+fn a_slot_keyed_count_of_a_token_copy_that_ceased_to_exist_is_refused() {
+    let Some(db) = shared_card_db() else {
+        eprintln!("skipping: card-data fixture not generated");
+        return;
+    };
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(P0, mana(ManaType::Red, 9));
+    scenario.with_mana_pool(P0, mana(ManaType::Blue, 3));
+    scenario.with_mana_pool(P1, mana(ManaType::Red, 1));
+    let igniter = scenario
+        .add_creature(P0, "Inner-Flame Igniter", 2, 2)
+        .with_subtypes(vec!["Elemental", "Warrior"])
+        .from_oracle_text(INNER_FLAME_IGNITER)
+        .id();
+    let counterpart = scenario.add_real_card(P0, "Cackling Counterpart", Zone::Hand, db);
+    let shock = scenario.add_real_card(P1, "Shock", Zone::Hand, db);
+    let mut runner = scenario.build();
+    runner.cast(counterpart).target_object(igniter).resolve();
+    runner.advance_until_stack_empty();
+    let token = runner
+        .state()
+        .objects
+        .values()
+        .find(|o| o.is_token && o.zone == Zone::Battlefield)
+        .map(|o| o.id)
+        .expect("reach: Cackling Counterpart created the token copy");
+    activate_and_resolve(&mut runner, token, 0);
+    activate_and_resolve(&mut runner, token, 0);
+    activate_onto_stack(&mut runner, token, 0, token);
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes so P1 can respond");
+    runner.cast(shock).target_object(token).commit();
+    runner.resolve_top();
+
+    let state = runner.state();
+    assert!(
+        !state.objects.contains_key(&token),
+        "reach: the token ceased to exist"
+    );
+    assert!(
+        state.stack.len() == 1
+            && state
+                .stack
+                .iter()
+                .filter_map(|entry| entry.ability())
+                .all(|ability| ability.source_id == token),
+        "reach: the token's third activation waits on the stack"
+    );
+    assert_eq!(
+        state.ability_resolutions_this_turn.len(),
+        1,
+        "reach: one resolution count"
+    );
+    assert!(
+        state.objects[&igniter]
+            .base_abilities
+            .iter()
+            .any(|ability| ability.reads_ability_use_count(AbilityUseTally::Resolved)),
+        "reach: Inner-Flame Igniter prints the reader"
+    );
+
+    let wire = as_slot_keyed_save(capture_save(&runner), token, 0, 30);
+    assert_eq!(
+        wire["state"]["ability_resolutions_this_turn"],
+        serde_json::json!({ format!("{}_0", token.0): 2 }),
+        "reach: the restamped count"
+    );
+    assert_eq!(
+        wire["state"]["resolution_state_version"],
+        serde_json::Value::from(30)
+    );
+    assert_slot_keyed_refusal(wire, "the token copy ceased to exist");
+}
+
+/// Verbatim Oracle text (A Realm Reborn); the card is not in the integration fixture.
+const A_REALM_REBORN: &str =
+    "Other permanents you control have \"{T}: Add one mana of any color.\"";
+
+/// CR 613.1f + CR 613.7: Calming Licid losing its printed ability moves the
+/// boundary in front of A Realm Reborn's grant down with it.
 ///
 /// Revert probe: delete the `saturating_sub` line in the `RemoveSourceAbility`
 /// arm and the activator's boundary stays at 1.
 #[test]
-fn chroniclers_losing_its_printed_ability_shifts_the_cryptolith_rite_boundary() {
-    let Some((mut runner, activator, bystander)) = chroniclers_board(&["Cryptolith Rite"]) else {
-        eprintln!("skipping: card-data fixture not generated");
-        return;
-    };
+fn calming_licid_losing_its_printed_ability_shifts_the_realm_reborn_boundary() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(P0, mana(ManaType::White, 4));
+    scenario.add_enchantment_from_oracle(P0, "A Realm Reborn", A_REALM_REBORN);
+    let activator = scenario
+        .add_creature_from_oracle(P0, "Calming Licid", 2, 2, CALMING_LICID)
+        .id();
+    let other = scenario
+        .add_creature_from_oracle(P0, "Calming Licid", 2, 2, CALMING_LICID)
+        .id();
+    let bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let mut runner = scenario.build();
     runner.state_mut().layers_dirty.mark_full();
     engine::game::layers::flush_layers(runner.state_mut());
-    let is_conjure = |a: &AbilityDefinition| matches!(a.effect.as_ref(), Effect::Conjure { .. });
-    for id in [activator, bystander] {
+    for id in [activator, other] {
         let obj = &runner.state().objects[&id];
         assert!(
             obj.granted_abilities_from == Some(1)
                 && obj.abilities.len() == 2
-                && is_conjure(&obj.abilities[0])
+                && is_licid(obj.abilities[0].effect.as_ref())
                 && is_mana_ability(&obj.abilities[1]),
-            "reach: the printed conjure ability, then Cryptolith Rite's grant, got {:?} from {:?}",
+            "reach: the printed Licid ability, then A Realm Reborn's grant, got {:?} from {:?}",
             obj.abilities,
             obj.granted_abilities_from
         );
     }
 
-    runner.activate(activator, 0).resolve();
+    runner
+        .activate(activator, 0)
+        .target_objects(&[bears])
+        .resolve();
     runner.advance_until_stack_empty();
-    assert!(
-        battlefield_has_named(&runner, "Muraganda Petroglyphs"),
-        "reach: the conjure ability resolved"
-    );
     let obj = &runner.state().objects[&activator];
     assert!(
+        obj.card_types.subtypes.iter().any(|s| s == "Aura"),
+        "reach: the Licid ability resolved, got {:?}",
+        obj.card_types
+    );
+    assert!(
         obj.abilities.len() == 1 && is_mana_ability(&obj.abilities[0]),
-        "only Cryptolith Rite's grant is left, got {:?}",
+        "only A Realm Reborn's grant is left, got {:?}",
         obj.abilities
     );
     assert_eq!(
@@ -1627,96 +1731,128 @@ fn chroniclers_losing_its_printed_ability_shifts_the_cryptolith_rite_boundary() 
         Some(0),
         "CR 613.1f: the boundary moves down with the removed slot"
     );
-    let other = &runner.state().objects[&bystander];
+    let other = &runner.state().objects[&other];
     assert_eq!(
         (other.granted_abilities_from, other.abilities.len()),
         (Some(1), 2),
-        "the other copy keeps its boundary and both abilities"
+        "the other Licid keeps its boundary and both abilities"
     );
 }
 
-/// CR 113.10: Grizzly Bears, which prints no activated ability, loses the Great Fang
-/// Chroniclers ability Agatha's Soul Cauldron still gives it.
+/// CR 113.10: Phyrexian Rager, which prints no activated ability, loses the Calming
+/// Licid ability Grell Philosopher gave it.
 ///
 /// Revert probe: drop the `RemoveSourceAbility` apply arm in `layers.rs` and the
-/// Bears keep the ability.
+/// Rager keeps the ability.
 #[test]
 fn a_gained_loses_this_ability_works_on_a_recipient_with_no_printed_abilities() {
     let Some(db) = shared_card_db() else {
         eprintln!("skipping: card-data fixture not generated");
         return;
     };
-    let Some(petroglyphs) = db.get_face_by_name("Muraganda Petroglyphs").cloned() else {
-        eprintln!("skipping: card-data fixture not generated");
-        return;
-    };
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    scenario.with_mana_pool(P0, mana(ManaType::Green, 8));
-    let cauldron = scenario.add_real_card(P0, "Agatha's Soul Cauldron", Zone::Battlefield, db);
-    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
-    let chroniclers = scenario
-        .add_creature_to_graveyard(P0, "Great Fang Chroniclers", 2, 2)
-        .from_oracle_text_with_keywords(&["Double team"], GREAT_FANG_CHRONICLERS)
+    scenario.with_mana_pool(P0, mana(ManaType::Blue, 6));
+    scenario.with_mana_pool(P0, mana(ManaType::White, 2));
+    let coating = scenario.add_real_card(P0, "Liquimetal Coating", Zone::Battlefield, db);
+    let rager = scenario.add_real_card(P0, "Phyrexian Rager", Zone::Battlefield, db);
+    let grell = scenario.add_real_card(P0, "Grell Philosopher", Zone::Hand, db);
+    let licid = scenario
+        .add_creature_from_oracle(P1, "Calming Licid", 2, 2, CALMING_LICID)
         .id();
+    let bears = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
     let mut runner = scenario.build();
-    std::sync::Arc::make_mut(&mut runner.state_mut().card_face_registry)
-        .insert("muraganda petroglyphs".to_string(), petroglyphs);
 
-    let exile = costed_ability(&runner, cauldron).expect("reach: the Cauldron's {T} ability");
+    let coat = costed_ability(&runner, coating).expect("reach: Liquimetal Coating's {T} ability");
     runner
-        .activate(cauldron, exile)
-        .target_objects(&[chroniclers, bears])
+        .activate(coating, coat)
+        .target_objects(&[licid])
         .resolve();
-    for _ in 0..8 {
+    runner.advance_until_stack_empty();
+    assert!(
+        runner.state().objects[&licid]
+            .card_types
+            .core_types
+            .contains(&CoreType::Artifact),
+        "reach: the Licid is an artifact Grell Philosopher can target"
+    );
+
+    let card_id = runner.state().objects[&grell].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: grell,
+            card_id,
+            targets: Vec::new(),
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("P0 casts Grell Philosopher");
+    for _ in 0..12 {
         match &runner.state().waiting_for {
-            WaitingFor::TargetSelection { .. } => {
+            WaitingFor::TriggerTargetSelection { .. } | WaitingFor::TargetSelection { .. } => {
                 runner
                     .act(GameAction::ChooseTarget {
-                        target: Some(TargetRef::Object(bears)),
+                        target: Some(TargetRef::Object(licid)),
                     })
-                    .expect("the Bears are a legal counter target");
+                    .expect("the Licid is a legal target");
+            }
+            WaitingFor::ManaPayment { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("the pool covers Grell Philosopher");
             }
             WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
-            WaitingFor::Priority { .. } => runner.advance_until_stack_empty(),
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("priority passes");
+            }
             other => panic!("unexpected prompt {other:?}"),
         }
     }
-    let is_conjure = |effect: &Effect| matches!(effect, Effect::Conjure { .. });
-    let obj = &runner.state().objects[&bears];
+    let obj = &runner.state().objects[&rager];
     assert!(
-        obj.base_abilities.is_empty()
-            && obj
-                .counters(Reader::Outside)
-                .get(&CounterType::Plus1Plus1)
-                .is_some_and(|n| *n == 1),
-        "reach: the Bears print no activated ability and got the counter"
+        obj.base_abilities.is_empty() && licid_instances(&runner, rager) == 1,
+        "reach: the Rager prints no activated ability and holds the gained Licid ability, got {:?}",
+        obj.abilities
     );
-    let gained = ability_position(&runner, bears, is_conjure).unwrap_or_else(|| {
-        panic!(
-            "reach: the Bears hold the exiled Chroniclers' ability, got {:?}",
-            runner.state().objects[&bears].abilities
-        )
-    });
-    assert!(activation_is_legal(&runner, bears, gained));
+    let gained = ability_position(&runner, rager, is_licid).expect("reach: the gained ability");
+    assert!(activation_is_legal(&runner, rager, gained));
 
-    activate_and_resolve(&mut runner, bears, gained);
+    runner
+        .activate(rager, gained)
+        .target_objects(&[bears])
+        .resolve();
+    runner.advance_until_stack_empty();
+    let obj = &runner.state().objects[&rager];
     assert!(
-        battlefield_has_named(&runner, "Muraganda Petroglyphs"),
-        "reach: the Chroniclers ability resolved"
-    );
-    let obj = &runner.state().objects[&bears];
-    assert!(
-        obj.card_types.core_types.contains(&CoreType::Creature)
-            && obj
-                .counters(Reader::Outside)
-                .get(&CounterType::Plus1Plus1)
-                .is_some_and(|n| *n == 1),
-        "reach: the Bears are still a creature with a +1/+1 counter, so the grant still applies"
+        obj.card_types.core_types.contains(&CoreType::Enchantment)
+            && obj.card_types.subtypes.iter().any(|s| s == "Aura"),
+        "reach: the Licid ability resolved, got {:?}",
+        obj.card_types
     );
     assert!(
-        obj.abilities.is_empty(),
+        runner
+            .state()
+            .transient_continuous_effects
+            .iter()
+            .any(|tce| {
+                tce.affected == TargetFilter::SpecificObject { id: rager }
+                    && tce
+                        .modifications
+                        .iter()
+                        .any(|m| matches!(m, ContinuousModification::GrantAbility { .. }))
+            }),
+        "reach: Grell Philosopher's grant to the Rager is still installed"
+    );
+    assert_eq!(
+        licid_instances(&runner, rager),
+        0,
         "CR 113.10: the gained ability is lost, got {:?}",
         obj.abilities
+    );
+    assert_eq!(
+        licid_instances(&runner, grell),
+        1,
+        "CR 113.10: only the ability's own source loses it"
     );
 }

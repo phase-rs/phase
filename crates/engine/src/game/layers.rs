@@ -19568,6 +19568,7 @@ mod tests {
     ///
     /// No printed card leaves an announced removal unbound: only an announced activated
     /// ability is bound, and no printed static says 'loses this ability'.
+    /// Nearest printed card: Calming Licid.
     #[test]
     fn remove_source_ability_without_a_resolution_snapshot_is_a_no_op() {
         let mut state = setup();
@@ -19609,6 +19610,7 @@ mod tests {
     /// and the bystander loses its matching ability.
     ///
     /// No printed card's removal affects an object other than its source.
+    /// Nearest printed card: Calming Licid.
     #[test]
     fn remove_source_ability_refuses_an_affected_object_that_is_not_its_source() {
         let mut state = setup();
@@ -19654,7 +19656,7 @@ mod tests {
     }
 
     /// CR 113.10: an object with an empty printed list still loses a gained ability.
-    /// Hand-built layer twin of Grizzly Bears losing Great Fang Chroniclers' ability through Agatha's Soul Cauldron.
+    /// Hand-built layer twin of Phyrexian Rager losing the Calming Licid ability Grell Philosopher gave it.
     #[test]
     fn remove_source_ability_works_with_an_empty_printed_ability_list() {
         let mut state = setup();
