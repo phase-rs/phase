@@ -17,6 +17,7 @@ import { useSelectionPreview } from "../../hooks/useSelectionPreview.ts";
 import type {
   CounterType,
   ExileCostSourceZone,
+  LibraryPosition,
   ManaType,
   ObjectId,
   OutsideGameChoiceEntry,
@@ -2771,6 +2772,8 @@ function PayCostDispatch({ data, promptKey }: { data: PayCost["data"]; promptKey
       return <BeholdModal key={promptKey} data={data} action={data.kind.action} />;
     case "ExileFromZone":
       return <ExileForCostDispatch key={promptKey} data={data} zone={data.kind.zone} />;
+    case "PutIntoLibrary":
+      return <PutIntoLibraryCostModal key={promptKey} data={data} position={data.kind.position} />;
     case "ExileMaterials":
       return <CraftMaterialsModal key={promptKey} data={data} />;
     case "ExilePermanent":
@@ -2778,6 +2781,123 @@ function PayCostDispatch({ data, promptKey }: { data: PayCost["data"]; promptKey
     case "ExileFromManaZone":
       return <ExileForManaAbilityModal key={promptKey} data={data} zone={data.kind.zone} />;
   }
+}
+
+// CR 118.3 + CR 401.4: Put cards from your hand or graveyard on the top or
+// bottom of your library as an activation cost (Penance, Battlefield Scrounger).
+// The order shown is the order submitted: the first card ends up nearest the top.
+function PutIntoLibraryCostModal({
+  data,
+  position,
+}: {
+  data: PayCost["data"];
+  position: LibraryPosition;
+}) {
+  const { t } = useTranslation("game");
+  const dispatch = useGameDispatch();
+  const objects = useGameStore((s) => s.gameState?.objects);
+  const allowsCancelCast = useAllowsCancelCast();
+  const hoverProps = useInspectHoverProps();
+  const [selected, setSelected] = useState<ObjectId[]>([]);
+
+  if (!objects) return null;
+
+  const isBottom = position.type === "Bottom";
+  const mode: EffectZoneMode = isBottom ? "Bottomdeck" : "Topdeck";
+  const visualClasses = EFFECT_ZONE_VISUAL_CLASSES[mode];
+  const orderLabels = selected.map((_, index) =>
+    isBottom
+      ? formatBottomdeckOrderLabel(index, selected.length, t)
+      : formatTopdeckOrderLabel(index, t),
+  );
+  const order = orderLabels.join(" -> ");
+  const countLabel = t(EFFECT_ZONE_ACTION_LABEL_KEYS[mode], {
+    selected: selected.length,
+    count: data.count,
+  });
+  const orderLabel = isBottom
+    ? t("cardChoice.effectZone.labelPutOnBottom", { order })
+    : t("cardChoice.effectZone.labelPutOnTop", { order });
+
+  const toggleSelect = (id: ObjectId) =>
+    setSelected((current) => {
+      if (current.includes(id)) return current.filter((selectedId) => selectedId !== id);
+      return current.length < data.count ? [...current, id] : current;
+    });
+
+  const confirm = (
+    <ConfirmButton
+      onClick={() => dispatch({ type: "SelectCards", data: { cards: selected } })}
+      disabled={selected.length !== data.count}
+      label={selected.length === 0 ? countLabel : orderLabel}
+    />
+  );
+
+  return (
+    <ChoiceOverlay
+      title={t(`cardChoice.effectZone.title${mode}`)}
+      subtitle={t(`cardChoice.effectZone.subtitle${mode}Exact`, { count: data.count })}
+      footer={
+        (allowsCancelCast ?? true) ? (
+          <CostActionFooter onCancel={() => dispatch({ type: "CancelCast" })}>{confirm}</CostActionFooter>
+        ) : (
+          confirm
+        )
+      }
+    >
+      <div className="flex min-h-0 flex-1 flex-col gap-2">
+        <ChoiceCards
+          cards={data.choices}
+          renderCard={(id, entry) => {
+            const obj = objects[id];
+            if (!obj) return null;
+            const selectedIndex = selected.indexOf(id);
+            const isSelected = selectedIndex >= 0;
+            return (
+              <motion.button
+                className={`relative rounded-lg transition ${
+                  isSelected
+                    ? `z-10 ring-2 ${visualClasses.ring}`
+                    : "hover:shadow-[0_0_16px_rgba(200,200,255,0.3)]"
+                }`}
+                {...entry}
+                animate={{ opacity: isSelected ? 1 : 0.7, y: 0, scale: 1 }}
+                whileHover={{ scale: 1.05, y: -6 }}
+                onClick={() => toggleSelect(id)}
+                {...hoverProps(id)}
+              >
+                <CardImage
+                  {...objectImageProps(obj)}
+                  size="normal"
+                  className={CHOICE_CARD_IMAGE_CLASS}
+                />
+                {isSelected && (
+                  <div
+                    className={`absolute inset-0 flex items-center justify-center rounded-lg ${visualClasses.overlay}`}
+                  >
+                    <span
+                      className={`rounded-full px-3 py-1 text-xs font-bold text-white ${visualClasses.badge}`}
+                    >
+                      {orderLabels[selectedIndex]}
+                    </span>
+                  </div>
+                )}
+              </motion.button>
+            );
+          }}
+        />
+        {data.count > 1 && (
+          <PlacementOrderStrip
+            order={selected}
+            onReorder={(next) =>
+              setSelected((current) => (isReorderOf(current, next) ? next : current))
+            }
+            end={isBottom ? "bottom" : "top"}
+          />
+        )}
+      </div>
+    </ChoiceOverlay>
+  );
 }
 
 // CR 601.2h + CR 701.13: Exile a battlefield permanent you control as an

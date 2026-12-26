@@ -2,7 +2,7 @@
 //!
 //! An activated ability whose *cost* spends the AI's own resources — it
 //! sacrifices a permanent, pays life, discards, or exiles cards from the AI's
-//! own hand/graveyard — should only be activated when its *effect* buys
+//! own hand/graveyard (or puts them into its library) — should only be activated when its *effect* buys
 //! something worth the loss. The free-outlet policy only prices creature
 //! sacrifice for aristocrats outlets; land-sacrifice lifegain (Zuran Orb),
 //! pay-life pingers, discard-to-grant loops, and self-exile-from-graveyard
@@ -62,7 +62,7 @@ use engine::types::game_state::GameState;
 use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use engine::types::player::PlayerId;
 use engine::types::triggers::TriggerMode;
-use engine::types::zones::Zone;
+use engine::types::zones::{ExileCostSourceZone, Zone};
 
 use crate::ability_chain::{collect_chain_effects, collect_scoped_nodes, AbilityScope};
 use crate::config::PolicyPenalties;
@@ -126,6 +126,8 @@ pub(crate) fn self_cost_in_scope(cost: &AbilityCost) -> bool {
         AbilityCost::Composite { costs } | AbilityCost::OneOf { costs } => {
             costs.iter().any(self_cost_in_scope)
         }
+        // Chosen cards put from hand or graveyard into the library.
+        AbilityCost::EffectCost { .. } => cost.chosen_cards_to_library_cost().is_some(),
         _ => false,
     }
 }
@@ -272,6 +274,15 @@ pub(crate) fn real_self_cost(
                 0.0
             }
         }
+        // A hand card put into the library is a card less in hand, priced as a
+        // discard even on top: the next draw returns it instead of a new card.
+        AbilityCost::EffectCost { .. } => cost.chosen_cards_to_library_cost().map_or(0.0, |leg| {
+            let per_card = match leg.zone {
+                ExileCostSourceZone::Hand => penalties.self_cost_discard_per_card,
+                ExileCostSourceZone::Graveyard => penalties.self_cost_exile_graveyard_per_card,
+            };
+            f64::from(leg.count) * per_card
+        }),
         _ => 0.0,
     }
 }
@@ -1573,5 +1584,99 @@ fn trigger_sees_sacrifice(
                 && sees(trigger.valid_card.as_ref())
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::AiConfig;
+    use crate::context::AiContext;
+    use crate::policies::context::{PolicyContext, SearchDepth};
+    use crate::policies::registry::{PolicyVerdict, TacticalPolicy};
+    use crate::policies::self_cost_value::SelfCostValuePolicy;
+    use engine::ai_support::{ActionMetadata, AiDecisionContext, CandidateAction, TacticalClass};
+    use engine::game::scenario::{GameScenario, P0};
+    use engine::types::actions::GameAction;
+    use engine::types::game_state::{CastPaymentMode, WaitingFor};
+    use engine::types::phase::Phase;
+
+    /// Penance and Hidden Retreat cost only a hand card. With an empty stack the
+    /// activation buys nothing, so it must not look free: one hand card is priced
+    /// as a discard. Battlefield Scrounger's three graveyard cards are priced as
+    /// three graveyard exiles.
+    #[test]
+    fn cards_put_into_the_library_are_a_priced_self_cost() {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let penance = scenario
+            .add_enchantment_from_oracle(
+                P0,
+                "Penance",
+                "Put a card from your hand on top of your library: The next time a black or red source of your choice would deal damage this turn, prevent that damage.",
+            )
+            .id();
+        let scrounger = scenario
+            .add_creature_from_oracle(
+                P0,
+                "Battlefield Scrounger",
+                3,
+                3,
+                "Threshold — Put three cards from your graveyard on the bottom of your library: This creature gets +3/+3 until end of turn. Activate only once each turn and only if there are seven or more cards in your graveyard.",
+            )
+            .id();
+        scenario.add_card_to_hand(P0, "Hand Card");
+        let runner = scenario.build();
+        let state = runner.state();
+        assert!(state.stack.is_empty());
+
+        let config = AiConfig::default();
+        let penalties = PolicyPenalties::default();
+        for (source, price) in [
+            (penance, penalties.self_cost_discard_per_card),
+            (
+                scrounger,
+                3.0 * penalties.self_cost_exile_graveyard_per_card,
+            ),
+        ] {
+            let cost = state.objects[&source].abilities[0]
+                .cost
+                .as_ref()
+                .expect("the ability has a cost");
+            assert!(self_cost_in_scope(cost));
+            assert_eq!(real_self_cost(state, P0, source, cost, &penalties), price);
+        }
+
+        let candidate = CandidateAction {
+            action: GameAction::ActivateAbility {
+                source_id: penance,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::Auto,
+            },
+            metadata: ActionMetadata::for_actor(Some(P0), TacticalClass::Ability),
+        };
+        let decision = AiDecisionContext {
+            waiting_for: WaitingFor::Priority { player: P0 },
+            candidates: Vec::new(),
+        };
+        let mut context = AiContext::empty(&config.weights);
+        context.player = P0;
+        let verdict = SelfCostValuePolicy.verdict(&PolicyContext {
+            state,
+            decision: &decision,
+            candidate: &candidate,
+            ai_player: P0,
+            config: &config,
+            context: &context,
+            cast_facts: None,
+            search_depth: SearchDepth::Root,
+        });
+        assert!(
+            matches!(
+                &verdict,
+                PolicyVerdict::Reject { reason } if reason.kind == "self_cost_trivial_benefit"
+            ),
+            "got {verdict:?}"
+        );
     }
 }

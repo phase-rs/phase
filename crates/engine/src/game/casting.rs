@@ -34058,7 +34058,8 @@ pub(crate) fn find_eligible_reveal_targets(
 /// whose `zone` is `Hand` (pitch spells) or `Graveyard` (escape, CR 702.138a).
 /// The cast source itself is never eligible. The cost's `TargetFilter` is
 /// applied uniformly in both branches — escape today carries no filter, but
-/// any future graveyard-source exile cost with a filter relies on this.
+/// any future graveyard-source exile cost with a filter relies on this. Costs
+/// that put chosen cards into the library list their cards here too.
 pub(crate) fn find_eligible_exile_for_cost_targets(
     state: &GameState,
     player: PlayerId,

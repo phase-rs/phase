@@ -1109,6 +1109,7 @@ fn move_self_activation_cost(
                 chosen: vec![source_id],
                 paused_at_index: 0,
                 destination,
+                library_position: None,
                 completion: PendingCostMoveCompletion::FinishPending,
                 // A self-move cost owes no published count (CR 118.11 applies to
                 // the deterministic library-exile shape below).
@@ -2929,6 +2930,25 @@ fn pay_ability_cost_inner(
                         return Ok(outcome);
                     }
                 }
+                // CR 118.3 + CR 601.2h: the payer chooses these cards through the
+                // `PayCostKind::PutIntoLibrary` prompt, whose handler moves them and
+                // removes this leg. A dry run answers only that the shape has a payer
+                // (`is_payable_in` counts the cards); a real payment that still holds
+                // the leg was never answered, so it fails instead of being free.
+                Effect::PutAtLibraryPosition { .. }
+                    if cost.chosen_cards_to_library_cost().is_some() =>
+                {
+                    if !matches!(scope, PaymentScope::Activation { .. }) {
+                        return Ok(payment_failed(
+                            "costs that put chosen cards into the library are payable only on activation",
+                        ));
+                    }
+                    if !dry_run {
+                        return Ok(payment_failed(
+                            "cards to put into the library were not chosen",
+                        ));
+                    }
+                }
                 _ => {
                     return Ok(payment_failed(format!(
                         "Effect-as-cost not yet resolvable: {effect:?}"
@@ -3403,6 +3423,7 @@ fn pay_ability_cost_inner(
                             chosen: top.clone(),
                             paused_at_index: index,
                             destination: Zone::Exile,
+                            library_position: None,
                             completion: PendingCostMoveCompletion::FinishPending,
                             // CR 118.11: this payment pauses BEFORE the
                             // `last_effect_count` write below, so carry the count the
@@ -6149,6 +6170,48 @@ mod tests {
             }),
         };
         assert!(counter.supports_effect_cost_payment());
+    }
+
+    /// CR 118.3 + CR 601.2h: a cost that puts chosen cards into the library is
+    /// offered when the cards exist, but a real payment that reaches the payer
+    /// without the player's choice fails and moves nothing.
+    #[test]
+    fn unprompted_put_into_library_payment_fails_instead_of_being_free() {
+        use crate::types::ability::{FilterProp, LibraryPosition, TypedFilter};
+        let cost = self_library_cost(
+            TypedFilter::new(crate::types::ability::TypeFilter::Card)
+                .controller(crate::types::ability::ControllerRef::You)
+                .properties(vec![FilterProp::InZone { zone: Zone::Hand }])
+                .into(),
+            1,
+            LibraryPosition::Top,
+        );
+        let mut scenario = GameScenario::new();
+        let source = scenario.add_creature(P0, "Leashling", 3, 3).id();
+        assert!(!can_pay_activation(&scenario.state, source, &cost));
+        let card = scenario.add_card_to_hand(P0, "Hand Card");
+        assert!(can_pay_activation(&scenario.state, source, &cost));
+        assert!(!supported_at_resolution(&cost));
+
+        let mut events = Vec::new();
+        let outcome = pay_ability_cost_for_activation(
+            &mut scenario.state,
+            P0,
+            source,
+            &cost,
+            None,
+            &mut None,
+            &mut events,
+        );
+        assert!(
+            matches!(
+                &outcome,
+                Err(EngineError::ActionNotAllowed(reason)) if reason.contains("not chosen")
+            ),
+            "got {outcome:?}"
+        );
+        assert_eq!(scenario.state.objects[&card].zone, Zone::Hand);
+        assert!(events.is_empty());
     }
 
     /// Phase 5 discriminating test for the DELETED non-self-Sacrifice A2

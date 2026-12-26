@@ -1847,6 +1847,7 @@ mod tests {
             chosen: vec![ObjectId(3)],
             paused_at_index: 0,
             destination: Zone::Exile,
+            library_position: None,
             completion: PendingCostMoveCompletion::FinishPending,
             requested_cost_count: None,
             deferred_cost_events: vec![cast_cost_event.clone()],

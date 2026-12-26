@@ -39,7 +39,7 @@ use super::stickers::{AppliedSticker, StickerKind};
 use super::text_word_carriers::{carrier_class, walk_strings, WordClass};
 use super::triggers::TriggerMode;
 use super::un_actions::PhrasePace;
-use super::zones::{EtbTapState, Zone};
+use super::zones::{EtbTapState, ExileCostSourceZone, Zone};
 use crate::types::object_data::{BackFaceData, DisplayIdentity};
 
 // ---------------------------------------------------------------------------
@@ -21785,6 +21785,25 @@ pub enum CostRecipientSelection {
     Each,
 }
 
+/// CR 118.1 + CR 401.4: typed view of an effect-as-cost whose payer chooses cards
+/// from their own hand or graveyard and puts them on the top or bottom of their
+/// library (Penance, Battlefield Scrounger). Single recognizer
+/// ([`AbilityCost::chosen_cards_to_library_cost`]): payability, the prompt, the
+/// payment and AI pricing all read this view, so they can't disagree on the shape.
+///
+/// A borrowed, unserialized projection over `AbilityCost::EffectCost`, like
+/// [`PlayerRecipientCost`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChosenCardsToLibraryCost<'a> {
+    /// How many cards the payer puts into the library; at least 1.
+    pub count: u32,
+    /// The one zone the cards are chosen from.
+    pub zone: ExileCostSourceZone,
+    pub filter: &'a TargetFilter,
+    /// `Top` or `Bottom`.
+    pub position: &'a LibraryPosition,
+}
+
 /// CR 107.3a and CR 701.68a: the number of counters for a Blight cost.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "BlightCountWire", into = "BlightCountWire")]
@@ -22833,15 +22852,16 @@ impl AbilityCost {
     /// payment path; this is a second such site and the `EffectCost` fallback in
     /// `costs.rs` a third. Widening it without revisiting all three silently
     /// changes what this read-out claims.
-    /// `is_self_library_position_cost` is read by both this arm and the
-    /// `costs.rs` payment arm, so the two cannot disagree on that shape.
+    /// `is_self_library_position_cost` and `chosen_cards_to_library_cost` are
+    /// each read by both this arm and the `costs.rs` payment arm, so the two
+    /// cannot disagree on those shapes.
     pub fn payability_verdict_is_resource_based(&self) -> bool {
         match self {
             // The dry run has a real arm for the shapes
             // `supports_effect_cost_payment` admits (PutCounter{SelfRef} /
             // Mana{Fixed} / Draw by a context-ref player) and for the
-            // activation-only self-to-library-position shape
-            // `is_self_library_position_cost` admits; a shape that reaches the
+            // activation-only library shapes `is_self_library_position_cost`
+            // and `chosen_cards_to_library_cost` admit; a shape that reaches the
             // payment-path fallback is refused on every board.
             // `supports_cumulative_upkeep_payment`
             // below delegates to the same predicate, but as a MATCH GUARD
@@ -22851,7 +22871,9 @@ impl AbilityCost {
             // here would be non-exhaustive. Same delegation, different arm shape —
             // do not copy that syntax.
             AbilityCost::EffectCost { .. } => {
-                self.supports_effect_cost_payment() || self.is_self_library_position_cost()
+                self.supports_effect_cost_payment()
+                    || self.is_self_library_position_cost()
+                    || self.chosen_cards_to_library_cost().is_some()
             }
             // CR 702.24a: cumulative upkeep is "put an age counter on this
             // permanent. Then you may pay [cost] for each age counter on it" —
@@ -23068,6 +23090,62 @@ impl AbilityCost {
             return false;
         };
         position.is_fixed_placement()
+    }
+
+    /// CR 118.1 + CR 401.4: single recognizer for the activation-only effect cost
+    /// whose payer chooses a fixed number of cards from their own hand or
+    /// graveyard and puts them on the top or bottom of their library. Like
+    /// [`Self::is_self_library_position_cost`] it stays outside
+    /// `supports_effect_cost_payment`, the resolution and cumulative-upkeep
+    /// boundary.
+    ///
+    /// Fails closed on everything the payer has no prompt for: no "your" on the
+    /// cards (Jötun Grunt's "from a single graveyard"), no single source zone, a
+    /// count that is not a positive literal, another library position, or an
+    /// arranger other than the owner.
+    pub fn chosen_cards_to_library_cost(&self) -> Option<ChosenCardsToLibraryCost<'_>> {
+        let AbilityCost::EffectCost { effect } = self else {
+            return None;
+        };
+        let Effect::PutAtLibraryPosition {
+            target: filter,
+            count: QuantityExpr::Fixed { value },
+            position,
+            arranger: None,
+        } = effect.as_ref()
+        else {
+            return None;
+        };
+        match position {
+            LibraryPosition::Top | LibraryPosition::Bottom => {}
+            LibraryPosition::NthFromTop { .. }
+            | LibraryPosition::BeneathTop { .. }
+            | LibraryPosition::RandomWithinTop { .. } => return None,
+        }
+        let TargetFilter::Typed(TypedFilter {
+            controller: Some(ControllerRef::You),
+            properties,
+            ..
+        }) = filter
+        else {
+            return None;
+        };
+        let mut zones = properties.iter().filter_map(|property| match property {
+            FilterProp::InZone { zone } => Some(ExileCostSourceZone::try_from_zone(*zone)),
+            FilterProp::InAnyZone { .. } => Some(None),
+            _ => None,
+        });
+        let zone = zones.next()??;
+        if zones.next().is_some() {
+            return None;
+        }
+        let count = u32::try_from(*value).ok().filter(|count| *count > 0)?;
+        Some(ChosenCardsToLibraryCost {
+            count,
+            zone,
+            filter,
+            position,
+        })
     }
 
     /// CR 118.3 + CR 115.10a: Single recognizer for an effect-as-cost whose
@@ -55200,6 +55278,176 @@ mod tests {
             );
         }
         assert!(!dynamic_depth.payability_verdict_is_resource_based());
+    }
+
+    /// CR 118.1 + CR 401.4: `chosen_cards_to_library_cost` admits exactly a fixed
+    /// number of the payer's own hand or graveyard cards going to the top
+    /// (Penance) or bottom (Battlefield Scrounger). "No controller" is Jötun
+    /// Grunt's "from a single graveyard", which has no payer. No printed card
+    /// exhibits the other refused shapes; the nearest is Penance.
+    #[test]
+    fn chosen_cards_to_library_cost_admits_only_own_cards_to_top_or_bottom() {
+        fn cards(controller: Option<ControllerRef>, zones: &[Zone]) -> TargetFilter {
+            TargetFilter::Typed(TypedFilter {
+                type_filters: vec![TypeFilter::Card],
+                controller,
+                properties: zones
+                    .iter()
+                    .map(|&zone| FilterProp::InZone { zone })
+                    .collect(),
+            })
+        }
+        fn cost(
+            target: TargetFilter,
+            count: QuantityExpr,
+            position: LibraryPosition,
+            arranger: Option<TargetFilter>,
+        ) -> AbilityCost {
+            AbilityCost::EffectCost {
+                effect: Box::new(Effect::PutAtLibraryPosition {
+                    target,
+                    count,
+                    position,
+                    arranger,
+                }),
+            }
+        }
+        let fixed = |value| QuantityExpr::Fixed { value };
+        let hand = || cards(Some(ControllerRef::You), &[Zone::Hand]);
+
+        for (zone, source, count, position) in [
+            (
+                Zone::Hand,
+                ExileCostSourceZone::Hand,
+                1,
+                LibraryPosition::Top,
+            ),
+            (
+                Zone::Graveyard,
+                ExileCostSourceZone::Graveyard,
+                3,
+                LibraryPosition::Bottom,
+            ),
+        ] {
+            let filter = cards(Some(ControllerRef::You), &[zone]);
+            let admitted = cost(filter.clone(), fixed(count), position.clone(), None);
+            assert_eq!(
+                admitted.chosen_cards_to_library_cost(),
+                Some(ChosenCardsToLibraryCost {
+                    count: count as u32,
+                    zone: source,
+                    filter: &filter,
+                    position: &position,
+                })
+            );
+            assert!(admitted.payability_verdict_is_resource_based());
+            assert!(
+                !admitted.supports_effect_cost_payment(),
+                "the resolution and cumulative-upkeep boundary is not widened"
+            );
+        }
+
+        let top = LibraryPosition::Top;
+        for (label, refused) in [
+            (
+                "no controller",
+                cost(
+                    cards(None, &[Zone::Graveyard]),
+                    fixed(2),
+                    LibraryPosition::Bottom,
+                    None,
+                ),
+            ),
+            (
+                "an opponent's cards",
+                cost(
+                    cards(Some(ControllerRef::Opponent), &[Zone::Graveyard]),
+                    fixed(1),
+                    top.clone(),
+                    None,
+                ),
+            ),
+            (
+                "self",
+                cost(TargetFilter::SelfRef, fixed(1), top.clone(), None),
+            ),
+            ("any", cost(TargetFilter::Any, fixed(1), top.clone(), None)),
+            ("count 0", cost(hand(), fixed(0), top.clone(), None)),
+            (
+                "dynamic count",
+                cost(
+                    hand(),
+                    QuantityExpr::Ref {
+                        qty: QuantityRef::HandSize {
+                            player: PlayerScope::Controller,
+                        },
+                    },
+                    top.clone(),
+                    None,
+                ),
+            ),
+            (
+                "second from the top",
+                cost(hand(), fixed(1), LibraryPosition::NthFromTop { n: 2 }, None),
+            ),
+            (
+                "beneath the top",
+                cost(
+                    hand(),
+                    fixed(1),
+                    LibraryPosition::BeneathTop { depth: fixed(3) },
+                    None,
+                ),
+            ),
+            (
+                "random slot",
+                cost(
+                    hand(),
+                    fixed(1),
+                    LibraryPosition::RandomWithinTop { n: fixed(5) },
+                    None,
+                ),
+            ),
+            (
+                "no zone",
+                cost(
+                    cards(Some(ControllerRef::You), &[]),
+                    fixed(1),
+                    top.clone(),
+                    None,
+                ),
+            ),
+            (
+                "two zones",
+                cost(
+                    cards(Some(ControllerRef::You), &[Zone::Hand, Zone::Graveyard]),
+                    fixed(1),
+                    top.clone(),
+                    None,
+                ),
+            ),
+            (
+                "battlefield",
+                cost(
+                    cards(Some(ControllerRef::You), &[Zone::Battlefield]),
+                    fixed(1),
+                    top.clone(),
+                    None,
+                ),
+            ),
+            (
+                "arranger",
+                cost(
+                    hand(),
+                    fixed(1),
+                    top.clone(),
+                    Some(TargetFilter::Controller),
+                ),
+            ),
+            ("not an effect", AbilityCost::Tap),
+        ] {
+            assert_eq!(refused.chosen_cards_to_library_cost(), None, "{label}");
+        }
     }
 
     /// CR 401.4: `LibraryPosition::is_fixed_placement` is the one
