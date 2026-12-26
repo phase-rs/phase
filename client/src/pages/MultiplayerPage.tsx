@@ -314,10 +314,10 @@ function MultiplayerPageContent({
   useEffect(
     () => () => {
       pendingSpectate.current?.abort();
-      pendingCodeJoin.current?.abort();
     },
     [hostingServer, lobbyRetryKey, lobbySourceKey, view],
   );
+  useEffect(() => () => pendingCodeJoin.current?.abort(), []);
   const chosenConnectionMode = useMultiplayerStore((s) => s.connectionMode);
   const setConnectionMode = useMultiplayerStore((s) => s.setConnectionMode);
   const setHostingServer = useMultiplayerStore((s) => s.setHostingServer);

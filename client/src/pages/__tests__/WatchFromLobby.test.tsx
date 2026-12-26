@@ -6,10 +6,11 @@ import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { LOBBY_PROTOCOL_VERSION, PROTOCOL_VERSION } from "../../adapter/ws-adapter";
-import type { GameState, PersistedGameState } from "../../adapter/types";
+import type { GameState, JoinTargetInfo, PersistedGameState } from "../../adapter/types";
 import ownGameState from "../../../e2e/ponderKeepOrder.state.json";
 import { clearGame, loadActiveGame, loadGameStrict, saveActiveGame, saveResumableGameStrict } from "../../services/gamePersistence";
 import { useGameSleeveImage } from "../../services/gameSleeves";
+import { projectDirectoryRow, type DirectoryRow } from "../../services/serverDirectory";
 import { __resetServerMetricsForTests } from "../../services/serverMetrics";
 import { useCardDataStore } from "../../stores/cardDataStore";
 import { useDraftSpectatorStore } from "../../stores/draftSpectatorStore";
@@ -246,7 +247,7 @@ function joinTargetInfo() {
       match_config: { match_type: "Bo1" },
       player_count: 2,
       filled_seats: 1,
-    },
+    } satisfies JoinTargetInfo,
   };
 }
 
@@ -673,6 +674,34 @@ describe("Watching a game from the lobby", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("continues a pending Join when the server directory changes", async () => {
+    const directorySource = projectDirectoryRow({
+      url: "wss://directory.example/ws",
+      name: "Directory server",
+      mode: "Full",
+      server_version: SERVER_HELLO.data.server_version,
+      protocol_version: PROTOCOL_VERSION,
+      lobby_protocol_version: LOBBY_PROTOCOL_VERSION,
+      current_players: 0,
+      first_seen_ms: Date.now(),
+      last_seen_ms: Date.now(),
+      score: null,
+    } satisfies DirectoryRow);
+    if (!directorySource) throw new Error("Expected a valid directory source");
+
+    const user = userEvent.setup();
+    renderLobby();
+    const field = screen.getByRole("textbox");
+    await user.type(field, `${CODE}@listed.example`);
+    await user.click(within(field.parentElement!).getByRole("button", { name: "Join" }));
+    const lookup = await lookupSocket(LISTING_URL);
+
+    act(() => useMultiplayerStore.setState({ directorySources: [directorySource] }));
+    await reply(lookup, joinTargetInfo());
+
+    expect(screen.queryByRole("heading", { name: "Choose a deck." })).toBeInTheDocument();
   });
 
   it.each(["Watch", "Join"] as const)("closes a pending %s lookup when the lobby unmounts", async (action) => {
