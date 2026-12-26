@@ -1926,10 +1926,21 @@ fn entered_this_way_gate(filter: TargetFilter) -> AbilityCondition {
     }
 }
 
+/// CR 205.2a + CR 205.3a: whether a gate's filter names a card type or subtype, on
+/// every leg of a disjunction.
+fn names_a_kind(filter: &TargetFilter) -> bool {
+    match filter {
+        TargetFilter::Typed(typed) => !typed.type_filters.is_empty(),
+        TargetFilter::Or { filters } => !filters.is_empty() && filters.iter().all(names_a_kind),
+        _ => false,
+    }
+}
+
 /// CR 400.7j + CR 608.2c + CR 608.2d: with no announced object, "it" is the
 /// permanent the previous instruction put onto the battlefield. A negation moves
 /// inside the filter, so "it isn't a Wolf" stays false when nothing entered.
-/// `None` for any other condition.
+/// `None` for any other condition, including a gate on another quality of the card
+/// (Turntimber Symbiosis: "If that card has mana value 3 or less").
 pub(super) fn referent_gate_as_entry_this_way(cond: &AbilityCondition) -> Option<AbilityCondition> {
     match cond {
         AbilityCondition::TargetMatchesFilter {
@@ -1937,14 +1948,14 @@ pub(super) fn referent_gate_as_entry_this_way(cond: &AbilityCondition) -> Option
             use_lki: false,
             subject_slot: None,
             subject: ObjectScope::Target,
-        } => Some(entered_this_way_gate(filter.clone())),
+        } if names_a_kind(filter) => Some(entered_this_way_gate(filter.clone())),
         AbilityCondition::Not { condition } => match condition.as_ref() {
             AbilityCondition::TargetMatchesFilter {
                 filter,
                 use_lki: false,
                 subject_slot: None,
                 subject: ObjectScope::Target,
-            } => Some(entered_this_way_gate(TargetFilter::Not {
+            } if names_a_kind(filter) => Some(entered_this_way_gate(TargetFilter::Not {
                 filter: Box::new(filter.clone()),
             })),
             _ => None,
@@ -12192,6 +12203,19 @@ mod tests {
                 ReferentTense::Past
             )),
             None
+        );
+        assert_eq!(
+            referent_gate_as_entry_this_way(&lower_referent_filter(
+                TargetFilter::Typed(TypedFilter::default().properties(vec![FilterProp::Cmc {
+                    comparator: Comparator::LE,
+                    value: QuantityExpr::Fixed { value: 3 },
+                }])),
+                ReferentPolarity::Affirmative,
+                ReferentTense::Present,
+                ObjectScope::Target,
+            )),
+            None,
+            "a mana value gate is not a kind gate"
         );
         assert_eq!(
             referent_gate_as_entry_this_way(&AbilityCondition::RevealedHasCardType {
