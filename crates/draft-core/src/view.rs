@@ -2673,6 +2673,7 @@ mod tests {
             colors: colors.iter().map(ToString::to_string).collect(),
             cmc,
             type_line: type_line.to_string(),
+            land_kind: None,
             draft_effect: None,
         }
     }
@@ -2717,6 +2718,7 @@ mod tests {
             colors: Vec::new(),
             cmc: 4,
             type_line: "Artifact Creature — Construct".to_string(),
+            land_kind: None,
             draft_effect: Some(engine::types::card::DraftEffect::AdditionalPick),
         };
         let hidden = draft_card("Hidden Pool Card", &[], 2, "Creature");
@@ -4205,6 +4207,7 @@ mod tests {
                 colors: Vec::new(),
                 cmc: 0,
                 type_line: String::new(),
+                land_kind: None,
                 draft_effect: None,
             })
             .collect();
@@ -4255,6 +4258,7 @@ mod tests {
                 colors: Vec::new(),
                 cmc: 0,
                 type_line: String::new(),
+                land_kind: None,
                 draft_effect: None,
             })
             .collect();

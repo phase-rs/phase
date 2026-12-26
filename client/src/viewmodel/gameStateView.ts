@@ -346,9 +346,9 @@ export function getWaitingForClickTargetRefs(
     }
     case "RetargetChoice":
       // CR 115.7: a single-target retarget (Bolt Bend, Misdirection) is answered by a
-      // board/HUD click. An `All`-scope retarget keeps RetargetChoiceModal, whose
-      // confirm button needs pointer events, and the engine has no `ChooseTarget`
-      // arm for it — so it is not a click prompt at all.
+      // board/HUD click. An `All`- or `ForcedTo`-scope retarget keeps
+      // RetargetChoiceModal, whose confirm button needs pointer events, and the
+      // engine has no `ChooseTarget` arm for it — so it is not a click prompt at all.
       return waitingFor.data.scope.type === "Single"
         ? waitingFor.data.legal_new_targets
         : null;

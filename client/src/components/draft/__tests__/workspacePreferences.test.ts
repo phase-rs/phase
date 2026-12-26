@@ -18,6 +18,7 @@ import {
   resolveDraftWorkspaceVisualColumnCap,
   resolveDraftPhoneBuilderLayout,
   resolveDraftWorkspaceView,
+  sameBoardArrangement,
   saveDraftWorkspacePreferences,
 } from "../workspace/workspacePreferences";
 
@@ -27,6 +28,22 @@ beforeEach(() => {
 });
 
 describe("workspace preferences", () => {
+  it("tells a change to how cards are arranged from one to how they are shown", () => {
+    const base = createDefaultDraftWorkspacePreferences();
+    expect(sameBoardArrangement(base, {
+      ...base,
+      sideboardCollapsed: true,
+      builderPhoneSideboardCollapsed: false,
+      builderLayout: "boards",
+      deck: { ...base.deck, showHeaders: !base.deck.showHeaders },
+    })).toBe(true);
+    for (const zone of ["deck", "sideboard"] as const) {
+      for (const change of [{ sort: "type" }, { order: "name" }, { columnCount: 9 }, { rows: "two" }] as const) {
+        expect(sameBoardArrangement(base, { ...base, [zone]: { ...base[zone], ...change } })).toBe(false);
+      }
+    }
+  });
+
   it("repairs_malformed_preferences_field_by_field_and_clamps_dimensions", () => {
     const repaired = repairDraftWorkspacePreferences({
       schemaVersion: 3,
