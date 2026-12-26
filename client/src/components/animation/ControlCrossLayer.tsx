@@ -14,6 +14,7 @@ import {
   paintedOpacity,
   pictured,
   pictureOf,
+  readPicture,
   STILL_ATTRIBUTE,
   tilePose,
   type CardPicture,
@@ -72,6 +73,13 @@ interface Effect extends Change {
   end: () => void;
 }
 
+interface FlightFrame {
+  prepare?: () => void;
+  read: () => () => void;
+}
+
+type DrawFlight = (now: number) => FlightFrame;
+
 /**
  * Plays a change of control after the update commits. The real tile already
  * stands on its new side and stays unpainted while a copy crosses to it.
@@ -83,6 +91,25 @@ export function ControlCrossLayer() {
   useLayoutEffect(() => {
     const running = new Map<ObjectId, Effect>();
     let departures: Departure[] = [];
+    const drawing = new Set<DrawFlight>();
+    let frame: number | undefined;
+
+    // Resolve the live tiles, stop their glide and sample their paint in
+    // batches. A flight must not invalidate layout for the next flight's read.
+    const drawBatch = (draws: Iterable<DrawFlight>, now: number) => {
+      const work = Array.from(draws, (draw) => draw(now));
+      work.forEach(({ prepare }) => prepare?.());
+      const paint = work.map(({ read }) => read());
+      paint.forEach((write) => write());
+    };
+    const queueFrame = () => {
+      if (frame !== undefined || drawing.size === 0) return;
+      frame = requestAnimationFrame((now) => {
+        frame = undefined;
+        drawBatch(drawing, now);
+        queueFrame();
+      });
+    };
 
     const endAll = () => {
       departures = [];
@@ -113,7 +140,7 @@ export function ControlCrossLayer() {
     };
 
     const cross = (change: Change, from: SourcePicture, pace: number,
-      crossed: ReadonlySet<ObjectId>) => {
+      crossed: ReadonlySet<ObjectId>, began: number): DrawFlight => {
       const layer = document.createElement("div");
       layer.dataset.controlCross = String(change.id);
       layer.setAttribute("aria-hidden", "true");
@@ -124,7 +151,6 @@ export function ControlCrossLayer() {
       let picture = from.picture;
       card.append(picture.element);
       layer.append(card);
-      document.body.append(layer);
 
       let held: HTMLElement | null = null;
       let repictured = false;
@@ -133,8 +159,6 @@ export function ControlCrossLayer() {
       /** How strongly the new tile painted last frame, and for how many frames in a row. */
       let seen: number | undefined;
       let still = 0;
-      let frame: number | undefined;
-      const began = performance.now();
       const duration = CROSS_MS * pace;
       const veil = String(++nextCrossing);
       const veiled = `[${CROSSING_ATTRIBUTE}="${veil}"]`;
@@ -159,7 +183,11 @@ export function ControlCrossLayer() {
       const effect: Effect = {
         ...change,
         end: () => {
-          if (frame !== undefined) cancelAnimationFrame(frame);
+          drawing.delete(draw);
+          if (drawing.size === 0 && frame !== undefined) {
+            cancelAnimationFrame(frame);
+            frame = undefined;
+          }
           release();
           if (!pressed) removeFlight();
           if (running.get(change.id) === effect) running.delete(change.id);
@@ -175,66 +203,78 @@ export function ControlCrossLayer() {
       window.addEventListener("pointerdown", onPress, true);
       running.set(change.id, effect);
 
-      const draw = (now: number) => {
+      const draw: DrawFlight = (now) => {
         const current = permanentSurface(change.id);
         // An attachment that left or moved no longer matches the picture in flight.
         if (!current || attachedIds(useGameStore.getState().gameState, change.id) !== attached) {
-          effect.end();
-          return;
+          return { read: () => effect.end };
         }
         if (pressed) {
-          // Keep the pressed tile in place while the board's glide runs underneath.
-          if (current !== held || glided(current)) effect.end();
-          else frame = requestAnimationFrame(draw);
-          return;
-        }
-        if (current !== held) release();
-        // Before it is measured: the glide would otherwise stand in the pose.
-        held = current;
-        current.setAttribute(STILL_ATTRIBUTE, "");
-        const to = tilePose(current);
-        if (!to) {
-          effect.end();
-          return;
+          return { read: () => () => {
+            // Keep the pressed tile in place while the board's glide runs underneath.
+            if (current !== held || glided(current)) effect.end();
+          } };
         }
         // A pile's card stands for the others too: it stays painted and the one card joins it.
         // Decided each frame: the tile can become a pile (or stop being one) mid-flight.
         const joinsPile = standsForOthers(current, crossed);
-        // The tile's own picture, with what the new side shows on it, once it has loaded.
-        if (!repictured && !joinsPile && pictured(current)) {
-          unveil(current);
-          // A tile just mounted on its new side is still fading in: its picture would fly unseen.
-          // Wait until it paints as strongly as the card seen, or has done fading: a seat that is
-          // not on turn stays dimmer for good.
-          const paint = paintedOpacity(current);
-          still = paint === seen ? still + 1 : 0;
-          seen = paint;
-          if (paint >= Number(picture.element.style.opacity) || (paint > 0 && still >= 2)) {
-            const next = pictureOf(current);
-            picture.element.replaceWith(next.element);
-            picture = next;
-            repictured = true;
-          }
-        }
-        if (joinsPile) unveil(current);
-        else current.setAttribute(CROSSING_ATTRIBUTE, veil);
-        const t = Math.min(1, Math.max(0, (now - began) / duration));
-        const at = crossFrame(from.pose, to, t);
-        card.style.width = `${picture.width}px`;
-        card.style.height = `${picture.height}px`;
-        card.style.transform = `translate(${at.x - picture.width / 2}px, ${at.y - picture.height / 2}px) `
-          + `rotate(${at.angleDeg}deg) scale(${at.width / picture.width})`;
-        // The tile takes over once it has its picture, if it ever had one, and the board's glide is over.
-        const ready = (repictured || joinsPile || !from.pictured) && glided(current);
-        if (t === 1 && (ready || now >= began + duration + CROSS_PICTURE_WAIT_MS)) {
-          effect.end();
-          glow(change, current, pace);
-          return;
-        }
-        frame = requestAnimationFrame(draw);
+        const checkPicture = !repictured && !joinsPile && pictured(current);
+        return {
+          prepare: () => {
+            if (current !== held) {
+              release();
+              held = current;
+              // Before it is measured: the glide would otherwise stand in the pose.
+              current.setAttribute(STILL_ATTRIBUTE, "");
+            }
+            if (checkPicture) unveil(current);
+          },
+          read: () => {
+            const to = tilePose(current);
+            if (!to) return effect.end;
+            let landing: ReturnType<typeof readPicture> | undefined;
+            // A newly mounted tile may fade in. A seat that is off turn stays dimmer.
+            if (checkPicture) {
+              const paint = paintedOpacity(current);
+              still = paint === seen ? still + 1 : 0;
+              seen = paint;
+              if (paint >= Number(picture.element.style.opacity) || (paint > 0 && still >= 2)) {
+                landing = readPicture(current, paint);
+              }
+            }
+            const t = Math.min(1, Math.max(0, (now - began) / duration));
+            const at = crossFrame(from.pose, to, t);
+            const ready = (repictured || landing || joinsPile || !from.pictured) && glided(current);
+            return () => {
+              if (landing) {
+                if (picture.key === landing.key) {
+                  picture.element.style.opacity = String(landing.opacity);
+                } else {
+                  const next = pictureOf(landing);
+                  picture.element.replaceWith(next.element);
+                  picture = next;
+                }
+                repictured = true;
+              }
+              if (joinsPile) unveil(current);
+              else if (current.getAttribute(CROSSING_ATTRIBUTE) !== veil) current.setAttribute(CROSSING_ATTRIBUTE, veil);
+              // The tile takes over once its picture and the board's glide are ready.
+              if (t === 1 && (ready || now >= began + duration + CROSS_PICTURE_WAIT_MS)) {
+                effect.end();
+                glow(change, current, pace);
+                return;
+              }
+              card.style.width = `${picture.width}px`;
+              card.style.height = `${picture.height}px`;
+              card.style.transform = `translate(${at.x - picture.width / 2}px, ${at.y - picture.height / 2}px) `
+                + `rotate(${at.angleDeg}deg) scale(${at.width / picture.width})`;
+              if (!layer.isConnected) document.body.append(layer);
+            };
+          },
+        };
       };
-      // Before the browser paints the new board.
-      draw(began);
+      drawing.add(draw);
+      return draw;
     };
 
     start.current = () => {
@@ -245,7 +285,9 @@ export function ControlCrossLayer() {
       const moving = new Set(changes.map(({ id }) => id));
       const destinations = new Map(changes.map(({ id }) => [id, permanentSurface(id)] as const));
       const taken = new Set<HTMLElement>();
-      let flights = 0;
+      const began = performance.now();
+      const takeoff: DrawFlight[] = [];
+      const highlights: Array<() => void> = [];
       for (const { from, ...change } of changes) {
         const tile = destinations.get(change.id);
         const to = tile && tilePose(tile);
@@ -255,14 +297,16 @@ export function ControlCrossLayer() {
         const host = tile.parentElement?.closest<HTMLElement>("[data-permanent-card]");
         if (host && moving.has(Number(host.dataset.permanentCard))) continue;
         taken.add(tile);
-        if (!from || flights >= MAX_FLIGHTS || Math.hypot(to.x - from.pose.x, to.y - from.pose.y) < to.w / 4) {
-          glow(change, tile, pace);
+        if (!from || takeoff.length >= MAX_FLIGHTS || Math.hypot(to.x - from.pose.x, to.y - from.pose.y) < to.w / 4) {
+          highlights.push(() => glow(change, tile, pace));
         } else {
           const wholePile = from.members.every((id) => destinations.get(id) === tile);
-          cross(change, wholePile ? from : { ...from, picture: copyPileMember(from.picture) }, pace, moving);
-          flights++;
+          takeoff.push(cross(change, wholePile ? from : { ...from, picture: copyPileMember(from.picture) }, pace, moving, began));
         }
       }
+      drawBatch(takeoff, began);
+      highlights.forEach((highlight) => highlight());
+      queueFrame();
     };
 
     const unsubscribeGame = useGameStore.subscribe((next, previous) => {
@@ -299,7 +343,7 @@ export function ControlCrossLayer() {
           if (pose) {
             sources.set(tile, {
               pose,
-              picture: pictureOf(tile),
+              picture: pictureOf(readPicture(tile)),
               pictured: pictured(tile),
               members: (tile.dataset.groupedIds ?? "").trim().split(/\s+/).filter(Boolean).map(Number),
             });

@@ -2955,6 +2955,24 @@ button.permanent-count-badge:hover {
   opacity: 0 !important;
 }
 
+/* The flight carries a sample of the tile's paint. The browser still lays
+   out its badges and containers, but must not start their animations. */
+:is([data-control-picture], [data-control-picture] *) {
+  animation: none !important;
+  transition: none !important;
+  pointer-events: none !important;
+}
+
+:is([data-control-picture], [data-control-picture] *)::before {
+  animation-play-state: paused !important;
+  animation-delay: var(--control-picture-before-delay, 0ms) !important;
+}
+
+:is([data-control-picture], [data-control-picture] *)::after {
+  animation-play-state: paused !important;
+  animation-delay: var(--control-picture-after-delay, 0ms) !important;
+}
+
 /* The board glides a permanent to its new seat by its layoutId; the card in the air replaces that. !important beats the
    inline transform, so the tilt is repeated here for each tap angle (tapGeometry.ts). */
 [data-control-still]:not([data-seat-fit-probe] *),

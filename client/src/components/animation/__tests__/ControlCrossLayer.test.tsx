@@ -5,7 +5,7 @@ import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 
 import type { GameEvent, GameObject, GameState, ObjectId, PlayerId } from "../../../adapter/types.ts";
-import { CROSS_MS, CROSS_PICTURE_WAIT_MS } from "../../../animation/controlCross.ts";
+import { CROSS_MS, CROSS_PICTURE_WAIT_MS, pictureOf, readPicture } from "../../../animation/controlCross.ts";
 import { normalizeEvents } from "../../../animation/eventNormalizer.ts";
 import { getSeatColor } from "../../../hooks/useSeatColor.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
@@ -185,6 +185,56 @@ afterEach(() => {
 });
 
 describe("ControlCrossLayer", () => {
+  it("keeps CSS paint and SVG references on a copy without borrowing board identities", () => {
+    const source = document.createElement("div");
+    source.title = "box:200,500,120,90";
+    source.setAttribute("data-permanent-card", "1");
+    source.setAttribute("data-tap-angle", "90");
+    source.style.setProperty("--card-w", "120px");
+    source.style.fontFamily = "monospace";
+    source.innerHTML = `
+      <div class="counted-keyword-strip"><span data-keyword-min-cells="2">Flying</span></div>
+      <div data-status-fit="numeral" data-object-id="1">2</div>
+      <div data-permanent-card="2" style="transform: rotate(12deg)">Attachment</div>
+      <div data-permanent-count>x3</div><div data-pile-ring></div>
+      <div data-attack-arrow></div><div data-tap-flash></div>
+      <svg><defs><linearGradient id="paint"></linearGradient></defs><path fill="url(#paint)"/></svg>
+    `;
+    document.body.append(source);
+    try {
+      const captured = readPicture(source, 0.8);
+      const { element } = pictureOf(captured);
+      const another = pictureOf(captured).element;
+
+      expect(element).toHaveAttribute("data-control-picture");
+      expect(element).toHaveAttribute("data-tap-angle", "90");
+      expect(element.style.getPropertyValue("--card-w")).toBe("120px");
+      expect(element).toHaveStyle({ width: "120px", height: "90px", fontFamily: "monospace", opacity: "0.8" });
+      expect(element.querySelector(".counted-keyword-strip > [data-keyword-min-cells='2']")).toHaveTextContent("Flying");
+      expect(element.querySelector("[data-status-fit='numeral']")).toHaveTextContent("2");
+      expect(element).not.toHaveAttribute("data-permanent-card");
+      expect(element.querySelector("[data-object-id], [data-permanent-card]")).toBeNull();
+      expect(element.querySelector("[data-permanent-count], [data-pile-ring], [data-attack-arrow], [data-tap-flash]")).toBeNull();
+      const id = element.querySelector("linearGradient")!.id;
+      expect(id).not.toBe("paint");
+      expect(id).not.toBe(another.querySelector("linearGradient")!.id);
+      expect(element.querySelector("path")).toHaveAttribute("fill", `url(#${id})`);
+    } finally {
+      source.remove();
+    }
+  });
+
+  it.each([false, true])("only clones the landing when its face has changed (%s)", (newFace) => {
+    show(board(card(1, 0)));
+    const clone = vi.spyOn(Node.prototype, "cloneNode");
+    const name = newFace ? "New face" : "Card 1";
+    commit(board(card(1, 1, { name })), [changed(1)]);
+
+    const tileCopies = clone.mock.contexts.filter((node) => node instanceof HTMLElement && node.hasAttribute("data-permanent-card"));
+    expect(tileCopies).toHaveLength(newFace ? 2 : 1);
+    expect(flights()[0].querySelector("img")).toHaveAttribute("src", `/${name}.png`);
+  });
+
   it("crosses a copy from the old place to the new one and glows in the new controller's colour", async () => {
     show(board(card(1, 0)));
     commit(board(card(1, 1)), [changed(1)]);
