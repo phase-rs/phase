@@ -185,7 +185,6 @@ per-player target announcement.
 - Bramblearmor Brawler
 - Brassclaw Orcs
 - Break Out
-- Brine Seer
 - Bring Low
 - Bringer of the Last Gift
 - Brown Ouphe
@@ -1382,7 +1381,6 @@ per-player target announcement.
 - Braids, Arisen Nightmare
 - Brain Maggot
 - Breaking of the Fellowship
-- Bring the Ending
 - Bronze Bombshell
 - Brudiclad, Telchor Engineer
 - Burn Away
@@ -1657,7 +1655,6 @@ per-player target announcement.
 - Strategic Betrayal
 - Strength of the Tajuru
 - Strider, Ranger of the North
-- Strixhaven Stadium
 - Stump Stomp
 - Stumpsquall Hydra
 - Super Intelligence
@@ -2350,7 +2347,6 @@ per-player target announcement.
 - The Horizon Seeker
 - The Judge of Height
 - The Key to the Vault
-- The Knight of Weeks
 - Thornmantle Striker
 - Thought Sponge
 - Thousand-Year Storm
