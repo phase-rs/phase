@@ -1241,6 +1241,55 @@ fn dan_lewis_census_row_is_retired() {
     assert_additive_equipment_row_retired("dan lewis");
 }
 
+fn assert_damage_card_c_row_retired(key: &str, class: MisparseClass) {
+    let committed = ConfirmedMisparses::committed();
+    assert_eq!(
+        committed.class_of(key),
+        None,
+        "{key} is still in the census"
+    );
+
+    let raw: Map<String, Value> = [(key.to_string(), fixture()[key].clone())]
+        .into_iter()
+        .collect();
+    let db = database(&raw);
+    let face = db.get_face_by_name(key).expect("fixture face");
+    assert_eq!(face.metadata.confirmed_misparse, None, "{key}");
+    let current = report(&db);
+    assert!(
+        current[key].supported,
+        "{key}: {:?}",
+        current[key].gap_details
+    );
+    assert!(current[key].gap_details.is_empty(), "{key}");
+
+    let marked = stamped_export(&raw, &one_row(key, class));
+    let before = report(&database(&marked));
+    assert!(!before[key].supported, "{key}");
+    assert_eq!(handlers(&before[key]), [class.handler()], "{key}");
+    assert_eq!(stamped_export(&marked, committed), raw, "{key}");
+}
+
+/// Runtime witnesses live in `census_release_damage_cards_c.rs`.
+#[test]
+fn damage_card_c_census_rows_are_retired() {
+    for (key, class) in [
+        ("manticore of the gauntlet", MisparseClass::TargetWrong),
+        ("mawloc", MisparseClass::TargetWrong),
+        ("mogg maniac", MisparseClass::TargetWrong),
+        ("moment's peace", MisparseClass::WrongObject),
+        ("opal-eye, konda's yojimbo", MisparseClass::WrongObject),
+        ("spirit en-kor", MisparseClass::WrongDuration),
+        ("thada adel, acquisitor", MisparseClass::WrongPlayer),
+        ("thorn mammoth", MisparseClass::TargetWrong),
+        ("vine snare", MisparseClass::TargetWrong),
+        ("wall of souls", MisparseClass::TargetWrong),
+        ("warren-scourge elf", MisparseClass::WrongObject),
+    ] {
+        assert_damage_card_c_row_retired(key, class);
+    }
+}
+
 fn eligible_schemes(db: &CardDatabase) -> usize {
     db.face_iter()
         .filter(|(_, face)| {
