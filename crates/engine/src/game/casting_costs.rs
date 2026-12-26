@@ -3001,7 +3001,7 @@ fn graveyard_exile_supply(
     let filter = super::cost_payability::cost_filter_before_x_announcement(filter);
     let ctx = super::filter::FilterContext::from_source_with_controller(source_id, player)
         .with_granting_object(granting_object);
-    // CR 613.1d: only the graveyard itself shows what a card is there once an effect sets
+    // CR 613.1d + CR 613.1e: only the graveyard itself shows what a card is there once an effect sets
     // types or colors of cards in it (Biotransference), so then every card counts and the
     // search decides on real boards.
     let mut types_reach_graveyard = None;
@@ -3046,7 +3046,7 @@ fn as_graveyard_card(state: &GameState, id: ObjectId) -> super::game_object::Gam
     card
 }
 
-/// CR 113.6b + CR 613.1d: whether an ability of `card` sets its own types or colors in
+/// CR 113.6b + CR 613.1d + CR 613.1e: whether an ability of `card` sets its own types or colors in
 /// a graveyard (Grist, the Hunger Tide: "As long as Grist isn't on the battlefield, it's
 /// a 1/1 Insect creature in addition to its other types.").
 fn changes_own_type_in_graveyard(card: &super::game_object::GameObject) -> bool {

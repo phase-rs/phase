@@ -3225,41 +3225,40 @@ mod tests {
     /// boards; of an ability limited to a number of activations, it is.
     #[test]
     fn boards_differ_by_an_activation_count_only_where_it_limits() {
-        use crate::types::ability::{
-            AbilityDefinition, AbilityKind, Effect, ManaContribution, ManaProduction,
-        };
-        use crate::types::mana::ManaColor;
-        let limited = |limits| {
-            let (mut before, ids) = state_with_objects(&[(PlayerId(0), Zone::Battlefield)]);
-            let ability = AbilityDefinition::new(
-                AbilityKind::Activated,
-                Effect::Mana {
-                    produced: ManaProduction::Fixed {
-                        colors: vec![ManaColor::Green],
-                        contribution: ManaContribution::Base,
-                    },
-                    restrictions: vec![],
-                    grants: vec![],
-                    expiry: None,
-                    target: None,
-                },
-            )
-            .cost(AbilityCost::Tap)
-            .activation_restrictions(limits);
-            let source = before.objects.get_mut(&ids[0]).expect("fixture object");
-            std::sync::Arc::make_mut(&mut source.abilities).push(ability);
-            let key = restrictions::ability_usage_key(&before, ids[0], 0).expect("its key");
+        let limited = |name: &str, oracle: &str, printed: &[ActivationRestriction]| {
+            let mut scenario = crate::game::scenario::GameScenario::new();
+            let source = scenario
+                .add_creature_from_oracle(PlayerId(0), name, 1, 1, oracle)
+                .id();
+            let before = scenario.build().state().clone();
+            let ability = &before.objects[&source].abilities[0];
+            assert!(mana_abilities::is_mana_ability(ability), "{name}");
+            assert_eq!(ability.activation_restrictions, printed, "{name}");
+            let key = restrictions::ability_usage_key(&before, source, 0).expect("its key");
             let mut after = before.clone();
             after.activated_abilities_this_turn.insert(key.clone(), 1);
             after.activated_abilities_this_game.insert(key, 1);
             !boards_differ_only_in_records(&before, &after)
         };
-        assert!(!limited(vec![]));
-        assert!(limited(vec![ActivationRestriction::OnlyOnceEachTurn]));
-        assert!(limited(vec![ActivationRestriction::OnlyOnce]));
-        assert!(limited(vec![ActivationRestriction::MaxTimesEachTurn {
-            count: 2
-        }]));
+        assert!(!limited("Llanowar Elves", "{T}: Add {G}.", &[]));
+        assert!(limited(
+            "Wall of Roots",
+            "Defender\nPut a -0/-1 counter on this creature: Add {G}. Activate only once each turn.",
+            &[ActivationRestriction::OnlyOnceEachTurn],
+        ));
+        assert!(limited(
+            "Loot, the Pathfinder",
+            "Double strike, vigilance, haste\n\
+             Exhaust — {G}, {T}: Add three mana of any one color. (Activate each exhaust ability only once.)\n\
+             Exhaust — {U}, {T}: Draw three cards.\n\
+             Exhaust — {R}, {T}: Loot deals 3 damage to any target.",
+            &[ActivationRestriction::OnlyOnce],
+        ));
+        assert!(limited(
+            "Manaforge Cinder",
+            "{1}: Add {B} or {R}. Activate no more than three times each turn.",
+            &[ActivationRestriction::MaxTimesEachTurn { count: 3 }],
+        ));
     }
 
     /// An inverse edit restoring `id`'s untapped status.
