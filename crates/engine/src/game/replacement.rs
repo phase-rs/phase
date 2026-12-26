@@ -13286,7 +13286,7 @@ fn evaluate_replacement_condition_on(
         }
         // CR 504.1 + CR 614.1a: draw-step gate. The turn-based draw (CR 504.1)
         // occurs during the active player's draw step; "during your draw step"
-        // scopes to `active_player == controller`.
+        // scopes to the controller's team's turn (CR 805.4a).
         ReplacementCondition::DuringDrawStep { active_player_req } => {
             state.phase == crate::types::phase::Phase::Draw
                 && replacement_active_player_matches(active_player_req.clone(), state, controller)

@@ -45946,7 +45946,7 @@ pub enum ReplacementCondition {
     /// CR 614.1d — Battlebond lands (Luxury Suite, etc.)
     UnlessMultipleOpponents,
     /// "unless it's your turn"
-    /// CR 614.1d + CR 500 — Replacement suppressed when active player is the controller.
+    /// CR 614.1d + CR 500 — Replacement suppressed on the controller's turn, their team's on a shared team turn (CR 805.4a).
     UnlessYourTurn,
     /// General quantity-comparison condition for replacement effects.
     /// "unless <quantity condition>" — suppressed when the comparison is true.
