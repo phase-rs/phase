@@ -9889,9 +9889,11 @@ fn try_unrouted_nom_condition_tail(text: &str, ctx: &mut ParseContext) -> Option
     // is repopulated per-effect, so after the preceding effect resolves it holds
     // exactly that effect's zone changes; `Not { ZoneChangedThisWay { Any } }` is
     // true iff that effect moved nothing — i.e. "you can't".
-    // The instruction's actor may be named in the third person ("if they can't,
-    // you draw a card" — Brain Pry); that reads the same outcome. The third-person
-    // form must be the whole condition so "they can't block" is not swallowed.
+    // CR 101.3 + CR 118.12: the instruction's actor may be named in the third
+    // person ("if they can't, you draw a card" — Brain Pry; "if the player
+    // can't, you create ..." — Wasitora, Nekoru Queen); that reads the same
+    // outcome. The third-person form must be the whole condition so "they can't
+    // block" is not swallowed.
     if alt((
         value(
             (),
@@ -9900,7 +9902,10 @@ fn try_unrouted_nom_condition_tail(text: &str, ctx: &mut ParseContext) -> Option
         value(
             (),
             all_consuming(terminated(
-                alt((tag("they can't"), tag("they cannot"))),
+                (
+                    alt((tag("they"), tag("the player"))),
+                    alt((tag(" can't"), tag(" cannot"))),
+                ),
                 (multispace0, opt(char('.'))),
             )),
         ),
@@ -16117,17 +16122,32 @@ mod tests {
     fn if_they_cant_matches_only_the_whole_condition() {
         // CR 608.2c: third-person "they can't" reads the preceding instruction's
         // outcome like "you can't" — but only as the whole condition.
-        assert!(
-            try_nom_condition_as_ability_condition("they can't", &mut ParseContext::default())
-                .is_some()
-        );
-        assert_eq!(
-            try_nom_condition_as_ability_condition(
-                "they can't block",
-                &mut ParseContext::default()
-            ),
-            None
-        );
+        let nothing_moved = AbilityCondition::Not {
+            condition: Box::new(AbilityCondition::ZoneChangedThisWay {
+                filter: TargetFilter::Any,
+                destination: None,
+                arrival_controller: None,
+            }),
+        };
+        for text in [
+            "they can't",
+            "they cannot",
+            "the player can't",
+            "the player cannot",
+        ] {
+            assert_eq!(
+                try_nom_condition_as_ability_condition(text, &mut ParseContext::default()).as_ref(),
+                Some(&nothing_moved),
+                "{text}"
+            );
+        }
+        for text in ["they can't block", "the player can't block"] {
+            assert_eq!(
+                try_nom_condition_as_ability_condition(text, &mut ParseContext::default()),
+                None,
+                "{text}"
+            );
+        }
     }
 
     #[test]
