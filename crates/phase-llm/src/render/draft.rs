@@ -375,6 +375,7 @@ mod tests {
             colors: colors.iter().map(|c| (*c).to_string()).collect(),
             cmc: 2,
             type_line: "Creature".to_string(),
+            land_kind: None,
             draft_effect: None,
         };
         let pool = vec![card("A", &["U"]), card("B", &[]), card("C", &["U"])];
@@ -527,6 +528,7 @@ mod tests {
             colors: vec!["G".to_string()],
             cmc: 2,
             type_line: "Creature — Elf".to_string(),
+            land_kind: None,
             draft_effect: None,
         };
         let line = card_line(&card, None, 0);

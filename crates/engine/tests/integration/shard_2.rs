@@ -7,6 +7,10 @@
 // The auto-trait (`Send`) proof for the im-backed `GameState` exceeds the default
 // recursion limit of 128 (a future-incompatibility error on newer toolchains).
 #![recursion_limit = "512"]
+// Debug builds of these tests allocate stack frames above clippy's 512 KB
+// `large_unopt_stack_frames` default. Test threads run with RUST_MIN_STACK = 16 MiB
+// (.cargo/config.toml).
+#![allow(clippy::large_unopt_stack_frames)]
 
 pub mod support;
 
@@ -282,6 +286,7 @@ mod celes_kotis_graveyard_origin_batch;
 mod celestial_kirin_cast_spell_mana_value;
 mod celestial_reunion_behold_choose_type;
 mod cellar_door_bottom_card;
+mod cemetery_protector_linked_exile_if;
 mod cemetery_prowler_shared_card_types;
 mod census_exile_instead_replacement_class;
 mod census_release_batch_1;
@@ -427,6 +432,7 @@ mod corrupted_intervening_if;
 mod corrupted_resolve_counter_poisoned;
 mod corrupted_zendikon_keeps_land_type;
 mod cosmic_intervention_graveyard_redirect;
+mod cost_modifier_target_clause;
 mod cost_paid_objects_historical_restore;
 mod cost_paid_provenance;
 mod cost_reduction_order_election;
