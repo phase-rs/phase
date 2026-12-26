@@ -33605,6 +33605,24 @@ pub enum VoterScope {
     ControllerLabels,
 }
 
+impl VoterScope {
+    /// CR 701.38c: text that refers to "voting" ("whenever players finish
+    /// voting", "while voting, you may vote an additional time") means an actual
+    /// vote, never another choice the players make without the word "vote". Of
+    /// the scopes that collect ballots, `AllPlayers` is the printed vote ("each
+    /// player votes for …"), while "each opponent chooses …" (Master of
+    /// Ceremonies, Seize the Spotlight) and "for each player, choose friend or
+    /// foe" are choices.
+    pub fn is_vote(self) -> bool {
+        match self {
+            VoterScope::AllPlayers => true,
+            VoterScope::EachOpponent | VoterScope::AnOpponent | VoterScope::ControllerLabels => {
+                false
+            }
+        }
+    }
+}
+
 /// Card-defined: how a completed top-tally vote selects winners among the
 /// choices tied for the maximum tally. The CR defines only the vote *procedure*
 /// (CR 701.38a: starting player + turn order); the "most votes or tied" winner

@@ -22811,6 +22811,7 @@ fn drive_empty_reciprocal_producer(
                 candidates: opponents,
                 ability: Box::new(consumer.clone()),
                 purpose: ZoneOpponentChooserPurpose::BindReciprocalConsume,
+                suspended_vote: None,
             });
             return Ok(Some(ResolutionProgress::Waiting));
         }

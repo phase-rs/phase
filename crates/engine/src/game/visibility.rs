@@ -4012,6 +4012,9 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         ref outcome_template,
         visibility,
         ref chain_root_targets,
+        voter_scope,
+        ref candidate_filter,
+        ref withdrawn_candidates,
         ballots: _,
     } = state.waiting_for
     {
@@ -4033,6 +4036,9 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                 outcome_template: outcome_template.clone(),
                 visibility,
                 chain_root_targets: chain_root_targets.clone(),
+                voter_scope,
+                candidate_filter: candidate_filter.clone(),
+                withdrawn_candidates: withdrawn_candidates.clone(),
             };
         }
     }
@@ -10555,6 +10561,7 @@ mod tests {
                     candidates: vec![opponent_id],
                     ability: effect(),
                     purpose: Default::default(),
+                    suspended_vote: None,
                 }),
             ),
             (

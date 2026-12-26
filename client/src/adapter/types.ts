@@ -3691,8 +3691,9 @@ export type WaitingFor =
       //   * `{ type: "SubjectActs" }` — classic Council's-dilemma; the
       //     subject votes for themselves.
       //   * `{ type: "Delegated", data: PlayerId }` — Battlebond friend-
-      //     or-foe; a fixed player (the spell controller) casts every
-      //     vote while `player` cycles through subjects.
+      //     or-foe; a fixed player (the spell controller, or their
+      //     substitute once they left the game) makes every label
+      //     while `player` cycles through subjects.
       // Resolve via `data.actor.type === "Delegated" ? data.actor.data
       // : data.player` to get the authorized submitter.
       actor:
@@ -3704,6 +3705,9 @@ export type WaitingFor =
       // non-empty, the modal dispatches `SubmitVoteCandidate { candidate_index }`
       // (index into this array) instead of `ChooseOption`.
       candidate_objects: ObjectId[];
+      // CR 608.2d: indices into `candidate_objects` that can no longer be
+      // voted for (a player left the game during the vote). Absent when none.
+      withdrawn_candidates?: number[];
     } }
   | { type: "ChooseDungeon"; data: { player: PlayerId; options: DungeonPreview[] } }
   | { type: "ChooseDungeonRoom"; data: { player: PlayerId; dungeon: DungeonId; dungeon_name: string; options: RoomPreview[] } }

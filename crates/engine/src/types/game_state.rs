@@ -10001,10 +10001,29 @@ pub struct PendingPerCategoryZoneChoice {
 /// interactive body has not yet been resolved. Created when the first
 /// ballot's ChooseFromZone parks WaitingFor::ChooseFromZoneChoice; drained
 /// after each choice resolves until all voters are processed.
+///
+/// Departure policy (CR 800.4a + CR 800.4i): the vote is over by the time this
+/// frame exists, so `remaining_voters` lists ballots already cast, not players
+/// still to act. A ballot cast by a player who has since left the game still
+/// counts (CR 800.4i: an effect can find actions taken by a player who left),
+/// so a departure never prunes this list or invents a replacement ballot; the
+/// per-ballot body runs with the departed voter as its referent and finds what
+/// is left of theirs (CR 800.4a: nothing they owned). `controller` is different:
+/// when it is the controller who leaves, this frame and the open ballot are
+/// rebound to the resolving object's controller now (CR 109.5), and with nobody
+/// left in that role the open choice goes to a substitute (CR 800.4g); see
+/// `effects::vote::reseat_ballot_choice_after_departure`.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PendingVoteBallotIteration {
     /// The ability template to instantiate for each remaining voter.
     pub ability_template: Box<AbilityDefinition>,
+    /// The voter whose ballot is being carried out while its choice is
+    /// open. A departure that reseats that choice (CR 800.4g) rebuilds the ballot
+    /// for this voter. `None` only in a journaled frame written before this was
+    /// recorded: a save that still has such a ballot open is refused
+    /// ([`reject_legacy_open_vote`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_voter: Option<PlayerId>,
     /// Voters whose ballots have not yet been processed (in APNAP order).
     pub remaining_voters: Vec<PlayerId>,
     /// The source object that initiated the vote.
@@ -19973,7 +19992,9 @@ pub struct PendingTriggerOrder {
 /// * `Delegated(actor)` — a fixed `actor` casts every vote on behalf of the
 ///   cycling subjects. The Battlebond friend-or-foe spell controller pins
 ///   themselves here so `player` cycles through every player in APNAP order
-///   while authorization stays with the controller.
+///   while authorization stays with the controller. When that controller leaves
+///   the game, it names whoever makes the remaining labels: the spell's
+///   controller now (CR 109.5), or an elected substitute (CR 800.4g).
 ///
 /// Stored on `WaitingFor::VoteChoice` instead of `Option<PlayerId>` so the
 /// "is this delegated?" discriminator is a named sum type with a meaningful
@@ -29337,6 +29358,43 @@ impl Serialize for PersistedGameState {
     }
 }
 
+/// Refuses a save that an older build took during a vote.
+///
+/// A departure re-reads the vote's candidates (CR 608.2d), and only an actual vote
+/// reports voting (CR 701.38c). A prompt without `voter_scope`, or an object vote
+/// without `candidate_filter`, doesn't record that, and neither can be told from
+/// the rest of the prompt: "each player votes" and "each opponent chooses" look
+/// the same. A ballot being carried out without `current_voter` can't be reseated
+/// (CR 800.4g). Only the live prompt and typed frames are read here; the v1 wire's
+/// own ballot field is refused by its reader (`LegacyVoteBallotWire`). The
+/// journal's record of a finished vote in the old shape asks nobody anything, so
+/// it still restores.
+fn reject_legacy_open_vote(state: &serde_json::Value) -> Result<(), String> {
+    let missing = |value: &serde_json::Value, field: &str| value[field].is_null();
+    let waiting_for = &state["waiting_for"];
+    let vote = &waiting_for["data"];
+    let object_vote = vote["candidate_objects"]
+        .as_array()
+        .is_some_and(|candidates| !candidates.is_empty());
+    let prompt_is_legacy = waiting_for["type"] == "VoteChoice"
+        && (missing(vote, "voter_scope") || (object_vote && missing(vote, "candidate_filter")));
+
+    let resolution = state
+        .get("resolution_frames")
+        .unwrap_or(&state["resolution_stack"]);
+    let ballot_is_legacy = resolution["frames"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|frame| frame["type"] == "VoteBallot")
+        .any(|frame| missing(&frame["data"], "current_voter"));
+
+    if prompt_is_legacy || ballot_is_legacy {
+        return Err(LEGACY_OPEN_VOTE_ERROR.to_string());
+    }
+    Ok(())
+}
+
 /// Rejects the old prompt shape before deserializing a persisted game.
 ///
 /// A bare source ID cannot prove the source incarnation, its observed zone, or
@@ -29346,6 +29404,7 @@ impl Serialize for PersistedGameState {
 /// source-less resolution-only mode and deserializes as `source: None`.
 fn reject_legacy_raw_prompt_authority(value: &serde_json::Value) -> Result<(), String> {
     let state = value.get("state").unwrap_or(value);
+    reject_legacy_open_vote(state)?;
     let Some(waiting_for) = state.get("waiting_for") else {
         return Ok(());
     };
@@ -29704,6 +29763,43 @@ pub struct ResolutionOptionalPaymentOption {
     pub cost: AbilityCost,
 }
 
+/// The scope read for a `WaitingFor::VoteChoice` written before `voter_scope`
+/// existed. Only the journal's record of a finished prompt can still lack it: a
+/// save whose vote is open is refused ([`reject_legacy_open_vote`]).
+fn default_vote_choice_scope() -> super::ability::VoterScope {
+    super::ability::VoterScope::AllPlayers
+}
+
+/// CR 701.38: The round an open vote carries, as one value: every field of
+/// `WaitingFor::VoteChoice` (documented there). A ballot and a departure advance
+/// this value, and the election of a substitute for a departed friend-or-foe
+/// labeler holds it (`WaitingFor::ChooseFromZoneOpponentChooser.suspended_vote`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoteRoundState {
+    pub player: PlayerId,
+    pub remaining_votes: u32,
+    pub options: Vec<String>,
+    pub option_labels: Vec<String>,
+    pub remaining_voters: Vec<(PlayerId, u32)>,
+    pub tallies: Vec<u32>,
+    pub ballots: im::Vector<(PlayerId, u32)>,
+    // Mirrors `WaitingFor::VoteChoice.per_choice_effect`'s boxed shape so this
+    // round-state can be moved into it directly without re-boxing.
+    #[allow(clippy::vec_box)]
+    pub per_choice_effect: Vec<Box<super::ability::AbilityDefinition>>,
+    pub controller: PlayerId,
+    pub source_id: ObjectId,
+    pub actor: VoteActor,
+    pub tally_mode: super::ability::VoteTally,
+    pub candidate_objects: im::Vector<ObjectId>,
+    pub outcome_template: Option<Box<super::ability::AbilityDefinition>>,
+    pub visibility: super::ability::VoteVisibility,
+    pub chain_root_targets: Vec<super::ability::TargetRef>,
+    pub voter_scope: super::ability::VoterScope,
+    pub candidate_filter: Option<Box<super::ability::TargetFilter>>,
+    pub withdrawn_candidates: Vec<u32>,
+}
+
 /// Why a controller is selecting a player for a zone choice.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ZoneOpponentChooserPurpose {
@@ -29714,8 +29810,10 @@ pub enum ZoneOpponentChooserPurpose {
     /// or a team representative may order teammates’ individual choices (CR 805.6).
     PerPlayerChoiceOrder,
     /// CR 800.4g + CR 800.4h: the player who would make a pending per-player
-    /// pick has left the game; the next player in turn order after the
-    /// object's controller elects another player to make that one choice.
+    /// pick, a single zone choice, or the remaining labels of a friend-or-foe
+    /// instruction (`suspended_vote`) has left the game; the object's
+    /// controller, or the next player in turn order after them, elects another
+    /// player to make it.
     SubstituteChooser,
     /// CR 800.4g + CR 800.4h: the arranger an instruction named for an owner's
     /// library-order batch (CR 101.1 + CR 401.4) has left the game while the
@@ -32447,6 +32545,11 @@ pub enum WaitingFor {
             skip_serializing_if = "ZoneOpponentChooserPurpose::is_ordinary"
         )]
         purpose: ZoneOpponentChooserPurpose,
+        /// CR 800.4g + CR 800.4h: the open `VoteChoice` round whose labeling
+        /// controller left the game, held while a `SubstituteChooser` election
+        /// picks who makes the remaining labels. `None` for every other choice.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        suspended_vote: Option<Box<VoteRoundState>>,
     },
     /// CR 601.2c + CR 115.1: A spell with an "of an opponent's choice" target slot
     /// is being cast in a multiplayer game; the controller (`player`) chooses
@@ -32521,8 +32624,9 @@ pub enum WaitingFor {
         option_labels: Vec<String>,
         /// Players still awaiting their first vote, in APNAP order from the
         /// starting voter. Each entry is `(player_id, total_votes)` where
-        /// `total_votes` is computed at vote-session start (CR 701.38d: extra
-        /// votes resolve at the same time the player would otherwise vote).
+        /// `total_votes` is computed when the vote opens and again when a player
+        /// leaves the game (CR 701.38d: extra votes resolve at the same time the
+        /// player would otherwise vote).
         remaining_voters: Vec<(PlayerId, u32)>,
         /// Vote tallies indexed parallel to `options`. `tallies[i]` is the
         /// number of votes cast for `options[i]` so far.
@@ -32596,6 +32700,22 @@ pub enum WaitingFor {
         /// serialized before this field existed.
         #[serde(default)]
         chain_root_targets: Vec<super::ability::TargetRef>,
+        /// CR 701.38c: who takes part, and so whether this is an actual vote
+        /// ([`super::ability::VoterScope::is_vote`]) or another choice collected
+        /// through the same ballots. Only a vote reports
+        /// `GameEvent::VoteCast` / `GameEvent::VoteResolved`.
+        #[serde(default = "default_vote_choice_scope")]
+        voter_scope: super::ability::VoterScope,
+        /// CR 701.38b + CR 608.2d: for object-pool votes, what may be voted for.
+        /// Re-read when a player leaves the game, since a departure moves
+        /// permanents and changes who controls them. `None` for named votes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        candidate_filter: Option<Box<super::ability::TargetFilter>>,
+        /// CR 608.2d + CR 800.4a: indices into `candidate_objects` that can no
+        /// longer be voted for. The entries stay in place so ballots already
+        /// cast, and submissions already in flight, keep naming the same object.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        withdrawn_candidates: Vec<u32>,
     },
     /// CR 608.2d + CR 700.3: "An opponent separates" — in multiplayer the
     /// controller chooses which opponent will perform the partition. With a
@@ -41826,6 +41946,9 @@ const LEGACY_SPELLS_CAST_LAST_TURN_ERROR: &str =
 
 const LEGACY_DEFERRED_SPELL_DELIVERY_ERROR: &str =
     "legacy deferred_spell_delivery snapshot cannot prove which on-resolution hooks already ran; restore a save taken after the spell's free-cast window closed";
+
+pub(crate) const LEGACY_OPEN_VOTE_ERROR: &str =
+    "legacy open vote snapshot does not record who votes, what may be voted for, or whose ballot is being carried out; restore a save taken before the vote began or after it finished";
 
 const LEGACY_DEFERRED_RANDOM_DISCARD_COST_ERROR: &str =
     "legacy deferred_random_discard_cost snapshot owes a random discard this build cannot read; restore a save taken outside the spell's or ability's cost payment";

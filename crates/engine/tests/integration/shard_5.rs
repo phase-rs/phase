@@ -540,6 +540,7 @@ mod vohar_discard_drain;
 mod voice_of_many_comparative_for_each;
 mod volatile_fault_that_player_search;
 mod vorinclex_loyalty_actor_scope;
+mod vote_departure_reconciliation;
 mod vote_outcome_prompt_suspension;
 mod vraska_betrayals_sting;
 mod waiting_for_actor_authority_census;
