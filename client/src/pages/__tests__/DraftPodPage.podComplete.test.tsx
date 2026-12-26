@@ -215,6 +215,12 @@ vi.mock("../../adapter/draft-adapter", async (importOriginal) => {
             ? "CommanderMultiplayer"
             : "None",
         })),
+        draftLobbyMetadata: vi.fn(async () => ({
+          source: { type: "Set", data: { layout: { UniformByRound: { codes: ["TST"] } } } },
+          pack_count: 3,
+          pack_set_codes: ["TST", "TST", "TST"],
+          pick_clock: "Timed",
+        })),
         // Seam 1 again: `submitHostDeck` refuses a submission before the draft
         // has started, so the chain now runs `startDraft` first and this is the
         // wasm call it makes. `statusNow()` is `Deckbuilding` at this point
