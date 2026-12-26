@@ -965,12 +965,6 @@ mod tests {
         assert_eq!(draw_count, 3);
     }
 
-    // CR 701.60a: mass un-designation ("all suspected creatures are no longer
-    // suspected", Absolving Lammasu) is a non-targeting population effect, so it
-    // must NOT be scored as target-requiring. Only `EffectScope::Single`
-    // (targeted/anaphoric "suspect target creature" / "it's no longer
-    // suspected") declares a target, mirroring the engine's `target_filter()`
-    // and the `SetTapState` `Single`/`All` split.
     // CR 115.10a: "regenerate each creature you control" declares no target, so
     // it neither requires nor exposes one.
     #[test]
@@ -989,6 +983,12 @@ mod tests {
         assert!(crate::policies::effect_classify::extract_target_filter(&mass).is_none());
     }
 
+    // CR 701.60a: mass un-designation ("all suspected creatures are no longer
+    // suspected", Absolving Lammasu) is a non-targeting population effect, so it
+    // must NOT be scored as target-requiring. Only `EffectScope::Single`
+    // (targeted/anaphoric "suspect target creature" / "it's no longer
+    // suspected") declares a target, mirroring the engine's `target_filter()`
+    // and the `SetTapState` `Single`/`All` split.
     #[test]
     fn mass_unsuspect_is_not_target_requiring() {
         // The non-None filter is identical across scopes (the mass clause still

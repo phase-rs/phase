@@ -36411,13 +36411,6 @@ impl Effect {
                 ..
             } => None,
 
-            // CR 701.27a + CR 115.1 / CR 115.10a: `Transform` exposes its target
-            // only for the single-permanent scope (legacy "transform target
-            // creature" / "transform it" / self-ref "transform ~"). The `All`
-            // scope ("Transform all Humans" — Moonmist) is a non-targeting
-            // population filter enumerated at resolution, so — like `SetTapState`
-            // above and `DestroyAll` — its `target_filter()` is `None` and no
-            // target slot / prompt is built.
             // CR 115.1 + CR 115.10a: only the single scope declares a target; a
             // mass regeneration's filter is a population, not a target.
             Effect::Regenerate {
@@ -36429,6 +36422,13 @@ impl Effect {
                 ..
             } => None,
 
+            // CR 701.27a + CR 115.1 / CR 115.10a: `Transform` exposes its target
+            // only for the single-permanent scope (legacy "transform target
+            // creature" / "transform it" / self-ref "transform ~"). The `All`
+            // scope ("Transform all Humans" — Moonmist) is a non-targeting
+            // population filter enumerated at resolution, so — like `SetTapState`
+            // above and `DestroyAll` — its `target_filter()` is `None` and no
+            // target slot / prompt is built.
             Effect::Transform {
                 scope: EffectScope::Single,
                 target,
