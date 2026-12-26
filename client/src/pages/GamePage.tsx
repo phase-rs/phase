@@ -699,9 +699,8 @@ export function GamePage() {
         // Also the terminal surface for a native AI driver fault (the adapter
         // emits `aiDriverFault`, then this `error`): the game cannot continue.
         useMultiplayerStore.getState().showToast(event.message);
-        // Native failures and initial spectator refusals have no retry episode
-        // to publish the persistent connection-loss banner.
-        if ((!isOnlineMode || (mode === "spectate" && !useGameStore.getState().gameState)) && !isGameOver()) {
+        // Native failures have no retry episode to publish the persistent banner.
+        if (!isOnlineMode && !isGameOver()) {
           setReconnectState({ status: "failed" });
         }
         break;
@@ -967,6 +966,7 @@ export function GamePage() {
       launchAiSeats={location.state?.aiSeats}
       freshAiLaunch={navigationType === "PUSH" && locationState?.freshAiGameId === gameId}
       onWsEvent={routesWsEvents ? handleWsEvent : undefined}
+      onWatchFailed={() => navigate("/multiplayer", { replace: true })}
       onP2PEvent={routesP2PEvents ? handleP2PEvent : undefined}
       onReady={
         mode === "online" || mode === "spectate" || mode === "p2p-host" || mode === "p2p-join"

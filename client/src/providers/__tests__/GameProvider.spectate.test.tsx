@@ -182,15 +182,17 @@ describe("GameProvider watching a game", () => {
   it.each([false, true])("fails a code-less watch link with saved session %s", async (hasSession) => {
     const saved = hasSession ? storePlayerSession() : null;
     const onWsEvent = vi.fn();
+    const onWatchFailed = vi.fn();
     render(
-      <GameProvider gameId="g1" mode="spectate" serverUrl="ws://origin.example/ws" onWsEvent={onWsEvent}>
+      <GameProvider gameId="g1" mode="spectate" serverUrl="ws://origin.example/ws" onWsEvent={onWsEvent} onWatchFailed={onWatchFailed}>
         <div />
       </GameProvider>,
     );
 
-    await waitFor(() => expect(onWsEvent).toHaveBeenCalledWith({ type: "reconnectFailed" }));
+    await waitFor(() => expect(onWatchFailed).toHaveBeenCalledOnce());
+    expect(onWsEvent).not.toHaveBeenCalled();
     expect(multiplayerState.setConnectionStatus).toHaveBeenLastCalledWith("disconnected");
-    expect(multiplayerState.showToast).toHaveBeenCalledWith("Connection failed. Retry or change server in Settings.");
+    expect(multiplayerState.showToast).toHaveBeenCalledExactlyOnceWith("Connection failed. Retry or change server in Settings.");
     expect(FakeSocket.last).toBeNull();
     expect(recoverFullTerminal).not.toHaveBeenCalled();
     expect(loadWsSession).not.toHaveBeenCalled();

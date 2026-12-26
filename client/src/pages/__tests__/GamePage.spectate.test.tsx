@@ -48,7 +48,6 @@ vi.mock("../../components/board/BattlefieldBackground.tsx", () => ({
   BattlefieldBackground: () => null,
 }));
 vi.mock("../../components/stack/StackDisplay.tsx", () => ({ StackDisplay: () => null }));
-vi.mock("../../components/board/GameBoard.tsx", () => ({ GameBoard: () => null }));
 vi.mock("../../components/modal/EngineLostModal.tsx", () => ({ EngineLostModal: () => null }));
 vi.mock("../../components/modal/CardDataMissingModal.tsx", () => ({
   CardDataMissingModal: () => null,
@@ -404,8 +403,10 @@ describe("GamePage watching a game", () => {
     act(() => useMultiplayerStore.setState({ activePlayerId: SPECTATOR_PLAYER_ID, isSpectator: true }));
     showGame("spectate", waitingFor);
 
-    // The page is up.
     await screen.findByTestId("menu");
+    expect(await screen.findByTestId("player-area-0")).toBeVisible();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.queryByText("Waiting for game...")).not.toBeInTheDocument();
     expect(screen.queryAllByText(shows)).toHaveLength(0);
   });
 

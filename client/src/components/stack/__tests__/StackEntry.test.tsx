@@ -1,7 +1,7 @@
 import { act } from "react";
 import { AnimatePresence } from "framer-motion";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 import { StackEntry } from "../StackEntry.tsx";
 import { StackPanelLeavingContext } from "../stackPanelLeaving.ts";
@@ -1520,7 +1520,7 @@ describe("StackEntry", () => {
     });
   });
 
-  it("shows the yield bell to both seated and knocked-out players and hides it from a watcher", () => {
+  it("shows the yield bell to both seated and knocked-out players and hides it from a watcher", async () => {
     const source = buildGameObject({
       id: 50, card_id: 9, owner: 1, controller: 1, name: "Elvish Visionary",
       zone: "Battlefield", power: 1, toughness: 1, base_power: 1, base_toughness: 1,
@@ -1565,16 +1565,20 @@ describe("StackEntry", () => {
       });
       return render(<StackEntry calloutOpen entry={entry} index={0} isTop cardSize={{ width: 120, height: 168 }} />);
     };
+    const rects = vi.spyOn(Element.prototype, "getClientRects").mockReturnValue({ length: 1 } as DOMRectList);
     try {
       for (const eliminated of [false, true]) {
         const player = mountFor("online", eliminated);
-        expect(screen.getByRole("button", { name: "Auto-pass this trigger" })).toBeInTheDocument();
+        expect(await screen.findByRole("button", { name: "Auto-pass this trigger" })).toBeVisible();
         player.unmount();
       }
       mountFor("spectate", false);
-      expect(screen.queryByRole("button", { name: "Auto-pass this trigger" })).not.toBeInTheDocument();
+      const callout = await screen.findByTestId("stack-callout");
+      await waitFor(() => expect(callout).toBeVisible());
+      expect(within(callout).queryByRole("button", { name: "Auto-pass this trigger" })).not.toBeInTheDocument();
     } finally {
       cleanup();
+      rects.mockRestore();
       useMultiplayerStore.setState({ activePlayerId: previous.activePlayerId, isSpectator: previous.isSpectator });
       useGameStore.setState({ gameMode: null });
     }

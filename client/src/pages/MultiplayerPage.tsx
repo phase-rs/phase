@@ -231,11 +231,10 @@ function MultiplayerPageContent({
 }) {
   // Only the current page attempt may hand prepared decks to a transport.
   const preparationAttempt = useRef(0);
-  // The draft question a Watch is waiting on; it closes with the page or the next Watch.
+  // The current Watch owns its lookup result and any draft probe it opens.
   const pendingSpectate = useRef<AbortController | null>(null);
   useEffect(() => () => {
     preparationAttempt.current += 1;
-    pendingSpectate.current?.abort();
   }, []);
   const { t } = useTranslation("multiplayer");
   const { t: draftT } = useTranslation("draft");
@@ -310,6 +309,11 @@ function MultiplayerPageContent({
   const [deckSelectReturn, setDeckSelectReturn] =
     useState<MultiplayerView>("lobby");
   const hostingServer = useMultiplayerStore((s) => s.hostingServer);
+  const lobbySourceKey = useMultiplayerStore((s) => lobbySources(s).map((source) => source.url).join("|"));
+  useEffect(
+    () => () => pendingSpectate.current?.abort(),
+    [hostingServer, lobbyRetryKey, lobbySourceKey, view],
+  );
   const chosenConnectionMode = useMultiplayerStore((s) => s.connectionMode);
   const setConnectionMode = useMultiplayerStore((s) => s.setConnectionMode);
   const setHostingServer = useMultiplayerStore((s) => s.setHostingServer);
@@ -1033,8 +1037,10 @@ function MultiplayerPageContent({
   const handleSpectate = useCallback(
     async (code: string, origin: LobbySource | null, context?: LobbyGame) => {
       pendingSpectate.current?.abort();
+      const watch = new AbortController();
+      pendingSpectate.current = watch;
       const attempt = ++preparationAttempt.current;
-      const current = () => attempt === preparationAttempt.current;
+      const current = () => !watch.signal.aborted && attempt === preparationAttempt.current;
       // Boundary guard: spectating needs an authority to watch through, so a
       // null origin here is nothing this page can open a socket on.
       if (origin === null) {
@@ -1060,13 +1066,12 @@ function MultiplayerPageContent({
         watchDraft(resolved);
         return;
       }
-      const lookup = await lookupJoinTargetFromStore(code, origin);
+      const lookup = await lookupJoinTargetFromStore(code, origin, undefined, { watch: true });
       if (!current()) return;
       if (!lookup.ok && lookup.reason === "not_found") {
-        const probe = new AbortController();
-        pendingSpectate.current = probe;
         try {
-          const result = await probeDraftSpectator(origin.url, normalizeSpectatorDraftCode(code), probe.signal);
+          const serverUrl = import.meta.env.VITE_WS_URL ?? origin.url;
+          const result = await probeDraftSpectator(serverUrl, normalizeSpectatorDraftCode(code), watch.signal);
           if (!current()) {
             if (result.status === "found") result.session.close();
             return;
@@ -1083,11 +1088,9 @@ function MultiplayerPageContent({
         } catch {
           if (current()) showToast(draftT("spectator.errorGeneric"));
           return;
-        } finally {
-          if (pendingSpectate.current === probe) pendingSpectate.current = null;
         }
       } else if (!lookup.ok) {
-        showToast(lookup.message);
+        showToast(lookup.reason === "password_required" ? t("lobbyView.passwordRequired") : lookup.message);
         return;
       } else if (lookup.info.draft_metadata) {
         watchDraft(lookup.info);

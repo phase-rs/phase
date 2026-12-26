@@ -26795,6 +26795,14 @@ async fn handle_client_message(
                     return;
                 }
             };
+            if session.is_password_protected() {
+                // A started room has left the lobby. Match the absent-game
+                // response so Watch cannot disclose a protected game's existence.
+                let _ = socket.enqueue_reply(ServerMessage::error(
+                    server_core::session::game_not_found(&game_code),
+                ));
+                return;
+            }
             if !session.game_started {
                 let _ = socket
                     .enqueue_reply(ServerMessage::error("Game has not started yet".to_string()));
@@ -34666,6 +34674,242 @@ mod issue_4548_full_create_tests {
         let result = tokio::time::timeout(Duration::from_secs(30), body).await;
         server.abort();
         result.expect("timed out");
+    }
+
+    mod watch_admission {
+        use super::*;
+
+        fn watch_game(code: &str) -> ClientMessage {
+            ClientMessage::SpectatorJoin {
+                game_code: code.to_string(),
+            }
+        }
+
+        async fn assert_password_watch_refused(url: &str, app: &AppState, code: &str) {
+            let mut watcher = connect_and_hello(url.to_string()).await;
+            send_test_message(&mut watcher, &watch_game(code), false).await;
+            let frames = frames_until_lobby_snapshot(&mut watcher).await;
+            assert!(!frames.iter().any(|frame| matches!(
+                frame,
+                ServerMessage::GameStarted { .. }
+                    | ServerMessage::StateUpdate { .. }
+                    | ServerMessage::StateWithheld { .. }
+            )));
+            let errors: Vec<_> = frames
+                .iter()
+                .filter_map(|frame| match frame {
+                    ServerMessage::Error {
+                        message,
+                        code: None,
+                    } => Some(message.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                errors,
+                [server_core::session::game_not_found(code).as_str()]
+            );
+            assert!(!app.game_spectators.lock().await.contains_key(code));
+        }
+
+        async fn fill_watched_room(url: &str, code: &str, password: Option<&str>) -> TestWs {
+            let mut guest = connect_and_hello(url.to_string()).await;
+            let reply = send_and_reply(&mut guest, &password_join(code, password, None)).await;
+            assert!(
+                matches!(reply, ServerMessage::GameStarted { .. }),
+                "{reply:?}"
+            );
+            guest
+        }
+
+        #[tokio::test]
+        async fn a_password_room_refuses_watch_before_start() {
+            let (url, server, _temp_dir, app) = spawn_full_mode_server().await;
+            timed(server, async {
+                let room = host_room(&url, 2, true, Some("pw")).await;
+                assert_eq!(
+                    refusal(
+                        fresh_attempt(&url, &password_join(&room.code, Some("wrong"), None)).await
+                    ),
+                    "Wrong password"
+                );
+                assert_password_watch_refused(&url, &app, &room.code).await;
+            })
+            .await;
+        }
+
+        #[tokio::test]
+        async fn a_password_game_sends_no_state_to_a_watcher() {
+            let (url, server, _temp_dir, app) = spawn_full_mode_server().await;
+            timed(server, async {
+                let room = host_room(&url, 2, true, Some("pw")).await;
+                let _guest = fill_watched_room(&url, &room.code, Some("pw")).await;
+                assert_eq!(
+                    refusal(
+                        fresh_attempt(&url, &password_join(&room.code, Some("wrong"), None)).await
+                    ),
+                    format!("Game not found in lobby: {}", room.code)
+                );
+                assert!(lock_session(&app.sessions, &room.code)
+                    .await
+                    .unwrap()
+                    .lobby_meta
+                    .is_none());
+                assert_password_watch_refused(&url, &app, &room.code).await;
+            })
+            .await;
+        }
+
+        #[tokio::test]
+        async fn a_player_can_reconnect_to_a_started_password_room() {
+            let (url, server, _temp_dir, app) = spawn_full_mode_server().await;
+            timed(server, async {
+                let mut room = host_room(&url, 2, true, Some("pw")).await;
+                let _guest = fill_watched_room(&url, &room.code, Some("pw")).await;
+                room.drop_host(&app).await;
+                assert!(matches!(
+                    fresh_attempt(&url, &room.reconnect()).await,
+                    ServerMessage::GameStarted {
+                        your_player: PlayerId(0),
+                        ..
+                    }
+                ));
+            })
+            .await;
+        }
+
+        #[tokio::test]
+        async fn a_password_room_refuses_watch_after_the_host_starts_it() {
+            let (url, server, _temp_dir, app) = spawn_full_mode_server().await;
+            timed(server, async {
+                let mut create = room_frame(2, true, Some("pw"));
+                let ClientMessage::CreateGameWithSettings {
+                    start_when_full, ..
+                } = &mut create
+                else {
+                    unreachable!();
+                };
+                *start_when_full = false;
+                let mut host = connect_and_hello(url.clone()).await;
+                let code = created_code(create_outcome(&mut host, &create).await);
+                let mut guest = connect_and_hello(url.clone()).await;
+                assert!(matches!(
+                    send_and_reply(&mut guest, &password_join(&code, Some("pw"), None)).await,
+                    ServerMessage::SessionAttached { .. }
+                ));
+                frames_until_lobby_snapshot(&mut host).await;
+                assert!(matches!(
+                    send_and_reply(
+                        &mut host,
+                        &ClientMessage::SeatMutate {
+                            mutation: SeatMutation::Start
+                        }
+                    )
+                    .await,
+                    ServerMessage::GameStarted { .. }
+                ));
+                assert_password_watch_refused(&url, &app, &code).await;
+            })
+            .await;
+        }
+
+        #[tokio::test]
+        async fn a_private_passwordless_game_is_watchable() {
+            let (url, server, _temp_dir, _app) = spawn_full_mode_server().await;
+            timed(server, async {
+                let room = host_room(&url, 2, false, None).await;
+                let _guest = fill_watched_room(&url, &room.code, None).await;
+                assert!(matches!(
+                    fresh_attempt(&url, &watch_game(&room.code)).await,
+                    ServerMessage::GameStarted {
+                        your_player: SPECTATOR_PLAYER_ID,
+                        player_token: None,
+                        ..
+                    }
+                ));
+            })
+            .await;
+        }
+
+        async fn restore_watched_room(app: &AppState, code: &str, legacy_payload: bool) {
+            let mut row = loop {
+                let rows = app.game_db.load_active_full_sessions().expect("load rooms");
+                if let Some(row) = rows
+                    .into_iter()
+                    .find(|row| row.key.game_code == code && row.persisted.game_started)
+                {
+                    break row;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            };
+            if legacy_payload {
+                let mut payload = serde_json::to_value(&row.persisted).unwrap();
+                payload
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("password_protected");
+                row.persisted = server_core::PersistedSession::decode_row(
+                    &payload.to_string(),
+                    &row.deck_pools_json,
+                )
+                .expect("decode a pre-field save");
+            } else {
+                assert!(row.persisted.password_protected);
+            }
+            assert!(row.persisted.lobby_meta.is_none());
+            let runtime = FullRuntime {
+                key: row.key,
+                activation_epoch: row.activation_epoch,
+            };
+            let mut restored =
+                GameSession::from_persisted(row.persisted, &app.db, &ComboTable::default())
+                    .expect("restore a started room");
+            restored.seed_deck_pools_encoding(row.deck_pools_json);
+            let mut manager = app.sessions.lock().await;
+            assert!(manager.remove_game(code));
+            manager.reconnect.remove_game(code);
+            assert!(matches!(
+                finish_restored_full_startup(&mut manager, &app.game_db, &runtime, restored),
+                Ok(RestoredFullStartup::Active)
+            ));
+        }
+
+        #[tokio::test]
+        async fn a_restored_password_game_still_refuses_watch() {
+            let (url, server, _temp_dir, app) = spawn_full_mode_server().await;
+            timed(server, async {
+                let mut room = host_room(&url, 2, true, Some("pw")).await;
+                let guest = fill_watched_room(&url, &room.code, Some("pw")).await;
+                room.drop_host(&app).await;
+                drop(guest);
+                await_seat_departed(&app, &room.code, 1).await;
+                restore_watched_room(&app, &room.code, false).await;
+                assert_password_watch_refused(&url, &app, &room.code).await;
+            })
+            .await;
+        }
+
+        #[tokio::test]
+        async fn a_started_save_without_the_password_mark_restores_and_is_watchable() {
+            let (url, server, _temp_dir, app) = spawn_full_mode_server().await;
+            timed(server, async {
+                let mut room = host_room(&url, 2, false, None).await;
+                let guest = fill_watched_room(&url, &room.code, None).await;
+                room.drop_host(&app).await;
+                drop(guest);
+                await_seat_departed(&app, &room.code, 1).await;
+                restore_watched_room(&app, &room.code, true).await;
+                assert!(matches!(
+                    fresh_attempt(&url, &watch_game(&room.code)).await,
+                    ServerMessage::GameStarted {
+                        your_player: SPECTATOR_PLAYER_ID,
+                        player_token: None,
+                        ..
+                    }
+                ));
+            })
+            .await;
+        }
     }
 
     #[tokio::test]

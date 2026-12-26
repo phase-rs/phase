@@ -688,6 +688,8 @@ pub struct GameSession {
     /// Lobby metadata for games waiting for players. Set at creation, cleared when game fills.
     /// Stored here so it's available during shutdown flush without querying the LobbyManager.
     pub lobby_meta: Option<PersistedLobbyMeta>,
+    /// Retains the lobby's password requirement after the game starts.
+    password_protected: bool,
     /// True once the game has started (decks loaded, `start_game` called).
     /// A room can be full (`is_full()`) but not yet started — the host must
     /// send `SeatMutation::Start` to begin. Set by the existing auto-start
@@ -1451,6 +1453,14 @@ impl GameSession {
         self.advance_state_revision();
     }
 
+    pub fn is_password_protected(&self) -> bool {
+        self.password_protected
+            || self
+                .lobby_meta
+                .as_ref()
+                .is_some_and(|meta| meta.password.is_some())
+    }
+
     pub fn start_game(&mut self, db: &Arc<CardDatabase>) -> Result<(), StartGameError> {
         // A faulted game is never restarted in place: doing so would create a
         // new playable state behind the durable terminal fault record. This
@@ -1601,6 +1611,7 @@ impl GameSession {
         self.game_started = true;
         self.advance_state_revision();
         self.ai_session = Some(AiSession::arc_from_game(&self.state));
+        self.password_protected = self.is_password_protected();
         self.lobby_meta = None;
         Ok(())
     }
@@ -1704,6 +1715,7 @@ impl GameSession {
             ranked: self.ranked,
             booster_pack_pool: self.booster_pack_pool.clone(),
             lobby_meta: self.lobby_meta.clone(),
+            password_protected: self.password_protected,
             deck_pools,
         }
     }
@@ -1895,6 +1907,7 @@ impl GameSession {
             ai_configs,
             ai_session,
             lobby_meta: ps.lobby_meta,
+            password_protected: ps.password_protected,
             game_started: ps.game_started,
             start_when_full: ps.start_when_full,
             ranked: ps.ranked,
@@ -3128,6 +3141,7 @@ impl SessionManager {
             ai_configs: HashMap::new(),
             ai_session: None,
             lobby_meta: None,
+            password_protected: false,
             game_started: false,
             start_when_full: true,
             ranked: false,
@@ -9609,6 +9623,7 @@ mod tests {
             ai_configs: [(ai_pid, cedh_config)].into_iter().collect(),
             ai_session: None,
             lobby_meta: None,
+            password_protected: false,
             game_started: false,
             start_when_full: true,
             ranked: false,

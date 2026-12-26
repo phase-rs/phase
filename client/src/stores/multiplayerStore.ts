@@ -638,6 +638,7 @@ interface SourceChannel {
    * reconnect use fresh controllers.
    */
   pendingRpcAborts: Set<AbortController>;
+  watchLookups: Set<{ code: string }>;
   /** Per-socket detach returned by `subscribeLobbyOver`. Re-bound on
    * reconnect; `null` when no listener is attached. */
   attachDetach: (() => void) | null;
@@ -717,6 +718,7 @@ function channelFor(url: string): SourceChannel {
     reconnect: null,
     firstOpen: null,
     pendingRpcAborts: new Set(),
+    watchLookups: new Set(),
     attachDetach: null,
     ambientDetach: null,
     snapshot: null,
@@ -975,6 +977,11 @@ function attachAmbientListener(
     }
     const frame = parseAmbientFrame(msg);
     if (!frame) return;
+    if (frame.kind === "passwordRequired") {
+      for (const watch of channel.watchLookups) {
+        if (watch.code === frame.gameCode) return;
+      }
+    }
     if (frame.kind === "playerCount") {
       const status = get().sourceStatus.get(url);
       // No status row means this channel is not tracked (closed, or never
@@ -1926,7 +1933,7 @@ interface MultiplayerActions {
     opts?: Pick<
       LookupJoinTargetOptions,
       "reserve" | "displayName" | "releaseReservationToken"
-    >,
+    > & { watch?: boolean },
   ) => Promise<LookupJoinTargetResult>;
   /**
    * Subscribe to lobby-list updates across every enabled source. `onUpdate`
@@ -4289,14 +4296,22 @@ export const useMultiplayerStore = create<MultiplayerState & MultiplayerActions>
         ),
 
       lookupJoinTarget: async (code, origin, password, opts) =>
-        withOriginSocket(set, get, origin.url, (socket, signal) =>
-          lookupJoinTargetOver(socket, code, password, {
-            signal,
-            reserve: opts?.reserve,
-            displayName: opts?.displayName,
-            releaseReservationToken: opts?.releaseReservationToken,
-          }),
-        ),
+        withOriginSocket(set, get, origin.url, async (socket, signal) => {
+          // A Watch owns its own password refusal on this shared lobby socket.
+          const watches = channelFor(origin.url).watchLookups;
+          const watch = { code };
+          if (opts?.watch) watches.add(watch);
+          try {
+            return await lookupJoinTargetOver(socket, code, password, {
+              signal,
+              reserve: opts?.reserve,
+              displayName: opts?.displayName,
+              releaseReservationToken: opts?.releaseReservationToken,
+            });
+          } finally {
+            watches.delete(watch);
+          }
+        }),
 
       subscribeAmbientLobby: (onFrame) => {
         ambientSubscribers.add(onFrame);

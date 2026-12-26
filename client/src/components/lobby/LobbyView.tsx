@@ -343,8 +343,8 @@ export function LobbyView({
       return {
         ok: true,
         origin:
-          findLobbyGameByCode(code)?.source
-          ?? lastWatchOrigin
+          lastWatchOrigin
+          ?? findLobbyGameByCode(code)?.source
           ?? hostingLobbySource(useMultiplayerStore.getState()),
       };
     },

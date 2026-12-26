@@ -1948,6 +1948,7 @@ mod tests {
                 ranked: false,
                 booster_pack_pool: None,
                 lobby_meta: None,
+                password_protected: false,
                 deck_pools: Vec::new(),
             },
             deck_pools_json: "[]".into(),
