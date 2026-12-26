@@ -671,6 +671,28 @@ pub(super) fn try_parse_put_chosen_counter(input: &str) -> Option<Effect> {
     })
 }
 
+/// CR 122.1 + CR 608.2c: "give <referent> another counter of that kind". The
+/// referent restates the instruction's own target, so it carries no filter.
+/// Giving a counter is putting one on a permanent or having a player get one
+/// (Skyship Plunderer ruling), so the caller maps this to a placement.
+pub(super) fn parse_give_another_counter_of_that_kind(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        (
+            tag("give "),
+            alt((
+                tag("that permanent or player"),
+                tag("that permanent"),
+                tag("that player"),
+                tag("them"),
+                tag("it"),
+            )),
+            tag(" another counter of that kind"),
+        ),
+    )
+    .parse(input)
+}
+
 pub(super) fn try_parse_put_counter<'a>(
     lower: &str,
     text: &'a str,
@@ -2206,6 +2228,43 @@ mod tests {
 
     fn default_ctx() -> ParseContext {
         ParseContext::default()
+    }
+
+    /// CR 122.1: every referent of the shared "give ... another counter of that
+    /// kind" clause is consumed whole, and nearby wordings are not.
+    ///
+    /// Only "that permanent or player" is printed (Animation Module, Skyship
+    /// Plunderer, Maulfist Revolutionary, Powerful Broker). The shorter referents are
+    /// synthetic; the shared clause already accepted them.
+    #[test]
+    fn give_another_counter_of_that_kind_reads_each_referent() {
+        for referent in [
+            "that permanent or player",
+            "that permanent",
+            "that player",
+            "them",
+            "it",
+        ] {
+            let text = format!("give {referent} another counter of that kind");
+            assert!(
+                all_consuming(parse_give_another_counter_of_that_kind)
+                    .parse(text.as_str())
+                    .is_ok(),
+                "{text}"
+            );
+        }
+        for text in [
+            "give that player a counter",
+            "give that player a counter of that kind",
+            "give that player another counter of that kind and draw a card",
+        ] {
+            assert!(
+                all_consuming(parse_give_another_counter_of_that_kind)
+                    .parse(text)
+                    .is_err(),
+                "{text}"
+            );
+        }
     }
 
     /// CR 608.2c + CR 122.1: Aven Courier's destination and chosen-counter
