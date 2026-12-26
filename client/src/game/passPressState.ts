@@ -1,10 +1,10 @@
 import { create } from "zustand";
 
 export const usePassPress = create<{
-  /** The game (its session) whose pass is on its way: from the press until the game has answered it and played what it did. */
-  sending: number | null;
-  /** The game whose player pressed pass and has had no decision since: until the next one the panel and Enter arm nothing. */
-  unanswered: number | null;
+  /** The board line whose pass is on its way: from the press until the game has answered it and played what it did. */
+  sending: string | null;
+  /** The board line whose player pressed pass and has had no decision since: until the next one the panel and Enter arm nothing. */
+  unanswered: string | null;
   /** True while the game loop is about to pass the window on offer by itself, or is doing so; false once it gave up on it. */
   automatic: boolean;
 }>()(() => ({ sending: null, unanswered: null, automatic: false }));
@@ -14,14 +14,14 @@ export function setAutomaticPass(automatic: boolean): void {
   if (usePassPress.getState().automatic !== automatic) usePassPress.setState({ automatic });
 }
 
-const never = { at: -Infinity, game: -1 };
+const never = { at: -Infinity, game: null };
 
 /** What the pass press remembers between two presses. Apart from the rule in passPress.ts, so that it can be cleared without it. */
 export const passPresses: {
   /** The window the main button offers now and when it was first drawn; `null` while the button is up but offers none. */
   shown: { key: string; at: number } | null | undefined;
-  /** When the last press that passed began, and in which game: another game's press is none of this one's. */
-  last: { at: number; game: number };
+  /** When the last press that passed began, and on which board line. */
+  last: { at: number; game: string | null };
   /** Counts the passes sent, so only the newest one's answer frees the button. */
   sends: number;
 } = { shown: undefined, last: never, sends: 0 };

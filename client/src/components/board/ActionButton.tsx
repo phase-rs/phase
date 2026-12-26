@@ -11,7 +11,7 @@ import {
   useBlockDraft,
 } from "../../game/choiceDraft.ts";
 import { shouldAutoPass } from "../../game/autoPass.ts";
-import { passOnce, passWindowKey, pressTime, showPassWindow } from "../../game/passPress.ts";
+import { passBoardLine, passOnce, passWindowKey, pressTime, showPassWindow } from "../../game/passPress.ts";
 import { usePassPress } from "../../game/passPressState.ts";
 import { dispatchPassTurn } from "../../game/passTurnRequest.ts";
 import { isPassWithheld } from "../../viewmodel/passAdmission.ts";
@@ -103,17 +103,18 @@ const STILL_MS = 250;
 const WAITING_AFTER_MS = 1000;
 
 /** The ms left of STILL_MS since `off` began, and 0 while it is not so; draws again when they are over. */
-function useStillFor(off: boolean): number {
-  const since = useRef<number | null>(null);
+function useStillFor(off: boolean, generation: number): number {
+  const since = useRef<{ generation: number; at: number } | null>(null);
   const [, expire] = useState(0);
   const now = performance.now();
-  since.current = off ? since.current ?? now : null;
-  const left = since.current === null ? 0 : Math.max(0, STILL_MS - (now - since.current));
+  if (!off) since.current = null;
+  else if (since.current?.generation !== generation) since.current = { generation, at: now };
+  const left = since.current === null ? 0 : Math.max(0, STILL_MS - (now - since.current.at));
   useEffect(() => {
     if (left <= 0) return;
     const timer = window.setTimeout(() => expire((n) => n + 1), left);
     return () => window.clearTimeout(timer);
-  }, [left]);
+  }, [left, generation]);
   return left;
 }
 
@@ -164,18 +165,25 @@ function disabledRows(node: ReactNode, open: (press: string) => boolean, still: 
  * starts the wait already draws the settled rows: the panel never commits a brief state. After the player's own pass press
  * and until their next decision (`unanswered`) the rows are off whatever they show, and dim together, STILL_MS after it.
  */
-function useSettledRows(rows: ReactNode, pending: boolean, own: boolean, run: string, open: (press: string) => boolean, mainStill: boolean, passing: boolean, unanswered: boolean): { rows: ReactNode; holding: boolean; settledShown: boolean } {
+function useSettledRows(rows: ReactNode, pending: boolean, own: boolean, run: string, open: (press: string) => boolean, mainStill: boolean, passing: boolean, unanswered: boolean, generation: number): { rows: ReactNode; holding: boolean; settledShown: boolean } {
   const settled = useRef<ReactNode>(null);
   const settledRun = useRef(run);
+  const settledGeneration = useRef(generation);
   const waitingSince = useRef<number | null>(null);
   const [, expire] = useState(0);
   const now = performance.now();
+  if (settledGeneration.current !== generation) {
+    settledGeneration.current = generation;
+    settled.current = null;
+    settledRun.current = run;
+    waitingSince.current = null;
+  }
   if (!pending) {
     settled.current = rows;
     settledRun.current = run;
   }
-  const still = useStillFor(pending) > 0;
-  const sincePress = useStillFor(unanswered) > 0;
+  const still = useStillFor(pending, generation) > 0;
+  const sincePress = useStillFor(unanswered, generation) > 0;
   waitingSince.current = own || (!pending && !passing) ? null : passing ? waitingSince.current : waitingSince.current ?? now;
   const waited = now - (waitingSince.current ?? now);
   const holding = pending && settled.current !== null && waited < WAITING_AFTER_MS && (still || settledRun.current === run);
@@ -184,7 +192,7 @@ function useSettledRows(rows: ReactNode, pending: boolean, own: boolean, run: st
     if (left <= 0) return;
     const timer = window.setTimeout(() => expire((n) => n + 1), left);
     return () => window.clearTimeout(timer);
-  }, [left]);
+  }, [left, generation]);
   const off = holding || unanswered;
   const lit = unanswered ? sincePress : still;
   return { rows: off ? disabledRows(holding ? settled.current : rows, open, (slot) => (slot === "main" ? mainStill : lit)) : rows, holding: off, settledShown: holding };
@@ -353,7 +361,8 @@ export function ActionButton() {
   // target that is gone. The seat the prompt names is no sign of another attack: when it leaves,
   // a teammate takes over the same declaration (CR 805.10b).
   const gameSessionGeneration = useGameStore((s) => s.gameSessionGeneration);
-  const sending = usePassPress((s) => s.sending) === gameSessionGeneration;
+  const boardLine = useGameStore(passBoardLine);
+  const sending = usePassPress((s) => s.sending) === boardLine;
   const attackTurn = mode === "combat-attackers" ? gameState?.turn_number : null;
   useLayoutEffect(() => setShowTargetPicker(false), [attackTurn, gameSessionGeneration]);
   // A chosen creature the engine no longer lists as a possible attacker leaves the selection: one that
@@ -557,13 +566,20 @@ export function ActionButton() {
     : showStackPanel ? "resolve" : destination?.type === "NextTurn" ? "amber" : "step";
   // What the main button showed last, for a window that passes itself: "idle" once it said Waiting, null when it was not there.
   const lastMain = useRef<MainFace | null>(null);
+  const hadLook = useRef<boolean | null>(null);
+  const mainGeneration = useRef(gameSessionGeneration);
+  const newGame = mainGeneration.current !== gameSessionGeneration;
+  if (newGame) {
+    mainGeneration.current = gameSessionGeneration;
+    lastMain.current = null;
+    hadLook.current = null;
+  }
   const mainFace: MainFace = showIdle ? "idle" : selfPassing && lastMain.current !== null ? lastMain.current : { label: priorityLabel, tone: priorityTone };
   const own = actionBlocked || sending;
-  const mainStill = useStillFor(own || mainOff) > 0;
+  const mainStill = useStillFor(own || mainOff, gameSessionGeneration) > 0;
   // A window that passes itself may be over within a few milliseconds, so the button keeps the lit look it had; with none
   // to keep (it said Waiting, or was not there) it is dimmed at once. Decided when the button stops acting, and held to
   // until it acts again: `lastMain` has moved on by the next render.
-  const hadLook = useRef<boolean | null>(null);
   hadLook.current = own || mainOff ? hadLook.current ?? (lastMain.current !== null && lastMain.current !== "idle") : null;
   const mainLooksOff = primaryBlocked && !(selfPassing && mainStill && hadLook.current);
   const priorityDescriptionId = showStackPanel ? resolveTooltipId : priorityTooltipId;
@@ -602,10 +618,9 @@ export function ActionButton() {
   // While a Pass turn is held for a response the row stays an ordinary priority
   // window; this cancels the armed request (Enter does the same).
   const stopPassingButton = (
-    <button {...corner("turn", "stopPassing", t("actionButton.stopPassing"), actionBlocked ? "dim" : "stop")}
-      disabled={actionBlocked}
+    <button {...corner("turn", "stopPassing", t("actionButton.stopPassing"), "stop")}
       onClick={() => dispatchAction({ type: "CancelAutoPass" })}
-      className={cornerButtonClass("stop", "secondary", actionBlocked)}
+      className={cornerButtonClass("stop", "secondary", false)}
     >
       <CornerLabel>{t("actionButton.stopPassing")}</CornerLabel>
     </button>
@@ -617,10 +632,9 @@ export function ActionButton() {
   // Cancelling a Pass turn keeps the place of the button that armed it; the
   // Resolve All run's cancel is its own main button when nothing else is.
   const cancelAutoPassButton = isResolvingStack ? (
-    <button {...corner(showPriorityPanel ? "all" : "main", "cancelRun", t("actionButton.resolvingStack"), actionBlocked ? "dim" : "stop")}
-      disabled={actionBlocked}
+    <button {...corner(showPriorityPanel ? "all" : "main", "cancelRun", t("actionButton.resolvingStack"), "stop")}
       onClick={() => dispatchAction({ type: "CancelAutoPass" })}
-      className={cornerButtonClass("stop", showPriorityPanel ? "secondary" : "primary", actionBlocked)}
+      className={cornerButtonClass("stop", showPriorityPanel ? "secondary" : "primary", false)}
     >
       <CornerLabel>{t("actionButton.resolvingStack")}</CornerLabel>
     </button>
@@ -844,15 +858,16 @@ export function ActionButton() {
   // From the player's own pass press until a decision of theirs is drawn (the game's own passes are none), only what
   // stops something still acts.
   const decided = !own && canActForWaitingState && !passesItself;
-  const asked = usePassPress((s) => s.unanswered) === gameSessionGeneration;
+  const asked = usePassPress((s) => s.unanswered) === boardLine;
   const unanswered = asked && !decided;
   useLayoutEffect(() => { if (decided && asked) usePassPress.setState({ unanswered: null }); }, [decided, asked]);
-  const open = (press: string | undefined) => !actionBlocked && press !== undefined
-    && (press === run || (press === "stopPassing" && turnControl === stopPassingButton) || (!unanswered && standing.includes(press)));
+  const open = (press: string | undefined) => press !== undefined
+    && (press === run || (press === "stopPassing" && turnControl === stopPassingButton)
+      || (!actionBlocked && !unanswered && standing.includes(press)));
   // Online the game's own pass is on its way like a press, and is none of the player's: it does not start the wait over.
   const gameSends = useRef(false);
-  gameSends.current = actionBlocked && (gameSends.current || selfPassing);
-  const held = useSettledRows(panelRows, pending, sending || (actionBlocked && !gameSends.current), run, open, mainStill, selfPassing, unanswered);
+  gameSends.current = actionBlocked && ((!newGame && gameSends.current) || selfPassing);
+  const held = useSettledRows(panelRows, pending, sending || (actionBlocked && !gameSends.current), run, open, mainStill, selfPassing, unanswered, gameSessionGeneration);
   if (!showPriorityPanel) lastMain.current = null;
   else if (!pending || !held.settledShown) lastMain.current = mainFace;
   const acts = (target: EventTarget) => open((target as Element).closest<HTMLElement>("button[data-corner-press]")?.dataset.cornerPress);

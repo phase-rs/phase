@@ -116,14 +116,15 @@ export function createGameLoopController(config: GameLoopConfig): GameLoopContro
 
   function onWaitingForChanged(): void {
     if (!active) return;
-    const next = currentOfferKey();
-    setAutomaticPass(next !== null && (next !== offered || submitting || attempts < MAX_AUTO_PASS_ATTEMPTS));
     // A held card gesture owns the priority decision until it settles. The offer
     // and its attempt count are left alone, so releasing the card resumes them.
     if (isCardGestureHeld(useUiStore.getState())) {
+      setAutomaticPass(false);
       clearAutoPassTimeout();
       return;
     }
+    const next = currentOfferKey();
+    setAutomaticPass(next !== null && (next !== offered || submitting || attempts < MAX_AUTO_PASS_ATTEMPTS));
     if (next !== offered) {
       clearAutoPassTimeout();
       offered = next;

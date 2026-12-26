@@ -3,7 +3,7 @@ import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameState } from "../../../adapter/types";
-import { dispatchAction } from "../../../game/dispatch.ts";
+import { dispatchAction, dispatchResolveAll } from "../../../game/dispatch.ts";
 import { DOUBLE_PRESS_MS } from "../../../game/passPress.ts";
 import { forgetPassPresses, setAutomaticPass } from "../../../game/passPressState.ts";
 import { useKeyboardShortcuts } from "../../../hooks/useKeyboardShortcuts";
@@ -12,6 +12,7 @@ import { useMultiplayerStore } from "../../../stores/multiplayerStore";
 import { usePreferencesStore } from "../../../stores/preferencesStore";
 import { buildGameObject } from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState, buildPlayers, buildPriorityWaitingFor, buildStackEntry } from "../../../test/factories/gameStateFactory.ts";
+import { envelopeAutoPass, passTurnEnvelopes } from "../../../test/factories/passTurnEnvelopes";
 import { ActionButton } from "../ActionButton";
 
 vi.mock("../../../game/dispatch.ts", async (importOriginal) => ({
@@ -65,6 +66,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
   vi.setSystemTime?.(0);
   vi.mocked(dispatchAction).mockReset().mockImplementation(() => new Promise<void>((resolve) => { answer = resolve; }));
+  vi.mocked(dispatchResolveAll).mockClear();
   usePreferencesStore.setState({ priorityPassingMode: "Standard" });
   useMultiplayerStore.setState({ activePlayerId: 0, isSpectator: false, actionPending: false });
   commit(board(0));
@@ -157,6 +159,54 @@ describe("one press passes one window", () => {
   it("while a pass is on its way nothing passes, however often it is pressed", () => {
     press();
     for (let n = 0; n < 5; n++) { later(200); for (const [, pass] of ways) pass(); }
+    expect(passes()).toBe(1);
+  });
+
+  it("passes again after undo while the abandoned pass is still on its way", async () => {
+    press();
+    expect(passes()).toBe(1);
+    const abandoned = answer;
+    const restored = board(0, 1);
+    later(25);
+    act(() => useGameStore.setState((s) => ({
+      gameState: restored, waitingFor: restored.waiting_for, rewindCount: s.rewindCount + 1, lastCommittedSeq: ++seq,
+    })));
+    press();
+    expect(passes()).toBe(2);
+
+    await act(async () => { abandoned(); });
+    expect(off()).toBe(true);
+    later(DOUBLE_PRESS_MS);
+    press();
+    expect(passes()).toBe(2);
+    await settle();
+    press();
+    expect(passes()).toBe(3);
+  });
+
+  it("keeps a press across board updates with the same legacy pass interaction", async () => {
+    const { viewerInteraction } = passTurnEnvelopes.heldOwnSeat;
+    act(() => useGameStore.setState({ viewerInteraction }));
+    down();
+    later(20);
+    act(() => useGameStore.setState({ lastCommittedSeq: ++seq }));
+    up();
+    expect(passes()).toBe(1);
+
+    await settle();
+    later(DOUBLE_PRESS_MS);
+    down();
+    later(20);
+    act(() => useGameStore.setState({
+      viewerInteraction: {
+        ...viewerInteraction,
+        opportunities: viewerInteraction.opportunities.map((opportunity) => ({
+          ...opportunity,
+          interactionId: ("next." + opportunity.interactionId) as typeof opportunity.interactionId,
+        })),
+      },
+    }));
+    up();
     expect(passes()).toBe(1);
   });
 
@@ -368,6 +418,51 @@ describe("one press makes one visible change", () => {
     expect(main()).toHaveTextContent("Waiting");
   });
 
+  it("keeps both stop buttons lit and pressable during an online send", () => {
+    const click = (button: HTMLElement) => {
+      fireEvent.pointerDown(button, { clientX: 0, clientY: 0 });
+      fireEvent.click(button, { detail: 1 });
+    };
+    const pending = (actionPending: boolean) => act(() => useMultiplayerStore.setState({ actionPending }));
+    commit(board(0, 1));
+    act(() => useGameStore.setState({ gameMode: "online" }));
+    pending(true);
+    const end = screen.getByRole("button", { name: "End turn" });
+    const all = screen.getByRole("button", { name: "Resolve all" });
+    expect([off(end), off(all)]).toEqual([true, true]);
+    click(end);
+    click(all);
+    expect(sent()).toEqual([]);
+    expect(dispatchResolveAll).not.toHaveBeenCalled();
+
+    pending(false);
+    const env = passTurnEnvelopes.heldOwnSeat;
+    const held = { ...board(0, 1), auto_pass: envelopeAutoPass(env) };
+    act(() => useGameStore.setState({
+      gameState: held, waitingFor: held.waiting_for, viewerInteraction: env.viewerInteraction,
+    }));
+    pending(true);
+    later(300);
+    const stop = screen.getByRole("button", { name: "Stop passing" });
+    expect(stop.closest("[data-action-button-panel]")).toHaveAttribute("data-corner-held");
+    expect(off(stop)).toBe(false);
+    expect(stop.dataset.cornerFace).toMatch(/^stop /);
+    click(stop);
+    expect(sent()).toEqual(["CancelAutoPass"]);
+
+    pending(false);
+    commit({ ...board(1, 2), auto_pass: { 0: { type: "UntilStackEmpty", initial_stack_len: 2 } } } as unknown as GameState);
+    act(() => useGameStore.setState({ gameMode: "online" }));
+    pending(true);
+    later(300);
+    const cancel = screen.getByRole("button", { name: "Resolving Stack..." });
+    expect(cancel.closest("[data-action-button-panel]")).toHaveAttribute("data-corner-held");
+    expect(off(cancel)).toBe(false);
+    expect(cancel.dataset.cornerFace).toMatch(/^stop /);
+    click(cancel);
+    expect(sent()).toEqual(["CancelAutoPass", "CancelAutoPass"]);
+  });
+
   it("stopping works while the buttons are held", () => {
     const run = (holder: number, stack: number) => ({ ...board(holder, stack), auto_pass: { 0: { type: "UntilStackEmpty", initial_stack_len: 2 } } }) as unknown as GameState;
     commit(run(1, 2));
@@ -380,6 +475,21 @@ describe("one press makes one visible change", () => {
     fireEvent.click(stop, { detail: 1 });
     expect(vi.mocked(dispatchAction).mock.calls.map(([action]) => action.type)).toContain("CancelAutoPass");
   });
+});
+
+it("an idle first board starts with none of the previous game's settled rows", () => {
+  commit(board(0, 1));
+  expect(screen.getByRole("button", { name: "Resolve all" })).toBeInTheDocument();
+  const panel = main().closest("[data-action-button-panel]");
+  commit(board(1, 1));
+  const idle = board(1);
+  act(() => useGameStore.setState((s) => ({
+    gameState: idle, waitingFor: idle.waiting_for, gameSessionGeneration: s.gameSessionGeneration + 1, lastCommittedSeq: ++seq,
+  })));
+
+  expect(main().closest("[data-action-button-panel]")).toBe(panel);
+  expect(main()).toHaveTextContent("Waiting");
+  expect(screen.queryByRole("button", { name: "Resolve all" })).toBeNull();
 });
 
 describe("a button that stops acting keeps its look for a moment", () => {

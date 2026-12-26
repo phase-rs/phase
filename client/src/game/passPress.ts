@@ -1,3 +1,5 @@
+import { getPlayerId } from "../hooks/usePlayerId.ts";
+import { currentPass } from "../viewmodel/passAdmission.ts";
 import { useGameStore, type GameStore } from "../stores/gameStore.ts";
 import { dispatchAction } from "./dispatch.ts";
 import { passPresses, usePassPress } from "./passPressState.ts";
@@ -8,11 +10,16 @@ import { passPresses, usePassPress } from "./passPressState.ts";
  */
 export const DOUBLE_PRESS_MS = 250;
 
+export function passBoardLine({ gameSessionGeneration, rewindCount }: Pick<GameStore, "gameSessionGeneration" | "rewindCount">): string {
+  return `${gameSessionGeneration}:${rewindCount}`;
+}
+
 /** Names the priority window on screen: the engine's own pass offer, or the committed board it stands on. */
 export function passWindowKey(
-  { gameState, gameSessionGeneration, lastCommittedSeq }: Pick<GameStore, "gameState" | "gameSessionGeneration" | "lastCommittedSeq">,
+  store: Pick<GameStore, "gameSessionGeneration" | "rewindCount" | "lastCommittedSeq" | "gameState" | "waitingFor" | "legalActions" | "adapter" | "viewerInteraction">,
 ): string {
-  return `${gameSessionGeneration}:${gameState?.derived?.pass_submission?.interactionId ?? `seq-${lastCommittedSeq}`}`;
+  const pass = currentPass(store, getPlayerId());
+  return `${passBoardLine(store)}:${pass?.interactionId ?? `seq-${store.lastCommittedSeq}`}`;
 }
 
 /** The main button reports what it draws: a window's key, `null` for none, `undefined` once it is gone. */
@@ -34,8 +41,7 @@ export function pressTime(event: { timeStamp: number }): number {
  * no pass of the player's is on its way, and not as the second half of a double click.
  */
 export function passOnce(began: number): void {
-  const store = useGameStore.getState(), { shown, last } = passPresses, game = store.gameSessionGeneration;
-  // A pass left behind by another game holds nothing up in this one.
+  const store = useGameStore.getState(), { shown, last } = passPresses, game = passBoardLine(store);
   if (usePassPress.getState().sending === game) return;
   if (shown === null || (shown !== undefined && (shown.key !== passWindowKey(store) || began < shown.at))) return;
   if (last.game === game && began - last.at < DOUBLE_PRESS_MS) return;

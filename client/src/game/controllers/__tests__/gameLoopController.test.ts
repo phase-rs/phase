@@ -398,7 +398,7 @@ describe("gameLoopController auto-pass authorization", () => {
     controller.dispose();
   });
 
-  it("holds auto-pass while a card gesture is held and resumes on release", async () => {
+  it("reports a card-held window as manual and resumes auto-pass on release", async () => {
     const waitingFor = priority(0);
     storeState = { waitingFor, gameState: stateFor(waitingFor, 0), autoPassRecommended: true };
     const controller = createGameLoopController({ mode: "local" });
@@ -407,11 +407,13 @@ describe("gameLoopController auto-pass authorization", () => {
     // Lifting a card clears the armed beat before it fires.
     const owner = newCardGestureHoldOwner();
     useUiStore.getState().acquireCardGestureHold(owner);
+    expect(usePassPress.getState().automatic).toBe(false);
     await vi.advanceTimersByTimeAsync(500);
     expect(dispatchAction).not.toHaveBeenCalled();
 
     // Releasing it re-runs the check; the pass goes out once.
     useUiStore.getState().releaseCardGestureHold(owner);
+    expect(usePassPress.getState().automatic).toBe(true);
     await vi.advanceTimersByTimeAsync(200);
     expect(dispatchAction).toHaveBeenCalledTimes(1);
     controller.dispose();
