@@ -32,6 +32,7 @@ import {
   stepDrawApproach,
 } from "../../../animation/drawApproach.ts";
 import { CARD_ASPECT } from "../../../constants/ui.ts";
+import { landingSpecFor, type LandingSpec } from "../../../animation/landingSpec.ts";
 import type { Aim, CardPose } from "./cardAnchors.ts";
 import type { CardFlightRoute, CommittedBoardFlight, FlightDestination, QuietFlightDrain, RippleLook } from "./cardFlightSpecs.ts";
 import type { EffectHost, SceneEffect, SceneEffectKind } from "./cardVfxScene.ts";
@@ -413,6 +414,8 @@ export interface CardFlightParams {
   /** Whether the engine has committed the state this flight moves to. */
   committed: () => boolean;
   onRelease: (reason: FlightRelease) => void;
+  /** A permanent's board flight reached the end of its travel; called once. */
+  onTouchdown?: (landing: LandingSpec) => void;
   /** Draws wait at the projected fan for commit; disposal settles their tail. */
   draw?: { cancelled: () => boolean; faceWithdrawn?: () => boolean; dispose: (cancelled: boolean) => void };
 }
@@ -463,6 +466,8 @@ class CardFlightEffect implements CardFlight {
   private phase: FlightPhase = { kind: "flying" };
   private flightStartMs: number | null = null;
   private boardStartMs: number | undefined;
+  private landing: LandingSpec | null = null;
+  private touchedDown = false;
   private drainStartMs: number | null = null;
   private leg: Leg | null = null;
   private reachedMidpoint = false;
@@ -643,12 +648,15 @@ class CardFlightEffect implements CardFlight {
     const { from, pace } = this.params;
     const aim = this.params.aim(this.host.canvasOrigin());
     if (aim.kind === "hold") return false;
-    this.boardStartMs ??= nowMs;
+    if (this.boardStartMs === undefined) {
+      this.boardStartMs = nowMs;
+      if (mode === "resolve-permanent") this.landing = landingSpecFor(this.objectId);
+    }
     if (this.params.board?.timing) this.params.board.timing.startedAtMs ??= this.boardStartMs;
     const elapsed = nowMs - this.boardStartMs;
     const duration = boardFlightMs(mode) * pace;
     const pressMs = mode === "resolve-permanent" ? BOARD_LAND_PRESS_MS * pace : 0;
-    const { t, x, y, w, h, angleDeg, scaleX, scaleY, alpha } = boardFlightFrame(mode, from, aim.pose, elapsed, duration, pressMs);
+    const { t, x, y, w, h, angleDeg, scaleX, scaleY, alpha } = boardFlightFrame(mode, from, aim.pose, elapsed, duration, pressMs, this.landing);
     if (!this.reachedMidpoint && t >= 0.5) {
       this.reachedMidpoint = true;
       this.updateBack();
@@ -660,6 +668,11 @@ class CardFlightEffect implements CardFlight {
       quaternion: planar.clone().multiply(new Quaternion().setFromAxisAngle(Y_AXIS, flip)),
     };
     this.state = frame;
+    // Before the release below, so a frame that skips the whole press still touches down.
+    if (this.landing && !this.touchedDown && elapsed >= duration) {
+      this.touchedDown = true;
+      this.params.onTouchdown?.(this.landing);
+    }
     if (elapsed >= duration + pressMs) {
       // Release the commit owner's veil at landing, before dispose or any later reveal.
       this.release("land", { kind: "fading", startMs: nowMs, durationMs: 0, frame });

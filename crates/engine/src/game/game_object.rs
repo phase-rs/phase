@@ -6113,7 +6113,10 @@ pub(crate) fn source_chosen_player(state: &GameState, source_id: ObjectId) -> Op
 ///      filters those entries out, so base remains free of runtime effects.
 ///   4. EVERY other production write to `base_replacement_definitions` sources its
 ///      content from a parsed / printed source, or is a RETAIN over what is already
-///      there, or is a `#[cfg(test)]` fixture. Regenerate that audit with:
+///      there, or is one of the base-resident riders of
+///      `printed_cards::is_runtime_base_resident_replacement` (never stamped
+///      `Resolution`; `add_target_replacement` installs them and the load refresh
+///      puts them back), or is a `#[cfg(test)]` fixture. Regenerate that audit with:
 ///      `grep -rn "base_replacement_definitions" crates/engine/src | grep -E "=|make_mut"`
 ///      and check each hit against the live store, NOT just against the parser.
 ///      (The `printed_cards.rs` copy write takes `CopiableValues::replacement_definitions`,

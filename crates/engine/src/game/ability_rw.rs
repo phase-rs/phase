@@ -4791,8 +4791,8 @@ fn read_object_scope(scope: &ObjectScope, kind: StateKind) -> RwProfile {
 /// a sibling reorders — so it too contributes NO observable read (crucially it
 /// must NOT set `reads_src`, which would flip an otherwise source-INDEPENDENT
 /// ability off the sound T1 fast path and re-expose an unrelated board-read×write
-/// as a false prompt — Plane-Merge Elf's PumpAll, Sensation Gorger's HandSize
-/// discard). Every OTHER operand (a live board object) keeps the fail-closed
+/// as a false prompt — Sensation Gorger's HandSize discard). Every OTHER
+/// operand (a live board object) keeps the fail-closed
 /// board `ObjectPt` characteristic read.
 fn share_quality_operand_read(f: &TargetFilter) -> RwProfile {
     match f {
