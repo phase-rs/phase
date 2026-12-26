@@ -7858,8 +7858,14 @@ fn fodder_growth_verdict(
     first: (&GameState, &GameState),
     second: (&GameState, &GameState),
 ) -> crate::analysis::resource::ObjectGrowthVerdict {
-    use crate::analysis::resource::FodderCoverRefusal::{GrownNotInert, StackEntryRead};
-    let waivable = |refusal: &_| matches!(refusal, GrownNotInert | StackEntryRead);
+    use crate::analysis::resource::FodderCoverRefusal::{
+        BoardCover, GrownNotInert, LoyaltyActivationCount, NonObjectRemainder, StackEntryRead,
+        SupersededStackPin,
+    };
+    let waivable = |refusal: &_| match refusal {
+        GrownNotInert | StackEntryRead => true,
+        BoardCover | NonObjectRemainder | LoyaltyActivationCount | SupersededStackPin => false,
+    };
     if pairs.iter().flatten().any(waivable) && growth_constant_per_repetition(first, second) {
         for pair in &mut pairs {
             pair.retain(|refusal| !waivable(refusal));

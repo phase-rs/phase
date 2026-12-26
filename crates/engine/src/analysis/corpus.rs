@@ -888,7 +888,21 @@ pub(crate) fn family_matches_axis(
         F::Draw => match axis {
             ResourceAxis::CardsDrawn | ResourceAxis::DamageDealt(_) => true,
             ResourceAxis::LibraryDelta(seat) => *seat == proposer,
-            _ => false,
+            ResourceAxis::Mana(_)
+            | ResourceAxis::Life(_)
+            | ResourceAxis::Counter(_, _)
+            | ResourceAxis::Trigger(_)
+            | ResourceAxis::TokensCreated
+            | ResourceAxis::Casts
+            | ResourceAxis::LandfallTriggers
+            | ResourceAxis::CombatPhases
+            | ResourceAxis::ExtraTurns
+            | ResourceAxis::DeathTriggers
+            | ResourceAxis::EtbTriggers
+            | ResourceAxis::LtbTriggers
+            | ResourceAxis::SacTriggers
+            | ResourceAxis::Poison(_)
+            | ResourceAxis::Energy(_) => false,
         },
         F::Combat => matches!(axis, ResourceAxis::CombatPhases),
         F::Turns => matches!(axis, ResourceAxis::ExtraTurns),

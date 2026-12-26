@@ -1182,7 +1182,9 @@ fn period_standing(entries: &im::Vector<TraceEntry>, span: NamedSpan, frame: &Ga
     (span.start..span.end)
         .map(|at| match entries[at].kind {
             EntryKind::Resolution { .. } => entries[at].depth.saturating_sub(1),
-            _ => entries[at].depth,
+            EntryKind::Play { .. } | EntryKind::Answer { .. } | EntryKind::Remembered { .. } => {
+                entries[at].depth
+            }
         })
         .fold(end, usize::min)
 }

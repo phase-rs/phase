@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# gen-combo-seeds.sh refuses a refresh that drops a seed class and leaves the tracked file
-# untouched; a refresh that drops nothing rewrites it. The download is stubbed with a fixture
+# gen-combo-seeds.sh refuses a refresh that drops a seed class or a seed name and leaves the
+# tracked file untouched; a refresh that drops nothing rewrites it. The download is stubbed with a fixture
 # Commander Spellbook export.
 set -euo pipefail
 
@@ -47,6 +47,18 @@ for class in "class: copy/Mana" "class: copy/Tokens" "class: mana/Tokens"; do
   grep -Fqx -- "$class" "$root/log" || { cat "$root/log" >&2; echo "FAIL: $class not printed" >&2; exit 1; }
 done
 cmp "$root/tracked.json" "$root/data/combo-seeds.json"
+
+# Delta is in no combo, so every class survives and only its name is dropped.
+jq '.seeds += [{name: "Delta", role: "untap"}]' "$root/tracked.json" > "$root/data/combo-seeds.json"
+cp "$root/data/combo-seeds.json" "$root/tracked-delta.json"
+if STUB_EXPORT=$(export_of 2) bash "$root/scripts/gen-combo-seeds.sh" > "$root/log" 2>&1; then
+  cat "$root/log" >&2
+  echo "FAIL: a refresh dropping a seed name succeeded" >&2
+  exit 1
+fi
+grep -Fqx -- "seed: Delta" "$root/log" || { cat "$root/log" >&2; echo "FAIL: seed: Delta not printed" >&2; exit 1; }
+cmp "$root/tracked-delta.json" "$root/data/combo-seeds.json"
+cp "$root/tracked.json" "$root/data/combo-seeds.json"
 
 STUB_EXPORT=$(export_of 2) bash "$root/scripts/gen-combo-seeds.sh" > "$root/log" 2>&1 \
   || { cat "$root/log" >&2; echo "FAIL: a full refresh was refused" >&2; exit 1; }
