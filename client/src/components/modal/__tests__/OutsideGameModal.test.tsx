@@ -843,7 +843,7 @@ describe("OutsideGameModal", () => {
       });
 
       const runWithQuality = (vfxQuality: VfxQuality) => {
-        const spawnRippleReveal = vi.fn();
+        const spawnRippleReveal = vi.fn<ClassicPresenter["spawnRippleReveal"]>();
         const classic = {
           pileRect: () => null,
           center: () => ({ x: 0, y: 0 }),
@@ -877,10 +877,8 @@ describe("OutsideGameModal", () => {
 
       const fullSpy = runWithQuality("full");
       expect(fullSpy).toHaveBeenCalledTimes(1);
-      const revealedCards = fullSpy.mock.calls[0]?.[0] as
-        | Array<{ name: string }>
-        | undefined;
-      expect(revealedCards?.map((card) => card.name)).toEqual([
+      const revealedCards = fullSpy.mock.calls[0]?.[0];
+      expect(revealedCards?.map((card) => card.snapshot?.cardName)).toEqual([
         "Fire // Ice",
         "Dark Ritual",
       ]);
