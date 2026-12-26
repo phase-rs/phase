@@ -2801,7 +2801,23 @@ function GamePageContent({
           {/* Eye to Eye / Mouth to Mouth: real-time clicking contest + result banner. */}
           <ContestOverlay />
 
-          <DialogHost>
+          <DialogHost
+            viewers={
+              <>
+                {/* Ability choice picker (planeswalkers, multi-ability permanents) */}
+                <AbilityChoiceModal />
+
+                {/* Player-attached Aura viewer (Curse cycle, Paradox Haze, etc.).
+                    Mounted here — not from inside HudPlate where the badge lives —
+                    so the dialog's `fixed inset-0` shell anchors to the viewport
+                    instead of HudPlate's transform-CB bounding box. */}
+                <PlayerEnchantmentsDialog />
+
+                {/* Archenemy scheme viewer, opened from ArchenemyPanel. */}
+                <SchemesDialog />
+              </>
+            }
+          >
             {waitingFor != null &&
               isClickThroughWaitingFor(waitingFor, objects) &&
               canActForWaitingState && <TargetingOverlay boardRef={containerRef} playerHud={playerHudElement} />}
@@ -2860,18 +2876,6 @@ function GamePageContent({
 
             {/* Scry/Dig/Surveil card choice modal */}
             <CardChoiceModal />
-
-            {/* Ability choice picker (planeswalkers, multi-ability permanents) */}
-            <AbilityChoiceModal />
-
-            {/* Player-attached Aura viewer (Curse cycle, Paradox Haze, etc.).
-                Mounted here — not from inside HudPlate where the badge lives —
-                so the dialog's `fixed inset-0` shell anchors to the viewport
-                instead of HudPlate's transform-CB bounding box. */}
-            <PlayerEnchantmentsDialog />
-
-            {/* Archenemy scheme viewer, opened from ArchenemyPanel. */}
-            <SchemesDialog />
 
             {/* Permanent-attachment fan (Equipment / Aura / Fortification on a
                 battlefield object): a centered spread of the host + attachments,
