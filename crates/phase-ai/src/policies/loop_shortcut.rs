@@ -734,6 +734,7 @@ mod tests {
     /// CR 732.2a + CR 104.2a: a `Fixed` declare on an offer that states no take of its own is
     /// scored by whom its take crowns: the proposer's crown is progress, another seat's is
     /// refused, and a take crowning nobody keeps the draw offer's preference.
+    /// The offer states are built by hand: no printed board found reaches an offer naming a seat other than its proposer as winner.
     #[test]
     fn a_fixed_declare_on_an_unstated_offer_is_scored_by_whom_it_crowns() {
         for (predicted_winner, state) in unbounded_offer_states() {

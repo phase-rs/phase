@@ -386,6 +386,35 @@ fn an_ai_draw_loop_declares_a_count_that_leaves_its_next_draw() {
     );
 }
 
+/// CR 121.4 + CR 504.1: with one library card left the Archaeomancer loop's every count empties
+/// P0's library before its next draw step, so no count is issued and every difficulty declines.
+/// Hand-cut frame: no driven board reaches a draw offer at one card in this file's population; the
+/// F4 board does but drives only in the engine's tests.
+#[test]
+fn an_ai_draw_loop_that_cannot_keep_its_next_draw_declines() {
+    let db = db();
+    let mut state = archaeomancer_offer(&db);
+    let library: Vec<_> = state.library_of(P0).iter().skip(1).copied().collect();
+    for id in library {
+        engine::game::zones::move_to_zone(
+            &mut state,
+            id,
+            engine::types::zones::Zone::Exile,
+            &mut Vec::new(),
+        );
+    }
+    assert_draw_frame(&state, 1, 24);
+    assert_eq!(state.active_player, P0, "REACH-GUARD");
+    assert!(state.phase > Phase::Draw, "REACH-GUARD: {:?}", state.phase);
+    assert_eq!(draw_step_grants(&state, P0), 0, "REACH-GUARD");
+    assert_eq!(issued(&state), vec![GameAction::DeclineShortcut]);
+    assert_every_answer(
+        &state,
+        &GameAction::DeclineShortcut,
+        "Archaeomancer at one card",
+    );
+}
+
 /// CR 503.1 + CR 504.1: Chulane, Teller of Tales, Selvala, Heart of the Wilds and Village
 /// Bell-Ringer played from P0's upkeep: this turn's draw step and the next turn's both lie ahead,
 /// so the AI leaves P0 two cards.

@@ -800,7 +800,7 @@ pub(crate) struct Replayed {
     /// The seats that left the game in each repetition it performed, the one that ended the count
     /// included.
     departures: Vec<PredictedDeparture>,
-    /// CR 121.4: the holder's library after each repetition counted, from the first, while the
+    /// The holder's library after each repetition counted, from the first, while the
     /// count recorded every one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     libraries: Vec<u32>,
@@ -7105,7 +7105,7 @@ pub(crate) struct Count {
     start: u32,
     pub(crate) departures: Vec<PredictedDeparture>,
     pub(crate) charge: Option<Charge>,
-    /// CR 121.4: the charged seat's library after each repetition from `start + 1`, while the
+    /// The charged seat's library after each repetition from `start + 1`, while the
     /// count states every one.
     libraries: Vec<u32>,
 }
@@ -8330,7 +8330,7 @@ struct ResumePoint {
     related: Vec<Vec<OrderKey>>,
     /// CR 800.4a: the departures counted before that repetition.
     departures: Vec<PredictedDeparture>,
-    /// CR 121.4: the charged seat's library after each repetition before that one.
+    /// The charged seat's library after each repetition before that one.
     libraries: Vec<u32>,
 }
 

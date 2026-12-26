@@ -12592,7 +12592,7 @@ impl CertifiedDelta {
         (&self.budget.0, &self.budget.1)
     }
 
-    /// CR 121.4: `seat`'s library change over the first repetition the delta applies and its rise
+    /// `seat`'s library change over the first repetition the delta applies and its rise
     /// per later repetition; `None` for a law that does not state it.
     pub(crate) fn library_rate(&self, seat: PlayerId) -> Option<(i64, i64)> {
         let rate = |vector: &ResourceVector| vector.library_delta.get(&seat).copied().unwrap_or(0);

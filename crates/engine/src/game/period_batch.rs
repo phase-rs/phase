@@ -1045,7 +1045,7 @@ pub(crate) struct Performance {
     pub(crate) repetitions: u32,
     /// Numbered by absolute repetition, the first after the performance's start being `start + 1`.
     pub(crate) departures: Vec<PredictedDeparture>,
-    /// CR 121.4: the charged seat's library after each repetition from the performance's start,
+    /// The charged seat's library after each repetition from the performance's start,
     /// while its count recorded every one.
     pub(crate) libraries: Vec<u32>,
     /// How the last repetition attempted ended; `CameRound` when the count was reached.
