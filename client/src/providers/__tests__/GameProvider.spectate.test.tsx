@@ -125,6 +125,7 @@ vi.mock("../../services/playerAvatars", () => ({
 
 import { processRemoteUpdate } from "../../game/dispatch";
 import { clearActiveGame } from "../../stores/gameStore";
+import { useMultiplayerStore } from "../../stores/multiplayerStore";
 import { GameProvider } from "../GameProvider";
 
 class FakeSocket extends EventTarget {
@@ -222,7 +223,7 @@ describe("GameProvider watching a game", () => {
     expect(localStorage.getItem(WS_SESSION_STORAGE_KEY)).toBe(saved);
   });
 
-  it("names the game in SpectatorJoin and shows its board", async () => {
+  it("clears the previous roster before watching and shows the watched roster and board", async () => {
     render(
       <GameProvider gameId="g1" mode="spectate" joinCode="GAME01" serverUrl="ws://origin.example/ws">
         <div />
@@ -237,6 +238,10 @@ describe("GameProvider watching a game", () => {
     });
     await waitFor(() => expect(socket.sent().map((frame) => frame.type)).toContain("SpectatorJoin"));
     expect(socket.sent().find((frame) => frame.type === "SpectatorJoin")?.data).toEqual({ game_code: "GAME01" });
+    expect(useMultiplayerStore.setState).toHaveBeenCalledWith({
+      playerNames: new Map(),
+      opponentDisplayName: null,
+    });
 
     // The server's answer to a watcher: no seat, no token, the game's own key.
     socket.receive({
@@ -256,6 +261,9 @@ describe("GameProvider watching a game", () => {
     await waitFor(() => expect(multiplayerState.setConnectionStatus).toHaveBeenCalledWith("connected"));
     expect(multiplayerState.setActivePlayerId).toHaveBeenCalledWith(SPECTATOR_PLAYER_ID);
     expect(multiplayerState.setIsSpectator).toHaveBeenCalledWith(true);
+    expect(useMultiplayerStore.setState).toHaveBeenLastCalledWith({
+      playerNames: new Map([[0, "Ada"], [1, "Grace"]]),
+    });
     expect(multiplayerState.showToast).not.toHaveBeenCalled();
     // A watcher holds no seat, so there is no session to resume or to forget.
     expect(saveWsSession).not.toHaveBeenCalled();
