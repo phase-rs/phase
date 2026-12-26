@@ -145,6 +145,31 @@ describe("one press passes one window", () => {
     expect(passes()).toBe(1);
   });
 
+  it("a key that went down on a held End turn does not end the turn when it is let go", async () => {
+    // Reached by Tab, the page's Space belongs to the focused button.
+    fireEvent.keyDown(document.body, { key: "Tab", code: "Tab" });
+    main().focus();
+    fireEvent.keyDown(main(), { key: " ", code: "Space" });
+    fireEvent.click(main(), { detail: 0 });
+    expect(sent()).toEqual(["PassPriority"]);
+    const endTurn = () => document.querySelector<HTMLButtonElement>('button[data-corner-press="endTurn"]')!;
+    endTurn().focus();
+    expect(endTurn()).toHaveAttribute("aria-disabled", "true");
+    // The key goes down while End turn is held, and is let go once the viewer's next window is there.
+    fireEvent.keyDown(endTurn(), { key: " ", code: "Space" });
+    later(20);
+    commit(board(0, 1));
+    await settle();
+    later(400);
+    expect(off(endTurn())).toBe(false);
+    fireEvent.click(endTurn(), { detail: 0 });
+    expect(sent()).not.toContain("SetAutoPass");
+    // A fresh press counts, once, and the page's Space does not pass behind it.
+    fireEvent.keyDown(endTurn(), { key: " ", code: "Space" });
+    fireEvent.click(endTurn(), { detail: 0 });
+    expect(sent()).toEqual(["PassPriority", "SetAutoPass"]);
+  });
+
   it("a click that a blocked page hands over seconds late counts from when it was made", () => {
     later(3000);
     const made = performance.now() - 2000;

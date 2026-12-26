@@ -1472,6 +1472,90 @@ test.describe("one press, one pass", () => {
     await expect(button).toBeEnabled();
   });
 
+  test("a Space let go on a held End turn ends nothing, and a fresh Space ends the turn once", async ({ page }) => {
+    const mine = state(2, "PreCombatMain", { populated: true, stack: true });
+    const theirs = { ...mine, priority_player: 1, waiting_for: { type: "Priority", data: { player: 1 } } };
+    const { passes: passed, actions, deliver } = await openOnlineFixture(page, mine, {
+      database, playerCount: 2, legalActions: [{ type: "PassPriority" }], offersPass: true, afterPass: theirs,
+    });
+    const endTurn = page.locator('[data-action-button-panel] button[data-corner-press="endTurn"]:not(.corner-action-fading *)');
+    const setAutoPasses = () => actions.filter(({ action }) => action.type === "SetAutoPass").length;
+    await expect(mainButton(page)).toBeEnabled({ timeout: 30_000 });
+    // Reached by Tab, Space belongs to the focused button and not to the page's pass shortcut.
+    await page.keyboard.press("Tab");
+    await mainButton(page).focus();
+    await page.keyboard.press(" ");
+    await expect.poll(() => passed.length).toBe(1);
+    // The next window is another seat's: End turn is kept, switched off.
+    await endTurn.focus();
+    await expect(endTurn).toBeFocused();
+    await expect(endTurn).toHaveAttribute("aria-disabled", "true");
+    await page.keyboard.down(" ");
+    deliver(mine, []);
+    // The viewer's window comes back before the key is let go: the button is live and still has the focus.
+    await expect(endTurn).toBeEnabled();
+    await expect(endTurn).toBeFocused();
+    await page.keyboard.up(" ");
+    // Let any request from the release reach the fixture before looking.
+    await page.waitForTimeout(300);
+    expect(setAutoPasses()).toBe(0);
+    // A fresh press counts, once.
+    await page.keyboard.press(" ");
+    await expect.poll(setAutoPasses).toBe(1);
+  });
+
+  /** A point that really lands on the given hand card: the fan overlaps and bars cover its lower edge. */
+  const pointOn = async (page: Page, id: number) => {
+    const at = () => page.evaluate((objectId) => {
+      const card = document.querySelector(`[data-hand-card][data-object-id="${objectId}"]`);
+      if (!card) return null;
+      const r = card.getBoundingClientRect();
+      for (let fy = 0.15; fy <= 0.9; fy += 0.05) for (let fx = 0.1; fx <= 0.9; fx += 0.05) {
+        const x = r.left + r.width * fx, y = r.top + r.height * fy;
+        if (x < 0 || y < 0 || x > innerWidth - 1 || y > innerHeight - 1) continue;
+        if (document.elementFromPoint(x, y)?.closest("[data-hand-card]") === card) return { x, y };
+      }
+      return null;
+    }, id);
+    await expect.poll(at).not.toBeNull();
+    return (await at())!;
+  };
+
+  test("a lifted card holds the game's own pass: Space passes once and the card goes back to the hand", async ({ page }) => {
+    await observeEngine(page);
+    // No motion delays the card or the draw; the pace still sets the automatic pass's beat.
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    // Upkeep with a populated board and hand is a window the engine hands the game to pass by itself. The slow pace
+    // leaves time to pick a card up before the beat, which still falls inside the time the card is held.
+    await load(page, state(2, "Upkeep", { populated: true }), "en", false, 15);
+    const button = mainButton(page);
+    const hand = page.locator("[data-hand-card]");
+    await expect(button).toHaveText("Go to Draw");
+    await expect(button).toHaveAttribute("aria-disabled", "true");
+    await expect(hand).toHaveCount(7);
+    const card = 13;
+    const from = await pointOn(page, card);
+    await page.mouse.move(from.x, from.y);
+    await expect(page.locator(`[data-hand-card][data-object-id="${card}"]`).locator("..")).toHaveAttribute("data-hand-peek", "active");
+    await page.mouse.down();
+    await page.mouse.move(from.x, from.y - 30, { steps: 4 });
+    // Picked up, the window is the player's to pass, and it does not pass itself while the card is held.
+    await expect(button).toBeEnabled();
+    await expect(button).toHaveText("Go to Draw");
+    await page.waitForTimeout(3300);
+    expect(await viewerPasses(page)).toBe(0);
+    await expect(button).toHaveText("Go to Draw");
+    // One pass, by Space, while the card is still held; the draw moves the game on.
+    await page.keyboard.press(" ");
+    await expect.poll(() => viewerPasses(page)).toBe(1);
+    await expect(hand).toHaveCount(8);
+    // Let go inside the hand: the card comes home and nothing is played.
+    await page.mouse.move(from.x, from.y, { steps: 4 });
+    await page.mouse.up();
+    await expect(hand).toHaveCount(8);
+    await expect(page.locator(`[data-hand-card][data-object-id="${card}"]`)).toHaveCount(1);
+  });
+
   // Every animation the panel starts is held, and then stepped through, so that each frame of a change is looked at
   // however slow the machine is. `strength` is how strongly each word on the main button shows: a picture of the old
   // button lies over the new one and takes that much from it.
