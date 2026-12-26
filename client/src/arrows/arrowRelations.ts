@@ -1,11 +1,11 @@
-import type { BlockerAssignmentPair, GameState, ObjectId, PlayerId } from "../adapter/types.ts";
+import type { BlockerAssignmentPair, GameState, ObjectId, PlayerId, StackEntry, StackEntryDisplay } from "../adapter/types.ts";
 import type { ArrowEndpoints } from "../components/targeting/arrowVisuals.ts";
 import type { AnchorSelectors } from "../hooks/useLiveElementRects.ts";
 import { objectAnchorSelectors, playerAnchorSelectors } from "../utils/objectAnchorSelector.ts";
 import { blockedAttackers } from "../viewmodel/combatView.ts";
 import { isOneOnOne } from "../viewmodel/gameStateView.ts";
 
-export type ArrowTone = "attack" | "block";
+export type ArrowTone = "attack" | "block" | "target";
 
 /** One arrow that exists: who points at whom. Where it is drawn is the stage's business. */
 export interface ArrowRelation extends ArrowEndpoints {
@@ -21,6 +21,8 @@ export interface ArrowRelation extends ArrowEndpoints {
   readonly blocked: boolean;
   /** The seat the board is drawn for attacks, is attacked or blocks here. */
   readonly concerning: boolean;
+  /** Another spell or ability on the stack resolves first. */
+  readonly waiting?: boolean;
 }
 
 function permanentAnchors(id: ObjectId, controller: PlayerId | undefined): AnchorSelectors {
@@ -106,4 +108,51 @@ export function blockRelations(
       playerIds: known([blocking, attacking]),
     };
   });
+}
+
+/** An arrow from the stack to one of its targets. */
+export interface TargetRelation extends ArrowRelation {
+  /** Which of the entry's targets it is. */
+  readonly slot: number;
+}
+
+interface ShownStack {
+  readonly details: Readonly<Record<string, StackEntryDisplay>>;
+  readonly objects: GameState["objects"] | undefined;
+  /** The entry looked at, or the one that resolves next. */
+  readonly activeEntryId: ObjectId | null;
+  /** Entries whose card waits outside the pile until the cast is paid for. */
+  readonly held: ReadonlySet<ObjectId>;
+  /** The entry drawn for each one in a group. */
+  readonly representatives: ReadonlyMap<ObjectId, ObjectId>;
+}
+
+/** Every target that a spell or ability shown on the stack still has. */
+export function targetRelations(stack: readonly StackEntry[], shown: ShownStack): TargetRelation[] {
+  return stack.flatMap(({ id: source }) => (shown.details[String(source)]?.targets ?? []).flatMap(({ target, current }, slot): TargetRelation[] => {
+    // The engine alone says whether a target is still the same object.
+    if (current === false) return [];
+    const shared = {
+      key: `${source}-${slot}`,
+      slot,
+      tone: "target" as const,
+      source,
+      from: [shown.held.has(source) ? `[data-pending-cast-hold="${source}"]` : `[data-stack-entry="${source}"]`],
+      blocked: false,
+      concerning: true,
+      waiting: source !== shown.activeEntryId,
+    };
+    if ("Player" in target) {
+      return [{ ...shared, to: playerAnchorSelectors(target.Player), seat: target.Player, objectIds: [source], playerIds: [target.Player] }];
+    }
+    const representative = shown.representatives.get(target.Object);
+    const object = shown.objects?.[target.Object];
+    return [{
+      ...shared,
+      to: representative === undefined
+        ? permanentAnchors(target.Object, object?.zone === "Battlefield" ? object.controller : undefined)
+        : [`[data-stack-entry="${representative}"]`],
+      objectIds: [source, target.Object],
+    }];
+  }));
 }

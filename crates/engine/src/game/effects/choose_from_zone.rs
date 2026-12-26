@@ -305,6 +305,7 @@ pub fn resolve(
                 candidates,
                 ability: Box::new(ability.clone()),
                 purpose: crate::types::game_state::ZoneOpponentChooserPurpose::Ordinary,
+                suspended_vote: None,
             });
             events.push(GameEvent::EffectResolved {
                 kind: EffectKind::ChooseFromZone,
@@ -315,6 +316,9 @@ pub fn resolve(
         }
     }
     let choosing_player = resolve_chooser(state, ability, chooser)?;
+    let Some(choosing_player) = seat_living_chooser(state, ability, choosing_player) else {
+        return Ok(());
+    };
     present_zone_choice(
         state,
         ability,
@@ -326,6 +330,83 @@ pub fn resolve(
         reciprocal_role,
         events,
     )
+}
+
+/// CR 800.4g + CR 800.4h: who makes a single zone choice that belongs to
+/// `chooser`. A player still in the game makes their own. For one who has left,
+/// the controller of `ability`'s object — or, when the controller has left too,
+/// the next player in turn order after them — elects another player: the only
+/// one there is, or, with several, whoever the election raised here names
+/// (`None`). Its answer re-enters [`resolve_with_choosing_player`].
+pub(crate) fn seat_living_chooser(
+    state: &mut GameState,
+    ability: &ResolvedAbility,
+    chooser: PlayerId,
+) -> Option<PlayerId> {
+    if players::is_alive(state, chooser) {
+        return Some(chooser);
+    }
+    let election = substitute_zone_chooser(state, ability, chooser);
+    if let [only] = election.candidates[..] {
+        return Some(only);
+    }
+    state.set_waiting_for(WaitingFor::ChooseFromZoneOpponentChooser {
+        prior_choices: Default::default(),
+        player: election.elector,
+        candidates: election.candidates,
+        ability: Box::new(ability.clone()),
+        purpose: ZoneOpponentChooserPurpose::SubstituteChooser,
+        suspended_vote: None,
+    });
+    None
+}
+
+/// CR 800.4g + CR 800.4h: the election of a substitute for `original`, who has
+/// left with the single zone choice of `ability` still to make.
+pub(crate) fn substitute_zone_chooser(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    original: PlayerId,
+) -> players::SubstituteChooserElection {
+    let controller = state
+        .resolving_stack_entry
+        .as_ref()
+        .filter(|entry| entry.source_id == ability.source_id)
+        .map_or(ability.controller, |entry| {
+            crate::game::stack::resolving_object_controller(state, entry)
+        });
+    players::substitute_chooser_election_for_controller(
+        state,
+        controller,
+        players::SubstituteChooserPreference::PreserveOpponentRelation { original },
+        players::is_alive,
+    )
+}
+
+/// CR 608.2d: whether the single zone choice of `ability` has anything left to
+/// choose from.
+pub(crate) fn zone_choice_has_candidates(state: &GameState, ability: &ResolvedAbility) -> bool {
+    let Effect::ChooseFromZone {
+        zone,
+        additional_zones,
+        zone_owner,
+        filter,
+        candidate_source,
+        ..
+    } = &ability.effect
+    else {
+        return false;
+    };
+    resolve_candidate_cards(
+        state,
+        ability,
+        *zone,
+        additional_zones,
+        *zone_owner,
+        filter.as_ref(),
+        *candidate_source,
+    )
+    .is_ok_and(|cards| !cards.is_empty())
 }
 
 /// CR 608.2d: Re-entry point for the `ChooseFromZoneOpponentChooser` handler —
@@ -1577,6 +1658,7 @@ fn advance_per_player_iteration(
                         candidates,
                         ability: Box::new(ability.clone()),
                         purpose: ZoneOpponentChooserPurpose::PerPlayerChoiceOrder,
+                        suspended_vote: None,
                     });
                     state.push_per_player_zone_choice(
                         PerPlayerCursor {
@@ -1681,6 +1763,7 @@ fn advance_per_player_iteration(
                 candidates: election.candidates,
                 ability: Box::new(ability.clone()),
                 purpose: ZoneOpponentChooserPurpose::SubstituteChooser,
+                suspended_vote: None,
             });
         }
     }

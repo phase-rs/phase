@@ -225,6 +225,8 @@ impl DraftSession {
             current_pack: vec![None; pod_size],
             current_pack_origins: vec![None; pod_size],
             pools: vec![vec![]; pod_size],
+            pick_log: Vec::new(),
+            removed_pick_log_cards: Vec::new(),
             submitted_decks: HashMap::new(),
             match_records: HashMap::new(),
             pairings: Vec::new(),
@@ -400,6 +402,7 @@ impl DraftSession {
                 flow: DraftFlow::LegacyBarrier,
             },
         )?;
+        self.validate_pick_log()?;
         match procedure.distribution {
             PackDistribution::PickAndPass => return Ok(()),
             PackDistribution::AllAtOnce => {}
@@ -827,7 +830,52 @@ impl DraftSession {
             .front()
     }
 
+    fn validate_pick_log(&self) -> Result<(), DraftError> {
+        if self.removed_pick_log_cards.len() > MAX_DRAFT_LOG_CARDS {
+            return Err(snapshot_error("removed_pick_log_cards count exceeds bound"));
+        }
+        if self
+            .removed_pick_log_cards
+            .iter()
+            .any(|card| !valid_draft_id(&card.instance_id))
+        {
+            return Err(snapshot_error(
+                "removed_pick_log_cards contains invalid card id",
+            ));
+        }
+        if self.pick_log.is_empty() {
+            return Ok(());
+        }
+        if self.pick_log.len() != self.seats.len() {
+            return Err(snapshot_error(
+                "pick_log seat count does not match session seats",
+            ));
+        }
+        for seat_log in &self.pick_log {
+            if seat_log.len() > DRAFT_PICK_LOG_CAPACITY_PER_SEAT {
+                return Err(snapshot_error("pick_log seat entry count exceeds capacity"));
+            }
+            for entry in seat_log {
+                if entry.pack_instance_ids.len() > MAX_DRAFT_PICK_LOG_PACK_CARDS
+                    || entry.picked_instance_ids.len() > MAX_DRAFT_PICK_LOG_PACK_CARDS
+                {
+                    return Err(snapshot_error("pick_log entry card count exceeds bound"));
+                }
+                if entry
+                    .pack_instance_ids
+                    .iter()
+                    .chain(&entry.picked_instance_ids)
+                    .any(|id| !valid_draft_id(id))
+                {
+                    return Err(snapshot_error("pick_log entry contains invalid card id"));
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn validate_fifo_snapshot(&self) -> Result<(), DraftError> {
+        self.validate_pick_log()?;
         validate_fifo_config(
             &self.config,
             self.seats.len(),
@@ -1574,6 +1622,8 @@ pub fn upgrade_legacy_snapshot(
         context.session_id,
     )?;
     result.booster_pack_pool = source.booster_pack_pool.clone();
+    result.pick_log = source.pick_log.clone();
+    result.removed_pick_log_cards = source.removed_pick_log_cards.clone();
     if source.status == DraftStatus::Lobby {
         if source.pools.iter().any(|pool| !pool.is_empty())
             || source.current_pack.iter().any(Option::is_some)
@@ -7616,5 +7666,85 @@ mod tests {
         );
         let (legacy, _) = test_session(2);
         assert_eq!(legacy.clock_reading(last), Ok(None));
+    }
+
+    #[test]
+    fn validate_persisted_snapshot_checks_pick_log_bounds_and_upgrade_preserves_log() {
+        let (mut legacy, source) = test_session(2);
+        apply(&mut legacy, DraftAction::StartDraft, Some(&source)).unwrap();
+        let first = legacy.current_pack[0].as_ref().unwrap().0[0]
+            .instance_id
+            .clone();
+        apply(
+            &mut legacy,
+            DraftAction::Pick {
+                seat: 0,
+                card_instance_ids: vec![first],
+            },
+            None,
+        )
+        .unwrap();
+        assert!(legacy.validate_persisted_snapshot().is_ok());
+
+        // Legacy snapshots saved before `pick_log` existed still deserialize & validate.
+        let mut old_json = serde_json::to_value(&legacy).unwrap();
+        old_json.as_object_mut().unwrap().remove("pick_log");
+        let restored: DraftSession = serde_json::from_value(old_json).unwrap();
+        assert!(restored.pick_log.is_empty());
+        assert!(restored.validate_persisted_snapshot().is_ok());
+
+        // Wrong seat dimension is rejected.
+        let mut wrong_len = legacy.clone();
+        wrong_len.pick_log.pop();
+        assert!(matches!(
+            wrong_len.validate_persisted_snapshot(),
+            Err(DraftError::InvalidSnapshot { .. })
+        ));
+
+        // Over-capacity per-seat log is rejected.
+        let mut over_cap = legacy.clone();
+        over_cap.pick_log[0] = vec![
+            DraftPickLogEntry {
+                pack_number: 0,
+                pick_number: 0,
+                pack_instance_ids: vec!["card-0".to_string()],
+                picked_instance_ids: vec!["card-0".to_string()],
+            };
+            DRAFT_PICK_LOG_CAPACITY_PER_SEAT + 1
+        ];
+        assert!(matches!(
+            over_cap.validate_persisted_snapshot(),
+            Err(DraftError::InvalidSnapshot { .. })
+        ));
+
+        // Invalid card id in pick_log is rejected.
+        let mut bad_id = legacy.clone();
+        bad_id.pick_log[0][0].picked_instance_ids = vec!["".to_string()];
+        assert!(matches!(
+            bad_id.validate_persisted_snapshot(),
+            Err(DraftError::InvalidSnapshot { .. })
+        ));
+
+        // Upgrading a legacy snapshot to FIFO preserves pick_log.
+        let context = LegacyUpgradeContext {
+            session_id: DraftSessionId("upgrade-log".to_string()),
+            now_ms: 1_000,
+            clock_policy: DraftClockPolicy::default(),
+            paused: None,
+            pending_clock: None,
+            provenance: None,
+            progress: None,
+        };
+        // Over-bound removed_pick_log_cards is rejected.
+        let mut too_many_removed = legacy.clone();
+        too_many_removed.removed_pick_log_cards =
+            vec![legacy.pools[0][0].clone(); MAX_DRAFT_LOG_CARDS + 1];
+        assert!(matches!(
+            too_many_removed.validate_persisted_snapshot(),
+            Err(DraftError::InvalidSnapshot { .. })
+        ));
+
+        let upgraded = upgrade_legacy_snapshot(&legacy, context).unwrap();
+        assert_eq!(upgraded.pick_log, legacy.pick_log);
     }
 }

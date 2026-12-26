@@ -7314,6 +7314,47 @@ mod oversized_publication {
         });
     }
 
+    #[test]
+    fn awaited_seats_reach_a_player_whose_states_are_withheld() {
+        run_async_test(|| async {
+            let offer = smaug_offer();
+            let before = smaug_damage_in(&offer);
+            let table = NativeTable::capped_duel(SMAUG_CAP).await;
+            install(&table, offer, &[]).await;
+            let outcome = tokio::time::timeout(Duration::from_secs(120), async {
+                let mut p0 = table.connect_bridged(P0, SMAUG_CAP).await;
+                let mut p1 = table.connect_bridged(P1, SMAUG_CAP).await;
+                declare_and_accept_withheld(&table, &mut p0, &mut p1, before).await;
+                drop(p1);
+                let awaited = until_type(&mut p0, "AwaitedSeats").await;
+                let seats = awaited["data"]["seats"].as_array().unwrap();
+                assert_eq!(seats.len(), 1, "{awaited}");
+                assert_eq!(seats[0]["player"], P1.0, "{awaited}");
+
+                send_command_frame(&mut p0, &GameAction::PassPriority, 8).await;
+                withheld_update(&completion(&mut p0, 8).await);
+
+                let mut returned =
+                    connect_and_hello_with(table.url.clone(), Some(bridge_config(SMAUG_CAP))).await;
+                send_test_message(
+                    &mut returned,
+                    &ClientMessage::Reconnect {
+                        game_code: table.key.game_code.clone(),
+                        player_token: table.tokens[1].clone(),
+                        full_key: table.key.clone(),
+                    },
+                    false,
+                )
+                .await;
+                let awaited = until_type(&mut p0, "AwaitedSeats").await;
+                assert_eq!(awaited["data"]["seats"], serde_json::json!([]), "{awaited}");
+            })
+            .await;
+            table.server.abort();
+            outcome.expect("the list did not reach a table whose states are withheld");
+        });
+    }
+
     /// Concessions while a takeback vote is open, through real sockets.
     mod concession_takeback {
         use super::*;
