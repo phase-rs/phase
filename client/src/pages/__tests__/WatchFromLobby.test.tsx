@@ -605,6 +605,39 @@ describe("Watching a game from the lobby", () => {
     expect(lobby.close).not.toHaveBeenCalled();
   });
 
+  it("discards a cancelled Watch password reply before the next Watch", async () => {
+    const oldCode = "OLD001";
+    const showToast = vi.fn(useMultiplayerStore.getState().showToast);
+    useMultiplayerStore.setState({ showToast });
+    const user = userEvent.setup();
+    renderLobby();
+    const lobby = await publishWaitingRoom();
+    const lookupCodes = () => lobby.sentFrames()
+      .filter((frame) => frame.type === "LookupJoinTarget")
+      .map((frame) => frame.data?.game_code);
+
+    FakeSocket.refuseNextDialTo = LISTING_URL;
+    await watchByCode(user, `${oldCode}@listed.example`);
+    await waitFor(() => expect(lookupCodes()).toEqual([oldCode]));
+    FakeSocket.refuseNextDialTo = LISTING_URL;
+    await watchByCode(user, CODE);
+    await waitFor(() => expect(lookupCodes()).toEqual([oldCode, CODE]));
+
+    const passwordRequired = { type: "PasswordRequired", data: { game_code: oldCode } };
+    await reply(lobby, passwordRequired);
+    expect(screen.queryByPlaceholderText("Enter password")).not.toBeInTheDocument();
+    expect(showToast).not.toHaveBeenCalledWith("Password Required");
+
+    // A later ambient response for the old room still opens the Join dialog.
+    await reply(lobby, passwordRequired);
+    expect(screen.getByPlaceholderText("Enter password")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Cancel", exact: true }));
+
+    await reply(lobby, joinTargetInfo());
+    const game = await socketWhere((socket) => socket.sentTypes().includes("SpectatorJoin"));
+    expect(game.sentFrames()).toContainEqual({ type: "SpectatorJoin", data: { game_code: CODE } });
+  });
+
   it("times out an unanswered lookup without closing the next lookup or the subscription", async () => {
     renderLobby();
     const lobby = await publishWaitingRoom();

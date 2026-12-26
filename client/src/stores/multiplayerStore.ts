@@ -637,7 +637,7 @@ interface SourceChannel {
    * reconnect use fresh controllers.
    */
   pendingRpcAborts: Set<AbortController>;
-  sharedLookups: Set<{ code: string }>;
+  sharedLookups: Map<string, ReturnType<typeof lookupJoinTargetOver>>;
   /** Per-socket detach returned by `subscribeLobbyOver`. Re-bound on
    * reconnect; `null` when no listener is attached. */
   attachDetach: (() => void) | null;
@@ -717,7 +717,7 @@ function channelFor(url: string): SourceChannel {
     reconnect: null,
     firstOpen: null,
     pendingRpcAborts: new Set(),
-    sharedLookups: new Set(),
+    sharedLookups: new Map(),
     attachDetach: null,
     ambientDetach: null,
     snapshot: null,
@@ -977,8 +977,8 @@ function attachAmbientListener(
     const frame = parseAmbientFrame(msg);
     if (!frame) return;
     if (frame.kind === "passwordRequired") {
-      for (const lookup of channel.sharedLookups) {
-        if (lookup.code === frame.gameCode) return;
+      for (const key of channel.sharedLookups.keys()) {
+        if (key.startsWith(`${frame.gameCode}\n`)) return;
       }
     }
     if (frame.kind === "playerCount") {
@@ -4315,17 +4315,19 @@ export const useMultiplayerStore = create<MultiplayerState & MultiplayerActions>
           const channel = subscriptionChannels.get(origin.url);
           const shared = channel?.reconnect?.current();
           if (channel && shared?.ws.readyState === WebSocket.OPEN) {
-            // The lookup handles its password response, just as it does on
-            // a dedicated socket. Suppress the ambient password dialog.
-            const lookup = { code };
-            channel.sharedLookups.add(lookup);
-            try {
-              return await lookupJoinTargetOver(shared, code, password, { signal });
-            } catch {
-              return unavailable;
-            } finally {
-              channel.sharedLookups.delete(lookup);
+            // The lookup handles its own password response, so the ambient
+            // dialog stays shut. No signal here: the reply still arrives after
+            // the caller has moved on (the caller ignores it), and it must
+            // stay owned. A repeat of the same request waits for that reply.
+            const key = `${code}\n${password ?? ""}`;
+            let pending = channel.sharedLookups.get(key);
+            if (!pending) {
+              pending = lookupJoinTargetOver(shared, code, password)
+                .catch(() => unavailable)
+                .finally(() => channel.sharedLookups.delete(key));
+              channel.sharedLookups.set(key, pending);
             }
+            return pending;
           }
           if (err instanceof HandshakeError && err.kind === "protocol_mismatch") {
             get().showToast(err.message);
