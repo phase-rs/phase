@@ -172,6 +172,22 @@ fn type_filter_references_subtype(filter: &TypeFilter) -> bool {
     }
 }
 
+/// CR 205.3m: the whole-filter form of [`type_filter_references_subtype`]. A
+/// disjunction qualifies only when every leg names a subtype ("a Wolf or
+/// Werewolf"), so a mixed one ("a creature or Vehicle") does not.
+fn target_filter_references_subtype(filter: &TargetFilter) -> bool {
+    match filter {
+        TargetFilter::Typed(typed) => typed
+            .type_filters
+            .iter()
+            .any(type_filter_references_subtype),
+        TargetFilter::Or { filters } => {
+            !filters.is_empty() && filters.iter().all(target_filter_references_subtype)
+        }
+        _ => false,
+    }
+}
+
 pub(crate) fn split_leading_conditional(text: &str) -> Option<(String, String)> {
     let lower = text.to_lowercase();
     let prefix_rest = parse_leading_conditional_prefix(&lower)?;
@@ -1895,11 +1911,57 @@ pub(super) fn card_type_condition_as_entry_this_way(
                 .collect(),
         ),
     };
-    Some(AbilityCondition::ZoneChangedThisWay {
-        filter: TargetFilter::Typed(TypedFilter::new(type_filter)),
+    Some(entered_this_way_gate(TargetFilter::Typed(
+        TypedFilter::new(type_filter),
+    )))
+}
+
+/// CR 400.7j + CR 608.2c: the gate over the permanents an earlier instruction of
+/// this resolution put onto the battlefield.
+fn entered_this_way_gate(filter: TargetFilter) -> AbilityCondition {
+    AbilityCondition::ZoneChangedThisWay {
+        filter,
         destination: Some(Zone::Battlefield),
         arrival_controller: None,
-    })
+    }
+}
+
+/// CR 205.2a + CR 205.3a: whether a gate's filter names a card type or subtype, on
+/// every leg of a disjunction.
+fn names_a_kind(filter: &TargetFilter) -> bool {
+    match filter {
+        TargetFilter::Typed(typed) => !typed.type_filters.is_empty(),
+        TargetFilter::Or { filters } => !filters.is_empty() && filters.iter().all(names_a_kind),
+        _ => false,
+    }
+}
+
+/// CR 400.7j + CR 608.2c + CR 608.2d: with no announced object, "it" is the
+/// permanent the previous instruction put onto the battlefield. A negation moves
+/// inside the filter, so "it isn't a Wolf" stays false when nothing entered.
+/// `None` for any other condition, including a gate on another quality of the card
+/// (Turntimber Symbiosis: "If that card has mana value 3 or less").
+pub(super) fn referent_gate_as_entry_this_way(cond: &AbilityCondition) -> Option<AbilityCondition> {
+    match cond {
+        AbilityCondition::TargetMatchesFilter {
+            filter,
+            use_lki: false,
+            subject_slot: None,
+            subject: ObjectScope::Target,
+        } if names_a_kind(filter) => Some(entered_this_way_gate(filter.clone())),
+        AbilityCondition::Not { condition } => match condition.as_ref() {
+            AbilityCondition::TargetMatchesFilter {
+                filter,
+                use_lki: false,
+                subject_slot: None,
+                subject: ObjectScope::Target,
+            } if names_a_kind(filter) => Some(entered_this_way_gate(TargetFilter::Not {
+                filter: Box::new(filter.clone()),
+            })),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// CR 614.1c + CR 614.12: parse the distributive two-rider form whose second
@@ -2005,11 +2067,7 @@ pub(super) fn anaphoric_entry_counter_gate(
     if let Some((_, _, _, second_filter, _, _)) =
         parse_compound_anaphoric_entry_counter_body(cond, body)
     {
-        return Some(AbilityCondition::ZoneChangedThisWay {
-            filter: second_filter,
-            destination: Some(Zone::Battlefield),
-            arrival_controller: None,
-        });
+        return Some(entered_this_way_gate(second_filter));
     }
     nom_parse_lower(&body.trim().to_lowercase(), |i| {
         all_consuming(terminated(
@@ -2829,16 +2887,22 @@ fn parse_target_color_condition(
     let (rest, second_color) =
         opt(preceded(tag(" or "), nom_primitives::parse_color)).parse(rest)?;
     // CR 105.2 + CR 205.2a: "a green creature" combines a color predicate
-    // with the creature card type on the same anaphoric object.
-    let (rest, creature_only) =
-        map(opt(tag(" creature")), |suffix| suffix.is_some()).parse(rest)?;
+    // with the creature card type on the same anaphoric object. "a green card"
+    // tests only the color: the referent is already a card.
+    let (rest, noun) = opt(alt((
+        value(
+            Some(TypeFilter::Creature),
+            tag::<_, _, OracleError<'_>>(" creature"),
+        ),
+        value(None, tag(" card")),
+    )))
+    .parse(rest)?;
+    let type_filter = noun.flatten();
     let mut filters: Vec<_> = std::iter::once(first_color)
         .chain(second_color)
         .map(|color| {
             let mut typed = TypedFilter::default();
-            if creature_only {
-                typed.type_filters.push(TypeFilter::Creature);
-            }
+            typed.type_filters.extend(type_filter.clone());
             typed.properties.push(FilterProp::HasColor { color });
             TargetFilter::Typed(typed)
         })
@@ -3328,6 +3392,17 @@ fn parse_copula_tense_polarity(input: &str) -> OracleResult<'_, (ReferentPolarit
             alt((tag("'s "), tag(" is "))),
         ),
     ))
+    .parse(input)
+}
+
+/// CR 608.2c: the opening of a kind gate: "it" / "that card", then the copula,
+/// then an article.
+fn parse_kind_gate_head(input: &str) -> OracleResult<'_, (ReferentPolarity, ReferentTense)> {
+    delimited(
+        alt((tag("it"), tag("that card"))),
+        parse_copula_tense_polarity,
+        nom_primitives::parse_article,
+    )
     .parse(input)
 }
 
@@ -10025,13 +10100,7 @@ fn try_unrouted_nom_condition_tail(text: &str, ctx: &mut ParseContext) -> Option
     // moved zones; check its last-known information via TargetMatchesFilter { use_lki }.
     // Distinct from present-tense "it's a [type]" which uses RevealedHasCardType.
     {
-        let mut lki_prefix = alt((
-            value(true, tag::<_, _, OracleError<'_>>("it was not a ")),
-            value(true, tag("it wasn't a ")),
-            value(false, tag("it was a ")),
-            value(false, tag("it was an ")),
-        ));
-        if let Ok((rest, negated_lki)) = lki_prefix.parse(lower.as_str()) {
+        if let Ok((rest, (polarity, ReferentTense::Past))) = parse_kind_gate_head(lower.as_str()) {
             // Strip trailing " card" / " card." before delegating to parse_type_phrase_folding.
             let type_text = rest
                 .trim_end_matches('.')
@@ -10044,9 +10113,11 @@ fn try_unrouted_nom_condition_tail(text: &str, ctx: &mut ParseContext) -> Option
                     &mut ctx.clone_player_antecedents(),
                 );
             if !matches!(filter, TargetFilter::Any) && leftover.trim().is_empty() {
-                return Some(maybe_negate(
-                    referent_condition(filter, ReferentTense::Past, ObjectScope::Target, None),
-                    negated_lki,
+                return Some(lower_referent_filter(
+                    filter,
+                    polarity,
+                    ReferentTense::Past,
+                    ObjectScope::Target,
                 ));
             }
         }
@@ -10058,16 +10129,10 @@ fn try_unrouted_nom_condition_tail(text: &str, ctx: &mut ParseContext) -> Option
     // (e.g., Garna, Bloodfist of Keld: "draw a card if it was attacking").
     {
         let mut parse_status = (
-            alt((
-                value(
-                    true,
-                    alt((
-                        tag::<_, _, OracleError<'_>>("it wasn't "),
-                        tag("it was not "),
-                    )),
-                ),
-                value(false, tag("it was ")),
-            )),
+            preceded(
+                tag::<_, _, OracleError<'_>>("it"),
+                parse_past_copula_polarity,
+            ),
             alt((
                 value(
                     FilterProp::Attacking {
@@ -10079,53 +10144,27 @@ fn try_unrouted_nom_condition_tail(text: &str, ctx: &mut ParseContext) -> Option
                 value(FilterProp::Blocking, tag("blocking")),
             )),
         );
-        if let Ok((rest, (negated, prop))) = parse_status.parse(lower.as_str()) {
+        if let Ok((rest, (polarity, prop))) = parse_status.parse(lower.as_str()) {
             if rest.trim().is_empty() {
-                let cond = referent_condition(
+                return Some(lower_referent_filter(
                     TargetFilter::Typed(TypedFilter {
                         properties: vec![prop],
                         ..Default::default()
                     }),
+                    polarity,
                     ReferentTense::Past,
                     ObjectScope::Target,
-                    None,
-                );
-                return Some(maybe_negate(cond, negated));
+                ));
             }
         }
     }
 
     // CR 608.2c + CR 205.3a: Article choice must not affect anaphoric subtype gates.
-    let (negated, rest_after_prefix) = if let Ok((rest, _)) = alt((
-        tag::<_, _, OracleError<'_>>("it's not a "),
-        tag("it's not an "),
-    ))
-    .parse(lower.as_str())
-    {
-        (true, Some(rest))
-    } else if let Ok((rest, _)) =
-        alt((tag::<_, _, OracleError<'_>>("it's a "), tag("it's an "))).parse(lower.as_str())
-    {
-        (false, Some(rest))
-    } else if let Ok((rest, _)) = alt((
-        tag::<_, _, OracleError<'_>>("that card is a "),
-        tag("that card is an "),
-    ))
-    .parse(lower.as_str())
-    {
-        (false, Some(rest))
-    } else if let Ok((rest, _)) = alt((
-        tag::<_, _, OracleError<'_>>("it isn't a "),
-        tag("it isn't an "),
-    ))
-    .parse(lower.as_str())
-    {
-        (true, Some(rest))
-    } else {
-        (false, None)
-    };
-
-    if let Some(rest) = rest_after_prefix {
+    if let Ok((rest, (polarity, ReferentTense::Present))) = parse_kind_gate_head(lower.as_str()) {
+        let negated = match polarity {
+            ReferentPolarity::Affirmative => false,
+            ReferentPolarity::Negative => true,
+        };
         let rest = rest.trim_end_matches(" card").trim();
         // CR 608.2c: "permanent" is not a CoreType — gate on it via the existing
         // parse_type_phrase_folding building block + TargetMatchesFilter, keeping this handler
@@ -10137,9 +10176,11 @@ fn try_unrouted_nom_condition_tail(text: &str, ctx: &mut ParseContext) -> Option
                     &mut ctx.clone_player_antecedents(),
                 );
             if !matches!(filter, TargetFilter::Any) && leftover.trim().is_empty() {
-                return Some(maybe_negate(
-                    referent_condition(filter, ReferentTense::Present, ObjectScope::Target, None),
-                    negated,
+                return Some(lower_referent_filter(
+                    filter,
+                    polarity,
+                    ReferentTense::Present,
+                    ObjectScope::Target,
                 ));
             }
         }
@@ -10206,9 +10247,10 @@ fn try_unrouted_nom_condition_tail(text: &str, ctx: &mut ParseContext) -> Option
         // CR 608.2c + CR 205.3a: "it's a [subtype]" (Goblin, Aura, Equipment, ...).
         // The CoreType match above only covers card types; subtypes route through
         // the parse_type_phrase_folding building block + TargetMatchesFilter, exactly like
-        // the "permanent" arm. Subtype disjunctions ("Goblin or Orc") are handled by
-        // parse_type_phrase_folding's Or support; an unparseable remainder leaves non-empty
-        // leftover and falls through to parse_inner_condition.
+        // the "permanent" arm. A subtype disjunction ("Goblin or Orc") parses to an
+        // `Or` filter, taken here when every leg names a subtype; an unparseable
+        // remainder leaves non-empty leftover and falls through to
+        // parse_inner_condition.
         //
         // The `references_subtype` gate is load-bearing: parse_type_phrase_folding also
         // consumes CoreType phrases the explicit `match` above already owns
@@ -10220,27 +10262,22 @@ fn try_unrouted_nom_condition_tail(text: &str, ctx: &mut ParseContext) -> Option
             rest,
             &mut ctx.clone_player_antecedents(),
         );
-        if let TargetFilter::Typed(typed) = &filter {
-            if leftover.trim().is_empty()
-                && typed
-                    .type_filters
-                    .iter()
-                    .any(type_filter_references_subtype)
-            {
-                // CR 608.2h + CR 400.7 + CR 603.2: "it's a Saga spell" in a cast trigger
-                // names the spell the event names, so it binds the event object (read
-                // through the spell's last known information once it has left the stack,
-                // Dathon: a countered copy ceases to exist) rather than the live target.
-                let subject = if names_spell_phrase(rest) {
-                    spell_referent_scope(ctx)
-                } else {
-                    ObjectScope::Target
-                };
-                return Some(maybe_negate(
-                    referent_condition(filter.clone(), ReferentTense::Present, subject, None),
-                    negated,
-                ));
-            }
+        if leftover.trim().is_empty() && target_filter_references_subtype(&filter) {
+            // CR 608.2h + CR 400.7 + CR 603.2: "it's a Saga spell" in a cast trigger
+            // names the spell the event names, so it binds the event object (read
+            // through the spell's last known information once it has left the stack,
+            // Dathon: a countered copy ceases to exist) rather than the live target.
+            let subject = if names_spell_phrase(rest) {
+                spell_referent_scope(ctx)
+            } else {
+                ObjectScope::Target
+            };
+            return Some(lower_referent_filter(
+                filter,
+                polarity,
+                ReferentTense::Present,
+                subject,
+            ));
         }
     }
 
@@ -12056,6 +12093,220 @@ mod tests {
     use crate::types::counter::{CounterMatch, CounterType};
     use crate::types::mana::ManaType;
     use crate::types::player::PlayerCounterKind;
+
+    /// CR 608.2c: one reader for every subject, copula and article of a kind gate.
+    #[test]
+    fn kind_gate_head_reads_every_subject_copula_and_article() {
+        // (copula, negated, past)
+        let copulas = [
+            (" is ", false, false),
+            ("'s ", false, false),
+            (" isn't ", true, false),
+            (" is not ", true, false),
+            ("'s not ", true, false),
+            (" was ", false, true),
+            (" wasn't ", true, true),
+            (" was not ", true, true),
+        ];
+        for subject in ["it", "that card"] {
+            for (copula, negated, past) in copulas {
+                for article in ["a ", "an "] {
+                    let input = format!("{subject}{copula}{article}x");
+                    let (rest, (polarity, tense)) =
+                        parse_kind_gate_head(&input).expect("kind gate head");
+                    assert_eq!(rest, "x", "{input}");
+                    assert_eq!(
+                        matches!(polarity, ReferentPolarity::Negative),
+                        negated,
+                        "{input}"
+                    );
+                    assert_eq!(matches!(tense, ReferentTense::Past), past, "{input}");
+                }
+            }
+        }
+        assert!(parse_kind_gate_head("it's green").is_err());
+        assert!(parse_kind_gate_head("that creature is a ").is_err());
+    }
+
+    /// CR 205.3m: a disjunction of subtypes is one target gate over both legs.
+    #[test]
+    fn subtype_disjunction_gate_reads_both_legs() {
+        let condition = try_nom_condition_as_ability_condition(
+            "it's a Wolf or Werewolf",
+            &mut ParseContext::default(),
+        );
+        let Some(AbilityCondition::TargetMatchesFilter {
+            filter: TargetFilter::Or { filters },
+            ..
+        }) = condition
+        else {
+            panic!("expected an Or target gate, got {condition:?}");
+        };
+        assert_eq!(filters.len(), 2);
+        assert!(filters.iter().all(target_filter_references_subtype));
+    }
+
+    /// CR 205.3m: a disjunction with a card-type leg is not the subtype arm's.
+    #[test]
+    fn mixed_disjunction_is_not_a_subtype_gate() {
+        let mixed = try_nom_condition_as_ability_condition(
+            "it's a creature or Vehicle",
+            &mut ParseContext::default(),
+        );
+        assert!(
+            !matches!(mixed, Some(AbilityCondition::TargetMatchesFilter { .. })),
+            "{mixed:?}"
+        );
+        let single =
+            try_nom_condition_as_ability_condition("it's a Vehicle", &mut ParseContext::default());
+        assert!(
+            matches!(single, Some(AbilityCondition::TargetMatchesFilter { .. })),
+            "{single:?}"
+        );
+    }
+
+    /// CR 105.2: "a green card" tests the color alone; only "a green creature"
+    /// adds the card type.
+    #[test]
+    fn color_gate_noun_adds_only_the_creature_type() {
+        for (text, type_filters) in [
+            ("it's a green card", vec![]),
+            ("it's green", vec![]),
+            ("it's a green creature", vec![TypeFilter::Creature]),
+        ] {
+            let condition = parse_target_color_condition_text(text);
+            let Some(AbilityCondition::TargetMatchesFilter {
+                filter: TargetFilter::Typed(filter),
+                ..
+            }) = condition
+            else {
+                panic!("expected a color gate for {text}, got {condition:?}");
+            };
+            assert_eq!(filter.type_filters, type_filters, "{text}");
+            assert_eq!(
+                filter.properties,
+                vec![FilterProp::HasColor {
+                    color: ManaColor::Green
+                }],
+                "{text}"
+            );
+        }
+    }
+
+    /// CR 400.7j + CR 608.2c: only a present-tense gate on the node's own target
+    /// converts to the entry gate, and a negation moves inside the filter.
+    #[test]
+    fn referent_gate_converts_to_the_entry_gate() {
+        let wolf = TargetFilter::Typed(TypedFilter::default().subtype("Wolf".to_string()));
+        let gate = |polarity, tense| {
+            lower_referent_filter(wolf.clone(), polarity, tense, ObjectScope::Target)
+        };
+        assert_eq!(
+            referent_gate_as_entry_this_way(&gate(
+                ReferentPolarity::Affirmative,
+                ReferentTense::Present
+            )),
+            Some(entered_this_way_gate(wolf.clone()))
+        );
+        assert_eq!(
+            referent_gate_as_entry_this_way(&gate(
+                ReferentPolarity::Negative,
+                ReferentTense::Present
+            )),
+            Some(entered_this_way_gate(TargetFilter::Not {
+                filter: Box::new(wolf.clone())
+            }))
+        );
+        assert_eq!(
+            referent_gate_as_entry_this_way(&gate(
+                ReferentPolarity::Affirmative,
+                ReferentTense::Past
+            )),
+            None
+        );
+        assert_eq!(
+            referent_gate_as_entry_this_way(&lower_referent_filter(
+                TargetFilter::Typed(TypedFilter::default().properties(vec![FilterProp::Cmc {
+                    comparator: Comparator::LE,
+                    value: QuantityExpr::Fixed { value: 3 },
+                }])),
+                ReferentPolarity::Affirmative,
+                ReferentTense::Present,
+                ObjectScope::Target,
+            )),
+            None,
+            "a mana value gate is not a kind gate"
+        );
+        assert_eq!(
+            referent_gate_as_entry_this_way(&AbilityCondition::RevealedHasCardType {
+                card_types: vec![CoreType::Creature],
+                additional_filter: None,
+                subtype_filter: None,
+            }),
+            None
+        );
+    }
+
+    /// The first gate on the ability's sub-ability chain.
+    fn first_chain_gate(head: &AbilityDefinition) -> Option<&AbilityCondition> {
+        std::iter::successors(Some(head), |def| def.sub_ability.as_deref())
+            .find_map(|def| def.condition.as_ref())
+    }
+
+    /// CR 608.2c: gates on an announced target, and the "this way" attach gate,
+    /// keep their referent. Defy Death also moves to the battlefield.
+    #[test]
+    fn announced_target_and_moved_card_gates_keep_their_referent() {
+        for (name, types, text) in [
+            (
+                "Defy Death",
+                "Sorcery",
+                "Return target creature card from your graveyard to the battlefield. If it's an Angel, put two +1/+1 counters on it.",
+            ),
+            (
+                "Rush the Room",
+                "Instant",
+                "Target creature gets +1/+0 and gains first strike until end of turn. If it's a Goblin or Orc, it also gains haste until end of turn.",
+            ),
+            (
+                "Cemetery Recruitment",
+                "Sorcery",
+                "Return target creature card from your graveyard to your hand. If it's a Zombie card, draw a card.",
+            ),
+        ] {
+            let parsed = parse_oracle_text(text, name, &[], &[types.to_string()], &[]);
+            let gate = first_chain_gate(&parsed.abilities[0]);
+            assert!(
+                matches!(
+                    gate,
+                    Some(AbilityCondition::TargetMatchesFilter { use_lki: false, .. })
+                ),
+                "{name}: {gate:?}"
+            );
+        }
+        let parsed = parse_oracle_text(
+            "Flying, haste\nAt the beginning of combat on your turn, you may put an artifact card from your hand onto the battlefield. If it's an Equipment, attach it to The Invincible Iron Man.",
+            "The Invincible Iron Man",
+            &["Flying".to_string(), "Haste".to_string()],
+            &["Artifact".to_string(), "Creature".to_string()],
+            &["Human".to_string(), "Hero".to_string()],
+        );
+        let gate = parsed
+            .triggers
+            .iter()
+            .find_map(|trigger| trigger.execute.as_deref())
+            .and_then(first_chain_gate);
+        assert!(
+            matches!(
+                gate,
+                Some(AbilityCondition::ZoneChangedThisWay {
+                    destination: None,
+                    ..
+                })
+            ),
+            "{gate:?}"
+        );
+    }
 
     /// CR 205.4a: a cost-paid supertype predicate consumes the whole property.
     #[test]
