@@ -396,6 +396,18 @@ describe("prevented damage batches written by the engine", () => {
     }
   });
 
+  it("keeps reciprocal Ballista shots from separate effects in separate steps", () => {
+    const name = "ballistas_in_separate_resolutions";
+    const { cards, responses } = batch(name);
+    expect(responses).toHaveLength(1);
+    const hitsByStep = stepsOf(name)[0]!.map((step) => presented([step], cards).hits)
+      .filter((hits) => hits.length > 0);
+    expect(hitsByStep).toEqual([
+      [["Walking Ballista", "Walking Ballista", 0, [1]]],
+      [["Walking Ballista", "Walking Ballista", 1, []]],
+    ]);
+  });
+
   it("fight_awe_strike: both hits are noncombat", () => {
     const hits = stepsOf("fight_awe_strike")[0]!.flatMap(({ effects }) => effects)
       .filter(({ event }) => event.type === "DamageDealt");

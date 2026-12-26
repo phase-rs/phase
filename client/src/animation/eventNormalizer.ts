@@ -191,23 +191,25 @@ function canGroupDeparture(events: GameEvent[], index: number, reportIndex: numb
 
 /**
  * Finds an existing step that this DamageDealt event is the bidirectional pair of
- * (i.e., source and Object target are swapped), indicating a single attacker↔blocker
- * engagement. The two hits can arrive in either order with other events between.
+ * (i.e., source and Object target are swapped), indicating one exchange.
+ * The two hits can arrive in either order with other events between.
  */
 function findCombatPairMatch(
   effect: StepEffect,
   steps: AnimationStep[],
-  damageStepHits: ReadonlySet<GameEvent>,
+  combatStepHits: ReadonlySet<GameEvent>,
+  noncombatEffectHits: ReadonlySet<GameEvent>,
 ): { step: AnimationStep; previous: StepEffect } | null {
   if (effect.event.type !== "DamageDealt") return null;
   const { source_id, target, is_combat, amount } = effect.event.data;
   if (!("Object" in target)) return null;
+  const hitsInExchange = is_combat ? combatStepHits : noncombatEffectHits;
 
   for (const step of steps) {
     for (const e of step.effects) {
       if (e.event.type !== "DamageDealt") continue;
-      // A fully prevented swing can only pair within its own combat damage step.
-      if (is_combat && e.event.data.is_combat && !damageStepHits.has(e.event)
+      // A synthesized swing only pairs with damage of the same kind, step or effect.
+      if (!hitsInExchange.has(e.event)
         && ((amount === 0 && effect.prevented?.length) || (e.event.data.amount === 0 && e.prevented?.length))) continue;
       const prevTarget = e.event.data.target;
       if (
@@ -1251,7 +1253,8 @@ export function normalizeEvents(
   const skipIndices = meldPresentedZoneChanges(events);
   const announcements = pausedSpellAnnouncements(events, options?.announcementState);
   const targetsIllegalReports: TargetsIllegalReport[] = [];
-  const damageStepHits = new Set<GameEvent>();
+  const combatStepHits = new Set<GameEvent>();
+  const noncombatEffectHits = new Set<GameEvent>();
   /** What a flurry shows as prevented: a report's own amount when the flurry holds all of it, else its shares one by one. */
   const carryPrevented = (step: AnimationStep, indices: Iterable<number>) => {
     const shares = [...indices].flatMap((index) => prevented.get(events[index]) ?? []);
@@ -1268,8 +1271,11 @@ export function normalizeEvents(
 
   for (let index = 0; index < events.length; index++) {
     const event = events[index];
-    if (endsDamage(event, true)) damageStepHits.clear();
-    else if (event.type === "DamageDealt" && event.data.is_combat) damageStepHits.add(event);
+    if (endsDamage(event, true)) combatStepHits.clear();
+    if (endsDamage(event, false)) noncombatEffectHits.clear();
+    if (event.type === "DamageDealt") {
+      (event.data.is_combat ? combatStepHits : noncombatEffectHits).add(event);
+    }
 
     if (skipIndices.has(index)) {
       const replacement = replacementByAggregateIndex.get(index);
@@ -1433,7 +1439,7 @@ export function normalizeEvents(
     // Only one card swings. Put the declared attacker first in the visual pair
     // even when the engine reports the blocker's damage first. Leave the engine
     // stream and the relative order of life readings alone.
-    const pair = findCombatPairMatch(effect, steps, damageStepHits);
+    const pair = findCombatPairMatch(effect, steps, combatStepHits, noncombatEffectHits);
     if (pair) {
       const { previous, step } = pair;
       const attackers = options?.preEventState?.combat?.attackers;

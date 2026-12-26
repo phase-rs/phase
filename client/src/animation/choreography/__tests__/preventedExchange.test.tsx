@@ -53,26 +53,26 @@ interface Outcome {
 interface Layer {
   handle: CardVfxLayerHandle;
   specs: CardVfxSpec[];
-  atImpact: () => void;
+  fireImpacts: () => number;
 }
 
-/** An accepting layer: it draws its blows at the impact, not when they are offered. */
+/** Record each offer as it arrives and let the test trigger the layer's contact. */
 function acceptingLayer(): Layer {
   const specs: CardVfxSpec[] = [];
-  let pending: CardVfxSpec[] = [];
+  const impacts: (() => void)[] = [];
   const handle: CardVfxLayerHandle = {
     present(spec, _classic, onImpact) {
-      if (spec.kind === "blow") pending.push(spec);
-      else specs.push(spec);
-      onImpact?.();
+      specs.push(spec);
+      if (onImpact) impacts.push(onImpact);
     },
   };
   return {
     handle,
     specs,
-    atImpact: () => {
-      specs.push(...pending);
-      pending = [];
+    fireImpacts: () => {
+      const callbacks = impacts.splice(0);
+      for (const callback of callbacks) callback();
+      return callbacks.length;
     },
   };
 }
@@ -151,6 +151,7 @@ function classicFor(
 interface StepResult {
   before: Outcome;
   after: Outcome;
+  layerImpacts: number;
 }
 
 function runStep(
@@ -217,8 +218,8 @@ function runStep(
         for (const callback of shared.scheduled.splice(0)) callback();
       }
     }
-    layer?.atImpact();
-    return { before, after: outcome() };
+    const layerImpacts = layer?.fireImpacts() ?? 0;
+    return { before, after: outcome(), layerImpacts };
   } finally {
     for (const element of mount.elements.values()) element.remove();
     usePreventionCues.setState({ cues: [] });
@@ -282,7 +283,8 @@ describe("an exchange whose lead was prevented in full", () => {
         const [step] = exchangeSteps(name, response);
         const { before, after } = runStep(name, step!, mode);
 
-        expect(before).toMatchObject({ shields: [], bursts: [], numbers: [] });
+        // The New layer gets ordinary combat blows with their impact delay up front.
+        expect(before).toMatchObject({ shields: [], bursts: mode === "accept" ? bursts : [], numbers: [] });
         expect(after.shields).toEqual(shields);
         expect(after.bursts).toEqual(bursts);
         expect(after.numbers).toEqual(numbers);
@@ -322,6 +324,35 @@ describe("an exchange whose lead was prevented in full", () => {
     expect(after.numbers).toEqual(["landDamageHit:2:false"]);
   });
 
+  it.each(MODES)("plays Ballista's stopped shot before the separate combat exchange (%s)", (mode) => {
+    const name = "ballista_shot_then_combat";
+    const { cards, responses } = batch(name);
+    expect(responses).toHaveLength(1);
+    const ballista = Number(Object.keys(cards).find((id) => cards[id] === "Walking Ballista"));
+    const pre = stateFor(cards, responses[0]!.combat);
+    useGameStore.setState({ gameState: { ...pre, stack: [buildStackEntry({ source_id: ballista })] } });
+
+    const steps = exchangeSteps(name);
+    expect(steps).toHaveLength(2);
+    const [shot, combat] = steps;
+    const hitsOf = (step: AnimationStep) => step.effects.flatMap(({ event }) =>
+      event.type === "DamageDealt" ? [[event.data.is_combat, event.data.amount]] : []);
+    expect(hitsOf(shot!)).toEqual([[false, 0]]);
+    expect(hitsOf(combat!)).toEqual([[true, 3], [true, 3]]);
+
+    const shotPlayed = runStep(name, shot!, mode);
+    expect(shotPlayed.before).toMatchObject({ shields: [], bursts: [], numbers: [] });
+    expect(shotPlayed.after).toMatchObject({ shields: [["Hill Giant", 1]], bursts: [], numbers: [] });
+
+    const combatPlayed = runStep(name, combat!, mode);
+    expect(combatPlayed.before).toMatchObject({ shields: [], numbers: [] });
+    expect(combatPlayed.after).toMatchObject({
+      shields: [],
+      bursts: [["Hill Giant", "Walking Ballista", 3]],
+      numbers: ["landDamageHit:3:false", "float:-3:#ef4444"],
+    });
+  });
+
   it("shows the Bears' burst when Kogla, whose own trigger started the fight, leads it for nothing", () => {
     const { cards } = batch("kogla_awe_strike");
     const kogla = Number(Object.keys(cards).find((key) => cards[key] === "Kogla, the Titan Ape"));
@@ -329,9 +360,10 @@ describe("an exchange whose lead was prevented in full", () => {
     // Kogla's trigger is resolving: as its source, Kogla is the half the card effects strike with.
     useGameStore.setState({ gameState: { ...pre, stack: [buildStackEntry({ source_id: kogla })] } });
     const [step] = exchangeSteps("kogla_awe_strike");
-    const { before, after } = runStep("kogla_awe_strike", step!, "accept");
+    const { before, after, layerImpacts } = runStep("kogla_awe_strike", step!, "accept");
 
-    expect(before).toMatchObject({ bursts: [], numbers: ["landDamageHit:2:false"] });
+    expect(before).toMatchObject({ shields: [], bursts: [], numbers: [] });
+    expect(layerImpacts).toBe(1);
     expect(after.shields).toEqual([["Grizzly Bears", 7]]);
     expect(after.bursts).toEqual([["Grizzly Bears", "Kogla, the Titan Ape", 2]]);
     expect(after.numbers).toEqual(["landDamageHit:2:false"]);

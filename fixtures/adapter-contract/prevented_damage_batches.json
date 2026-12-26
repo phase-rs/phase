@@ -2700,6 +2700,845 @@
     ],
     "viewer": 1
   },
+  "ballista_shot_then_combat": {
+    "cards": {
+      "1": "Hill Giant",
+      "2": "Walking Ballista",
+      "3": "Awe Strike",
+      "4": "Plains"
+    },
+    "responses": [
+      {
+        "combat": {
+          "attacked_defenders_this_combat": {
+            "0": [
+              1
+            ]
+          },
+          "attacked_permanent_kinds": {},
+          "attacked_permanents": {},
+          "attackers": [
+            {
+              "attack_target": {
+                "data": 1,
+                "type": "Player"
+              },
+              "band_id": null,
+              "blocked": true,
+              "defending_player": 1,
+              "object_id": 1
+            }
+          ],
+          "attacking_incarnations_this_combat": [
+            {
+              "incarnation": 1,
+              "object_id": 1
+            }
+          ],
+          "blocker_assignments": {
+            "1": [
+              2
+            ]
+          },
+          "blocker_to_attacker": {
+            "2": [
+              1
+            ]
+          },
+          "blockers_declared_by": [
+            1
+          ],
+          "chosen_block_pairs": null,
+          "creature_attacked_defenders_this_combat": {
+            "1": [
+              1
+            ]
+          },
+          "creature_blocked_attackers_this_combat": [
+            {
+              "attacker": {
+                "incarnation": 1,
+                "object_id": 1
+              },
+              "blocker": {
+                "incarnation": 1,
+                "object_id": 2
+              }
+            }
+          ],
+          "damage_assignments": {},
+          "damage_step_index": null,
+          "declared_block_pairs": [
+            [
+              2,
+              1
+            ]
+          ],
+          "first_strike_done": false,
+          "first_strike_participants": null,
+          "pending_blocker_declaration_events": [],
+          "pending_damage": [],
+          "regular_damage_done": false,
+          "removed_attacker_defenders": [],
+          "removed_attackers_this_combat": []
+        },
+        "events": [
+          {
+            "data": {
+              "player_id": 0
+            },
+            "type": "PriorityPassed"
+          },
+          {
+            "data": {
+              "amount": 1,
+              "hits": [
+                {
+                  "amount": 1,
+                  "ended": 1,
+                  "kind": "Noncombat",
+                  "source_id": 2
+                }
+              ],
+              "is_combat": false,
+              "source_id": 2,
+              "target": {
+                "Object": 1
+              }
+            },
+            "type": "DamagePrevented"
+          },
+          {
+            "data": {
+              "event_type": "DamageDone",
+              "source_id": 0
+            },
+            "type": "ReplacementApplied"
+          },
+          {
+            "data": {
+              "amount": 1,
+              "new_total": {
+                "projection": {
+                  "bar": {
+                    "filled": 20,
+                    "layer": 1,
+                    "layer_filled": 1,
+                    "starting": 20,
+                    "surplus": 1
+                  },
+                  "tier": "High"
+                },
+                "total": 21
+              },
+              "player_id": 1
+            },
+            "type": "LifeChanged"
+          },
+          {
+            "data": {
+              "kind": "GainLife",
+              "source_id": 3
+            },
+            "type": "EffectResolved"
+          },
+          {
+            "data": {
+              "kind": "DealDamage",
+              "source_id": 2
+            },
+            "type": "EffectResolved"
+          },
+          {
+            "data": {
+              "object_id": 5,
+              "outcome": "Resolved"
+            },
+            "type": "StackResolved"
+          },
+          {
+            "data": {
+              "player_id": 1
+            },
+            "type": "PriorityPassed"
+          },
+          {
+            "data": {
+              "phase": "CombatDamage"
+            },
+            "type": "PhaseChanged"
+          },
+          {
+            "data": {
+              "amount": 3,
+              "excess": 0,
+              "is_combat": true,
+              "source_id": 2,
+              "source_incarnation": 1,
+              "target": {
+                "Object": 1
+              },
+              "target_incarnation": 1
+            },
+            "type": "DamageDealt"
+          },
+          {
+            "data": {
+              "amount": 3,
+              "excess": 0,
+              "is_combat": true,
+              "source_id": 1,
+              "source_incarnation": 1,
+              "target": {
+                "Object": 2
+              },
+              "target_incarnation": 1
+            },
+            "type": "DamageDealt"
+          },
+          {
+            "data": {
+              "from": "Battlefield",
+              "object_id": 1,
+              "record": {
+                "arrival": {
+                  "controller": 0,
+                  "owner": 0
+                },
+                "attached_to": null,
+                "attachments": [],
+                "base_power": 3,
+                "base_toughness": 3,
+                "block_pairs": [
+                  {
+                    "attacker": {
+                      "incarnation": 1,
+                      "object_id": 1
+                    },
+                    "blocker": {
+                      "incarnation": 1,
+                      "object_id": 2
+                    }
+                  }
+                ],
+                "cast_from_zone": null,
+                "co_departed": [
+                  2
+                ],
+                "colors": [
+                  "Red"
+                ],
+                "combat_status": {
+                  "attack_target": {
+                    "data": 1,
+                    "type": "Player"
+                  },
+                  "attack_target_identity": null,
+                  "attacking": true,
+                  "attacking_alone": true,
+                  "blocked": true,
+                  "blocking": false,
+                  "blocking_alone": false,
+                  "defending_player": 1
+                },
+                "controller": 0,
+                "core_types": [
+                  "Creature"
+                ],
+                "departed_face_down": false,
+                "entered_incarnation": null,
+                "from_zone": "Battlefield",
+                "is_suspected": false,
+                "is_token": false,
+                "keywords": [],
+                "linked_exile_snapshot": [],
+                "mana_value": 4,
+                "name": "Hill Giant",
+                "object_id": 1,
+                "owner": 0,
+                "played_from_zone": null,
+                "power": 3,
+                "recorded_turn_number": 2,
+                "subtypes": [
+                  "Giant"
+                ],
+                "supertypes": [],
+                "to_zone": "Graveyard",
+                "toughness": 3,
+                "trigger_source_context": {
+                  "card_id": 1,
+                  "combat_status": {
+                    "attack_target": {
+                      "data": 1,
+                      "type": "Player"
+                    },
+                    "attack_target_identity": null,
+                    "attacking": true,
+                    "attacking_alone": true,
+                    "blocked": true,
+                    "blocking": false,
+                    "blocking_alone": false,
+                    "defending_player": 1
+                  },
+                  "entered_battlefield_turn": 1,
+                  "entered_via_ability_source": 1,
+                  "face_down": false,
+                  "identity": {
+                    "expected_zone": "Battlefield",
+                    "reference": {
+                      "incarnation": 1,
+                      "object_id": 1
+                    }
+                  },
+                  "is_renowned": false,
+                  "is_saddled": false,
+                  "is_token": false,
+                  "lki": {
+                    "attachments": [],
+                    "base_power": 3,
+                    "base_toughness": 3,
+                    "card_types": [
+                      "Creature"
+                    ],
+                    "chosen_attributes": [],
+                    "colors": [
+                      "Red"
+                    ],
+                    "controller": 0,
+                    "counters": {},
+                    "intensity": 0,
+                    "is_suspected": false,
+                    "keywords": [],
+                    "mana_value": 4,
+                    "name": "Hill Giant",
+                    "owner": 0,
+                    "power": 3,
+                    "subtypes": [
+                      "Giant"
+                    ],
+                    "supertypes": [],
+                    "tapped": true,
+                    "toughness": 3,
+                    "was_prepared": false
+                  },
+                  "mana_cost": {
+                    "generic": 3,
+                    "shards": [
+                      "Red"
+                    ],
+                    "type": "Cost"
+                  },
+                  "mana_spent_to_cast": false,
+                  "phase_status": {
+                    "status": "PhasedIn"
+                  },
+                  "printed_ref": {
+                    "face_name": "Hill Giant",
+                    "oracle_id": "342199e0-15b6-4824-83da-25caef2592b3"
+                  },
+                  "timestamp": 1,
+                  "transformed": false
+                },
+                "turn_zone_change_index": 5,
+                "was_prepared": false
+              },
+              "to": "Graveyard"
+            },
+            "type": "ZoneChanged"
+          },
+          {
+            "data": {
+              "incarnation": 1,
+              "object_id": 1,
+              "source_id": null
+            },
+            "type": "CreatureDestroyed"
+          },
+          {
+            "data": {
+              "from": "Battlefield",
+              "object_id": 2,
+              "record": {
+                "arrival": {
+                  "controller": 1,
+                  "owner": 1
+                },
+                "attached_to": null,
+                "attachments": [],
+                "base_power": 0,
+                "base_toughness": 0,
+                "cast_from_zone": null,
+                "co_departed": [
+                  1
+                ],
+                "colors": [],
+                "combat_status": {
+                  "attack_target": null,
+                  "attack_target_identity": null,
+                  "attacking": false,
+                  "attacking_alone": false,
+                  "blocked": false,
+                  "blocking": true,
+                  "blocking_alone": true,
+                  "defending_player": null
+                },
+                "controller": 1,
+                "core_types": [
+                  "Artifact",
+                  "Creature"
+                ],
+                "departed_face_down": false,
+                "entered_incarnation": null,
+                "from_zone": "Battlefield",
+                "is_suspected": false,
+                "is_token": false,
+                "keywords": [],
+                "linked_exile_snapshot": [],
+                "mana_value": 0,
+                "name": "Walking Ballista",
+                "object_id": 2,
+                "owner": 1,
+                "played_from_zone": null,
+                "power": 3,
+                "recorded_turn_number": 2,
+                "subtypes": [
+                  "Construct"
+                ],
+                "supertypes": [],
+                "to_zone": "Graveyard",
+                "toughness": 3,
+                "trigger_source_context": {
+                  "card_id": 2,
+                  "combat_status": {
+                    "attack_target": null,
+                    "attack_target_identity": null,
+                    "attacking": false,
+                    "attacking_alone": false,
+                    "blocked": false,
+                    "blocking": true,
+                    "blocking_alone": true,
+                    "defending_player": null
+                  },
+                  "entered_battlefield_turn": 1,
+                  "entered_via_ability_source": 2,
+                  "face_down": false,
+                  "identity": {
+                    "expected_zone": "Battlefield",
+                    "reference": {
+                      "incarnation": 1,
+                      "object_id": 2
+                    }
+                  },
+                  "is_renowned": false,
+                  "is_saddled": false,
+                  "is_token": false,
+                  "lki": {
+                    "attachments": [],
+                    "base_power": 0,
+                    "base_toughness": 0,
+                    "card_types": [
+                      "Artifact",
+                      "Creature"
+                    ],
+                    "chosen_attributes": [],
+                    "colors": [],
+                    "controller": 1,
+                    "counters": {
+                      "P1P1": 3
+                    },
+                    "intensity": 0,
+                    "is_suspected": false,
+                    "keywords": [],
+                    "mana_value": 0,
+                    "name": "Walking Ballista",
+                    "owner": 1,
+                    "power": 3,
+                    "subtypes": [
+                      "Construct"
+                    ],
+                    "supertypes": [],
+                    "tapped": false,
+                    "toughness": 3,
+                    "was_prepared": false
+                  },
+                  "mana_cost": {
+                    "generic": 0,
+                    "shards": [
+                      "X",
+                      "X"
+                    ],
+                    "type": "Cost"
+                  },
+                  "mana_spent_to_cast": false,
+                  "phase_status": {
+                    "status": "PhasedIn"
+                  },
+                  "printed_ref": {
+                    "face_name": "Walking Ballista",
+                    "oracle_id": "4b515bb0-f275-4400-8032-3173b799ab40"
+                  },
+                  "timestamp": 2,
+                  "transformed": false
+                },
+                "turn_zone_change_index": 6,
+                "was_prepared": false
+              },
+              "to": "Graveyard"
+            },
+            "type": "ZoneChanged"
+          },
+          {
+            "data": {
+              "incarnation": 1,
+              "object_id": 2,
+              "source_id": null
+            },
+            "type": "CreatureDestroyed"
+          },
+          {
+            "data": {
+              "player_id": 1
+            },
+            "type": "PriorityPassed"
+          },
+          {
+            "data": {
+              "phase": "EndCombat"
+            },
+            "type": "PhaseChanged"
+          },
+          {
+            "data": {
+              "player_id": 1
+            },
+            "type": "PriorityPassed"
+          },
+          {
+            "data": {
+              "phase": "PostCombatMain"
+            },
+            "type": "PhaseChanged"
+          },
+          {
+            "data": {
+              "player_id": 1
+            },
+            "type": "PriorityPassed"
+          },
+          {
+            "data": {
+              "phase": "End"
+            },
+            "type": "PhaseChanged"
+          },
+          {
+            "data": {
+              "player_id": 1
+            },
+            "type": "PriorityPassed"
+          },
+          {
+            "data": {
+              "phase": "Cleanup"
+            },
+            "type": "PhaseChanged"
+          },
+          {
+            "data": {
+              "player_id": 1,
+              "turn_number": 3
+            },
+            "type": "TurnStarted"
+          },
+          {
+            "data": {
+              "phase": "Untap"
+            },
+            "type": "PhaseChanged"
+          },
+          {
+            "data": {
+              "object_id": 4
+            },
+            "type": "PermanentUntapped"
+          },
+          {
+            "data": {
+              "phase": "Upkeep"
+            },
+            "type": "PhaseChanged"
+          }
+        ]
+      }
+    ],
+    "viewer": 1
+  },
+  "ballistas_in_separate_resolutions": {
+    "cards": {
+      "1": "Walking Ballista",
+      "2": "Walking Ballista",
+      "3": "Awe Strike"
+    },
+    "responses": [
+      {
+        "combat": null,
+        "events": [
+          {
+            "data": {
+              "player_id": 0
+            },
+            "type": "PriorityPassed"
+          },
+          {
+            "data": {
+              "amount": 1,
+              "hits": [
+                {
+                  "amount": 1,
+                  "ended": 1,
+                  "kind": "Noncombat",
+                  "source_id": 2
+                }
+              ],
+              "is_combat": false,
+              "source_id": 2,
+              "target": {
+                "Object": 1
+              }
+            },
+            "type": "DamagePrevented"
+          },
+          {
+            "data": {
+              "event_type": "DamageDone",
+              "source_id": 0
+            },
+            "type": "ReplacementApplied"
+          },
+          {
+            "data": {
+              "amount": 1,
+              "new_total": {
+                "projection": {
+                  "bar": {
+                    "filled": 20,
+                    "layer": 1,
+                    "layer_filled": 1,
+                    "starting": 20,
+                    "surplus": 1
+                  },
+                  "tier": "High"
+                },
+                "total": 21
+              },
+              "player_id": 1
+            },
+            "type": "LifeChanged"
+          },
+          {
+            "data": {
+              "kind": "GainLife",
+              "source_id": 3
+            },
+            "type": "EffectResolved"
+          },
+          {
+            "data": {
+              "kind": "DealDamage",
+              "source_id": 2
+            },
+            "type": "EffectResolved"
+          },
+          {
+            "data": {
+              "object_id": 5,
+              "outcome": "Resolved"
+            },
+            "type": "StackResolved"
+          },
+          {
+            "data": {
+              "player_id": 1
+            },
+            "type": "PriorityPassed"
+          },
+          {
+            "data": {
+              "amount": 1,
+              "excess": 0,
+              "is_combat": false,
+              "source_id": 1,
+              "source_incarnation": 1,
+              "target": {
+                "Object": 2
+              },
+              "target_incarnation": 1
+            },
+            "type": "DamageDealt"
+          },
+          {
+            "data": {
+              "kind": "DealDamage",
+              "source_id": 1
+            },
+            "type": "EffectResolved"
+          },
+          {
+            "data": {
+              "object_id": 4,
+              "outcome": "Resolved"
+            },
+            "type": "StackResolved"
+          },
+          {
+            "data": {
+              "player_id": 1
+            },
+            "type": "PriorityPassed"
+          },
+          {
+            "data": {
+              "color": "Red",
+              "player_id": 0,
+              "source_id": 0
+            },
+            "type": "ManaPoolEmptied"
+          },
+          {
+            "data": {
+              "color": "Green",
+              "player_id": 0,
+              "source_id": 0
+            },
+            "type": "ManaPoolEmptied"
+          },
+          {
+            "data": {
+              "color": "Green",
+              "player_id": 0,
+              "source_id": 0
+            },
+            "type": "ManaPoolEmptied"
+          },
+          {
+            "data": {
+              "color": "Green",
+              "player_id": 0,
+              "source_id": 0
+            },
+            "type": "ManaPoolEmptied"
+          },
+          {
+            "data": {
+              "color": "White",
+              "player_id": 0,
+              "source_id": 0
+            },
+            "type": "ManaPoolEmptied"
+          },
+          {
+            "data": {
+              "color": "White",
+              "player_id": 0,
+              "source_id": 0
+            },
+            "type": "ManaPoolEmptied"
+          },
+          {
+            "data": {
+              "color": "White",
+              "player_id": 0,
+              "source_id": 0
+            },
+            "type": "ManaPoolEmptied"
+          },
+          {
+            "data": {
+              "color": "White",
+              "player_id": 0,
+              "source_id": 0
+            },
+            "type": "ManaPoolEmptied"
+          },
+          {
+            "data": {
+              "color": "Green",
+              "player_id": 1,
+              "source_id": 0
+            },
+            "type": "ManaPoolEmptied"
+          },
+          {
+            "data": {
+              "color": "Green",
+              "player_id": 1,
+              "source_id": 0
+            },
+            "type": "ManaPoolEmptied"
+          },
+          {
+            "data": {
+              "color": "Green",
+              "player_id": 1,
+              "source_id": 0
+            },
+            "type": "ManaPoolEmptied"
+          },
+          {
+            "data": {
+              "color": "White",
+              "player_id": 1,
+              "source_id": 0
+            },
+            "type": "ManaPoolEmptied"
+          },
+          {
+            "data": {
+              "color": "White",
+              "player_id": 1,
+              "source_id": 0
+            },
+            "type": "ManaPoolEmptied"
+          },
+          {
+            "data": {
+              "color": "White",
+              "player_id": 1,
+              "source_id": 0
+            },
+            "type": "ManaPoolEmptied"
+          },
+          {
+            "data": {
+              "color": "Red",
+              "player_id": 1,
+              "source_id": 0
+            },
+            "type": "ManaPoolEmptied"
+          },
+          {
+            "data": {
+              "phase": "BeginCombat"
+            },
+            "type": "PhaseChanged"
+          },
+          {
+            "data": {
+              "player_id": 1
+            },
+            "type": "PriorityPassed"
+          },
+          {
+            "data": {
+              "phase": "DeclareAttackers"
+            },
+            "type": "PhaseChanged"
+          }
+        ]
+      }
+    ],
+    "viewer": 1
+  },
   "bears_armors": {
     "cards": {
       "1": "Grizzly Bears",

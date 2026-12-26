@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 use engine::game::combat::AttackTarget;
 use engine::game::effects::attach::attach_to;
+use engine::game::engine::select_priority_passing_mode;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::{filter_events_for_viewer, filter_state_for_viewer};
@@ -15,8 +16,8 @@ use engine::types::counter::CounterType;
 use engine::types::display_only::rules_projection;
 use engine::types::events::{GameEvent, PreventedHit};
 use engine::types::game_state::{
-    CastPaymentMode, CombatDamageAssignmentMode, DamageKind, ReplacementCandidateSummary,
-    WaitingFor,
+    CastPaymentMode, CombatDamageAssignmentMode, DamageKind, PriorityPassingMode,
+    ReplacementCandidateSummary, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
@@ -693,13 +694,13 @@ impl Board {
             .map(|card| card.1)
     }
 
-    /// P1 casts the first card of `name` in P0's main phase, at `target` if it has one.
+    /// P0 passes, then P1 casts and resolves the first card of `name`.
     fn p1_casts(&mut self, name: &str, target: Option<TargetRef>) {
         let spell = self.id(name);
         self.p1_casts_card(spell, target);
     }
 
-    /// P1 casts `spell` in P0's main phase, at `target` if it has one.
+    /// P0 passes, then P1 casts and resolves `spell`, at `target` if it has one.
     fn p1_casts_card(&mut self, spell: ObjectId, target: Option<TargetRef>) {
         self.runner
             .act(GameAction::PassPriority)
@@ -727,8 +728,13 @@ impl Board {
         }
     }
 
-    /// P0 activates `source`'s `ability_index` at `target`, recording the responses.
-    fn p0_activates(&mut self, source: ObjectId, ability_index: usize, target: PlayerId) {
+    /// Put Walking Ballista's damage ability on the stack without passing priority.
+    fn queue_ballista_shot(&mut self, source: ObjectId, target: TargetRef) {
+        let ability_index = self.runner.state().objects[&source]
+            .abilities
+            .iter()
+            .position(|ability| matches!(ability.cost, Some(AbilityCost::RemoveCounter { .. })))
+            .expect("the ability that removes a +1/+1 counter");
         respond(
             &mut self.runner,
             GameAction::ActivateAbility {
@@ -740,13 +746,23 @@ impl Board {
         respond(
             &mut self.runner,
             GameAction::ChooseTarget {
-                target: Some(TargetRef::Player(target)),
+                target: Some(target),
             },
         );
-        for _ in 0..2 {
-            let response = respond(&mut self.runner, GameAction::PassPriority);
-            self.responses.push(response);
+    }
+
+    /// Publish the response produced by an explicit pass with both seats on standing Auto Pass.
+    fn pass_with_standing_auto_pass(&mut self) {
+        for player in [P0, P1] {
+            select_priority_passing_mode(
+                self.runner.state_mut(),
+                player,
+                PriorityPassingMode::AutoPass,
+            )
+            .expect("the player enables standing Auto Pass");
         }
+        let response = respond(&mut self.runner, GameAction::PassPriority);
+        self.responses.push(response);
     }
 
     fn fight(
@@ -2405,13 +2421,13 @@ fn ballista_awe_strike() -> Board {
     );
     let ballista = board.id("Walking Ballista");
     board.p1_casts("Awe Strike", Some(TargetRef::Object(ballista)));
-    let shoot = board.runner.state().objects[&ballista]
-        .abilities
-        .iter()
-        .position(|ability| matches!(ability.cost, Some(AbilityCost::RemoveCounter { .. })))
-        .expect("the ability that removes a +1/+1 counter");
-    board.p0_activates(ballista, shoot, P1);
-    board.p0_activates(ballista, shoot, P1);
+    for _ in 0..2 {
+        board.queue_ballista_shot(ballista, TargetRef::Player(P1));
+        for _ in 0..2 {
+            let response = respond(&mut board.runner, GameAction::PassPriority);
+            board.responses.push(response);
+        }
+    }
     board
 }
 
@@ -2436,6 +2452,161 @@ fn awe_strike_ends_only_the_first_of_a_ballistas_activations() {
         ]
     );
     assert_eq!(board.runner.life(P1), 20);
+}
+
+/// A blocked Giant takes a stopped shot and then exchanges combat damage with Ballista.
+fn ballista_shot_then_combat() -> Board {
+    let mut board = Board::build(
+        GameScenario::new(),
+        2,
+        &[
+            (P0, "Hill Giant", Zone::Battlefield),
+            (P1, "Walking Ballista", Zone::Battlefield),
+            (P1, "Awe Strike", Zone::Hand),
+            (P1, "Plains", Zone::Battlefield),
+        ],
+        |scenario, cards| {
+            // The permanent has entered with X = 4 before this combat.
+            scenario.with_counter(cards[1].1, CounterType::Plus1Plus1, 4);
+        },
+    );
+    let giant = board.id("Hill Giant");
+    let ballista = board.id("Walking Ballista");
+    board.runner.advance_to_combat();
+    respond(
+        &mut board.runner,
+        GameAction::DeclareAttackers {
+            attacks: vec![(giant, AttackTarget::Player(P1))],
+            bands: vec![],
+        },
+    );
+    board.runner.pass_both_players();
+    respond(
+        &mut board.runner,
+        GameAction::DeclareBlockers {
+            assignments: vec![(ballista, giant)],
+        },
+    );
+    board.p1_casts("Awe Strike", Some(TargetRef::Object(ballista)));
+    respond(&mut board.runner, GameAction::PassPriority);
+    board.queue_ballista_shot(ballista, TargetRef::Object(giant));
+    assert_eq!(board.runner.state().stack.len(), 1);
+    board.pass_with_standing_auto_pass();
+    board
+}
+
+#[test]
+fn stopped_ballista_shot_and_combat_are_published_together() {
+    let board = ballista_shot_then_combat();
+    let giant = board.id("Hill Giant");
+    let ballista = board.id("Walking Ballista");
+    let responses: Vec<_> = board.hits().collect();
+    assert_eq!(responses.len(), 1);
+    let events = &responses[0].seen;
+    assert_eq!(
+        prevented(events),
+        vec![(
+            TargetRef::Object(giant),
+            1,
+            vec![ended(ballista, 1, NONCOMBAT)],
+            Some(false)
+        )]
+    );
+    let damage_reports: Vec<_> = events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                GameEvent::DamagePrevented { .. } | GameEvent::DamageDealt { .. }
+            )
+        })
+        .collect();
+    assert!(matches!(
+        damage_reports.as_slice(),
+        [
+            GameEvent::DamagePrevented { .. },
+            GameEvent::DamageDealt {
+                is_combat: true,
+                ..
+            },
+            GameEvent::DamageDealt {
+                is_combat: true,
+                ..
+            },
+        ]
+    ));
+    let mut hits = dealt(events);
+    hits.sort_by_key(|(source, _, _)| *source);
+    assert_eq!(
+        hits,
+        vec![
+            (giant, TargetRef::Object(ballista), 3),
+            (ballista, TargetRef::Object(giant), 3),
+        ]
+    );
+}
+
+/// Two Ballistas shoot at each other; the shot on top is stopped.
+fn ballistas_in_separate_resolutions() -> Board {
+    let mut board = Board::build(
+        GameScenario::new(),
+        2,
+        &[
+            (P0, "Walking Ballista", Zone::Battlefield),
+            (P1, "Walking Ballista", Zone::Battlefield),
+            (P1, "Awe Strike", Zone::Hand),
+        ],
+        |scenario, cards| {
+            for &(_, ballista) in &cards[..2] {
+                scenario.with_counter(ballista, CounterType::Plus1Plus1, 3);
+            }
+        },
+    );
+    let p0_ballista = board.id("Walking Ballista");
+    let p1_ballista = board.ids("Walking Ballista").nth(1).unwrap();
+    board.p1_casts("Awe Strike", Some(TargetRef::Object(p1_ballista)));
+    board.queue_ballista_shot(p0_ballista, TargetRef::Object(p1_ballista));
+    respond(&mut board.runner, GameAction::PassPriority);
+    board.queue_ballista_shot(p1_ballista, TargetRef::Object(p0_ballista));
+    assert_eq!(board.runner.state().stack.len(), 2);
+    board.pass_with_standing_auto_pass();
+    board
+}
+
+#[test]
+fn separate_ballista_activations_report_reciprocal_hits_in_one_response() {
+    let board = ballistas_in_separate_resolutions();
+    let p0_ballista = board.id("Walking Ballista");
+    let p1_ballista = board.ids("Walking Ballista").nth(1).unwrap();
+    let responses: Vec<_> = board.hits().collect();
+    assert_eq!(responses.len(), 1);
+    let events = &responses[0].seen;
+    assert_eq!(
+        prevented(events),
+        vec![(
+            TargetRef::Object(p0_ballista),
+            1,
+            vec![ended(p1_ballista, 1, NONCOMBAT)],
+            Some(false)
+        )]
+    );
+    assert_eq!(
+        dealt(events),
+        vec![(p0_ballista, TargetRef::Object(p1_ballista), 1)]
+    );
+    let types: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::DamagePrevented { .. } => Some("prevented"),
+            GameEvent::EffectResolved { .. } => Some("resolved"),
+            GameEvent::DamageDealt {
+                is_combat: false, ..
+            } => Some("dealt"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(types.first(), Some(&"prevented"));
+    assert!(types.windows(2).any(|pair| pair == ["resolved", "dealt"]));
 }
 
 /// Prey Upon under Awe Strike: Hill Giant's damage in the fight is prevented, Grizzly
@@ -2567,6 +2738,8 @@ fn prevented_damage_batches_match_the_adapter_fixture() {
         "jace_contested": jace_contested().wire(),
         "three_players": three_players().wire(),
         "ballista_awe_strike": ballista_awe_strike().wire(),
+        "ballista_shot_then_combat": ballista_shot_then_combat().wire(),
+        "ballistas_in_separate_resolutions": ballistas_in_separate_resolutions().wire(),
         "fight_awe_strike": fight_awe_strike().wire(),
         "kogla_awe_strike": kogla_awe_strike().wire(),
     });
