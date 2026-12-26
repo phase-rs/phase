@@ -11,9 +11,9 @@
 //! can't block this creature" also reaches creatures that enter later
 //! (CR 611.2c).
 //!
-//! Every refused block is paired with a legal one: another attacker in the same
-//! state, or the same block before or after the restriction applies. Each
-//! declaration runs on a clone, because a successful one advances the step.
+//! Every block the restriction refuses is paired with a legal block of another
+//! attacker in the same state, which a plain "can't block" would also refuse.
+//! Each declaration runs on a clone, because a successful one advances the step.
 
 use engine::game::combat::{can_block_pair, AttackTarget};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -75,8 +75,12 @@ fn bears(scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
 }
 
 fn spin_engine(scenario: &mut GameScenario) -> ObjectId {
+    spin_engine_of(scenario, P0)
+}
+
+fn spin_engine_of(scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
     scenario
-        .add_creature_from_oracle(P0, "Spin Engine", 3, 1, SPIN_ENGINE)
+        .add_creature_from_oracle(player, "Spin Engine", 3, 1, SPIN_ENGINE)
         .as_artifact_creature()
         .with_subtypes(vec!["Construct"])
         .id()
@@ -634,7 +638,7 @@ fn a_blinked_target_may_block_spin_engine() {
     let mut runner = scenario.build();
 
     activate_at(&mut runner, spin, 0, target);
-    assert!(!can_block_pair(runner.state(), target, spin));
+    assert_pair_barred_from_only(&runner, target, spin, other_attacker);
     pass_priority_to(&mut runner, P1);
     blink(&mut runner, cloudshift, target);
 
@@ -691,10 +695,7 @@ fn activating_after_a_legal_block_does_not_undo_it() {
         .expect("the block is legal");
 
     activate_at(&mut combat, spin, 0, target);
-    assert!(
-        !can_block_pair(combat.state(), target, spin),
-        "the restriction is in force"
-    );
+    assert_pair_barred_from_only(&combat, target, spin, other_attacker);
     let blockers = &combat
         .state()
         .combat
@@ -721,16 +722,22 @@ fn dress_down(scenario: &mut GameScenario) -> ObjectId {
         .id()
 }
 
-fn resolve_dress_down(runner: &mut GameRunner, dress_down: ObjectId, creature: ObjectId) {
-    assert!(!runner.state().objects[&creature].abilities.is_empty());
+/// Resolve Dress Down and check that each of `creatures` had an ability to lose
+/// and lost it.
+fn resolve_dress_down(runner: &mut GameRunner, dress_down: ObjectId, creatures: &[ObjectId]) {
+    for creature in creatures {
+        assert!(!runner.state().objects[creature].abilities.is_empty());
+    }
     runner.cast(dress_down).resolve();
     runner.advance_until_stack_empty();
     assert_settled(runner);
     assert_eq!(runner.state().objects[&dress_down].zone, Zone::Battlefield);
-    assert!(
-        runner.state().objects[&creature].abilities.is_empty(),
-        "creatures lost all abilities"
-    );
+    for creature in creatures {
+        assert!(
+            runner.state().objects[creature].abilities.is_empty(),
+            "creatures lost all abilities"
+        );
+    }
 }
 
 /// V10: the restriction is an effect of the resolved ability, not an ability of
@@ -741,12 +748,12 @@ fn the_restriction_survives_both_creatures_losing_all_abilities() {
     fund(&mut scenario, P0, ManaType::Red, 1);
     let spin = spin_engine(&mut scenario);
     let other_attacker = bears(&mut scenario, P0);
-    let target = bears(&mut scenario, P1);
+    let target = spin_engine_of(&mut scenario, P1);
     let dress = dress_down(&mut scenario);
     let mut runner = scenario.build();
 
     activate_at(&mut runner, spin, 0, target);
-    resolve_dress_down(&mut runner, dress, spin);
+    resolve_dress_down(&mut runner, dress, &[spin, target]);
     let combat = to_blocks(&runner, &[spin, other_attacker], P1);
     assert_barred_from_only(&combat, target, spin, other_attacker);
 }
@@ -763,7 +770,7 @@ fn alley_cats_restriction_survives_losing_all_abilities() {
     let mut runner = scenario.build();
 
     activate_cat(&mut runner, cat);
-    resolve_dress_down(&mut runner, dress, cat);
+    resolve_dress_down(&mut runner, dress, &[cat]);
     let combat = to_blocks(&runner, &[cat, other_attacker], P1);
     assert_barred_from_only(&combat, blocker, cat, other_attacker);
 }
@@ -876,18 +883,17 @@ fn the_restriction_ends_with_the_turn() {
     let mut scenario = base();
     fund(&mut scenario, P0, ManaType::Red, 1);
     let spin = spin_engine(&mut scenario);
+    let other_attacker = bears(&mut scenario, P0);
     let target = bears(&mut scenario, P1);
     let mut runner = scenario.build();
     activate_at(&mut runner, spin, 0, target);
-    assert!(!can_block_pair(runner.state(), target, spin));
+    assert_pair_barred_from_only(&runner, target, spin, other_attacker);
 
     runner.advance_to_combat();
     runner.declare_attackers(&[]).expect("no attack is legal");
     runner.advance_to_end_step();
-    assert!(
-        !can_block_pair(runner.state(), target, spin),
-        "still in force in the end step"
-    );
+    // Still in force in the end step.
+    assert_pair_barred_from_only(&runner, target, spin, other_attacker);
     runner.advance_to_phase(Phase::PreCombatMain);
     assert_eq!(runner.state().active_player, P1);
     assert!(can_block_pair(runner.state(), target, spin));

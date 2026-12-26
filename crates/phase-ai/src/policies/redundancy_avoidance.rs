@@ -2790,8 +2790,10 @@ mod tests {
 
         let mut scenario = GameScenario::new();
         scenario.at_phase(Phase::PreCombatMain);
-        scenario.add_basic_land(P0, ManaColor::Red);
-        scenario.add_basic_land(P0, ManaColor::Red);
+        // Two setup activations, and one Mountain left for the repeat.
+        for _ in 0..3 {
+            scenario.add_basic_land(P0, ManaColor::Red);
+        }
         let add_spin = |scenario: &mut GameScenario| {
             scenario
                 .add_creature_from_oracle(
@@ -2812,6 +2814,13 @@ mod tests {
         // The two Spin Engines are the only legal targets.
         for target in [spin_a, spin_b] {
             runner.activate(spin_a, 0).target_object(target).resolve();
+        }
+        let legal = engine::ai_support::legal_actions(runner.state());
+        for spin in [spin_a, spin_b] {
+            assert!(legal.iter().any(|action| matches!(
+                action,
+                GameAction::ActivateAbility { source_id, ability_index: 0, .. } if *source_id == spin
+            )));
         }
         assert_eq!(activation_delta(runner.state(), spin_a), -2.0);
         assert_eq!(activation_delta(runner.state(), spin_b), 0.0);
