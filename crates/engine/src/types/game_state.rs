@@ -33082,8 +33082,9 @@ pub enum WaitingFor {
         slots: Vec<RetargetSlotAddress>,
         /// CR 115.7d, INVARIANT SC: the candidate set for EACH position,
         /// aligned 1:1 with `slots`. Produced once by
-        /// `change_targets::slot_pool` and thereafter only READ — see that
-        /// function's doc for the single-computation invariant.
+        /// `change_targets::slot_pool`; `retarget_prompt` leaves out targets no
+        /// legal final set can hold (CR 115.7e). Thereafter only
+        /// READ — see `slot_pool`'s doc for the single-computation invariant.
         ///
         /// EMPTY MEANS TWO DIFFERENT THINGS, deliberately:
         ///   * an empty OUTER vec = "no per-position refinement was recorded",
@@ -33103,11 +33104,10 @@ pub enum WaitingFor {
         /// returned object). Engine-derived, for display only.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         keep_is_distinct: Vec<bool>,
-        /// CR 115.7d: the UNION — BASE's cascade verbatim, extended with every
-        /// `slot_pools` member not already present. Read by `interaction.rs`'s
-        /// projection and by the frontend, both of which stay width- and
-        /// node-agnostic. NOT the admission set for any single position: that
-        /// is `slot_pools[i]`. Prefix-identical to BASE's cascade.
+        /// CR 115.7d: the UNION of `slot_pools`, in order. Read by
+        /// `interaction.rs`'s projection and by the frontend, both of which stay
+        /// width- and node-agnostic. NOT the admission set for any single
+        /// position: that is `slot_pools[i]`.
         legal_new_targets: Vec<TargetRef>,
     },
     /// CR 508.1d + CR 508.1h + CR 509.1c + CR 509.1d: A combat declaration is paused

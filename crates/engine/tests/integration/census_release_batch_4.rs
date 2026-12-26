@@ -16,6 +16,8 @@
 //! one object slot per opponent, the object slot offering exactly that opponent's eligible
 //! permanents and nothing of the caster's or of the other opponent), then the resolved effect for
 //! each opponent (CR 608.2c), then the printed duration or the rider that follows the fan-out.
+use engine::ai_support::legal_actions;
+use engine::game::combat::AttackTarget;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -25,7 +27,9 @@ use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
 use engine::types::events::{GameEvent, StackResolutionOutcome};
 use engine::types::format::FormatConfig;
-use engine::types::game_state::{CastPaymentMode, WaitingFor};
+use engine::types::game_state::{
+    CastPaymentMode, PersistedGameState, PersistedRestoreFinalization, RetargetScope, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::{Keyword, ProtectionTarget};
 use engine::types::mana::{ManaColor, ManaType, ManaUnit};
@@ -1695,6 +1699,94 @@ fn deflecting_swat_checks_the_theorists_final_targets() {
     }
 }
 
+/// `player` pays 2 life for Spellskite's ability, "{U/P}: Change a target of target spell or ability
+/// to this creature.", and targets the stack object `entry`. Returns the ability's stack id.
+fn activate_spellskite(
+    r: &mut GameRunner,
+    player: PlayerId,
+    spellskite: ObjectId,
+    entry: ObjectId,
+) -> ObjectId {
+    pass_to(r, player);
+    let below = r.state().stack.len();
+    r.act(GameAction::ActivateAbility {
+        source_id: spellskite,
+        ability_index: 0,
+        payment_mode: CastPaymentMode::Auto,
+    })
+    .expect("activate Spellskite");
+    for _ in 0..4 {
+        match r.state().waiting_for {
+            WaitingFor::PhyrexianPayment { .. } => {
+                r.act(GameAction::SubmitPhyrexianChoices {
+                    choices: vec![engine::types::game_state::ShardChoice::PayLife],
+                })
+                .expect("pay 2 life");
+            }
+            WaitingFor::TargetSelection { .. } => {
+                r.act(GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(entry)),
+                })
+                .expect("target the spell or ability");
+            }
+            _ => break,
+        }
+    }
+    let stack = &r.state().stack;
+    assert_eq!(stack.len(), below + 1, "Spellskite's ability is on top");
+    stack[below].id
+}
+
+/// Pass priority until `player` is asked which target changes to `spellskite`.
+fn to_replacement_choice(r: &mut GameRunner, player: PlayerId, spellskite: ObjectId) {
+    for _ in 0..8 {
+        if !matches!(r.state().waiting_for, WaitingFor::Priority { .. }) {
+            break;
+        }
+        r.pass_holding_team().expect("pass");
+    }
+    match &r.state().waiting_for {
+        WaitingFor::RetargetChoice {
+            player: asked,
+            scope,
+            ..
+        } => {
+            assert_eq!(*asked, player);
+            assert_eq!(
+                *scope,
+                RetargetScope::ForcedTo(TargetRef::Object(spellskite))
+            );
+        }
+        o => panic!("expected the choice of the target to change, got {o:?}"),
+    }
+}
+
+/// The answer that changes the target at each of `positions` out of `count` to `new_target`.
+fn change_to(new_target: ObjectId, positions: &[usize], count: usize) -> GameAction {
+    GameAction::RetargetSpell {
+        new_targets: (0..count)
+            .map(|i| {
+                positions
+                    .contains(&i)
+                    .then_some(TargetRef::Object(new_target))
+            })
+            .collect(),
+    }
+}
+
+/// `r`'s game, saved and loaded.
+fn reloaded(r: &GameRunner) -> GameRunner {
+    let saved = serde_json::to_value(PersistedGameState::capture(r.state().clone())).expect("save");
+    GameRunner::from_state(
+        serde_json::from_value::<PersistedGameState>(saved)
+            .expect("decode")
+            .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+            .expect("admit")
+            .finalize_after_rehydration(|_| Ok(()))
+            .expect("restore"),
+    )
+}
+
 /// "{U/P}: Change a target of target spell or ability to this creature." P2 activates Spellskite at
 /// P0's ability. When P0 targets a creature of each opponent, only P2's own target may become
 /// Spellskite (CR 115.7b, CR 115.7e: P1's would leave P2 with two targets). When P0 targets only
@@ -1720,32 +1812,7 @@ fn spellskite_takes_the_one_target_its_controllers_seat_leaves_open() {
         let ability = r.state().stack[0].id;
         assert_eq!(object_targets(&r, ability), picks);
 
-        pass_to(&mut r, P2);
-        r.act(GameAction::ActivateAbility {
-            source_id: spellskite,
-            ability_index: 0,
-            payment_mode: CastPaymentMode::Auto,
-        })
-        .expect("activate Spellskite");
-        for _ in 0..4 {
-            match r.state().waiting_for {
-                WaitingFor::PhyrexianPayment { .. } => {
-                    r.act(GameAction::SubmitPhyrexianChoices {
-                        choices: vec![engine::types::game_state::ShardChoice::PayLife],
-                    })
-                    .expect("pay 2 life");
-                }
-                WaitingFor::TargetSelection { .. } => {
-                    r.act(GameAction::ChooseTarget {
-                        target: Some(TargetRef::Object(ability)),
-                    })
-                    .expect("target the ability");
-                }
-                _ => break,
-            }
-        }
-        assert_eq!(r.state().stack.len(), 2, "Spellskite's ability is on top");
-        let change = r.state().stack[1].id;
+        let change = activate_spellskite(&mut r, P2, spellskite, ability);
         assert_eq!(
             resolve_top_entry(&mut r, change),
             StackResolutionOutcome::Resolved
@@ -1767,6 +1834,226 @@ fn spellskite_takes_the_one_target_its_controllers_seat_leaves_open() {
             if both { Zone::Hand } else { Zone::Battlefield }
         );
     }
+}
+
+/// Four players. P0 attacks with Marching Duodrone ("Whenever this creature attacks, each player
+/// creates a Treasure token."), and in the second main phase The Theorist's ability targets P1's and
+/// P2's Treasures and nothing of P3's. P3 answers with Spellskite and is asked which target changes.
+/// Returns the runner, the ability, Spellskite, and P1's and P2's Treasures.
+fn spellskite_between_two_treasures() -> (GameRunner, ObjectId, ObjectId, [ObjectId; 2]) {
+    let (mut r, (theorist, duodrone, spellskite)) =
+        table_of(GameScenario::new_n_player(4, 42), &[P0, P1, P2, P3], |s| {
+            (
+                s.add_real_card(P0, THEORIST, Zone::Hand, db()),
+                s.add_real_card(P0, "Marching Duodrone", Zone::Battlefield, db()),
+                s.add_real_card(P3, "Spellskite", Zone::Battlefield, db()),
+            )
+        });
+    cast_and_resolve(&mut r, theorist, &[]);
+    drive_until(&mut r, "declare attackers", |r| {
+        matches!(
+            r.state().waiting_for,
+            WaitingFor::Priority { player: P0 } if r.state().phase != Phase::PreCombatMain
+        ) || matches!(r.state().waiting_for, WaitingFor::DeclareAttackers { .. })
+    });
+    r.act(GameAction::DeclareAttackers {
+        attacks: vec![(duodrone, AttackTarget::Player(P1))],
+        bands: vec![],
+    })
+    .expect("attack P1");
+    drive_until(&mut r, "second main phase", |r| {
+        r.state().phase == Phase::PostCombatMain
+            && matches!(r.state().waiting_for, WaitingFor::Priority { player: P0 })
+    });
+    let treasures = on_battlefield(&r, "Treasure");
+    assert_eq!(treasures.len(), 4, "one Treasure for each player");
+    let of = |player| {
+        *treasures
+            .iter()
+            .find(|&&id| controller(&r, id) == player)
+            .expect("the player's Treasure")
+    };
+    let [p1_treasure, p2_treasure] = [of(P1), of(P2)];
+
+    activate_loyalty(&mut r, theorist, -2, &[p1_treasure, p2_treasure]);
+    let ability = r.state().stack[0].id;
+    assert_eq!(object_targets(&r, ability), [p1_treasure, p2_treasure]);
+    activate_spellskite(&mut r, P3, spellskite, ability);
+    to_replacement_choice(&mut r, P3, spellskite);
+    (r, ability, spellskite, [p1_treasure, p2_treasure])
+}
+
+/// "Change a target of target spell or ability to this creature": P3 has no target of the ability
+/// yet, so either Treasure can become Spellskite with one target left for each opponent. P3 chooses
+/// which one as the ability resolves (CR 115.7b, CR 608.2d), also after the game was saved and
+/// loaded. The Theorist returns Spellskite and the other Treasure, and the chosen one stays.
+#[test]
+fn spellskites_controller_chooses_which_treasure_it_replaces() {
+    for load in [false, true] {
+        for chosen in [0, 1] {
+            let (mut r, ability, spellskite, treasures) = spellskite_between_two_treasures();
+            if load {
+                r = reloaded(&r);
+            }
+            assert_eq!(
+                offered_new_targets(&r),
+                vec![vec![TargetRef::Object(spellskite)]; 2],
+                "either target can change to Spellskite"
+            );
+            r.act(change_to(spellskite, &[chosen], 2))
+                .expect("P3 may choose either Treasure");
+            let mut expected = treasures;
+            expected[chosen] = spellskite;
+            assert_eq!(object_targets(&r, ability), expected);
+            assert_eq!(
+                resolve_top_entry(&mut r, ability),
+                StackResolutionOutcome::Resolved
+            );
+            assert_eq!(zone_of(&r, spellskite), Zone::Hand);
+            let left = on_battlefield(&r, "Treasure");
+            assert!(left.contains(&treasures[chosen]), "P3 chose to replace it");
+            assert!(
+                !left.contains(&treasures[1 - chosen]),
+                "still the ability's target"
+            );
+            assert_eq!(left.len(), 3);
+        }
+    }
+}
+
+/// Exactly one target changes to Spellskite (CR 115.7b), so P3 can't keep both Treasures, replace
+/// both, choose something else or leave a target out. The two answers left are the ones the AI is
+/// given.
+#[test]
+fn spellskite_replaces_exactly_one_treasure() {
+    let (mut r, _, spellskite, treasures) = spellskite_between_two_treasures();
+    for refused in [
+        change_to(spellskite, &[], 2),
+        change_to(spellskite, &[0, 1], 2),
+        change_to(spellskite, &[0], 1),
+        change_to(treasures[1], &[0], 2),
+        GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(spellskite)),
+        },
+    ] {
+        let before = r.state().waiting_for.clone();
+        assert!(r.act(refused.clone()).is_err(), "{refused:?}");
+        assert_eq!(r.state().waiting_for, before, "the choice is still open");
+    }
+    let answers: Vec<GameAction> = legal_actions(r.state())
+        .into_iter()
+        .filter(|action| matches!(action, GameAction::RetargetSpell { .. }))
+        .collect();
+    assert_eq!(answers.len(), 2, "{answers:?}");
+    for position in [0, 1] {
+        assert!(answers.contains(&change_to(spellskite, &[position], 2)));
+    }
+    for answer in answers {
+        reloaded(&r).act(answer).expect("the AI's answer is legal");
+    }
+}
+
+/// P1 concedes while P3 is choosing. P1's Treasure leaves the game (CR 800.4a), and the target that
+/// was it may still change to Spellskite, as may P2's. P3 is asked again and saves P2's Treasure.
+/// When P3 concedes instead, Spellskite and its ability leave with P3 and nothing changes.
+#[test]
+fn conceding_during_spellskites_choice_asks_again() {
+    let (mut r, ability, spellskite, [_, p2_treasure]) = spellskite_between_two_treasures();
+    r.act(GameAction::Concede { player_id: P1 })
+        .expect("P1 concedes");
+    to_replacement_choice(&mut r, P3, spellskite);
+    assert_eq!(
+        offered_new_targets(&r),
+        vec![vec![TargetRef::Object(spellskite)]; 2]
+    );
+    r.act(change_to(spellskite, &[1], 2))
+        .expect("replace P2's Treasure");
+    assert_eq!(
+        resolve_top_entry(&mut r, ability),
+        StackResolutionOutcome::Resolved
+    );
+    assert_eq!(zone_of(&r, spellskite), Zone::Hand);
+    assert!(on_battlefield(&r, "Treasure").contains(&p2_treasure));
+
+    let (mut r, ability, _, treasures) = spellskite_between_two_treasures();
+    r.act(GameAction::Concede { player_id: P3 })
+        .expect("P3 concedes");
+    assert!(matches!(r.state().waiting_for, WaitingFor::Priority { .. }));
+    assert_eq!(object_targets(&r, ability), treasures);
+}
+
+/// "Destroy target artifact." and "Kolaghan's Command deals 2 damage to any target." The two modes
+/// have a target each, and Spellskite may take the place of either (CR 115.7b), a player's included,
+/// but not of a target that is Spellskite already (CR 115.7a: a target changes to another one). With
+/// one target left to change, P1 is not asked.
+#[test]
+fn spellskite_replaces_a_target_of_either_mode() {
+    let board = || {
+        table(|s| {
+            (
+                s.add_real_card(P0, "Kolaghan's Command", Zone::Hand, db()),
+                s.add_real_card(P1, "Spellskite", Zone::Battlefield, db()),
+                s.add_artifact_from_oracle(P1, "P1 Trinket", "").id(),
+            )
+        })
+    };
+    let chain_targets = |r: &GameRunner, id: ObjectId| {
+        let entry = r.state().stack.iter().find(|entry| entry.id == id);
+        let first = entry.and_then(|entry| entry.ability()).expect("the spell");
+        let second = first.sub_ability.as_ref().expect("the second mode");
+        [first.targets.clone(), second.targets.clone()].concat()
+    };
+    for chosen in [0, 1] {
+        let (mut r, (command, spellskite, trinket)) = board();
+        r.cast(command)
+            .modes(&[2, 3])
+            .target_object(trinket)
+            .target_player(P2)
+            .commit();
+        let announced = [TargetRef::Object(trinket), TargetRef::Player(P2)];
+        assert_eq!(chain_targets(&r, command), announced);
+        activate_spellskite(&mut r, P1, spellskite, command);
+        to_replacement_choice(&mut r, P1, spellskite);
+        r.act(change_to(spellskite, &[chosen], 2))
+            .expect("either mode's target");
+        let mut expected = announced;
+        expected[chosen] = TargetRef::Object(spellskite);
+        assert_eq!(chain_targets(&r, command), expected);
+        assert_eq!(
+            resolve_top_entry(&mut r, command),
+            StackResolutionOutcome::Resolved
+        );
+        let (artifact, life) = if chosen == 0 {
+            (Zone::Battlefield, 18)
+        } else {
+            (Zone::Graveyard, 20)
+        };
+        assert_eq!(zone_of(&r, trinket), artifact);
+        assert_eq!(r.state().players[2].life, life);
+        // CR 120.6: 2 damage is not lethal to a creature with toughness 4.
+        let survives = chosen == 1;
+        assert_eq!(zone_of(&r, spellskite) == Zone::Battlefield, survives);
+    }
+
+    let (mut r, (command, spellskite, _)) = board();
+    r.cast(command)
+        .modes(&[2, 3])
+        .target_object(spellskite)
+        .target_player(P2)
+        .commit();
+    let change = activate_spellskite(&mut r, P1, spellskite, command);
+    assert_eq!(
+        resolve_top_entry(&mut r, change),
+        StackResolutionOutcome::Resolved
+    );
+    assert_eq!(
+        chain_targets(&r, command),
+        [TargetRef::Object(spellskite), TargetRef::Object(spellskite)],
+        "the damage was the one target left to change"
+    );
+    settle(&mut r, &[]);
+    assert_eq!(r.state().players[2].life, 20);
+    assert_eq!(zone_of(&r, spellskite), Zone::Graveyard);
 }
 
 /// P0 targets one of P2's two Grizzly Bears. P1 answers with Deflecting Swat ("You may choose new
@@ -1828,6 +2115,56 @@ fn conceding_during_the_choice_of_new_targets_offers_the_remaining_opponents_cre
         assert_eq!(zone_of(&r, p1_bears), Zone::Hand, "{name}");
         assert_eq!(zone_of(&r, p0_bear), Zone::Battlefield, "{name}");
     }
+}
+
+/// "For each opponent, gain control of target permanent that player controls." P0 targets an Island
+/// of each opponent, and P1, who also controls a Forest, casts Deflecting Swat. Each target may
+/// change to any of the three lands, because the other target can change too (CR 115.7e). P2 concedes
+/// while P1 is choosing. The Forest can still replace P1's Island, but not P2's: P1 would have two
+/// targets whatever the other one changes to.
+#[test]
+fn conceding_during_the_choice_of_new_targets_offers_only_targets_that_can_be_confirmed() {
+    let (mut r, (thievery, swat, p1_island, p1_forest, p2_island)) = table(|s| {
+        (
+            s.add_real_card(P0, "Blatant Thievery", Zone::Hand, db()),
+            add_answer(s, P1, "Deflecting Swat", 3),
+            s.add_basic_land(P1, ManaColor::Blue),
+            s.add_basic_land(P1, ManaColor::Green),
+            s.add_basic_land(P2, ManaColor::Blue),
+        )
+    });
+    cast_and_announce(&mut r, thievery, &[p1_island, p2_island]);
+    assert_eq!(object_targets(&r, thievery), [p1_island, p2_island]);
+    answer_to_target_choice(&mut r, P1, swat, thievery);
+    assert_eq!(
+        offered_new_targets(&r),
+        vec![sorted([p1_island, p1_forest, p2_island].map(TargetRef::Object)); 2]
+    );
+
+    r.act(GameAction::Concede { player_id: P2 })
+        .expect("P2 concedes");
+    assert_eq!(
+        offered_new_targets(&r),
+        vec![
+            sorted([p1_island, p1_forest].map(TargetRef::Object)),
+            vec![]
+        ],
+        "nothing can replace P2's Island"
+    );
+    let before = r.state().waiting_for.clone();
+    assert!(
+        r.act(change_to(p1_forest, &[1], 2)).is_err(),
+        "P1 would have two targets"
+    );
+    assert_eq!(r.state().waiting_for, before, "the choice is still open");
+    r.act(change_to(p1_forest, &[0], 2))
+        .expect("the Forest replaces P1's Island");
+    assert_eq!(
+        resolve_top_entry(&mut r, thievery),
+        StackResolutionOutcome::Resolved
+    );
+    assert_eq!(controller(&r, p1_forest), P0);
+    assert_eq!(controller(&r, p1_island), P1);
 }
 
 /// P2 answers The Theorist's ability with Alexi's Cloak ("Flash. Enchant creature. Enchanted creature

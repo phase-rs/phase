@@ -4211,6 +4211,39 @@ fn muck_drubbs_trigger_can_target_a_spell_that_targets_one_creature_three_times(
     );
 }
 
+/// CR 115.7a: "change the target of target spell" changes every target of that
+/// spell. Muck Drubb's trigger finds Seeds of Strength because its three targets
+/// are one creature (CR 115.9c), and all three become Muck Drubb with nothing to
+/// choose.
+#[test]
+fn muck_drubbs_trigger_changes_all_three_targets_of_one_spell() {
+    let mut scenario = GameScenario::new();
+    let drubb = scenario
+        .add_creature_to_hand(P0, "Muck Drubb", 3, 3)
+        .from_oracle_text_with_keywords(&["Flash", "Madness"], MUCK_DRUBB)
+        .with_mana_cost(ManaCost::generic(0))
+        .id();
+    let (mut runner, seeds) = seeds_on_the_stack(scenario, [0, 0, 0]);
+    let bear = match declared_of(runner.state(), seeds)[0] {
+        TargetRef::Object(id) => id,
+        TargetRef::Player(_) => unreachable!("Seeds of Strength targets creatures"),
+    };
+    runner.cast(drubb).commit();
+    pass_until(&mut runner, |state| {
+        pending_trigger_of(state, drubb).is_some()
+    });
+    pass_until(&mut runner, |state| {
+        pending_trigger_of(state, drubb).is_none()
+    });
+    assert_eq!(
+        declared_of(runner.state(), seeds),
+        vec![TargetRef::Object(drubb); 3]
+    );
+    pass_until(&mut runner, |state| state.stack.is_empty());
+    let power = |id: ObjectId| runner.state().objects[&id].power(Reader::Outside);
+    assert_eq!((power(drubb), power(bear)), (Some(6), Some(2)));
+}
+
 const LOKI: &str = "Whenever you cast a spell that targets only a single creature, gain control of that creature until end of turn. If it's your turn, untap that creature and it gains haste until end of turn.";
 const LONGSTALK_BRAWL: &str = "Gift a tapped Fish (You may promise an opponent a gift as you cast this spell. If you do, they create a tapped 1/1 blue Fish creature token before its other effects.)\nChoose target creature you control and target creature you don't control. Put a +1/+1 counter on the creature you control if the gift was promised. Then those creatures fight each other.";
 

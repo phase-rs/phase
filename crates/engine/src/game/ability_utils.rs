@@ -14979,7 +14979,6 @@ fn node_slot_filters(ability: &ResolvedAbility) -> NodeSlotFilters {
 /// candidate set, and stores it in `WaitingFor::RetargetChoice::slot_pools[i]`.
 /// Every later consumer — `engine::apply_retarget`,
 /// `ability_utils::retarget_slot_violation`,
-/// `change_targets::forced_retarget_target_positions`,
 /// `ai_support::candidates::retarget_actions` — READS that stored vector. None
 /// of them derives a candidate set; `retarget_slot_violation` cannot, because
 /// it does not take `&GameState` (phase-rs/phase#8355 round-5 defects B8/B9:
@@ -15072,12 +15071,11 @@ pub(crate) enum SlotEnforcement {
 ///       whole authority is derivable, `Legacy` otherwise.
 ///   (SC) ONE COMPUTATION PER POSITION. Exactly one expression in the engine
 ///        produces a candidate set for an addressed position:
-///        `change_targets::slot_pool`. It has exactly two call sites, both
-///        inside `change_targets.rs` — the interactive prompt-construction site
-///        in `resolve`, and the forced-retarget site in `resolve`'s
-///        `forced_to` branch. Both derive their arguments from the same stack
-///        entry by the same route, so the two sites compute the same value on
-///        the same board (row V-TWO-SITES).
+///        `change_targets::slot_pool`. It has exactly one call site,
+///        `change_targets::derive_slot_pools`, which every prompt and the
+///        completion search share, so they compute the same value on the same
+///        board. `retarget_prompt` then leaves out members no legal final set
+///        can hold (CR 115.7e).
 ///        `apply_retarget`'s admission test, `retarget_slot_violation`, and
 ///        `retarget_actions`' enumeration read the stored vector. None of them
 ///        derives a candidate set. `retarget_slot_violation` is re-signatured

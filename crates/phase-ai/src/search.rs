@@ -3000,7 +3000,7 @@ pub fn fallback_action(
         // to `current_targets` was tried and is WRONG — worked through, the empty
         // case is reachable only under `Single` (the `All` arm always pushes the
         // unchanged anchor, which `retarget_slot_violation` exempts; `ForcedTo`
-        // never parks a prompt at all), and empty under `Single` entails
+        // is parked only with an accepted answer), and empty under `Single` entails
         // that the current target is NOT in `legal_new_targets`. `apply_retarget`'s
         // `Single` arm rejects on precisely that condition — `!legal_new_targets
         // .contains(&new_targets[0])` — and it runs BEFORE the per-slot authority,

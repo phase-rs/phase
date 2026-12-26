@@ -20986,8 +20986,8 @@ fn apply_non_priority_pass_action(
             state.waiting_for.clone()
         }
         // CR 115.7: Retarget a spell or ability on the stack via the dialog
-        // path — the multi-target (`All`-scope) UI submits every new target at
-        // once.
+        // path — for the `All` and `ForcedTo` scopes it submits one entry per
+        // target at once.
         (
             WaitingFor::RetargetChoice {
                 player,
@@ -21818,7 +21818,7 @@ pub(crate) fn validate_retarget_submission(
                 ));
             }
         }
-        RetargetScope::All => {
+        RetargetScope::All | RetargetScope::ForcedTo(_) => {
             if new_targets.len() != current_targets.len() {
                 return Err(EngineError::InvalidAction(
                     "Retarget: choose-new-targets submission must preserve target count"
@@ -21836,11 +21836,16 @@ pub(crate) fn validate_retarget_submission(
                     "Retarget: prompt per-position pools no longer cover every target".to_string(),
                 ));
             }
-        }
-        RetargetScope::ForcedTo(_) => {
-            return Err(EngineError::InvalidAction(
-                "Retarget: forced retarget is not interactive".to_string(),
-            ));
+            // CR 115.7b: "only one of those targets may be changed", and only to
+            // the target the effect names.
+            if let RetargetScope::ForcedTo(named) = scope {
+                let mut chosen = new_targets.iter().flatten();
+                if chosen.next() != Some(named) || chosen.next().is_some() {
+                    return Err(EngineError::InvalidAction(
+                        "Retarget: exactly one target changes to the named target".to_string(),
+                    ));
+                }
+            }
         }
     }
 
@@ -21885,9 +21890,12 @@ pub(crate) fn validate_retarget_submission(
             "Retarget: triggered entry is missing its event provenance".into(),
         ));
     }
-    // CR 115.7a + CR 115.7b: Single changes one target; keeping the same
-    // occurrence is not a response, including through the legacy pool fallback.
-    if matches!(scope, RetargetScope::Single) && positions_changed.first() != Some(&true) {
+    // CR 115.7a + CR 115.7b: Single and ForcedTo change one target; keeping the
+    // same occurrence is not a response, including through the legacy pool
+    // fallback.
+    if matches!(scope, RetargetScope::Single | RetargetScope::ForcedTo(_))
+        && !positions_changed.contains(&true)
+    {
         return Err(EngineError::InvalidAction(
             "Retarget: single-target change must choose a different target".into(),
         ));

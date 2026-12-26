@@ -278,12 +278,10 @@ fn post_blink_split_walk_matches_the_validator_at_every_prefix() {
     assert_walk_matches_brute_force(state);
 }
 
-/// CR 115.7e + CR 608.2b: Fiery Annihilation's Equipment position reads the
-/// creature position (`AttachedTo { DeclaredTarget }`), so the two positions
-/// are one component, solved by validator-checked search; the walk matches
-/// the validator at every prefix.
-#[test]
-fn declared_slot_component_walk_matches_the_validator_at_every_prefix() {
+/// Fiery Annihilation on creature A and the Equipment attached to it, Twincast:
+/// creature B holds another Equipment, creature C none, and a third Equipment is
+/// unattached.
+fn attached_equipment_board() -> GameRunner {
     let mut s = GameScenario::new();
     s.at_phase(Phase::PreCombatMain);
     let a = s.add_creature(P1, "Creature A", 2, 7).id();
@@ -297,7 +295,16 @@ fn declared_slot_component_walk_matches_the_validator_at_every_prefix() {
     let mut r = s.build();
     crate::game::effects::attach::attach_to(r.state_mut(), eq1, a);
     crate::game::effects::attach::attach_to(r.state_mut(), eq2, b);
-    let r = copy_walk_board(r, fiery, &[a, eq1], twincast);
+    copy_walk_board(r, fiery, &[a, eq1], twincast)
+}
+
+/// CR 115.7e + CR 608.2b: Fiery Annihilation's Equipment position reads the
+/// creature position (`AttachedTo { DeclaredTarget }`), so the two positions
+/// are one component, solved by validator-checked search; the walk matches
+/// the validator at every prefix.
+#[test]
+fn declared_slot_component_walk_matches_the_validator_at_every_prefix() {
+    let r = attached_equipment_board();
     let state = r.state();
     let (walk, _) = walk_of(&state.waiting_for).unwrap();
     let search = search_of(state, &walk);
@@ -734,4 +741,227 @@ fn fanout_search_is_bounded_by_the_number_of_opponents() {
         "every other creature but the one already targeted here"
     );
     assert!(!search.admits(&[], &Some(lost)));
+}
+
+/// Every complete pick vector the validator accepts.
+fn accepted_final_sets(search: &RetargetSearch<'_>) -> Vec<Vec<RetargetPick>> {
+    let mut complete: Vec<Vec<RetargetPick>> = vec![Vec::new()];
+    for pool in search.slot_pools() {
+        complete = complete
+            .iter()
+            .flat_map(|picks| {
+                std::iter::once(None)
+                    .chain(pool.iter().cloned().map(Some))
+                    .map(|pick| [picks.as_slice(), &[pick]].concat())
+            })
+            .collect();
+    }
+    complete.retain(|picks| search.validate(picks).is_ok());
+    complete
+}
+
+const DESCENT_OF_THE_DRAGONS: &str = "Destroy any number of target creatures. For each creature destroyed this way, its controller creates a 4/4 red Dragon creature token with flying.";
+
+/// Descent of the Dragons on `targets` creatures, with `free` more on the
+/// battlefield. The targets named by `departed` then leave it, and those named
+/// by `returned` leave it and come back as new objects.
+fn descent_board(
+    targets: usize,
+    free: usize,
+    departed: &[usize],
+    returned: &[usize],
+) -> GameRunner {
+    use crate::types::zones::Zone;
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let bears: Vec<ObjectId> = (0..targets + free)
+        .map(|_| s.add_creature(P1, "Bear", 2, 2).id())
+        .collect();
+    let spell = free_spell(&mut s, "Descent of the Dragons", DESCENT_OF_THE_DRAGONS);
+    let mut r = s.build();
+    r.cast(spell).target_objects(&bears[..targets]).commit();
+    let mut events = Vec::new();
+    for &target in departed.iter().chain(returned) {
+        crate::game::zones::move_to_zone(r.state_mut(), bears[target], Zone::Exile, &mut events);
+    }
+    for &target in returned {
+        crate::game::zones::move_to_zone(
+            r.state_mut(),
+            bears[target],
+            Zone::Battlefield,
+            &mut events,
+        );
+    }
+    r
+}
+
+/// CR 115.7e: a prompt that asks for every target at once offers at each
+/// position exactly what some accepted final set holds there, across a
+/// fanout's seats and inside a run of different targets, whether or not a target
+/// has left the battlefield or returned to it (CR 400.7) and whether or not one
+/// is free.
+#[test]
+fn completable_pools_match_the_validator() {
+    let fanouts = [
+        (&[2, 1, 2][..], &[][..]),
+        (&[1, 1, 2], &[(0, 1)]),
+        (&[1, 1, 2], &[(0, 1), (1, 0)]),
+        (&[2, 1], &[(1, 0)]),
+    ]
+    .map(|(creatures, stolen)| thievery_walk_board(creatures, stolen).0);
+    let descents = [
+        descent_board(4, 0, &[1], &[]),
+        descent_board(4, 1, &[1], &[]),
+        descent_board(4, 0, &[1], &[2]),
+        descent_board(3, 0, &[0, 2], &[]),
+    ];
+    let mut withheld = 0;
+    for r in fanouts
+        .into_iter()
+        .chain([tap_two_board().0])
+        .chain(descents)
+    {
+        let index = match walk_of(&r.state().waiting_for) {
+            Some((walk, _)) => r
+                .state()
+                .stack
+                .iter()
+                .position(|entry| entry.id == walk.copy_id)
+                .expect("the copy is on the stack"),
+            None => 0,
+        };
+        let search = RetargetSearch::for_stack_entry(r.state(), index).expect("targets");
+        let complete = accepted_final_sets(&search);
+        for (position, offered) in search.completable_pools().into_iter().enumerate() {
+            let mut expected = search.slot_pools()[position].clone();
+            let before = expected.len();
+            expected.retain(|target| {
+                complete
+                    .iter()
+                    .any(|picks| picks[position].as_ref() == Some(target))
+            });
+            withheld += before - expected.len();
+            assert_eq!(offered, expected, "position {position}");
+        }
+    }
+    assert!(withheld > 0, "reach: some target completes nowhere");
+}
+
+const DWELL_ON_THE_PAST: &str =
+    "Target player shuffles up to four target cards from their graveyard into their library.";
+const MODIFY_MEMORY: &str = "Exchange control of two target creatures controlled by different players. If you control neither creature, draw three cards.";
+
+/// CR 115.7e: positions whose targets depend on each other keep their whole
+/// pool, so no final set is withheld: an Equipment attached to the other
+/// target, and two creatures that need different controllers, where either one
+/// can change only together with the other.
+#[test]
+fn dependent_targets_keep_every_accepted_final_set() {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let bears = [P0, P0, P1, P1].map(|player| s.add_creature(player, "Bear", 2, 2).id());
+    let spell = free_spell(&mut s, "Modify Memory", MODIFY_MEMORY);
+    let twincast = free_spell(&mut s, "Twincast", TWINCAST);
+    let exchange = copy_walk_board(s.build(), spell, &[bears[0], bears[2]], twincast);
+    for r in [attached_equipment_board(), exchange] {
+        let (walk, _) = walk_of(&r.state().waiting_for).unwrap();
+        let search = search_of(r.state(), &walk);
+        let complete = accepted_final_sets(&search);
+        assert!(
+            complete
+                .iter()
+                .any(|picks| picks.iter().all(Option::is_some)),
+            "reach: both targets can change at once"
+        );
+        let pools = search.completable_pools();
+        for picks in complete {
+            for (pool, pick) in pools.iter().zip(&picks) {
+                assert!(pick.iter().all(|target| pool.contains(target)), "{picks:?}");
+            }
+        }
+    }
+}
+
+const AETHER_GALE: &str = "Return six target nonland permanents to their owners' hands.";
+
+/// CR 115.3 + CR 115.7e: the targets nobody announced differ in nothing the
+/// final set reads, so one of them answers for all. The search then costs the
+/// same however many permanents there are.
+#[test]
+fn completable_pools_cost_does_not_grow_with_the_board() {
+    let calls = [10, 60].map(|count| {
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        let ids: Vec<ObjectId> = (0..count)
+            .map(|_| s.add_creature(P1, "Bear", 2, 2).id())
+            .collect();
+        let spell = free_spell(&mut s, "Aether Gale", AETHER_GALE);
+        let mut r = s.build();
+        r.cast(spell).target_objects(&ids[..6]).commit();
+        let search = RetargetSearch::for_stack_entry(r.state(), 0).expect("the spell's targets");
+        let pools = search.completable_pools();
+        assert_eq!(pools.len(), 6, "reach: six targets");
+        assert!(pools.iter().all(|pool| pool.len() == count));
+        search.validator_calls()
+    });
+    assert_eq!(calls[0], calls[1]);
+    assert!(calls[0] <= 100, "{calls:?}");
+}
+
+/// CR 115.3 + CR 115.7e: the positions of one run that announced legal targets
+/// can trade places, and so can those whose target is gone, so the answers of one
+/// position serve for its kind however many targets the spell has.
+#[test]
+fn completable_pools_cost_does_not_grow_with_the_number_of_targets() {
+    for free in [0, 5] {
+        let calls = [8, 24].map(|targets| {
+            let r = descent_board(targets, free, &[0, 1], &[]);
+            let search = RetargetSearch::for_stack_entry(r.state(), 0).expect("targets");
+            let pools = search.completable_pools();
+            assert_eq!(pools.len(), targets, "reach: every target has a position");
+            assert_eq!(search.slot_pools()[0].len(), targets - 2 + free);
+            assert_eq!(pools[2].len(), targets - 2 + free);
+            assert_eq!(
+                pools[0].len(),
+                if free == 0 { 0 } else { targets - 2 + free },
+                "a position whose target is gone needs a free one"
+            );
+            search.validator_calls()
+        });
+        assert_eq!(calls[0], calls[1]);
+        assert!(calls[0] <= 15, "{calls:?}");
+    }
+}
+
+/// The cards of Dwell on the Past have to be in the target player's graveyard,
+/// so each target's legality depends on the player's and moving them to another
+/// graveyard changes all five at once. With 15 cards in each graveyard a search
+/// for that would try millions of final sets. The prompt opens without it.
+#[test]
+fn completable_pools_do_not_search_dependent_targets() {
+    for player_count in [2, 4] {
+        let mut s = GameScenario::new_n_player(player_count, 42);
+        s.at_phase(Phase::PreCombatMain);
+        let mut cards: Vec<ObjectId> = Vec::new();
+        for player in (0..player_count).map(PlayerId) {
+            for _ in 0..15 {
+                cards.push(s.add_land_to_graveyard(player, "Forest").id());
+            }
+        }
+        let spell = free_spell(&mut s, "Dwell on the Past", DWELL_ON_THE_PAST);
+        let mut r = s.build();
+        r.cast(spell)
+            .target_player(P0)
+            .target_objects(&cards[..4])
+            .commit();
+        let search = RetargetSearch::for_stack_entry(r.state(), 0).expect("the spell's targets");
+        assert_eq!(search.len(), 5, "reach: a player and four cards");
+        assert_eq!(
+            search.slot_pools()[1].len(),
+            cards.len(),
+            "reach: the cards of every graveyard are in the pool"
+        );
+        assert_eq!(search.completable_pools(), search.slot_pools());
+        assert!(search.validator_calls() <= 10);
+    }
 }

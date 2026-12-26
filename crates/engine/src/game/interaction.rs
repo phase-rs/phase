@@ -1584,12 +1584,20 @@ struct DamageAssignmentProjection {
     has_controller_target: bool,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 enum TargetSequenceAction {
     ChooseTarget,
     SelectObjects,
     SelectTargets,
     Retarget,
+    /// CR 115.7b: the pick names the announced target that changes to
+    /// `new_target`. Candidate `i` is the target at `positions[i]` of the
+    /// `target_count` announced ones.
+    ReplaceOneTarget {
+        new_target: TargetRef,
+        positions: Vec<usize>,
+        target_count: usize,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -1917,11 +1925,7 @@ fn target_sequence_projection(
             legal_new_targets,
             ..
         } => {
-            let keep = match scope {
-                crate::types::game_state::RetargetScope::All => current_targets.clone(),
-                _ => Vec::new(),
-            };
-            let (candidates, count) = match scope {
+            let (candidates, count, keep, action) = match scope {
                 // CR 115.7a + INVARIANT SC (phase-rs/phase#8355 round-8 review
                 // finding MED-2): admission for a `Single` submission is
                 // `slot_pools[0]` (`engine::apply_retarget`'s `pool_for(0)`),
@@ -1937,12 +1941,38 @@ fn target_sequence_projection(
                         .cloned()
                         .unwrap_or_else(|| legal_new_targets.clone()),
                     1,
+                    Vec::new(),
+                    TargetSequenceAction::Retarget,
                 ),
-                crate::types::game_state::RetargetScope::All => {
-                    (legal_new_targets.clone(), current_targets.len())
-                }
-                crate::types::game_state::RetargetScope::ForcedTo(target) => {
-                    (vec![target.clone()], 1)
+                crate::types::game_state::RetargetScope::All => (
+                    legal_new_targets.clone(),
+                    current_targets.len(),
+                    current_targets.clone(),
+                    TargetSequenceAction::Retarget,
+                ),
+                // CR 115.7b: the new target is known; the pick is the announced
+                // target that changes to it.
+                crate::types::game_state::RetargetScope::ForcedTo(new_target) => {
+                    let (positions, candidates) = current_targets
+                        .iter()
+                        .enumerate()
+                        .filter(|(position, _)| {
+                            slot_pools
+                                .get(*position)
+                                .is_some_and(|pool| pool.contains(new_target))
+                        })
+                        .map(|(position, target)| (position, target.clone()))
+                        .unzip();
+                    (
+                        candidates,
+                        1,
+                        Vec::new(),
+                        TargetSequenceAction::ReplaceOneTarget {
+                            new_target: new_target.clone(),
+                            positions,
+                            target_count: current_targets.len(),
+                        },
+                    )
                 }
             };
             TargetSequenceProjection {
@@ -1950,7 +1980,7 @@ fn target_sequence_projection(
                 min: count,
                 max: count,
                 unique: false,
-                action: TargetSequenceAction::Retarget,
+                action,
                 keep,
                 // CR 115.7: retargeting changes an existing spell's targets. The
                 // intent belongs to that spell, not to this choice, and this
@@ -11449,7 +11479,7 @@ fn materialize_target_sequence_response(
     {
         return Err(InteractionReasonCode::ConstraintUnsatisfied);
     }
-    let action = match projection.action {
+    let action = match &projection.action {
         TargetSequenceAction::ChooseTarget => match targets.as_slice() {
             [] => GameAction::ChooseTarget { target: None },
             [target] => GameAction::ChooseTarget {
@@ -11468,6 +11498,29 @@ fn materialize_target_sequence_response(
         },
         TargetSequenceAction::SelectTargets => GameAction::SelectTargets { targets },
         TargetSequenceAction::Retarget => GameAction::RetargetSpell { new_targets: picks },
+        TargetSequenceAction::ReplaceOneTarget {
+            new_target,
+            positions,
+            target_count,
+        } => {
+            // Two positions can hold the same target, so the choice id and not
+            // the target says which one changes.
+            let position = positions
+                .iter()
+                .enumerate()
+                .find(|(index, _)| {
+                    choice_ids.first() == Some(&interaction_choice_id(interaction_id, 't', *index))
+                })
+                .map(|(_, position)| *position)
+                .ok_or(InteractionReasonCode::UnknownChoice)?;
+            GameAction::RetargetSpell {
+                new_targets: crate::game::effects::change_targets::one_new_target(
+                    *target_count,
+                    position,
+                    new_target,
+                ),
+            }
+        }
     };
     Ok((
         action,
@@ -13791,6 +13844,45 @@ mod tests {
             2,
             "an outer-empty slot_pools must fall back to the union"
         );
+    }
+
+    /// CR 115.7b: "change a target ... to this creature" offers the announced
+    /// targets that can change, and the pick is answered by position, so two
+    /// positions with the same target stay apart. The middle one can't change.
+    #[test]
+    fn retarget_choice_named_target_projection_answers_the_picked_position() {
+        let named = TargetRef::Object(ObjectId(9));
+        let shared = TargetRef::Object(ObjectId(1));
+        let other = TargetRef::Object(ObjectId(2));
+        let pool = vec![named.clone()];
+        let waiting = WaitingFor::RetargetChoice {
+            keep_is_distinct: Vec::new(),
+            player: PlayerId(0),
+            stack_entry_index: 0,
+            stack_entry_id: None,
+            scope: crate::types::game_state::RetargetScope::ForcedTo(named.clone()),
+            current_targets: vec![shared.clone(), other, shared.clone()],
+            slots: vec![],
+            slot_pools: vec![pool.clone(), vec![], pool.clone()],
+            legal_new_targets: pool,
+        };
+        let projection = target_sequence_projection(&waiting)
+            .expect("projection must succeed")
+            .expect("RetargetChoice is a target sequence");
+        assert_eq!(projection.candidates, vec![shared.clone(), shared]);
+        assert_eq!((projection.min, projection.max), (1, 1));
+        let id = InteractionId("1".to_string());
+        for (pick, new_targets) in [
+            (0, vec![Some(named.clone()), None, None]),
+            (1, vec![None, None, Some(named)]),
+        ] {
+            let response = InteractionResponse::Sequence {
+                choice_ids: vec![interaction_choice_id(&id, 't', pick)],
+            };
+            let (action, _) = materialize_target_sequence_response(&id, &projection, &response)
+                .expect("a replaceable target");
+            assert_eq!(action, GameAction::RetargetSpell { new_targets });
+        }
     }
 
     /// F4 — the preview is budgeted like every other outbound list on the shortcut spec, at

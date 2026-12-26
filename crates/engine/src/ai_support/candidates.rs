@@ -4466,7 +4466,7 @@ fn authorize_candidate_actors(state: &GameState, actions: &mut [CandidateAction]
 /// CR 115.7: Submissions `apply_retarget` will accept for a parked
 /// `RetargetChoice`, derived from the prompt's own payload and filtered through
 /// the same per-slot authority the reducer consults. Sound by construction, and
-/// complete for `Single`; the `All` arm bounds its enumeration deliberately —
+/// complete for `Single` and `ForcedTo`; the `All` arm bounds its enumeration deliberately —
 /// see ENUMERATION BOUND below. Not a legality oracle: a submission absent from
 /// this set is not thereby illegal.
 ///
@@ -4581,10 +4581,9 @@ fn retarget_proposals(
         // one-element list and TRUNCATES the remaining slots — contrary to BOTH
         // subrules that reach this arm (CR 115.7a / CR 115.7b), neither of which
         // permits an undisturbed slot to be dropped.
-        // `change_targets::forced_retarget_target_positions` already implements that slot
-        // preservation on the FORCED path; the interactive path has no
-        // equivalent, and cannot have one while the reducer's arm rejects any
-        // length but 1.
+        // `RetargetScope::ForcedTo` preserves every other slot, because its
+        // answer has one entry per position; this arm has no equivalent, and
+        // cannot have one while the reducer's arm rejects any length but 1.
         //
         // TWO TEMPLATES, TWO REMEDIES. `try_parse_change_targets`
         // (parser/oracle_effect/mod.rs) maps two oracle wordings governed by
@@ -4689,13 +4688,17 @@ fn retarget_proposals(
             }
             proposals
         }
-        // A forced retarget is applied by `change_targets::resolve` without a
-        // prompt, so this scope never reaches an interactive `RetargetChoice`;
-        // `apply_retarget` rejects it unconditionally (`engine.rs`, the
-        // `RetargetScope::ForcedTo(_)` arm) and the parser emits only
-        // `Single`/`All` (`parser/oracle_effect/mod.rs`, the retarget-scope
-        // combinator). There is no legal submission to propose.
-        RetargetScope::ForcedTo(_) => Vec::new(),
+        // CR 115.7b: one proposal per target that could change to the named one.
+        // `retarget_actions` keeps those the reducer accepts.
+        RetargetScope::ForcedTo(new_target) => (0..current_targets.len())
+            .map(|position| {
+                crate::game::effects::change_targets::one_new_target(
+                    current_targets.len(),
+                    position,
+                    new_target,
+                )
+            })
+            .collect(),
     }
 }
 
@@ -4748,8 +4751,8 @@ pub fn retarget_actions(
 
 /// CR 115.7d: whether the reducer accepts at least one response to this
 /// prompt, stopping at the first. Exact: `All` always proposes the anchor,
-/// which is always accepted; `Single` proposes every member of its one pool,
-/// which is every possible response.
+/// which is always accepted; `Single` proposes every member of its one pool and
+/// `ForcedTo` every position, which is every possible response.
 pub(crate) fn retarget_response_exists(
     state: &GameState,
     stack_entry_index: usize,

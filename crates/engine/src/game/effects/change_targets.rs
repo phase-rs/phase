@@ -1,6 +1,9 @@
 use crate::game::ability_utils;
 use crate::game::ability_utils::{RetargetSlotBinding, SlotEnforcement};
+use crate::game::engine::{validate_retarget_submission, RetargetProposal};
 use crate::game::engine_resolution_choices::DepartureSettlement;
+use crate::game::filter::single_target_count;
+use crate::game::retarget_completion::{RetargetPick, RetargetSearch};
 use crate::game::targeting;
 use crate::types::ability::{
     Effect, EffectError, EffectKind, ResolvedAbility, TargetFilter, TargetRef,
@@ -16,8 +19,10 @@ use crate::types::ObjectId;
 /// CR 115.7: Change the target(s) of a spell or ability on the stack.
 ///
 /// Resolves in two modes:
-/// - `forced_to` is `Some`: directly update the stack entry's targets to the resolved target.
 /// - `forced_to` is `None`: set `WaitingFor::RetargetChoice` so the player selects the new target.
+/// - `forced_to` is `Some`: the effect names the new target. It is written when there is nothing to
+///   choose; when it could replace any of several targets, `WaitingFor::RetargetChoice` asks which
+///   (CR 115.7b + CR 608.2d).
 pub fn resolve(
     state: &mut GameState,
     ability: &ResolvedAbility,
@@ -63,190 +68,132 @@ pub fn resolve(
             EffectError::MissingParam("ChangeTargets: targeted entry not on stack".to_string())
         })?;
 
-    if forced_to.is_none() {
+    let prompt = match forced_to {
+        None => retarget_prompt(state, stack_entry_index, scope, ability.controller),
+        Some(filter) => {
+            let trigger_context = Some(crate::game::targeting::StackTriggerContext::for_entry(
+                state,
+                &state.stack[stack_entry_index],
+            ));
+            let new_targets =
+                targeting::find_legal_targets_for_ability_with_controller_and_trigger_context(
+                    state,
+                    filter,
+                    ability,
+                    ability.controller,
+                    trigger_context,
+                );
+            if single_target_count(target).is_some() {
+                // CR 115.7a + CR 115.9c: "change the target of target spell that
+                // targets only a single creature" (Muck Drubb) also finds a spell
+                // that targets that creature several times (Seeds of Strength).
+                // Each of those targets changes, or none does.
+                for new_target in new_targets {
+                    if change_every_target(state, stack_entry_index, &new_target) {
+                        break;
+                    }
+                }
+                None
+            } else {
+                // CR 115.7b: "change a target" (Spellskite) changes one of them.
+                new_targets.into_iter().find_map(|new_target| {
+                    retarget_prompt(
+                        state,
+                        stack_entry_index,
+                        &RetargetScope::ForcedTo(new_target),
+                        ability.controller,
+                    )
+                })
+            }
+        }
+    };
+    if let Some(prompt) = prompt {
         // CR 800.4a: an instruction can still be waiting when its controller
         // leaves the game. That player chooses nothing, so the targets stay.
-        let prompt = crate::game::players::is_alive(state, ability.controller)
-            .then(|| retarget_prompt(state, stack_entry_index, scope, ability.controller))
-            .flatten();
-        if let Some(prompt) = prompt {
+        if !change_only_replaceable_target(state, &prompt)
+            && crate::game::players::is_alive(state, ability.controller)
+        {
             state.set_waiting_for(prompt);
-        } else {
-            events.push(GameEvent::EffectResolved {
-                kind: EffectKind::from(&ability.effect),
-                source_id: ability.source_id,
-                subject: None,
-            });
+            return Ok(());
         }
-        return Ok(());
     }
-
-    let Some(stack_ability) = state.stack[stack_entry_index].ability().cloned() else {
-        // Permanent spell with no ability — nothing to retarget.
-        events.push(GameEvent::EffectResolved {
-            kind: EffectKind::from(&ability.effect),
-            source_id: ability.source_id,
-            subject: None,
-        });
-        return Ok(());
-    };
-
-    // CR 115.7d vs CR 115.7a/CR 115.7b: only "choose new targets" (`All`) is an
-    // operation over the WHOLE target set, and only its submission
-    // (`GameAction::RetargetSpell.new_targets`) is index-aligned with that set,
-    // so only it can address a slot below the root. "Change the target(s)" /
-    // "change a target" (`Single`) submits ONE bare `TargetRef` through
-    // `GameAction::ChooseTarget` with no slot index, and its projection asks
-    // for exactly one pick — there is no way for the player to say WHICH
-    // target is being changed. Widening its offer would hand it candidates the
-    // submission provably cannot write, which is the unanswerable-prompt shape
-    // `retarget_prompt_softlock.rs` exists to prevent. `Single`/`ForcedTo`
-    // therefore keep BASE's exposure exactly: the BASE-exposed prefix, which
-    // `chain_retarget_slots` guarantees equals the declared positions of
-    // `stack_ability.targets` (equal in VALUE under `AdditionalCostPaidInstead`
-    // delegation, where the root mirrors the delegated sub). CR 115.10a: a value
-    // the base holds without having received it as a choice is not exposed;
-    // when the base declares nothing, the prefix is the first node that does,
-    // one group the bare `ChooseTarget` still addresses unambiguously.
-    //
-    // SCOPE SELECTS THE EXPOSED PREFIX, NOT A POOL AUTHORITY. Every exposed
-    // position — under every scope — gets its pool from the same one
-    // computation (`slot_pool`, INVARIANT SC). Round 5 gave `Single` a
-    // different pool authority from its enforcement and they went disjoint on
-    // a printed card (Hallow: BASE offers 4 targets none of which is CR-legal
-    // for a "target spell" slot, and refuses both that are —
-    // phase-rs/phase#8355 round-5 defect B9).
-    //
-    // Scope also decides ANSWERABILITY, which is a different question from
-    // authority and is asked separately, after the pools exist
-    // (`retarget_prompt_is_dischargeable`). Narrowing `Single`'s admit set to
-    // `slot_pools[0]` without moving the dischargeability guard out of the
-    // flat index space parks a prompt nothing can discharge — measured on
-    // Hallow with its declared target spell removed from the stack
-    // (phase-rs/phase#8355 round-6 defect B10).
-    let bindings = ability_utils::chain_retarget_slots(&stack_ability);
-    let exposed: &[RetargetSlotBinding] = match scope {
-        RetargetScope::All => &bindings[..],
-        RetargetScope::Single | RetargetScope::ForcedTo(_) => base_exposed_prefix(&bindings),
-    };
-    let current_targets: Vec<TargetRef> = exposed.iter().map(|b| b.current.clone()).collect();
-    debug_assert!(
-        !ability_utils::declared_position_addresses(&stack_ability)
-            .iter()
-            .flatten()
-            .any(|address| address.path.is_empty())
-            || !exposed.is_empty(),
-        "CR 115.7: a root's declared target must expose >=1 position"
-    );
-
-    if current_targets.is_empty() {
-        // CR 115.7: Retargeting changes existing targets of the target spell or
-        // ability. A stack entry with no current targets has no retarget choice
-        // to make, so the effect resolves as a no-op rather than opening an
-        // impossible selection state.
-        events.push(GameEvent::EffectResolved {
-            kind: EffectKind::from(&ability.effect),
-            source_id: ability.source_id,
-            subject: None,
-        });
-        return Ok(());
-    }
-
-    // CR 109.5 + INVARIANT SC: the same pool_controller / slot_pool
-    // computation the interactive path uses, called a second time here
-    // because the forced path returns before the prompt would be constructed
-    // (Invariant SC, `chain_retarget_slots`' doc) — this and the interactive
-    // path below are its TWO call sites, both in this file.
-    let entry = &state.stack[stack_entry_index];
-    let trigger_context = Some(crate::game::targeting::StackTriggerContext::for_entry(
-        state, entry,
-    ));
-    let base = legal_new_targets_for_entry(state, entry, trigger_context);
-    let pool_controller = retarget_pool_controller(state, entry, &stack_ability);
-    let mut slot_pools: Vec<Vec<TargetRef>> = exposed
-        .iter()
-        .map(|b| {
-            let node =
-                ability_utils::node_at(&stack_ability, &b.address.path).unwrap_or(&stack_ability);
-            slot_pool(
-                state,
-                node,
-                &b.enforcement,
-                pool_controller,
-                &base,
-                trigger_context,
-            )
-        })
-        .collect();
-    ability_utils::widen_dependent_retarget_pools(
-        state,
-        &stack_ability,
-        exposed,
-        &mut slot_pools,
-        pool_controller,
-        trigger_context,
-    );
-
-    if let Some(filter) = forced_to {
-        // CR 115.7a/b: Forced retarget uses the exposed slot's legality, which
-        // can differ from the legacy whole-entry pool for a derived target.
-        // CR 115.7e: "only the final set of targets is evaluated": each
-        // candidate change is accepted only when THE retarget validator
-        // accepts the whole chain with that one position changed and every
-        // other position kept — so a change that would make an unchanged legal
-        // target illegal (Fiery Annihilation's Equipment no longer attached to
-        // the new creature) is not made. The validator's result is written:
-        // its pins (a changed occurrence takes the live incarnation, CR 400.7)
-        // and its re-derived chain targets.
-        let new_targets =
-            targeting::find_legal_targets_for_ability_with_controller_and_trigger_context(
-                state,
-                filter,
-                ability,
-                ability.controller,
-                trigger_context,
-            );
-        let accepted = crate::game::retarget_completion::RetargetSearch::for_stack_entry(
-            state,
-            stack_entry_index,
-        )
-        .and_then(|search| {
-            new_targets.into_iter().find_map(|new_target| {
-                forced_retarget_target_positions(
-                    exposed,
-                    &slot_pools,
-                    &current_targets,
-                    &new_target,
-                )
-                .find_map(|i| {
-                    let position = search
-                        .slots()
-                        .iter()
-                        .position(|slot| *slot == exposed[i].address)?;
-                    let mut picks = vec![None; search.len()];
-                    picks[position] = Some(new_target.clone());
-                    search.validate(&picks).ok()
-                })
-            })
-        });
-        if let Some(post) = accepted {
-            // CR 115.7b: exactly one position changed; every other position
-            // keeps its target and pin.
-            let entry_id = state.stack[stack_entry_index].id;
-            crate::game::stack::edit_stack_entry(state, entry_id, |entry| post.write_to(entry))
-                .expect("the retargeted entry is on the stack")
-                .expect("retarget completion belongs to the same stack entry");
-        }
-        // CR 115.7a: if no candidate change is legal, keep every target.
-        events.push(GameEvent::EffectResolved {
-            kind: EffectKind::from(&ability.effect),
-            source_id: ability.source_id,
-            subject: None,
-        });
-        return Ok(());
-    }
-
+    // CR 115.7a: a target that can't be changed to another legal target is
+    // unchanged.
+    events.push(GameEvent::EffectResolved {
+        kind: EffectKind::from(&ability.effect),
+        source_id: ability.source_id,
+        subject: None,
+    });
     Ok(())
+}
+
+/// Write `picks`, one per position, to the stack entry when the retarget
+/// validator accepts them. Reports whether it did.
+fn write_retarget(state: &mut GameState, stack_entry_index: usize, picks: &[RetargetPick]) -> bool {
+    let Some(post) = RetargetSearch::for_stack_entry(state, stack_entry_index)
+        .and_then(|search| search.validate(picks).ok())
+    else {
+        return false;
+    };
+    let entry_id = state.stack[stack_entry_index].id;
+    crate::game::stack::edit_stack_entry(state, entry_id, |entry| post.write_to(entry))
+        .expect("the retargeted entry is on the stack")
+        .expect("retarget completion belongs to the same stack entry");
+    true
+}
+
+/// CR 115.7a: change every target of the spell or ability to `new_target`. "If
+/// all the targets aren't changed to other legal targets, none of them are
+/// changed", and only the final set is evaluated (CR 115.7e).
+fn change_every_target(
+    state: &mut GameState,
+    stack_entry_index: usize,
+    new_target: &TargetRef,
+) -> bool {
+    let positions = state.stack[stack_entry_index]
+        .ability()
+        .map_or(0, |ability| {
+            ability_utils::chain_retarget_slots(ability).len()
+        });
+    write_retarget(
+        state,
+        stack_entry_index,
+        &vec![Some(new_target.clone()); positions],
+    )
+}
+
+/// CR 115.7b: when just one target can be changed to the named object, there is
+/// nothing to choose and it changes. `false` when the prompt has to be answered.
+fn change_only_replaceable_target(state: &mut GameState, prompt: &WaitingFor) -> bool {
+    let WaitingFor::RetargetChoice {
+        stack_entry_index,
+        scope: RetargetScope::ForcedTo(new_target),
+        slot_pools,
+        ..
+    } = prompt
+    else {
+        return false;
+    };
+    let mut replaceable = (0..slot_pools.len()).filter(|&i| !slot_pools[i].is_empty());
+    let (Some(position), None) = (replaceable.next(), replaceable.next()) else {
+        return false;
+    };
+    write_retarget(
+        state,
+        *stack_entry_index,
+        &one_new_target(slot_pools.len(), position, new_target),
+    )
+}
+
+/// CR 115.7b: the picks that change only `position`.
+pub(crate) fn one_new_target(
+    len: usize,
+    position: usize,
+    new_target: &TargetRef,
+) -> Vec<RetargetPick> {
+    let mut picks = vec![None; len];
+    picks[position] = Some(new_target.clone());
+    picks
 }
 
 /// CR 115.7a + CR 115.7d: construct an answerable prompt from the live
@@ -260,11 +207,30 @@ pub(crate) fn retarget_prompt(
     let entry = state.stack.get(stack_entry_index)?;
     let stack_ability = entry.ability()?;
     let bindings = ability_utils::chain_retarget_slots(stack_ability);
+    // CR 115.7a vs CR 115.7b + CR 115.7d: "choose new targets" (`All`) and "change
+    // a target ... to this creature" (`ForcedTo`) are answered with one pick per
+    // position (`GameAction::RetargetSpell.new_targets`), so every target in the
+    // chain can be named. "Change the target" (`Single`) is answered with one bare
+    // `TargetRef` and no position, so it exposes only the BASE-exposed prefix,
+    // which `chain_retarget_slots` guarantees equals the declared positions of
+    // `stack_ability.targets`. CR 115.10a: a value the base holds without having
+    // received it as a choice is not exposed; when the base declares nothing, the
+    // prefix is the first node that does.
     let exposed = match scope {
-        RetargetScope::All => &bindings[..],
-        RetargetScope::Single | RetargetScope::ForcedTo(_) => base_exposed_prefix(&bindings),
+        RetargetScope::All | RetargetScope::ForcedTo(_) => &bindings[..],
+        RetargetScope::Single => base_exposed_prefix(&bindings),
     };
+    debug_assert!(
+        !ability_utils::declared_position_addresses(stack_ability)
+            .iter()
+            .flatten()
+            .any(|address| address.path.is_empty())
+            || !exposed.is_empty(),
+        "CR 115.7: a root's declared target must expose >=1 position"
+    );
     let current_targets: Vec<_> = exposed.iter().map(|b| b.current.clone()).collect();
+    // CR 115.7: retargeting changes existing targets. An entry without any has no
+    // choice to make.
     if current_targets.is_empty() {
         return None;
     }
@@ -272,30 +238,59 @@ pub(crate) fn retarget_prompt(
     let trigger_context = Some(crate::game::targeting::StackTriggerContext::for_entry(
         state, entry,
     ));
-    let base = legal_new_targets_for_entry(state, entry, trigger_context);
-    let mut slot_pools = derive_slot_pools(state, entry, stack_ability, exposed, trigger_context);
-    // CR 115.7a + CR 400.7: Single must elect a different target occurrence.
-    if matches!(scope, RetargetScope::Single) {
-        for (address, pool) in slots.iter().zip(&mut slot_pools) {
-            pool.retain(|target| {
-                ability_utils::retarget_positions_changed(
-                    state,
-                    stack_ability,
-                    std::slice::from_ref(address),
-                    &[Some(target.clone())],
-                )[0]
-            });
-        }
-    }
-    let mut legal_new_targets = match scope {
-        RetargetScope::Single => Vec::new(),
-        RetargetScope::All | RetargetScope::ForcedTo(_) => base,
-    };
-    for p in &slot_pools {
-        for t in p {
-            if !legal_new_targets.contains(t) {
-                legal_new_targets.push(t.clone());
+    let slot_pools: Vec<Vec<TargetRef>> = match scope {
+        // CR 115.7e: only the final set of targets is evaluated, so a position
+        // offers the targets that some legal final set holds there, as far as
+        // that is known without trying every combination.
+        RetargetScope::All => RetargetSearch::for_entry(state, entry)?.completable_pools(),
+        // CR 115.7a + CR 400.7: Single must elect a different target occurrence.
+        RetargetScope::Single => {
+            let mut pools =
+                derive_slot_pools(state, entry, stack_ability, exposed, trigger_context);
+            for (address, pool) in slots.iter().zip(&mut pools) {
+                pool.retain(|target| {
+                    ability_utils::retarget_positions_changed(
+                        state,
+                        stack_ability,
+                        std::slice::from_ref(address),
+                        &[Some(target.clone())],
+                    )[0]
+                });
             }
+            pools
+        }
+        // CR 115.7b + CR 115.7e: a target can be changed when the reducer accepts
+        // that change with every other target kept.
+        RetargetScope::ForcedTo(new_target) => {
+            let pools = derive_slot_pools(state, entry, stack_ability, exposed, trigger_context);
+            (0..slots.len())
+                .map(|position| {
+                    let picks = one_new_target(slots.len(), position, new_target);
+                    let accepted = validate_retarget_submission(
+                        state,
+                        entry,
+                        &RetargetProposal {
+                            scope,
+                            current_targets: &current_targets,
+                            slots: &slots,
+                            slot_pools: &pools,
+                            legal_new_targets: std::slice::from_ref(new_target),
+                            new_targets: &picks,
+                        },
+                    );
+                    accepted
+                        .is_ok()
+                        .then(|| new_target.clone())
+                        .into_iter()
+                        .collect()
+                })
+                .collect()
+        }
+    };
+    let mut legal_new_targets: Vec<TargetRef> = Vec::new();
+    for target in slot_pools.iter().flatten() {
+        if !legal_new_targets.contains(target) {
+            legal_new_targets.push(target.clone());
         }
     }
 
@@ -315,10 +310,9 @@ pub(crate) fn retarget_prompt(
     // SC admission is per position, and a `Single` prompt whose position 0 has
     // an empty pool is unanswerable even though the UNION is not empty —
     // measured on Hallow whose declared target spell left the stack
-    // (phase-rs/phase#8355 round-6 defect B10). For a `Legacy` position this
-    // predicate degenerates to `!base.is_empty()`, i.e. to BASE's test
-    // exactly; for `All` it IS BASE's test, because `All` always admits
-    // the no-change submission (CR 115.7d).
+    // (phase-rs/phase#8355 round-6 defect B10). `All` always admits the
+    // no-change submission (CR 115.7d), so there the union is the whole
+    // question.
     if !retarget_prompt_is_dischargeable(scope, &slot_pools, &legal_new_targets)
         // CR 115.7d: park only when the reducer accepts at least one response
         // (`ai_support::retarget_response_exists`, through
@@ -390,23 +384,20 @@ pub(crate) fn retarget_prompt_is_dischargeable(
         // CR 115.7d: `All` always admits the no-change submission (every
         // position takes `apply_retarget`'s unchanged-position skip), so it is
         // dischargeable whenever there is anything to RENDER. That is the
-        // union — BASE's flat `legal_new_targets.is_empty()` test,
-        // preserved verbatim.
+        // union.
         RetargetScope::All => !legal_new_targets.is_empty(),
-        // Unreachable here: `RetargetScope::ForcedTo` has NO construction site
-        // anywhere in the workspace (the parser emits only `Single`/`All`).
-        // `false` is the fail-safe that agrees with `apply_retarget`, which
-        // rejects a `ForcedTo` submission unconditionally: such a prompt is
-        // undischargeable by definition, so resolving as no-change is
-        // strictly better than parking it.
-        RetargetScope::ForcedTo(_) => false,
+        // CR 115.7b: one target must change to the named one, so some position
+        // has to admit it.
+        RetargetScope::ForcedTo(new_target) => {
+            slot_pools.iter().any(|pool| pool.contains(new_target))
+        }
     }
 }
 
-/// CR 115.7a/115.7b: `Single`/`ForcedTo` may change only a target the
-/// operation itself exposes, which is the BASE-exposed node's own slots. THE
-/// single definition of "the BASE-exposed prefix"; the exposure gate above,
-/// the forced path above and row P-NO-LEGACY-SUB all ask this one question.
+/// CR 115.7a: `Single` may change only a target the operation itself exposes,
+/// which is the BASE-exposed node's own slots. THE single definition of "the
+/// BASE-exposed prefix"; the exposure gate above and row P-NO-LEGACY-SUB both
+/// ask this one question.
 ///
 /// Correct exactly where `bindings` came from `chain_retarget_slots` on an
 /// entry past the `current_targets.is_empty()` guard: exactly one node is
@@ -423,45 +414,6 @@ fn base_exposed_prefix(bindings: &[RetargetSlotBinding]) -> &[RetargetSlotBindin
             .count()
     });
     &bindings[..n]
-}
-
-/// CR 115.7a + CR 115.7b: the addressed slots a forced single-target
-/// retarget's candidate may change. Mirrors
-/// `ability_utils::retarget_slot_violation`'s "changes && legal" conjunction on
-/// slot identity — every exposed position whose slot pool admits the candidate
-/// AND whose current target actually differs from it. CR 115.7a: "If a target
-/// can't be changed to another legal target, the original target is unchanged"
-/// — if no slot qualifies, there are none.
-///
-/// A slot pool can admit a candidate the final set refuses (CR 115.7e): with
-/// one of its controller's creatures targeted already, Spellskite is a legal
-/// target only in that creature's place. The caller therefore keeps the first
-/// position the retarget validator accepts. When several are legal the player
-/// would choose among them (CR 115.7b); that choice is not offered.
-///
-/// SINGLE-POSITION CASE (`exposed.len() == 1`, the overwhelming majority of
-/// forced retargets — BASE's `None => Some(0)` fallback for a non-mana-role
-/// node): NOT gated on `changes`. The validator's shared changed verdict
-/// (`retarget_positions_changed`) is what decides whether a
-/// write is a genuine change OR a same-TargetRef re-incarnation (CR 400.7 +
-/// CR 603.7c) that still needs its pin refreshed; gating candidacy on raw
-/// `TargetRef` inequality here would make that same-ID case unreachable, since
-/// `forced_retarget_target_positions` has no incarnation context to tell the
-/// two apart. A MULTI-position node (mana `Both`) keeps the `changes` gate,
-/// matching BASE's `Some(role)` branch, which never had this single-slot
-/// special case to begin with.
-fn forced_retarget_target_positions<'a>(
-    exposed: &'a [RetargetSlotBinding],
-    slot_pools: &'a [Vec<TargetRef>],
-    current_targets: &'a [TargetRef],
-    new_target: &'a TargetRef,
-) -> impl Iterator<Item = usize> + 'a {
-    let single_position = exposed.len() == 1;
-    (0..exposed.len()).filter(move |&i| {
-        let changes = current_targets.get(i).is_some_and(|cur| cur != new_target);
-        let legal = slot_pools.get(i).is_some_and(|p| p.contains(new_target));
-        (single_position || changes) && legal
-    })
 }
 
 /// CR 608.2c: report the instruction finished and return priority to `player`.
@@ -486,8 +438,9 @@ pub(crate) fn finish_retarget_instruction(
     state.priority_player = player;
 }
 
-/// CR 104.3a + CR 800.4a + CR 115.7d: bring an open "choose new targets" or
-/// "change the target" choice back in line with the game after a player left.
+/// CR 104.3a + CR 800.4a + CR 115.7d: bring an open "choose new targets",
+/// "change the target" or "change a target ... to this creature" choice back in
+/// line with the game after a player left.
 /// The new targets are judged on the board the departure leaves behind: the
 /// departed player's permanents and the effects they controlled are gone, and
 /// "opponent" names the players who are left.
@@ -639,9 +592,10 @@ pub(crate) fn retarget_pool_controller(
 /// CR 115.7d + INVARIANT SC: THE candidate set for ONE addressed position.
 /// This is the ONLY expression in the engine that produces one at an addressed
 /// position. Its value is stored in `WaitingFor::RetargetChoice::slot_pools[i]`;
-/// `apply_retarget`, `retarget_slot_violation`, `forced_retarget_target_positions`
-/// and `ai_support::candidates::retarget_actions` all READ that stored vector
-/// and none derives another.
+/// `apply_retarget`, `retarget_slot_violation` and
+/// `ai_support::candidates::retarget_actions` all READ that stored vector and
+/// none derives another. For `All` and `ForcedTo`, `retarget_prompt` leaves
+/// out members no legal final set can hold (CR 115.7e).
 ///
 /// `find_legal_targets_for_ability_with_controller` is the one constructor
 /// that can serve both roles: it carries the addressed NODE
@@ -653,10 +607,9 @@ pub(crate) fn retarget_pool_controller(
 ///
 /// NO root/sub branch and NO scope branch. Both are position-independent
 /// facts, and treating either as a pool concept is what produced round-4
-/// defect B7 and round-5 defect B9. Module-private — its call sites are both
-/// in this file: `resolve`'s forced-path computation and `derive_slot_pools`
-/// (used by the shared interactive prompt builder and the outer-empty-payload
-/// re-derivation in `engine::apply_retarget` and
+/// defect B7 and round-5 defect B9. Module-private — its one call site is
+/// `derive_slot_pools` (used by the shared prompt builder, the completion search
+/// and the outer-empty-payload re-derivation in `engine::apply_retarget` and
 /// `ai_support::candidates::retarget_actions`). This is what INVARIANT SC's compile-enforced half rests on (row
 /// V-ONE-SITES): no OTHER module can call `slot_pool` itself, whatever calls
 /// through it.
@@ -691,7 +644,7 @@ fn slot_pool(
 /// H3): reconstruct real per-position pools for a `#[serde(default)]` payload
 /// whose OUTER `slot_pools` is empty (a payload predating the field, or a
 /// version-skewed persisted state). Calls the SAME one expression (`slot_pool`)
-/// the interactive and forced sites use, so such a payload gets the identical
+/// a live prompt uses, so such a payload gets the identical
 /// per-position enforcement a live prompt would have stored, instead of
 /// `apply_retarget`'s / `retarget_actions`' `pool_for`/`retarget_slot_violation`
 /// degrading EVERY position to the flat union.
@@ -994,12 +947,12 @@ mod tests {
     use crate::types::game_state::{CastingVariant, RetargetScope, StackEntry, StackEntryKind};
     use crate::types::identifiers::CardId;
 
-    /// P-GATE — `retarget_prompt_is_dischargeable` degenerates to BASE's flat
-    /// `legal_new_targets.is_empty()` test in both degenerate cases, and is
-    /// unconditionally `false` for the unreachable `ForcedTo` arm. Each arm is exercised with
-    /// BOTH verdicts, so no arm passes by being constantly true or false.
+    /// P-GATE — `retarget_prompt_is_dischargeable` asks `Single` about position 0,
+    /// `All` about the union, and `ForcedTo` whether some position admits the named
+    /// target. Each arm is exercised with BOTH verdicts, so no arm passes by being
+    /// constantly true or false.
     #[test]
-    fn retarget_prompt_is_dischargeable_degenerates_to_the_flat_test() {
+    fn retarget_prompt_is_dischargeable_asks_each_scope_its_own_question() {
         // (a) `Single` at a `Legacy` position: the verdict equals
         // `!base.is_empty()` — here, `slot_pools[0] == base`, since a `Legacy`
         // position's pool IS the cascade.
@@ -1027,13 +980,17 @@ mod tests {
             &[],
         ));
 
-        // (c) `ForcedTo`: unconditionally `false` — unreachable at the prompt
-        // (no construction site in the workspace), and the fail-safe agrees
-        // with `apply_retarget`, which rejects it unconditionally.
+        // (c) `ForcedTo`: some position admits the named target (CR 115.7b).
+        let named = TargetRef::Player(PlayerId(0));
+        assert!(retarget_prompt_is_dischargeable(
+            &RetargetScope::ForcedTo(named.clone()),
+            &[vec![], vec![named.clone()]],
+            std::slice::from_ref(&named),
+        ));
         assert!(!retarget_prompt_is_dischargeable(
-            &RetargetScope::ForcedTo(TargetRef::Player(PlayerId(0))),
-            &[vec![TargetRef::Player(PlayerId(0))]],
-            &[TargetRef::Player(PlayerId(0))],
+            &RetargetScope::ForcedTo(named),
+            &[vec![], vec![TargetRef::Player(PlayerId(1))]],
+            &[TargetRef::Player(PlayerId(1))],
         ));
     }
 
