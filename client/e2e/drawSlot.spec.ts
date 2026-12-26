@@ -21,7 +21,6 @@ const forest = {
 const LIBRARY = 10;
 
 interface Box { left: number; top: number; width: number; height: number }
-interface TrailPoint extends Box { at: number }
 interface Flight {
   /** The last place the flight painted before it handed over to the hand card. */
   parked: Box;
@@ -68,7 +67,7 @@ function drawState(handSize: number, active: number, seats: number, inGraveyard 
 /** Records every flight from inside the page's own frames. */
 async function recordFlights(page: Page, handCard: string, count: number) {
   await page.evaluate(({ handCard, count }) => {
-    const seen: { parked?: unknown; trail: TrailPoint[] } = { trail: [] };
+    const seen: { parked?: unknown } = {};
     let aimed: unknown;
     let gliding: boolean | undefined;
     Object.assign(window, { drawFlight: seen });
@@ -87,7 +86,6 @@ async function recordFlights(page: Page, handCard: string, count: number) {
       // the one just before it hands over, not the one at the commit.
       if (flight && getComputedStyle(flight).visibility === "visible") {
         const { left, top, width, height } = flight.getBoundingClientRect();
-        seen.trail.push({ at: performance.now(), left, top, width, height });
         seen.parked = { parked: { left, top, width, height }, aimed, gliding };
       }
       requestAnimationFrame(sample);
@@ -97,9 +95,9 @@ async function recordFlights(page: Page, handCard: string, count: number) {
 }
 
 interface PathPoint extends Box { aimTop: number; cards: number; raised: boolean }
-interface FrameClock { frames: number; now: () => number }
+interface FrameClock { frames: number; now: () => number; paints: PathPoint[] }
 
-/** Advance one frame, then read the flight and hand together before sending any input. */
+/** Advance one frame and return the sample taken at its paint, before sending any input. */
 async function stepFrames(page: Page, phase: number) {
   await page.clock.pauseAt(await page.evaluate(() => Date.now() + 10_000));
   // Playwright schedules frames from monotonic ticks (performance.now), independent of Date.now.
@@ -110,13 +108,28 @@ async function stepFrames(page: Page, phase: number) {
 
   await page.evaluate(() => {
     const now = performance.now.bind(performance);
-    const clock: FrameClock = { frames: 0, now };
+    const clock: FrameClock = { frames: 0, now, paints: [] };
     Object.assign(window, { drawFrameClock: clock });
     const countFrame = () => {
       clock.frames++;
       requestAnimationFrame(countFrame);
     };
     requestAnimationFrame(countFrame);
+    // The flight writes its aim and position in the same rAF callback. Observe that write
+    // before a later timer can commit the hand, even if the step ends between frames.
+    new MutationObserver((records) => {
+      for (const { target: flight } of records) {
+        if (!(flight instanceof HTMLElement) || !flight.isConnected || !flight.matches("[data-hand-draw-flight]")) continue;
+        // The initial aim is written before the flight is visible.
+        if (getComputedStyle(flight).visibility !== "visible") continue;
+        const { left, top, width, height } = flight.getBoundingClientRect();
+        clock.paints.push({
+          left, top, width, height, aimTop: Number(flight.getAttribute("data-draw-aim")?.split(",")[1]),
+          cards: document.querySelectorAll("[data-hand-card]").length,
+          raised: document.querySelector("[data-player-hand][data-hand-raised]") !== null,
+        });
+      }
+    }).observe(document.body, { subtree: true, attributes: true, attributeFilter: ["data-draw-aim"] });
     // A real clock moves on within a frame; on a frozen one Motion can leave a card's transform cleared.
     let seen = -1;
     let calls = 0;
@@ -131,20 +144,13 @@ async function stepFrames(page: Page, phase: number) {
     await page.clock.runFor(16);
     const sample = await page.evaluate(() => {
       const clock = (window as unknown as { drawFrameClock: FrameClock }).drawFrameClock;
-      const flight = document.querySelector<HTMLElement>("[data-hand-draw-flight]");
-      let point: PathPoint | undefined;
-      if (flight && getComputedStyle(flight).visibility === "visible") {
-        const { left, top, width, height } = flight.getBoundingClientRect();
-        point = {
-          left, top, width, height, aimTop: Number(flight.getAttribute("data-draw-aim")?.split(",")[1]),
-          cards: document.querySelectorAll("[data-hand-card]").length,
-          raised: document.querySelector("[data-player-hand][data-hand-raised]") !== null,
-        };
-      }
-      return { frames: clock.frames, phase: clock.now() % 16, flying: flight !== null, point };
+      const [point, ...extra] = clock.paints.splice(0);
+      const flying = document.querySelector("[data-hand-draw-flight]") !== null;
+      return { frames: clock.frames, phase: clock.now() % 16, flying, point, extraPaints: extra.length };
     });
     expect(sample.frames - frames, "animation frames in one clock step").toBe(1);
     expect(sample.phase, "clock phase after one frame").toBe(phase);
+    expect(sample.extraPaints, "extra flight paints in one clock step").toBe(0);
     frames = sample.frames;
     return sample;
   };
