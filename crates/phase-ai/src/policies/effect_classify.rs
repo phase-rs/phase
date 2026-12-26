@@ -2234,6 +2234,8 @@ pub(crate) fn modification_polarity(m: &ContinuousModification) -> EffectPolarit
         ContinuousModification::GrantTrigger { trigger } => granted_trigger_polarity(trigger),
         ContinuousModification::RemoveKeyword { .. }
         | ContinuousModification::RemoveAllAbilities
+        // CR 613.1b: whoever controls the permanent loses it.
+        | ContinuousModification::ChangeController
         | ContinuousModification::RemoveType { .. }
         | ContinuousModification::RemoveSubtype { .. } => EffectPolarity::Harmful,
         // SetPower/SetToughness, SetColor, etc. are contextual — could go either way.
