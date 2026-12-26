@@ -1,4 +1,5 @@
 import {
+  useId,
   useState,
   type CSSProperties,
   type KeyboardEvent,
@@ -9,6 +10,7 @@ import { useTranslation } from "react-i18next";
 
 import { CardFoilImage } from "../../animation/cardVfx/CardFoilOverlay";
 import { getCardImageSrcSetProps } from "../../card/cardImageSrcSet.ts";
+import { CardSupportBadge } from "../CardSupportBadge";
 import { useDraftCardFace } from "../DraftCardFace.tsx";
 import type { WorkspaceCardEntryModel } from "./workspacePlacement";
 import type {
@@ -127,6 +129,7 @@ export function WorkspaceCard({
     card.image.printing,
   );
   const [hoverRevealed, setHoverRevealed] = useState(false);
+  const supportBadgeId = useId();
   const updateHoverReveal = (event: PointerEvent<HTMLButtonElement>) => {
     if (event.pointerType === "touch") return;
     const rect = event.currentTarget.getBoundingClientRect();
@@ -149,6 +152,7 @@ export function WorkspaceCard({
         disabled={interactionLocked}
         className={`${ownerFace ? "relative " : ""}block w-full overflow-hidden rounded-md bg-neutral-900 text-left shadow-lg focus-visible:z-10 focus-visible:outline-2 focus-visible:outline-amber-300 ${drag?.touchDragEnabled ? drag.touchScrollEnabled ? drag.touchScrollAxis === "x" ? "touch-pan-x" : "touch-pan-y" : "touch-none" : ""}`}
         aria-label={t("workspace.card.inspect", { card: card.name })}
+        aria-describedby={supportBadgeId}
         onMouseEnter={() => onHover?.(card)}
         onMouseLeave={() => {
           setHoverRevealed(false);
@@ -222,6 +226,7 @@ export function WorkspaceCard({
           />
         )}
       </button>
+      <CardSupportBadge cardName={card.image.cardName} id={supportBadgeId} />
       {hasAlternateFace && (
         <button
           type="button"

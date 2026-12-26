@@ -13,11 +13,15 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use crate::database::card_db::CardDbHandle;
+use crate::game::filter::filter_requires_card;
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::parser::oracle::{
     parse_attack_exert_header, parse_unknown_conditioned_attack_exert_header,
 };
 use crate::parser::oracle_nom::bridge::nom_on_lower;
+use crate::parser::oracle_trigger::{
+    explicit_trigger_constraint, has_grouped_graveyard_card_head, restore_life_trigger_occurrence,
+};
 
 use super::ability::is_zero_usize;
 use super::ability::{
@@ -31,13 +35,14 @@ use super::ability::{
     CopyTargetPurpose, CostPaidObjectSnapshot, CounterCostSelection, DamageContextSnapshot,
     DamageInstructionResult, DelayedTriggerCondition, DelayedTriggerKind, DigRestOrder,
     DigRestRemainder, DigRestSplitScope, Duration, EffectKind, EntryAttackDestination,
-    FaceDownProfile, GameRestriction, KeywordAction, KickerVariant, LibraryPosition, ModalChoice,
-    PermanentEntryMode, PileSource, QuantityExpr, ReplacementDefinition, ResolvedAbility,
-    ReturnResultId, SearchDestinationSplit, SearchOrderingHint, SearchSelectionConstraint,
-    StackAbilityKind, StaticCondition, TapCreaturesSelectionMode, TapStateChange, TargetFilter,
-    TargetRef, ThisWayCause, TriggerBaseSetInstanceRef, TriggerCondition, TriggerDefinition,
+    EventOccurrence, FaceDownProfile, GameRestriction, KeywordAction, KickerVariant,
+    LibraryPosition, ModalChoice, PermanentEntryMode, PileSource, QuantityExpr,
+    ReplacementDefinition, ResolvedAbility, ReturnResultId, SearchDestinationSplit,
+    SearchOrderingHint, SearchSelectionConstraint, StackAbilityKind, StaticCondition,
+    TapCreaturesSelectionMode, TapStateChange, TargetFilter, TargetRef, ThisWayCause,
+    TriggerBaseSetInstanceRef, TriggerCondition, TriggerConstraint, TriggerDefinition,
     TriggerDefinitionOccurrenceRef, TriggerDefinitionRef, TriggerEntry, TriggerGrantProducerKey,
-    TriggerProducerOrigin,
+    TriggerLimitSpend, TriggerProducerOrigin,
 };
 use super::actions::{DebugCardCreationKind, GameAction, ResolveAllScope};
 use super::attribution::ObjectAttribution;
@@ -51,7 +56,8 @@ use super::display_only::{
 use super::events::PreventedHit;
 use super::events::{
     DamageResultSource, EventAttachmentSnapshot, EventCombatSnapshot, EventObjectHistorySnapshot,
-    EventObjectRelationSnapshot, EventObjectSnapshot, GameEvent, PlayerActionKind, Targeter,
+    EventObjectRelationSnapshot, EventObjectSnapshot, GameEvent, LifeChangePosition,
+    PlayerActionKind, Targeter,
 };
 use super::format::{FormatConfig, GameFormat, SeatStartingLife, ZoneScope};
 pub use super::game_state_kinds::{
@@ -107,6 +113,7 @@ use super::resolved_commands::{
     ResolvedRowEditInvariantError, ResolvedRowRewrite, ResolvedRulesCommand, ResolvedRulesJournal,
     ResolvedRulesJournalError, RulesExecutionNodeRef,
 };
+use super::triggers::TriggerMode;
 use super::zones::{ChainReferentIntent, EtbTapState};
 use super::zones::{ExileCostSourceZone, Zone};
 
@@ -5735,7 +5742,7 @@ impl PendingContinuation {
             attachment_choice: None,
             attachment_remainder: None,
             attach_completion: None,
-            player_scope_tail: state.resolving_player_scope_tail.clone(),
+            player_scope_tail: state.resolving_player_scope_tail.as_deref().cloned(),
             player_scope_queue_end: false,
             x_announcement: None,
             replacement_action: crate::game::quantity::current_replacement_action(),
@@ -5766,7 +5773,7 @@ mod player_scope_tail_serde_tests {
 
     fn continuation_with_tail(tail: PendingPlayerScopeTail) -> PendingContinuation {
         let state = GameState {
-            resolving_player_scope_tail: Some(tail),
+            resolving_player_scope_tail: Some(Box::new(tail)),
             ..GameState::default()
         };
         let chain = ResolvedAbility::new(Effect::NoOp, Vec::new(), ObjectId(7), PlayerId(0));
@@ -18153,7 +18160,19 @@ impl GameState {
         let Some(mut resume) = self.pending_cost_move_resume.take() else {
             return Ok(());
         };
-        let stamped = match &mut resume {
+        let stamped = resume
+            .retained_cost_batches_mut()
+            .into_iter()
+            .try_for_each(|events| stamp_legacy_departure_reports(self, events));
+        self.pending_cost_move_resume = Some(resume);
+        stamped
+    }
+}
+
+impl PendingCostMoveResume {
+    /// The active payment first, then each suspended parent.
+    fn retained_cost_batches_mut(&mut self) -> Vec<&mut [GameEvent]> {
+        match self {
             PendingCostMoveResume::Cast {
                 deferred_cost_events,
                 ..
@@ -18165,9 +18184,18 @@ impl GameState {
             | PendingCostMoveResume::TurnFaceUpCostMove {
                 deferred_cost_events,
                 ..
-            } => stamp_legacy_departure_reports(self, deferred_cost_events),
+            } => vec![deferred_cost_events],
             PendingCostMoveResume::ManaAbilityPayment { cursor, .. } => {
-                stamp_legacy_departure_reports_in_cursor(self, cursor)
+                let mut batches = Vec::new();
+                let mut current = Some(cursor);
+                while let Some(cursor) = current {
+                    batches.push(cursor.deferred_cost_events.as_mut_slice());
+                    current = cursor
+                        .parent
+                        .as_deref_mut()
+                        .map(|parent| parent.cursor.as_mut());
+                }
+                batches
             }
             PendingCostMoveResume::CollectEvidencePayment { .. }
             | PendingCostMoveResume::CounterAdditionUnlessPayment { .. }
@@ -18181,22 +18209,8 @@ impl GameState {
             | PendingCostMoveResume::UnlessBouncePayment { .. }
             | PendingCostMoveResume::ActivationMillPayment { .. }
             | PendingCostMoveResume::CounterCostRemovalPayment { .. }
-            | PendingCostMoveResume::LoyaltyActivation { .. } => Ok(()),
-        };
-        self.pending_cost_move_resume = Some(resume);
-        stamped
-    }
-}
-
-/// A parked mana ability's cost cursor and each parked parent cursor.
-fn stamp_legacy_departure_reports_in_cursor(
-    state: &GameState,
-    cursor: &mut ManaAbilityCostCursor,
-) -> Result<(), PersistedRestoreError> {
-    stamp_legacy_departure_reports(state, &mut cursor.deferred_cost_events)?;
-    match cursor.parent.as_deref_mut() {
-        Some(parent) => stamp_legacy_departure_reports_in_cursor(state, &mut parent.cursor),
-        None => Ok(()),
+            | PendingCostMoveResume::LoyaltyActivation { .. } => Vec::new(),
+        }
     }
 }
 
@@ -26067,6 +26081,54 @@ fn migrate_legacy_tap_effect(effect: &mut serde_json::Value) {
     effect.insert("state".to_string(), serde_json::json!({ "type": state }));
 }
 
+/// CR 115.7a + CR 115.7b: older versions saved "change a target of ... to this creature"
+/// (Spellskite, Mizzium Meddler) with the `Single` scope of "change the target of ... to this
+/// creature" (Muck Drubb, Hydroelectric Specimen). Every printed card with the second wording
+/// restricts the targets of the spell it finds and neither card with the first does, so a saved
+/// effect that names its new target and restricts nothing is the first. Scoped to `effect`
+/// payloads, following `migrate_legacy_tap_effects`.
+fn migrate_legacy_change_a_target_effects(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Array(values) => {
+            for value in values {
+                migrate_legacy_change_a_target_effects(value);
+            }
+        }
+        serde_json::Value::Object(object) => {
+            if let Some(effect) = object.get_mut("effect") {
+                migrate_legacy_change_a_target_effect(effect);
+            }
+            for value in object.values_mut() {
+                migrate_legacy_change_a_target_effects(value);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn migrate_legacy_change_a_target_effect(effect: &mut serde_json::Value) {
+    fn restricts_targets(filter: &serde_json::Value) -> bool {
+        match filter {
+            serde_json::Value::Array(values) => values.iter().any(restricts_targets),
+            serde_json::Value::Object(object) => {
+                matches!(
+                    object.get("type").and_then(serde_json::Value::as_str),
+                    Some("HasSingleTarget" | "TargetsOnly")
+                ) || object.values().any(restricts_targets)
+            }
+            _ => false,
+        }
+    }
+
+    if effect["type"] == "ChangeTargets"
+        && effect["scope"]["type"] == "Single"
+        && effect["forced_to"]["type"] == "SelfRef"
+        && !restricts_targets(&effect["target"])
+    {
+        effect["scope"] = serde_json::json!({ "type": "OneOf" });
+    }
+}
+
 /// Upgrade the pre-merge coin-flip effects (`FlipCoin`, `FlipCoins { count }` and
 /// `FlipCoinUntilLose`) to the merged `FlipCoins { flips, .. }` at the persisted-state
 /// boundary, following the `migrate_legacy_tap_effects` precedent: card data and the
@@ -26842,6 +26904,7 @@ impl GameState {
     /// was never serialized, and keeps what everyone saw of its hidden Classes and Cases.
     fn settle_older_card_identity(&mut self) {
         self.card_identity_rules = CardIdentityRules::default();
+        self.stored_face_cleanup_rules = StoredFaceCleanupRules::default();
         self.settle_marks_of_an_older_save();
     }
 
@@ -29456,12 +29519,12 @@ impl GameState {
     }
 
     /// CR 601.2h + CR 107.3a: an open kicker prompt (`OptionalCostChoice`)
-    /// whose X is still unannounced is refused when the live offer authority no
-    /// longer offers its kicker (`casting_costs::restored_kicker_offer_stands`):
-    /// an earlier writer, which recorded no printed X floor, priced that X at 0
-    /// when it offered the kicker. The preview prices mana abilities and cost
-    /// statics, so it runs only after the layers are applied to the rehydrated
-    /// faces (CR 613.1).
+    /// whose X is still unannounced and can't be 0 is refused when the live offer
+    /// authority no longer offers its kicker
+    /// (`casting_costs::restored_kicker_offer_stands`): an earlier writer, which
+    /// recorded no printed X floor, priced that X at 0 when it offered the kicker.
+    /// The preview prices mana abilities and cost statics, so it runs only after
+    /// the layers are applied to the rehydrated faces (CR 613.1).
     fn validate_restored_kicker_offer(&mut self) -> Result<(), PersistedRestoreError> {
         if crate::game::casting_costs::restored_kicker_offer_stands(self) {
             Ok(())
@@ -30671,6 +30734,34 @@ pub enum WaitingFor {
     DeclareAttackers {
         player: PlayerId,
         valid_attacker_ids: Vec<ObjectId>,
+        /// CR 805.10b + CR 508.1a: the declaring seat's own creatures among
+        /// `valid_attacker_ids`, for "Attack with All" and per-creature
+        /// offer gating alike. The client uses this list unchanged —
+        /// never a local controller filter, which breaks on a controlled
+        /// turn (Mindslaver). `#[serde(default)]`: legacy snapshots predate
+        /// the field, and the protocol bump refuses mixed-version play, so
+        /// only old test fixtures read it as empty.
+        #[serde(default)]
+        declarer_valid_attacker_ids: Vec<ObjectId>,
+        /// CR 805.10b: the declaring seat's own creatures, keyed by seat,
+        /// for every living member of the attacking team. The client offers
+        /// each viewer the list for the decision owner they answer for —
+        /// their own seat, or the controlled seat on a controlled turn — so
+        /// both bulk ("Attack with All") and per-creature selection always
+        /// offer the same, correct creatures. `#[serde(default)]`: legacy
+        /// snapshots predate the field.
+        #[serde(
+            default,
+            serialize_with = "crate::types::deterministic_serde::hash_map",
+            deserialize_with = "crate::types::deterministic_serde::deserialize_numeric_hash_map"
+        )]
+        valid_attacker_ids_by_owner: HashMap<PlayerId, Vec<ObjectId>>,
+        /// CR 805.10b: set only when a failing multi-share completion
+        /// cleared every share and re-parked: the merged-declaration
+        /// failure the team must rebuild around. `None` for an ordinary
+        /// incomplete declaration.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reopened_reason: Option<String>,
         #[serde(default)]
         valid_attack_targets: Vec<crate::game::combat::AttackTarget>,
         /// CR 508.1a–d: engine-authoritative per-attacker selectable
@@ -33558,8 +33649,9 @@ pub enum WaitingFor {
         slots: Vec<RetargetSlotAddress>,
         /// CR 115.7d, INVARIANT SC: the candidate set for EACH position,
         /// aligned 1:1 with `slots`. Produced once by
-        /// `change_targets::slot_pool` and thereafter only READ — see that
-        /// function's doc for the single-computation invariant.
+        /// `change_targets::slot_pool`; `retarget_prompt` leaves out targets no
+        /// legal final set can hold (CR 115.7e). Thereafter only
+        /// READ — see `slot_pool`'s doc for the single-computation invariant.
         ///
         /// EMPTY MEANS TWO DIFFERENT THINGS, deliberately:
         ///   * an empty OUTER vec = "no per-position refinement was recorded",
@@ -33579,11 +33671,10 @@ pub enum WaitingFor {
         /// returned object). Engine-derived, for display only.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         keep_is_distinct: Vec<bool>,
-        /// CR 115.7d: the UNION — BASE's cascade verbatim, extended with every
-        /// `slot_pools` member not already present. Read by `interaction.rs`'s
-        /// projection and by the frontend, both of which stay width- and
-        /// node-agnostic. NOT the admission set for any single position: that
-        /// is `slot_pools[i]`. Prefix-identical to BASE's cascade.
+        /// CR 115.7d: the UNION of `slot_pools`, in order. Read by
+        /// `interaction.rs`'s projection and by the frontend, both of which stay
+        /// width- and node-agnostic. NOT the admission set for any single
+        /// position: that is `slot_pools[i]`.
         legal_new_targets: Vec<TargetRef>,
     },
     /// CR 508.1d + CR 508.1h + CR 509.1c + CR 509.1d: A combat declaration is paused
@@ -38347,7 +38438,9 @@ pub fn dellian_loop_test_scenario() -> Value {
             serde_json::json!(["Land"])
         );
         assert_eq!(graveyard["valid_card"]["controller"], "You");
-        assert!(contains_legacy_graveyard_trigger_limit(&graveyard));
+        assert!(has_legacy_graveyard_trigger_limit(
+            &<TriggerDefinition as Deserialize>::deserialize(&graveyard).unwrap()
+        ));
         let live = object["trigger_definitions"].as_array_mut().unwrap();
         assert_eq!(live.len(), 2);
         assert_eq!(live.pop().unwrap()["definition"], graveyard);
@@ -38553,6 +38646,32 @@ pub struct TouchReceipt {
     pub at_revision: u64,
 }
 
+/// CR 508.1 + CR 805.10b: one teammate's staged share of a shared-team
+/// attack declaration. Each living member of the attacking team stages their
+/// own share (possibly empty); when every member has staged — or the merged
+/// set already covers every eligible attacker — the shares merge into one
+/// combined declaration that commits through the single existing path (tax,
+/// exert/enlist, triggers, priority). Staging touches nothing: no tap, no
+/// combat state, so a failing final validation rejects with the board
+/// untouched (unlike a committed split, which would need a rewind).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StagedAttackDeclaration {
+    pub attacks: Vec<(ObjectId, AttackTarget)>,
+    pub bands: Vec<Vec<ObjectId>>,
+}
+
+/// Transient, non-serialized cache of the board-dependent attacker-target
+/// support computed for the live `DeclareAttackers` window. Reused across
+/// staged share handoffs and reopens (where only `staged_attack_declarations`
+/// and `waiting_for` change), and cleared on any other action, departure,
+/// refresh, or combat commit.
+#[derive(Debug, Clone)]
+pub struct CachedAttackTargetSupport {
+    pub valid_attacker_ids: Vec<ObjectId>,
+    pub valid_attack_targets_by_attacker: HashMap<ObjectId, Vec<AttackTarget>>,
+    pub attacker_constraints: HashMap<ObjectId, crate::game::combat::CombatRequirement>,
+}
+
 // A pre-entry board keeps its objects and their derived indexes together. Every
 // other field is refreshed exhaustively from live state by declare_game_state.
 macro_rules! refresh_pre_entry_context_field {
@@ -38569,6 +38688,7 @@ macro_rules! refresh_pre_entry_context_field {
     ($view:ident, $live:ident, remote_type_layer_recipients) => {};
     ($view:ident, $live:ident, started_static_effects) => {};
     ($view:ident, $live:ident, pre_entry_board_cache) => {};
+    ($view:ident, $live:ident, cached_attack_target_support) => {};
     ($view:ident, $live:ident, replacement_destructions) => {};
     ($view:ident, $live:ident, detached_staged_entry) => {};
     ($view:ident, $live:ident, $field:ident) => {
@@ -38674,6 +38794,24 @@ pub enum CardIdentityRules {
     /// As games were played before replay format version 15: such an ability marks whatever has the
     /// id by then, and a face-down component is left with the blank face of the merged permanent.
     Lost,
+}
+
+/// Whether leaving the battlefield removes an old object's effects from the stored face too.
+///
+/// The engine restores the destination-zone characteristics before it sweeps the departing
+/// object's effects. That can move the old battlefield face into storage, so an effect put on
+/// it is in the stored face when the old object's effects end (CR 400.7, CR 611.2b). CR 712.8a
+/// and CR 710.4 describe the card after departure. The same
+/// rule decides whether losing control of a lock's source also ends a lock in the stored face.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum StoredFaceCleanupRules {
+    /// CR 400.7: an effect that was put on the face that is up ends with the object, also
+    /// after the card has turned back and stored that face.
+    #[default]
+    EndsWithObject,
+    /// As games were played before the stored-face clean-up format: such an effect stayed in
+    /// the stored face and came back with the next object that turned that face over.
+    StaysInStoredFace,
 }
 
 /// Whose spellbook and "To solve" condition a copied or granted ability uses. The Oracle text of
@@ -38930,6 +39068,22 @@ declare_game_state! {
     /// history, not board position (same treatment as pause-scoped state).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub block_declaration_backup: Option<Box<BlockDeclarationBackup>>,
+    /// CR 508.1 + CR 805.10b: staged shares of the current shared-team attack
+    /// declaration, keyed by staging teammate. Cleared at each declare-attackers
+    /// step entry and consumed (cleared) by the commit; empty while no
+    /// declaration is being staged. Serialized: a mid-step save/restore must
+    /// not lose who has declared. Boxed: the map rides in every GameState by
+    /// value (see the stack budget in `game_state_size.rs`) but is populated
+    /// only mid-declaration.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    #[serde(serialize_with = "crate::types::deterministic_serde::hash_map")]
+    pub staged_attack_declarations: Box<HashMap<PlayerId, StagedAttackDeclaration>>,
+    /// Transient cache of the unstaged attacker-target support for the live
+    /// `DeclareAttackers` prompt. Reused across staged handoffs and reopens
+    /// while board legality inputs are unchanged; never serialized, never
+    /// compared.
+    #[serde(skip)]
+    pub(crate) cached_attack_target_support: Option<std::sync::Arc<CachedAttackTargetSupport>>,
 
     // Game flow
     pub waiting_for: WaitingFor,
@@ -40688,7 +40842,7 @@ declare_game_state! {
     /// The serialized authority lives on `PendingContinuation`; every pause
     /// re-parks it before control returns to callers.
     #[serde(skip)]
-    pub(crate) resolving_player_scope_tail: Option<PendingPlayerScopeTail>,
+    pub(crate) resolving_player_scope_tail: Option<Box<PendingPlayerScopeTail>>,
 
     /// Execution-local handoff of a completed player-scoped token clause's
     /// per-seat creation results to its detached tail. Installed only around
@@ -41101,6 +41255,10 @@ declare_game_state! {
     /// game is set up; anything but the default only while an older recording replays.
     #[serde(skip)]
     pub copied_card_data: CopiedCardData,
+    /// Whether an old object's effects are also removed from the stored face. Fixed when the
+    /// game is set up; anything but the default only while an older recording replays.
+    #[serde(skip)]
+    pub stored_face_cleanup_rules: StoredFaceCleanupRules,
 
     /// CR 400.11: the sealed booster products this game can open packs from.
     /// Populated only when some card in the game carries
@@ -42334,72 +42492,68 @@ pub(crate) fn contains_ambiguous_serialized_exploited_trigger_definition(
     }
 }
 
-/// Reject obsolete firing limits in any persisted card carrier before its
-/// typed decode, including deck pools stored outside the game state.
-pub fn admit_graveyard_trigger_limits(value: &Value) -> Result<(), String> {
-    if contains_legacy_graveyard_trigger_limit(value) {
-        return Err(
-            "incompatible graveyard trigger limit: legacy once-per-turn firing ledger".into(),
-        );
+/// Check nested grants, copies and snapshots, including detached deck pools.
+pub fn restore_trigger_limits(value: &mut Value) -> Result<(), String> {
+    if value.get("mode").is_some() && value.get("constraint").is_some() {
+        if let Ok(def) = <TriggerDefinition as Deserialize>::deserialize(&*value) {
+            if has_legacy_graveyard_trigger_limit(&def) {
+                return Err(
+                    "incompatible graveyard trigger limit: legacy once-per-turn firing ledger"
+                        .into(),
+                );
+            }
+            if let Some(restored) = restore_life_trigger_occurrence(def)? {
+                // Keep the original effect and any nested legacy fields intact.
+                value["constraint"] = serde_json::json!(restored.constraint);
+                value["zone_change_occurrence"] = serde_json::json!(restored.event_occurrence);
+                value["condition"] = serde_json::json!(restored.condition);
+            }
+        }
     }
-    Ok(())
+    match value {
+        Value::Array(values) => values.iter_mut().try_for_each(restore_trigger_limits),
+        Value::Object(object) => object.values_mut().try_for_each(restore_trigger_limits),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => Ok(()),
+    }
 }
 
 /// The old encoding shared one firing limit with first-event qualifiers.
 /// Reject that ambiguity even if the description or subject was omitted.
-/// Walk nested grants and copy observations even inside current definitions.
-fn contains_legacy_graveyard_trigger_limit(value: &Value) -> bool {
-    use super::ability::{TriggerConstraint, TriggerLimitSpend};
-    use crate::game::filter::filter_requires_card;
-    use crate::parser::oracle_trigger::{
-        explicit_trigger_constraint, has_grouped_graveyard_card_head,
+fn has_legacy_graveyard_trigger_limit(def: &TriggerDefinition) -> bool {
+    let legacy = Some(TriggerConstraint::OncePerTurn {
+        spent_by: TriggerLimitSpend::Triggering,
+    });
+    if def.constraint != legacy {
+        return false;
+    }
+    let group = crate::game::trigger_matchers::grouped_graveyard_trigger(def);
+    if group
+        .as_ref()
+        .is_some_and(|arrival| arrival.origin.is_any())
+    {
+        return def.event_occurrence.is_none();
+    }
+    let Some(description) = def.description.as_deref() else {
+        return false;
     };
-
-    match value {
-        Value::Array(values) => values.iter().any(contains_legacy_graveyard_trigger_limit),
-        Value::Object(object) => {
-            let legacy = Some(TriggerConstraint::OncePerTurn {
-                spent_by: TriggerLimitSpend::Triggering,
-            });
-            (object.contains_key("mode")
-                && object.contains_key("constraint")
-                && <TriggerDefinition as Deserialize>::deserialize(value).is_ok_and(|def| {
-                    if def.constraint != legacy {
-                        return false;
-                    }
-                    let group = crate::game::trigger_matchers::grouped_graveyard_trigger(&def);
-                    if group
-                        .as_ref()
-                        .is_some_and(|arrival| arrival.origin.is_any())
-                    {
-                        return def.zone_change_occurrence.is_none();
-                    }
-                    let Some(description) = def.description.as_deref() else {
-                        return false;
-                    };
-                    let lower = description.to_lowercase();
-                    let explicit = explicit_trigger_constraint(&lower) == legacy;
-                    // Older parsers kept the entire unrecognized event head, without
-                    // a destination or card filter. Require that head on this ability.
-                    if let crate::types::triggers::TriggerMode::Unknown(head) = &def.mode {
-                        return explicit
-                            && has_grouped_graveyard_card_head(&head.to_lowercase())
-                            && has_grouped_graveyard_card_head(&lower);
-                    }
-                    let Some(group) = group else {
-                        return false;
-                    };
-                    if group.filter.is_some_and(filter_requires_card) {
-                        explicit
-                    } else {
-                        // A missing Card is incompatible for either kind of limit.
-                        // Confirm the card noun on this head to exclude deaths.
-                        has_grouped_graveyard_card_head(&lower)
-                    }
-                }))
-                || object.values().any(contains_legacy_graveyard_trigger_limit)
-        }
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => false,
+    let lower = description.to_lowercase();
+    let explicit = explicit_trigger_constraint(&lower) == legacy;
+    // Older parsers kept the entire unrecognized event head, without
+    // a destination or card filter. Require that head on this ability.
+    if let crate::types::triggers::TriggerMode::Unknown(head) = &def.mode {
+        return explicit
+            && has_grouped_graveyard_card_head(&head.to_lowercase())
+            && has_grouped_graveyard_card_head(&lower);
+    }
+    let Some(group) = group else {
+        return false;
+    };
+    if group.filter.is_some_and(filter_requires_card) {
+        explicit
+    } else {
+        // A missing Card is incompatible for either kind of limit.
+        // Confirm the card noun on this head to exclude deaths.
+        has_grouped_graveyard_card_head(&lower)
     }
 }
 
@@ -44974,6 +45128,98 @@ fn validate_serialized_tap_x_payments(value: &serde_json::Value) -> Result<(), S
 }
 
 impl GameStateDecode {
+    /// CR 119.3 + CR 603.2: only batches awaiting ordinary collection need
+    /// positions. Their totals already include these changes.
+    fn restore_life_change_positions(state: &mut GameState) -> Result<(), String> {
+        let mut batches = Vec::new();
+        if let Some(combat) = &mut state.pending_combat_lifelink {
+            batches.push(combat.batch_events.as_mut_slice());
+        }
+        if let Some(delivery) = state
+            .pending_simultaneous_unless
+            .as_deref_mut()
+            .and_then(PendingSimultaneousUnless::delivery_mut)
+        {
+            batches.push(delivery.held_events.as_mut_slice());
+        }
+        // Sacrifice takes the held events from the unless delivery.
+        if let Some(choice) = &mut state.pending_player_scope_sacrifice_choice {
+            batches.push(choice.completion.deferred_events.as_mut_slice());
+        }
+        batches.extend(state.resolution_stack.uncollected_delivery_batches_mut());
+        // Parent and child payments form one ordered batch, parent first.
+        let payment_batch = batches.len();
+        if let Some(payment) = &mut state.pending_cost_move_resume {
+            batches.extend(payment.retained_cost_batches_mut().into_iter().rev());
+        }
+
+        let mut changes = BTreeMap::new();
+        for (index, batch) in batches.into_iter().enumerate() {
+            for event in batch {
+                let GameEvent::LifeChanged {
+                    player_id,
+                    amount,
+                    position,
+                    ..
+                } = event
+                else {
+                    continue;
+                };
+                if *position != LifeChangePosition::Unreported || *amount == 0 {
+                    continue;
+                }
+                changes
+                    .entry((*player_id, (*amount).cmp(&0)))
+                    .or_insert_with(Vec::new)
+                    .push((index.min(payment_batch), amount.unsigned_abs(), position));
+            }
+        }
+        for ((player, direction), events) in changes {
+            let seat = state.players.iter().find(|p| p.id == player);
+            let (mode, total) = match direction {
+                Ordering::Greater => (
+                    TriggerMode::LifeGained,
+                    seat.map(|p| p.life_gained_this_turn),
+                ),
+                Ordering::Less => (TriggerMode::LifeLost, seat.map(|p| p.life_lost_this_turn)),
+                Ordering::Equal => continue,
+            };
+            let sum: u64 = events.iter().map(|(_, amount, _)| u64::from(*amount)).sum();
+            // Independent batches have no saved order. Reports can be clipped
+            // to i32::MAX and the turn total can saturate.
+            let ordered = events.iter().all(|event| event.0 == events[0].0);
+            let clipped = events
+                .iter()
+                .any(|(_, amount, _)| *amount == i32::MAX as u32);
+            let mut next = match total {
+                Some(t) if ordered && t != u32::MAX && u64::from(t) == sum => {
+                    LifeChangePosition::First
+                }
+                Some(t) if !clipped && u64::from(t) > sum => LifeChangePosition::Later,
+                _ => {
+                    let observes = |def: &TriggerDefinition| {
+                        def.mode == mode
+                            && def.event_occurrence == Some(EventOccurrence::FirstEachTurn)
+                    };
+                    if state.objects.values().any(|obj| {
+                        obj.trigger_definitions
+                            .iter_all()
+                            .any(|entry| observes(&entry.definition))
+                            || obj.base_trigger_definitions.iter().any(observes)
+                    }) {
+                        return Err(format!("incompatible life change: cannot determine first {mode:?} event for player {}", player.0));
+                    }
+                    continue;
+                }
+            };
+            for (_, _, position) in events {
+                *position = next;
+                next = LifeChangePosition::Later;
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn decode_persisted_resolution_state(
         mut value: serde_json::Value,
         mode: GameStateDecodeMode,
@@ -44981,7 +45227,7 @@ impl GameStateDecode {
         if !value.is_object() {
             return Err("persisted game state must be a JSON object".to_string());
         }
-        if let Err(error) = admit_graveyard_trigger_limits(&value) {
+        if let Err(error) = restore_trigger_limits(&mut value) {
             // Preserve the existing diagnostic when both ledgers are incompatible.
             reject_legacy_spells_cast_last_turn(&value)?;
             return Err(error);
@@ -45049,6 +45295,7 @@ impl GameStateDecode {
             .map_err(|error| error.to_string())?;
         state.missing_player_damage_history = missing_player_damage_history;
         state.validate_restored_life_setup()?;
+        Self::restore_life_change_positions(&mut state)?;
         validate_restored_attack_authority(&state, attack_map_present, &departure_targets_present)?;
         validate_restored_zone_change_replay_keys(&state)?;
         validate_restored_graveyard_history(&state)?;
@@ -45192,6 +45439,7 @@ impl GameStateDecode {
         )?;
         migrate_legacy_mana_target_roles(value)?;
         migrate_legacy_tap_effects(value);
+        migrate_legacy_change_a_target_effects(value);
         migrate_legacy_coin_flip_effects(value);
         migrate_legacy_energy_casting_permissions(value);
         migrate_legacy_turn_face_up_resume(value)?;
@@ -52777,6 +53025,7 @@ impl GameState {
             active_simultaneous_entrants: Vec::new(),
             active_departure_combat: None,
             pre_entry_board_cache: Default::default(),
+            cached_attack_target_support: None,
             active_copy_token_resolution_tokens: None,
             active_casting_permission_index: None,
             active_exile_cast_route: None,
@@ -52798,6 +53047,7 @@ impl GameState {
             rng: GameRng::seed_from_u64(seed),
             combat: None,
             block_declaration_backup: None,
+            staged_attack_declarations: Box::default(),
             waiting_for: WaitingFor::Priority {
                 player: starting_player,
             },
@@ -53072,6 +53322,7 @@ impl GameState {
             card_db: None,
             card_identity_rules: CardIdentityRules::default(),
             copied_card_data: CopiedCardData::default(),
+            stored_face_cleanup_rules: StoredFaceCleanupRules::default(),
             booster_shelf: Arc::new(BoosterShelf::default()),
             booster_pack_pool: None,
             log_player_names: Vec::new(),
@@ -57576,6 +57827,10 @@ impl GameState {
             combat: _,
             // Rewind snapshot OF combat (plus pools/life): ranked with it.
             block_declaration_backup: _,
+            // Staged attack shares: unranked transient step state — every
+            // submit strictly grows the staged set, so no loop can revisit a
+            // position with a different staged map.
+            staged_attack_declarations: _,
             crew_activated_this_turn: _,
             crew_resolved_this_turn: _,
             crew_history_this_turn: _,
@@ -57696,6 +57951,7 @@ impl GameState {
             active_simultaneous_entrants: _,
             active_departure_combat: _,
             pre_entry_board_cache: _,
+            cached_attack_target_support: _,
             active_copy_token_resolution_tokens: _,
             active_casting_permission_index: _,
             active_exile_cast_route: _,
@@ -57950,6 +58206,7 @@ impl GameState {
             card_db: _,
             card_identity_rules: _,
             copied_card_data: _,
+            stored_face_cleanup_rules: _,
             booster_shelf: _,
             booster_pack_pool: _,
             log_player_names: _,
@@ -59149,6 +59406,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         active_simultaneous_entrants: _,
         active_departure_combat: _,
         pre_entry_board_cache: _,
+        cached_attack_target_support: _,
         active_copy_token_resolution_tokens: _,
         active_casting_permission_index: _,
         active_exile_cast_route: _,
@@ -59170,6 +59428,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         rng: _,
         combat: _,
         block_declaration_backup: _,
+        staged_attack_declarations: _,
         waiting_for: _,
         // `game_end` (CR 104.1 terminal record): EXCLUDED from `impl PartialEq for
         // GameState`, and that is the SAFE direction. It is written once, when the game
@@ -59469,6 +59728,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         card_db: _,
         card_identity_rules: _,
         copied_card_data: _,
+        stored_face_cleanup_rules: _,
         booster_shelf: _,
         booster_pack_pool: _,
         log_player_names: _,
@@ -59996,6 +60256,7 @@ impl PartialEq for GameState {
             && self.command_zone == other.command_zone
             && self.rng_seed == other.rng_seed
             && self.combat == other.combat
+            && self.staged_attack_declarations == other.staged_attack_declarations
             && self.waiting_for == other.waiting_for
             && self.next_resolve_all_consent_epoch == other.next_resolve_all_consent_epoch
             && self.viewer_projection == other.viewer_projection
@@ -61884,6 +62145,77 @@ mod tests {
     use crate::types::resolved_commands::ResolvedDelayedTriggerCommand;
     use crate::types::triggers::TriggerMode;
     use EpicIngress::{BareGameState, PersistedRaw, TrustedEnvelope};
+
+    #[test]
+    fn legacy_life_trigger_limit_restores_the_triggering_players_turn() {
+        let parsed = parse_oracle_text(
+            "Flying\nWard—Pay 2 life.\nWhenever an opponent loses life for the first time during each of their turns, put a +1/+1 counter on Valgavoth and draw a card.",
+            "Valgavoth, Harrower of Souls",
+            &[],
+            &["Creature".into()],
+            &["Elder".into(), "Demon".into()],
+        );
+        let current = parsed
+            .triggers
+            .into_iter()
+            .find(|t| t.mode == TriggerMode::LifeLost)
+            .unwrap();
+        assert!(current.event_occurrence.is_some() && current.condition.is_some());
+        let mut legacy = current.clone();
+        legacy.event_occurrence = None;
+        legacy.condition = None;
+        legacy.constraint = Some(TriggerConstraint::OncePerOpponentPerTurn);
+        let mut saved = serde_json::json!([legacy]);
+        restore_trigger_limits(&mut saved).unwrap();
+        assert_eq!(saved, serde_json::json!([current]));
+
+        legacy.description = None;
+        let error = restore_trigger_limits(&mut serde_json::json!([legacy])).unwrap_err();
+        assert!(error.contains("missing trigger description"), "{error}");
+    }
+
+    /// CR 603.2: before v0.147.1 Cat Collector's life trigger was stored without its limit.
+    #[test]
+    fn legacy_unlimited_cat_collector_trigger_restores_its_own_turn_first_gain() {
+        let life_trigger = |name: &str, text: &str| {
+            parse_oracle_text(text, name, &[], &["Creature".into()], &[])
+                .triggers
+                .into_iter()
+                .find(|t| t.mode == TriggerMode::LifeGained)
+                .unwrap()
+        };
+        let current = life_trigger("Cat Collector", "When this creature enters, create a Food token. (It's an artifact with \"{2}, {T}, Sacrifice this token: You gain 3 life.\")\nWhenever you gain life for the first time during each of your turns, create a 1/1 white Cat creature token.");
+        assert_eq!(
+            current.constraint,
+            Some(TriggerConstraint::OnlyDuringYourTurn)
+        );
+        let mut legacy = current.clone();
+        legacy.event_occurrence = None;
+        legacy.constraint = None;
+        let every_gain = life_trigger(
+            "Ajani's Pridemate",
+            "Whenever you gain life, put a +1/+1 counter on this creature.",
+        );
+        let mut undescribed = every_gain.clone();
+        undescribed.description = None;
+        let mut saved = serde_json::json!([legacy, every_gain, undescribed]);
+        restore_trigger_limits(&mut saved).unwrap();
+        assert_eq!(saved, serde_json::json!([current, every_gain, undescribed]));
+    }
+
+    /// Today's rule is the default: a live game cleans the stored face when a permanent leaves.
+    #[test]
+    fn stored_face_cleanup_defaults_to_todays_rule() {
+        assert_eq!(
+            StoredFaceCleanupRules::default(),
+            StoredFaceCleanupRules::EndsWithObject
+        );
+        let live = GameState::new(crate::types::format::FormatConfig::standard(), 2, 1);
+        assert_eq!(
+            live.stored_face_cleanup_rules,
+            StoredFaceCleanupRules::EndsWithObject
+        );
+    }
 
     fn nonland_explore_completion() -> ExploreCompletion {
         ExploreCompletion {
@@ -64467,6 +64799,41 @@ mod tests {
             serde_json::json!({ "type": "Untap" }),
             "only serialized Effect payloads are migrated"
         );
+    }
+
+    /// CR 115.7a + CR 115.7b: Spellskite's saved effect becomes what a fresh parse of the card
+    /// gives, wherever an ability carries it. Muck Drubb's, Bolt Bend's and Deflecting Swat's stay.
+    #[test]
+    fn saved_change_a_target_effects_take_the_scope_of_their_wording() {
+        let parsed = |text: &str| {
+            let chain = crate::parser::oracle_effect::parse_effect_chain(text, AbilityKind::Spell);
+            serde_json::to_value(&chain.effect).expect("the effect serializes")
+        };
+        let spellskite = parsed("change a target of target spell or ability to ~");
+        assert_eq!(spellskite["scope"]["type"], "OneOf");
+        let mut older = spellskite.clone();
+        older["scope"]["type"] = "Single".into();
+        let kept = [
+            "change the target of target spell that targets only a single creature to ~",
+            "change the target of target spell or ability with a single target",
+            "you may choose new targets for target spell or ability",
+        ]
+        .map(parsed);
+
+        let saved = |change: &serde_json::Value| {
+            serde_json::json!({
+                "objects": { "3": { "abilities": [
+                    { "effect": change },
+                    { "effect": kept[0], "sub_ability": { "effect": change } },
+                    { "effect": kept[1], "sub_ability": { "effect": kept[2] } },
+                ] } },
+                "stack": [{ "kind": { "data": { "ability": { "effect": change } } } }],
+                "unrelated": older,
+            })
+        };
+        let mut migrated = saved(&older);
+        migrate_legacy_change_a_target_effects(&mut migrated);
+        assert_eq!(migrated, saved(&spellskite));
     }
 
     /// CR 608.2g + CR 118.9 (issue #778): a save made before the fix carries
@@ -71149,6 +71516,7 @@ mod tests {
     fn resolving_trigger_context_captures_plural_events_without_singular_event() {
         let mut state = GameState::new_two_player(42);
         let event = GameEvent::LifeChanged {
+            position: Default::default(),
             player_id: PlayerId(1),
             amount: -2,
             new_total: crate::types::events::LifeTotalReading::default(),
@@ -83290,6 +83658,9 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         variants.push(Box::new(WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![],
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),
@@ -93310,6 +93681,7 @@ pub(crate) mod lazy_sample_and_shared_fence_tests {
 
     fn life_changed(amount: i32) -> GameEvent {
         GameEvent::LifeChanged {
+            position: Default::default(),
             player_id: PlayerId(1),
             amount,
             new_total: crate::types::events::LifeTotalReading::default(),
