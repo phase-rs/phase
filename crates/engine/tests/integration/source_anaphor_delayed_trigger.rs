@@ -384,10 +384,12 @@ fn only_a_source_antecedent_outside_a_trigger_is_rebound() {
             "Whenever this creature attacks, you may have it get +4/+0 until end of turn. If you do, sacrifice it at the beginning of the next end step.",
         ),
     ] {
-        assert_eq!(
-            delayed_payload_target(text, name, card_type),
-            TargetFilter::ParentTarget,
-            "{name}"
-        );
+        // Celestial Sword's "its controller" may stand beside the anaphor.
+        let target = delayed_payload_target(text, name, card_type);
+        let names_parent = match &target {
+            TargetFilter::And { filters } => filters.contains(&TargetFilter::ParentTarget),
+            other => *other == TargetFilter::ParentTarget,
+        };
+        assert!(names_parent, "{name}: {target:?}");
     }
 }
