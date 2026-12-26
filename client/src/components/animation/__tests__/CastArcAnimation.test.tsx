@@ -186,6 +186,8 @@ it.each([2, 4])("reads all %i Classic destinations and grow tiles before paintin
     } else if (property === "clipPath") {
       if (element.firstElementChild === shell) label = "plate-clip";
       else if (element.firstElementChild?.firstElementChild === shell) label = "strip-clip";
+    } else if (property === "visibility" && element.parentElement === shell.firstElementChild) {
+      label = element === shell.firstElementChild?.firstElementChild ? "arrival-visibility" : "departure-visibility";
     }
     if (label) order.push(`${label} ${index}`);
   };
@@ -196,7 +198,7 @@ it.each([2, 4])("reads all %i Classic destinations and grow tiles before paintin
     ...flights.flatMap((_, index) => [`aim ${index}`, `grow-read ${index}`, `hud ${index}`]),
     ...flights.flatMap((_, index) => [
       `grow-write ${index}`, `shell-width ${index}`, `shell-height ${index}`, `shell-transform ${index}`,
-      `plate-clip ${index}`,
+      `plate-clip ${index}`, `departure-visibility ${index}`,
     ]),
   ]);
   order.length = 0;
@@ -205,6 +207,7 @@ it.each([2, 4])("reads all %i Classic destinations and grow tiles before paintin
     ...flights.flatMap((_, index) => [`aim ${index}`, `grow-read ${index}`, `hud ${index}`]),
     ...flights.flatMap((_, index) => [
       `grow-write ${index}`, `shell-width ${index}`, `shell-height ${index}`, `shell-transform ${index}`,
+      `plate-clip ${index}`, `arrival-visibility ${index}`, `departure-visibility ${index}`,
     ]),
   ]);
   for (const { fake } of flights) expect(fake.paint.mock.lastCall?.[0].t).toBe(0.5);
@@ -273,6 +276,10 @@ it("writes movement without assigning unchanged Classic flight styles", () => {
   });
   advance(boardFlightMs("cast") / 4);
   expect(writes).toEqual(["transform"]);
+  // Same timestamp again: nothing moved, so no style may be touched at all.
+  writes.length = 0;
+  advance(boardFlightMs("cast") / 4);
+  expect(writes).toEqual([]);
 });
 
 it("clips and turns a Classic return into an opponent's hand row like a draw", () => {
