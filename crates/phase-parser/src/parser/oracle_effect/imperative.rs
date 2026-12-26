@@ -14,10 +14,10 @@ use nom::sequence::{pair, preceded, terminated};
 use nom::Parser;
 
 use super::counter::{
-    parse_counter_anaphor, remove_counter_exact_selection_count,
-    remove_counter_exact_target_multi_target, try_parse_double_effect,
-    try_parse_move_counters_from, try_parse_multiply_pt_effect, try_parse_put_counter,
-    try_parse_remove_counter,
+    parse_counter_anaphor, parse_give_another_counter_of_that_kind,
+    remove_counter_exact_selection_count, remove_counter_exact_target_multi_target,
+    try_parse_double_effect, try_parse_move_counters_from, try_parse_multiply_pt_effect,
+    try_parse_put_counter, try_parse_remove_counter,
 };
 use super::lower::{
     parse_multi_target_count_expr, parse_where_x_quantity_expression_with_owner,
@@ -3282,6 +3282,7 @@ pub(super) fn parse_targeted_action_ast(
                 let enters_under = bind_control_clause(
                     d.control,
                     name_entry_control_antecedent(Some(&target), ctx),
+                    ctx.entry_controller_for(Zone::Battlefield),
                 );
                 if is_mass {
                     Some(TargetedImperativeAst::ReturnAllToZone {
@@ -5473,6 +5474,81 @@ pub(super) fn parse_possessive_hand_look(
     .parse(rest)?;
     let (rest, target) = parse_hand_possessive_target(rest)?;
     Ok((rest, (target, random_count.clone(), random_count.is_some())))
+}
+
+// CR 608.2d + CR 701.20a: choose the source before disclosing one card.
+#[inline(never)]
+pub(super) fn hand_or_top_reveal(
+    tp: TextPair<'_>,
+    ctx: &ParseContext,
+) -> Option<ParsedEffectClause> {
+    let ((start, end, owner), right) = nom_on_lower(tp.original, tp.lower, |i| {
+        let (left, _) = tag("reveal ").parse(i)?;
+        let (i, _) = (nom_primitives::parse_article, tag("card from ")).parse(left)?;
+        let (after_hand, owner) = parse_hand_possessive_target(i)?;
+        let (rest, _) = tag(" or ").parse(after_hand)?;
+        Ok((
+            rest,
+            (
+                tp.lower.len() - left.len(),
+                tp.lower.len() - after_hand.len(),
+                owner,
+            ),
+        ))
+    })?;
+    let library = nom_parse_lower(&right.to_lowercase(), |i| {
+        all_consuming(preceded(
+            (tag("the top "), tag("card of ")),
+            terminated(
+                |i| parse_library_owner_phrase(i, ctx).ok_or_else(|| oracle_err(i)),
+                opt(tag(".")),
+            ),
+        ))
+        .parse(i)
+    });
+    if owner != TargetFilter::Controller || library != Some(TargetFilter::Controller) {
+        return Some(parsed_clause(Effect::unimplemented(
+            "hand_or_top_reveal",
+            tp.original,
+        )));
+    }
+    let hand = AbilityDefinition::new(
+        AbilityKind::Spell,
+        Effect::ChooseFromZone {
+            count: 1,
+            zone: Zone::Hand,
+            additional_zones: vec![],
+            zone_owner: ZoneOwner::Controller,
+            filter: None,
+            chooser: Chooser::Controller.into(),
+            candidate_source: ZoneChoiceCandidateSource::Direct,
+            reciprocal_role: None,
+            gather_role: None,
+            up_to: false,
+            selection: CardSelectionMode::Chosen,
+            constraint: None,
+        },
+    )
+    .description(tp.slice(start, end).original.to_owned())
+    .sub_ability(AbilityDefinition::new(
+        AbilityKind::Spell,
+        Effect::Reveal {
+            target: TargetFilter::ParentTarget,
+        },
+    ));
+    let top = AbilityDefinition::new(
+        AbilityKind::Spell,
+        Effect::RevealTop {
+            player: TargetFilter::Controller,
+            count: 1,
+        },
+    )
+    .description(right.trim_end_matches('.').to_owned());
+    Some(parsed_clause(Effect::ChooseOneOf {
+        chooser: PlayerFilter::Controller,
+        kind: crate::types::ability::ChooseOneOfKind::Ordinary,
+        branches: vec![hand, top],
+    }))
 }
 
 pub(super) fn parse_hand_reveal_ast(
@@ -11520,6 +11596,7 @@ fn parse_destination_first_mass_put(
     let enters_under = bind_control_clause(
         destination.control,
         name_entry_control_antecedent(Some(&target), ctx),
+        ctx.entry_controller_for(destination.zone),
     );
     Some(TargetedImperativeAst::ReturnAllToZone {
         target,
@@ -17640,6 +17717,26 @@ pub(super) fn parse_imperative_family_ast(
     .is_ok()
     {
         return Some(ImperativeFamilyAst::GainKeyword(Effect::ChaosEnsues));
+    }
+
+    // CR 122.1 + CR 608.2c: "give that permanent or player another counter of
+    // that kind" (Animation Module) — one more counter of the kind the preceding
+    // `ChooseCounterKind` chose, on that instruction's own target. Anchored on the
+    // whole clause so other "give" clauses keep their own diagnosis.
+    if all_consuming(terminated(
+        parse_give_another_counter_of_that_kind,
+        opt(tag(".")),
+    ))
+    .parse(lower.trim())
+    .is_ok()
+    {
+        return Some(ImperativeFamilyAst::ZoneCounter(
+            ZoneCounterImperativeAst::PutChosenCounter {
+                target: TargetFilter::ParentTarget,
+                count: QuantityExpr::Fixed { value: 1 },
+                target_condition: None,
+            },
+        ));
     }
 
     // CR 103.1 + CR 101.4: "reverse the game's turn order" / "reverse the turn
