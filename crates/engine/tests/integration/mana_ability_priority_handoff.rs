@@ -1,7 +1,7 @@
 //! CR 117.3c + CR 117.4 + CR 117.5 + CR 605.3a/b: when a priority holder's
 //! mana ability, finished by any route, puts a triggered ability on the stack
 //! (CR 603.3), is putting one there with the activator owed priority afterward
-//! (a construction prompt, CR 603.3b / CR 603.3d, or a settlement pause with
+//! (a construction prompt, CR 603.3b / CR 603.3c / CR 603.3d, or a settlement pause with
 //! the triggered ability waiting, CR 704.3 / CR 903.9a), or removes the
 //! activator from the game, the pass sequence restarts: the activation was an
 //! action taken after the recorded passes (CR 117.1b), so those passes were not
@@ -10,12 +10,14 @@
 //! CR 117.5). When the activator left the game, CR 800.4a says where priority
 //! goes (the next player in turn order); the restart itself is CR 117.4.
 //!
-//! A mana ability that places nothing and leaves its activator in the game
-//! keeps the engine's unchanged existing behavior on every route: a single-step
-//! `ActivateAbility` restarts the pass
+//! When the activator stays in the game and no triggered ability is waiting,
+//! being put on the stack or placed, the engine's existing behavior is
+//! unchanged on every route: a single-step `ActivateAbility` restarts the pass
 //! sequence, and a land tap, a mana-source activation or a mana ability
 //! finished on its own prompt keeps the recorded passes. These rows pin that
-//! existing behavior; no CR mandate is claimed for keeping the passes.
+//! existing behavior; no CR mandate is claimed for keeping the passes. A
+//! restart made at a construction prompt stands even if the ability is then
+//! removed, such as when no mode is chosen (CR 603.3c).
 //!
 //! Routes driven through `apply()` with printed cards: a single-step
 //! activation, a land tap (`TapLandForMana`), a mana-source activation
@@ -1408,7 +1410,10 @@ fn triggered_mana_ability_land_tap_keeps_the_recorded_passes() {
     assert_eq!(pool_color(&runner, P0, ManaType::Green), 2, "reach guard");
     assert_kept_passes(&runner, &[P1, P2]);
     pass(&mut runner, P0);
-    assert!(runner.state().stack.is_empty(), "CR 117.4");
+    assert!(
+        runner.state().stack.is_empty(),
+        "unchanged existing behavior: the earlier passes still count"
+    );
     assert_eq!(runner.life(P1), 17);
 }
 
@@ -1444,7 +1449,11 @@ fn non_active_tap_after_the_others_passed_then_pass_still_ends_the_phase() {
     runner.act(tap).expect("P1 taps the Forest");
     assert_eq!(pool(&runner, P1), 1, "reach guard");
     pass(&mut runner, P1);
-    assert_ne!(runner.state().phase, Phase::PreCombatMain, "CR 117.4");
+    assert_ne!(
+        runner.state().phase,
+        Phase::PreCombatMain,
+        "unchanged existing behavior: the earlier pass still counts"
+    );
 }
 
 /// N4 (unchanged existing behavior). CR 117.1d + CR 601.2g: City of Brass
@@ -1618,7 +1627,10 @@ fn another_players_departure_keeps_the_activators_surviving_passes() {
     let (mut runner, _) = fragment_board(P2, false);
     assert_kept_passes(&runner, &[P1]);
     pass(&mut runner, P0);
-    assert!(runner.state().stack.is_empty(), "CR 117.4");
+    assert!(
+        runner.state().stack.is_empty(),
+        "unchanged existing behavior: the earlier passes still count"
+    );
     assert_eq!(
         runner.life(P1),
         16,
