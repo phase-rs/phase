@@ -10,7 +10,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 
 import { ACTIVE_DECK_KEY, DECK_METADATA_KEY, STORAGE_KEY_PREFIX } from "../../constants/storage";
-import { setSavedDeckTxnLockWaitForTests } from "../../services/savedDeckTransaction";
 import {
   installFifoWebLocks,
   resetSavedDeckLibraryForTests,
@@ -95,36 +94,27 @@ afterEach(() => {
 
 describe("GameSetupPage — deck-played tracking under a busy saved-deck library", () => {
   it("starts the match immediately, without waiting on or rejecting from the deck-played write", async () => {
-    let releaseHolder!: () => void;
-    const held = new Promise<void>((resolve) => {
-      releaseHolder = resolve;
-    });
-    // Hold the library lock directly: withSavedDeckLibrary first reads an IndexedDB
-    // generation under a 1 s bound (GENERATION_IO_TIMEOUT_MS), so a slow worker
-    // skips the holder and `await holder` rejects with SavedDeckLibraryBusyError.
-    const holder = navigator.locks.request("phase-saved-deck-library", { mode: "exclusive" }, () => held);
-    await vi.waitFor(async () => {
-      expect((await navigator.locks.query()).held).toHaveLength(1);
-    });
-    setSavedDeckTxnLockWaitForTests(20);
-
     const user = userEvent.setup();
     renderSetup();
+    // Only what happens from the click on counts. The write's lock request stays unanswered until this test answers it: no wait, and no
+    // IndexedDB read under a time limit, decides how the test goes on a busy machine.
+    let skipWrite!: (reason: DOMException) => void;
+    const request = vi.spyOn(navigator.locks, "request").mockImplementation(
+      () => new Promise((_, reject) => { skipWrite = reject; }),
+    );
+
     await user.click(screen.getByRole("button", { name: /Start Match/i }));
 
-    // The start navigates before the deck-played write's own lock wait could
-    // possibly settle — it must not be awaited.
+    // The match has started while the write is still waiting for the library.
     expect(await screen.findByTestId("nav-state")).toBeInTheDocument();
+    await vi.waitFor(() => expect(request).toHaveBeenCalledWith(
+      "phase-saved-deck-library", expect.anything(), expect.any(Function),
+    ));
 
-    // Let the deck-played write's own lock-wait timeout (20ms, set above) fire while
-    // this test is still running, so an unhandled rejection would surface here.
-    await new Promise((resolve) => setTimeout(resolve, 60));
-
-    // The library was busy for the whole write, so it was skipped: nothing recorded.
+    // Now the library turns the write away: it is skipped, nothing is recorded, and nothing
+    // rejects unhandled.
+    skipWrite(new DOMException("busy", "AbortError"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
     expect(localStorage.getItem(DECK_METADATA_KEY) ?? "").not.toContain("lastPlayedAt");
-
-    releaseHolder();
-    await holder;
-    setSavedDeckTxnLockWaitForTests(Number.POSITIVE_INFINITY);
   });
 });
