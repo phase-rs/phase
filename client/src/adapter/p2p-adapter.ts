@@ -1368,6 +1368,7 @@ interface BrowserTransition {
 interface ProjectedBrowserTransition {
   snapshot: ViewerSnapshot;
   events: GameEvent[];
+  logEntries: GameLogEntry[];
   fresh: boolean;
 }
 
@@ -2624,16 +2625,32 @@ export class P2PHostAdapter implements EngineAdapter {
   private async projectTransitionForViewer(
     viewer: PlayerId,
     events: GameEvent[],
+    logEntries: GameLogEntry[],
     expectedGeneration: number,
   ): Promise<ProjectedBrowserTransition> {
     if (expectedGeneration !== this.browserMutationGeneration) {
-      return { snapshot: await this.wasm.getViewerSnapshot(viewer), events: [], fresh: false };
+      return {
+        snapshot: await this.wasm.getViewerSnapshot(viewer),
+        events: [],
+        logEntries: [],
+        fresh: false,
+      };
     }
-    const transition = await this.wasm.getViewerTransitionSnapshot(viewer, events);
+    const transition = await this.wasm.getViewerTransitionSnapshot(viewer, events, logEntries);
     if (expectedGeneration === this.browserMutationGeneration) {
-      return { snapshot: transition, events: transition.events, fresh: true };
+      return {
+        snapshot: transition,
+        events: transition.events,
+        logEntries: transition.logEntries,
+        fresh: true,
+      };
     }
-    return { snapshot: await this.wasm.getViewerSnapshot(viewer), events: [], fresh: false };
+    return {
+      snapshot: await this.wasm.getViewerSnapshot(viewer),
+      events: [],
+      logEntries: [],
+      fresh: false,
+    };
   }
 
   private rejectSuperseded(session: PeerSession): void {
@@ -4034,6 +4051,7 @@ export class P2PHostAdapter implements EngineAdapter {
             const projected = await this.projectTransitionForViewer(
               pid,
               transition.result.events,
+              transition.result.log_entries ?? [],
               transition.generation,
             );
             const accepted = await this.sendGameSetup(
@@ -5070,6 +5088,7 @@ export class P2PHostAdapter implements EngineAdapter {
         const projected = await this.projectTransitionForViewer(
           pid,
           transition.result.events,
+          transition.result.log_entries ?? [],
           transition.generation,
         );
         // Another browser mutation overtook this saying's projection: the guest
@@ -5108,7 +5127,7 @@ export class P2PHostAdapter implements EngineAdapter {
           revision,
           state: projected.snapshot.state,
           events: projected.events,
-          logEntries: projected.fresh ? transition.result.log_entries : undefined,
+          logEntries: projected.fresh ? projected.logEntries : undefined,
           ...(saying ? { saying: true } : {}),
           ...legalActionsToWire(projected.snapshot),
         }, overtakenSaying, snapshotGeneration));

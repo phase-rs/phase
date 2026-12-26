@@ -35,7 +35,7 @@ import { libraryBack, objectBack, resolveBack, sleeveAsset, type SleeveRef } fro
 import { FORMAT_DEFAULTS } from "../../stores/multiplayerStore";
 import { readIntegrationCards } from "../../test/helpers/integrationCards";
 import { P2PGuestAdapter, P2PHostAdapter } from "../p2p-adapter";
-import type { GameAction, GameEvent, GameState } from "../types";
+import type { GameAction, GameEvent, GameLogEntry, GameState } from "../types";
 import { WasmAdapter } from "../wasm-adapter";
 
 const forestOracle = "b34bb2dc-c1af-4d77-b0b3-a0fb342a5fc6";
@@ -435,7 +435,7 @@ it("delivers assigned art through fresh setup, live updates and reconnect", asyn
     return () => {};
   }, 2, FORMAT_DEFAULTS.Freeform, undefined, undefined, broker, false, "ordinary-broker");
   const projection = vi.spyOn(host as unknown as {
-    projectTransitionForViewer(viewer: number, events: GameEvent[], generation: number): Promise<{ fresh: boolean }>;
+    projectTransitionForViewer(viewer: number, events: GameEvent[], logEntries: GameLogEntry[], generation: number): Promise<{ fresh: boolean }>;
   }, "projectTransitionForViewer");
   let guest: P2PGuestAdapter | undefined;
   let reconnect: P2PGuestAdapter | undefined;

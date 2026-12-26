@@ -14,7 +14,7 @@ use engine::database::CardDatabase;
 use engine::game::match_flow::game_on_board;
 use engine::game::object_reads::Reader;
 use engine::game::turn_control;
-use engine::game::visibility::filter_state_for_viewer;
+use engine::game::{client_view, Viewer};
 use engine::types::actions::GameAction;
 use engine::types::game_state::{DistributionScope, GameState, ReplacementChoiceKind, WaitingFor};
 use engine::types::log::GameLogEntry;
@@ -335,7 +335,10 @@ fn candidate_lines(
 /// both seats against the live decision before using that filtered prompt.
 fn decision_view(state: &GameState, contract: &AiDecisionContract) -> LlmResult<GameState> {
     let viewer = contract.semantic_owner;
-    let mut visible = filter_state_for_viewer(state, viewer);
+    let mut visible = client_view(state, &[], &[], Viewer::seat(viewer))
+        .into_parts()
+        .0
+        .into_projected_state();
     if let WaitingFor::ReplacementChoice {
         player,
         kind: ReplacementChoiceKind::DamageBatch,
@@ -352,7 +355,10 @@ fn decision_view(state: &GameState, contract: &AiDecisionContract) -> LlmResult<
             return Err(LlmError::StaleDecision);
         }
         if actor != viewer {
-            visible.waiting_for = filter_state_for_viewer(state, actor).waiting_for;
+            visible.waiting_for = client_view(state, &[], &[], Viewer::seat(actor))
+                .state()
+                .waiting_for
+                .clone();
         }
     }
     Ok(visible)
@@ -803,6 +809,7 @@ mod tests {
     use crate::wire::LlmReply;
     use engine::ai_support::{ActionMetadata, CandidateAction, TacticalClass};
     use engine::game::create_object;
+    use engine::game::visibility::filter_state_for_viewer;
     use engine::types::custom_format::old_school_93_94;
     use engine::types::format::FormatConfig;
     use engine::types::game_state::ActionResult;

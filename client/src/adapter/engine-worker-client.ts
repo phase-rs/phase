@@ -34,6 +34,7 @@ import type {
   TakebackVote,
   UndoOutcome,
   ViewerSnapshot,
+  GameLogEntry,
   ViewerTransitionSnapshot,
 } from "./types";
 import {
@@ -537,9 +538,10 @@ export class EngineWorkerClient {
   async getViewerTransitionSnapshot(
     viewerId: number,
     events: GameEvent[],
+    logEntries: GameLogEntry[],
   ): Promise<ViewerTransitionSnapshot> {
     return this.request<ViewerTransitionSnapshot>(
-      { type: "getViewerTransitionSnapshot", viewerId, events },
+      { type: "getViewerTransitionSnapshot", viewerId, events, logEntries },
       ENGINE_REQUEST_TIMEOUT_MS,
     );
   }

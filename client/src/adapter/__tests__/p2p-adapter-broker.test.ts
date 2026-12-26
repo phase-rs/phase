@@ -58,9 +58,10 @@ const mocks = vi.hoisted(() => {
     })),
     getFilteredState: vi.fn(async (pid: number) => ({ filteredFor: pid })),
     getViewerSnapshot,
-    getViewerTransitionSnapshot: vi.fn(async (pid: number, events: unknown[]) => ({
+    getViewerTransitionSnapshot: vi.fn(async (pid: number, events: unknown[], logEntries: unknown[]) => ({
       ...(await getViewerSnapshot(pid)),
       events,
+      logEntries,
     })),
     projectSeatView: vi.fn(async (stateJson: string) => {
       const state = JSON.parse(stateJson) as {

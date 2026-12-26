@@ -185,7 +185,7 @@ async function activatePing(source: ObjectId): Promise<Activation> {
   for (const seat of seats) pre.push((await adapter!.getViewerSnapshot(seat)).state);
   const { events } = await submit({ type: "ChooseTarget", data: { target: { Player: OPPONENT } } });
   const post: ViewerTransitionSnapshot[] = [];
-  for (const seat of seats) post.push(await adapter!.getViewerTransitionSnapshot(seat, events));
+  for (const seat of seats) post.push(await adapter!.getViewerTransitionSnapshot(seat, events, []));
   const announced = events.find((event) => event.type === "AbilityActivated" && event.data.source_id === source);
   if (announced?.type !== "AbilityActivated" || announced.data.stack_entry === undefined) {
     throw new Error("the activation announced no stack entry");

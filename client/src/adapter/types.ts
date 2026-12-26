@@ -6899,6 +6899,7 @@ export interface ViewerSnapshot {
  */
 export interface ViewerTransitionSnapshot extends ViewerSnapshot {
   events: GameEvent[];
+  logEntries: GameLogEntry[];
 }
 
 /**

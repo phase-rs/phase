@@ -509,7 +509,7 @@ export function get_viewer_snapshot_js(player_id: number): any;
  * Unlike the legacy state-only endpoint, this path validates the viewer id
  * before narrowing it to the engine's representable PlayerId domain.
  */
-export function get_viewer_transition_snapshot_js(player_id: number, events: any): any;
+export function get_viewer_transition_snapshot_js(player_id: number, events: any, log_entries: any): any;
 
 /**
  * Whether the current game has an in-progress replay recording. `false`
@@ -1060,7 +1060,7 @@ export interface InitOutput {
     readonly get_legal_actions_js: () => any;
     readonly get_stack_pressure: () => any;
     readonly get_viewer_snapshot_js: (a: number) => any;
-    readonly get_viewer_transition_snapshot_js: (a: number, b: any) => any;
+    readonly get_viewer_transition_snapshot_js: (a: number, b: any, c: any) => any;
     readonly has_replay_recording: () => number;
     readonly hordeSeatingForFormat: (a: any, b: any) => [number, number, number];
     readonly import_game_state: (a: number, b: number) => [number, number];

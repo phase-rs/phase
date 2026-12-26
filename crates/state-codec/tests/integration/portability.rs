@@ -116,7 +116,12 @@ fn capture_checkpoint(state: &GameState, milestone: Milestone, after_actions: us
         .map(|viewer| {
             let projected = match viewer {
                 Some(player) => filter_state_for_viewer(state, player),
-                None => filter_state_for_unseated_viewer(state),
+                None => {
+                    // An omitted viewer selects the unseated audience, which is marked.
+                    let mut unseated = filter_state_for_unseated_viewer(state);
+                    unseated.viewer_projection = Some(PlayerId(u8::MAX));
+                    unseated
+                }
             };
             let wire = WireState::from_game_state(&projected).unwrap();
             AudienceRow {

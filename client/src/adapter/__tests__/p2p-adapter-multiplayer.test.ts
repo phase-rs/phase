@@ -203,9 +203,10 @@ const mocks = vi.hoisted(() => {
       players: [],
     })),
     getViewerSnapshot,
-    getViewerTransitionSnapshot: vi.fn(async (pid: number, events: unknown[]) => ({
+    getViewerTransitionSnapshot: vi.fn(async (pid: number, events: unknown[], logEntries: unknown[]) => ({
       ...(await getViewerSnapshot(pid)),
       events,
+      logEntries,
     })),
     getAiActionProposal: vi.fn(async (_difficulty: string, _playerId: number) => null),
     getAiLoopKeyProposal: vi.fn(async (_seats: readonly number[]) => null as unknown),
@@ -576,9 +577,10 @@ beforeEach(() => {
     autoPassRecommended: false,
   }));
   mockGetViewerTransitionSnapshot.mockReset();
-  mockGetViewerTransitionSnapshot.mockImplementation(async (pid: number, events: unknown[]) => ({
+  mockGetViewerTransitionSnapshot.mockImplementation(async (pid: number, events: unknown[], logEntries: unknown[]) => ({
     ...(await mockGetViewerSnapshot(pid)),
     events,
+    logEntries,
   }));
   mockSetMultiplayerMode.mockClear();
   mockProjectSeatView.mockClear();
@@ -5034,8 +5036,8 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     // One viewer-transition projection per connected guest (host doesn't need
     // one for itself — local state is authoritative).
     expect(mockGetViewerTransitionSnapshot).toHaveBeenCalledTimes(2);
-    expect(mockGetViewerTransitionSnapshot).toHaveBeenCalledWith(1, []);
-    expect(mockGetViewerTransitionSnapshot).toHaveBeenCalledWith(2, []);
+    expect(mockGetViewerTransitionSnapshot).toHaveBeenCalledWith(1, [], []);
+    expect(mockGetViewerTransitionSnapshot).toHaveBeenCalledWith(2, [], []);
     // The test double delegates its combined projection to the state snapshot,
     // so this also proves each guest gets its own viewer read.
     expect(mockGetViewerSnapshot).toHaveBeenCalledTimes(2);
@@ -5056,22 +5058,32 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
       1: [actionEventForGuest1],
       2: [],
     };
+    const rawLogEntry = debugLogEntry("projected-action");
+    const logEntriesByGuest: Record<number, GameLogEntry[]> = {
+      1: [debugLogEntry("visible-to-1")],
+      2: [],
+    };
     (mockInitializeHostGame as unknown as { mockResolvedValueOnce: (value: unknown) => void }).mockResolvedValueOnce({
       events: [rawSetupEvent],
     });
     (mockSubmitAction as unknown as { mockResolvedValueOnce: (value: unknown) => void }).mockResolvedValueOnce({
       events: [rawActionEvent],
-      log_entries: [debugLogEntry("projected-action")],
+      log_entries: [rawLogEntry],
     });
     (mockGetViewerTransitionSnapshot as unknown as {
       mockImplementation: (
-        implementation: (pid: number, events: GameEvent[]) => Promise<unknown>,
+        implementation: (
+          pid: number,
+          events: GameEvent[],
+          logEntries: GameLogEntry[],
+        ) => Promise<unknown>,
       ) => void;
     }).mockImplementation(async (pid: number, events: GameEvent[]) => ({
       ...(await mockGetViewerSnapshot(pid)),
       events: events[0] === rawSetupEvent
         ? setupEventsByGuest[pid]
         : actionEventsByGuest[pid],
+      logEntries: events[0] === rawSetupEvent ? [] : logEntriesByGuest[pid],
     }));
 
     const { adapter, emitConnection } = makeHost(3);
@@ -5103,18 +5115,20 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
 
     const update1 = (await guest1.getSentMessages()).find(
       (message) => (message as { type?: string }).type === "state_update",
-    ) as { events: GameEvent[] } | undefined;
+    ) as { events: GameEvent[]; logEntries?: GameLogEntry[] } | undefined;
     const update2 = (await guest2.getSentMessages()).find(
       (message) => (message as { type?: string }).type === "state_update",
-    ) as { events: GameEvent[] } | undefined;
+    ) as { events: GameEvent[]; logEntries?: GameLogEntry[] } | undefined;
+    expect(update1?.logEntries).toEqual(logEntriesByGuest[1]);
+    expect(update2?.logEntries).toEqual([]);
     expect(update1?.events).toEqual([actionEventForGuest1]);
     expect(update2?.events).toEqual([]);
     expect(update1?.events).not.toEqual([rawActionEvent]);
     expect(update2?.events).not.toContain(rawActionEvent);
-    expect(mockGetViewerTransitionSnapshot).toHaveBeenCalledWith(1, [rawSetupEvent]);
-    expect(mockGetViewerTransitionSnapshot).toHaveBeenCalledWith(2, [rawSetupEvent]);
-    expect(mockGetViewerTransitionSnapshot).toHaveBeenCalledWith(1, [rawActionEvent]);
-    expect(mockGetViewerTransitionSnapshot).toHaveBeenCalledWith(2, [rawActionEvent]);
+    expect(mockGetViewerTransitionSnapshot).toHaveBeenCalledWith(1, [rawSetupEvent], []);
+    expect(mockGetViewerTransitionSnapshot).toHaveBeenCalledWith(2, [rawSetupEvent], []);
+    expect(mockGetViewerTransitionSnapshot).toHaveBeenCalledWith(1, [rawActionEvent], [rawLogEntry]);
+    expect(mockGetViewerTransitionSnapshot).toHaveBeenCalledWith(2, [rawActionEvent], [rawLogEntry]);
     adapter.dispose();
   });
 
@@ -5145,15 +5159,19 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     const releaseProjection = deferred<void>();
     let projectionCount = 0;
     (mockGetViewerTransitionSnapshot as unknown as {
-      mockImplementation: (implementation: (pid: number, events: GameEvent[]) => Promise<unknown>) => void;
-    }).mockImplementation(async (pid: number, events: GameEvent[]) => {
+      mockImplementation: (implementation: (
+          pid: number,
+          events: GameEvent[],
+          logEntries: GameLogEntry[],
+        ) => Promise<unknown>) => void;
+    }).mockImplementation(async (pid: number, events: GameEvent[], logEntries: GameLogEntry[]) => {
       const snapshot = await mockGetViewerSnapshot(pid);
       projectionCount += 1;
       if (projectionCount === 1) {
         projectionEntered.resolve();
         await releaseProjection.promise;
       }
-      return { ...snapshot, events };
+      return { ...snapshot, events, logEntries };
     });
 
     (mockSubmitAction as unknown as { mockResolvedValueOnce: (value: unknown) => void }).mockResolvedValueOnce({
@@ -5227,15 +5245,19 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     const releaseSecondSetup = deferred<void>();
     let secondSetupBlocked = false;
     (mockGetViewerTransitionSnapshot as unknown as {
-      mockImplementation: (implementation: (pid: number, events: GameEvent[]) => Promise<unknown>) => void;
-    }).mockImplementation(async (pid: number, events: GameEvent[]) => {
+      mockImplementation: (implementation: (
+          pid: number,
+          events: GameEvent[],
+          logEntries: GameLogEntry[],
+        ) => Promise<unknown>) => void;
+    }).mockImplementation(async (pid: number, events: GameEvent[], logEntries: GameLogEntry[]) => {
       const snapshot = await mockGetViewerSnapshot(pid);
       if (pid === 2 && !secondSetupBlocked) {
         secondSetupBlocked = true;
         secondSetupEntered.resolve();
         await releaseSecondSetup.promise;
       }
-      return { ...snapshot, events };
+      return { ...snapshot, events, logEntries };
     });
 
     const start = adapter.initializeGame();
