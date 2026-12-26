@@ -16053,11 +16053,15 @@ pub(super) fn apply_type_or_color_values(
         // non-CDA grants (e.g., Volatile Claws, Mutavault animation).
         ContinuousModification::AddAllCreatureTypes => {
             if characteristic_defining || can_have_creature_subtypes(card_types) {
-                for subtype in all_creature_types {
-                    if !card_types.subtypes.iter().any(|s| s == subtype) {
-                        card_types.subtypes.push(subtype.clone());
-                    }
-                }
+                // The list holds every creature type, so membership is a set lookup.
+                let mut held: HashSet<&str> =
+                    card_types.subtypes.iter().map(String::as_str).collect();
+                let gained: Vec<String> = all_creature_types
+                    .iter()
+                    .filter(|subtype| held.insert(subtype))
+                    .cloned()
+                    .collect();
+                card_types.subtypes.extend(gained);
             }
         }
         // CR 305.6 + CR 305.7: Add all five basic land types (additive).
