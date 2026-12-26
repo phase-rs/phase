@@ -6413,9 +6413,12 @@ fn entering_object_projection(
 /// nothing, and for the two entrants whose controller is read elsewhere:
 /// * a liminal entrant, staged under its entry controller;
 /// * a permanent spell, read as staged under its live controller. The override on that route
-///   is the player who cast it, and CR 110.2b gives the permanent to a player who has since
-///   gained control of the spell. An as-enters choice projection (`EntryProjection::proposed`)
-///   of such a spell still reads the override.
+///   starts as the player who cast it, and CR 110.2b gives the permanent to a player who has
+///   since gained control of the spell. An as-enters choice projection
+///   (`EntryProjection::proposed`) of such a spell still reads the override.
+///   KNOWN LIMITATION (CR 616.1b + CR 616.1f): when the spell's own replacement has rewritten
+///   the override (Xantcha, Sleeper Agent), this still reads the live controller, not the
+///   player the permanent enters under.
 fn stored_entrant_under_entry_controller(
     state: &GameState,
     object_id: ObjectId,
@@ -7561,8 +7564,8 @@ pub(crate) fn matches_target_filter_on_object(
 }
 
 /// CR 614.12: match a battlefield-entry filter against `staged`, projected as it
-/// would exist on the battlefield when it has a pre-entry choice. `staged` already
-/// holds the controller the entry gives it, so a last-known controller of the departed
+/// would exist on the battlefield when it has a pre-entry choice. The caller has already
+/// set the controller `staged` is read under, so a last-known controller of the departed
 /// permanent (CR 400.7) is not consulted.
 #[allow(clippy::too_many_arguments)]
 fn entry_filter_matches_staged(
@@ -34192,7 +34195,8 @@ mod entry_projection_tests {
     /// with an as-enters choice the projection isn't proven for. Neither the owner of a
     /// card entering under another player nor the last-known controller of the permanent
     /// it was (CR 400.7) decides it. A permanent spell with no as-enters choice is the
-    /// exception: its live controller does (CR 110.2b).
+    /// exception: its live controller does (CR 110.2b), even when its own replacement makes
+    /// it enter under another player (see `stored_entrant_under_entry_controller`).
     #[test]
     fn stored_entrant_is_matched_under_the_player_it_enters_under() {
         use crate::game::printed_cards::intrinsic_copiable_values;
