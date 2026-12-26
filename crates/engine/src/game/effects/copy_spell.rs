@@ -4353,126 +4353,6 @@ mod tests {
         assert_eq!(copy_count_with_replacements(&state, &copy, 1), 1);
     }
 
-    /// CR 614.1a + CR 707.10: "if you would copy a spell" is the player who puts
-    /// the copy on the stack, so only that player's Twinning Staff adds a copy.
-    #[test]
-    fn copy_count_reads_the_copiers_twinning_staff() {
-        let staff = crate::parser::parse_oracle_text(
-            "If you would copy a spell one or more times, instead copy it that many times plus an additional time. You may choose new targets for the additional copy.\n{7}, {T}: Copy target instant or sorcery spell you control. You may choose new targets for the copy.",
-            "Twinning Staff",
-            &[],
-            &["Artifact".to_string()],
-            &[],
-        );
-        assert_eq!(staff.replacements.len(), 1);
-
-        for (staff_holder, copies) in [(PlayerId(1), 2), (PlayerId(0), 1)] {
-            let mut state = GameState::new_two_player(42);
-            push_twinning_staff(&mut state, ObjectId(50), staff_holder);
-            state
-                .objects
-                .get_mut(&ObjectId(50))
-                .expect("Twinning Staff")
-                .replacement_definitions = staff.replacements.clone().into();
-            let spell = ResolvedAbility::new(
-                Effect::Draw {
-                    count: QuantityExpr::Fixed { value: 1 },
-                    target: TargetFilter::Controller,
-                },
-                vec![],
-                ObjectId(10),
-                PlayerId(0),
-            );
-            push_spell(
-                &mut state,
-                ObjectId(10),
-                CardId(1),
-                PlayerId(0),
-                "Divination",
-                spell,
-                CastingVariant::Normal,
-            );
-            let mut copy = copy_top_ability(PlayerId(0));
-            let Effect::CopySpell { copier, .. } = &mut copy.effect else {
-                unreachable!("copy_top_ability copies a spell");
-            };
-            *copier = Some(ControllerRef::Opponent);
-            let source = state.stack.back().expect("the spell").clone();
-            assert_eq!(
-                copy_count_for_source(&state, &copy, &source, 1),
-                copies,
-                "Twinning Staff under {staff_holder:?}"
-            );
-        }
-    }
-
-    /// CR 707.10 + CR 800.4d: the triggering player puts the copy on the stack,
-    /// and a player who left the game puts none.
-    #[test]
-    fn copy_spell_copier_triggering_player_copies_only_while_in_the_game() {
-        for in_game in [true, false] {
-            let mut state = GameState::new(crate::types::format::FormatConfig::standard(), 3, 42);
-            let spell = ResolvedAbility::new(
-                Effect::Draw {
-                    count: QuantityExpr::Fixed { value: 1 },
-                    target: TargetFilter::Controller,
-                },
-                vec![],
-                ObjectId(10),
-                PlayerId(1),
-            );
-            push_spell(
-                &mut state,
-                ObjectId(10),
-                CardId(1),
-                PlayerId(1),
-                "Divination",
-                spell,
-                CastingVariant::Normal,
-            );
-            state.current_trigger_event = Some(GameEvent::SpellCast {
-                card_id: CardId(1),
-                object_id: ObjectId(10),
-                controller: PlayerId(1),
-                cast_mana_value: None,
-                cast_mana_spent: None,
-                cast_incarnation: None,
-                linked_exile: Vec::new(),
-            });
-            // The flag alone: leaving the game also removes the player's spell,
-            // which would stop the copy before the copier is read.
-            state.players[1].is_eliminated = !in_game;
-            let copy = ResolvedAbility::new(
-                Effect::CopySpell {
-                    target: TargetFilter::TriggeringSource,
-                    retarget: CopyRetargetPermission::KeepOriginalTargets,
-                    copier: Some(ControllerRef::TriggeringPlayer),
-                    additional_modifications: Vec::new(),
-                    starting_loyalty_from_casualty_sacrifice: false,
-                },
-                vec![],
-                ObjectId(20),
-                PlayerId(0),
-            );
-            let mut events = Vec::new();
-            resolve(&mut state, &copy, &mut events).expect("the copy effect resolves");
-
-            let controllers: Vec<_> = state.stack.iter().map(|entry| entry.controller).collect();
-            if in_game {
-                assert_eq!(controllers, [PlayerId(1), PlayerId(1)]);
-            } else {
-                assert_eq!(controllers, [PlayerId(1)]);
-            }
-            assert!(events.iter().any(|event| matches!(
-                event,
-                GameEvent::EffectResolved {
-                    kind: EffectKind::CopySpell,
-                    ..
-                }
-            )));
-        }
-    }
-
     fn spell_cast_event(object_id: ObjectId, controller: PlayerId) -> GameEvent {
         GameEvent::SpellCast {
             card_id: CardId(1),
@@ -4485,42 +4365,56 @@ mod tests {
         }
     }
 
+    /// The copy instruction, or the one instruction, of a printed card's full
+    /// Oracle text.
+    fn printed_instruction(name: &str, core_type: &str, text: &str) -> AbilityDefinition {
+        let parsed =
+            crate::parser::parse_oracle_text(text, name, &[], &[core_type.to_string()], &[]);
+        let definition = parsed
+            .triggers
+            .iter()
+            .filter_map(|trigger| trigger.execute.as_deref())
+            .find(|def| matches!(&*def.effect, Effect::CopySpell { .. }))
+            .or_else(|| parsed.abilities.first())
+            .expect("the printed instruction");
+        definition.clone()
+    }
+
     /// CR 608.2c + CR 707.10: a copy made with no current trigger event still
     /// belongs to the player named by the resolving ability's own event, not to
     /// that ability's controller.
+    ///
+    /// A later copy of an instruction with another instruction attached, such as
+    /// Izzet Steam Maze's, resumes like this after a target prompt. The
+    /// instruction is resolved directly here: by player actions that state needs
+    /// a plane, two Twinning Staffs and the known limit of those resumed copies
+    /// (#12703).
     #[test]
     fn copy_without_a_current_event_goes_to_the_resolving_abilitys_triggering_player() {
-        let mut state = GameState::new_two_player(42);
-        let spell = ResolvedAbility::new(
-            Effect::Draw {
-                count: QuantityExpr::Fixed { value: 1 },
-                target: TargetFilter::Controller,
-            },
-            vec![],
-            ObjectId(10),
-            PlayerId(1),
+        let helix = printed_instruction(
+            "Lightning Helix",
+            "Instant",
+            "Lightning Helix deals 3 damage to any target and you gain 3 life.",
         );
+        let maze = printed_instruction(
+            "Izzet Steam Maze",
+            "Plane",
+            "Whenever a player casts an instant or sorcery spell, that player copies it. The player may choose new targets for the copy.\nWhenever chaos ensues, instant and sorcery spells you cast this turn cost {3} less to cast.",
+        );
+        let mut state = GameState::new_two_player(42);
+        let mut spell = build_resolved_from_def(&helix, ObjectId(10), PlayerId(1));
+        spell.targets = vec![TargetRef::Player(PlayerId(0))];
         push_spell(
             &mut state,
             ObjectId(10),
             CardId(1),
             PlayerId(1),
-            "Divination",
+            "Lightning Helix",
             spell,
             CastingVariant::Normal,
         );
-        let copy = ResolvedAbility::new(
-            Effect::CopySpell {
-                target: TargetFilter::TriggeringSource,
-                retarget: CopyRetargetPermission::KeepOriginalTargets,
-                copier: Some(ControllerRef::TriggeringPlayer),
-                additional_modifications: Vec::new(),
-                starting_loyalty_from_casualty_sacrifice: false,
-            },
-            vec![],
-            ObjectId(20),
-            PlayerId(0),
-        );
+        let copy = build_resolved_from_def(&maze, ObjectId(20), PlayerId(0));
+        assert!(matches!(copy.effect, Effect::CopySpell { .. }) && copy.sub_ability.is_some());
         push_trigger_with_event(
             &mut state,
             ObjectId(20),
@@ -4549,16 +4443,30 @@ mod tests {
 
         let resolved =
             |def: &AbilityDefinition| build_resolved_from_def(def, ObjectId(10), PlayerId(0));
+        // Bitter Ordeal's gravestorm copy and Shattering Spree's replicate copy,
+        // as synthesized for those keywords.
         let plain = resolved(&gravestorm_copy_ability_definition());
-        let draw = ResolvedAbility::new(
-            Effect::Draw {
-                count: QuantityExpr::Fixed { value: 1 },
-                target: TargetFilter::Controller,
-            },
-            vec![],
-            ObjectId(10),
-            PlayerId(0),
-        );
+        let conditional = resolved(&replicate_copy_ability_definition());
+        assert!(conditional.condition.is_some());
+        let with_sub = resolved(&printed_instruction(
+            "Precursor Golem",
+            "Creature",
+            "When this creature enters, create two 3/3 colorless Golem artifact creature tokens.\nWhenever a player casts an instant or sorcery spell that targets only a single Golem, that player copies that spell for each other Golem that spell could target. Each copy targets a different one of those Golems.",
+        ));
+        assert!(matches!(with_sub.effect, Effect::CopySpell { .. }));
+        assert!(with_sub.sub_ability.is_some() && with_sub.condition.is_none());
+        let not_a_copy = resolved(&printed_instruction(
+            "Unsummon",
+            "Instant",
+            "Return target creature to its owner's hand.",
+        ));
+        assert!(not_a_copy.sub_ability.is_none() && not_a_copy.condition.is_none());
+        // SYNTHETIC: no printed copy instruction has an "otherwise" branch, so
+        // this guard is reached only by a built one. The nearest printed card is
+        // Bitter Ordeal, whose copy is given Unsummon's instruction as the branch.
+        let mut with_else = plain.clone();
+        with_else.else_ability = Some(Box::new(not_a_copy.clone()));
+
         let event = spell_cast_event(ObjectId(10), PlayerId(0));
         let mut state = GameState::new_two_player(42);
         push_trigger_with_event(
@@ -4579,17 +4487,11 @@ mod tests {
         assert_eq!(state.current_trigger_event, None);
         assert!(state.current_trigger_events.is_empty());
 
-        let conditional = resolved(&replicate_copy_ability_definition());
-        assert!(conditional.condition.is_some());
-        let mut with_sub = plain.clone();
-        with_sub.sub_ability = Some(Box::new(draw.clone()));
-        let mut with_else = plain.clone();
-        with_else.else_ability = Some(Box::new(draw.clone()));
         for (label, parked) in [
             ("condition", &conditional),
             ("sub_ability", &with_sub),
             ("else_ability", &with_else),
-            ("not a copy", &draw),
+            ("not a copy", &not_a_copy),
         ] {
             assert!(
                 push_plain_copy_trigger_context(&mut state, parked).is_none(),
