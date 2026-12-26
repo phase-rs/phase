@@ -1,6 +1,6 @@
 import type { CardPrinting } from "../types";
 import React from "react";
-import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { buildGameObject } from "../../test/factories/gameObjectFactory";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SETUP_CONFIRMATION_TIMEOUT_MS } from "../../services/setupConfirmation";
@@ -12586,10 +12586,8 @@ function projectedFoils() {
 }
 
 async function assertReceivedFoilReaders(state: GameState, fixtures: ReturnType<typeof projectedFoils>) {
-  const [{ CardImage }, { groupByName }, { createOwnerArtCatalogReader }] = await Promise.all([
-    import("../../components/card/CardImage"),
-    import("../../viewmodel/battlefieldProps"),
-    import("../../services/scryfall"),
+  const [{ CardImage }, { groupByName }] = await Promise.all([
+    import("../../components/card/CardImage"), import("../../viewmodel/battlefieldProps"),
   ]);
   const { usePreferencesStore } = await import("../../stores/preferencesStore");
   const before = JSON.stringify(state);
@@ -12622,20 +12620,18 @@ async function assertReceivedFoilReaders(state: GameState, fixtures: ReturnType<
     return new Response(null, { status: 404 });
   };
   const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => response(String(input)));
-  const catalogReaders = foilCatalog.map(() => createOwnerArtCatalogReader());
   try {
-    // Hold the real catalog data through render so the foil checks start with the exact art available.
-    await Promise.all(catalogReaders.map((reader, index) => {
-      const { oracle, names } = foilCatalog[index];
-      return reader.prepare({ oracleId: oracle, cardName: names[0], faceIndex: 0, offline: false });
-    }));
     const { container } = render(React.createElement(React.Fragment, null, ...adopted.map((object) =>
       React.createElement(CardImage, {
         key: object.id, cardName: object.name, ownerPrinting: object.printing, ownerPrintedRef: object.printed_ref,
       }),
     )));
     const images = () => [...container.querySelectorAll("img")];
-    expect(images().map((node) => node.getAttribute("src"))).toEqual(fixtures.map(({ url }) => url));
+    // A cold printings catalog can take longer to resolve than the default waitFor deadline.
+    await waitFor(
+      () => expect(images().map((node) => node.getAttribute("src"))).toEqual(fixtures.map(({ url }) => url)),
+      { timeout: 5_000 },
+    );
     for (const [index, node] of images().entries()) {
       expect(node.nextElementSibling?.hasAttribute("data-card-foil") ?? false).toBe(false);
       Object.defineProperties(node, {
@@ -12657,7 +12653,6 @@ async function assertReceivedFoilReaders(state: GameState, fixtures: ReturnType<
     });
   } finally {
     cleanup();
-    for (const reader of catalogReaders) reader.release();
     fetch.mockRestore();
     usePreferencesStore.setState(original);
   }

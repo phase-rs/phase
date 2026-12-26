@@ -4,7 +4,7 @@ import { MemoryRouter, useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GameProvider } from "../GameProvider";
 import { useResumables } from "../../hooks/useResumables";
-import { PROTOCOL_VERSION, WebSocketAdapter, type WsAdapterEvent } from "../../adapter/ws-adapter";
+import { PROTOCOL_VERSION, WebSocketAdapter } from "../../adapter/ws-adapter";
 import { gameStateFactory } from "../../test/factories/gameStateFactory";
 import { useGameStore } from "../../stores/gameStore";
 import { useMultiplayerStore } from "../../stores/multiplayerStore";
@@ -187,19 +187,14 @@ async function startTerminalPath(path: "saved" | "bootstrap" | "live") {
   if (path === "live") {
     await waitFor(() => expect(requests.some(({ message }) => message.type === "Reconnect")).toBe(true));
     await waitFor(() => expect(mounted.events).toHaveBeenCalledWith(expect.objectContaining({ type: "reconnected" })));
-    // The live adapter publishes the result after its IndexedDB transaction completes.
-    const terminalEvent = new Promise<void>((resolve) => {
-      mounted.events.mockImplementation((event: WsAdapterEvent) => {
-        if (event.type === "terminalDelivery" || event.type === "terminalUnavailable") resolve();
-      });
-    });
     // JSON frame through the REAL ordinary adapter (callerManaged is absent).
     await act(async () => { sockets[sockets.length - 1]!.receive({ type: "TerminalResult", data: { delivery } }); });
-    await terminalEvent;
-    expect(mounted.events).toHaveBeenCalledWith({ type: "terminalDelivery", delivery });
-  } else {
-    await waitFor(() => expect(mounted.events).toHaveBeenCalledWith({ type: "terminalDelivery", delivery }));
   }
+  // The live adapter waits for IndexedDB persistence before publishing the terminal delivery.
+  await waitFor(
+    () => expect(mounted.events).toHaveBeenCalledWith({ type: "terminalDelivery", delivery }),
+    path === "live" ? { timeout: 5_000 } : undefined,
+  );
   await waitFor(() => expect(requests.some(({ message }) => message.type === "AckTerminalDelivery")).toBe(true));
   expect(await loadFullTerminalDelivery(recipientAt(session.serverUrl), delivery.key)).toEqual(delivery);
   // It is retained for this session's server and player token only.
