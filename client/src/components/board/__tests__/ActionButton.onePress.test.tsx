@@ -3,7 +3,7 @@ import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameState } from "../../../adapter/types";
-import type { InteractionId } from "../../../adapter/generated/interaction";
+import type { InteractionChoiceId, InteractionId } from "../../../adapter/generated/interaction";
 import { createGameLoopController } from "../../../game/controllers/gameLoopController";
 import { dispatchAction, dispatchResolveAll } from "../../../game/dispatch.ts";
 import { DOUBLE_PRESS_MS } from "../../../game/passPress.ts";
@@ -127,7 +127,7 @@ describe("one press passes one window", () => {
       const state = board(0, stack);
       return { ...state, derived: {
         ...state.derived,
-        pass_submission: { interactionId: id as InteractionId, response: { type: "choose", data: { choiceId: "pass" } } },
+        pass_submission: { interactionId: id as InteractionId, response: { type: "choose", data: { choiceId: "pass" as InteractionChoiceId } } },
       } };
     };
     commit(resolveOffer("before", 2));
@@ -183,7 +183,7 @@ describe("one press passes one window", () => {
       pass_destination: { type: "Step", data: "BeginCombat" },
       pass_submission: {
         interactionId: "seat-one-pass" as InteractionId,
-        response: { type: "choose", data: { choiceId: "pass" } },
+        response: { type: "choose", data: { choiceId: "pass" as InteractionChoiceId } },
       },
     } };
     commit(state, true);
