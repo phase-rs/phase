@@ -432,6 +432,7 @@ mod toy_boat_say_quickly;
 mod tracked_set_anaphor_quantity_binds;
 mod tracked_set_anaphor_source;
 mod tracked_set_member_resolution_pick;
+mod tracked_set_nested_consumers;
 mod tracked_set_zone_scan_merged;
 mod trample_lethal_assigned_this_step;
 mod traveling_chocobo_entrant_scope_doubling;
