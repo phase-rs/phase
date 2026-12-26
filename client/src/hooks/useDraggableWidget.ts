@@ -31,12 +31,9 @@ export interface WidgetOffsetBounds {
   bottom: number;
 }
 
-/** Sideways limits applied where a drag lands and to a saved offset, without changing how the drag
+/** Limits applied where a drag lands and to a saved offset, without changing how the drag
  *  itself follows the pointer (unlike `WidgetOffsetBounds`). */
-export interface WidgetReleaseLimits {
-  left: number;
-  right: number;
-}
+export type WidgetReleaseLimits = WidgetOffsetBounds;
 
 /** Props to spread onto the inner `motion.div` that wraps a widget's content.
  *  `x`/`y` apply the persisted offset at all times (so a customized layout
@@ -71,6 +68,99 @@ function useTargetOffset(target: DraggableTarget): WidgetOffset | undefined {
       ? s.flexLayout.widgets[target.key]
       : s.flexLayout.opponentHudByTableSize[target.tableSize],
   );
+}
+
+/** The zoom an element is drawn at: the product of CSS `zoom` over it and its ancestors.
+ *  `getBoundingClientRect` returns screen pixels, while a transform's translation and the
+ *  saved offset are in the element's own CSS pixels; this converts between them. */
+function drawnZoom(el: Element): number {
+  let zoom = 1;
+  for (let node: Element | null = el; node; node = node.parentElement) {
+    zoom *= Number(getComputedStyle(node).zoom) || 1;
+  }
+  return zoom;
+}
+
+/** The offsets along one axis that keep the span `from`–`to` inside the board. The dock (0) is always
+ *  allowed; along an axis where the span is larger than the board, the dock is the only place.
+ *  Spans are in screen pixels; the offsets are in the widget's own, `zoom` screen pixels each. */
+function keptOffsets(from: number, to: number, boardFrom: number, boardTo: number, zoom: number): [number, number] {
+  if (to - from > boardTo - boardFrom) return [0, 0];
+  return [Math.min(0, Math.round((boardFrom - from) / zoom)), Math.max(0, Math.round((boardTo - to) / zoom))];
+}
+
+/**
+ * Release limits for a widget with none of its own: its buttons stay inside the board column, which
+ * clips, so that none can take focus unseen. Measured on the buttons, not the widget's box, which
+ * may span far more than it draws; a button scrolled out of a list inside the widget does not count.
+ * A HUD's plate counts before it is one: it becomes a button when its player can be targeted.
+ */
+function measureOwnLimits(el: HTMLElement | null): WidgetReleaseLimits | undefined {
+  const board = el?.closest<HTMLElement>("[data-game-board-column]");
+  if (!el || !board) return undefined;
+  const boxes = Array.from(el.querySelectorAll<HTMLElement>("button, a[href], input, select, [tabindex]:not([tabindex='-1']), [data-hud-plate]"))
+    .map((control) => {
+      let { left, right, top, bottom } = control.getBoundingClientRect();
+      for (let list = control.parentElement; list && list !== el; list = list.parentElement) {
+        const { overflowX, overflowY } = getComputedStyle(list);
+        const clip = list.getBoundingClientRect();
+        if (overflowX === "auto" || overflowX === "scroll") [left, right] = [Math.max(left, clip.left), Math.min(right, clip.right)];
+        if (overflowY === "auto" || overflowY === "scroll") [top, bottom] = [Math.max(top, clip.top), Math.min(bottom, clip.bottom)];
+      }
+      return { left, right, top, bottom };
+    })
+    .filter((box) => box.right > box.left && box.bottom > box.top);
+  if (!boxes.length) return undefined;
+  const room = board.getBoundingClientRect();
+  const { transform } = getComputedStyle(el);
+  const { e: dx, f: dy } = new DOMMatrixReadOnly(transform === "none" ? undefined : transform);
+  // The translation is in the widget's own CSS pixels; the boxes and the board are in
+  // screen pixels. Convert the translation to screen pixels; the room comes back in own pixels.
+  const zoom = drawnZoom(el);
+  const [left, right] = keptOffsets(
+    Math.min(...boxes.map((box) => box.left)) - dx * zoom, Math.max(...boxes.map((box) => box.right)) - dx * zoom,
+    room.left, room.right, zoom,
+  );
+  const [top, bottom] = keptOffsets(
+    Math.min(...boxes.map((box) => box.top)) - dy * zoom, Math.max(...boxes.map((box) => box.bottom)) - dy * zoom,
+    room.top, room.bottom, zoom,
+  );
+  return { left, right, top, bottom };
+}
+
+/** `measureOwnLimits` when the widget appears, when it or the board changes size (a window resize,
+ *  the log opening, a pile filling), when keyboard focus enters it (its dock can move with nothing resizing)
+ *  and at a drop, through the returned function. Never per frame. */
+function useOwnReleaseLimits(
+  ref: React.RefObject<HTMLDivElement | null>, enabled: boolean, scale: number,
+): [WidgetReleaseLimits | undefined, () => WidgetReleaseLimits | undefined] {
+  const [limits, setLimits] = useState<WidgetReleaseLimits>();
+  const measure = useCallback(() => {
+    const next = measureOwnLimits(ref.current);
+    setLimits((prev) => (prev && next && prev.left === next.left && prev.right === next.right
+      && prev.top === next.top && prev.bottom === next.bottom ? prev : next));
+    return next;
+  }, [ref]);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    const board = el?.closest<HTMLElement>("[data-game-board-column]");
+    if (!enabled || !el || !board || typeof ResizeObserver === "undefined") return;
+    let frame = 0;
+    const schedule = () => { frame ||= requestAnimationFrame(() => { frame = 0; measure(); }); };
+    const observer = new ResizeObserver(schedule);
+    for (const watched of [el, board, ...el.children]) observer.observe(watched);
+    // Keyboard focus only: a press focuses too, and moving the widget under the pointer loses the click.
+    const onFocus = (event: FocusEvent) => { if ((event.target as Element).matches(":focus-visible")) schedule(); };
+    el.addEventListener("focusin", onFocus);
+    // Before the first paint, so a place saved off the board is never drawn there.
+    measure();
+    return () => {
+      observer.disconnect();
+      el.removeEventListener("focusin", onFocus);
+      cancelAnimationFrame(frame);
+    };
+  }, [ref, enabled, scale, measure]);
+  return [enabled ? limits : undefined, measure];
 }
 
 /** Widgets that support a whole-box `transform: scale()` (the ones with a scale
@@ -114,8 +204,13 @@ export function useDraggableWidget(
     screenX: number; screenY: number;
   } | null>(null);
   const { left, right, top, bottom } = offsetBounds ?? {};
-  const limitLeft = releaseLimits?.left;
-  const limitRight = releaseLimits?.right;
+  const measuresOwn = offsetBounds === undefined && releaseLimits === undefined;
+  const [ownLimits, measureOwn] = useOwnReleaseLimits(ref, measuresOwn, scale);
+  const limits = releaseLimits ?? ownLimits;
+  const limitLeft = limits?.left;
+  const limitRight = limits?.right;
+  const limitTop = limits?.top;
+  const limitBottom = limits?.bottom;
   const bounded = offsetBounds !== undefined;
   const measureAnchor = useCallback(() => {
     const el = ref.current;
@@ -125,7 +220,9 @@ export function useDraggableWidget(
     const matrix = new DOMMatrixReadOnly(transform === "none" ? undefined : transform);
     // Subtract the DOM's rendered translation, not motion values that Framer
     // may already have advanced. The remainder includes dock/board/scale shifts.
-    return { x: rect.left - matrix.e, y: rect.top - matrix.f };
+    // The translation is in the element's own CSS pixels; the rect is in screen pixels.
+    const zoom = drawnZoom(el);
+    return { x: rect.left - matrix.e * zoom, y: rect.top - matrix.f * zoom };
   }, []);
 
   // CSS anchors can change even when the four translation limits do not.
@@ -133,9 +230,11 @@ export function useDraggableWidget(
   useLayoutEffect(() => {
     const sample = fittedDragSample.current;
     if (!dragInProgress.current || !sample) return;
+    const el = ref.current;
     const anchor = measureAnchor();
-    x.set(sample.screenX - anchor.x);
-    y.set(sample.screenY - anchor.y);
+    const zoom = el ? drawnZoom(el) : 1;
+    x.set((sample.screenX - anchor.x) / zoom);
+    y.set((sample.screenY - anchor.y) / zoom);
   });
 
   // Re-apply the saved preference before fitting the rendered offset. Board
@@ -152,31 +251,33 @@ export function useDraggableWidget(
       y.set(Math.max(top, Math.min(bottom, y.get())));
       return;
     }
-    // A saved offset outside the sideways limits is shown at the nearest limit; what was saved stays.
+    // A saved offset outside the release limits is shown at the nearest limit; what was saved stays.
     if (limitLeft !== undefined && limitRight !== undefined) x.set(Math.max(limitLeft, Math.min(limitRight, x.get())));
+    if (limitTop !== undefined && limitBottom !== undefined) y.set(Math.max(limitTop, Math.min(limitBottom, y.get())));
     const el = ref.current;
     if (!el || offset == null) return;
     // The offset was just re-applied, so the painted box may still show an earlier translation: it is
     // taken less the translation it is painted with, then moved to where the offset will draw it.
+    const zoom = drawnZoom(el);
     const { width, height } = el.getBoundingClientRect();
     const anchor = measureAnchor();
     const rect = {
-      left: anchor.x + x.get(), right: anchor.x + x.get() + width,
-      top: anchor.y + y.get(), bottom: anchor.y + y.get() + height,
+      left: anchor.x + x.get() * zoom, right: anchor.x + x.get() * zoom + width,
+      top: anchor.y + y.get() * zoom, bottom: anchor.y + y.get() * zoom + height,
     };
     let cx = x.get();
     let cy = y.get();
     if (rect.left > window.innerWidth - VIEWPORT_MARGIN) {
-      cx -= rect.left - (window.innerWidth - VIEWPORT_MARGIN);
+      cx -= (rect.left - (window.innerWidth - VIEWPORT_MARGIN)) / zoom;
     }
     if (rect.top > window.innerHeight - VIEWPORT_MARGIN) {
-      cy -= rect.top - (window.innerHeight - VIEWPORT_MARGIN);
+      cy -= (rect.top - (window.innerHeight - VIEWPORT_MARGIN)) / zoom;
     }
-    if (rect.right < VIEWPORT_MARGIN) cx += VIEWPORT_MARGIN - rect.right;
-    if (rect.bottom < VIEWPORT_MARGIN) cy += VIEWPORT_MARGIN - rect.bottom;
+    if (rect.right < VIEWPORT_MARGIN) cx += (VIEWPORT_MARGIN - rect.right) / zoom;
+    if (rect.bottom < VIEWPORT_MARGIN) cy += (VIEWPORT_MARGIN - rect.bottom) / zoom;
     if (cx !== x.get()) x.set(cx);
     if (cy !== y.get()) y.set(cy);
-  }, [offset?.dx, offset?.dy, offset, x, y, left, right, top, bottom, limitLeft, limitRight, dragging, measureAnchor]);
+  }, [offset?.dx, offset?.dy, offset, x, y, left, right, top, bottom, limitLeft, limitRight, limitTop, limitBottom, dragging, measureAnchor]);
 
   const persist = useCallback(
     (next: WidgetOffset) => {
@@ -193,12 +294,13 @@ export function useDraggableWidget(
   const onDragStart = useCallback((_event: MouseEvent | TouchEvent | PointerEvent, info: PanInfo) => {
     dragInProgress.current = true;
     const anchor = bounded ? measureAnchor() : null;
+    const zoom = bounded && ref.current ? drawnZoom(ref.current) : 1;
     fittedDragSample.current = anchor ? {
       offsetX: 0, offsetY: 0,
       // Framer queues onDragStart after its first raw origin + offset write.
-      originX: anchor.x + x.get() - info.offset.x,
-      originY: anchor.y + y.get() - info.offset.y,
-      screenX: anchor.x + x.get(), screenY: anchor.y + y.get(),
+      originX: anchor.x + (x.get() - info.offset.x) * zoom,
+      originY: anchor.y + (y.get() - info.offset.y) * zoom,
+      screenX: anchor.x + x.get() * zoom, screenY: anchor.y + y.get() * zoom,
     } : null;
     setDragging(true);
   }, [bounded, measureAnchor, x, y]);
@@ -210,23 +312,27 @@ export function useDraggableWidget(
     if (left === undefined || right === undefined || top === undefined || bottom === undefined) return;
     const sample = fittedDragSample.current;
     if (!dragInProgress.current || !sample) return;
+    const el = ref.current;
+    const zoom = el ? drawnZoom(el) : 1;
     const anchor = measureAnchor();
     if (sample.offsetX !== info.offset.x || sample.offsetY !== info.offset.y) {
       sample.offsetX = info.offset.x;
       sample.offsetY = info.offset.y;
-      sample.screenX = anchor.x + Math.max(left, Math.min(right, sample.originX + info.offset.x - anchor.x));
-      sample.screenY = anchor.y + Math.max(top, Math.min(bottom, sample.originY + info.offset.y - anchor.y));
+      // Bounds are in own pixels; the sample's origin and the pointer offset are screen pixels.
+      sample.screenX = anchor.x + Math.max(left, Math.min(right, (sample.originX + info.offset.x - anchor.x) / zoom)) * zoom;
+      sample.screenY = anchor.y + Math.max(top, Math.min(bottom, (sample.originY + info.offset.y - anchor.y) / zoom)) * zoom;
     }
     // Tighter bounds alone cannot move a stationary hold; release owns its fit.
-    x.set(sample.screenX - anchor.x);
-    y.set(sample.screenY - anchor.y);
+    x.set((sample.screenX - anchor.x) / zoom);
+    y.set((sample.screenY - anchor.y) / zoom);
   }, [x, y, measureAnchor, left, right, top, bottom]);
 
   const onDragEnd = useCallback(() => {
     const sample = fittedDragSample.current;
     const anchor = sample ? measureAnchor() : null;
-    let dx = Math.round(sample && anchor ? sample.screenX - anchor.x : x.get());
-    let dy = Math.round(sample && anchor ? sample.screenY - anchor.y : y.get());
+    const zoom = ref.current ? drawnZoom(ref.current) : 1;
+    let dx = Math.round(sample && anchor ? (sample.screenX - anchor.x) / zoom : x.get());
+    let dy = Math.round(sample && anchor ? (sample.screenY - anchor.y) / zoom : y.get());
     // Magnetic snap is a candidate offset, not an exemption from current bounds.
     if (Math.abs(dx) <= SNAP_HOME_PX && Math.abs(dy) <= SNAP_HOME_PX) {
       dx = 0;
@@ -239,12 +345,19 @@ export function useDraggableWidget(
       // let it restore the pre-fit position after this drop takes ownership.
       x.stop();
       y.stop();
-    } else if (limitLeft !== undefined && limitRight !== undefined) {
-      const fitted = Math.max(limitLeft, Math.min(limitRight, dx));
-      if (fitted !== dx) {
-        // A drop past a limit lands at it; Framer's release animation must not restore the drop.
+    } else {
+      const fit = (measuresOwn ? measureOwn() : undefined)
+        ?? { left: limitLeft ?? -Infinity, right: limitRight ?? Infinity, top: limitTop ?? -Infinity, bottom: limitBottom ?? Infinity };
+      // A drop past a limit lands at it; Framer's release animation must not restore the drop.
+      const fittedX = Math.max(fit.left, Math.min(fit.right, dx));
+      if (fittedX !== dx) {
         x.stop();
-        dx = fitted;
+        dx = fittedX;
+      }
+      const fittedY = Math.max(fit.top, Math.min(fit.bottom, dy));
+      if (fittedY !== dy) {
+        y.stop();
+        dy = fittedY;
       }
     }
     x.set(dx);
@@ -253,7 +366,7 @@ export function useDraggableWidget(
     dragInProgress.current = false;
     fittedDragSample.current = null;
     setDragging(false);
-  }, [persist, x, y, measureAnchor, left, right, top, bottom, limitLeft, limitRight]);
+  }, [persist, x, y, measureAnchor, left, right, top, bottom, limitLeft, limitRight, limitTop, limitBottom, measuresOwn, measureOwn]);
 
   // In edit mode, a functional control (rail button, pile, stack/log) is
   // drag-only — swallow the click so a reposition tap can't also fire its action.
