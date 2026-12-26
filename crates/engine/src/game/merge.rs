@@ -34,9 +34,7 @@
 //! is not inherited by a face-up merged permanent — CR 708.2a + CR 730.2e). Still
 //! deferred: CR 730.2f turn-up of a face-down merged permanent; full CR 702.140e
 //! reveal of a formerly-face-down bottom component's real abilities on a
-//! mutate-over; the split (CR 730.3) of a face-down merge survivor (the survivor's
-//! `base_*` holds the stale 2/2 face-down profile rather than the component's real
-//! card characteristics); and the extreme corner where a sticker placed on a
+//! mutate-over; and the extreme corner where a sticker placed on a
 //! face-down permanent is wiped by the Layer-1b re-seed (rules-correct per CR
 //! 708.2a — a face-down object has only its listed characteristics). Note:
 //! `apply_face_down` does not normalize `base_loyalty`/`base_defense`; that is
@@ -50,13 +48,13 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use crate::game::game_object::{DisplayIdentity, GameObject, ObjectIncarnationRefExt};
+use crate::game::game_object::{DisplayIdentity, GameObject, LinkedColor, ObjectIncarnationRefExt};
 use crate::game::printed_cards::intrinsic_copiable_values;
 use crate::game::targeting;
 use crate::game::zone_pipeline::{self, BatchMoveResult, ZoneMoveRequest};
 use crate::types::ability::{
-    ContinuousModification, CopiableValues, Duration, Effect, LibraryPosition, LibraryShuffleMode,
-    ResolvedAbility, TargetFilter, ThisWayCause,
+    CharacteristicSetRef, ContinuousModification, CopiableValues, CopyEffectInstanceRef, Duration,
+    Effect, LibraryPosition, LibraryShuffleMode, ResolvedAbility, TargetFilter, ThisWayCause,
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::GameState;
@@ -191,6 +189,10 @@ pub fn merge_object_onto(
     // Remove any previous mutate copy effect before deriving the new one, so a
     // re-merge where the survivor remains topmost reads the survivor's intrinsic
     // base values rather than the prior merged form.
+    let previous_merge = state
+        .objects
+        .get(&target_id)
+        .and_then(|survivor| survivor.merge_layer_effect_id);
     remove_merge_layer_effect(state, target_id);
 
     let (values, display) = merged_copiable_values(state, &ordered, topmost_id)
@@ -228,6 +230,7 @@ pub fn merge_object_onto(
     }
 
     install_merge_layer_effect(state, target_id, controller, values, display);
+    move_linked_color_to_merge(state, target_id, previous_merge);
 
     // CR 702.140c-d: the mutation is observable. NO ETB (CR 730.2b/c).
     events.push(GameEvent::Mutated {
@@ -276,6 +279,7 @@ fn merged_copiable_values_from(
     let mut statics = Vec::new();
     let mut replacements = Vec::new();
     let mut keywords: Vec<crate::types::keywords::Keyword> = Vec::new();
+    let mut solve_condition = None;
 
     type BaseSets = (
         Arc<Vec<crate::types::ability::AbilityDefinition>>,
@@ -297,6 +301,14 @@ fn merged_copiable_values_from(
         // face-down components entirely from the copiable-values union.
         if component_id != topmost_id && obj.face_down {
             continue;
+        }
+        // CR 702.140e: read the same face-up components as the ability sets,
+        // in top-to-bottom order.
+        if !obj.face_down && solve_condition.is_none() {
+            solve_condition = obj
+                .case_state
+                .as_ref()
+                .and_then(|case| case.solve_condition.clone());
         }
         let (abil, trig, stat, repl, kws): BaseSets = (
             obj.base_abilities.clone(),
@@ -337,6 +349,7 @@ fn merged_copiable_values_from(
     values.static_definitions = Arc::new(statics);
     values.replacement_definitions = Arc::new(replacements);
     values.keywords = keywords;
+    values.solve_condition = solve_condition;
     Some((values, display))
 }
 
@@ -405,6 +418,34 @@ pub(crate) fn remove_merge_layer_effect(state: &mut GameState, target_id: Object
         obj.merge_layer_effect_id = None;
     }
     crate::game::layers::mark_layers_full(state);
+}
+
+/// CR 702.140e + CR 730.2c: the merged permanent keeps the abilities of its
+/// components and is the same object, so the color it chose stays linked to
+/// them. The merge effect is now the set that supplies those abilities. A record
+/// of any other copy effect is not one of the merged components' choices.
+fn move_linked_color_to_merge(
+    state: &mut GameState,
+    survivor_id: ObjectId,
+    previous_merge: Option<u64>,
+) {
+    let merged_set = |continuous_effect_id| {
+        CharacteristicSetRef::Copied(CopyEffectInstanceRef {
+            continuous_effect_id,
+            modification_index: 0,
+        })
+    };
+    let Some(survivor) = state.objects.get_mut(&survivor_id) else {
+        return;
+    };
+    let Some(current_merge) = survivor.merge_layer_effect_id else {
+        return;
+    };
+    if let LinkedColor::Chosen { set, .. } = &mut survivor.linked_color {
+        if *set == CharacteristicSetRef::Own || previous_merge.map(merged_set) == Some(*set) {
+            *set = merged_set(current_merge);
+        }
+    }
 }
 
 pub(crate) fn install_merge_layer_effect(
@@ -1147,7 +1188,7 @@ pub(crate) fn member_departure_successor(
         .tracked_set_member_origins
         .get(&set_id)?
         .get(&member)
-        .filter(|origin| origin.departed_from == Zone::Battlefield)?;
+        .filter(|origin| origin.departed_from == Some(Zone::Battlefield))?;
     Some(departure_successor(member, origin.departure_incarnation))
 }
 

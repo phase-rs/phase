@@ -1,4 +1,4 @@
-use crate::game::game_object::GameObject;
+use crate::game::game_object::{GameObject, LinkedColor};
 use crate::game::layers::compute_current_copiable_values;
 use crate::game::printed_cards::{apply_card_face_to_object, install_copiable_values_as_base};
 use crate::game::quantity::resolve_quantity_with_targets;
@@ -8,9 +8,9 @@ use crate::types::ability::{
     ResolvedAbility, TargetFilter,
 };
 use crate::types::card::CardFace;
-use crate::types::events::GameEvent;
-use crate::types::game_state::GameState;
+use crate::types::events::{ConjuredCardAudience, ConjuredCardName, GameEvent};
 use crate::types::game_state::RandomDraw;
+use crate::types::game_state::{CopiedCardData, GameState};
 use crate::types::identifiers::{CardId, ObjectId};
 use crate::types::player::PlayerId;
 use crate::types::zones::Zone;
@@ -18,7 +18,7 @@ use crate::types::zones::Zone;
 /// The fully-resolved identity of a conjured card for one `ConjureCard` entry.
 enum ConjuredIdentity {
     /// A specific named card; `face` is its printed `CardFace` from the registry
-    /// (`None` when the card is not in the registry). Boxed to keep the enum
+    /// or the card database (`None` when neither has the card). Boxed to keep the enum
     /// small (clippy::large_enum_variant).
     Named {
         name: String,
@@ -32,11 +32,20 @@ enum ConjuredIdentity {
 
 impl ConjuredIdentity {
     fn named(state: &GameState, name: &str) -> Self {
+        // The registry holds what the cards of the game can reach when it starts or loads. A card
+        // from outside them, such as a Momir token, can name others.
+        let from_database = || {
+            let db = state.card_db.as_deref()?;
+            let digital = state.format_config.format.admits_digital_only_cards();
+            let current = state.copied_card_data == CopiedCardData::BroughtByAbility;
+            db.get_face_by_name(name).filter(|_| digital && current)
+        };
         Self::Named {
             name: name.to_owned(),
             face: state
                 .card_face_registry
                 .get(&name.to_lowercase())
+                .or_else(from_database)
                 .cloned()
                 .map(Box::new),
         }
@@ -79,6 +88,17 @@ pub(crate) fn named_battlefield_entrant(
 pub fn resolve(
     state: &mut GameState,
     ability: &ResolvedAbility,
+    events: &mut Vec<GameEvent>,
+) -> Result<(), EffectError> {
+    resolve_with_named_card(state, ability, ConjuredCardName::Announced, events)
+}
+
+/// [`resolve`], told whether the names in the instruction are its public text or
+/// the outcome of a secret choice (a spellbook draft).
+pub(super) fn resolve_with_named_card(
+    state: &mut GameState,
+    ability: &ResolvedAbility,
+    named_card: ConjuredCardName,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
     let (cards, destination, tapped, library_position, library_players) = match &ability.effect {
@@ -150,15 +170,28 @@ pub fn resolve(
         //   abilities) — not just a name. A name->registry round-trip would miss
         //   here because the registry only preloads statically-named conjures.
         // An unresolved reference conjures nothing.
-        let identity = match &conjure_card.source {
-            ConjureSource::Named { name } => ConjuredIdentity::named(state, name),
+        let (identity, name_disclosure) = match &conjure_card.source {
+            ConjureSource::Named { name } => (ConjuredIdentity::named(state, name), named_card),
             ConjureSource::Duplicate { duplicate_of } => {
-                match resolve_duplicate_reference(state, ability, duplicate_of)
-                    .and_then(|id| compute_current_copiable_values(state, id))
-                {
-                    Some(values) => ConjuredIdentity::Duplicate(Box::new(values)),
-                    None => continue,
-                }
+                let Some(original) = resolve_duplicate_reference(state, ability, duplicate_of)
+                else {
+                    continue;
+                };
+                let Some(values) = compute_current_copiable_values(state, original) else {
+                    continue;
+                };
+                // CR 400.2 + CR 708.5: only a face-up original in a public zone
+                // tells every player which card the duplicate is.
+                let name_disclosure = match state.objects.get(&original) {
+                    Some(object) if object.zone.is_public() && !object.face_down => {
+                        ConjuredCardName::Announced
+                    }
+                    _ => ConjuredCardName::Secret,
+                };
+                (
+                    ConjuredIdentity::Duplicate(Box::new(values)),
+                    name_disclosure,
+                )
             }
         };
         let card_name = match &identity {
@@ -216,6 +249,15 @@ pub fn resolve(
                     // conjured object (escalates to Full if it sources effects/etc.).
                     crate::game::layers::mark_layers_entered(state, obj_id);
 
+                    // CR 607.2d: this loop cannot pause for "as this enters, choose
+                    // a color", so a permanent that owed the choice is marked apart
+                    // from one that made none (CR 607.5a).
+                    if owes_entry_color_choice(state, obj_id) {
+                        if let Some(obj) = state.objects.get_mut(&obj_id) {
+                            obj.linked_color = LinkedColor::Legacy;
+                        }
+                    }
+
                     // CR 603.6a: Conjuring places a card from outside the game
                     // directly onto the battlefield — a zone change from `None`.
                     // Emit `ZoneChanged { from: None, to: Battlefield }` (in addition to
@@ -246,6 +288,11 @@ pub fn resolve(
                 events.push(GameEvent::ObjectConjured {
                     object_id: obj_id,
                     name: card_name.clone(),
+                    audience: ConjuredCardAudience::for_arrival(
+                        recipient,
+                        destination,
+                        name_disclosure,
+                    ),
                 });
 
                 // `create_object` appended this copy to the bottom of the recipient's
@@ -303,6 +350,21 @@ pub fn resolve(
     });
 
     Ok(())
+}
+
+/// CR 614.12 + CR 614.12a: whether the permanent `id`, just placed on the
+/// battlefield, has "as this enters, choose a color" once the continuous effects
+/// that apply to it do (Dress Down removes it). Read on a copy of the state, so
+/// the entry itself sees the same layers as before.
+fn owes_entry_color_choice(state: &GameState, id: ObjectId) -> bool {
+    use crate::game::replacement::current_self_enter_color_choice;
+
+    if current_self_enter_color_choice(state, id).is_none() {
+        return false;
+    }
+    let mut board = state.clone();
+    crate::game::layers::flush_layers(&mut board);
+    current_self_enter_color_choice(&board, id).is_some()
 }
 
 /// CR 707.2: Resolve a duplicate-conjure reference to the name of the card being

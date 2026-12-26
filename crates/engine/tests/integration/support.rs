@@ -24,8 +24,8 @@ use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::triggers::trigger_source_context_for_latch;
 use engine::types::ability::{
-    AbilityTag, ControllerRef, QuantityModification, ReplacementCondition, ReplacementDefinition,
-    TargetFilter, TypedFilter,
+    AbilityTag, CoinFlipResult, ControllerRef, QuantityModification, ReplacementCondition,
+    ReplacementDefinition, TargetFilter, TypedFilter,
 };
 use engine::types::actions::GameAction;
 use engine::types::card::CardFace;
@@ -42,6 +42,25 @@ use engine::types::resolved_commands::ResolvedRulesCommand;
 use engine::types::zones::Zone;
 use engine::types::{PlayerId, TargetRef};
 use serde_json::{Map, Value};
+
+/// The coins a `CoinFlipKeepChoice` offers, one row per flip; `true` is a won coin.
+pub fn coin_sets(sets: &[Vec<CoinFlipResult>]) -> Vec<Vec<bool>> {
+    sets.iter()
+        .map(|coins| {
+            coins
+                .iter()
+                .map(|coin| *coin == CoinFlipResult::Won)
+                .collect()
+        })
+        .collect()
+}
+
+/// The coins of a keep prompt over exactly one flip; `true` is a won coin.
+pub fn only_coin_set(sets: &[Vec<CoinFlipResult>]) -> Vec<bool> {
+    let [coins] = <[Vec<bool>; 1]>::try_from(coin_sets(sets))
+        .unwrap_or_else(|sets| panic!("one flip is on the table, got {sets:?}"));
+    coins
+}
 
 /// Builds the exact object-and-resolution authority used by persisted named
 /// choice fixtures. Test prompts must not retain a raw object id as authority.
@@ -560,6 +579,57 @@ pub fn strip_resolving_stack_metadata_as_v0137(
     strip_key(&mut value);
     serde_json::from_value(value)
         .expect("v0.137.0 payload without resolving_stack_metadata decodes")
+}
+
+/// CR 615.7: when a finite shield can't cover every simultaneous hit, it is offered separately on
+/// each live dealer. Picks one point of that choice.
+#[track_caller]
+pub fn prevent_point_action(
+    state: &GameState,
+    chooser: PlayerId,
+    shield_prefix: Option<&str>,
+    recipient: TargetRef,
+    dealers: &[ObjectId],
+    chosen: ObjectId,
+) -> GameAction {
+    let WaitingFor::ReplacementChoice {
+        player,
+        kind: engine::types::game_state::ReplacementChoiceKind::DamageBatch,
+        candidates,
+        candidate_count,
+        ..
+    } = &state.waiting_for
+    else {
+        panic!(
+            "expected {chooser:?}'s shared prevention choice, got {:?}",
+            state.waiting_for
+        );
+    };
+    assert_eq!(*player, chooser);
+    assert_eq!(*candidate_count, candidates.len());
+    let mut offered = std::collections::BTreeSet::new();
+    let mut selected = None;
+    for (index, candidate) in candidates.iter().enumerate() {
+        if shield_prefix.is_some_and(|prefix| !candidate.description.starts_with(prefix)) {
+            continue;
+        }
+        let [row] = candidate.damage.as_ref().unwrap().rows.as_slice() else {
+            panic!("expected one occurrence per prevention option");
+        };
+        assert_eq!(row.recipient, recipient);
+        assert_eq!(row.max, 1);
+        assert!(offered.insert(row.source.unwrap()));
+        if row.source == Some(chosen) {
+            selected = Some(index);
+        }
+    }
+    assert_eq!(offered, dealers.iter().copied().collect());
+    let index = selected.expect("chosen damage must still be eligible");
+    let pick = engine::ai_support::candidate_actions_exact(state)
+        .into_iter()
+        .find(|c| matches!(c.action, GameAction::ChooseReplacement { index: i } if i == index))
+        .expect("AI can select this prevention point");
+    pick.action
 }
 
 /// Assert fallback only after the real producer has offered its candidates.

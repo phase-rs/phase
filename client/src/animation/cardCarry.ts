@@ -56,6 +56,14 @@ const clamp = (value: number, min: number, max: number) => Math.min(max, Math.ma
 const round = (value: number) => Math.round(value * 1000) / 1000;
 const scaleAt = (lift: number) => 1 + CARD_CARRY_SCALE_GAIN * Math.max(0, lift);
 
+/** A spring at normal animation speed. */
+export interface CarrySpring { stiffness: number; damping: number }
+
+/** The same movement over `speed` times the time. */
+export function springAtSpeed({ stiffness, damping }: CarrySpring, speed: number) {
+  return { type: "spring" as const, stiffness: stiffness / (speed * speed), damping: damping / speed, mass: 1 };
+}
+
 function springTo(value: MotionValue<number>, target: number, stiffness: number, damping: number, rest = 0.01) {
   return animate(value, target, { type: "spring", stiffness, damping, mass: 1, restSpeed: rest, restDelta: rest });
 }
@@ -80,7 +88,8 @@ function toAnchor(target: Element | Anchor | null): Anchor | null {
 export function useCardCarry(
   rotation = 0,
   refanDelay = 0,
-  refanDuration = CARD_CARRY_REFAN_DURATION_S,
+  /** Seconds, or a spring, which keeps the tilt's speed when its target changes on the way. */
+  refan: number | CarrySpring = CARD_CARRY_REFAN_DURATION_S,
 ): CardCarry {
   const reduced = useReducedMotion();
   const speed = usePreferencesStore((s) => s.animationSpeedMultiplier);
@@ -246,17 +255,26 @@ export function useCardCarry(
     }
     if (rotation === baseRotation.get()) return;
     // A released card may still be settling: only a held one follows at once.
-    if (session.current?.held || refanDuration === 0) {
+    if (session.current?.held) {
+      // The hand holds it upright against its slot's tilt, so that follows along:
+      // the card must not turn because its slot changed under it.
+      straightening.jump(straightening.get() + baseRotation.get() - rotation);
+      baseRotation.jump(rotation);
+      springTo(straightening, -rotation, 700, 48);
+      return;
+    }
+    if (refan === 0) {
       baseRotation.jump(rotation);
       return;
     }
     const controls = animate(baseRotation, rotation, {
-      duration: refanDuration * speed,
+      ...(typeof refan === "number"
+        ? { duration: refan * speed, ease: "easeInOut" as const }
+        : springAtSpeed(refan, speed)),
       delay: refanDelay * speed,
-      ease: "easeInOut",
     });
     return () => controls.stop();
-  }, [baseRotation, enabled, refanDelay, refanDuration, reset, rotation, speed]);
+  }, [baseRotation, enabled, refanDelay, refan, reset, rotation, speed, straightening]);
 
   useEffect(() => {
     const owner = settleOwner.current;

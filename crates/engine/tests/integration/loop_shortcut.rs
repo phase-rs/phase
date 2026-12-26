@@ -218,6 +218,59 @@ fn uncast_blaster_hulk_in_hand_does_not_block_drain_loop_certification() {
     );
 }
 
+/// Marauding Blight-Priest and Exquisite Blood. Without an answer in P1's hand the engine crowns
+/// P0 and P1's life total is unbounded. With one, P1 accepts a number of repetitions, which are
+/// played, so P1 leaves with the life total they reached.
+#[test]
+fn a_printed_drain_shows_a_life_total_only_where_its_repetitions_are_played() {
+    let lives = |runner: &GameRunner| -> Vec<Option<i32>> {
+        let standings = recorded_result(runner).standings;
+        assert_eq!(
+            standings
+                .iter()
+                .map(|standing| (standing.players.clone(), standing.place, standing.won))
+                .collect::<Vec<_>>(),
+            [(vec![P0], 1, true), (vec![P1], 2, false)]
+        );
+        standings.iter().map(|standing| standing.life).collect()
+    };
+
+    let (mut crowned, wine) = setup_2p_drain(LoopDetectionMode::Interactive);
+    let _ = crowned.cast(wine).resolve();
+    let (_events, end) = drive_collect(&mut crowned, 500);
+    assert_eq!(end, WaitingFor::GameOver { winner: Some(P0) });
+    assert!(
+        life(&crowned, P1) > 0 && !is_eliminated(&crowned, P1),
+        "reach guard: the shortcut ended the game"
+    );
+    assert_eq!(lives(&crowned), [None, None]);
+
+    let (mut played, wine, _bolt, _priest) = setup_2p_blight_priest_drain();
+    let _ = played.cast(wine).resolve();
+    let (_events, offer) = drive_collect(&mut played, 500);
+    assert!(
+        matches!(offer, WaitingFor::LoopShortcut { .. }),
+        "{offer:?}"
+    );
+    declare_and_accept(&mut played, IterationCount::Fixed(19));
+    assert_eq!(
+        played.state().waiting_for,
+        WaitingFor::GameOver { winner: Some(P0) }
+    );
+    assert_eq!(
+        lives(&played),
+        [Some(life(&played, P0)), Some(life(&played, P1))]
+    );
+    assert!(life(&played, P1) <= 0);
+}
+
+fn recorded_result(runner: &GameRunner) -> engine::types::game_record::FinishedGame {
+    let record = runner.state().game_record.get().as_ref();
+    let finished = &record.expect("the game is recorded").finished;
+    assert_eq!(finished.len(), 1);
+    finished[0].clone()
+}
+
 /// CR 601.2f + CR 107.14 + CR 732.2a: the control that keeps the test above from being a blanket
 /// exemption. On the SAME production board with the SAME real Hulk, a frame where the journal the
 /// reduction reads has MOVED (the shape one `{E}{E}` payment leaves) must compare UNEQUAL: the
@@ -1528,9 +1581,11 @@ fn shortcut_accept_validation_does_not_take_the_shortcut() {
             actions.as_slice(),
             [GameAction::RespondToShortcut {
                 response: ShortcutResponse::Accept
+            }, GameAction::RespondToShortcut {
+                response: ShortcutResponse::Shorten { at_iteration: 0 }
             }, issued] if *issued == shorten
         ),
-        "REACH-GUARD: the window enumerates the materializing Accept and the issued Shorten, got \
+        "REACH-GUARD: the window enumerates the materializing Accept and the issued Shortens, got \
          {actions:?}"
     );
     assert_eq!(
@@ -1807,6 +1862,49 @@ fn interactive_offer_separates_priority_proposer_from_predicted_winner() {
 
 // ─────────────────────────── T-3p-draw ────────────────────────────
 
+/// CR 104.4b: a loop of mandatory actions draws the game for those still in it. A player who
+/// left before the loop did worse.
+#[test]
+fn a_loop_draw_ranks_an_earlier_departure_below_those_still_in() {
+    let p3 = PlayerId(3);
+    let (mut runner, animate, dragon) = setup_worldgorger(4, LoopDetectionMode::Interactive);
+    runner
+        .act(GameAction::Concede { player_id: P2 })
+        .expect("P2 concedes");
+    let _ = runner.cast(animate).target_object(dragon).resolve();
+    let (_events, end) = drive_collect(&mut runner, 500);
+    assert_eq!(end, WaitingFor::GameOver { winner: None });
+    let gone: Vec<PlayerId> = [P0, P1, P2, p3]
+        .into_iter()
+        .filter(|&seat| is_eliminated(&runner, seat))
+        .collect();
+    assert_eq!(gone, [P2], "reach guard: the loop ended the game");
+
+    let result = recorded_result(&runner);
+    assert!(result.winners.is_empty());
+    let left: Vec<PlayerId> = result
+        .departures
+        .iter()
+        .flat_map(|departure| &departure.players)
+        .map(|departed| departed.player)
+        .collect();
+    assert_eq!(left, [P2]);
+    let places: Vec<_> = result
+        .standings
+        .iter()
+        .map(|standing| (standing.players.clone(), standing.place, standing.won))
+        .collect();
+    assert_eq!(
+        places,
+        [
+            (vec![P0], 1, false),
+            (vec![P1], 1, false),
+            (vec![p3], 1, false),
+            (vec![P2], 4, false),
+        ]
+    );
+}
+
 /// T-3p-draw: a ≥3p MANDATORY, net-progress, no-loss, unstoppable loop draws under
 /// `Interactive` (CR 732.4). Discriminator: the SAME fixture under `Off` does NOT draw (it
 /// grinds / halts, never reaching the draw branch), proving the draw is the Interactive path,
@@ -1821,6 +1919,21 @@ fn interactive_3p_mandatory_no_loss_draw() {
         wf,
         WaitingFor::GameOver { winner: None },
         "Interactive: an all-mandatory, no-loss, unstoppable net-progress loop is a CR 732.4 draw"
+    );
+    let result = recorded_result(&runner);
+    assert!(result.winners.is_empty() && result.departures.is_empty());
+    let standings: Vec<_> = result
+        .standings
+        .iter()
+        .map(|standing| (standing.players.clone(), standing.place, standing.won))
+        .collect();
+    assert_eq!(
+        standings,
+        [
+            (vec![P0], 1, false),
+            (vec![P1], 1, false),
+            (vec![P2], 1, false),
+        ]
     );
 
     // Discriminator: under Off the same fixture never draws via that branch (it grinds to the
@@ -2883,16 +2996,18 @@ const WITHERBLOOM_AFFINITY_ORACLE: &str =
 /// 1/1 Saproling creatures + Sprout Swarm ({1}{G}, Buyback {3}, Convoke) in P0's hand.
 /// Returns `(runner, sprout_id, fodder_ids)`. `Interactive` loop-detection ON.
 pub(crate) fn sprout_swarm_scenario(n_fodder: usize) -> (GameRunner, ObjectId, Vec<ObjectId>) {
-    sprout_swarm_scenario_with_drain(n_fodder, None)
+    sprout_swarm_scenario_with_drain(n_fodder, None, |_| {})
 }
 
 /// As [`sprout_swarm_scenario`], but optionally adds a big "Test Drain Engine" permanent whose
 /// `drain_oracle` (a `"Whenever you cast a spell, ..."` trigger) fires on EACH recast and drains
 /// a resource axis in the LIVE recast body — the N4/N5/N6 no-offer negative controls. The engine
 /// is a 9/9 so a self-damage drain does not kill it within the 2-iteration detection drive.
+/// `extra` adds further permanents before the board is built.
 fn sprout_swarm_scenario_with_drain(
     n_fodder: usize,
     drain_oracle: Option<&str>,
+    extra: impl FnOnce(&mut GameScenario),
 ) -> (GameRunner, ObjectId, Vec<ObjectId>) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
@@ -2906,6 +3021,7 @@ fn sprout_swarm_scenario_with_drain(
     if let Some(oracle) = drain_oracle {
         scenario.add_creature_from_oracle(P0, "Test Drain Engine", 9, 9, oracle);
     }
+    extra(&mut scenario);
     let mut fodder = Vec::new();
     for _ in 0..n_fodder {
         fodder.push(scenario.add_creature(P0, "Saproling", 1, 1).id());
@@ -3024,6 +3140,108 @@ fn object_growth_51st_sprout_swarm_covers_and_offers() {
         ),
         "the traced cast is P0's, of the recastable Sprout Swarm"
     );
+}
+
+/// Casts Sprout Swarm with buyback and convoke on [`sprout_swarm_scenario`]'s board plus `extra`,
+/// then takes the offered loop twelve times both ways. Returns the offer, the taken board and the
+/// take records.
+fn sprout_swarm_take_of_twelve(
+    extra: impl FnOnce(&mut GameScenario),
+) -> (GameState, GameState, Vec<TakeCostRecord>) {
+    let (mut runner, sprout, fodder) = sprout_swarm_scenario_with_drain(4, None, extra);
+    runner
+        .cast(sprout)
+        .accept_optional()
+        .convoke_with(&[fodder[0]])
+        .commit()
+        .resolve();
+    let offer = runner.state().clone();
+    assert!(
+        matches!(offer.waiting_for, WaitingFor::LoopShortcut { .. }),
+        "reach: the loop is offered, got {:?}",
+        offer.waiting_for
+    );
+    let (taken, (), records) =
+        taken_both_ways(&offer, |state| r6a_declare_and_accept_all(state, P0, 12));
+    assert_eq!(saproling_count(&taken), saproling_count(&offer) + 12);
+    (offer, taken, records)
+}
+
+/// The (count, delivered, performed, applied) of each take record.
+fn take_shape(records: &[TakeCostRecord]) -> Vec<(u32, u32, usize, u32)> {
+    records
+        .iter()
+        .map(|take| (take.count, take.delivered, take.cycles.len(), take.applied))
+        .collect()
+}
+
+/// One take of twelve that performs at most three repetitions and applies the rest.
+fn assert_twelve_applied_in_closed_form(records: &[TakeCostRecord]) {
+    let shape = take_shape(records);
+    let [(12, 12, performed, applied)] = shape.as_slice() else {
+        panic!("{shape:?}");
+    };
+    assert!(*performed <= 3 && *applied >= 9, "{shape:?}");
+}
+
+/// Meren of Clan Nel Toth's verbatim Oracle text.
+const MEREN_OF_CLAN_NEL_TOTH_ORACLE: &str = "Whenever another creature you control dies, you get an experience counter.\nAt the beginning of your end step, choose target creature card in your graveyard. If that card's mana value is less than or equal to the number of experience counters you have, return it to the battlefield. Otherwise, put it into your hand.";
+
+/// CR 603.4 + CR 608.2c + CR 732.1b: an opponent's Meren of Clan Nel Toth, whose end-step trigger
+/// the Sprout Swarm loop never fires, does not force every repetition of a take to be performed:
+/// its effect conditional is read only as that trigger resolves.
+#[test]
+fn a_take_beside_an_unfired_trigger_with_an_effect_conditional_applies_in_closed_form() {
+    let mut meren = None;
+    let (offer, _, records) = sprout_swarm_take_of_twelve(|scenario| {
+        meren = Some(
+            scenario
+                .add_creature_from_oracle(
+                    P1,
+                    "Meren of Clan Nel Toth",
+                    3,
+                    4,
+                    MEREN_OF_CLAN_NEL_TOTH_ORACLE,
+                )
+                .id(),
+        );
+    });
+    let meren = meren.expect("Meren is added");
+    assert!(
+        engine::analysis::resource::functioning_comparator_seats_for_tests(&offer)
+            .iter()
+            .any(|(source, _)| *source == meren),
+        "reach: Meren's effect conditional is a functioning read of the whole board"
+    );
+    assert_twelve_applied_in_closed_form(&records);
+}
+
+/// The Meren row's board without Meren of Clan Nel Toth takes the same closed form.
+#[test]
+fn a_sprout_swarm_take_of_twelve_applies_in_closed_form() {
+    let (_, _, records) = sprout_swarm_take_of_twelve(|_| {});
+    assert_twelve_applied_in_closed_form(&records);
+}
+
+/// CR 608.2c: Prismari Pianist ("Whenever you cast an instant or sorcery spell, create a 1/1 blue
+/// and red Elemental creature token. If that spell's mana value is 5 or greater, create three of
+/// those tokens instead.") fires on every recast, so its effect conditional stays watched through
+/// its pushed entry and every repetition of the take is still performed.
+#[test]
+fn a_take_that_fires_a_trigger_with_an_effect_conditional_keeps_performing_it() {
+    const PIANIST: &str = "Whenever you cast an instant or sorcery spell, create a 1/1 blue and red Elemental creature token. If that spell's mana value is 5 or greater, create three of those tokens instead.";
+    let elementals = |state: &GameState| {
+        state
+            .battlefield
+            .iter()
+            .filter(|id| state.objects[id].name == "Elemental")
+            .count()
+    };
+    let (offer, taken, records) = sprout_swarm_take_of_twelve(|scenario| {
+        scenario.add_creature_from_oracle(P0, "Prismari Pianist", 2, 1, PIANIST);
+    });
+    assert_eq!(elementals(&taken), elementals(&offer) + 12);
+    assert_eq!(take_shape(&records), vec![(12, 12, 12, 0)]);
 }
 
 /// **CR 708.2a + CR 732.2a: a face-down permanent moves neither the offer verdict nor either
@@ -7003,8 +7221,8 @@ impl TakeHistoryVector {
                 &copy.battlefield_entries_this_turn,
             ),
             Self::CountersAdded => of(
-                &original.counter_added_this_turn,
-                &copy.counter_added_this_turn,
+                original.counter_added_this_turn.entries(),
+                copy.counter_added_this_turn.entries(),
             ),
         }
     }
@@ -13472,7 +13690,7 @@ fn self_damage_recast_offers(
     take_first: bool,
 ) -> Vec<Option<(bool, u32)>> {
     let drain = "Whenever you cast a spell, Test Drain Engine deals 1 damage to Test Drain Engine.";
-    let (mut runner, sprout, fodder) = sprout_swarm_scenario_with_drain(4, Some(drain));
+    let (mut runner, sprout, fodder) = sprout_swarm_scenario_with_drain(4, Some(drain), |_| {});
     runner.state_mut().loop_detection = mode;
     runner
         .cast(sprout)
@@ -13571,6 +13789,7 @@ fn object_growth_self_damage_recast_is_counted() {
     let (mut taker, sprout, fodder) = sprout_swarm_scenario_with_drain(
         4,
         Some("Whenever you cast a spell, Test Drain Engine deals 1 damage to Test Drain Engine."),
+        |_| {},
     );
     taker
         .cast(sprout)
@@ -13609,6 +13828,7 @@ fn object_growth_self_damage_recast_is_counted() {
     let (mut measured, measured_sprout, measured_fodder) = sprout_swarm_scenario_with_drain(
         4,
         Some("Whenever you cast a spell, Test Drain Engine deals 1 damage to Test Drain Engine."),
+        |_| {},
     );
     measured
         .cast(measured_sprout)
@@ -13693,7 +13913,7 @@ fn object_growth_self_damage_recast_is_counted() {
 fn the_self_damage_recast_confirms_batch() {
     use engine::game::perf_counters::period_batch_counters;
     let drain = "Whenever you cast a spell, Test Drain Engine deals 1 damage to Test Drain Engine.";
-    let (mut runner, sprout, fodder) = sprout_swarm_scenario_with_drain(4, Some(drain));
+    let (mut runner, sprout, fodder) = sprout_swarm_scenario_with_drain(4, Some(drain), |_| {});
     let before = period_batch_counters();
     runner
         .cast(sprout)
@@ -13734,7 +13954,7 @@ fn the_self_damage_recast_confirms_batch() {
 /// A bought-back Sprout Swarm, cast with buyback and convoked by `fodder[0]`, with loop detection
 /// off. Returns `(runner, sprout, fodder)`.
 fn bought_back_convoked_sprout() -> (GameRunner, ObjectId, Vec<ObjectId>) {
-    let (mut runner, sprout, fodder) = sprout_swarm_scenario_with_drain(4, None);
+    let (mut runner, sprout, fodder) = sprout_swarm_scenario_with_drain(4, None, |_| {});
     runner.state_mut().loop_detection = LoopDetectionMode::Off;
     let committed = runner
         .cast(sprout)

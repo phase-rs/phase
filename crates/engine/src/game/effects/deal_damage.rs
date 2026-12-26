@@ -34,13 +34,15 @@ use crate::types::ability::{
 };
 use crate::types::card_type::CoreType;
 use crate::types::counter::CounterType;
+use crate::types::display_only::DisplayOnly;
+use crate::types::events::PreventedHit;
 use crate::types::events::{DamageResultSource, GameEvent};
 use crate::types::game_state::{
-    CombatPreventionTally, DamageIntercept, DamageRecord, DistributionScope, DrainStatus,
-    EventLosses, GameState, HeldBatchRider, PendingContinuation, PendingDamagePostCounter,
-    PendingLifelinkGain, PendingPlayerScopeSacrificeCompletion, PreventedDamageEntry,
-    ReplacementChoiceKind, ResidentDrainPolicy, RiderTiming, StackEntryKind, TriggerSourceRead,
-    WaitingFor,
+    prevented_shares, CombatPreventionTally, DamageIntercept, DamageRecord, DistributionScope,
+    DrainStatus, EventLosses, GameState, HeldBatchRider, PendingContinuation,
+    PendingDamagePostCounter, PendingLifelinkGain, PendingPlayerScopeSacrificeCompletion,
+    PreventedDamageEntry, ReplacementChoiceKind, ResidentDrainPolicy, RiderTiming, StackEntryKind,
+    TriggerSourceRead, WaitingFor,
 };
 use crate::types::identifiers::{DamageDeliveryOwnerId, ObjectId, ObjectIncarnationRef};
 use crate::types::keywords::{Keyword, KeywordKind, MatchedProtectionQuality};
@@ -679,6 +681,7 @@ pub(crate) fn emit_or_accumulate_protection_prevention(
     source_id: ObjectId,
     target: &TargetRef,
     amount: u32,
+    is_combat: bool,
     quality: MatchedProtectionQuality,
     events: &mut Vec<GameEvent>,
 ) {
@@ -689,12 +692,15 @@ pub(crate) fn emit_or_accumulate_protection_prevention(
             source_id,
             target,
             amount,
+            is_combat,
         );
     } else {
         events.push(GameEvent::DamagePrevented {
             source_id,
             target: target.clone(),
             amount,
+            hits: PreventedHit::alone(source_id, amount),
+            is_combat: DisplayOnly::new(Some(is_combat)),
         });
     }
 }
@@ -3309,10 +3315,17 @@ pub(crate) fn tally_map_from_record_entries(
             amount: entry.amount,
             damage_source: entry.damage_source,
             runtime_execute: entry.runtime_execute,
+            hits: DisplayOnly::new(prevented_shares(entry.hits.get())),
+            is_combat: entry.is_combat,
         };
-        map.entry((entry.key, entry.recipient.clone()))
-            .and_modify(|previous| previous.merge(prevented))
-            .or_insert(prevented);
+        match map.entry((entry.key, entry.recipient.clone())) {
+            std::collections::hash_map::Entry::Occupied(mut previous) => {
+                previous.get_mut().merge(prevented)
+            }
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert(prevented);
+            }
+        }
     }
     map
 }
@@ -3532,7 +3545,12 @@ fn run_damage_batch_phases(
     open_batch_prevention_tally(state, &prevention_tally);
     // CR 614.6 + CR 615.5 + CR 616.1: while the batch settles its original replacement choices,
     // a replacement's action or rider is held in the batch's ledger, not run between them.
-    if redirect.is_none() && replacement::damage_may_require_allocation(state) {
+    let hits = portions.iter().filter_map(|portion| {
+        let (BatchPortion::Gated { ctx, .. } | BatchPortion::Ungated { ctx, .. }) = portion;
+        let hit = portion.raw()?;
+        Some((hit.source, ctx.source_incarnation, hit.target))
+    });
+    if redirect.is_none() && replacement::damage_batch_needs_consult(state, hits) {
         redirect = Some(Box::default());
     }
     open_damage_replacements(

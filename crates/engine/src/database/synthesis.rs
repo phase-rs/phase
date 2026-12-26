@@ -1,4 +1,5 @@
 use std::str::FromStr;
+use std::sync::Arc;
 
 use crate::database::mtgjson::{parse_mtgjson_mana_cost, AtomicCard};
 use crate::game::printed_cards::derive_colors_from_mana_cost;
@@ -33,12 +34,14 @@ use crate::types::counter::{CounterMatch, CounterType};
 use crate::types::format::{DeckCopyLimit, DeckSizeOverride};
 use crate::types::keywords::{
     BloodthirstValue, BuybackCost, CyclingCost, EchoCost, EntwineCost, Keyword, PartnerType,
+    SuspendCount,
 };
 use crate::types::mana::{ManaColor, ManaCost, ManaCostShard};
 use crate::types::phase::Phase;
 use crate::types::player::PlayerCounterKind;
 use crate::types::replacements::ReplacementEvent;
 use crate::types::statics::StaticMode;
+use crate::types::text_grammar::parse_typecycling_card_type_phrase;
 use crate::types::triggers::TriggerMode;
 use crate::types::zones::Zone;
 
@@ -615,6 +618,36 @@ pub(crate) fn equip_ability_for_keyword(keyword: &Keyword) -> Option<AbilityDefi
     // the parser's `try_parse_equip` path).
     def.ability_tag = Some(AbilityTag::Equip);
     Some(def)
+}
+
+/// CR 707.9a + CR 702.6a: the equip ability that goes with an equip keyword a
+/// copy exception adds (The Miniaturizer: "Its equip cost is equal to its mana
+/// cost"). Card load synthesizes the ability for every printed equip keyword, so
+/// a copy exception must do the same: both are then copiable values, and a
+/// characteristic equip keyword always has its ability in the same set.
+///
+/// The mana cost is a copiable value set by the same copy, so the ability's cost
+/// is written out here rather than left as a `SelfManaCost` placeholder. CR
+/// 118.6: with no mana cost the equip cost is unpayable, so no ability is
+/// installed; a `ManaCost::NoCost` cost would be read as free.
+pub(crate) fn install_copy_exception_equip_ability(
+    keyword: &Keyword,
+    mana_cost: &ManaCost,
+    abilities: &mut Arc<Vec<AbilityDefinition>>,
+) {
+    let Keyword::Equip(cost) = keyword else {
+        return;
+    };
+    let cost = match (cost, mana_cost) {
+        (ManaCost::SelfManaCost, ManaCost::NoCost) => return,
+        (ManaCost::SelfManaCost, mana_cost) => mana_cost.clone(),
+        (cost, _) => cost.clone(),
+    };
+    if let Some(ability) = equip_ability_for_keyword(&Keyword::Equip(cost)) {
+        if !abilities.contains(&ability) {
+            Arc::make_mut(abilities).push(ability);
+        }
+    }
 }
 
 pub fn synthesize_equip(face: &mut CardFace) {
@@ -2967,19 +3000,16 @@ pub fn synthesize_reinforce(face: &mut CardFace) {
     face.abilities.extend(reinforce_abilities);
 }
 
-/// Convert a typecycling subtype string to a `TargetFilter` for library search.
+/// CR 702.29e: Convert a typecycling keyword's "[type]" to the `TargetFilter` its
+/// library search finds.
 ///
-/// Single subtypes (e.g., "Plains", "Forest") → subtype filter.
-/// "Basic Land" → supertype Basic + core type Land.
+/// A [type] spelled with card-type words, optionally led by a supertype — "Basic
+/// Land" (Ash Barrens), "Artifact Land" (Sojourner's Companion) — is read by the
+/// shared typed grammar. Any other [type] is read as a single subtype ("Plains", "Sliver").
 fn typecycling_subtype_to_filter(subtype: &str) -> TargetFilter {
-    if subtype == "Basic Land" {
-        TargetFilter::Typed(TypedFilter::new(TypeFilter::Land).properties(vec![
-            FilterProp::HasSupertype {
-                value: Supertype::Basic,
-            },
-        ]))
-    } else {
-        TargetFilter::Typed(TypedFilter::card().subtype(subtype.to_string()))
+    match parse_typecycling_card_type_phrase(&subtype.to_lowercase()) {
+        Some(card_types) => TargetFilter::Typed(card_types),
+        None => TargetFilter::Typed(TypedFilter::card().subtype(subtype.to_string())),
     }
 }
 
@@ -5790,6 +5820,7 @@ fn build_echo_trigger(cost: EchoCost) -> TriggerDefinition {
                 .to_string(),
         );
     trigger.unless_pay = Some(UnlessPayModifier {
+        kind: Default::default(),
         // CR 702.30a: echo cost may be mana (errata/Urza-block) or non-mana
         // ("Echo—Discard a card"). Map both to the general AbilityCost the
         // unless-pay interceptor + handle_unless_payment already understand.
@@ -5797,7 +5828,7 @@ fn build_echo_trigger(cost: EchoCost) -> TriggerDefinition {
             EchoCost::Mana(c) => AbilityCost::Mana { cost: c },
             EchoCost::NonMana(c) => c,
         },
-        payer: TargetFilter::Controller,
+        payer: TargetFilter::OriginalController,
     });
     trigger
 }
@@ -5887,12 +5918,13 @@ pub(crate) fn build_cumulative_upkeep_trigger(base_cost: AbilityCost) -> Trigger
         },
     );
     sacrifice_branch.unless_pay = Some(UnlessPayModifier {
+        kind: Default::default(),
         cost: AbilityCost::PerCounter {
             counter: CounterType::Age,
             target: TargetFilter::SelfRef,
             base: Box::new(base_cost),
         },
-        payer: TargetFilter::Controller,
+        payer: TargetFilter::OriginalController,
     });
 
     // Outer execute: "put an age counter on ~", then the sacrifice-or-pay
@@ -7129,8 +7161,8 @@ fn build_recover_self_change_zone(destination: Zone) -> Effect {
 /// `engine_payment_choices.rs`):
 ///   * The PRIMARY effect is the "otherwise exile this card" branch — it runs
 ///     when the controller declines or cannot pay (the unless-pay decline path).
-///   * The `unless_pay` modifier carries the Recover {cost}; the payer is the
-///     controller of the Recover card (`TargetFilter::Controller`).
+///   * The `unless_pay` modifier carries the Recover {cost} and asks the
+///     controller of the Recover trigger (`TargetFilter::OriginalController`).
 ///   * The pay-success ALTERNATIVE is a `sub_ability` gated on
 ///     `AbilityCondition::effect_performed()` (CR 608.2c "if you do"), which
 ///     returns this card from the graveyard to its owner's hand. On payment
@@ -7163,9 +7195,10 @@ fn build_recover_trigger(cost: ManaCost) -> TriggerDefinition {
         build_recover_self_change_zone(Zone::Exile),
     )
     .unless_pay(UnlessPayModifier {
+        kind: Default::default(),
         cost: AbilityCost::Mana { cost },
-        // CR 702.59a: "you may pay" — the controller of the Recover card pays.
-        payer: TargetFilter::Controller,
+        // CR 702.59a: "you may pay" asks the controller of the trigger.
+        payer: TargetFilter::OriginalController,
     })
     .sub_ability(return_to_hand)
     .description("Otherwise, exile this card".to_string());
@@ -9843,15 +9876,18 @@ fn is_amplify_etb_replacement(replacement: &ReplacementDefinition, expected_n: u
 }
 
 /// CR 702.62a: Each face carrying `Keyword::Suspend { count, cost }` gets two exile triggers.
-/// A fixed count also gets a hand ability.
+/// A printed count, N or X, also gets a hand ability.
 ///
-///   1. **Hand special action** (fixed counts only, CR 116.2f)
+///   1. **Hand special action** (CR 116.2f)
 ///      ("Rather than cast this card from your hand,
 ///      you may pay [cost] and exile it with N time counters on it. This action
 ///      doesn't use the stack."). Modeled as an activated ability with
 ///      `activation_zone = Hand` and `ActivationRestriction::MatchesCardCastTiming`
 ///      (CR 702.62a "if you could begin to cast this card by putting it onto the
 ///      stack from your hand"). Cost is composite (mana + exile self from hand).
+///      "Suspend X" (CR 107.3d) places `Variable("X")` counters, the X announced
+///      for the {X} in that mana cost, and carries the printed "X can't be 0."
+///      as the ability's `min_x_value`.
 ///
 ///   2. **Upkeep counter-removal trigger** ("At the beginning of your upkeep,
 ///      if this card is suspended, remove a time counter from it.") fires from
@@ -9881,7 +9917,8 @@ pub fn synthesize_suspend(face: &mut CardFace) {
     use crate::types::ability::ActivationRestriction;
 
     // Find the first Suspend keyword. Cards do not print multiple Suspends.
-    let Some((time_counters, suspend_cost)) = face.keywords.iter().find_map(|k| match k {
+    // allow-raw-authority: reads the printed keyword of a card face being built; no game object exists yet
+    let Some((suspend_count, suspend_cost)) = face.keywords.iter().find_map(|k| match k {
         Keyword::Suspend { count, cost } => Some((*count, cost.clone())),
         _ => None,
     }) else {
@@ -9898,9 +9935,10 @@ pub fn synthesize_suspend(face: &mut CardFace) {
                     if *counter_type == CounterType::Time
             )
     });
-    // CR 702.62a: no card prints suspend 0 ("X can't be 0", Aeon Chronicler); a count of 0 is
-    // the placeholder for an unread X, whose cost reads {0} too.
-    if time_counters > 0 && !already_has_activation {
+    if let Some(time_counters) = suspend_count
+        .time_counters()
+        .filter(|_| !already_has_activation)
+    {
         let composite_cost = AbilityCost::Composite {
             costs: vec![
                 AbilityCost::Mana {
@@ -9921,15 +9959,17 @@ pub fn synthesize_suspend(face: &mut CardFace) {
             // takes the canonical `as_str()` value ("time").
             Effect::PutCounter {
                 counter_type: CounterType::Time,
-                count: QuantityExpr::Fixed {
-                    value: time_counters as i32,
-                },
+                count: time_counters,
                 target: TargetFilter::SelfRef,
             },
         )
         .cost(composite_cost)
         .activation_restrictions(vec![ActivationRestriction::MatchesCardCastTiming]);
         def.activation_zone = Some(Zone::Hand);
+        def.min_x_value = match suspend_count {
+            SuspendCount::Fixed(_) => 0,
+            SuspendCount::X { min } => min,
+        };
         face.abilities.push(def);
     }
 
@@ -11943,6 +11983,159 @@ mod cycling_synthesis_tests {
         ));
         let shuffle = put_in_hand.sub_ability.as_ref().expect("shuffle");
         assert!(matches!(&*shuffle.effect, Effect::Shuffle { .. }));
+    }
+
+    /// SHAPE: CR 702.29e — a typecycling [type] that is a combination of card
+    /// types and/or a supertype searches for a card with every named type; any
+    /// other [type] stays a single subtype.
+    #[test]
+    fn typecycling_type_combination_searches_for_every_named_type() {
+        fn search_filter(subtype: &str) -> TargetFilter {
+            let mut face = CardFace {
+                keywords: vec![Keyword::Typecycling {
+                    cost: ManaCost::generic(2),
+                    subtype: subtype.to_string(),
+                }],
+                ..CardFace::default()
+            };
+            synthesize_cycling(&mut face);
+            let ability = face.abilities.first().expect("typecycling ability");
+            match &*ability.effect {
+                Effect::SearchLibrary { filter, .. } => filter.clone(),
+                other => panic!("expected SearchLibrary, got {other:?}"),
+            }
+        }
+
+        // CR 205.2b: Sojourner's Companion finds a card that is both an artifact
+        // and a land.
+        assert_eq!(
+            search_filter("Artifact Land"),
+            TargetFilter::Typed(TypedFilter::new(TypeFilter::Artifact).with_type(TypeFilter::Land))
+        );
+        // CR 205.4a: Ash Barrens finds a land with the basic supertype.
+        assert_eq!(
+            search_filter("Basic Land"),
+            TargetFilter::Typed(TypedFilter::new(TypeFilter::Land).properties(vec![
+                FilterProp::HasSupertype {
+                    value: Supertype::Basic,
+                },
+            ]))
+        );
+        // Eternal Dragon ("Plainscycling {2}") finds any card with the subtype.
+        assert_eq!(
+            search_filter("Plains"),
+            TargetFilter::Typed(TypedFilter::card().subtype("Plains".to_string()))
+        );
+    }
+
+    /// CR 702.29e: Production `build_oracle_face` reads Sojourner's Companion's
+    /// "Artifact landcycling {2}" as a typecycling keyword and synthesizes its
+    /// hand-activated search for an artifact land card, leaving no coverage gap.
+    #[test]
+    fn build_oracle_face_sojourners_companion_has_no_coverage_gap() {
+        use crate::database::mtgjson::AtomicIdentifiers;
+
+        let oracle = "Affinity for artifacts\nArtifact landcycling {2} ({2}, Discard this card: Search your library for an artifact land card, reveal it, put it into your hand, then shuffle.)";
+        let mtgjson = AtomicCard {
+            name: "Sojourner's Companion".to_string(),
+            mana_cost: Some("{7}".to_string()),
+            colors: vec![],
+            color_identity: vec![],
+            text: Some(oracle.to_string()),
+            power: Some("4".to_string()),
+            toughness: Some("4".to_string()),
+            loyalty: None,
+            defense: None,
+            layout: "normal".to_string(),
+            type_line: Some("Artifact Creature — Salamander".to_string()),
+            types: vec!["Artifact".to_string(), "Creature".to_string()],
+            subtypes: vec!["Salamander".to_string()],
+            supertypes: vec![],
+            keywords: Some(vec![
+                "Affinity".to_string(),
+                "Cycling".to_string(),
+                "Landcycling".to_string(),
+                "Typecycling".to_string(),
+            ]),
+            side: None,
+            face_name: None,
+            mana_value: 7.0,
+            legalities: Default::default(),
+            leadership_skills: None,
+            printings: Vec::new(),
+            rulings: Vec::new(),
+            is_game_changer: false,
+            identifiers: AtomicIdentifiers {
+                scryfall_oracle_id: Some("sojourners-companion-test".to_string()),
+                scryfall_id: Some("sojourners-companion-test-face".to_string()),
+            },
+            foreign_data: Vec::new(),
+            related_cards: crate::database::mtgjson::SetRelatedCards::default(),
+        };
+
+        let face = build_oracle_face(&mtgjson, None);
+
+        let affinity = Keyword::Affinity(TypedFilter::new(TypeFilter::Artifact));
+        let typecycling = Keyword::Typecycling {
+            cost: ManaCost::generic(2),
+            subtype: "Artifact Land".to_string(),
+        };
+        assert!(
+            // allow-raw-authority: test asserts build-time CardFace intrinsic keywords; no GameState/live object at synthesis time
+            face.keywords.contains(&affinity),
+            "Affinity for artifacts must be a keyword"
+        );
+        assert!(
+            // allow-raw-authority: test asserts build-time CardFace intrinsic keywords; no GameState/live object at synthesis time
+            face.keywords.contains(&typecycling),
+            "Artifact landcycling {{2}} must be a typecycling keyword"
+        );
+
+        let cycling: Vec<&AbilityDefinition> = face
+            .abilities
+            .iter()
+            .filter(|a| a.ability_tag == Some(AbilityTag::Cycling))
+            .collect();
+        assert_eq!(cycling.len(), 1, "exactly one cycling ability");
+        let cycling = cycling[0];
+        // CR 702.29a: a cycling ability functions only from its owner's hand.
+        assert_eq!(cycling.activation_zone, Some(Zone::Hand));
+        match &*cycling.effect {
+            Effect::SearchLibrary { filter, reveal, .. } => {
+                assert!(*reveal, "the found card is revealed");
+                assert_eq!(
+                    *filter,
+                    TargetFilter::Typed(
+                        TypedFilter::new(TypeFilter::Artifact).with_type(TypeFilter::Land)
+                    )
+                );
+            }
+            other => panic!("expected SearchLibrary, got {other:?}"),
+        }
+        let put_in_hand = cycling.sub_ability.as_ref().expect("put in hand");
+        assert!(matches!(
+            &*put_in_hand.effect,
+            Effect::ChangeZone {
+                origin: Some(Zone::Library),
+                destination: Zone::Hand,
+                ..
+            }
+        ));
+        let shuffle = put_in_hand.sub_ability.as_ref().expect("shuffle");
+        assert!(matches!(&*shuffle.effect, Effect::Shuffle { .. }));
+
+        assert!(
+            !face
+                .abilities
+                .iter()
+                .any(|a| matches!(&*a.effect, Effect::Unimplemented { .. })),
+            "no printed line may become an Unimplemented ability"
+        );
+        assert!(
+            crate::game::coverage::card_face_gaps(&face).is_empty(),
+            "Sojourner's Companion must be fully supported, gaps: {:?}",
+            crate::game::coverage::card_face_gaps(&face)
+        );
     }
 
     /// Issue #629: Production `build_oracle_face` must synthesize cycling and
@@ -19089,10 +19282,11 @@ mod echo_synthesis_tests {
         assert!(matches!(
             trigger.unless_pay.as_ref(),
             Some(UnlessPayModifier {
+                kind: _,
                 cost: AbilityCost::Mana {
                     cost: ManaCost::Cost { generic: 3, .. },
                 },
-                payer: TargetFilter::Controller,
+                payer: TargetFilter::OriginalController,
             })
         ));
     }
@@ -19183,7 +19377,7 @@ mod cumulative_upkeep_synthesis_tests {
         ));
 
         let unless = sub.unless_pay.as_ref().expect("unless_pay on sub");
-        assert!(matches!(unless.payer, TargetFilter::Controller));
+        assert!(matches!(unless.payer, TargetFilter::OriginalController));
         match &unless.cost {
             AbilityCost::PerCounter {
                 counter,
@@ -20335,13 +20529,57 @@ mod suspend_synthesis_tests {
     fn suspend_face(count: u32) -> CardFace {
         let mut face = CardFace::default();
         face.keywords.push(Keyword::Suspend {
-            count,
+            count: SuspendCount::Fixed(count),
             cost: ManaCost::Cost {
                 shards: vec![ManaCostShard::Blue],
                 generic: 0,
             },
         });
         face
+    }
+
+    /// CR 107.3d + CR 702.62a: suspend X places the X chosen for its {X} cost, with the
+    /// printed floor on the ability. A bare suspend, with no N, has no hand ability.
+    ///
+    /// Floor 1 is Detritivore's keyword ("Suspend X—{X}{3}{R}. X can't be 0."). Two shapes
+    /// are made up: floor 0, which checks that the ability's floor follows the keyword's
+    /// (Detritivore is the nearest card; every printed Suspend X has "X can't be 0."), and
+    /// the bare suspend, which a card has only by gaining it (Jhoira of the Ghitu).
+    #[test]
+    fn synthesize_suspend_x_binds_the_count_and_floor_to_the_hand_ability() {
+        let cost = crate::types::mana::parse_mtgjson_mana_cost("{X}{3}{R}");
+        for min in [0, 1] {
+            let mut face = CardFace::default();
+            face.keywords.push(Keyword::Suspend {
+                count: SuspendCount::X { min },
+                cost: cost.clone(),
+            });
+            synthesize_suspend(&mut face);
+            synthesize_suspend(&mut face);
+            let [activation] = face.abilities.as_slice() else {
+                panic!("one hand ability, got {:?}", face.abilities);
+            };
+            assert_eq!(activation.activation_zone, Some(Zone::Hand));
+            assert_eq!(activation.min_x_value, min);
+            assert!(matches!(
+                &*activation.effect,
+                Effect::PutCounter {
+                    counter_type: CounterType::Time,
+                    count: QuantityExpr::Ref { qty: QuantityRef::Variable { name } },
+                    target: TargetFilter::SelfRef,
+                } if name == "X"
+            ));
+            let Some(AbilityCost::Composite { costs }) = &activation.cost else {
+                panic!("composite cost, got {:?}", activation.cost);
+            };
+            assert_eq!(costs[0], AbilityCost::Mana { cost: cost.clone() });
+            assert_eq!(face.triggers.len(), 2);
+        }
+
+        let mut bare = suspend_face(0);
+        synthesize_suspend(&mut bare);
+        assert!(bare.abilities.is_empty());
+        assert_eq!(bare.triggers.len(), 2);
     }
 
     /// CR 702.62a: Suspend synthesizes (a) a hand-activated alt-cost ability,
@@ -20489,7 +20727,7 @@ mod suspend_synthesis_tests {
     #[test]
     fn triggers_for_granted_suspend_returns_upkeep_and_cast_triggers() {
         let granted = Keyword::Suspend {
-            count: 0,
+            count: SuspendCount::Fixed(0),
             cost: ManaCost::Cost {
                 shards: vec![],
                 generic: 0,
@@ -20507,7 +20745,7 @@ mod suspend_synthesis_tests {
         // A non-zero printed Suspend N returns the identical shared instances —
         // the triggers are SelfRef-scoped and parameter-free.
         let printed = Keyword::Suspend {
-            count: 4,
+            count: SuspendCount::Fixed(4),
             cost: ManaCost::Cost {
                 shards: vec![ManaCostShard::Blue],
                 generic: 2,
@@ -20526,7 +20764,7 @@ mod suspend_synthesis_tests {
     #[test]
     fn trigger_matches_keyword_kind_identifies_suspend_triggers() {
         let suspend = Keyword::Suspend {
-            count: 0,
+            count: SuspendCount::Fixed(0),
             cost: ManaCost::Cost {
                 shards: vec![],
                 generic: 0,
@@ -22017,7 +22255,7 @@ mod recover_synthesis_tests {
                 cost: recover_cost()
             }
         );
-        assert_eq!(unless_pay.payer, TargetFilter::Controller);
+        assert_eq!(unless_pay.payer, TargetFilter::OriginalController);
 
         // Pay-success alternative: return SelfRef to hand, gated on
         // effect-performed ("if you do").

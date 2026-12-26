@@ -61,7 +61,7 @@ import {
 } from "../components/draft/workspace/workspaceProjection";
 import type { AISeatBinding } from "../game/controllers/aiController";
 import { createGameLoopController, type GameLoopController } from "../game/controllers/gameLoopController";
-import { processRemoteUpdate } from "../game/dispatch";
+import { dispatchAction, processRemoteUpdate } from "../game/dispatch";
 import { clearPromptOverlayState } from "../game/sessionCleanup";
 import { recoverFullTerminal } from "../services/fullTerminalRecovery";
 import { sameFullSessionKey } from "../services/fullSessionKey";
@@ -75,6 +75,7 @@ import { debugLog } from "../game/debugLog";
 import { reportStructuredActionRejection } from "../game/actionRejectionReporter";
 import { resyncFromAdapterSafely } from "../game/staleStateWatchdog";
 import { nextGameSessionGeneration, useGameStore } from "./gameStore";
+import { presentTerminalResult } from "./terminalResult";
 import { adoptLoadedReturnMode, priorityModeAtLoadStart, type PriorityModeAtLoad } from "./loadedReturnMode";
 import {
   DraftPodHostAdapter,
@@ -2906,10 +2907,7 @@ function presentNativeMatchEnd(
     .then(() => {
       if (nativeMatch !== record || record.state !== "installed") return;
       clearPromptOverlayState({ keepPresentation: true });
-      useGameStore.setState({
-        waitingFor: { type: "GameOver", data: { winner } },
-        ...(finalView === undefined ? {} : { gameState: finalView }),
-      });
+      presentTerminalResult(winner, finalView);
     })
     .catch((error: unknown) => {
       debugLog(`draft-match end failed: ${error instanceof Error ? error.message : String(error)}`);
@@ -6025,9 +6023,7 @@ export const useMultiplayerDraftStore = create<
         // and "Back to pod" returns to the standings with any next round
         // intact.
         matchAdapter.bindMatchConcede(() => {
-          void useGameStore
-            .getState()
-            .dispatch({ type: "Concede", data: { player_id: 0 } })
+          void dispatchAction({ type: "Concede", data: { player_id: 0 } })
             .catch((err) => {
               console.error("[multiplayerDraftStore] bot-match concede failed:", err);
             });

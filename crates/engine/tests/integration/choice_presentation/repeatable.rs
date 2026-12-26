@@ -221,8 +221,7 @@ fn question(r: &GameRunner, id: ObjectId, origin: Origin, c: &str, n: u32) -> Va
     family_view(
         r,
         id,
-        c,
-        json!({"type":"Repeatable","keyword":origin,"declared":n,"next_total":n+1}),
+        json!({"type":"Repeatable","cost":price(c),"keyword":origin,"declared":n,"next_total":n+1}),
     )
 }
 pub(super) fn admitted(
@@ -1014,6 +1013,7 @@ fn history() {
                     instance: None,
                     payment_start: None,
                     origin: Origin::Other,
+                    completed_action: None,
                 })
         });
         edit(|p| p.deferred_hand_discard_cost = Some(DeferredHandDiscardCost::Random { count: 1 }));
@@ -1639,6 +1639,7 @@ fn substitute(s: &mut GameState, id: ObjectId, case: Case, c: &ManaCost) {
 }
 #[test]
 fn symbolic() {
+    // The Arco-Flagellant and Pyromatics cost shapes here are synthetic, not printed.
     twins(0, |case, r, id, _| {
         for c in [
             price("{3}"),

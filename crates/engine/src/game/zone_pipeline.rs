@@ -13,12 +13,12 @@ use crate::game::replacement::{self, ReplacementResult};
 use crate::game::zones;
 use crate::types::ability::{
     AdditionalCostInstancePayment, AttachCardinality, AttachSelection, CastTimingPermission,
-    CostPaidObjectSnapshot, DigRestSplitScope, Duration, Effect, EffectKind, ExileConcealment,
-    KickerVariant, LibraryPosition, LibraryShuffleMode, ResolvedAbility, StaticDefinition,
-    TargetFilter, TargetRef,
+    CharacteristicSetRef, ChosenAttribute, CostPaidObjectSnapshot, DigRestSplitScope, Duration,
+    Effect, EffectKind, ExileConcealment, KickerVariant, LibraryPosition, LibraryShuffleMode,
+    ResolvedAbility, StaticDefinition, TargetFilter, TargetRef,
 };
 use crate::types::counter::CounterType;
-use crate::types::events::GameEvent;
+use crate::types::events::{ConjuredCardAudience, ConjuredCardName, GameEvent};
 use crate::types::game_state::{
     BatchCompletion, BatchDeliveryStage, ChangeZoneArrangementPlan, EnteringAuraAuthority,
     ExileLinkKind, FaceState, GameState, GraveyardArrival, HeldDecisionPrompt,
@@ -49,7 +49,7 @@ use crate::types::resolution::RetainedBatchOwner;
 use crate::types::zones::{EtbTapState, Zone};
 
 use crate::game::effects::change_zone::shuffle_library;
-use crate::game::game_object::{AttachTarget, GameObject};
+use crate::game::game_object::{AttachTarget, GameObject, LinkedColor};
 use crate::types::ability::FaceDownProfile;
 
 /// CR 400.11b + CR 614.12: reserve the drafted card's identity while its entry
@@ -232,6 +232,7 @@ pub(crate) fn deliver_outside_game_card_entry(
                                 destination: Zone::Battlefield,
                                 tapped: false,
                                 selection: crate::types::ability::SpellbookSelection::Chosen,
+                                book: None,
                             },
                             Vec::new(),
                             source_id,
@@ -286,6 +287,17 @@ pub(crate) fn deliver_outside_game_card_entry(
             enter_as_copy.as_deref(),
             events,
         );
+        // CR 707.6 + CR 607.5: an outside-game card that enters as a copy was
+        // asked by the copied ability (`stage_outside_game_entry_copy` drops any
+        // earlier answer), so the answer belongs to the copied set.
+        if enter_as_copy.is_some() {
+            if let Some(object) = state.objects.get_mut(&entry_ref) {
+                let copied = object.characteristic_set();
+                if let LinkedColor::Chosen { set, .. } = &mut object.linked_color {
+                    *set = copied;
+                }
+            }
+        }
         if let (Some(host), Some(entrant)) = (host, projected_authority) {
             apply_entering_aura_hosts(
                 state,
@@ -333,10 +345,19 @@ pub(crate) fn finalize_outside_game_card_entry(
     if let Some((object_id, name)) = entered {
         let entry_event_start = events.len();
         crate::game::layers::flush_layers(state);
-        if zones::record_and_emit_entry_from_no_zone(state, object_id, events).is_some() {
+        if let Some(record) = zones::record_and_emit_entry_from_no_zone(state, object_id, events) {
             // The LastCreated slot also names conjured cards.
             crate::game::effects::token::record_last_created_token(state, object_id);
-            events.push(GameEvent::ObjectConjured { object_id, name });
+            events.push(GameEvent::ObjectConjured {
+                object_id,
+                name,
+                // The only outside-game entrant is a card chosen from a spellbook.
+                audience: ConjuredCardAudience::for_arrival(
+                    record.arrival.owner,
+                    record.to_zone,
+                    ConjuredCardName::Secret,
+                ),
+            });
             zones::settle_battlefield_entry_observations(state, &events[entry_event_start..]);
         }
     }
@@ -12288,6 +12309,8 @@ pub(crate) fn apply_face_down_entry_profile(
         // `face_down` is true — the many turn-face-up paths leave it alone
         // rather than each having to remember to clear it.
         obj.face_down_cause = Some(profile.cause);
+        // CR 708.3: it enters face down, so nothing on it was public.
+        obj.face_down_marks_public = Some(false);
         obj.back_face = Some(original);
     }
 }
@@ -12354,6 +12377,15 @@ pub(crate) fn install_battlefield_entry_characteristics(
     if let Some(choices) = enter_with_choices {
         if let Some(object) = state.objects.get_mut(&object_id) {
             object.chosen_attributes.extend(choices.0.iter().cloned());
+            // CR 607.2d: the entrant's own printed ability asked for this color.
+            for choice in &choices.0 {
+                if let ChosenAttribute::Color(color) = choice {
+                    object.linked_color = LinkedColor::Chosen {
+                        color: *color,
+                        set: CharacteristicSetRef::Own,
+                    };
+                }
+            }
         }
         crate::game::layers::mark_layers_full(state);
     }

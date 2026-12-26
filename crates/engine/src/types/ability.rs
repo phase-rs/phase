@@ -2005,6 +2005,9 @@ pub struct PendingForwardedZoneResult {
     pub producer_effect: Option<EffectKind>,
     pub selected: Option<Vec<ObjectIncarnationRef>>,
     pub group: Option<crate::types::identifiers::LogicalZoneChangeGroupId>,
+    /// Present for a bare tracked-set move, so settlement can drop members whose return was replaced.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_set: Option<crate::types::identifiers::TrackedSetId>,
 }
 
 /// CR 608.2f + CR 700.1: what a printed damage guard read when its simultaneous batch
@@ -2867,6 +2870,10 @@ pub struct SpellContext {
     /// viewer states: it is the ability's text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub announced_this_ability: Option<AnnouncedThisAbility>,
+    /// CR 113.7a: the card a copy showed when this ability was activated, or when this delayed
+    /// ability was created. Only the token lookup reads it, so no viewer gets it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copied_face: Option<Box<PrintedCardRef>>,
     /// CR 608.2c + CR 608.2d: players this ability's own `Choose(Player |
     /// Opponent)` instructions have chosen earlier in this resolution — the
     /// reference set a `DistinctFromPriorChoices` choice excludes. Travels with
@@ -3718,6 +3725,7 @@ mod chosen_target_slots_tests {
             excess: None,
         };
         root.unless_pay = Some(UnlessPayModifier {
+            kind: Default::default(),
             cost: AbilityCost::PayLife {
                 amount: QuantityExpr::Fixed { value: 3 },
             },
@@ -4277,8 +4285,11 @@ pub struct ResolvedAbility {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub declared_player_target_slots: Vec<DeclaredPlayerTargetSlot>,
     pub controller: PlayerId,
-    /// CR 109.5: Controller captured for source observations, including
-    /// the trigger source's controller on a copied triggered ability.
+    /// CR 109.5: "You" of this ability, its controller, recorded where
+    /// `controller` can be rebound to the player acting on an instruction. When
+    /// it is `None`, readers fall back to `controller`. A step that changes who
+    /// controls the ability moves this too
+    /// (`set_ability_controller_recursive`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub original_controller: Option<PlayerId>,
     /// CR 115.10 + CR 608.2c: Runtime-only current player for an "each
@@ -4673,6 +4684,27 @@ impl Serialize for ResolvedAbility {
     }
 }
 
+impl ResolvedAbility {
+    /// CR 702.21a: whether this is the counter ability the Ward keyword creates
+    /// (`triggers::collect_pending_triggers`). For saves written before a payment
+    /// recorded its [`UnlessPaymentKind`]; live code reads the recorded kind.
+    ///
+    /// Ward has no printed trigger, so its ability has neither text nor a
+    /// definition reference. A printed "counter that spell unless its controller
+    /// discards a card" (Reality Smasher) always carries its text.
+    pub(crate) fn is_ward_counter(&self) -> bool {
+        matches!(
+            self.effect,
+            Effect::Counter {
+                target: TargetFilter::TriggeringSource,
+                source_rider: None,
+                countered_spell_zone: None,
+            }
+        ) && self.description.is_none()
+            && self.trigger_definition_ref.is_none()
+    }
+}
+
 impl<'de> Deserialize<'de> for ResolvedAbility {
     /// CR 400.7: the persisted-target-occurrence boundary. Every decoded node
     /// (its continuations decode through this same impl) folds a legacy keyed
@@ -4684,6 +4716,13 @@ impl<'de> Deserialize<'de> for ResolvedAbility {
         ability
             .normalize_decoded_target_pins()
             .map_err(de::Error::custom)?;
+        // CR 702.21a: a ward trigger saved before the modifier recorded its
+        // origin decodes as a printed "unless" cost.
+        if ability.is_ward_counter() {
+            if let Some(modifier) = ability.unless_pay.as_mut() {
+                modifier.kind = UnlessPaymentKind::Ward;
+            }
+        }
         let valid_branches = match &ability.effect {
             Effect::FlipCoins {
                 win_effect,
@@ -6551,6 +6590,14 @@ impl ResolvedAbility {
         }
     }
 
+    /// CR 113.7a: keep the copied card with every branch of the ability.
+    pub(crate) fn set_copied_face_recursive(&mut self, face: Option<PrintedCardRef>) {
+        self.context.copied_face = face.clone().map(Box::new);
+        for (_, child) in self.child_links_mut() {
+            child.set_copied_face_recursive(face.clone());
+        }
+    }
+
     /// CR 607.1 + CR 113.7a: single read authority for the provenance of the
     /// ability this stack object came from on its source — the activated fact
     /// latched at announcement, else the trigger definition occurrence it was
@@ -7602,8 +7649,18 @@ impl ResolvedAbility {
                 bind(child, actor, cause);
             }
         }
-        let cause = self.context.resolving_controller.unwrap_or(self.controller);
+        let cause = self.cause_controller();
         bind(self, player, cause);
+    }
+
+    /// CR 109.5 + CR 608.2: The controller of the resolving spell or ability,
+    /// who is the cause of everything this instruction makes a player do.
+    /// `controller` names the acting player instead once an instruction is
+    /// bound to a participant (`bind_resolution_actor_recursive`), so every
+    /// "spells and abilities your opponents control can't cause you to ..."
+    /// check reads the cause here.
+    pub(crate) fn cause_controller(&self) -> PlayerId {
+        self.context.resolving_controller.unwrap_or(self.controller)
     }
 
     /// CR 608.2: Rebind the acting controller across this ability and every
@@ -7619,6 +7676,21 @@ impl ResolvedAbility {
         self.controller = player;
         for (_, child) in self.child_links_mut() {
             child.set_controller_recursive(player);
+        }
+    }
+
+    /// CR 109.5 + CR 113.8: Make `player` the controller of this ability, across
+    /// every sub/else branch. A copy is controlled by the player who put it on the
+    /// stack (CR 707.10), and a delayed triggered ability by the player who
+    /// controlled its creator (CR 603.7d + CR 603.7e). Unlike
+    /// `set_controller_recursive`, which rebinds only the acting player, "you"
+    /// moves with it: a recorded `original_controller` names `player` afterwards.
+    pub(crate) fn set_ability_controller_recursive(&mut self, player: PlayerId) {
+        self.context.resolving_controller = None;
+        self.controller = player;
+        self.original_controller = self.original_controller.map(|_| player);
+        for (_, child) in self.child_links_mut() {
+            child.set_ability_controller_recursive(player);
         }
     }
 

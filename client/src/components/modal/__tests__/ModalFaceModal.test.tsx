@@ -7,10 +7,10 @@ import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 import { ModalFaceModal } from "../ModalFaceModal.tsx";
 
-const cancelDispatch = vi.hoisted(() => vi.fn());
+const dispatch = vi.hoisted(() => vi.fn());
 
 vi.mock("../../../hooks/useGameDispatch.ts", () => ({
-  useGameDispatch: () => cancelDispatch,
+  useGameDispatch: () => dispatch,
 }));
 
 const frontAction = {
@@ -57,11 +57,11 @@ function modalFaceState(player = 0) {
 describe("ModalFaceModal", () => {
   afterEach(() => {
     cleanup();
-    cancelDispatch.mockClear();
+    dispatch.mockClear();
   });
 
   it("renders and dispatches only the engine-issued back-face action", () => {
-    const { dispatch } = setGameStoreForTest({
+    setGameStoreForTest({
       gameState: modalFaceState(),
       legalActions: [backAction],
     });
@@ -75,7 +75,7 @@ describe("ModalFaceModal", () => {
   });
 
   it("preserves each engine-issued face action", () => {
-    const { dispatch } = setGameStoreForTest({
+    setGameStoreForTest({
       gameState: modalFaceState(),
       legalActions: [frontAction, backAction, cancelAction],
     });
@@ -87,7 +87,7 @@ describe("ModalFaceModal", () => {
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
     expect(dispatch).toHaveBeenNthCalledWith(1, frontAction);
     expect(dispatch).toHaveBeenNthCalledWith(2, backAction);
-    expect(dispatch).not.toHaveBeenCalledWith(cancelAction);
-    expect(cancelDispatch).toHaveBeenCalledExactlyOnceWith(cancelAction);
+    expect(dispatch).toHaveBeenNthCalledWith(3, cancelAction);
+    expect(dispatch).toHaveBeenCalledTimes(3);
   });
 });

@@ -22,6 +22,7 @@ import type {
   AiDecisionDiagnosticReceipt,
   EngineAdapter,
   GameEvent,
+  GameState,
   InteractionSubmission,
   LocalResumeExecution,
   LocalResumePreferences,
@@ -38,6 +39,7 @@ import type { EngineModule } from "../engine-queries";
 import { PLAYER_ID } from "../../constants/game";
 import { mockLocalPosition } from "../../test/factories/engineAdapterFactory";
 import { buildGameState, buildLegalActionsResult, gameStateFactory } from "../../test/factories/gameStateFactory";
+import { expectDerivedResult, resultDerivedSequences } from "./resultRecordFixtures";
 
 const ensureWasmInit = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
 const resumeRestoredGameState = vi.hoisted(() => vi.fn());
@@ -63,6 +65,8 @@ const driveContestJs = vi.hoisted(() => vi.fn());
 const getLegalActionsJs = vi.hoisted(() => vi.fn());
 const getLegalActionsForViewerJs = vi.hoisted(() => vi.fn());
 const getViewerTransitionSnapshotJs = vi.hoisted(() => vi.fn());
+const getFilteredGameStateJs = vi.hoisted(() => vi.fn());
+const getViewerSnapshotJs = vi.hoisted(() => vi.fn());
 const setMultiplayerModeJs = vi.hoisted(() => vi.fn());
 const clearGameStateJs = vi.hoisted(() => vi.fn());
 const canonicalCardNamesJs = vi.hoisted(() => vi.fn());
@@ -99,6 +103,8 @@ vi.mock("@wasm/engine", () => ({
   get_legal_actions_js: getLegalActionsJs,
   get_legal_actions_for_viewer_js: getLegalActionsForViewerJs,
   get_viewer_transition_snapshot_js: getViewerTransitionSnapshotJs,
+  get_filtered_game_state: getFilteredGameStateJs,
+  get_viewer_snapshot_js: getViewerSnapshotJs,
   set_multiplayer_mode: setMultiplayerModeJs,
   clear_game_state: clearGameStateJs,
   canonicalCardNames: canonicalCardNamesJs,
@@ -159,6 +165,8 @@ const mockWorkerClient = {
   })),
   getLegalActions: vi.fn().mockResolvedValue({ actions: [], autoPassRecommended: false }),
   getSnapshot: vi.fn(),
+  getFilteredState: vi.fn(),
+  getViewerSnapshot: vi.fn(),
   getViewerTransitionSnapshot: vi.fn(),
   exportState: vi.fn().mockResolvedValue("{}"),
   restoreState: vi.fn().mockResolvedValue(undefined),
@@ -1039,9 +1047,10 @@ describe("WasmAdapter", () => {
     });
   });
 
-  it.each(["worker", "main thread"])("retains optional cost answers and viewer filtering on %s", async (path) => {
+  it.each(["worker", "main thread"].flatMap(path => [0, 1, 2].map(index => [path, index] as const)))(
+    "retains optional cost answers and viewer filtering on %s %i", async (path, index) => {
     const { kickerActions } = await import("./kickerFixture");
-    const { declarationCases, declarationProjection } = await import("./buybackFixture");
+    const { declarationCases, declarationProjection, capturedDeclaration, actionFrames } = await import("./buybackFixture");
     if (path !== "worker") mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
     await adapter.initialize();
     const submit = path === "worker" ? mockWorkerClient.submitAction : submitActionJs;
@@ -1051,21 +1060,44 @@ describe("WasmAdapter", () => {
     }
     for (const name of declarationCases) {
       const { deriveChoice, expectChoice, chooser } = declarationProjection(name);
-      const envelope = { state: buildGameState(), derived: deriveChoice(0) };
-      const transition = { state: { state: buildGameState(), derived: deriveChoice(1) },
-        actions: [], autoPassRecommended: false, events: [] };
-      if (path === "worker") {
-        mockWorkerClient.getState.mockResolvedValueOnce(envelope);
-        mockWorkerClient.getViewerTransitionSnapshot.mockResolvedValueOnce(transition);
-      } else {
-        getGameStateJs.mockReturnValueOnce(envelope);
-        getViewerTransitionSnapshotJs.mockReturnValueOnce(transition);
-      }
-      expectChoice(await adapter.getState(), chooser === 0);
-      expectChoice((await adapter.getViewerTransitionSnapshot(1, [])).state, chooser === 1);
-      for (const action of kickerActions) {
+      const key = actionFrames.find(frame => frame === name);
+      const capture = key && capturedDeclaration(key);
+      const game = () => capture ? { ...buildGameState(), waiting_for: capture.wait } : buildGameState();
+      {
+        const action = kickerActions[index];
+        const envelope = { state: game(), derived: deriveChoice(0) };
+        const transition = { state: { state: game(), derived: deriveChoice(1) },
+          actions: [], autoPassRecommended: false, events: [], viewerInteraction: chooser === 1 ? capture?.interaction : undefined };
+        if (path === "worker") {
+          mockWorkerClient.getState.mockResolvedValueOnce(envelope);
+          mockWorkerClient.getViewerTransitionSnapshot.mockResolvedValueOnce(transition);
+        } else {
+          getGameStateJs.mockReturnValueOnce(envelope);
+          getViewerTransitionSnapshotJs.mockReturnValueOnce(transition);
+        }
+        const current = await adapter.getState();
+        const snapshot = await adapter.getViewerTransitionSnapshot(1, []);
+        const next = snapshot.state;
+        if (capture?.interaction) {
+          if (chooser === 0) {
+            const legal = { actions: [], autoPassRecommended: false, viewerInteraction: capture.interaction };
+            if (path === "worker") mockWorkerClient.getLegalActions.mockResolvedValueOnce(legal);
+            else getLegalActionsForViewerJs.mockReturnValueOnce(legal);
+            expect((await adapter.getLegalActions()).viewerInteraction).toEqual(capture.interaction);
+          } else expect(snapshot.viewerInteraction).toEqual(capture.interaction);
+        }
+        expectChoice(current, chooser === 0);
+        expectChoice(next, chooser === 1);
+        if (capture) {
+          expect(current.waiting_for).toEqual(capture.wait);
+          expect(next.waiting_for).toEqual(capture.wait);
+          expect((chooser === 0 ? current : next).derived?.choice_presentation).toEqual(capture.view);
+        }
+        const parallel = path === "worker" ? mockWorkerClient.submitInteraction : fallbackSubmitInteraction;
+        const interactions = parallel.mock.calls.length;
         const before = submit.mock.calls.length;
         await adapter.submitAction(action, chooser);
+        expect(parallel.mock.calls).toHaveLength(interactions);
         expect(submit.mock.calls.slice(before), name).toEqual([[chooser, action]]);
       }
     }
@@ -1092,6 +1124,64 @@ describe("WasmAdapter", () => {
       const snapshot = await adapter.getViewerTransitionSnapshot(1, []);
       expect(snapshot.state.derived?.activation_preview_text).toEqual(text);
     });
+
+    // Tauri desktop uses this adapter too (see the `EngineAdapter` doc).
+    const resultReads: {
+      name: string;
+      worker: (envelope: unknown) => void;
+      mainThread: (envelope: unknown) => void;
+      read: () => Promise<GameState>;
+    }[] = [
+      {
+        name: "getState",
+        worker: (envelope) => mockWorkerClient.getState.mockResolvedValueOnce(envelope),
+        mainThread: (envelope) => getGameStateJs.mockReturnValueOnce(envelope),
+        read: () => adapter.getState(),
+      },
+      {
+        name: "getSnapshot",
+        worker: (envelope) => mockWorkerClient.getSnapshot.mockResolvedValueOnce({
+          state: envelope,
+          legalResult: { actions: [], autoPassRecommended: false },
+        }),
+        mainThread: (envelope) => getGameStateJs.mockReturnValueOnce(envelope),
+        read: async () => (await adapter.getSnapshot()).state,
+      },
+      {
+        name: "getFilteredState",
+        worker: (envelope) => mockWorkerClient.getFilteredState.mockResolvedValueOnce(envelope),
+        mainThread: (envelope) => getFilteredGameStateJs.mockReturnValueOnce(envelope),
+        read: () => adapter.getFilteredState(1),
+      },
+      {
+        name: "getViewerSnapshot",
+        worker: (envelope) => mockWorkerClient.getViewerSnapshot.mockResolvedValueOnce({ state: envelope }),
+        mainThread: (envelope) => getViewerSnapshotJs.mockReturnValueOnce({ state: envelope }),
+        read: async () => (await adapter.getViewerSnapshot(1)).state,
+      },
+      {
+        name: "getViewerTransitionSnapshot",
+        worker: (envelope) =>
+          mockWorkerClient.getViewerTransitionSnapshot.mockResolvedValueOnce({ state: envelope }),
+        mainThread: (envelope) => getViewerTransitionSnapshotJs.mockReturnValueOnce({ state: envelope }),
+        read: async () => (await adapter.getViewerTransitionSnapshot(1, [])).state,
+      },
+    ];
+    it.each(resultDerivedSequences().flatMap(({ label, frames }) =>
+      resultReads.flatMap(({ name, worker, mainThread, read }) => [
+        { name, label, frames, read, path: "worker", arrange: worker },
+        { name, label, frames, read, path: "main thread", arrange: mainThread },
+      ])))(
+      "$name returns each result in turn from the $path, $label",
+      async ({ frames, read, path, arrange }) => {
+        if (path !== "worker") mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
+        await adapter.initialize();
+        for (const [index, frame] of frames.entries()) {
+          arrange({ state: buildGameState(), derived: structuredClone(frame) });
+          expectDerivedResult(await read(), frame, `frame ${index}`);
+        }
+      },
+    );
 
     it("throws if not initialized", async () => {
       await expect(adapter.getState()).rejects.toThrow(AdapterError);

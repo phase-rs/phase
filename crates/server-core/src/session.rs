@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -28,7 +28,9 @@ use engine::types::action_rejection::ActionRejection;
 use engine::types::actions::{DebugAction, GameAction};
 use engine::types::events::GameEvent;
 use engine::types::format::{validate_starting_life_bounds, FormatConfig, GameFormat};
-use engine::types::game_state::{GameState, PersistedGameState, PlayerDeckPool};
+use engine::types::game_state::{
+    GameState, LoopRecordingKey, PersistedGameState, PlayerDeckPool, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::interaction::{
     InteractionPreview, InteractionPreviewRequest, InteractionSessionId, InteractionSubmission,
@@ -37,6 +39,7 @@ use engine::types::log::GameLogEntry;
 use engine::types::mana::ManaCost;
 use engine::types::match_config::MatchConfig;
 use engine::types::match_config::MatchForfeitCause;
+use engine::types::match_config::MatchPhase;
 use engine::types::player::PlayerId;
 use lobby_broker::protocol::code_in_use_message;
 use phase_ai::config::{AiConfig, AiDifficulty, Platform};
@@ -50,8 +53,8 @@ use tracing::{info, warn};
 use crate::filter::filter_state_for_player;
 use crate::game_log::GameFileCache;
 use crate::persist::{PersistedLobbyMeta, PersistedSession};
-use crate::protocol::{PlayerSlotInfo, ServerErrorCode, ServerMessage};
-use crate::reconnect::ReconnectManager;
+use crate::protocol::{AwaitedSeat, PlayerSlotInfo, ServerErrorCode, ServerMessage};
+use crate::reconnect::{grace_seconds_left, ReconnectManager};
 use crate::takeback::{takeback_ledger_for, TakebackLedger, TakebackResolution};
 
 mod ai_run;
@@ -618,6 +621,13 @@ pub struct GameSession {
     /// Player tokens indexed by seat (0..player_count). Empty string = seat not yet claimed.
     pub player_tokens: Vec<String>,
     pub connected: Vec<bool>,
+    /// Absent seats a takeback put back into the game, which the table has yet
+    /// to be told it is waiting for ([`Self::take_revived_seats`]). A seat's
+    /// next connection or disconnection clears it.
+    revived_absent_seats: BTreeSet<PlayerId>,
+    /// The awaited seats and their deadlines as last sent to the table.
+    /// Deadlines, not seconds left: those change without any news.
+    announced_awaited: Vec<(PlayerId, Instant)>,
     /// Private so every write is confined to this module. Production writes
     /// both arrays in lockstep: the initializer that creates them empty, the
     /// two per-seat writers, the seat renumbering that replaces both in one
@@ -1627,7 +1637,7 @@ impl GameSession {
     }
 
     fn ai_seat_can_act(&self) -> bool {
-        phase_ai::auto_play::eligible_ai_decision(&self.state, &self.ai_seats).is_some()
+        phase_ai::auto_play::ai_driver_has_work(&self.state, &self.ai_seats)
     }
 
     /// Recomputes the broadcast-ready fields (legal actions, auto-pass,
@@ -1858,6 +1868,8 @@ impl GameSession {
         let takeback = takeback_ledger_for(HostingMode::Shared, state.game_number);
 
         Ok(GameSession {
+            revived_absent_seats: BTreeSet::new(),
+            announced_awaited: Vec::new(),
             game_code: ps.game_code,
             full_runtime: None,
             state_revision: ps.state_revision,
@@ -2240,6 +2252,7 @@ impl GameSession {
         );
 
         let ai_seats = self.ai_seat_list();
+        let eliminated_before = self.state.eliminated_players.clone();
         let takeback = self.takeback.record_human_action(
             &mut self.state,
             player,
@@ -2250,6 +2263,7 @@ impl GameSession {
         );
         if takeback == Some(TakebackResolution::Approved) {
             self.after_takeback_approved();
+            self.note_revived_seats(&eliminated_before);
             // The batches describe the discarded branch, not the restored state.
             result.events.clear();
             result.log_entries.clear();
@@ -2540,6 +2554,104 @@ impl GameSession {
         )
     }
 
+    /// Whether `player` is out of a game that goes on without them: eliminated
+    /// (CR 104.5: a player who loses leaves the game) while some human seat is still
+    /// playing. Leaving such a seat's connection ends nothing, so its reconnect
+    /// grace never lapses.
+    ///
+    /// False in a two-player game, between the games of a match (whose
+    /// eliminated player still has a part in it), once the game is over, and in
+    /// a game only AI seats are still in, whose absent humans' grace is what
+    /// reclaims it.
+    pub fn is_out_of_running_game(&self, player: PlayerId) -> bool {
+        let eliminated = |seat: PlayerId| {
+            self.state
+                .players
+                .get(usize::from(seat.0))
+                .is_some_and(|p| p.is_eliminated)
+        };
+        self.game_started
+            && self.player_count > 2
+            && self.state.match_phase == MatchPhase::InGame
+            && !matches!(self.state.waiting_for, WaitingFor::GameOver { .. })
+            && eliminated(player)
+            && self.human_seats().into_iter().any(|seat| !eliminated(seat))
+    }
+
+    /// Notes every absent seat that was out before an approved takeback and is
+    /// back in after it.
+    pub(crate) fn note_revived_seats(&mut self, eliminated_before: &[PlayerId]) {
+        for &seat in eliminated_before {
+            if !self.state.eliminated_players.contains(&seat)
+                && !self.connected[usize::from(seat.0)]
+                && !self.ai_seats.contains(&seat)
+            {
+                self.revived_absent_seats.insert(seat);
+            }
+        }
+    }
+
+    /// Whether a takeback put the absent `player` back in and the table has
+    /// not been told.
+    pub fn is_revived_absent_seat(&self, player: PlayerId) -> bool {
+        self.revived_absent_seats.contains(&player)
+    }
+
+    /// Hands the caller, who tells the table, the seats a takeback revived.
+    pub fn take_revived_seats(&mut self) -> BTreeSet<PlayerId> {
+        std::mem::take(&mut self.revived_absent_seats)
+    }
+
+    /// The seats the table waits for and until when, in seat order: every
+    /// absent human seat that was at the table and whose lapse would end the
+    /// game.
+    pub fn awaited_seats(&self, reconnect: &ReconnectManager) -> Vec<(PlayerId, Instant)> {
+        let mut awaited = Vec::new();
+        let over = matches!(self.state.waiting_for, WaitingFor::GameOver { .. });
+        if over {
+            return awaited;
+        }
+        for seat in self.human_seats() {
+            if self.connected[usize::from(seat.0)] {
+                continue;
+            }
+            let out = self.is_out_of_running_game(seat);
+            if out {
+                continue;
+            }
+            if let Some(lapses_at) = reconnect.awaited_until(&self.game_code, seat) {
+                awaited.push((seat, lapses_at));
+            }
+        }
+        awaited
+    }
+
+    /// The awaited seats the table was last told of.
+    pub fn announced_awaited(&self) -> &[(PlayerId, Instant)] {
+        &self.announced_awaited
+    }
+
+    /// Keeps `awaited` as what the table was last told, and returns the frame
+    /// that tells it.
+    pub fn announce_awaited(&mut self, awaited: Vec<(PlayerId, Instant)>) -> ServerMessage {
+        let now = Instant::now();
+        let seats = awaited
+            .iter()
+            .map(|&(player, lapses_at)| AwaitedSeat {
+                player,
+                grace_seconds: grace_seconds_left(lapses_at.saturating_duration_since(now)),
+            })
+            .collect();
+        self.announced_awaited = awaited;
+        ServerMessage::AwaitedSeats {
+            full_key: self
+                .full_runtime
+                .as_ref()
+                .map(|runtime| runtime.key.clone()),
+            seats,
+        }
+    }
+
     /// Mark a seat disconnected. The registry half — recording the grace-period
     /// entry — is `SessionManager::record_disconnect`, called by the same
     /// caller under the same held session guard.
@@ -2552,7 +2664,11 @@ impl GameSession {
         if !self.connected[player.0 as usize] {
             return;
         }
+        self.revived_absent_seats.remove(&player);
         self.connected[player.0 as usize] = false;
+        // CR 732.2a: a departed client sends no release, so its seat's window closes here.
+        self.state
+            .set_loop_recording_key(player, LoopRecordingKey::Released);
         // Queue host-stamped presence; the admitted contest driver applies it.
         self.queue_contest_connection_at(
             player,
@@ -2573,6 +2689,7 @@ impl GameSession {
         if self.connected[player.0 as usize] {
             return;
         }
+        self.revived_absent_seats.remove(&player);
         self.connected[player.0 as usize] = true;
         self.queue_contest_connection_at(
             player,
@@ -3044,6 +3161,8 @@ impl SessionManager {
 
         let takeback = takeback_ledger_for(self.hosting, state.game_number);
         let mut session = GameSession {
+            revived_absent_seats: BTreeSet::new(),
+            announced_awaited: Vec::new(),
             game_code: game_code.clone(),
             full_runtime: None,
             state_revision: 0,
@@ -3199,6 +3318,14 @@ impl SessionManager {
         self.reconnect
             .record_disconnect(game_code, player, default_grace, disconnected_at);
         info!(game = %game_code, player = ?player, "player disconnected");
+    }
+
+    /// Time a seat that has not attached to its game yet, against this
+    /// manager's default grace period.
+    pub fn record_unattached(&mut self, game_code: &str, player: PlayerId, at: Instant) {
+        let default_grace = self.reconnect.grace_period;
+        self.reconnect
+            .record_unattached(game_code, player, default_grace, at);
     }
 
     /// The grace-period half of a reconnect. `GameSession::mark_connected` and
@@ -3521,6 +3648,24 @@ mod tests {
         let (code, token) = mgr.create_game(make_deck(), None);
         assert_eq!(code.len(), 6);
         assert_eq!(token.len(), 32);
+    }
+
+    #[test]
+    fn awaited_seats_are_none_once_the_game_is_over() {
+        let mut manager = SessionManager::new();
+        let (game_code, _) = manager.create_game(make_deck(), None);
+        manager.record_disconnect(&game_code, PlayerId(0), Instant::now());
+        let mut session = manager.try_session(&game_code).unwrap();
+        session.mark_disconnected(PlayerId(0));
+        assert_eq!(
+            session.awaited_seats(&manager.reconnect).len(),
+            1,
+            "reach guard: an absent player is awaited"
+        );
+        session.state.waiting_for = WaitingFor::GameOver {
+            winner: Some(PlayerId(1)),
+        };
+        assert!(session.awaited_seats(&manager.reconnect).is_empty());
     }
 
     #[test]
@@ -7758,6 +7903,191 @@ mod tests {
         );
     }
 
+    /// CR 732.2a: an AI seat's due loop-recording key is AI work on its own, so a run whose
+    /// only work is the key reports its own-turn hold while a human holds priority.
+    #[test]
+    fn an_ai_run_whose_only_work_is_a_key_reports_it() {
+        use engine::types::game_state::LoopDetectionMode;
+
+        for mode in [
+            LoopDetectionMode::Tournament,
+            LoopDetectionMode::Interactive,
+        ] {
+            let (mgr, code, _token0, ai_seat) = single_user_game_vs_ai();
+            let mut session = mgr.try_session(&code).unwrap();
+            session.state.loop_detection = mode;
+            session.state.loop_keys_held = [(ai_seat, PhaseStopScope::AllTurns)].into();
+            session.state.active_player = PlayerId(0);
+            session.state.priority_player = PlayerId(0);
+            session.state.waiting_for = WaitingFor::Priority {
+                player: PlayerId(0),
+            };
+
+            let first = session.run_ai();
+            if mode == LoopDetectionMode::Interactive {
+                assert!(first.transitions.is_empty(), "{mode:?}");
+                continue;
+            }
+            assert_eq!(first.transitions.len(), 1, "{mode:?}");
+            assert_eq!(
+                first.transitions[0].state.loop_keys_held,
+                [(ai_seat, PhaseStopScope::OwnTurn)].into()
+            );
+            assert!(session.run_ai().transitions.is_empty());
+        }
+    }
+
+    /// CR 732.2a: a disconnect releases the seat's key, whether it was held before or by a
+    /// message that landed just before the socket closed; a reconnect does not press it again,
+    /// and another seat's hold stands.
+    #[test]
+    fn a_disconnect_releases_the_seats_loop_recording_key() {
+        use engine::types::game_state::LoopDetectionMode;
+
+        let held = LoopRecordingKey::Held {
+            scope: PhaseStopScope::AllTurns,
+        };
+        for (mode, through_message) in [
+            (LoopDetectionMode::Tournament, false),
+            (LoopDetectionMode::Tournament, true),
+            (LoopDetectionMode::Interactive, true),
+        ] {
+            let (mgr, code, token0, ai_seat) = single_user_game_vs_ai();
+            let mut session = mgr.try_session(&code).unwrap();
+            session.state.loop_detection = mode;
+            session.mark_connected(PlayerId(0));
+            session.state.set_loop_recording_key(
+                ai_seat,
+                LoopRecordingKey::Held {
+                    scope: PhaseStopScope::OwnTurn,
+                },
+            );
+            if through_message {
+                session
+                    .handle_action(&token0, GameAction::SetLoopRecordingKey { key: held })
+                    .expect("the key is accepted");
+            } else {
+                session.state.set_loop_recording_key(PlayerId(0), held);
+            }
+            assert_eq!(
+                session.state.loop_keys_held.contains_key(&PlayerId(0)),
+                mode == LoopDetectionMode::Tournament,
+                "{mode:?}: reach: the key is held"
+            );
+
+            session.mark_disconnected(PlayerId(0));
+            assert!(!session.state.loop_keys_held.contains_key(&PlayerId(0)));
+            assert!(
+                mode != LoopDetectionMode::Tournament
+                    || !session.state.records_loops_for(PlayerId(0)),
+                "{mode:?}"
+            );
+            assert_eq!(
+                session.state.loop_keys_held.contains_key(&ai_seat),
+                mode == LoopDetectionMode::Tournament,
+                "{mode:?}: the AI seat's hold stands"
+            );
+            session.mark_connected(PlayerId(0));
+            assert!(!session.state.loop_keys_held.contains_key(&PlayerId(0)));
+        }
+    }
+
+    /// CR 732.2a: the engine's checked restore releases every key, so none comes back held.
+    #[test]
+    fn a_restored_session_holds_no_loop_recording_key() {
+        use engine::types::game_state::LoopDetectionMode;
+
+        let (mgr, code, _token0, _ai_seat) = single_user_game_vs_ai();
+        let mut session = mgr.try_session(&code).unwrap();
+        session.state.loop_detection = LoopDetectionMode::Tournament;
+        session.state.set_loop_recording_key(
+            PlayerId(0),
+            LoopRecordingKey::Held {
+                scope: PhaseStopScope::AllTurns,
+            },
+        );
+        assert!(
+            session.state.loop_keys_held.contains_key(&PlayerId(0)),
+            "reach: the persisted state holds P0's key"
+        );
+        let persisted = session.to_persisted();
+        drop(session);
+
+        let db = Arc::new(CardDatabase::default());
+        let restored = GameSession::from_persisted(persisted, &db, &ComboTable::default())
+            .expect("the snapshot restores");
+        assert_eq!(restored.state.loop_detection, LoopDetectionMode::Tournament);
+        assert!(!restored.state.loop_keys_held.contains_key(&PlayerId(0)));
+        assert!(!restored.state.records_loops_for(PlayerId(0)));
+    }
+
+    /// CR 732.2a: a key is live input, so it is admitted during a takeback vote; a declined vote
+    /// leaves the release standing. Every other action stays frozen.
+    #[test]
+    fn a_release_during_a_takeback_vote_is_applied() {
+        use engine::types::game_state::LoopDetectionMode;
+
+        for mode in [
+            LoopDetectionMode::Tournament,
+            LoopDetectionMode::Interactive,
+        ] {
+            let (mgr, code, token0, token1) = setup_two_player_game();
+            mgr.try_session(&code).unwrap().state.loop_detection = mode;
+            mgr.try_session(&code)
+                .unwrap()
+                .handle_action(
+                    &token0,
+                    GameAction::SetLoopRecordingKey {
+                        key: LoopRecordingKey::Held {
+                            scope: PhaseStopScope::AllTurns,
+                        },
+                    },
+                )
+                .expect("the key is accepted");
+            assert!(
+                mgr.try_session(&code)
+                    .unwrap()
+                    .state
+                    .records_loops_for(PlayerId(0)),
+                "{mode:?}: reach: P0's window is open"
+            );
+            open_vote_by_p0(&mgr, &code);
+
+            let frozen = mgr
+                .try_session(&code)
+                .unwrap()
+                .handle_action_with_card_db_outcome(&token1, GameAction::PassPriority, None)
+                .expect_err("the vote freezes every other action");
+            assert!(matches!(
+                frozen,
+                SessionActionError::Rejected(rejection)
+                    if rejection.code
+                        == engine::types::action_rejection::ActionRejectionCode::ActionNotAllowed
+            ));
+            mgr.try_session(&code)
+                .unwrap()
+                .handle_action(
+                    &token0,
+                    GameAction::SetLoopRecordingKey {
+                        key: LoopRecordingKey::Released,
+                    },
+                )
+                .expect("the release is admitted during the vote");
+            let mut session = mgr.try_session(&code).unwrap();
+            assert!(session.takeback.is_pending());
+            assert_eq!(
+                session.respond_takeback(PlayerId(1), false),
+                Ok(TakebackOutcome::Resolved(TakebackResolution::Declined))
+            );
+            assert!(session.state.loop_keys_held.is_empty(), "{mode:?}");
+            assert_eq!(
+                session.state.records_loops_for(PlayerId(0)),
+                mode == LoopDetectionMode::Interactive,
+                "{mode:?}"
+            );
+        }
+    }
+
     #[test]
     fn ai_driver_fault_fences_persistence_without_synthetic_state_transition() {
         let (mgr, code, _token0, ai_seat) = single_user_game_vs_ai();
@@ -8733,6 +9063,77 @@ mod tests {
             .expect("supported persisted format config")
     }
 
+    /// CR 709.5: a restart keeps the triggers of both halves of a Room, each with its
+    /// door. Ritual Chamber is cast and Unholy Annex is unlocked.
+    #[test]
+    fn a_room_keeps_both_halves_over_a_restart() {
+        use engine::game::game_object::RoomDoor;
+        use engine::types::identifiers::ObjectId;
+        use engine::types::mana::{ManaType, ManaUnit};
+        use engine::types::triggers::TriggerMode;
+
+        let db = Arc::new(CardDatabase::from_integration_fixture_typing_faces_on_read().unwrap());
+        let (mgr, code, _, _) = setup_two_player_game();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let room = scenario.add_real_card(P0, "Unholy Annex", Zone::Hand, &db);
+        for player in [P0, P1] {
+            for _ in 0..4 {
+                scenario.add_real_card(player, "Forest", Zone::Library, &db);
+            }
+        }
+        let mut runner = scenario.build();
+        engine::game::install_card_db(runner.state_mut(), Arc::clone(&db));
+        for color in [ManaType::Black, ManaType::Colorless] {
+            for _ in 0..5 {
+                let unit = ManaUnit::new(color, ObjectId(0), false, vec![]);
+                runner.state_mut().add_mana_to_pool(P0, unit).unwrap();
+            }
+        }
+        runner.cast(room).modal_back_face(true).resolve();
+        runner.advance_until_stack_empty();
+        runner
+            .act(GameAction::UnlockRoomDoor {
+                object_id: room,
+                door: RoomDoor::Left,
+            })
+            .expect("the door unlocks");
+        runner.advance_until_stack_empty();
+
+        let mut session = mgr.try_session(&code).unwrap();
+        session.game_started = true;
+        session.state = runner.state().clone();
+        bind_fresh_interaction_session(&mut session.state, &code);
+        let assert_both_halves = |session: &GameSession| {
+            let object = &session.state.objects[&room];
+            let doors: Vec<_> = object
+                .base_trigger_definitions
+                .iter()
+                .map(|trigger| (trigger.mode.clone(), trigger.room_door))
+                .collect();
+            assert_eq!(
+                doors,
+                [
+                    (TriggerMode::UnlockDoor, Some(RoomDoor::Right)),
+                    (TriggerMode::Phase, Some(RoomDoor::Left)),
+                ]
+            );
+            assert_eq!(object.name, "Unholy Annex // Ritual Chamber");
+        };
+        assert_both_halves(&session);
+        let once = round_trip_through_disk(&session, &db);
+        assert_both_halves(&once);
+        let twice = round_trip_through_disk(&once, &db);
+        assert_both_halves(&twice);
+
+        // One card, 2 life gained and 2 lost: the trigger works once.
+        let mut restored = GameRunner::from_state(twice.state.clone());
+        restored.advance_to_end_step();
+        restored.advance_until_stack_empty();
+        assert_eq!(restored.state().players[0].hand.len(), 1);
+        assert_eq!((restored.life(P0), restored.life(P1)), (22, 18));
+    }
+
     #[test]
     fn native_cube_pool_survives_start_and_disk_recovery_without_deduplication() {
         let db = Arc::new(CardDatabase::default());
@@ -9257,6 +9658,8 @@ mod tests {
         );
 
         let mut session = GameSession {
+            revived_absent_seats: BTreeSet::new(),
+            announced_awaited: Vec::new(),
             game_code: "TEST01".to_string(),
             game_log: Arc::default(),
             full_runtime: None,

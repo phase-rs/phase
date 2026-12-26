@@ -2658,9 +2658,10 @@ pub enum ResolvedRulesCommand {
 /// How long a journal entry is read after the action that recorded it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JournalRetention {
-    /// Read only inside the recording action: by the cast-scoped `entries_since`
-    /// classifications a live `SpellCastReversal` anchors (CR 601.2 + CR 733.1), and by a
-    /// take's repetition measurement and replay.
+    /// Read only inside the recording action or while the cast it belongs to is live: by the
+    /// cast-scoped `entries_since` classifications a live `SpellCastReversal` anchors
+    /// (CR 601.2 + CR 733.1), by the offer a cancelled cast returns to
+    /// (`originating_cast_offer`), and by a take's repetition measurement and replay.
     Action,
     /// Read after the recording action: by a keyed journal index, by the load validator's
     /// cross-checks, by a reader at the action boundary, or by a restore migration.
@@ -2685,7 +2686,7 @@ impl ResolvedRulesCommand {
             Self::LedgerEdit(command) => command.edit.retention(),
             // CR 509.1a: `migrate_restored_entering_block_history` reads this turn's blocks.
             Self::CombatMembership(_) => JournalRetention::Turn,
-            // Read only inside the recording action. A zone change a player's leave
+            // Read as `JournalRetention::Action` says. A zone change a player's leave
             // caused (CR 800.4a) belongs to that leave's node and is kept with it.
             Self::PlayerEdit(_)
             | Self::ObjectEdit(_)
@@ -3475,6 +3476,7 @@ pub enum ResolvedRulesJournalError {
     DuplicateSpentPip(ManaPipId),
     UnknownNode(RulesExecutionNodeRef),
     InvalidSerializedAuthority(String),
+    CursorBackwards,
 }
 
 impl std::fmt::Display for ResolvedRulesJournalError {
@@ -3490,6 +3492,7 @@ impl std::fmt::Display for ResolvedRulesJournalError {
             Self::InvalidSerializedAuthority(reason) => {
                 write!(f, "invalid resolved-rules journal: {reason}")
             }
+            Self::CursorBackwards => write!(f, "journal cursor moved backwards"),
         }
     }
 }
@@ -3845,6 +3848,21 @@ impl ResolvedRulesJournal {
 
     pub fn next_settlement_node_ordinal(&self) -> SettlementNodeOrdinal {
         SettlementNodeOrdinal(self.next_settlement_node_ordinal)
+    }
+
+    /// Moves the command and node cursors forward to `command` and `node`, leaving the ordinals
+    /// they pass unused; refuses a move backwards.
+    pub fn advance_cursors(
+        &mut self,
+        command: ResolvedCommandOrdinal,
+        node: SettlementNodeOrdinal,
+    ) -> Result<(), ResolvedRulesJournalError> {
+        if command.0 < self.next_command_ordinal || node.0 < self.next_settlement_node_ordinal {
+            return Err(ResolvedRulesJournalError::CursorBackwards);
+        }
+        self.next_command_ordinal = command.0;
+        self.next_settlement_node_ordinal = node.0;
+        Ok(())
     }
 
     /// Opens a proposal node for legacy production outside a specific scope.
@@ -5997,6 +6015,31 @@ mod tests {
             grants: Vec::new(),
             expiry: None,
         }
+    }
+
+    #[test]
+    fn advance_cursors_moves_both_forward_and_refuses_either_backwards() {
+        let mut journal = ResolvedRulesJournal::default();
+        journal
+            .advance_cursors(ResolvedCommandOrdinal(5), SettlementNodeOrdinal(3))
+            .unwrap();
+        assert_eq!(journal.next_command_ordinal(), ResolvedCommandOrdinal(5));
+        assert_eq!(
+            journal.next_settlement_node_ordinal(),
+            SettlementNodeOrdinal(3)
+        );
+        for (command, node) in [(4, 3), (5, 2)] {
+            assert_eq!(
+                journal
+                    .advance_cursors(ResolvedCommandOrdinal(command), SettlementNodeOrdinal(node)),
+                Err(ResolvedRulesJournalError::CursorBackwards)
+            );
+        }
+        assert_eq!(journal.next_command_ordinal(), ResolvedCommandOrdinal(5));
+        assert_eq!(
+            journal.next_settlement_node_ordinal(),
+            SettlementNodeOrdinal(3)
+        );
     }
 
     /// A clone shares the journal's storage, empty vectors included; a write

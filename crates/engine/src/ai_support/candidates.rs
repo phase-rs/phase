@@ -13,8 +13,9 @@ use crate::game::mana_sources;
 use crate::game::mulligan;
 use crate::game::play_trace::AnswerOptionality;
 use crate::types::ability::{
-    ChoiceType, ChooseFromZoneConstraint, CounterCostSelection, ObjectSelectionCardinality,
-    SharedQuality, SharedQualityRelation, TapCreaturesSelectionMode, TargetRef,
+    ChoiceType, ChooseFromZoneConstraint, CoinFlipResult, CounterCostSelection,
+    ObjectSelectionCardinality, SharedQuality, SharedQualityRelation, TapCreaturesSelectionMode,
+    TargetRef,
 };
 use crate::types::actions::{
     CastChoice, GameAction, LearnOption, MulliganChoice, OutsideGameSelection,
@@ -24,10 +25,11 @@ use crate::types::card::LayoutKind;
 use crate::types::card_type::CoreType;
 use crate::types::counter::CounterMatch;
 use crate::types::game_state::{
-    CastOfferKind, CastPaymentMode, CastingVariant, CompanionDeclaration, ConvokeMode, CostResume,
-    CounterCostChoice, CounterMoveChoice, CounterRemovalBudget, CounterRemovalResponse, DamageRow,
-    DistributionScope, GameState, MulliganDecisionPhase, PayCostKind, PendingMulliganAction,
-    RetargetScope, RetargetSlotAddress, TargetSelectionSlot, WaitingFor,
+    CastOfferKind, CastPaymentMode, CastingVariant, CollectEvidenceResume, CompanionDeclaration,
+    ConvokeMode, CostResume, CounterCostChoice, CounterMoveChoice, CounterRemovalBudget,
+    CounterRemovalResponse, DamageRow, DistributionScope, GameState, MulliganDecisionPhase,
+    PayCostKind, PendingMulliganAction, RetargetScope, RetargetSlotAddress, TargetSelectionSlot,
+    WaitingFor,
 };
 use crate::types::identifiers::ObjectId;
 use crate::types::interaction::MAX_INTERACTION_LIST_LEN;
@@ -1456,31 +1458,17 @@ pub fn candidate_actions_broad_with_probe(
                 )
             })
             .collect(),
-        WaitingFor::CoinFlipKeepChoice {
-            player,
-            results,
-            keep_count,
-        } => {
-            // CR 705.1 + CR 614.1a: Krark's Thumb keep choice. `keep_count` is
-            // always 1 for the only consumer today, so each candidate keeps a
-            // single index. (Generalization: enumerate C(results.len(),
-            // keep_count) combos if a multi-keep effect is ever added.)
-            if *keep_count == 1 {
-                (0..results.len())
-                    .map(|index| {
-                        candidate(
-                            GameAction::SelectCoinFlips {
-                                keep_indices: vec![index],
-                            },
-                            TacticalClass::Selection,
-                            Some(*player),
-                        )
-                    })
-                    .collect()
-            } else {
-                Vec::new()
-            }
-        }
+        // CR 705.1 + CR 614.1a: Krark's Thumb keep choice, one coin per set.
+        WaitingFor::CoinFlipKeepChoice { player, sets, .. } => coin_keep_variants(sets)
+            .into_iter()
+            .map(|keep_indices| {
+                candidate(
+                    GameAction::SelectCoinFlips { keep_indices },
+                    TacticalClass::Selection,
+                    Some(*player),
+                )
+            })
+            .collect(),
         WaitingFor::DieKeepChoice {
             player,
             ignorable_indices,
@@ -1534,6 +1522,7 @@ pub fn candidate_actions_broad_with_probe(
                 selectable_cards,
                 sizes,
                 constraint.as_ref(),
+                crate::game::effects::choose_from_zone::TotalManaValueReading::OffStackCard,
             )
         }
         // CR 401.2 + CR 401.4 + CR 608.2c: the submission is a full
@@ -1795,6 +1784,9 @@ pub fn candidate_actions_broad_with_probe(
                     cards,
                     sizes,
                     constraint.as_ref(),
+                    crate::game::effects::choose_from_zone::choose_from_zone_total_mv_reading(
+                        state,
+                    ),
                 )
             }
         }
@@ -2180,6 +2172,7 @@ pub fn candidate_actions_broad_with_probe(
             actor,
             player,
             candidate_objects,
+            withdrawn_candidates,
             ..
         } => {
             let actor = actor.resolve(*player);
@@ -2200,13 +2193,13 @@ pub fn candidate_actions_broad_with_probe(
             } else {
                 // CR 701.38b: object-pool vote — each candidate object is a
                 // legal ballot, submitted by index (disambiguates same-named
-                // candidates that the string path cannot).
-                (0..candidate_objects.len())
-                    .map(|i| {
+                // candidates that the string path cannot). CR 608.2d: a withdrawn
+                // candidate is no longer a legal ballot.
+                (0..candidate_objects.len() as u32)
+                    .filter(|index| !withdrawn_candidates.contains(index))
+                    .map(|candidate_index| {
                         candidate(
-                            GameAction::SubmitVoteCandidate {
-                                candidate_index: i as u32,
-                            },
+                            GameAction::SubmitVoteCandidate { candidate_index },
                             TacticalClass::Selection,
                             Some(actor),
                         )
@@ -2599,12 +2592,19 @@ pub fn candidate_actions_broad_with_probe(
         } => bounded_select_card_candidates(*player, choices, [*count]),
         WaitingFor::PayCost {
             player,
-            kind: PayCostKind::Sacrifice | PayCostKind::ExileFromZone { .. },
+            kind: kind @ (PayCostKind::Sacrifice | PayCostKind::ExileFromZone { .. }),
             choices,
             count,
             min_count,
-            ..
-        } => bounded_select_card_candidates(*player, choices, *min_count..=*count),
+            resume,
+        } => pay_cost_select_card_candidates(
+            state,
+            *player,
+            kind,
+            resume,
+            choices,
+            *min_count..=*count,
+        ),
         // CR 601.2f + CR 208.1: The aggregate Crew/Saddle/Teamwork tap cost is
         // paid by ANY creature subset whose summed current power satisfies the
         // advertised comparator — not a fixed cardinality. Enumerate minimal-cover
@@ -2816,10 +2816,12 @@ pub fn candidate_actions_broad_with_probe(
         }
         WaitingFor::PayCost {
             player,
+            kind,
             choices,
             count,
+            resume,
             ..
-        } => bounded_select_card_candidates(*player, choices, [*count]),
+        } => pay_cost_select_card_candidates(state, *player, kind, resume, choices, [*count]),
         // CR 601.2h: AI selects a branch of a disjunctive activation cost.
         WaitingFor::ActivationCostOneOfChoice {
             player,
@@ -2879,17 +2881,70 @@ pub fn candidate_actions_broad_with_probe(
             player,
             minimum_mana_value,
             cards,
-            ..
-        } => collect_evidence_candidate_combos(state, cards, *minimum_mana_value)
-            .into_iter()
-            .map(|combo| {
+            resume,
+        } => {
+            // CR 601.2h: a cast's evidence prompt offers only the selections its payment accepts.
+            let check = match resume.as_ref() {
+                CollectEvidenceResume::Casting { pending_cast, .. } => {
+                    match crate::game::casting_costs::SpellSelectionCheck::moving(
+                        state,
+                        *player,
+                        pending_cast,
+                    ) {
+                        Ok(check) => check,
+                        Err(_) => return Vec::new(),
+                    }
+                }
+                CollectEvidenceResume::Effect { .. }
+                | CollectEvidenceResume::Resolution { .. }
+                | CollectEvidenceResume::ManaAbility { .. } => None,
+            };
+            let select = |cards: Vec<ObjectId>| {
                 candidate(
-                    GameAction::SelectCards { cards: combo },
+                    GameAction::SelectCards { cards },
                     TacticalClass::Selection,
                     Some(*player),
                 )
-            })
-            .collect(),
+            };
+            match check {
+                Some(check) => {
+                    let is_legal = |selection: &[ObjectId]| {
+                        crate::game::effects::collect_evidence::total_mana_value(state, selection)
+                            >= *minimum_mana_value
+                            && check.keeps_companions_payable(selection)
+                    };
+                    // The capped enumerator reads only the first prompt cards, so the
+                    // authority's own selection leads whenever one exists.
+                    let witness = check
+                        .evidence_beside_companions(*minimum_mana_value)
+                        .map(|freed| {
+                            cards
+                                .iter()
+                                .copied()
+                                .filter(|id| freed.contains(id))
+                                .collect::<Vec<_>>()
+                        })
+                        .filter(|selection| is_legal(selection))
+                        .map(select);
+                    let enumerated =
+                        filtered_select_card_candidates(*player, cards, 1..=cards.len(), is_legal);
+                    witness
+                        .clone()
+                        .into_iter()
+                        .chain(enumerated.into_iter().filter(|candidate| {
+                            witness
+                                .as_ref()
+                                .is_none_or(|witness| witness.action != candidate.action)
+                        }))
+                        .take(SELECTION_CANDIDATE_CAP)
+                        .collect()
+                }
+                None => collect_evidence_candidate_combos(state, cards, *minimum_mana_value)
+                    .into_iter()
+                    .map(select)
+                    .collect(),
+            }
+        }
         WaitingFor::HarmonizeTapChoice {
             player,
             eligible_creatures,
@@ -4197,25 +4252,36 @@ pub fn candidate_actions_broad_with_probe(
         }
         // CR 732.2b: "Each other player ... may either accept the proposed sequence, or shorten
         // it"; the legality filter keeps the answers the proposal admits, and `apply()` still
-        // refuses a `Shorten` whose place names no different choice.
-        WaitingFor::RespondToShortcut { player, .. } => vec![
-            candidate(
+        // refuses a `Shorten` whose place names no different choice. Place 0, before any
+        // repetition, is offered whenever the proposal admits it.
+        WaitingFor::RespondToShortcut {
+            player, proposal, ..
+        } => {
+            let zero = proposal.shortening_places().contains(&0).then_some(0);
+            std::iter::once(candidate(
                 GameAction::RespondToShortcut {
                     response: crate::analysis::loop_check::ShortcutResponse::Accept,
                 },
                 TacticalClass::Pass,
                 Some(*player),
-            ),
-            candidate(
-                GameAction::RespondToShortcut {
-                    response: crate::analysis::loop_check::ShortcutResponse::Shorten {
-                        at_iteration: crate::ai_support::AI_SHORTEN_PLACE,
-                    },
-                },
-                TacticalClass::Utility,
-                Some(*player),
-            ),
-        ],
+            ))
+            .chain(
+                zero.into_iter()
+                    .chain(std::iter::once(crate::ai_support::AI_SHORTEN_PLACE))
+                    .map(|at_iteration| {
+                        candidate(
+                            GameAction::RespondToShortcut {
+                                response: crate::analysis::loop_check::ShortcutResponse::Shorten {
+                                    at_iteration,
+                                },
+                            },
+                            TacticalClass::Utility,
+                            Some(*player),
+                        )
+                    }),
+            )
+            .collect()
+        }
         WaitingFor::PrecastCopyShortcutOffer {
             proposer, epoch, ..
         } => vec![
@@ -5365,9 +5431,14 @@ fn priority_actions_with_probe_inner(
                         if let crate::types::keywords::Keyword::Crew { once_per_turn, .. } = kw {
                             // CR 602.5 + CR 702.122a: Do not offer Crew when a
                             // `CantActivateDuring` static blocks this Vehicle's abilities.
-                            if casting::is_non_mana_activation_blocked_by_cant_activate_during(
-                                state, player, obj_id,
-                            ) {
+                            if casting::non_mana_keyword_activation_block_reason(
+                                state,
+                                player,
+                                obj_id,
+                                split_second_active,
+                            )
+                            .is_some()
+                            {
                                 break;
                             }
                             // CR 602.5b: "Activate only once each turn" — don't offer a
@@ -5420,9 +5491,14 @@ fn priority_actions_with_probe_inner(
                     }
                     // CR 602.5 + CR 702.171a: Do not offer Saddle when blocked by
                     // a `CantActivateDuring` static.
-                    if casting::is_non_mana_activation_blocked_by_cant_activate_during(
-                        state, player, obj_id,
-                    ) {
+                    if casting::non_mana_keyword_activation_block_reason(
+                        state,
+                        player,
+                        obj_id,
+                        split_second_active,
+                    )
+                    .is_some()
+                    {
                         continue;
                     }
                     // CR 702.171a: Saddle taps "any number of OTHER untapped
@@ -5462,9 +5538,14 @@ fn priority_actions_with_probe_inner(
                     }
                     // CR 602.5 + CR 702.184a: Do not offer Station when blocked by
                     // a `CantActivateDuring` static.
-                    if casting::is_non_mana_activation_blocked_by_cant_activate_during(
-                        state, player, obj_id,
-                    ) {
+                    if casting::non_mana_keyword_activation_block_reason(
+                        state,
+                        player,
+                        obj_id,
+                        split_second_active,
+                    )
+                    .is_some()
+                    {
                         continue;
                     }
                     // CR 702.184a: Station taps "ANOTHER untapped creature you
@@ -5533,11 +5614,14 @@ fn priority_actions_with_probe_inner(
         for (ninjutsu_object_id, _card_id, variant, cost) in &family_cards {
             // CR 602.5 + CR 702.49a: Do not offer Ninjutsu when blocked by a
             // `CantActivateDuring` static.
-            if casting::is_non_mana_activation_blocked_by_cant_activate_during(
+            if casting::non_mana_keyword_activation_block_reason(
                 state,
                 player,
                 *ninjutsu_object_id,
-            ) {
+                split_second_active,
+            )
+            .is_some()
+            {
                 continue;
             }
             let returnable = keywords::returnable_creatures_for_variant(state, player, variant);
@@ -6004,43 +6088,114 @@ fn bounded_select_card_candidates(
 /// CR 608.2d: bounded selections of a resolution-time chosen set, keeping only
 /// those that satisfy its whole-set constraint (the same authority the handler
 /// applies). An unconstrained choice offers the unfiltered bounded enumeration.
-///
-/// The candidate cap counts legal selections only. Each requested size is
-/// enumerated lazily over the capped pool and filtered through the constraint;
-/// a first pass takes an equal share of the cap (at least one) from every size,
-/// so each size with a legal selection is offered one whenever the sizes fit in
-/// the cap, and a second pass fills what is left of the cap, smallest size
-/// first. Every combination is built and checked at most once, so the
-/// constraint checks are bounded by the capped pool's subset count,
-/// 2^`SELECTION_POOL_CAP`, plus one per size above the pool cap (which offers
-/// only its leading cards, as the unconstrained enumeration does).
 fn constrained_select_card_candidates(
     state: &GameState,
     player: PlayerId,
     cards: &[ObjectId],
     sizes: impl IntoIterator<Item = usize>,
     constraint: Option<&ChooseFromZoneConstraint>,
+    mv_reading: crate::game::effects::choose_from_zone::TotalManaValueReading,
 ) -> Vec<CandidateAction> {
     let Some(constraint) = constraint else {
         return bounded_select_card_candidates(player, cards, sizes);
     };
-    let is_legal = |selection: &Vec<ObjectId>| {
-        crate::game::effects::choose_from_zone::selection_satisfies_constraint(
-            state,
-            selection,
-            Some(constraint),
-        )
+    let sizes: Vec<usize> = sizes
+        .into_iter()
+        .filter(|&size| size <= cards.len())
+        .collect();
+    let max_pool_len = sizes
+        .iter()
+        .map(|&size| selection_pool_len(cards.len(), size))
+        .max()
+        .unwrap_or(0);
+    let prepared = crate::game::effects::choose_from_zone::PreparedChooseFromZoneConstraint::new(
+        state,
+        &cards[..max_pool_len],
+        constraint,
+        mv_reading,
+    );
+    filtered_select_card_candidates(player, cards, sizes, |selection| {
+        prepared.satisfies(state, selection)
+    })
+}
+
+/// CR 601.2h: a spell-cost selection prompt offers only the selections its payment dispatch accepts.
+fn pay_cost_select_card_candidates(
+    state: &GameState,
+    player: PlayerId,
+    kind: &PayCostKind,
+    resume: &CostResume,
+    cards: &[ObjectId],
+    sizes: impl IntoIterator<Item = usize>,
+) -> Vec<CandidateAction> {
+    let check = match resume {
+        CostResume::Spell { spell } | CostResume::SpellCost { spell, .. } => {
+            match crate::game::casting_costs::SpellSelectionCheck::new(state, player, kind, spell) {
+                Ok(check) => check,
+                // The dispatch refuses every selection when the check can't be prepared.
+                Err(_) => return Vec::new(),
+            }
+        }
+        CostResume::ManaAbility { .. }
+        | CostResume::Resolution
+        | CostResume::TeamTapPayment { .. }
+        | CostResume::TurnFaceUp { .. } => None,
     };
+    match check {
+        Some(check) => {
+            let sizes: Vec<usize> = sizes.into_iter().collect();
+            let mut offered = filtered_select_card_candidates(
+                player,
+                cards,
+                sizes.iter().copied(),
+                |selection| check.keeps_companions_payable(selection),
+            );
+            // The enumeration reads only the leading cards, so an empty size takes
+            // the authority's selection from the whole prompt.
+            let largest = sizes.iter().copied().max().unwrap_or(0);
+            let witness = check.selection_beside_companions(cards, largest);
+            for size in sizes.into_iter().filter(|&size| size >= 1) {
+                let offers_size = offered.iter().any(|offer| {
+                    matches!(&offer.action, GameAction::SelectCards { cards } if cards.len() == size)
+                });
+                if !offers_size && size <= witness.len() && offered.len() < SELECTION_CANDIDATE_CAP
+                {
+                    offered.push(candidate(
+                        GameAction::SelectCards {
+                            cards: witness[..size].to_vec(),
+                        },
+                        TacticalClass::Selection,
+                        Some(player),
+                    ));
+                }
+            }
+            offered
+        }
+        None => bounded_select_card_candidates(player, cards, sizes),
+    }
+}
+
+/// The candidate cap counts legal selections only. Each requested size is
+/// enumerated lazily over the capped pool and filtered through `is_legal`;
+/// a first pass takes an equal share of the cap (at least one) from every size,
+/// so each size with a legal selection is offered one whenever the sizes fit in
+/// the cap, and a second pass fills what is left of the cap, smallest size
+/// first. Every combination is built and checked at most once, so the
+/// `is_legal` checks are bounded by the capped pool's subset count,
+/// 2^`SELECTION_POOL_CAP`, plus one per size above the pool cap (which offers
+/// only its leading cards, as the unconstrained enumeration does).
+fn filtered_select_card_candidates(
+    player: PlayerId,
+    cards: &[ObjectId],
+    sizes: impl IntoIterator<Item = usize>,
+    is_legal: impl Fn(&[ObjectId]) -> bool,
+) -> Vec<CandidateAction> {
     let mut legal_by_size: Vec<_> = sizes
         .into_iter()
         .filter(|&size| size <= cards.len())
         .map(|size| {
-            let pool_len = if size > SELECTION_POOL_CAP {
-                size
-            } else {
-                cards.len().min(SELECTION_POOL_CAP)
-            };
-            LazyCombinations::new(&cards[..pool_len], size).filter(&is_legal)
+            LazyCombinations::new(&cards[..selection_pool_len(cards.len(), size)], size)
+                .filter(|selection| is_legal(selection))
         })
         .collect();
     let share = (SELECTION_CANDIDATE_CAP / legal_by_size.len().max(1)).max(1);
@@ -6067,6 +6222,18 @@ fn constrained_select_card_candidates(
             )
         })
         .collect()
+}
+
+/// The leading cards a `size`-card selection is drawn from: none for the empty
+/// selection, the capped pool, or the first `size` cards above the cap.
+fn selection_pool_len(cards: usize, size: usize) -> usize {
+    if size == 0 {
+        0
+    } else if size > SELECTION_POOL_CAP {
+        size
+    } else {
+        cards.min(SELECTION_POOL_CAP)
+    }
 }
 
 /// CR 201.2b + CR 608.2d: bounded selections of a chosen set with disjoint qualities.
@@ -7129,6 +7296,49 @@ fn permute_objects_into(
     }
 }
 
+/// The most candidates a keep choice over several sets of coins offers.
+const MAX_COIN_KEEP_VARIANTS: usize = 16;
+
+/// CR 705.1 + CR 614.1a: the keep choices worth searching. A choice matters only in how
+/// many flips are won, apart from the order of their branches, so with several sets
+/// each candidate keeps a win in the first `wins` sets that offer one and a loss in the
+/// others: all wins first, then fewer, in even steps if there are too many. One set
+/// offers each of its coins.
+fn coin_keep_variants(sets: &[Vec<CoinFlipResult>]) -> Vec<Vec<usize>> {
+    if let [coins] = sets {
+        return (0..coins.len()).map(|index| vec![index]).collect();
+    }
+    let keep_wins = |wins: usize| {
+        let mut wins_left = wins;
+        sets.iter()
+            .map(|coins| {
+                let coin = |wanted| coins.iter().position(|result| *result == wanted);
+                match (coin(CoinFlipResult::Won), coin(CoinFlipResult::Lost)) {
+                    (Some(_), Some(lost)) if wins_left == 0 => lost,
+                    (Some(won), Some(_)) => {
+                        wins_left -= 1;
+                        won
+                    }
+                    // Every coin of the set agrees.
+                    (Some(index), None) | (None, Some(index)) => index,
+                    (None, None) => 0,
+                }
+            })
+            .collect::<Vec<_>>()
+    };
+    let mixed = sets
+        .iter()
+        .filter(|coins| {
+            coins.contains(&CoinFlipResult::Won) && coins.contains(&CoinFlipResult::Lost)
+        })
+        .count();
+    let steps = mixed.min(MAX_COIN_KEEP_VARIANTS - 1);
+    (0..=steps)
+        .rev()
+        .map(|step| keep_wins((step * mixed).checked_div(steps).unwrap_or(0)))
+        .collect()
+}
+
 /// CR 706.6: The die-roll ignore submissions to offer for a `DieKeepChoice`.
 ///
 /// Enumerates `C(ignorable, ignore_count)` under the shared selection caps, so a
@@ -7892,6 +8102,32 @@ fn lethal_first_distribution(
 
 #[cfg(test)]
 mod tests {
+    /// CR 705.1 + CR 614.1a: one flip offers each of its coins; several flips offer one
+    /// choice per number of wins, most wins first, and at most 16 of them.
+    #[test]
+    fn coin_keep_variants_cover_the_reachable_win_counts() {
+        use super::{coin_keep_variants, CoinFlipResult, MAX_COIN_KEEP_VARIANTS};
+        use CoinFlipResult::{Lost, Won};
+
+        assert_eq!(coin_keep_variants(&[vec![Won, Won, Lost]]), [[0], [1], [2]]);
+        assert_eq!(
+            coin_keep_variants(&[vec![Lost, Won], vec![Lost, Lost], vec![Won, Lost]]),
+            [[1, 0, 0], [1, 0, 1], [0, 0, 1]]
+        );
+        assert_eq!(
+            coin_keep_variants(&[vec![Won, Won], vec![Lost, Lost]]),
+            [[0, 0]]
+        );
+        let many = vec![vec![Won, Lost]; 31];
+        let wins: Vec<_> = coin_keep_variants(&many)
+            .iter()
+            .map(|kept| kept.iter().filter(|&&index| index == 0).count())
+            .collect();
+        assert_eq!(wins.len(), MAX_COIN_KEEP_VARIANTS);
+        assert_eq!((wins[0], wins[15]), (31, 0));
+        assert!(wins.windows(2).all(|pair| pair[0] > pair[1]));
+    }
+
     #[test]
     fn legal_actions_prune_total_mana_value_return_combinations() {
         use crate::game::scenario::{GameScenario, P0};
@@ -12741,5 +12977,317 @@ mod tests {
             };
             assert_eq!(cards.len(), 15);
         }
+    }
+
+    /// CR 202.3d + CR 709.3a + CR 715.2b: `constrained_select_card_candidates`
+    /// precomputes `resolution_spell_face_mana_values` once per pool card (`O(n)`,
+    /// `0` reads for a `0`-only prompt) rather than exponentially (`O(n * 2^n)`),
+    /// matching live `selection_satisfies_constraint_with_mv_reading` on every
+    /// subset including split and Adventure cards.
+    #[test]
+    fn constrained_select_card_candidates_scales_linearly_on_eight_card_uldaros_board() {
+        use crate::game::casting::{
+            reset_resolution_cast_projection_measurements, resolution_cast_projection_measurements,
+        };
+        use crate::game::effects::choose_from_zone::{
+            selection_satisfies_constraint_with_mv_reading, TotalManaValueReading,
+        };
+        use crate::game::game_object::BackFaceData;
+        use crate::game::zones::create_object;
+        use crate::types::ability::Comparator;
+        use crate::types::card::LayoutKind;
+        use crate::types::card_type::CoreType;
+        use crate::types::mana::{ManaCost, ManaCostShard};
+
+        let mut state = GameState::new_two_player(99);
+        let add_card = |state: &mut GameState,
+                        cid: u64,
+                        name: &str,
+                        core_types: Vec<CoreType>,
+                        mana_cost: ManaCost,
+                        back_face: Option<BackFaceData>| {
+            let id = create_object(
+                state,
+                CardId(cid),
+                PlayerId(0),
+                name.to_string(),
+                Zone::Exile,
+            );
+            let obj = state.objects.get_mut(&id).unwrap();
+            obj.card_types.core_types = core_types.clone();
+            obj.base_card_types.core_types = core_types;
+            obj.mana_cost = mana_cost;
+            obj.back_face = back_face;
+            id
+        };
+
+        // Exact 8-card high-MV Uldaros board (all 8 nonland card types):
+        let colossus = add_card(
+            &mut state,
+            1,
+            "Colossus of Akros",
+            vec![CoreType::Artifact, CoreType::Creature],
+            ManaCost::generic(8),
+            None,
+        );
+        let invasion_of_fiora = add_card(
+            &mut state,
+            2,
+            "Invasion of Fiora",
+            vec![CoreType::Battle],
+            ManaCost::Cost {
+                shards: vec![ManaCostShard::Black, ManaCostShard::Black],
+                generic: 4,
+            },
+            Some(BackFaceData {
+                name: "Marchesa, Resolute Monarch".to_string(),
+                card_types: crate::types::card_type::CardType {
+                    supertypes: Vec::new(),
+                    core_types: vec![CoreType::Creature],
+                    subtypes: vec!["Human".to_string(), "Noble".to_string()],
+                },
+                layout_kind: Some(LayoutKind::Transform),
+                ..Default::default()
+            }),
+        );
+        let ghalta = add_card(
+            &mut state,
+            3,
+            "Ghalta, Primal Hunger",
+            vec![CoreType::Creature],
+            ManaCost::Cost {
+                shards: vec![ManaCostShard::Green, ManaCostShard::Green],
+                generic: 10,
+            },
+            None,
+        );
+        let one_with_multiverse = add_card(
+            &mut state,
+            4,
+            "One with the Multiverse",
+            vec![CoreType::Enchantment],
+            ManaCost::Cost {
+                shards: vec![ManaCostShard::Blue, ManaCostShard::Blue],
+                generic: 6,
+            },
+            None,
+        );
+        let magma_opus = add_card(
+            &mut state,
+            5,
+            "Magma Opus",
+            vec![CoreType::Instant],
+            ManaCost::Cost {
+                shards: vec![ManaCostShard::Blue, ManaCostShard::Red],
+                generic: 6,
+            },
+            None,
+        );
+        let all_is_dust = add_card(
+            &mut state,
+            6,
+            "All Is Dust",
+            vec![CoreType::Kindred, CoreType::Sorcery],
+            ManaCost::generic(7),
+            None,
+        );
+        let ugin = add_card(
+            &mut state,
+            7,
+            "Ugin, the Spirit Dragon",
+            vec![CoreType::Planeswalker],
+            ManaCost::generic(8),
+            None,
+        );
+        let enter_the_infinite = add_card(
+            &mut state,
+            8,
+            "Enter the Infinite",
+            vec![CoreType::Sorcery],
+            ManaCost::Cost {
+                shards: vec![
+                    ManaCostShard::Blue,
+                    ManaCostShard::Blue,
+                    ManaCostShard::Blue,
+                    ManaCostShard::Blue,
+                ],
+                generic: 8,
+            },
+            None,
+        );
+        let board = [
+            colossus,
+            invasion_of_fiora,
+            ghalta,
+            one_with_multiverse,
+            magma_opus,
+            all_is_dust,
+            ugin,
+            enter_the_infinite,
+        ];
+        let constraint = ChooseFromZoneConstraint::TotalManaValue {
+            comparator: Comparator::LE,
+            value: 6,
+        };
+
+        // 1. A 0-only size prompt performs 0 face MV reads.
+        reset_resolution_cast_projection_measurements();
+        let zero_only = constrained_select_card_candidates(
+            &state,
+            PlayerId(0),
+            &board,
+            [0usize],
+            Some(&constraint),
+            TotalManaValueReading::CastSpellFace,
+        );
+        assert_eq!(
+            resolution_cast_projection_measurements().prospective_spell_face_mv_reads,
+            0,
+            "0-only prompt must perform 0 prospective spell-face MV reads"
+        );
+        assert_eq!(zero_only.len(), 1);
+
+        // 2. 4-card subset performs exactly 4 face MV reads.
+        reset_resolution_cast_projection_measurements();
+        let _ = constrained_select_card_candidates(
+            &state,
+            PlayerId(0),
+            &board[..4],
+            0..=4,
+            Some(&constraint),
+            TotalManaValueReading::CastSpellFace,
+        );
+        assert_eq!(
+            resolution_cast_projection_measurements().prospective_spell_face_mv_reads,
+            4,
+            "4-card pool must perform exactly 4 prospective spell-face MV reads"
+        );
+
+        // 3. Full 8-card Uldaros board performs exactly 8 reads (reverts to 1,024 if uncached)
+        //    and returns ONLY `[]` and `[invasion_of_fiora]`.
+        reset_resolution_cast_projection_measurements();
+        let candidates = constrained_select_card_candidates(
+            &state,
+            PlayerId(0),
+            &board,
+            0..=board.len(),
+            Some(&constraint),
+            TotalManaValueReading::CastSpellFace,
+        );
+        assert_eq!(
+            resolution_cast_projection_measurements().prospective_spell_face_mv_reads,
+            8,
+            "8-card pool must perform exactly 8 prospective spell-face MV reads (O(n))"
+        );
+        let selected_sets: Vec<Vec<ObjectId>> = candidates
+            .into_iter()
+            .map(|c| match c.action {
+                GameAction::SelectCards { cards } => cards,
+                other => panic!("expected SelectCards, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(selected_sets, vec![vec![], vec![invasion_of_fiora]]);
+
+        // 4. Exact parity with live `selection_satisfies_constraint_with_mv_reading`
+        //    on a mixed board with Fire // Ice (Split) and Beanstalk Giant // Fertile Footsteps (Adventure).
+        let fire_ice = add_card(
+            &mut state,
+            9,
+            "Fire",
+            vec![CoreType::Instant],
+            ManaCost::Cost {
+                shards: vec![ManaCostShard::Red],
+                generic: 1,
+            },
+            Some(BackFaceData {
+                name: "Ice".to_string(),
+                mana_cost: ManaCost::Cost {
+                    shards: vec![ManaCostShard::Blue],
+                    generic: 1,
+                },
+                card_types: crate::types::card_type::CardType {
+                    supertypes: Vec::new(),
+                    core_types: vec![CoreType::Instant],
+                    subtypes: Vec::new(),
+                },
+                layout_kind: Some(LayoutKind::Split),
+                ..Default::default()
+            }),
+        );
+        let beanstalk = add_card(
+            &mut state,
+            10,
+            "Beanstalk Giant",
+            vec![CoreType::Creature],
+            ManaCost::Cost {
+                shards: vec![ManaCostShard::Green],
+                generic: 6,
+            },
+            Some(BackFaceData {
+                name: "Fertile Footsteps".to_string(),
+                mana_cost: ManaCost::Cost {
+                    shards: vec![ManaCostShard::Green],
+                    generic: 2,
+                },
+                card_types: crate::types::card_type::CardType {
+                    supertypes: Vec::new(),
+                    core_types: vec![CoreType::Sorcery],
+                    subtypes: vec!["Adventure".to_string()],
+                },
+                layout_kind: Some(LayoutKind::Adventure),
+                ..Default::default()
+            }),
+        );
+        let mixed = [fire_ice, beanstalk, invasion_of_fiora];
+        reset_resolution_cast_projection_measurements();
+        let mixed_sets: std::collections::HashSet<Vec<ObjectId>> =
+            constrained_select_card_candidates(
+                &state,
+                PlayerId(0),
+                &mixed,
+                0..=mixed.len(),
+                Some(&constraint),
+                TotalManaValueReading::CastSpellFace,
+            )
+            .into_iter()
+            .map(|c| match c.action {
+                GameAction::SelectCards { cards } => cards,
+                other => panic!("expected SelectCards, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            resolution_cast_projection_measurements().prospective_spell_face_mv_reads,
+            3
+        );
+        let mut live_sets = std::collections::HashSet::new();
+        for size in 0..=mixed.len() {
+            for combo in LazyCombinations::new(&mixed, size) {
+                if selection_satisfies_constraint_with_mv_reading(
+                    &state,
+                    &combo,
+                    Some(&constraint),
+                    TotalManaValueReading::CastSpellFace,
+                ) {
+                    live_sets.insert(combo);
+                }
+            }
+        }
+        assert_eq!(mixed_sets, live_sets);
+        assert!(
+            mixed_sets.contains(&vec![fire_ice, beanstalk]),
+            "reach-guard: Fire/Ice (2) + Fertile Footsteps (3) = 5 <= 6 must be legal"
+        );
+        // 5. Direct live submission validator still increments prospective_spell_face_mv_reads.
+        reset_resolution_cast_projection_measurements();
+        assert!(selection_satisfies_constraint_with_mv_reading(
+            &state,
+            &[fire_ice, beanstalk],
+            Some(&constraint),
+            TotalManaValueReading::CastSpellFace,
+        ));
+        assert_eq!(
+            resolution_cast_projection_measurements().prospective_spell_face_mv_reads,
+            2
+        );
     }
 }

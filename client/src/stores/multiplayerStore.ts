@@ -2830,7 +2830,9 @@ function finalizeRememberedHostConfig(
     : "Off";
   const loopDetection: LoopDetectionMode = loopDetectionType === "Interactive" || loopDetectionType === "On"
     ? { type: "Interactive" }
-    : { type: "Off" };
+    : loopDetectionType === "Tournament"
+      ? { type: "Tournament" }
+      : { type: "Off" };
   const aiSeats: AiSeatConfig[] = [];
   if (Array.isArray(persisted.aiSeats)) {
     for (const seat of persisted.aiSeats) {
@@ -3550,12 +3552,14 @@ export const useMultiplayerStore = create<MultiplayerState & MultiplayerActions>
       setIsSpectator: (value) => set({ isSpectator: value }),
       setPlayerDisconnected: (pid) =>
         set((state) => {
+          if (state.disconnectedPlayers.has(pid)) return {};
           const next = new Set(state.disconnectedPlayers);
           next.add(pid);
           return { disconnectedPlayers: next };
         }),
       setPlayerReconnected: (pid) =>
         set((state) => {
+          if (!state.disconnectedPlayers.has(pid)) return {};
           const next = new Set(state.disconnectedPlayers);
           next.delete(pid);
           return { disconnectedPlayers: next };

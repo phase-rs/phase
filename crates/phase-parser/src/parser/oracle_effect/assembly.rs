@@ -12,7 +12,7 @@
 use nom::branch::alt;
 use nom::bytes::complete::tag;
 use nom::character::complete::multispace0;
-use nom::combinator::value;
+use nom::combinator::{opt, value};
 use nom::sequence::preceded;
 use nom::Parser;
 
@@ -26,16 +26,17 @@ use crate::parser::oracle_ir::effect_chain::{
 };
 use crate::parser::oracle_nom::bridge::nom_on_lower;
 use crate::parser::oracle_nom::error::OracleError;
+use crate::parser::oracle_nom::primitives as nom_primitives;
 use crate::parser::oracle_nom::target::chain_text_mentions_chosen_object;
 use crate::types::ability::{
     effect_has_stack_target_declaration, effect_variant_name, AbilityCondition, AbilityCost,
     AbilityDefinition, AbilityKind, AggregateFunction, CastFromZoneDriver, CastingPermission,
     ChoiceType, ChosenGroupId, Comparator, ControllerRef, DamageChannel, DelayedTriggerCondition,
     DigRestOrder, DigRestRemainder, DigSource, Duration, Effect, EffectOutcomeSignal, EffectScope,
-    FilterProp, InstructionJoin, LibraryPosition, PlayerFilter, PlayerScope, QuantityExpr,
-    QuantityRef, RepeatContinuation, ReturnResultId, SharedQuality, SharedQualityRelation,
-    SiblingCondition, StaticCondition, SubAbilityLink, TapStateChange, TargetFilter, TypeFilter,
-    TypedFilter,
+    FilterProp, InstructionJoin, LibraryPosition, MultiTargetSpec, PlayerFilter, PlayerScope,
+    QuantityExpr, QuantityRef, RepeatContinuation, ReturnResultId, SharedQuality,
+    SharedQualityRelation, SiblingCondition, StaticCondition, SubAbilityLink, TapStateChange,
+    TargetChoiceTiming, TargetFilter, TypeFilter, TypedFilter,
 };
 use crate::types::game_state_kinds::TargetSelectionConstraint;
 use crate::types::zones::Zone;
@@ -62,15 +63,15 @@ use super::lower::{
     fold_token_it_has_grants_into_token_statics, gate_other_revealed_card_on_multiplayer_reveal,
     gate_reflexive_rider_on_declined_optional_target, inherit_this_way_cause_from_antecedent,
     is_exile_until_hit_bottom_cleanup, is_land_enters_tapped_rider,
-    is_linked_exile_cast_bottom_cleanup, is_stable_branch_amount,
+    is_linked_exile_cast_bottom_cleanup, is_stable_branch_amount, is_won_flip_count,
     nest_whenever_this_turn_token_cleanup_delayed_trigger,
     normalize_exile_until_hit_bottom_cleanup, normalize_linked_exile_cast_bottom_cleanup,
     order_source_damage_prevention_disabled_before_its_damage,
     parse_controlled_by_different_players_target_constraint,
-    parse_controlled_by_same_player_target_constraint, parse_same_zone_owner_target_constraint,
-    parse_total_target_constraint, patch_choose_from_zone_counter_continuation_target,
-    patch_population_head_tap_anaphor, patch_self_ref_head_tap_anaphor,
-    rebind_revealed_card_type_pronoun_to_moved_object,
+    parse_controlled_by_same_player_target_constraint, parse_distinct_card_types_target_constraint,
+    parse_same_zone_owner_target_constraint, parse_total_target_constraint,
+    patch_choose_from_zone_counter_continuation_target, patch_population_head_tap_anaphor,
+    patch_self_ref_head_tap_anaphor, rebind_revealed_card_type_pronoun_to_moved_object,
     rebind_zone_changed_this_way_pronoun_to_moved_object, relink_gated_token_referent_consumers,
     relink_gated_tracked_set_consumers, resolve_populated_token_anaphors,
     resolve_populated_unsuspect_anaphors, resolve_those_tokens_anaphors,
@@ -97,16 +98,17 @@ use super::{
     inject_printed_color_choice_filter, instead_override_body_mut, intrinsic_continuation_effect,
     nearest_self_move_destination, parse_spell_graveyard_replacement_rider,
     parse_spells_cast_this_way_graveyard_replacement_rider, plural_library_shuffle_recall,
-    publishes_aggregate_set_from_resolution, publishes_exiled_cause_at_resolution,
-    publishes_tracked_set_from_resolution, rebind_plural_recall_delayed_payload_to_tracked_set,
-    rebind_tracked_aggregate_to_chain_set, release_iteration_destination,
-    resolve_difference_anaphor_in_ability, retarget_counter_additional_cost_to_target,
-    rewrite_delayed_singular_recall_to_self, rewrite_grant_parent_to_filter,
+    positive_parent_quality, publishes_aggregate_set_from_resolution,
+    publishes_exiled_cause_at_resolution, publishes_tracked_set_from_resolution,
+    rebind_plural_recall_delayed_payload_to_tracked_set, rebind_tracked_aggregate_to_chain_set,
+    release_iteration_destination, resolve_difference_anaphor_in_ability,
+    retarget_counter_additional_cost_to_target, rewrite_delayed_singular_recall_to_self,
+    rewrite_filter_parent_to_exiled_tracked_set, rewrite_grant_parent_to_filter,
     rewrite_parent_targets_to_tracked_set, rewrite_plural_library_recall_to_tracked_set,
     rewrite_rounding_mode, rewrite_singular_battlefield_recall_to_self,
     rewrite_that_type_mana_instead, scan_contains_phrase, singular_battlefield_recall,
     stamp_delayed_returns, starts_with_plural_recall_anaphor, starts_with_plural_subject_anaphor,
-    starts_with_singular_subject_anaphor, try_fold_die_result_repeat_into_count,
+    starts_with_singular_subject_anaphor, try_fold_roll_result_repeat_into_count,
     try_fold_token_repeat_into_count, wire_optional_cast_decline_fallback, PrintedColorCarrier,
     PrintedColorCarrierScope,
 };
@@ -1755,6 +1757,46 @@ fn bind_chosen_number_anaphor(def: &mut AbilityDefinition, prior: &[AbilityDefin
     }
 }
 
+/// CR 608.2c + CR 608.2d: Bind the "that many" / "that much" of the instruction
+/// right after a lone *"choose a number between …"* to the chosen number:
+/// "choose a number between 1 and 5. Flip that many coins." (Yusri, Fortune's
+/// Flame), "Choose a number between 0 and 13. Each player sacrifices that many
+/// creatures" (By Invitation Only).
+///
+/// Left alone, `EventContextAmount` reads the surrounding trigger event (for
+/// Yusri the number of attackers) or, for a spell, nothing.
+///
+/// Refused when the choice is made by several players or several times, or when
+/// an earlier clause also chose a number: "that many" then has no single
+/// antecedent here. With one choice made, the maximum over all players is that
+/// number, whoever made it, also inside a "each player" iteration that rebinds
+/// the controller.
+fn bind_lone_chosen_number(def: &mut AbilityDefinition, prior: &[AbilityDefinition]) {
+    let mut number_choices = prior.iter().enumerate().filter(|(_, d)| {
+        matches!(
+            &*d.effect,
+            Effect::Choose {
+                choice_type: ChoiceType::NumberRange { .. },
+                ..
+            }
+        )
+    });
+    let (Some((index, choice)), None) = (number_choices.next(), number_choices.next()) else {
+        return;
+    };
+    if index + 1 != prior.len() || choice.player_scope.is_some() || choice.repeat_for.is_some() {
+        return;
+    }
+    if let Some(count) = def.effect.count_expr_mut() {
+        count.rebind_event_context_amount(&QuantityRef::PlayerChosenNumber {
+            player: PlayerScope::AllPlayers {
+                aggregate: AggregateFunction::Max,
+                exclude: None,
+            },
+        });
+    }
+}
+
 /// CR 608.2d + CR 603.7b/d/e: WHEN a stamped announcer anaphor will be resolved.
 ///
 /// CR 608.2c binds the clause's anaphor by the rules of English; CR 608.2d then
@@ -2081,6 +2123,33 @@ fn declares_published_object_target(effect: &Effect) -> bool {
             .is_some_and(|filter| !filter.is_context_ref() && !matches!(filter, TargetFilter::Any))
 }
 
+/// CR 115.10a + CR 608.2d: an exile whose object is chosen while the effect is
+/// applied, so no declared target carries the chosen object to later clauses.
+fn is_resolution_exile_pick(def: &AbilityDefinition) -> bool {
+    def.target_choice_timing == TargetChoiceTiming::Resolution
+        && matches!(
+            &*def.effect,
+            Effect::ChangeZone {
+                destination: Zone::Exile,
+                ..
+            }
+        )
+}
+
+/// Whether the first "counter(s) on ..." recipient printed in the clause is a
+/// bare object pronoun, as opposed to "that creature".
+fn counter_recipient_is_object_pronoun(clause_lower: &str) -> bool {
+    nom_primitives::scan_at_word_boundaries(clause_lower, |i| {
+        preceded(
+            alt((tag("counters on "), tag("counter on "))),
+            opt(nom_primitives::parse_object_recipient_pronoun),
+        )
+        .parse(i)
+    })
+    .flatten()
+    .is_some()
+}
+
 /// CR 207.2c + CR 608.2c: the "each other `<X>` that shares a color with it"
 /// population of a Radiance fan-out — a mass effect (Untap-all, `DamageAll`)
 /// whose filter is `SharesQuality { Color, ParentTarget }` and excludes "other"
@@ -2100,16 +2169,11 @@ fn radiance_fanout_population(effect: &Effect) -> Option<&TypedFilter> {
     else {
         return None;
     };
-    let shares_color_with_target = typed.properties.iter().any(|prop| {
-        matches!(
-            prop,
-            FilterProp::SharesQuality {
-                quality: SharedQuality::Color,
-                reference: Some(reference),
-                relation: SharedQualityRelation::Shares,
-            } if matches!(**reference, TargetFilter::ParentTarget)
-        )
-    });
+    let shares_color_with_target = typed
+        .properties
+        .iter()
+        .filter_map(positive_parent_quality)
+        .any(|quality| quality == &SharedQuality::Color);
     let excludes_others = typed
         .properties
         .iter()
@@ -3805,6 +3869,8 @@ pub(crate) fn assemble_effect_chain_with_provenance(
         // CR 608.2c + CR 101.4: bind a "that much … to them" pair back to the
         // number the earlier player selection was made by (Itazura).
         bind_chosen_number_anaphor(&mut def, &defs);
+        // CR 608.2c: "choose a number …. Flip that many coins" (Yusri).
+        bind_lone_chosen_number(&mut def, &defs);
         if let Some(prev) = defs.last() {
             if def.sub_link == SubAbilityLink::ContinuationStep
                 && prev.sub_ability.is_none()
@@ -4169,7 +4235,19 @@ pub(crate) fn assemble_effect_chain_with_provenance(
                                 super::lower::strip_temporal_prefix(&lower).0,
                             ).is_ok()
                         }));
-            if matches!(*def.effect, Effect::TargetOnly { .. }) {
+            if is_won_flip_count(qty)
+                && defs
+                    .last()
+                    .is_some_and(|run| matches!(*run.effect, Effect::FlipCoins { .. }))
+                && (clause_ir.parsed.sub_ability.is_some()
+                    || !matches!(*def.effect, Effect::Draw { .. } | Effect::DealDamage { .. }))
+            {
+                // CR 705.2: "for each flip you win, <create a token>" (Flock of Rabid
+                // Sheep) stays the flip run's per-win branch:
+                // `consolidate_die_and_coin_defs` attaches it, and the run pays all
+                // wins of a token or counter reward together. A repeat here would
+                // apply it twice.
+            } else if matches!(*def.effect, Effect::TargetOnly { .. }) {
                 if let Some(sub) = def.sub_ability.as_mut() {
                     sub.repeat_for = Some(qty.clone());
                     sub.repeat_timing = clause_ir.repeat_timing;
@@ -4178,13 +4256,14 @@ pub(crate) fn assemble_effect_chain_with_provenance(
                     def.repeat_timing = clause_ir.repeat_timing;
                 }
             } else if clause_ir.parsed.sub_ability.is_none()
-                && try_fold_die_result_repeat_into_count(def.effect.as_mut(), qty)
+                && try_fold_roll_result_repeat_into_count(def.effect.as_mut(), qty)
             {
-                // CR 706.4 + CR 701.7a + CR 122.6: one batched creation /
-                // placement for every matching die result (Clown Car, Attempted
-                // Murder). Not limited to single-clause abilities: a die-result
-                // iteration binds no per-iteration referent, and the folded batch
-                // still publishes every created token to `last_created_token_ids`.
+                // CR 706.4 + CR 705.2 + CR 701.7a + CR 122.6: one batched creation,
+                // placement, draw or damage for every matching result (Clown Car,
+                // Attempted Murder, Yusri). Not limited to single-clause abilities: a
+                // result iteration binds no per-iteration referent, and the folded
+                // batch still publishes every created token to
+                // `last_created_token_ids`.
             } else if (ir.clauses.len() == 1 || has_delayed_copy_cleanup)
                 && clause_ir.parsed.sub_ability.is_none()
                 && try_fold_token_repeat_into_count(def.effect.as_mut(), qty)
@@ -4442,10 +4521,32 @@ pub(crate) fn assemble_effect_chain_with_provenance(
         {
             def = def.target_constraint(constraint);
         }
-        if let Some(constraint) =
-            parse_total_target_constraint(clause_ir.source.fragment().unwrap_or_default())
-        {
-            def = def.target_constraint(constraint);
+        if !matches!(
+            &*def.effect,
+            Effect::CastCopyOfCard {
+                constraint: Some(_),
+                ..
+            }
+        ) {
+            if let Some(constraint) =
+                parse_total_target_constraint(clause_ir.source.fragment().unwrap_or_default())
+            {
+                def = def.target_constraint(constraint);
+            }
+        }
+        if let Some((categories, up_to_one_per_type)) = parse_distinct_card_types_target_constraint(
+            clause_ir.source.fragment().unwrap_or_default(),
+            def.effect.target_filter(),
+        ) {
+            let max_targets = categories.len();
+            def =
+                def.target_constraint(TargetSelectionConstraint::DistinctCardTypes { categories });
+            if up_to_one_per_type && max_targets > 0 {
+                // CR 115.1 + CR 601.2c: "up to one target [filter] of each card
+                // type" permits 0..=categories.len() targets, overriding the
+                // single-slot `0..=1` extracted from "up to one".
+                def = def.multi_target(MultiTargetSpec::fixed(0, max_targets));
+            }
         }
         // CR 601.2d: Propagate distribute flag.
         if let Some(ref unit) = clause_ir.parsed.distribute {
@@ -4900,6 +5001,26 @@ pub(crate) fn assemble_effect_chain_with_provenance(
                 {
                     for current in &mut current_defs {
                         rewrite_grant_parent_to_filter(&mut current.effect, &filter);
+                    }
+                }
+            }
+
+            // CR 400.7j + CR 608.2c: in "exile a card from your hand and put a counter on
+            // it", "it" is the card this effect just exiled. The pick was not a target
+            // (CR 115.10a), so read it from the chain's exiled set. This applies only to
+            // an unconditional continuation with a bare object-pronoun counter recipient.
+            if env
+                .resolve(&defs, AntecedentSelector::LastEmitted, None, OnMiss::Ignore)
+                .is_some_and(|index| is_resolution_exile_pick(&defs[index]))
+                && counter_recipient_is_object_pronoun(&source_text_lower)
+            {
+                for current in &mut current_defs {
+                    if current.sub_link == SubAbilityLink::ContinuationStep
+                        && current.condition.is_none()
+                    {
+                        if let Effect::PutCounter { target, .. } = &mut *current.effect {
+                            rewrite_filter_parent_to_exiled_tracked_set(target);
+                        }
                     }
                 }
             }

@@ -1252,6 +1252,13 @@ fn build_token_spec(
                 Vec::new(),
             )
         };
+    // CR 111.4: a token whose effect specifies no name (endure's Spirit) is named after its
+    // subtypes. As for every token here, the name leaves out the word "Token".
+    let display_name = if display_name.is_empty() {
+        format_display_name(&subtypes)
+    } else {
+        display_name
+    };
 
     TokenSpec {
         characteristics: TokenCharacteristics {
@@ -1278,39 +1285,62 @@ fn build_token_spec(
         source_id: ability.source_id,
         controller: ability.controller,
         attach_to,
+        copied_face: crate::game::token_presets::token_face(state, ability).cloned(),
     }
 }
 
-/// CR 702.6a + CR 111.4: Extract only unconditional intrinsic Equip activated
-/// abilities from token `static_abilities`. Equipment tokens such as
-/// Stoneforged Blade grant Equip via `GrantAbility(Attach SelfRef → creature)`.
-/// Conditional or non-equip `GrantAbility` statics remain layer-only.
-fn intrinsic_equip_abilities_from_token_statics(
-    static_abilities: &[crate::types::ability::StaticDefinition],
-) -> Vec<crate::types::ability::AbilityDefinition> {
-    use crate::types::ability::{ContinuousModification, Effect, TargetFilter};
-
-    static_abilities
-        .iter()
-        .filter(|static_def| {
-            static_def.condition.is_none()
-                && matches!(static_def.affected, None | Some(TargetFilter::SelfRef))
-        })
-        .flat_map(|static_def| {
-            static_def.modifications.iter().filter_map(|modification| {
-                let ContinuousModification::GrantAbility { definition } = modification else {
-                    return None;
-                };
-                match definition.effect.as_ref() {
-                    Effect::Attach {
-                        attachment: TargetFilter::SelfRef,
-                        ..
-                    } => Some(definition.as_ref().clone()),
-                    _ => None,
+/// CR 111.3 + CR 702.6a: Take the unconditional intrinsic Equip activated
+/// abilities out of a spec token's `static_abilities`. A token whose creating
+/// text gives it equip (Stoneforged Blade, Covert Sunglasses, Sturdy Shield)
+/// carries that equip as `GrantAbility(Attach SelfRef → creature)` on an
+/// unconditional `SelfRef` static. CR 111.3: the creating effect's text defines
+/// the token's characteristics, so the equip is one of the token's own
+/// abilities, installed once at creation.
+///
+/// Each selected `GrantAbility` is **removed** from its static and returned, in
+/// order. CR 113.2c: one printed ability is one instance; if the static kept
+/// the grant, layer 6 (CR 613.1f) would grant it again next to the installed
+/// copy, and the token would have two separately activatable equips. CR 707.2:
+/// the copiable values then carry the equip once, as an ability. A static left
+/// with no modifications is kept, inert, so a spec token always keeps its
+/// statics. Conditional or non-equip `GrantAbility` statics are not selected
+/// and stay layer-only; mirrors `materialize_catalog_token_payload`, which moves
+/// a catalog token's granted ability the same way.
+fn take_intrinsic_equip_abilities(
+    static_abilities: &mut [StaticDefinition],
+) -> Vec<AbilityDefinition> {
+    let mut taken = Vec::new();
+    for static_def in static_abilities.iter_mut().filter(|static_def| {
+        static_def.condition.is_none()
+            && matches!(static_def.affected, None | Some(TargetFilter::SelfRef))
+    }) {
+        for modification in std::mem::take(&mut static_def.modifications) {
+            match modification {
+                ContinuousModification::GrantAbility { definition }
+                    if is_intrinsic_equip_grant(&definition) =>
+                {
+                    taken.push(*definition);
                 }
-            })
-        })
-        .collect()
+                other => static_def.modifications.push(other),
+            }
+        }
+    }
+    taken
+}
+
+/// CR 702.6a + CR 111.3: whether `definition` is a self-attaching equip
+/// ability ("Attach this to target creature you control"), the shape
+/// `take_intrinsic_equip_abilities` moves out of a spec token's statics. Also
+/// read by `game::replay` to find objects whose old-format ability numbering
+/// differs, so the selection and that check cannot drift apart.
+pub(crate) fn is_intrinsic_equip_grant(definition: &AbilityDefinition) -> bool {
+    matches!(
+        definition.effect.as_ref(),
+        Effect::Attach {
+            attachment: TargetFilter::SelfRef,
+            ..
+        }
+    )
 }
 
 /// CR 111.3 + CR 702.5a: Extract the unconditional intrinsic `Enchant`
@@ -2004,8 +2034,12 @@ fn apply_create_token_batch(
 
     for index in 0..final_count {
         let ch = &spec.characteristics;
-        let token_image_ref =
-            crate::game::token_presets::find_exact_token_ref(state, spec.source_id, ch);
+        let token_image_ref = crate::game::token_presets::find_exact_token_ref(
+            state,
+            spec.source_id,
+            spec.copied_face.as_ref(),
+            ch,
+        );
         let obj_id = zones::create_object(
             state,
             CardId(0),
@@ -2641,21 +2675,22 @@ pub(crate) fn materialize_token_spec_body(
     // layers-reset (`base_*` → `*`) at the start of each layers pass
     // doesn't wipe them before layer 7 reads dynamic P/T grants.
     if !spec.static_abilities.is_empty() {
-        let static_abilities: Vec<_> = spec
+        let mut static_abilities: Vec<_> = spec
             .static_abilities
             .iter()
             .cloned()
             .map(normalized_token_static_definition)
             .collect();
+        // CR 111.3 + CR 113.2c + CR 702.6a: Only intrinsic Equip activated
+        // abilities (unconditional SelfRef `GrantAbility(Attach SelfRef → …)`)
+        // are moved out of the statics onto the token object, before the
+        // statics are installed, so layer 6 does not grant them a second
+        // time. Other grants stay in the static/layer path only.
+        let equip_abilities = take_intrinsic_equip_abilities(&mut static_abilities);
         Arc::make_mut(&mut object.base_static_definitions).extend(static_abilities.iter().cloned());
         for static_def in static_abilities {
             object.static_definitions.push(static_def);
         }
-        // CR 702.6a + CR 111.4: Only intrinsic Equip activated abilities
-        // (unconditional SelfRef `GrantAbility(Attach SelfRef → …)`)
-        // are copied onto the token object. Other grants stay in the
-        // static/layer path only.
-        let equip_abilities = intrinsic_equip_abilities_from_token_statics(&spec.static_abilities);
         if !equip_abilities.is_empty() {
             Arc::make_mut(&mut object.abilities).extend(equip_abilities.iter().cloned());
             Arc::make_mut(&mut object.base_abilities).extend(equip_abilities);
@@ -2794,18 +2829,31 @@ pub(crate) fn materialize_token_copy_body(
 /// `token_copy::fold_copy_exceptions_into_face` to a double-faced copy's stored
 /// face (CR 707.8a), so the grant has one authority.
 pub(crate) fn grant_copy_extra_keywords(object: &mut GameObject, keywords: &[Keyword]) {
-    for kw in keywords {
-        let already_live = object.keywords.contains(kw); // allow-raw-authority: structural live keyword insertion de-dupe, not an effective keyword query
-        if !already_live {
-            object.keywords.push(kw.clone());
-        }
-        if !object.base_keywords.contains(kw) {
-            object.base_keywords.push(kw.clone());
+    for keyword in keywords {
+        add_copy_exception_keyword(object, keyword);
+    }
+}
+
+/// CR 707.9a: one keyword a copy exception adds, live and base, with what
+/// printing that keyword would bring: Changeling's characteristic-defining ability
+/// (CR 702.73a + CR 604.3a; Dominion Infiltration) and equip's activated ability
+/// (CR 702.6a). The single authority for stamping such a keyword onto a copy
+/// object. A keyword the copied values already had keeps the ability they had.
+pub(crate) fn add_copy_exception_keyword(object: &mut GameObject, keyword: &Keyword) {
+    // allow-raw-authority: structural live keyword insertion de-dupe, not an effective keyword query
+    if !object.keywords.contains(keyword) {
+        object.keywords.push(keyword.clone());
+    }
+    if !object.base_keywords.contains(keyword) {
+        object.base_keywords.push(keyword.clone());
+        for abilities in [&mut object.abilities, &mut object.base_abilities] {
+            crate::database::synthesis::install_copy_exception_equip_ability(
+                keyword,
+                &object.mana_cost,
+                abilities,
+            );
         }
     }
-    // CR 702.73a + CR 604.3a: Changeling acquired through a copy effect is the
-    // characteristic-defining ability (Dominion Infiltration's "a copy of that
-    // creature, except it has changeling").
     ensure_changeling_cda(object);
 }
 
@@ -4974,6 +5022,7 @@ pub(crate) fn copy_probe_spec_for(
         attach_to: TokenHostRequest::NotRequested,
         blocking_attacker: None,
         blocking_attacker_incarnation: None,
+        copied_face: None,
         blocking_choice: Default::default(),
     }
 }
@@ -6622,7 +6671,12 @@ pub(crate) fn token_spec_copiable_values(state: &GameState, spec: &TokenSpec) ->
         ch.display_name.clone(),
         Zone::Battlefield,
     );
-    let image_ref = crate::game::token_presets::find_exact_token_ref(state, spec.source_id, ch);
+    let image_ref = crate::game::token_presets::find_exact_token_ref(
+        state,
+        spec.source_id,
+        spec.copied_face.as_ref(),
+        ch,
+    );
     materialize_token_spec_body(&mut object, spec, image_ref, state.turn_number, 0, false);
     inject_resolved_token_abilities_into(&mut object);
     crate::game::printed_cards::intrinsic_copiable_values(&object)
@@ -7252,6 +7306,7 @@ mod tests {
             source_id: source,
             controller: PlayerId(0),
             attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+            copied_face: None,
         };
         let event = ProposedEvent::CreateToken {
             redirected_to: None,
@@ -9326,6 +9381,7 @@ mod tests {
             source_id: ObjectId(3),
             controller: PlayerId(0),
             attach_to: TokenHostRequest::NotRequested,
+            copied_face: None,
         };
         let mut object = GameObject::new(
             ObjectId(7),
@@ -9737,6 +9793,7 @@ mod tests {
             source_id: source,
             controller: PlayerId(0),
             attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+            copied_face: None,
         };
         let event = ProposedEvent::CreateToken {
             redirected_to: None,
@@ -9947,6 +10004,7 @@ mod tests {
             source_id: source,
             controller: PlayerId(0),
             attach_to: TokenHostRequest::NotRequested,
+            copied_face: None,
         };
         let event = ProposedEvent::CreateToken {
             redirected_to: None,
@@ -10033,6 +10091,7 @@ mod tests {
             source_id: source,
             controller: PlayerId(0),
             attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+            copied_face: None,
         };
         let event = ProposedEvent::CreateToken {
             redirected_to: None,
@@ -10109,6 +10168,7 @@ mod tests {
             source_id: source,
             controller: PlayerId(0),
             attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+            copied_face: None,
         };
         let event = ProposedEvent::CreateToken {
             redirected_to: None,
@@ -10194,6 +10254,7 @@ mod tests {
             source_id: source,
             controller: PlayerId(0),
             attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+            copied_face: None,
         };
         let event = ProposedEvent::CreateToken {
             redirected_to: None,
@@ -10398,6 +10459,7 @@ mod tests {
             source_id: source,
             controller: PlayerId(0),
             attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+            copied_face: None,
         };
         let event = ProposedEvent::CreateToken {
             redirected_to: None,
@@ -10966,6 +11028,7 @@ mod tests {
             source_id: ObjectId(100),
             controller: PlayerId(0),
             attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+            copied_face: None,
         };
 
         let event = ProposedEvent::CreateToken {
@@ -11085,6 +11148,7 @@ mod tests {
             source_id: ObjectId(100),
             controller: PlayerId(0),
             attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+            copied_face: None,
         };
 
         let event = ProposedEvent::CreateToken {
@@ -11114,6 +11178,36 @@ mod tests {
                 .iter()
                 .any(|a| matches!(*a.effect, Effect::Attach { .. })),
             "intrinsic equip must mirror onto base_abilities"
+        );
+        // CR 113.2c + CR 613.1f: the equip is moved out of the static, not
+        // copied, so layer 6 does not grant it a second time. The emptied
+        // static is kept, inert.
+        let grants_ability = |statics: &[StaticDefinition]| {
+            statics.iter().any(|static_def| {
+                static_def
+                    .modifications
+                    .iter()
+                    .any(|m| matches!(m, ContinuousModification::GrantAbility { .. }))
+            })
+        };
+        assert_eq!(obj.base_static_definitions.len(), 1, "the static is kept");
+        assert!(
+            obj.base_static_definitions[0].modifications.is_empty(),
+            "the equip-only static is left with no modifications"
+        );
+        assert!(!grants_ability(obj.base_static_definitions.as_slice()));
+        assert!(!grants_ability(obj.static_definitions.as_slice()));
+
+        state.layers_dirty.mark_full();
+        crate::game::layers::evaluate_layers(&mut state);
+        let obj = &state.objects[&id];
+        assert_eq!(
+            obj.abilities
+                .iter()
+                .filter(|a| matches!(*a.effect, Effect::Attach { .. }))
+                .count(),
+            1,
+            "CR 113.2c: the token's one printed equip is one instance after layers"
         );
     }
 
@@ -11148,6 +11242,7 @@ mod tests {
             source_id: ObjectId(100),
             controller: PlayerId(0),
             attach_to: host,
+            copied_face: None,
         };
         ProposedEvent::CreateToken {
             redirected_to: None,
@@ -11305,6 +11400,7 @@ mod tests {
             source_id: ObjectId(101),
             controller: PlayerId(0),
             attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+            copied_face: None,
         };
 
         let event = ProposedEvent::CreateToken {
@@ -11387,6 +11483,7 @@ mod tests {
             source_id: ObjectId(102),
             controller: PlayerId(0),
             attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+            copied_face: None,
         };
 
         let event = ProposedEvent::CreateToken {
@@ -11448,6 +11545,7 @@ mod tests {
             source_id: ObjectId(100),
             controller: PlayerId(0),
             attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+            copied_face: None,
         };
 
         let event = ProposedEvent::CreateToken {

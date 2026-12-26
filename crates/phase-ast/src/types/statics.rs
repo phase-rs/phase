@@ -1568,16 +1568,15 @@ pub enum StaticMode {
     },
     CastWithFlash,
     /// CR 701.38d: While voting, the controller of this permanent may vote an
-    /// additional time. Each active source grants +1 to the controller's
-    /// `Player::extra_votes_per_session` snapshot taken at vote-session start
-    /// (Tivit, Seller of Secrets — "While voting, you may vote an additional
-    /// time.").
+    /// additional time. Each active source grants +1 to the votes its controller
+    /// still has to cast (Tivit, Seller of Secrets — "While voting, you may vote
+    /// an additional time.").
     ///
     /// The vote-effect resolver scans the battlefield for permanents with this
-    /// static at session start (CR 701.38d: extra votes happen at the same
-    /// time the player would otherwise have voted). It does *not* feed into
-    /// layer 7 — there is no continuous P/T or keyword grant; the static is a
-    /// pure "session-start +1 votes" signal.
+    /// static when the vote opens and again when a player leaves the game during
+    /// it (CR 701.38d: extra votes happen at the same time the player would
+    /// otherwise have voted). It does *not* feed into layer 7 — there is no
+    /// continuous P/T or keyword grant.
     GrantsExtraVote,
     /// CR 701.55c: A replacement effect causes an opponent who would face a
     /// villainous choice to face that choice some number of additional times

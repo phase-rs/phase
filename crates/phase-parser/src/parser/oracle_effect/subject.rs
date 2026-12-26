@@ -14,16 +14,20 @@ use super::animation::{
 };
 use super::imperative;
 use super::lower::BOUNDED_TARGET_CARDINALITIES;
-use super::{rebind_object_scope_amount, resolve_it_pronoun, ParseContext, SourceRefRebind};
+use super::{
+    positive_parent_quality, rebind_object_scope_amount, resolve_it_pronoun, ParseContext,
+    SourceRefRebind,
+};
 use crate::parser::oracle_ir::ast::*;
 use crate::parser::oracle_ir::context::{DamageRecipientBinding, DeclaredSlotRegistry};
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
-    AbilityDefinition, AbilityKind, ChooseOneOfKind, ChosenSubtypeKind, ColorChangeMode,
-    ContinuousEffectOnset, ContinuousModification, ControllerRef, CopyRecipient, DamageSource,
-    Duration, EachDamageRecipient, Effect, EffectScope, FilterProp, MultiTargetSpec, ObjectScope,
-    PlayerFilter, PlayerRelation, PlayerScope, PtValue, QuantityExpr, StaticCondition,
-    StaticDefinition, TargetFilter, ThisWayCause, TypeFilter, TypedFilter,
+    filter_references_target_player, AbilityDefinition, AbilityKind, ChooseOneOfKind,
+    ChosenSubtypeKind, ColorChangeMode, ContinuousEffectOnset, ContinuousModification,
+    ControllerRef, CopyRecipient, DamageSource, Duration, EachDamageRecipient, Effect, EffectScope,
+    FilterProp, MultiTargetSpec, ObjectScope, PlayerFilter, PlayerRelation, PlayerScope, PtValue,
+    QuantityExpr, SharedQuality, StaticCondition, StaticDefinition, TargetFilter, ThisWayCause,
+    TypeFilter, TypedFilter,
 };
 use crate::types::game_state_kinds::DayNight;
 use crate::types::identifiers::TrackedSetId;
@@ -41,7 +45,7 @@ use super::super::oracle_nom::primitives as nom_primitives;
 use super::super::oracle_nom::quantity as nom_quantity;
 use super::super::oracle_nom::target::{
     parse_declared_target_prefix, parse_event_context_ref, parse_object_exclusion_list,
-    parse_supertype_word, ObjectExclusion,
+    parse_supertype_word, parse_type_filter_word, ObjectExclusion,
 };
 use super::super::oracle_quantity;
 use super::super::oracle_static::{
@@ -53,9 +57,9 @@ use super::super::oracle_static::{
     parse_targeting_bypass_tail, peel_compound_all_quantified_conjuncts,
 };
 use super::super::oracle_target::{
-    bare_pronoun_names_ability_source, parse_block_filter_phrase, parse_target,
-    parse_target_with_ctx, parse_target_with_syntax, parse_type_phrase_folding,
-    parse_type_phrase_folding_with_ctx, BlockFilterPhrase, TargetSyntax,
+    bare_pronoun_names_ability_source, exclude_parent_target_from_others,
+    parse_block_filter_phrase, parse_target, parse_target_with_ctx, parse_target_with_syntax,
+    parse_type_phrase_folding, parse_type_phrase_folding_with_ctx, BlockFilterPhrase, TargetSyntax,
 };
 use super::super::oracle_util::{
     merge_or_filters, parse_number, TextPair, SELF_REF_PARSE_ONLY_PHRASES, SELF_REF_TYPE_PHRASES,
@@ -359,11 +363,9 @@ pub(super) fn try_parse_subject_predicate_ast(
         ));
     }
 
-    // CR 611.2 + CR 201.2a: "target <T> and all other <T>s with the same name as
-    // that <T> get -N/-M" (Bile Blight, Echoing Decay/Courage). Must run before
-    // the generic continuous clause, which resolves only the first conjunct and
-    // drops the same-name mass debuff (issue #4727).
-    if let Some(clause) = try_parse_target_and_same_name_pump_clause(text, ctx) {
+    // CR 608.2c: keep both subjects of a shared P/T change before the generic
+    // continuous clause takes only the first conjunct (issue #4727).
+    if let Some(clause) = try_parse_target_and_relative_pump_clause(text, ctx) {
         return Some(clause);
     }
 
@@ -2149,18 +2151,11 @@ pub(super) fn try_parse_source_and_target_phase_out(
     Some(clause)
 }
 
-/// CR 611.2 + CR 201.2a + CR 115.1: "target &lt;T&gt; and all other &lt;T&gt;s with the same
-/// name as that &lt;T&gt; get -N/-M [until end of turn]" (Bile Blight, Echoing Decay,
-/// Echoing Courage's +2/+2). A compound subject sharing one pump predicate: the
-/// announced creature is a single `Pump` and the same-name others are a mass
-/// `PumpAll`. CR 611.2a — each object receives the continuous P/T change exactly
-/// once, so the `PumpAll` must EXCLUDE the announced target (which the primary
-/// `Pump` already covers); the `Not{ParentTarget}` conjunct is concretized
-/// against the inherited target at resolution (`pump::resolve_all`), mirroring
-/// Maelstrom Pulse's `Destroy`+`DestroyAll`. Runs before the generic continuous
-/// clause, which resolves only the first conjunct and silently drops the mass
-/// debuff (issue #4727).
-fn try_parse_target_and_same_name_pump_clause(
+/// CR 115.1a + CR 115.10a + CR 608.2c: only the first conjunct declares a
+/// target. Apply the same P/T change to the other creatures sharing its name
+/// (Bile Blight, Echoing Decay, Echoing Courage) or a color (Wojek Siren).
+/// The mass filter must exclude the creature already covered by `Pump`.
+fn try_parse_target_and_relative_pump_clause(
     text: &str,
     ctx: &mut ParseContext,
 ) -> Option<ClauseAst> {
@@ -2183,7 +2178,7 @@ fn try_parse_target_and_same_name_pump_clause(
     let (power, toughness, duration) =
         super::lower::parse_pump_clause_with_context(predicate, ctx)?;
 
-    // The subject must be a two-part conjunction "&lt;target&gt; and &lt;same-name mass&gt;".
+    // Split the announced target from the population described relative to it.
     let subject_lower = subject.to_lowercase();
     let subject_pair = TextPair::new(subject, &subject_lower);
     let (primary_tp, secondary_tp) = subject_pair.split_around(" and ")?;
@@ -2195,33 +2190,71 @@ fn try_parse_target_and_same_name_pump_clause(
         ctx,
         AnaphorConsumer::AffectedObject,
     )?;
-    primary.target.as_ref()?;
+    let target = primary.target.as_ref()?;
 
-    // Secondary conjunct must be the same-name mass ("all other creatures with
-    // the same name as that creature") — a class filter, not a target slot. The
-    // `SameNameAsParentTarget` gate is the load-bearing discriminator: a plain
-    // "target creature and each creature you control get +1/+1" secondary lacks
-    // it and returns `None`, leaving the generic path untouched.
-    let (secondary_filter, rest) = parse_target_with_ctx(
-        secondary_tp.original.trim(),
-        &mut ctx.clone_player_antecedents(),
-    );
-    if !rest.trim().is_empty() || !filter_carries_same_name_as_parent_target(&secondary_filter) {
+    // CR 608.2c: "it" names the first conjunct only within this descriptor.
+    let (mut secondary_filter, rest, syntax) = ctx
+        .clone_player_antecedents()
+        .with_object_pronoun_ref(TargetFilter::ParentTarget, |ctx| {
+            parse_target_with_syntax(secondary_tp.original.trim(), ctx)
+        });
+    if !rest.trim().is_empty() {
         return None;
     }
 
-    // Primary: single-target Pump on the announced creature.
-    let primary_effect = build_pump_effect(&primary, power.clone(), toughness.clone());
-
-    // Mass: PumpAll over the same-name others, EXCLUDING the announced target.
-    let mass_target = TargetFilter::And {
-        filters: vec![
-            secondary_filter,
-            TargetFilter::Not {
-                filter: Box::new(TargetFilter::ParentTarget),
-            },
-        ],
+    let mass_target = if filter_carries_same_name_as_parent_target(&secondary_filter) {
+        // CR 201.2a + CR 608.2c: keep the same-name predicate and exclude the target.
+        TargetFilter::And {
+            filters: vec![
+                secondary_filter,
+                TargetFilter::Not {
+                    filter: Box::new(TargetFilter::ParentTarget),
+                },
+            ],
+        }
+    } else {
+        // CR 115.1a + CR 115.10a: one required creature target, followed by
+        // "each other creature", never another declared target.
+        parse_declared_target_prefix
+            .parse(primary_tp.lower.trim())
+            .ok()?;
+        let TargetFilter::Typed(head) = target else {
+            return None;
+        };
+        if primary.is_optional
+            || primary.inherits_parent
+            || primary.multi_target.is_some()
+            || !head.type_filters.contains(&TypeFilter::Creature)
+            || syntax != TargetSyntax::Descriptor
+        {
+            return None;
+        }
+        let (_, TypeFilter::Creature) = preceded(tag("each other "), parse_type_filter_word)
+            .parse(secondary_tp.lower.trim())
+            .ok()?
+        else {
+            return None;
+        };
+        let TargetFilter::Typed(typed) = &secondary_filter else {
+            return None;
+        };
+        // CR 109.2 + CR 608.2c: use the population's own creature constraints;
+        // both "other" and the positive color comparison refer to the target.
+        if !typed.type_filters.contains(&TypeFilter::Creature)
+            || !typed.properties.contains(&FilterProp::Another)
+            || !typed
+                .properties
+                .iter()
+                .filter_map(positive_parent_quality)
+                .any(|quality| quality == &SharedQuality::Color)
+        {
+            return None;
+        }
+        exclude_parent_target_from_others(&mut secondary_filter);
+        secondary_filter
     };
+
+    let primary_effect = build_pump_effect(&primary, power.clone(), toughness.clone());
     let mass_clause = ParsedEffectClause {
         history: Vec::new(),
         damage_source_subject: None,
@@ -4059,7 +4092,18 @@ fn parse_subject_application_for(
         {
             return None;
         }
+        // CR 608.2c: "each creature you control other than the chosen creature"
+        // (Loki, Lord of Misrule) leaves out the object the chain already chose.
+        let excludes_chosen = ctx.chain_declared_object_target.is_some()
+            && parse_other_than_the_chosen_object(&rest.to_lowercase()).is_ok();
         let mut filter = merge_partial_type_phrase_filter(filter, rest);
+        if excludes_chosen {
+            if let TargetFilter::Typed(typed) = &mut filter {
+                typed.properties.push(FilterProp::DistinctFrom {
+                    reference: Box::new(TargetFilter::ParentTarget),
+                });
+            }
+        }
         // CR 608.2c: an instant or sorcery is never a member of a population of
         // permanents, so its "each other <X>" excludes the object the chain
         // already targeted, not the spell ("Target creature you control gets
@@ -5699,8 +5743,8 @@ fn resolve_they_pronoun(ctx: &mut ParseContext, consumer: AnaphorConsumer) -> Ta
 /// declines every form the existing single-referent `parse_other_than_exclusion`
 /// path already consumes (P1–P7: "other than ~", "other than enchanted
 /// creature") and the target/all/each bases with their own grammar (Loki's
-/// "each creature you control other than the chosen creature" keeps its
-/// existing path), because the list `all_consuming` parse refuses any item that
+/// "each creature you control other than the chosen creature" is read by the
+/// "all "/"each " arm, [`parse_other_than_the_chosen_object`]), because the list `all_consuming` parse refuses any item that
 /// is not a self-reference or a chosen-object reader.
 fn try_parse_exclusion_list_subject(
     lower: &str,
@@ -5942,6 +5986,19 @@ fn copy_recipient_for_application(
 /// recipient would again shift the copy source onto a slot that does not exist.
 fn copy_source_claims_a_declared_slot(copy_source: &TargetFilter) -> bool {
     !matches!(copy_source, TargetFilter::Any) && !copy_source.is_context_ref()
+}
+
+/// CR 608.2c: the whole suffix "other than the chosen <object>", which names the
+/// object an earlier instruction of the chain chose.
+fn parse_other_than_the_chosen_object(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        all_consuming((
+            tag("other than the chosen "),
+            alt((tag("creature"), tag("permanent"), tag("token"))),
+        )),
+    )
+    .parse(input)
 }
 
 fn merge_partial_type_phrase_filter(filter: TargetFilter, remainder: &str) -> TargetFilter {
@@ -8621,10 +8678,19 @@ fn build_restriction_clause(
     // the transient continuous effect system can enforce it.
     let has_next_untap = normalized.to_lowercase().contains("next untap step")
         || predicate.to_lowercase().contains("next untap step");
+    let affected = static_affected_for_application(&application);
     let duration = if has_next_untap && modes.iter().any(|m| matches!(m, StaticMode::CantUntap)) {
+        // CR 502.3 + CR 611.2a: over a population the declared player controls
+        // ("creatures and lands target opponent controls"), "their" / "that
+        // player's" names that player, so the untap step is theirs.
+        let player = if filter_references_target_player(&affected) {
+            PlayerScope::Target
+        } else {
+            PlayerScope::Controller
+        };
         Some(Duration::UntilNextStepOf {
             step: Phase::Untap,
-            player: PlayerScope::Controller,
+            player,
         })
     } else {
         duration
@@ -8653,7 +8719,6 @@ fn build_restriction_clause(
             return None;
         }
     }
-    let affected = static_affected_for_application(&application);
     // CR 119.7 + CR 119.8 + CR 104.2b + CR 104.3b + CR 305.1: Player-scoped
     // life, game-state, and land-play restriction modes (Everybody Lives!:
     // "Players can't lose life this turn and players can't lose the game or
@@ -13236,6 +13301,65 @@ mod tests {
             definition.condition,
             Some(StaticCondition::UnlessPay { .. })
         ));
+    }
+
+    /// CR 502.3 + CR 611.2a: whose next untap step ends the restriction. A
+    /// population the declared player controls names that player; every other
+    /// subject keeps the controller-relative deadline.
+    #[test]
+    fn next_untap_step_duration_names_the_player_whose_permanents_are_held() {
+        for (text, player) in [
+            // Exhaustion
+            (
+                "Creatures and lands target opponent controls don't untap during their next untap step.",
+                PlayerScope::Target,
+            ),
+            // Mana Vapors
+            (
+                "Lands target player controls don't untap during their next untap step.",
+                PlayerScope::Target,
+            ),
+            // Misstep
+            (
+                "Creatures target player controls don't untap during that player's next untap step.",
+                PlayerScope::Target,
+            ),
+            // Icebreaker Kraken
+            (
+                "artifacts and creatures target opponent controls don't untap during that player's next untap step.",
+                PlayerScope::Target,
+            ),
+            // Bontu's Last Reckoning
+            (
+                "Lands you control don't untap during your next untap step.",
+                PlayerScope::Controller,
+            ),
+            // Chandra's Revolution
+            (
+                "That land doesn't untap during its controller's next untap step.",
+                PlayerScope::Controller,
+            ),
+        ] {
+            let clause =
+                try_parse_subject_restriction_clause(text, &mut ParseContext::default())
+                    .unwrap_or_else(|| panic!("should parse: {text}"));
+            let expected = Some(Duration::UntilNextStepOf {
+                step: Phase::Untap,
+                player,
+            });
+            assert_eq!(clause.duration, expected, "{text}");
+            let Effect::GenericEffect {
+                static_abilities,
+                duration,
+                ..
+            } = clause.effect
+            else {
+                panic!("expected GenericEffect for {text}, got {:?}", clause.effect);
+            };
+            assert_eq!(duration, expected, "{text}");
+            assert_eq!(static_abilities.len(), 1, "{text}");
+            assert_eq!(static_abilities[0].mode, StaticMode::CantUntap, "{text}");
+        }
     }
 
     #[test]

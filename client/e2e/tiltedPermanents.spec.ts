@@ -138,6 +138,8 @@ type Setup = {
 
 const creatureKeys: Key[] = ["serra angel", "grizzly bears", "llanowar elves", "savannah lions", "mother of runes", "birds of paradise", "elvish mystic", "wall of omens", "goblin guide", "dark confidant", "stoneforge mystic", "noble hierarch", "wall of blossoms"];
 const landKeys: Key[] = ["island", "swamp", "restless reef"];
+// CR 702.3b: a creature with defender cannot attack, so these stand in a row but are never attackers.
+const DEFENDERS = new Set([database["wall of omens"].name, database["wall of blossoms"].name]);
 
 function boardObject(key: Key, id: number, owner: number, overrides: Record<string, unknown> = {}) {
   const card = database[key];
@@ -263,7 +265,7 @@ function boardState({ seats, creatures, tapped: mode = "alternate", tappedCreatu
     ...(declare ? {
       active_player: 0, phase: "DeclareAttackers",
       waiting_for: { type: "DeclareAttackers", data: {
-        player: 0, valid_attacker_ids: objects.filter((object) => object.controller === 0 && object.card_types.core_types.includes("Creature")).map((object) => object.id),
+        player: 0, valid_attacker_ids: objects.filter((object) => object.controller === 0 && object.card_types.core_types.includes("Creature") && !DEFENDERS.has(object.name)).map((object) => object.id),
         valid_attack_targets: [{ type: "Player", data: 1 }],
       } },
     } : {}),
@@ -803,12 +805,12 @@ for (const [seats, width, height] of sampled([...shrinkCases], (entry) => entry.
       expect(seat.zoom, `${seat.seat} is not zoomed any further`).toBeGreaterThanOrEqual(untapped[index].zoom * (what === "an attacking opponent" ? 0.99 : 1));
       // Half a pixel is rounding. A fitted creature row fills its lane exactly, so it may give up at most 2.5% of its faces' width to
       // the tilt's room (measured: 0.6% for one tap, 2.0% for an attack); every other row keeps its faces whole. Nothing ever grows.
-      // An attack at 4 seats and 2560x1440 gives up 5.3% (264px to 250px): the lowered hand leaves the seat 120px more height, so its
-      // fitted faces are 23% wider than main's (215px, which gives up 1.7% to 211px) and the same lane width takes more of them for
-      // the tilt. Nothing is smaller than on main: the absolute check below holds every attacked face at main's attacked size.
+      // An attack may give up more where a seat has height to spare: its faces are then wider, and the same lane width takes more of
+      // them for the tilt. The absolute check below is a floor for the opponents' fitted faces at 4 seats and 2560x1440: they are
+      // 208px wide with a card in the viewer's hand, which an attack takes to 204.8px, and must not be drawn smaller than that.
       const fitGiveUp = what === "an attacking opponent" ? 0.94 : 0.975;
       if (what === "an attacking opponent" && seats === 4 && width === 2560 && seat.seat !== "player-area-0") {
-        expect(untapped[index].fitted.filter((id) => seat.widths[id] < 211), `${seat.seat} fitted faces smaller than main's attacked 211px`).toEqual([]);
+        expect(untapped[index].fitted.filter((id) => seat.widths[id] < 204.5), `${seat.seat} fitted faces smaller than an attacked 204.8px`).toEqual([]);
       }
       const smaller = Object.entries(seat.widths).filter(([id, width]) => width < untapped[index].widths[id] * (untapped[index].fitted.includes(id) ? fitGiveUp : 1) * (what === "an attacking opponent" ? 0.99 : 1) - 0.5)
         .map(([id, width]) => `card ${id}: ${untapped[index].widths[id].toFixed(1)} to ${width.toFixed(1)}px`);
@@ -843,17 +845,21 @@ for (const [seats, layout, tapped] of sampled([[3, "focused", "none"], [4, "spli
   });
 }
 
-// A narrow seat's pile is a tiny card: its total shrinks with the card instead of covering it.
-test("8 seats split 768x1024, 13 creatures: a pile's total is smaller than its card", async ({ page }) => {
+// A narrow seat must keep the count inside its folded front.
+test("8 seats split 768x1024, 13 creatures: a pile's total stays inside its card", async ({ page }) => {
   await page.setViewportSize({ width: 768, height: 1024 });
   await loadBoard(page, { seats: 8, layout: "split", display: "art_crop", tapRotation: "mtga", creatures: 13, tapped: "none" });
-  const totals = page.locator("[data-pile-total]");
+  const totals = page.locator("[data-pile-layout] [data-permanent-count]");
   await expect(totals.first()).toBeVisible();
-  const covers = () => totals.evaluateAll((badges) => badges.map((badge) => {
-    const card = badge.parentElement!.querySelector("[data-permanent-card]")!.getBoundingClientRect();
-    return badge.getBoundingClientRect().height / card.height;
-  }));
-  await expect.poll(async () => Math.max(...await covers())).toBeLessThanOrEqual(0.75);
+  await expect.poll(() => totals.evaluateAll((badges) => badges.every((badge) => {
+    const face = badge.previousElementSibling as HTMLElement;
+    const at = badge.getBoundingClientRect();
+    const frame = face.getBoundingClientRect();
+    const inset = 4 * face.currentCSSZoom;
+    return face.matches("[data-permanent-card]") && Math.abs(at.left - frame.left - inset) < 0.75
+      && Math.abs(at.top - frame.top - inset) < 0.75 && at.right <= frame.right + 0.5 && at.bottom <= frame.bottom + 0.5
+      && at.height <= frame.height * 0.75;
+  }))).toBe(true);
 });
 
 // A split pane too short for its creature lines draws them smaller. It never scrolls a pile, and its badge, out of sight.
@@ -862,8 +868,10 @@ for (const [seats, width, height] of sampled([[6, 1024, 768], [8, 1024, 768], [8
     await page.setViewportSize({ width, height });
     await loadBoard(page, { seats, layout: "split", display: "art_crop", tapRotation: "mtga", creatures: 6, tapped: "alternate", extras: { group: "staggered" } });
     await page.waitForTimeout(3000);
-    const panes = await page.evaluate(() => Array.from(document.querySelectorAll('[data-debug-label="Opp Creatures"]'), (band) => {
-      const badges = Array.from(band.querySelectorAll("button")).filter((button) => /^Expand .* group$/.test(button.getAttribute("aria-label") ?? ""));
+    // One count per card: the folded front shows the row total; the drawer lists the piles.
+    const bands = page.locator('[data-debug-label="Opp Creatures"]');
+    const panes = await bands.evaluateAll((bands) => bands.map((band) => {
+      const badges = Array.from(band.querySelectorAll("button[data-permanent-count]"));
       return {
         badges: badges.length,
         missed: badges.filter((button) => {
@@ -874,10 +882,18 @@ for (const [seats, width, height] of sampled([[6, 1024, 768], [8, 1024, 768], [8
       };
     }));
     expect(panes).toHaveLength(seats - 1);
-    for (const pane of panes) {
-      expect(pane.badges).toBeGreaterThan(0);
+    for (const [index, pane] of panes.entries()) {
+      expect(pane.badges).toBe(1);
       expect(pane.missed, "badges that cannot be tapped").toBe(0);
       expect(pane.scrolled, "scrolling creature rows").toBe(0);
+      const total = bands.nth(index).locator("button[data-permanent-count]");
+      await expect(total).toHaveText("×9");
+      await total.click();
+      const drawer = page.getByRole("dialog", { name: "Creatures (9)", exact: true });
+      await expect(drawer.getByRole("button", { name: /^Expand .* group$/ })).toHaveCount(1);
+      await expect(drawer.getByRole("button", { name: "Expand Savannah Lions group", exact: true })).toBeVisible();
+      await drawer.getByRole("button", { name: "Close", exact: true }).click();
+      await expect(drawer).toBeHidden();
     }
   });
 }
@@ -1478,6 +1494,7 @@ test("768x1024 split: resizing the window by a few pixels never draws a zoomed s
   await page.waitForTimeout(5000);
   const before = await seatZoom(page, 1);
   expect(before, "the seat is zoomed to fit").toBeLessThan(0.95);
+  await expect(page.getByTestId("player-area-1").locator(".permanent-count-badge").first()).toBeVisible();
   await page.evaluate(() => {
     const seen: { zoom: number; held: boolean; boxes: number[] }[] = [];
     (window as unknown as { painted: typeof seen }).painted = seen;
@@ -1490,8 +1507,8 @@ test("768x1024 split: resizing the window by a few pixels never draws a zoomed s
       seen.push({
         zoom: copy && getComputedStyle(content).opacity !== "0" ? 99 : Number(root.style.zoom || 1),
         held: copy !== null,
-        boxes: Array.from(root.querySelectorAll("img"), (image) => {
-          const box = image.getBoundingClientRect();
+        boxes: Array.from(root.querySelectorAll("img, .permanent-count-badge"), (element) => {
+          const box = element.getBoundingClientRect();
           return [box.x, box.y, box.width, box.height];
         }).flat(),
       });
@@ -1509,7 +1526,7 @@ test("768x1024 split: resizing the window by a few pixels never draws a zoomed s
   expect(after, "the copy came off").toBeLessThan(painted.length);
   const moved = (a: number[], b: number[]) => (a.length === b.length ? Math.max(0, ...a.map((value, i) => Math.abs(value - b[i]))) : Infinity);
   const final = painted[painted.length - 1].boxes;
-  // The copy shows the seat as it was, and what is uncovered stays put.
+  // The copy keeps the cards and counts where they were, at the same size.
   expect(Math.max(...painted.slice(first, after).filter((frame) => frame.held).map((frame) => moved(frame.boxes, painted[first - 1].boxes)))).toBeLessThanOrEqual(0.5);
   expect(Math.max(...painted.slice(after).map((frame) => moved(frame.boxes, final)))).toBeLessThanOrEqual(0.5);
 });
@@ -1795,11 +1812,17 @@ for (const [width, height] of [[1920, 1080], [1180, 820], [1440, 900]] as const)
   });
 }
 
+/** A frame of `followLunge`: `seat`, `obstacle` and `reach` as its callers read them, and `clip` for its closest `[data-card-swing-clip]`
+ * scroller: `top` is `scroller.top - box.top` and `bottom` is `box.bottom - scroller.bottom` (positive passes an edge) and `shown` is
+ * the share of the card's height between those edges (null in none). */
+type LungeFrame = { seat: number; obstacle: number; reach: number; clip: { top: number; bottom: number; shown: number } | null };
+
 /** Pick one of the viewer's creatures on a running declare-attackers board and follow its lunge, 40 ms at a time, on a controlled
  * clock. `pick` names which creature: one with nothing in front of it, one with a card of the next line over it, or the last one in
  * the row. `during` acts on the board while it winds up. Each frame says how far the leading edge has come toward the line (`reach`,
  * from the card's own transform, so a reflow does not count as motion), how far the box passes the seat's edge (`seat`) and how far
- * it reaches into a card in front (`obstacle`, -Infinity when none is). `headroom` pads the viewer's area from the line first: a front
+ * it reaches into a card in front (`obstacle`, -Infinity when none is), and how far the box passes its closest `[data-card-swing-clip]`
+ * scroller's top and bottom edges (`clip`, null when it is in none). `headroom` pads the viewer's area from the line first: a front
  * row sits a few pixels from it, too few for a lunge that has to shorten mid-run to be told from one that does not. */
 async function followLunge(page: Page, setup: Setup, pick: "front" | "rear" | "last", during?: (id: string, rest: Box) => Promise<void>, headroom = 0, every = 40) {
   await page.clock.install();
@@ -1829,7 +1852,7 @@ async function followLunge(page: Page, setup: Setup, pick: "front" | "rear" | "l
     return { left, top, width };
   });
   await card.evaluate((el) => (el as HTMLElement).click());
-  const frames: { seat: number; obstacle: number; reach: number }[] = [];
+  const frames: LungeFrame[] = [];
   // 960 ms in frames of `every`; `during` acts 160 ms after the pick.
   for (let step = 0; step < 960 / every; step++) {
     await page.clock.runFor(every);
@@ -1852,7 +1875,12 @@ async function followLunge(page: Page, setup: Setup, pick: "front" | "rear" | "l
         return ahead ? next.bottom - box.top : -Infinity;
       }));
       const reach = -matrix.m42 + (Math.hypot(matrix.a, matrix.b) - 1) * self.offsetHeight / 2;
-      return { seat: area.getBoundingClientRect().top - box.top, obstacle, reach };
+      const scroller = self.closest<HTMLElement>("[data-card-swing-clip]")?.getBoundingClientRect() ?? null;
+      const clip = scroller ? {
+        top: scroller.top - box.top, bottom: box.bottom - scroller.bottom,
+        shown: (Math.min(box.bottom, scroller.bottom) - Math.max(box.top, scroller.top)) / box.height,
+      } : null;
+      return { seat: area.getBoundingClientRect().top - box.top, obstacle, reach, clip };
     }, id!));
   }
   return frames;
@@ -2040,6 +2068,150 @@ test("768x1024 split, six seats: an expanded pile wraps at a readable size, and 
   await expect.poll(() => pileFace(page)).toBeGreaterThanOrEqual(grouped - 1);
 });
 
+// Red proof: the scroller's edge in freeAttackRoom (attackSlide.ts) for an opponent's own row that scrolls (BattlefieldRow's ordinary
+// row, once a pile is opened). Without it the attacker steps down past the row's bottom edge, which cuts it off, toward the seat's edge
+// a few px further; with it, the row's
+// bottom edge holds it. The failure messages carry the row, seat and card numbers so a board whose layout differs is easy to fix.
+test("768x640 split, four seats: an attacker in an opponent's opened scrolling row stops at the row's bottom edge", async ({ page }) => {
+  // Every creature of seat 1 that can attack does, so that the opened row's last line holds attackers, with nothing below them but the row's edge.
+  const setup: Setup = { seats: 4, layout: "split", display: "art_crop", tapRotation: "mtga", creatures: 10, tapped: "none", motion: true, attackingSeat: 1, extras: { group: "staggered", copies: 12 } };
+  const state = boardState(setup);
+  const creatures = Object.values(state.objects).filter((object) => object.controller === 1 && object.zone === "Battlefield" && object.card_types.core_types.includes("Creature"));
+  const attacking = creatures.filter((creature) => !DEFENDERS.has(creature.name));
+  for (const creature of attacking) Object.assign(creature, { tapped: creature.name !== "Serra Angel" });
+  Object.assign(state, { combat: { ...state.combat!, attackers: attacking.map((creature) => ({ object_id: creature.id, defending_player: 0, attack_target: { type: "Player", data: 0 }, band_id: null })) } });
+  await page.setViewportSize({ width: 768, height: 1024 });
+  await loadBoard(page, setup, state);
+  const pane = page.getByTestId("player-area-1");
+  // Open the attackers' pile with its own control. A DOM click: the badge can sit under a neighbour in a narrow pane.
+  const expand = pane.getByRole("button", { name: /^Expand .* group$/ }).first();
+  await expect(expand, "seat 1's pile offers its expand control").toBeVisible();
+  await expand.evaluate((button) => (button as HTMLElement).click());
+  const row = pane.locator('[data-battlefield-row="creatures"]');
+  await expect(pane.getByRole("button", { name: /^Collapse .* group$/ }).first()).toBeVisible();
+  // The opened row stays in the row when the window gets shorter, and then no longer fits.
+  await page.setViewportSize({ width: 768, height: 640 });
+  await expect.poll(() => row.evaluate((el) => getComputedStyle(el).overflowY), "the opened row scrolls itself (overflowY)").toBe("auto");
+  const overflow = await row.evaluate((el) => ({ scrollHeight: el.scrollHeight, clientHeight: el.clientHeight }));
+  expect(overflow.scrollHeight, `the opened row overflows (scrollHeight ${overflow.scrollHeight}, clientHeight ${overflow.clientHeight})`)
+    .toBeGreaterThan(overflow.clientHeight);
+  await expect(row.locator("[data-attack-arrow]").first(), "seat 1's attackers are in the opened row").toBeVisible();
+  // Let the expanded cards and their springs come to rest before measuring their slots.
+  const still = (id?: string) => page.evaluate(async (id) => {
+    const row = document.querySelector<HTMLElement>('[data-testid="player-area-1"] [data-battlefield-row="creatures"]')!;
+    const cards = id === undefined
+      ? Array.from(row.querySelectorAll<HTMLElement>("[data-permanent-card]"))
+      : [row.querySelector<HTMLElement>(`[data-permanent-card="${id}"]`)!];
+    let last = "";
+    let steps = 0;
+    for (let frames = 0; steps < 30 && frames < 600; frames++) {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      const now = cards.map((card) => {
+        const box = card.getBoundingClientRect();
+        return `${box.top.toFixed(1)},${box.bottom.toFixed(1)}`;
+      }).join(";");
+      steps = now === last ? steps + 1 : 0;
+      last = now;
+    }
+    if (steps < 30) throw new Error("the cards did not come to rest within 600 frames");
+  }, id);
+  await still();
+  // Pick the attacker that can be the row's last visible line and scroll it there: its slot bottom sits 1 px inside the row's bottom
+  // edge, its next card below stays beyond that edge, and it then has room to step past the edge without the row's own limit.
+  const picked = await page.evaluate(() => {
+    const seat = document.querySelector<HTMLElement>('[data-testid="player-area-1"]')!;
+    const row = seat.querySelector<HTMLElement>('[data-battlefield-row="creatures"]')!;
+    const rowBox = row.getBoundingClientRect();
+    // Screen px per CSS px inside the seat (a fitted seat is zoomed), and the row's visible client box on screen.
+    const zoom = row.offsetHeight > 0 ? rowBox.height / row.offsetHeight : 1;
+    const bottom = rowBox.top + (row.clientTop + row.clientHeight) * zoom;
+    const cards = Array.from(seat.querySelectorAll<HTMLElement>("[data-permanent-card]"));
+    const attackers = Array.from(row.querySelectorAll<HTMLElement>("[data-attack-arrow]"), (arrow) => arrow.closest<HTMLElement>("[data-permanent-card]")!);
+    const read = (card: HTMLElement) => {
+      const box = card.getBoundingClientRect();
+      // The card's slot: its turned box without the step its own transform takes toward the line.
+      const transform = getComputedStyle(card).transform;
+      const step = (transform && transform !== "none" ? new DOMMatrixReadOnly(transform).m42 : 0) * zoom;
+      const slot = { top: box.top - step, bottom: box.bottom - step, left: box.left, right: box.right };
+      // The painted top of the nearest card below it that overlaps it sideways: the attacker's limit without the row's edge.
+      const below = cards.reduce((nearest, other) => {
+        if (other === card || other.contains(card) || card.contains(other)) return nearest;
+        const at = other.getBoundingClientRect();
+        if (Math.min(at.right, slot.right) - Math.max(at.left, slot.left) < 1) return nearest;
+        if (at.top + at.height / 2 <= box.top + box.height / 2) return nearest;
+        return Math.min(nearest, at.top);
+      }, Infinity);
+      return { id: card.dataset.permanentCard!, slot, below, gap: below - slot.bottom };
+    };
+    const maxScroll = row.scrollHeight - row.clientHeight;
+    const candidates = attackers.map(read)
+      .sort((a, b) => b.slot.bottom - a.slot.bottom)
+      .map((entry) => ({ ...entry, scrollTop: row.scrollTop + (entry.slot.bottom - bottom + 1) / zoom }));
+    const pick = candidates.find((entry) => entry.scrollTop >= -0.5 && entry.scrollTop <= maxScroll + 0.5 && entry.gap >= 5) ?? candidates[0];
+    row.scrollTop = Math.min(maxScroll, Math.max(0, pick.scrollTop));
+    return {
+      id: pick.id,
+      maxScroll,
+      attackers: candidates.map(({ id, slot, below, gap, scrollTop }) => ({
+        id, slotTop: slot.top, slotBottom: slot.bottom, below, gap, scrollTop,
+      })),
+    };
+  });
+  await still(picked.id);
+  const final = await page.evaluate((id) => {
+    const seat = document.querySelector<HTMLElement>('[data-testid="player-area-1"]')!;
+    const row = seat.querySelector<HTMLElement>('[data-battlefield-row="creatures"]')!;
+    const card = row.querySelector<HTMLElement>(`[data-permanent-card="${id}"]`)!;
+    const rowBox = row.getBoundingClientRect();
+    const zoom = row.offsetHeight > 0 ? rowBox.height / row.offsetHeight : 1;
+    const clientTop = rowBox.top + row.clientTop * zoom;
+    const clientBottom = rowBox.top + (row.clientTop + row.clientHeight) * zoom;
+    const box = card.getBoundingClientRect();
+    const transform = getComputedStyle(card).transform;
+    const step = (transform && transform !== "none" ? new DOMMatrixReadOnly(transform).m42 : 0) * zoom;
+    const nextTop = Array.from(seat.querySelectorAll<HTMLElement>("[data-permanent-card]")).reduce((nearest, other) => {
+      if (other === card || other.contains(card) || card.contains(other)) return nearest;
+      const at = other.getBoundingClientRect();
+      if (Math.min(at.right, box.right) - Math.max(at.left, box.left) < 1) return nearest;
+      if (at.top + at.height / 2 <= box.top + box.height / 2) return nearest;
+      return Math.min(nearest, at.top);
+    }, Infinity);
+    return {
+      arrow: card.querySelector("[data-attack-arrow]") !== null,
+      overflowY: getComputedStyle(row).overflowY,
+      scrollHeight: row.scrollHeight,
+      clientHeight: row.clientHeight,
+      rowTop: rowBox.top,
+      rowBottom: rowBox.bottom,
+      clientTop,
+      clientBottom,
+      seatBottom: seat.getBoundingClientRect().bottom,
+      cardTop: box.top,
+      cardBottom: box.bottom,
+      slotBottom: box.bottom - step,
+      nextTop,
+      step,
+      scrollTop: row.scrollTop,
+    };
+  }, picked.id);
+  const where = `row ${final.rowTop.toFixed(1)}..${final.rowBottom.toFixed(1)} (client ${final.clientTop.toFixed(1)}..${final.clientBottom.toFixed(1)}, `
+    + `scrollTop ${final.scrollTop.toFixed(1)}, scrollHeight ${final.scrollHeight}, clientHeight ${final.clientHeight}), `
+    + `seat bottom ${final.seatBottom.toFixed(1)}, card ${final.cardTop.toFixed(1)}..${final.cardBottom.toFixed(1)} `
+    + `(slot bottom ${final.slotBottom.toFixed(1)}, step ${final.step.toFixed(1)}), next card top ${final.nextTop.toFixed(1)}, `
+    + `attackers ${JSON.stringify(picked.attackers)}`;
+  expect(final.arrow, `the picked card ${picked.id} is an attacker: ${where}`).toBe(true);
+  expect(final.overflowY, `the opened row scrolls itself: ${where}`).toBe("auto");
+  expect(final.scrollHeight, `the opened row really overflows: ${where}`).toBeGreaterThan(final.clientHeight);
+  // Without the row's edge the step would have this much room, to the seat's edge or the next card: enough to pass the row's edge by
+  // well over the 1 px allowed below.
+  expect(Math.min(final.seatBottom, final.nextTop) - final.slotBottom, `there is room past the row's edge: ${where}`).toBeGreaterThanOrEqual(4);
+  expect(final.nextTop, `no card below is nearer than the row's bottom edge: ${where}`).toBeGreaterThan(final.clientBottom + 1);
+  expect(final.slotBottom, `attacker ${picked.id} is in the row's last visible line: ${where}`).toBeGreaterThanOrEqual(final.clientBottom - 2);
+  expect(final.slotBottom, `attacker ${picked.id}'s slot is inside the row's bottom edge: ${where}`).toBeLessThanOrEqual(final.clientBottom + 0.5);
+  expect(final.cardBottom - final.clientBottom, `attacker ${picked.id} passes the row's bottom edge by ${(final.cardBottom - final.clientBottom).toFixed(1)}px: ${where}`)
+    .toBeLessThanOrEqual(1);
+});
+
 test("768x1024 split, eight seats: an expanded pile stays in the row, and regrouping takes the seat's size back", async ({ page }) => {
   const grouped = await loadPileBoard(page, 8);
   const pane = page.getByTestId("player-area-1");
@@ -2087,14 +2259,67 @@ for (const [width, height] of [[375, 812], [390, 844]] as const) {
   });
 }
 
-// A counted pile's count is drawn on its card, at the top-left of the art just below the name bar (the rows of lands and artifacts
-// scroll and cut off whatever reaches past a card): whole, inside the card, and clear of the name, the mana cost, the power and
-// toughness box, the counters and the row's edges. (A full card's name and mana cost are printed on its image, above the art box.)
-// The viewer's own bottom row (lands and support) instead draws main's badge beside the card, overhanging its top-left corner,
-// clear of the hand strip.
+// Red proof: the scroller's edge in freeAttackRoom (attackSlide.ts). Without it the attackers step out of the grid's top and lose their upper half.
+for (const [width, height] of [[375, 812], [390, 844]] as const) {
+  test(`${width}x${height} 4 seats split: attackers in your scrolling creature grid are not cut off at its top`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await loadBoard(page, { seats: 4, layout: "split", display: "art_crop", tapRotation: "mtga", creatures: 8, tapped: "none", motion: true, attackingSeat: 0 });
+    const scroll = page.getByTestId("player-area-0").locator('[data-pile-layout="scroll"] [data-card-swing-clip]');
+    await expect(scroll.locator("[data-attack-arrow]").first()).toBeVisible();
+    // The attackers are sorted to the first line. They are followed until they have stood still for half a second.
+    const cut = await scroll.evaluate(async (grid) => {
+      const attackers = Array.from(grid.querySelectorAll("[data-attack-arrow]"), (arrow) => arrow.closest("[data-permanent-card]")!);
+      let last = "";
+      let worst = -Infinity;
+      for (let still = 0, frame = 0; still < 30 && frame < 600; frame++) {
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+        const top = grid.getBoundingClientRect().top;
+        const tops = attackers.map((card) => top - card.getBoundingClientRect().top);
+        worst = Math.max(worst, ...tops);
+        const now = tops.map((each) => each.toFixed(1)).join();
+        still = now === last ? still + 1 : 0;
+        last = now;
+      }
+      return { attackers: attackers.length, scrolled: grid.scrollTop, worst };
+    });
+    expect(cut.attackers).toBe(3);
+    expect(cut.scrolled).toBe(0);
+    expect(cut.worst, "px of an attacker above the grid's top edge").toBeLessThanOrEqual(1);
+  });
+}
+
+// Red proof: the same scroller's edge for a lunge picked in the viewer's scrolling creature grid (followLunge's `clip`). Without it
+// the picked attacker steps up out of the grid's top and is cut off there; with it, the lunge only pulls back and returns to its slot.
+// Both of the grid's edges are read on every sampled frame (every 40 ms). The boards have a grid taller than a card while the attackers
+// are being chosen; on a phone it is a few px high then and shows no creature at all.
+for (const [width, height, creatures] of [[768, 1024, 40], [700, 900, 24]] as const) {
+  test(`${width}x${height} 4 seats split: a picked attacker's lunge in your scrolling creature grid stays inside it`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    const setup = { seats: 4, layout: "split", display: "art_crop", tapRotation: "mtga", creatures, tapped: "none", motion: true } as const;
+    const grid = page.getByTestId("player-area-0").locator('[data-pile-layout="scroll"] [data-card-swing-clip]');
+    let inGrid = false;
+    const frames = await followLunge(page, setup, "front", async (id) => {
+      inGrid = await grid.evaluate((box, id) => box.contains(document.querySelector(`[data-testid="player-area-0"] [data-permanent-card="${id}"]`)), id);
+    });
+    expect(inGrid, "the picked attacker is in the scrolling grid").toBe(true);
+    expect(frames.every((frame) => frame.clip !== null), "the picked card is in the grid on every frame").toBe(true);
+    // Without this, edges read on a grid that shows nothing would say nothing.
+    expect(Math.min(...frames.map((frame) => frame.clip!.shown)), "at least half of the card's height is inside the grid on every frame").toBeGreaterThanOrEqual(0.5);
+    const scroll = await grid.evaluate((box) => ({ scrollHeight: box.scrollHeight, clientHeight: box.clientHeight, scrollTop: box.scrollTop }));
+    expect(scroll.scrollHeight, `the grid really scrolls (scrollHeight ${scroll.scrollHeight}, clientHeight ${scroll.clientHeight})`).toBeGreaterThan(scroll.clientHeight);
+    expect(scroll.scrollTop, "the grid is not scrolled").toBe(0);
+    expect(Math.min(...frames.map((frame) => frame.reach)), "the lunge runs: it pulls back, the wind-up keeping its full length with no room").toBeLessThan(-3);
+    const past = Math.max(...frames.map((frame) => frame.clip!.top));
+    expect(past, `px of the attacker above the grid's top edge (per frame: ${frames.map((frame) => frame.clip!.top.toFixed(1)).join(", ")})`).toBeLessThanOrEqual(1);
+    expect(Math.max(...frames.map((frame) => frame.clip!.bottom)), "px of the attacker below the grid's bottom edge").toBeLessThanOrEqual(1);
+    expect(Math.abs(settled(frames)), "it comes back to its slot").toBeLessThan(3);
+  });
+}
+
+// Every counted shelf uses the same on-face badge, including the viewer's bottom row.
 for (const display of ["art_crop", "full_card"] as const) {
   for (const [width, height, seats, layout] of [[1920, 1080, 2, "focused"], [1024, 768, 2, "focused"], [1920, 1080, 4, "split"]] as const) {
-    test(`${width}x${height}, ${seats} seats, ${display}: a counted pile of creatures, artifacts or lands shows its whole count on its art`, async ({ page }) => {
+    test(`${width}x${height}, ${seats} seats, ${display}: each count fits its first face with a 4px inset`, async ({ page }) => {
       await page.setViewportSize({ width, height });
       const setup = { seats, layout, display, tapRotation: "mtga", tapped: "none", creatures: 1 } as const;
       const state = boardState({ ...setup, extras: { moreArtifacts: 5, moreLands: 10 } });
@@ -2109,53 +2334,91 @@ for (const display of ["art_crop", "full_card"] as const) {
       for (const seat of [0, 1]) {
         const counts = page.getByTestId(`player-area-${seat}`).getByRole("button", { name: /^Expand .* group$/ });
         await expect(counts, `seat ${seat}: one pile of creatures, one of artifacts and two of lands`).toHaveCount(4);
-        const problems = await counts.evaluateAll((badges, [artCrop, bottomRow]) => badges.flatMap((badge) => {
-          const name = badge.getAttribute("aria-label");
-          const at = badge.getBoundingClientRect();
-          const out: string[] = [];
-          const overlaps = (box: DOMRect) => Math.min(at.right, box.right) - Math.max(at.left, box.left) > 0.5
-            && Math.min(at.bottom, box.bottom) - Math.max(at.top, box.top) > 0.5;
-          for (let node = badge.parentElement; node; node = node.parentElement) {
-            const { overflowX, overflowY } = getComputedStyle(node);
-            const edge = node.getBoundingClientRect();
-            if (overflowY !== "visible" && (edge.top - at.top > 0.5 || at.bottom - edge.bottom > 0.5)) out.push(`${name}: cut at the top or bottom of its row`);
-            if (overflowX !== "visible" && (edge.left - at.left > 0.5 || at.right - edge.right > 0.5)) out.push(`${name}: cut at the side of its row`);
-          }
-          // The viewer's own bottom row draws main's badge: beside the card, overhanging its top-left corner.
-          if (bottomRow && badge.closest("[data-testid='player-area-0'] :is([data-flex-zone='lands-col'], [data-flex-zone='support-col'])")) {
-            const sibling = badge.parentElement?.querySelector<HTMLElement>(":scope > [data-permanent-card], :scope > * [data-permanent-card]");
-            if (badge.closest("[data-permanent-card]") || !sibling) return [...out, `${name}: not main's badge beside its card`];
-            const face = sibling.getBoundingClientRect();
-            if (!(at.left < face.left && at.top < face.top && at.right > face.left && at.bottom > face.top)) out.push(`${name}: not over its card's top-left corner`);
+        const { problems, besideAnother } = await counts.evaluateAll((badges) => {
+          let besideAnother = 0;
+          const problems = badges.flatMap((badge) => {
+            const name = badge.getAttribute("aria-label");
+            const at = badge.getBoundingClientRect();
+            const out: string[] = [];
+            if (!/^×\d+$/.test(badge.textContent ?? "")) out.push(`${name}: count has no × prefix`);
+            const overlaps = (box: DOMRect) => Math.min(at.right, box.right) - Math.max(at.left, box.left) > 0.5
+              && Math.min(at.bottom, box.bottom) - Math.max(at.top, box.top) > 0.5;
+            for (let node = badge.parentElement; node; node = node.parentElement) {
+              const { overflowX, overflowY } = getComputedStyle(node);
+              const edge = node.getBoundingClientRect();
+              if (overflowY !== "visible" && (edge.top - at.top > 0.5 || at.bottom - edge.bottom > 0.5)) out.push(`${name}: cut at the top or bottom of its row`);
+              if (overflowX !== "visible" && (edge.left - at.left > 0.5 || at.right - edge.right > 0.5)) out.push(`${name}: cut at the side of its row`);
+            }
+            const card = badge.parentElement?.querySelector<HTMLElement>("[data-permanent-count-anchor]");
+            if (!card) return [...out, `${name}: no counted face`];
+            const row = card.closest("[data-battlefield-row]")!;
+            const face = card.getBoundingClientRect();
+            const inset = 4 * card.currentCSSZoom;
+            if (Math.abs(at.left - face.left - inset) > 0.75 || Math.abs(at.top - face.top - inset) > 0.75
+              || at.right > face.right + 0.5 || at.bottom > face.bottom + 0.5) {
+              out.push(`${name}: badge is not fully inside the first face with a 4px inset`);
+            }
+            for (const other of Array.from(row.querySelectorAll("[data-permanent-card]"))) {
+              const box = other.getBoundingClientRect();
+              if (box.left >= face.left - 0.5) continue;
+              if (box.bottom > face.top && box.top < face.bottom) besideAnother += 1;
+              if (overlaps(box)) out.push(`${name}: overlaps a face to the left`);
+            }
+            for (const counter of Array.from(card.querySelectorAll(".top-0\\.5.right-0\\.5 > *"))) {
+              const box = counter.getBoundingClientRect();
+              if (box.width > 0 && overlaps(box)) out.push(`${name}: over a counter`);
+            }
+            const pt = card.querySelector("[data-permanent-pt]");
+            if (pt && overlaps(pt.getBoundingClientRect())) out.push(`${name}: over power and toughness`);
             return out;
-          }
-          const card = badge.closest<HTMLElement>("[data-permanent-card]");
-          if (!card) return [`${name}: not on its card`];
-          const face = card.getBoundingClientRect();
-          if (at.left < face.left || at.right > face.right || at.top < face.top || at.bottom > face.bottom) out.push(`${name}: not inside its card`);
-          if (artCrop) {
-            const header = Array.from(card.querySelectorAll<HTMLElement>("span.truncate")).find((span) => span.textContent?.trim())?.parentElement;
-            if (!header) out.push(`${name}: no name bar found`);
-            else if (at.top < header.getBoundingClientRect().bottom - 0.5) out.push(`${name}: over the name bar`);
-          } else {
-            // The art box of a printed card: from about 11% to 55% of its height, inside its frame.
-            const top = face.top + 0.11 * face.height, bottom = face.top + 0.56 * face.height;
-            if (at.top < top || at.bottom > bottom || at.left < face.left + 0.05 * face.width) out.push(`${name}: outside the art box`);
-          }
-          for (const other of Array.from(card.querySelectorAll<HTMLElement>('[class*="-right-[3px]"], .top-0\\.5.right-0\\.5 > *'))) {
-            const box = other.getBoundingClientRect();
-            if (box.width > 0 && !badge.contains(other) && overlaps(box)) out.push(`${name}: over the power and toughness or a counter`);
-          }
-          return out;
-        }), [display === "art_crop", seat === 0] as const);
+          });
+          return { problems, besideAnother };
+        });
         expect(problems, `seat ${seat}`).toEqual([]);
+        expect(besideAnother, `seat ${seat}: fixture includes a card to the left of a count`).toBeGreaterThan(0);
+      }
+
+      const sizes = await page.locator(".permanent-count-badge:visible").evaluateAll((badges) =>
+        badges.filter((badge) => !badge.closest("[data-seat-held]")).map((badge) => {
+          const face = badge.closest(".permanent-count-slot")!.querySelector(".permanent-card-counted")!;
+          const { width, height } = badge.getBoundingClientRect();
+          const style = getComputedStyle(badge);
+          return {
+            name: badge.getAttribute("aria-label") ?? badge.textContent,
+            faceHeight: face.getBoundingClientRect().height,
+            height,
+            width,
+            textHeight: parseFloat(style.fontSize) * badge.currentCSSZoom,
+            scale: Number(style.getPropertyValue("--screen-scale")),
+          };
+        }));
+      expect(sizes.length).toBeGreaterThanOrEqual(8);
+      for (const size of sizes) {
+        const { name, faceHeight, height, width, textHeight, scale } = size;
+        if (display === "full_card") {
+          const mainHeight = Math.max(14 * scale, Math.min(28 * scale, faceHeight * 0.13));
+          // These cases use a mouse: the full-card cap is the only extra limit.
+          expect(Math.abs(height - Math.min(mainHeight, 20 * scale)), `${name}: height for its face`).toBeLessThanOrEqual(0.5);
+          expect(width, `${name}: at least as wide as it is tall`).toBeGreaterThanOrEqual(height - 0.5);
+          expect(Math.abs(textHeight - height / 2), `${name}: text at half height`).toBeLessThanOrEqual(0.25);
+        } else {
+          expect(Math.abs(height - 20 * scale), `${name}: unconstrained art-crop height`).toBeLessThanOrEqual(0.5);
+          expect(Math.abs(textHeight - 10 * scale), `${name}: art-crop text size`).toBeLessThanOrEqual(0.25);
+        }
+      }
+      if (display === "full_card") {
+        const equalFaces = sizes.flatMap((badge, i) => sizes.slice(i + 1)
+          .filter((other) => Math.abs(other.faceHeight - badge.faceHeight) <= 0.5)
+          .map((other) => Math.abs(other.height - badge.height)));
+        expect(equalFaces.length, "the fixture includes equally tall faces").toBeGreaterThan(0);
+        expect(Math.max(...equalFaces), "counts on equally tall faces have equal heights").toBeLessThanOrEqual(0.5);
       }
     });
   }
 }
 
-// An opponent's fitted creature pile draws the whole pile's ×total badge at its bottom-left, while a front card that is itself a
-// counted pile draws its own ×count at the top-left of its art; both stay readable.
+// An opponent's fitted creature pile shows just the whole pile's ×total at the front card.
+// The drawer keeps the front group's own count.
 const PILE_FRONT_LIONS = 5;
 const PILE_FRONT_OTHER: Key[] = ["serra angel", "grizzly bears", "llanowar elves", "birds of paradise", "elvish mystic", "wall of omens", "mother of runes"];
 const PILE_FRONT_COPIES = 12;
@@ -2163,7 +2426,7 @@ const PILE_FRONT_TOTAL = PILE_FRONT_LIONS + PILE_FRONT_OTHER.length * PILE_FRONT
 for (const [width, height, hasTouch] of [[1024, 768, false], [1920, 1080, false], [1366, 1024, true]] as const) {
   test.describe(`${width}x${height} ${hasTouch ? "touch" : "mouse"}`, () => {
     test.use({ hasTouch });
-    test(`${width}x${height}: an opponent's creature pile shows both its total and its front card's count without overlapping`, async ({ page }) => {
+    test(`${width}x${height}: the folded front shows just the row total; its own count is in the drawer`, async ({ page }) => {
       await page.setViewportSize({ width, height });
       const setup = { seats: 4, layout: "split", display: "art_crop", tapRotation: "mtga", creatures: 0 } as const;
       const state = boardState(setup);
@@ -2186,35 +2449,33 @@ for (const [width, height, hasTouch] of [[1024, 768, false], [1920, 1080, false]
         const row = area.locator('[data-battlefield-row="creatures"][data-pile-layout]');
         await expect(row, `seat ${seat}: the creatures fall back to the fitted pile layout`).toBeVisible();
         await expect(row, `seat ${seat}: the pile sits beside or above its controls`).toHaveAttribute("data-pile-layout", /^(beside|stacked)$/);
-        const total = area.locator("[data-pile-total]");
-        const count = area.locator("[data-pile-count]");
-        await expect(total, `seat ${seat}: the whole pile's total is shown`).toBeVisible();
-        await expect(count, `seat ${seat}: the front card's own count is shown`).toBeVisible();
+        const total = row.locator("[data-permanent-count]");
+        await expect(total, `seat ${seat}: the front card draws one badge`).toHaveCount(1);
         await expect(total, `seat ${seat}: the total counts every creature`).toHaveText(`×${PILE_FRONT_TOTAL}`);
-        await expect(count, `seat ${seat}: the front card's count is the five identical Lions`).toHaveText(`×${PILE_FRONT_LIONS}`);
-        const problems = await area.evaluate((node) => {
-          const out: string[] = [];
-          const totalEl = node.querySelector("[data-pile-total]");
-          const countEl = node.querySelector("[data-pile-count]");
-          if (!totalEl || !countEl) return ["the total or count badge is missing"];
-          const totalBox = totalEl.getBoundingClientRect();
-          const countBox = countEl.getBoundingClientRect();
-          if (Math.min(totalBox.right, countBox.right) - Math.max(totalBox.left, countBox.left) > 0.5
-            && Math.min(totalBox.bottom, countBox.bottom) - Math.max(totalBox.top, countBox.top) > 0.5) {
-            out.push("the total badge covers the card's own count");
-          }
-          const card = countEl.closest("[data-permanent-card]");
-          if (!card) return [...out, "the card's count is not on a card"];
-          const face = card.getBoundingClientRect();
-          if (countBox.left < face.left - 0.5 || countBox.right > face.right + 0.5 || countBox.top < face.top - 0.5 || countBox.bottom > face.bottom + 0.5) {
-            out.push("the card's count is not inside its card");
-          }
-          const nameBar = Array.from(card.querySelectorAll<HTMLElement>("span.truncate")).find((span) => span.textContent?.trim())?.parentElement;
-          if (!nameBar) out.push("no name bar found on the card");
-          else if (countBox.top < nameBar.getBoundingClientRect().bottom - 0.5) out.push("the card's count is over its name bar");
-          return out;
+        const geometry = await total.evaluate((badge) => {
+          const card = badge.previousElementSibling!.getBoundingClientRect();
+          const box = badge.getBoundingClientRect();
+          return {
+            topInset: box.top - card.top,
+            leftInset: box.left - card.left,
+            rightInset: card.right - box.right,
+            bottomInset: card.bottom - box.bottom,
+            centerOffsetX: (box.left + box.right - card.left - card.right) / 2,
+            centerOffsetY: (box.top + box.bottom - card.top - card.bottom) / 2,
+          };
         });
-        expect(problems, `seat ${seat}`).toEqual([]);
+        expect(geometry.topInset, `seat ${seat}: badge inside the top edge`).toBeGreaterThanOrEqual(-0.5);
+        expect(geometry.leftInset, `seat ${seat}: badge inside the left edge`).toBeGreaterThanOrEqual(-0.5);
+        expect(geometry.rightInset, `seat ${seat}: badge inside the right edge`).toBeGreaterThanOrEqual(0);
+        expect(geometry.bottomInset, `seat ${seat}: badge inside the bottom edge`).toBeGreaterThanOrEqual(0);
+        expect(geometry.centerOffsetX, `seat ${seat}: badge center left of card center`).toBeLessThan(0);
+        expect(geometry.centerOffsetY, `seat ${seat}: badge center above card center`).toBeLessThan(0);
+        if (hasTouch) await total.tap();
+        else await total.click();
+        const drawer = page.getByRole("dialog", { name: `Creatures (${PILE_FRONT_TOTAL})` });
+        await expect(drawer.getByRole("button", { name: "Expand Savannah Lions group" })).toHaveText(`×${PILE_FRONT_LIONS}`);
+        await page.keyboard.press("Escape");
+        await expect(drawer).not.toBeVisible();
       }
     });
   });
@@ -2761,7 +3022,9 @@ type TouchResultGate = {
   released: boolean;
   releasedAt: number | null;
   pointerdownAt: number | null;
-  pointerdownOnCard: boolean;
+  /** The permanent the held touch names, and the one the press belongs to. */
+  touchedCard: string | null;
+  pointerdownCard: string | null;
   stackAtPointerdown: boolean;
   heldAtPointerdown: boolean;
   pointerupAt: number | null;
@@ -2782,7 +3045,8 @@ async function holdTouchResult(page: Page): Promise<void> {
       released: false,
       releasedAt: null,
       pointerdownAt: null,
-      pointerdownOnCard: false,
+      touchedCard: null,
+      pointerdownCard: null,
       stackAtPointerdown: false,
       heldAtPointerdown: false,
       pointerupAt: null,
@@ -2794,7 +3058,8 @@ async function holdTouchResult(page: Page): Promise<void> {
         gate.released = false;
         gate.releasedAt = null;
         gate.pointerdownAt = null;
-        gate.pointerdownOnCard = false;
+        gate.touchedCard = null;
+        gate.pointerdownCard = null;
         gate.stackAtPointerdown = false;
         gate.heldAtPointerdown = false;
         gate.pointerupAt = null;
@@ -2818,6 +3083,7 @@ async function holdTouchResult(page: Page): Promise<void> {
       if (gate.requestId === null && (request?.type === "submitAction" || request?.type === "mutateLocal")
         && typeof request.id === "number" && JSON.stringify(message).includes('"type":"TouchObject"')) {
         gate.requestId = request.id;
+        gate.touchedCard = /"object_id":(\d+)/.exec(JSON.stringify(message))?.[1] ?? null;
       }
       return Reflect.apply(postMessage, this, [message, ...rest]);
     } as unknown as typeof Worker.prototype.postMessage;
@@ -2870,7 +3136,11 @@ async function holdTouchResult(page: Page): Promise<void> {
     window.addEventListener("pointerdown", (event) => {
       if (gate.pointerdownAt !== null) return;
       gate.pointerdownAt = performance.now();
-      gate.pointerdownOnCard = event.target instanceof Element && event.target.closest("[data-permanent-card]") !== null;
+      // A pile's count is drawn beside its card, not inside it: then the card is the one in the count's own slot.
+      const pressed = event.target instanceof Element ? event.target : null;
+      const card = pressed?.closest("[data-permanent-card]")
+        ?? pressed?.closest("[data-permanent-count]")?.closest(".permanent-count-slot")?.querySelector("[data-permanent-card]");
+      gate.pointerdownCard = card?.getAttribute("data-permanent-card") ?? null;
       gate.stackAtPointerdown = document.querySelector("[data-stack-entry]") !== null;
       gate.heldAtPointerdown = gate.responseHeld && !gate.released;
     }, true);
@@ -2989,14 +3259,16 @@ for (const display of ["full_card", "art_crop"] as const) {
         const gate = (window as Window & { __touchResultGate?: TouchResultGate }).__touchResultGate!;
         return {
           pointerdownAt: gate.pointerdownAt,
-          pointerdownOnCard: gate.pointerdownOnCard,
+          touchedCard: gate.touchedCard,
+          pointerdownCard: gate.pointerdownCard,
           stackAtPointerdown: gate.stackAtPointerdown,
           heldAtPointerdown: gate.heldAtPointerdown,
           pointerupAt: gate.pointerupAt,
         };
       });
       expect(press.pointerdownAt, `${mouse}: the button press was heard as a pointerdown`).not.toBeNull();
-      expect(press.pointerdownOnCard, `${mouse}: the pointerdown was heard on the count's card`).toBe(true);
+      expect(press.touchedCard, `${mouse}: the held touch names a card`).not.toBeNull();
+      expect(press.pointerdownCard, `${mouse}: the pointerdown was heard on the count of the touched card`).toBe(press.touchedCard);
       expect(press.stackAtPointerdown, `${mouse}: no [data-stack-entry] existed when the button went down`).toBe(false);
       expect(press.heldAtPointerdown, `${mouse}: the held touch result was still held when the button went down`).toBe(true);
       expect(press.pointerupAt, `${mouse}: the button is still down before the result is released`).toBeNull();

@@ -123,6 +123,7 @@ pub use super::oracle_keyword::keyword_display_name;
 use super::oracle_keyword::{
     is_keyword_cost_line, is_kicker_family_line, parse_kicker_additional_cost_line,
     parse_router_keyword_fragment, parse_router_keyword_line, parse_router_keyword_list,
+    raise_suspend_x_floor,
 };
 use super::oracle_level::parse_level_blocks;
 use super::oracle_modal::{
@@ -2600,11 +2601,13 @@ fn quantity_ref_uses_filter_prop(qty: &QuantityRef, pred: &impl Fn(&FilterProp) 
         | QuantityRef::AdditionalCostPaymentCount
         | QuantityRef::AdditionalCostPaymentCountFor { .. }
         | QuantityRef::ConvokedCreatureCount
+        | QuantityRef::CrewHistoryCount { .. }
         | QuantityRef::TimesCostPaidThisResolution
         | QuantityRef::ColorsInCommandersColorIdentity
         | QuantityRef::CommanderCastFromCommandZoneCount
         | QuantityRef::CommanderManaValue { .. }
         | QuantityRef::DieResultCount { .. }
+        | QuantityRef::CoinFlipCount { .. }
         | QuantityRef::VoteCount { .. } => false,
     }
 }
@@ -7770,7 +7773,7 @@ fn parse_normalized_oracle_ir(
                     emit_kicker_x_floor(&mut emitter, item_line, min_x_value);
                 }
                 for __item in extracted {
-                    emitter.keyword_at(item_line, __item);
+                    emitter.keyword_at(item_line, raise_suspend_x_floor(__item, min_x_value));
                 }
                 i += 1;
                 continue;
@@ -9609,7 +9612,7 @@ fn parse_normalized_oracle_ir(
         // the is_spell branch and produce an Unimplemented effect.
         if lower_starts_with(&lower, "suspend ") {
             if let Some(kw) = parse_router_keyword_fragment(&lower) {
-                emitter.keyword_at(item_line, kw);
+                emitter.keyword_at(item_line, raise_suspend_x_floor(kw, min_x_value));
                 i += 1;
                 continue;
             }
@@ -12231,12 +12234,12 @@ fn demote_unreached_granter_references(parsed: &mut ParsedAbilities) {
     demote_granter_references(parsed, granter_reference_unreached);
 }
 
-/// CR 702.122c + CR 400.7: a quantity over a crew-history filter ("for each
-/// creature that crewed it this turn", Luxurious Locomotive) must include
-/// crewers that have since left the battlefield, but every filter-bearing
+/// CR 702.122c + CR 400.7: a quantity over a crew-history filter must include
+/// crewers that have since left the battlefield, but a filter-bearing
 /// `QuantityRef` evaluates live membership, and a departed crewer is a new
-/// object that matches no ledger record. No quantity reads the crew ledger's
-/// cardinality, so every definition holding such a quantity lowers to the
+/// object that matches no ledger record, so it undercounts. The ledger count is
+/// `QuantityRef::CrewHistoryCount`, which carries no filter; every definition
+/// still holding a filter-bearing crew-history quantity lowers to the
 /// unsupported residual rather than undercounting.
 ///
 /// Reached on the serialized tree so every nesting position (effect counts,
@@ -15382,7 +15385,8 @@ fn x_annotation_min_value(line: &str) -> u32 {
 /// consumed as a keyword plus an additional cost and a permanent spell has no
 /// spell node to carry the floor, so it rides the object as
 /// `CastingRestriction::MinimumX`. Only the kicker consumers call this: a Suspend
-/// X annotation bounds the X of the suspend special action (CR 107.3d + CR 116.2f).
+/// X annotation bounds the X of the suspend special action (CR 107.3d + CR 116.2f),
+/// so `raise_suspend_x_floor` puts it on the keyword instead.
 fn emit_kicker_x_floor(emitter: &mut DocEmitter<'_>, line: usize, min_x_value: u32) {
     if min_x_value > 0 {
         emitter.casting_restriction_at(line, CastingRestriction::MinimumX { value: min_x_value });
@@ -15996,6 +16000,7 @@ mod has_unimplemented_wrapper_recursion_tests {
             Effect::FlipCoins {
                 flips: CoinFlipRun::Exactly {
                     count: QuantityExpr::Fixed { value: 2 },
+                    call: Default::default(),
                 },
                 win_effect: Some(payload("flips_win")),
                 lose_effect: Some(payload("flips_lose")),

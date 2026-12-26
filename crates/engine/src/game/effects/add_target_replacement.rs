@@ -466,6 +466,7 @@ fn entry_counter_reference_is_deferred(qty: &QuantityRef) -> bool {
         | QuantityRef::TargetZoneCardCount { .. }
         | QuantityRef::Devotion { .. }
         | QuantityRef::CardsExiledBySource { .. }
+        | QuantityRef::CrewHistoryCount { .. }
         | QuantityRef::DeployedBossCount
         | QuantityRef::ExiledCardPower { .. }
         | QuantityRef::BasicLandTypeCount { .. }
@@ -493,6 +494,7 @@ fn entry_counter_reference_is_deferred(qty: &QuantityRef) -> bool {
         | QuantityRef::CommanderCastFromCommandZoneCount
         | QuantityRef::CommanderManaValue { .. }
         | QuantityRef::DieResultCount { .. }
+        | QuantityRef::CoinFlipCount { .. }
         | QuantityRef::VoteCount { .. } => false,
     }
 }
@@ -2081,6 +2083,7 @@ mod tests {
             source_id: ObjectId(50),
             controller: PlayerId(1),
             attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+            copied_face: None,
         };
         let proposed = ProposedEvent::CreateToken {
             redirected_to: None,
@@ -2182,6 +2185,7 @@ mod tests {
             source_id: ObjectId(70),
             controller: PlayerId(1),
             attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+            copied_face: None,
         };
         let proposed = ProposedEvent::CreateToken {
             redirected_to: None,
@@ -2278,6 +2282,7 @@ mod tests {
             source_id: ObjectId(60),
             controller: PlayerId(0),
             attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+            copied_face: None,
         };
         let proposed = ProposedEvent::CreateToken {
             redirected_to: None,
@@ -2576,5 +2581,20 @@ mod tests {
             entry_counters(&mut state, entering),
             vec![(CounterType::Plus1Plus1, 3)]
         );
+    }
+
+    /// CR 608.2h: a source's crew ledger is fixed at install, unlike the entering spell's payment facts.
+    #[test]
+    fn crew_history_count_is_fixed_at_install_not_deferred_to_entry() {
+        use crate::types::ability::CrewRelation;
+
+        assert!(entry_counter_reference_is_deferred(
+            &QuantityRef::KickerCount
+        ));
+        assert!(!entry_counter_reference_is_deferred(
+            &QuantityRef::CrewHistoryCount {
+                relation: CrewRelation::CrewedSource,
+            }
+        ));
     }
 }

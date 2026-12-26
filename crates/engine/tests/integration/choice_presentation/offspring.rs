@@ -1193,7 +1193,7 @@ fn whole_operand_and_matched_shape() {
     }
 }
 
-fn behold() -> (GameRunner, ObjectId, ObjectId) {
+pub(super) fn behold() -> (GameRunner, ObjectId, ObjectId) {
     let (mut s, id) = board("Dragon's Fire", "CR");
     card(&mut s, P0, "Shivan Dragon", Zone::Battlefield);
     card(&mut s, P0, "Shivan Dragon", Zone::Hand);
@@ -1307,6 +1307,9 @@ fn live_frames() -> Value {
     record("MultipleSecond", &r, id, None);
     record_legacy_frames(&mut frames);
     super::repeatable::record_frames(&mut frames);
+    super::bargain::record_frames(&mut frames);
+    super::casualty::record_frames(&mut frames);
+    super::teamwork::record_frames(&mut frames);
     frames
 }
 
@@ -1323,7 +1326,6 @@ fn record_legacy_frames(frames: &mut Value) {
     for (label, name, budget, fodder, player) in [
         ("Squad", SQUAD, "CCCCCCB", BEARS, P0),
         ("Replicate", "Shattering Spree", "RRR", "Memnite", P1),
-        ("Bargain", "Beseech the Mirror", "CBBB", "Memnite", P0),
         ("Linked", "Plumb the Forbidden", "CB", BEARS, P0),
         (
             "Offering",
@@ -1352,7 +1354,6 @@ fn record_legacy_frames(frames: &mut Value) {
     }
     for (label, name, budget) in [
         ("GiftTreasure", "Bilbo's Gambit", "CW"),
-        ("Casualty", "Make Disappear", "CU"),
         ("Force", "Force of Will", "CCCUU"),
     ] {
         let (mut r, _, shock, _) = response(name, budget);
@@ -1361,8 +1362,6 @@ fn record_legacy_frames(frames: &mut Value) {
         }
         record(label, &r);
     }
-    record("Teamwork", &super::kicker::teamwork_offer().0);
-    record("Conspire", &super::kicker::conspire_offer().0);
     record("Mandatory", &super::kicker::mandatory_offer().0);
     record("Behold", &behold().0);
 }
@@ -1374,12 +1373,10 @@ fn frame_path() -> std::path::PathBuf {
 #[test]
 #[ignore = "refresh Offspring adapter fixtures from live decisions"]
 fn capture_offspring_frames() {
+    let frames = live_frames();
     std::fs::write(
         frame_path(),
-        format!(
-            "{}\n",
-            serde_json::to_string_pretty(&live_frames()).unwrap()
-        ),
+        format!("{}\n", serde_json::to_string_pretty(&frames).unwrap()),
     )
     .unwrap();
 }
@@ -1398,10 +1395,31 @@ fn offspring_serde() {
             let decoded: engine::game::derived_views::ChoicePresentation =
                 serde_json::from_value(view.clone()).unwrap();
             assert_eq!(serde_json::to_value(decoded).unwrap(), *view);
+            let cost = &frame["wait"]["data"]["cost"]["data"]["cost"]["cost"];
             let family = match name.as_str() {
+                "TeamworkBeast" => super::teamwork::question(Some(1)),
+                "TeamworkCrossover" | "TeamworkDelegated" | "TeamworkOwner" | "TeamworkRecast" => {
+                    super::teamwork::question(Some(2))
+                }
+                "TeamworkHeroic" => super::teamwork::question(Some(3)),
+                "Teamwork" => super::teamwork::question(Some(4)),
+                "TeamworkHeroes" => super::teamwork::question(Some(5)),
+                "Conspire" | "ConspireDiscovery" | "ConspireOwner" | "ConspireDelegated"
+                | "ConspireRecast" => super::teamwork::question(None),
+                "Casualty" | "CasualtyChat" | "CasualtyOwner" | "CasualtyDelegated" => {
+                    super::casualty::question(1)
+                }
+                "CasualtyJoin" | "CasualtyLight" | "CasualtySwap" | "CasualtyRecast" => {
+                    super::casualty::question(2)
+                }
+                "CasualtyProfits" | "CasualtyShipment" => super::casualty::question(3),
+                "Bargain" | "BargainTorch" | "BargainIce" | "BargainNegotiator"
+                | "BargainDelegated" | "BargainRecast" => {
+                    json!({"type":"Once","cost":{"type":"Bargain"}})
+                }
                 "Squad" | "SquadAgain" | "Replicate" | "ReplicateAgain" => {
                     let declared = u32::from(name.ends_with("Again"));
-                    json!({"type":"Repeatable","keyword":name.trim_end_matches("Again"),"declared":declared,"next_total":declared+1})
+                    json!({"type":"Repeatable","cost":cost,"keyword":name.trim_end_matches("Again"),"declared":declared,"next_total":declared+1})
                 }
                 "Arco0" | "Pyro0" | "Spree0" | "Leap0" | "Arco1" | "Pyro1" | "Spree1" | "Leap1"
                 | "Arco2" | "Pyro2" | "Spree2" | "Leap2" => {
@@ -1411,13 +1429,13 @@ fn offspring_serde() {
                         "Replicate"
                     };
                     let n = name.chars().last().unwrap().to_digit(10).unwrap();
-                    json!({"type":"Repeatable","keyword":keyword,"declared":n,"next_total":n+1})
+                    json!({"type":"Repeatable","cost":cost,"keyword":keyword,"declared":n,"next_total":n+1})
                 }
-                _ => json!({"type":"Once","keyword":"Offspring"}),
+                _ => json!({"type":"Once","cost":{"type":"Offspring","cost":cost}}),
             };
             assert_eq!(
                 view["question"],
-                json!({"type":"PayKeywordCost","family":family,"cost":frame["wait"]["data"]["cost"]["data"]["cost"]["cost"]})
+                json!({"type":"PayKeywordCost","family":family})
             );
         }
     }

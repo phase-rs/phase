@@ -58,6 +58,7 @@ function installedSources(src: string) {
 function mockNoRemoteScryfall(
   resolveFaceIndexSync: (...args: unknown[]) => number | null = () => null,
   isCardImageRotatedSync: (...args: unknown[]) => boolean = () => false,
+  isCardImageFlipLayoutSync: (...args: unknown[]) => boolean = () => false,
 ) {
   const remoteWork = vi.fn(() => Promise.reject(new Error("remote work must stay idle")));
   vi.doMock("../../services/scryfall.ts", () => ({
@@ -69,7 +70,7 @@ function mockNoRemoteScryfall(
     findPrintingById: vi.fn(),
     getCardPrintings: remoteWork,
     imageUrlSize: vi.fn(() => null),
-    isCardImageFlipLayoutSync: vi.fn(() => false),
+    isCardImageFlipLayoutSync,
     isCardImageRotatedSync,
     isLocaleArtReady: vi.fn(() => true),
     loadLocaleArt: remoteWork,
@@ -79,6 +80,14 @@ function mockNoRemoteScryfall(
     resolvePrintingImageUrl: vi.fn(),
   }));
   return remoteWork;
+}
+
+// The hook's lookup loads the visual pack backend on first use. After
+// resetModules that is a cold import, which on a busy machine outlasts
+// waitFor's second.
+async function loadPictureBackend() {
+  const { loadVisualPackBackend } = await import("../../services/platform.ts");
+  await loadVisualPackBackend();
 }
 
 describe("useCardImage", () => {
@@ -434,6 +443,7 @@ describe("useCardImage", () => {
     }));
 
     const { useCardImage } = await import("../useCardImage");
+    await loadPictureBackend();
     const { result } = renderHook(() =>
       useCardImage("Food", {
         isToken: true,
@@ -495,6 +505,7 @@ describe("useCardImage", () => {
     }));
 
     const { useCardImage } = await import("../useCardImage");
+    await loadPictureBackend();
     const { result, rerender } = renderHook(
       ({ name }) => useCardImage(name),
       { initialProps: { name: "First Card" } },
@@ -549,6 +560,7 @@ describe("useCardImage", () => {
     }));
 
     const { useCardImage } = await import("../useCardImage");
+    await loadPictureBackend();
     const { result } = renderHook(() =>
       useCardImage("", {
         size: "normal",
@@ -680,6 +692,7 @@ describe("useCardImage", () => {
     // resolves through the exact scryfall rung with no live search: the
     // supply path is the restore recovery, not a name lookup.
     const { useCardImage } = await import("../useCardImage");
+    await loadPictureBackend();
     const { result } = renderHook(() =>
       useCardImage(props.cardName, {
         size: "normal",
@@ -944,6 +957,90 @@ describe("useCardImage", () => {
     expect(result.current.src).toBeNull();
     await waitFor(() => expect(result.current.src).toBe("http://visual-pack.localhost/installed-2"));
     expect(resolve.mock.calls.length).toBeGreaterThan(resolvesBeforeRevision);
+  });
+
+  /** An offline repository whose first revision has `/old.jpg` installed; later ones answer when released. */
+  async function mockRevisedRepository(laterSources: ReturnType<typeof installedSources> | [{ kind: "fallback"; src: null }]) {
+    let revision = "0";
+    let listener: (() => void) | undefined;
+    let release: (() => void) | undefined;
+    vi.doMock("../../services/visualPacks/repository.ts", () => ({
+      visualPackRepository: {
+        currentRevision: () => revision,
+        subscribe: (next: () => void) => { listener = next; return () => {}; },
+        resolve: vi.fn(async () => {
+          if (revision === "0") return { revision, sources: installedSources("/old.jpg") };
+          await new Promise<void>((done) => { release = done; });
+          return { revision, sources: laterSources };
+        }),
+      },
+    }));
+    const { useConnectivityStore } = await import("../../stores/connectivityStore.ts");
+    useConnectivityStore.setState({ forcedOffline: true });
+    return {
+      bump() { revision = String(Number(revision) + 1); act(() => listener?.()); },
+      async release() { await act(async () => release?.()); },
+    };
+  }
+
+  it.each([
+    ["is still installed", installedSources("/new.jpg"), "/new.jpg"],
+    ["was uninstalled", [{ kind: "fallback" as const, src: null }] as [{ kind: "fallback"; src: null }], null],
+  ])("keeps art on screen across a visual-pack revision until it answers that the card %s", async (_state, later, expected) => {
+    mockNoRemoteScryfall();
+    const repository = await mockRevisedRepository(later);
+    const { useCardImage } = await import("../useCardImage");
+    const seen: (string | null)[] = [];
+    const { result } = renderHook(() => {
+      const image = useCardImage("Kept");
+      seen.push(image.src);
+      return image;
+    });
+    await waitFor(() => expect(result.current.src).toBe("/old.jpg"));
+    seen.length = 0;
+    repository.bump();
+    expect(new Set(seen)).toEqual(new Set(["/old.jpg"]));
+    await repository.release();
+    await waitFor(() => expect(result.current.src).toBe(expected));
+    seen.length = 0;
+    repository.bump();
+    await repository.release();
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+    expect(new Set(seen)).toEqual(new Set([expected]));
+  });
+
+  it("seeds a new surface with the kept art after a revision, and drops it once it fails to load", async () => {
+    mockNoRemoteScryfall();
+    const repository = await mockRevisedRepository(installedSources("/new.jpg"));
+    const { useCardImage } = await import("../useCardImage");
+    const first = renderHook(() => useCardImage("Kept"));
+    await waitFor(() => expect(first.result.current.src).toBe("/old.jpg"));
+    repository.bump();
+    const late = renderHook(() => useCardImage("Kept"));
+    expect(late.result.current.src).toBe("/old.jpg");
+    act(() => late.result.current.advanceFailedSource?.("/old.jpg"));
+    expect(late.result.current.src).toBeNull();
+  });
+
+  it.each([
+    ["sideways", "Fire // Ice", "isRotated"],
+    ["flip", "Erayo, Soratami Ascendant", "isFlip"],
+  ] as const)("keeps a %s card's layout across a visual-pack revision", async (_layout, cardName, flag) => {
+    mockNoRemoteScryfall(() => null, () => flag === "isRotated", () => flag === "isFlip");
+    const repository = await mockRevisedRepository(installedSources("/new.jpg"));
+    const { useCardImage } = await import("../useCardImage");
+    const seen: { src: string | null; hasLayout: boolean }[] = [];
+    const { result } = renderHook(() => {
+      const image = useCardImage(cardName);
+      seen.push({ src: image.src, hasLayout: image[flag] });
+      return image;
+    });
+    await waitFor(() => expect(result.current).toMatchObject({ src: "/old.jpg", [flag]: true }));
+    seen.length = 0;
+    repository.bump();
+    await repository.release();
+    await waitFor(() => expect(result.current.src).toBe("/new.jpg"));
+    expect(seen.filter((image) => image.src !== null && !image.hasLayout)).toEqual([]);
   });
 
   it("resolves the fixed back without face identity and advances installed to remote to null", async () => {

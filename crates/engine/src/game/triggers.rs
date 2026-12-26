@@ -22,6 +22,7 @@ use crate::types::ability::{
 #[cfg(test)]
 use crate::types::ability::{EffectScope, TapStateChange};
 use crate::types::card_type::CoreType;
+use crate::types::display_only::DisplayOnly;
 use crate::types::events::{
     GameEvent, ManaAbilityTriggerState, ManaTapState, TriggeredAbilityOrigin,
 };
@@ -2345,13 +2346,17 @@ fn matching_batched_attack_events_by_destination(
 /// "attack one or more players", the Curse cycle's "enchanted player") is not
 /// this gate either: those scopes were never split and keep their existing
 /// firing shape.
+/// A player-led opponent-set head (Jolene, the Plunder Queen) also collects by
+/// group, one group per attacking player, because one declaration can hold
+/// several attacking players' creatures (CR 805.10b).
 fn attack_fires_per_destination(trig_def: &TriggerDefinition) -> bool {
     trig_def.batched
         && matches!(trig_def.mode, TriggerMode::Attacks)
-        && trig_def
+        && (trig_def
             .valid_target
             .as_ref()
             .is_some_and(|filter| filter.is_player_scope())
+            || super::trigger_matchers::player_led_attack_names_opponent_set(trig_def))
 }
 
 /// CR 603.2c: Whether a `CounterAdded` / `CounterRemoved` trigger fires once
@@ -3021,10 +3026,23 @@ impl FiringGroup {
                 _ => None,
             })
             .sum();
+        // One event can name one permanent: keep the incarnation all members name.
+        let mut incarnations = group.events.iter().map(|event| match event {
+            GameEvent::CounterRemoved {
+                battlefield_incarnation,
+                ..
+            } => *battlefield_incarnation.get(),
+            _ => None,
+        });
+        let agreed = incarnations
+            .next()
+            .flatten()
+            .filter(|first| incarnations.all(|other| other == Some(*first)));
         if let Some(GameEvent::CounterRemoved {
             object_id,
             counter_type,
             instruction_lead,
+            zone,
             ..
         }) = group.events.first().cloned()
         {
@@ -3033,6 +3051,8 @@ impl FiringGroup {
                 counter_type,
                 count: total,
                 instruction_lead,
+                zone,
+                battlefield_incarnation: DisplayOnly::new(agreed),
             }];
         }
         group
@@ -5086,6 +5106,18 @@ fn collect_matching_triggers_inner(
                     state,
                     linked_play_reader(definition_ref.as_ref()),
                 )
+            } else if trig_def.mode == TriggerMode::SpellCast
+                && matches!(event, GameEvent::SpellCast { .. })
+                && reads_linked_color(trig_def)
+            {
+                match_linked_color_cast(
+                    event,
+                    trig_def,
+                    &match_context,
+                    state,
+                    obj_id,
+                    definition_ref.as_ref(),
+                )
             } else {
                 matcher(event, trig_def, &match_context, state)
             };
@@ -5151,13 +5183,12 @@ fn collect_matching_triggers_inner(
             // no `event` parameter and so re-derives its own controller from
             // `source_context.lki.controller` — the same value `controller`
             // held before the `ChangesController` side override above. Rebind
-            // the ability (and every sub/else branch, via the existing
-            // `player_scope` rebinding authority) to the possibly-overridden
-            // `controller` so the ability's controller and its
+            // the ability (and every sub/else branch) to the possibly-overridden
+            // `controller` so the ability's controller, "you" (CR 109.5), and its
             // `PendingTrigger.controller` agree by construction. A no-op for
             // every trigger mode other than the self-ref `ChangesController`
             // case above.
-            ability.set_controller_recursive(controller);
+            ability.set_ability_controller_recursive(controller);
             // CR 603.4: Stamp the printed-trigger index so per-turn resolution
             // tracking (`AbilityCondition::AbilityUseCountThisTurn`) can identify
             // "this ability" at resolution time.
@@ -6289,11 +6320,15 @@ impl DepartureWindowObserver {
                     counter_type,
                     count,
                     instruction_lead: Some(lead),
+                    zone,
+                    battlefield_incarnation,
                 } => GameEvent::CounterRemoved {
                     object_id: *object_id,
                     counter_type: counter_type.clone(),
                     count: *count,
                     instruction_lead: rebased(new_idx, *orig_idx, *lead),
+                    zone: *zone,
+                    battlefield_incarnation: *battlefield_incarnation,
                 },
                 GameEvent::CounterAdded {
                     object_id,
@@ -6301,12 +6336,16 @@ impl DepartureWindowObserver {
                     count,
                     actor,
                     instruction_lead: Some(lead),
+                    zone,
+                    battlefield_incarnation,
                 } => GameEvent::CounterAdded {
                     object_id: *object_id,
                     counter_type: counter_type.clone(),
                     count: *count,
                     actor: *actor,
                     instruction_lead: rebased(new_idx, *orig_idx, *lead),
+                    zone: *zone,
+                    battlefield_incarnation: *battlefield_incarnation,
                 },
                 other => (*other).clone(),
             })
@@ -10115,6 +10154,7 @@ fn collect_pending_triggers_with_collection(
                                     );
                                     ward_ability.unless_pay =
                                         Some(crate::types::ability::UnlessPayModifier {
+                                            kind: crate::types::ability::UnlessPaymentKind::Ward,
                                             cost: unless_cost,
                                             payer: TargetFilter::TriggeringSpellController,
                                         });
@@ -19038,9 +19078,7 @@ pub(crate) fn resolution_completion_can_settle(state: &GameState) -> bool {
 /// not.
 ///
 /// The `Priority` test keeps the guard off genuine CR 117.5 boundaries, where a
-/// batch must be ordered promptly rather than deferred; an unconditional guard
-/// is measurably rejected by
-/// `analysis::corpus_tests::drive_row_classifies_corpus_via_shared_pipeline`.
+/// batch must be ordered promptly rather than deferred.
 /// The `resolution_stack` test is a deliberate narrowing to non-`Priority`
 /// waits that own a live frame — CR 508.2b / CR 510.3a put declare-attackers
 /// and combat-damage triggers on the stack before the active player gets
@@ -22396,6 +22434,7 @@ fn quantity_ref_binding_diverges(qty: &QuantityRef, reader: BindingReader) -> bo
         // CR 706.4 + CR 608.2c: the die-results ledger is published by the
         // resolution that rolled the dice.
         | QuantityRef::DieResultCount { .. }
+        | QuantityRef::CoinFlipCount { .. }
         // CR 106.4: a mana pool the resolution's own costs and mana abilities
         // fill and empty; the fire-time reading is a different moment's pool.
         | QuantityRef::UnspentMana { .. }
@@ -22450,6 +22489,7 @@ fn quantity_ref_binding_diverges(qty: &QuantityRef, reader: BindingReader) -> bo
         | QuantityRef::AdditionalCostPaymentCount
         | QuantityRef::AdditionalCostPaymentCountFor { .. }
         | QuantityRef::ConvokedCreatureCount
+        | QuantityRef::CrewHistoryCount { .. }
         | QuantityRef::ColorsInCommandersColorIdentity
         | QuantityRef::CommanderCastFromCommandZoneCount
         | QuantityRef::CommanderManaValue { .. } => false,
@@ -26218,6 +26258,18 @@ fn evaluate_trigger_condition_with_source(
                     .contains(&source.identity.reference)
             })
         }),
+        // CR 400.7 + CR 509.1g + CR 603.4: the blocker side of this combat's
+        // declaration history, tied to the source's observed incarnation. CR 506.4
+        // removal does not erase it, and a creature that entered blocking is not in
+        // it (CR 509.4).
+        TriggerCondition::SourceBlockedThisCombat => source_context.is_some_and(|source| {
+            state.combat.as_ref().is_some_and(|combat| {
+                combat
+                    .creature_blocked_attackers_this_combat
+                    .iter()
+                    .any(|pair| pair.blocker == source.identity.reference)
+            })
+        }),
         TriggerCondition::EchoDue => {
             source_context.is_some_and(|source| source.source_read(state).echo_due())
         }
@@ -26312,15 +26364,17 @@ fn evaluate_trigger_condition_with_source(
             count,
         } => attackers_declared_count(state, trigger_event, controller, source_context, subject)
             .is_some_and(|actual| comparator.evaluate(actual as i32, *count as i32)),
-        // CR 719.2: True when the source Case is unsolved and its solve condition is met.
+        // CR 603.4 + CR 719.3a: recheck the fired ability's condition, not any
+        // replacement text the permanent gained, and use its current designation.
         TriggerCondition::SolveConditionMet => source_context.is_some_and(|source| {
-            source
-                .source_read(state)
-                .case_state()
-                .is_some_and(|case_state| {
-                    !case_state.is_solved
-                        && evaluate_solve_condition(state, &case_state, controller, source)
-                })
+            !source.source_read(state).case_is_solved()
+                && source
+                    .case_state
+                    .as_ref()
+                    .and_then(|case| case.solve_condition.as_deref())
+                    .is_some_and(|condition| {
+                        evaluate_solve_condition(state, condition, controller, source)
+                    })
         }),
         // CR 716.2a: True when the source Class is at or above the specified level.
         // CR 716.2d: an absent stored level reads as 1 (`GameObject::level`).
@@ -27057,8 +27111,9 @@ fn evaluate_trigger_condition_with_source(
         // CR 122.1: "if you put a counter on a permanent this turn"
         TriggerCondition::CounterAddedThisTurn => state
             .counter_added_this_turn
+            .entries()
             .iter()
-            .any(|record| record.actor == controller),
+            .any(|entry| entry.record.actor == controller),
         // CR 603.4: "if an opponent lost life during their last turn" — check the opponent's
         // snapshotted life_lost_last_turn. True if any opponent lost life during the previous turn.
         TriggerCondition::LostLifeLastTurn => state
@@ -28231,17 +28286,16 @@ fn stack_condition_for_trigger(
     }
 }
 
-/// CR 719.2: Evaluate a Case's solve condition against the current game state.
-/// Returns true when the Case is unsolved and its condition is currently met.
+/// CR 719.3a: Evaluate the "To solve" condition against the current game state.
 fn evaluate_solve_condition(
     state: &GameState,
-    cs: &crate::game::game_object::CaseState,
+    condition: &crate::types::ability::SolveCondition,
     controller: PlayerId,
     source_context: &TriggerSourceContext,
 ) -> bool {
     use crate::types::ability::SolveCondition;
 
-    match &cs.solve_condition {
+    match condition {
         SolveCondition::ObjectCount {
             filter,
             comparator,
@@ -28268,8 +28322,8 @@ fn evaluate_solve_condition(
         // controller's end step through the single condition
         // evaluator that powers intervening-ifs and static abilities.
         SolveCondition::Condition { condition } => {
-            // A Case's solve condition functions only while this exact Case is
-            // still present. Do not let a later same-id incarnation answer it.
+            // The condition can refer to its source. Do not let a later same-id
+            // incarnation answer it.
             match source_context.source_read(state) {
                 crate::types::game_state::TriggerSourceRead::ExactLive(source) => {
                     crate::game::layers::evaluate_condition(state, condition, controller, source.id)
@@ -28537,6 +28591,85 @@ fn record_trigger_fired(
         Some(&definition_ref),
         event,
     );
+}
+
+/// CR 607.2d: whether a cast trigger names the color of its linked choice ("a
+/// spell of the chosen color").
+fn reads_linked_color(trig_def: &TriggerDefinition) -> bool {
+    use crate::types::ability::ChosenColorBy;
+
+    trig_def.valid_card.as_ref().is_some_and(|filter| {
+        crate::types::ability::filter_contains_filter_prop(filter, &|prop| {
+            matches!(
+                prop,
+                FilterProp::IsChosenColor {
+                    chosen_by: ChosenColorBy::SourceLinked
+                }
+            )
+        })
+    })
+}
+
+/// CR 607.2d: whether `object` has a trigger that reads its linked color, or may
+/// have one that is suppressed now: in its base abilities (Dress Down), on the
+/// face it has while face down (CR 708.2a), or under a copy effect, which hides
+/// the abilities it overrides (CR 707.2).
+pub(crate) fn may_read_linked_color(object: &GameObject) -> bool {
+    object.layer1_copy_effect.is_some()
+        || object
+            .trigger_definitions
+            .iter_all()
+            .map(|entry| entry.definition())
+            .chain(object.base_trigger_definitions.iter())
+            .chain(
+                object
+                    .back_face
+                    .iter()
+                    .flat_map(|face| face.trigger_definitions.iter_all()),
+            )
+            .any(reads_linked_color)
+}
+
+/// CR 607.2d + CR 607.5a: match a cast trigger that names its linked color. Only
+/// the answer recorded for the ability set that supplies this occurrence counts.
+/// With no such answer (none was made, it belongs to another set, or the trigger
+/// was gained from another object) the color is undefined and nothing matches.
+/// Only the matcher sees the changed values; the ability is built from the
+/// original definition and context.
+fn match_linked_color_cast(
+    event: &GameEvent,
+    trig_def: &TriggerDefinition,
+    context: &TriggerSourceContext,
+    state: &GameState,
+    source: ObjectId,
+    definition_ref: Option<&TriggerDefinitionRef>,
+) -> bool {
+    use super::game_object::LinkedColor;
+    use super::trigger_matchers::match_spell_cast;
+
+    let Some(source) = state.objects.get(&source) else {
+        return false;
+    };
+    match source.linked_color {
+        LinkedColor::Undefined => false,
+        LinkedColor::Chosen { color, set } => {
+            if linked_play_reader(definition_ref).map(|reader| reader.characteristic_set)
+                != Some(set)
+            {
+                return false;
+            }
+            let mut context = context.clone();
+            let choices = &mut context.lki.chosen_attributes;
+            choices.retain(|choice| !matches!(choice, ChosenAttribute::Color(_)));
+            choices.push(ChosenAttribute::Color(color));
+            match_spell_cast(event, trig_def, &context, state)
+        }
+        LinkedColor::Legacy => {
+            let mut any_color = trig_def.clone();
+            any_color.valid_card = None;
+            match_spell_cast(event, &any_color, context, state)
+        }
+    }
 }
 
 /// CR 607.2a: Bind the reader to the occurrence of the characteristic
@@ -29144,6 +29277,8 @@ pub mod tests {
                 count: 1,
                 actor: PlayerId(0),
                 instruction_lead: None,
+                zone: None,
+                battlefield_incarnation: Default::default(),
             },
             GameEvent::ZoneChanged {
                 object_id: saga,
@@ -29219,6 +29354,8 @@ pub mod tests {
             count: 1,
             actor: PlayerId(0),
             instruction_lead: None,
+            zone: None,
+            battlefield_incarnation: Default::default(),
         }
     }
 
@@ -32856,6 +32993,48 @@ pub mod tests {
             stack_condition_for_trigger(&trigger, &condition),
             Some(condition)
         );
+    }
+
+    /// CR 400.7 + CR 509.1g: only the source's own incarnation on the blocker side
+    /// of this combat's history satisfies the condition.
+    #[test]
+    fn source_blocked_this_combat_reads_the_exact_blocker_incarnation() {
+        use crate::game::combat::{BlockHistoryPair, CombatState};
+
+        let mut state = setup();
+        let player = PlayerId(0);
+        let source = make_creature(&mut state, player, "Kjeldoran Home Guard", 1, 6);
+        let other = make_creature(&mut state, PlayerId(1), "Grizzly Bears", 2, 2);
+        let current = ObjectIncarnationRef::from_object(&state.objects[&source]);
+        let other = ObjectIncarnationRef::from_object(&state.objects[&other]);
+        let another = ObjectIncarnationRef::of(source, current.incarnation + 1);
+        let holds = |state: &GameState, source: Option<ObjectId>| {
+            check_trigger_condition(
+                state,
+                &TriggerCondition::SourceBlockedThisCombat,
+                player,
+                source,
+                None,
+            )
+        };
+        for (label, blocker, attacker, expected) in [
+            ("the source blocked", current, other, true),
+            ("the source was blocked", other, current, false),
+            ("another incarnation blocked", another, other, false),
+        ] {
+            state.combat = Some(CombatState {
+                creature_blocked_attackers_this_combat: [BlockHistoryPair { blocker, attacker }]
+                    .into_iter()
+                    .collect(),
+                ..CombatState::default()
+            });
+            assert_eq!(holds(&state, Some(source)), expected, "{label}");
+            assert!(!holds(&state, None), "{label}, with no source");
+        }
+        state.combat = Some(CombatState::default());
+        assert!(!holds(&state, Some(source)), "a new combat");
+        state.combat = None;
+        assert!(!holds(&state, Some(source)), "outside combat");
     }
 
     #[test]
@@ -48073,6 +48252,8 @@ pub mod tests {
                 count: 1,
                 actor: PlayerId(0),
                 instruction_lead: None,
+                zone: None,
+                battlefield_incarnation: Default::default(),
             },
             GameEvent::CounterAdded {
                 object_id: countered,
@@ -48080,6 +48261,8 @@ pub mod tests {
                 count: 1,
                 actor: PlayerId(0),
                 instruction_lead: None,
+                zone: None,
+                battlefield_incarnation: Default::default(),
             },
         ];
 
@@ -58467,6 +58650,7 @@ pub mod tests {
         contexts.push(candidate(&mut state, "(a) accepted", &|_| {}));
         contexts.push(candidate(&mut state, "(b) unless_pay", &|pending| {
             pending.ability.unless_pay = Some(UnlessPayModifier {
+                kind: Default::default(),
                 cost: AbilityCost::Mana {
                     cost: crate::types::mana::ManaCost::zero(),
                 },
@@ -60578,8 +60762,11 @@ pub mod tests {
         // The coin-keep prompt is the pause this helper's coin-flip caller leaves behind.
         state.waiting_for = WaitingFor::CoinFlipKeepChoice {
             player: PlayerId(0),
-            results: vec![true, false],
-            keep_count: 1,
+            sets: vec![vec![
+                crate::types::ability::CoinFlipResult::Won,
+                crate::types::ability::CoinFlipResult::Lost,
+            ]],
+            call: None,
         };
         (state, events)
     }
@@ -62228,7 +62415,7 @@ pub mod tests {
             fixed_affected_set: None,
             modifications: vec![ContinuousModification::AddKeyword {
                 keyword: Keyword::Suspend {
-                    count: 0,
+                    count: crate::types::keywords::SuspendCount::Fixed(0),
                     cost: ManaCost::Cost {
                         generic: 0,
                         shards: vec![],
@@ -62241,6 +62428,7 @@ pub mod tests {
             granting_object: None,
             duration_event_source: None,
             source_name: "Jhoira".to_string(),
+            public_source_name: Default::default(),
             bound_actor: None,
         };
         state.transient_continuous_effects.push_back(grant.clone());
@@ -62304,7 +62492,7 @@ pub mod tests {
                 (
                     id,
                     Keyword::Suspend {
-                        count: 0,
+                        count: crate::types::keywords::SuspendCount::Fixed(0),
                         cost: ManaCost::generic(1),
                     },
                 )
@@ -62565,7 +62753,7 @@ pub mod tests {
         // A printed Suspend card carries the keyword and the two triggers that
         // `synthesize_suspend` gives every printed Suspend card (CR 702.62a).
         let suspend = Keyword::Suspend {
-            count: 4,
+            count: crate::types::keywords::SuspendCount::Fixed(4),
             cost: ManaCost::generic(1),
         };
         let mut face = crate::types::card::CardFace {
@@ -62725,7 +62913,7 @@ pub mod tests {
                 .any(|keyword| keyword.kind() == KeywordKind::Suspend)
         };
         let suspend = Keyword::Suspend {
-            count: 0,
+            count: crate::types::keywords::SuspendCount::Fixed(0),
             cost: ManaCost::generic(1),
         };
 
@@ -63343,6 +63531,7 @@ pub mod tests {
             granting_object: None,
             duration_event_source: None,
             source_name: "Keyword Granter".to_string(),
+            public_source_name: Default::default(),
             bound_actor: None,
         }
     }
@@ -63376,7 +63565,7 @@ pub mod tests {
                 source,
                 suspended,
                 Keyword::Suspend {
-                    count: 0,
+                    count: crate::types::keywords::SuspendCount::Fixed(0),
                     cost: ManaCost::generic(1),
                 },
             ));
@@ -63456,7 +63645,7 @@ pub mod tests {
                 fixed_affected_set: None,
                 modifications: vec![ContinuousModification::AddKeyword {
                     keyword: Keyword::Suspend {
-                        count: 0,
+                        count: crate::types::keywords::SuspendCount::Fixed(0),
                         cost: ManaCost::default(),
                     },
                 }],
@@ -63466,6 +63655,7 @@ pub mod tests {
                 granting_object: None,
                 duration_event_source: None,
                 source_name: "Grant source".to_string(),
+                public_source_name: Default::default(),
                 bound_actor: None,
             });
 
@@ -63602,7 +63792,7 @@ pub mod tests {
                     fixed_affected_set: None,
                     modifications: vec![ContinuousModification::AddKeyword {
                         keyword: Keyword::Suspend {
-                            count: 0,
+                            count: crate::types::keywords::SuspendCount::Fixed(0),
                             cost: ManaCost::Cost {
                                 generic: 0,
                                 shards: vec![],
@@ -63615,6 +63805,7 @@ pub mod tests {
                     granting_object: None,
                     duration_event_source: None,
                     source_name: "Jhoira of the Ghitu".to_string(),
+                    public_source_name: Default::default(),
                     bound_actor: None,
                 },
             );
@@ -64514,7 +64705,7 @@ pub mod tests {
             Keyword::DoubleTeam,
             Keyword::Soulbond,
             Keyword::Suspend {
-                count: 1,
+                count: crate::types::keywords::SuspendCount::Fixed(1),
                 cost: ManaCost::default(),
             },
             Keyword::Afflict(1),
@@ -72775,6 +72966,7 @@ mod milled_observer_life_gain_tests {
                 "unless_pay",
                 edited(|def| {
                     def.unless_pay = Some(UnlessPayModifier {
+                        kind: Default::default(),
                         cost: AbilityCost::Tap,
                         payer: TargetFilter::Controller,
                     })
@@ -74307,5 +74499,189 @@ mod legacy_object_tap_tally_restore_tests {
             TapTallyObservability::of(&state, None),
             TapTallyObservability::Unread
         );
+    }
+}
+
+/// CR 400.7: which permanent a counter event names is display data. The two places that rebuild a
+/// counter event keep it, and no rules identity reads it. `DisplayOnly` values always compare
+/// equal, so events are built from JSON and their numbers read back from it.
+#[cfg(test)]
+mod counter_recipient_incarnation_tests {
+    use super::*;
+    use crate::analysis::repetition_delta::position_eq;
+    use crate::types::display_only::rules_projection;
+    use crate::types::game_state::{loop_states_equal, ZoneChangeRecord};
+    use crate::types::zones::Zone;
+
+    const KINDS: [&str; 2] = ["CounterAdded", "CounterRemoved"];
+
+    fn counter_event(kind: &str, count: u32, lead: Option<usize>, stamp: Option<u64>) -> GameEvent {
+        let mut json = serde_json::json!({
+            "type": kind,
+            "data": { "object_id": 9, "counter_type": "P1P1", "count": count },
+        });
+        if let Some(lead) = lead {
+            json["data"]["instruction_lead"] = serde_json::json!(lead);
+        }
+        if let Some(stamp) = stamp {
+            json["data"]["battlefield_incarnation"] = serde_json::json!(stamp);
+        }
+        serde_json::from_value(json).expect("a counter event")
+    }
+
+    fn data(event: &GameEvent) -> serde_json::Value {
+        serde_json::to_value(event).expect("an event serializes")["data"].take()
+    }
+
+    fn stamp(event: &GameEvent) -> Option<u64> {
+        data(event)
+            .get("battlefield_incarnation")
+            .map(|stamp| stamp.as_u64().expect("a present stamp is a number"))
+    }
+
+    /// CR 603.2c: simultaneous removals from one permanent are one event for a "whenever one or more
+    /// counters are removed" trigger. That event keeps the number only if every removal names the
+    /// same permanent.
+    #[test]
+    fn a_summed_removal_keeps_only_an_agreed_number() {
+        let state = GameState::new_two_player(42);
+        for (first, second, agreed) in [
+            (Some(4), Some(4), Some(4)),
+            (Some(0), Some(0), Some(0)),
+            (Some(4), Some(6), None),
+            (Some(4), None, None),
+            (None, Some(4), None),
+            (None, None, None),
+        ] {
+            let members = vec![
+                (0, counter_event("CounterRemoved", 2, None, first)),
+                (1, counter_event("CounterRemoved", 3, None, second)),
+            ];
+            let group = FiringGroup::fold_counter_removed(&state, members);
+            let [summed] = group.events.as_slice() else {
+                panic!("one summed removal, got {:?}", group.events);
+            };
+            assert_eq!(data(summed)["object_id"], 9);
+            assert_eq!(data(summed)["count"], 5);
+            assert_eq!(stamp(summed), agreed, "{first:?} with {second:?}");
+        }
+    }
+
+    /// The admission filter drops the synthetic extra-turn accounting event.
+    /// Rebasing changes the kept counter event's instruction lead from 1 to 0 and preserves its stamp.
+    #[test]
+    fn a_rebased_counter_event_keeps_its_number() {
+        let state = GameState::new_two_player(42);
+        let observer = DepartureWindowObserver {
+            departure: ObservedDeparture {
+                before_count: 2,
+                presence_start: 0,
+                instruction_start: 2,
+                record: ZoneChangeRecord::test_minimal(
+                    ObjectId(50),
+                    Some(Zone::Battlefield),
+                    Zone::Exile,
+                ),
+            },
+            admission: DepartureAdmission::AnyEvent,
+        };
+        for kind in KINDS {
+            let events = [
+                GameEvent::ExtraTurnCreated {
+                    player_id: PlayerId(0),
+                    anchor: PlayerId(0),
+                },
+                counter_event(kind, 2, Some(1), Some(4)),
+            ];
+            assert_eq!(data(&events[1])["instruction_lead"], 1);
+            let visible = observer.visible_batch(&state, &events);
+            let [kept] = visible.as_slice() else {
+                panic!("the observer sees only the counter event, got {visible:?}");
+            };
+            assert_eq!(serde_json::to_value(kept).unwrap()["type"], kind);
+            assert_eq!(data(kept)["count"], 2);
+            assert_eq!(data(kept)["instruction_lead"], 0, "the lead was rebased");
+            assert_eq!(stamp(kept), Some(4), "{kind}");
+        }
+    }
+
+    fn state_storing(event: &GameEvent) -> GameState {
+        let mut state = GameState::new_two_player(42);
+        state.stack.push_back(StackEntry {
+            id: ObjectId(600),
+            source_id: ObjectId(9),
+            controller: PlayerId(0),
+            kind: StackEntryKind::TriggeredAbility {
+                source_id: ObjectId(9),
+                ability: Box::new(ResolvedAbility::new(
+                    Effect::NoOp,
+                    vec![],
+                    ObjectId(9),
+                    PlayerId(0),
+                )),
+                condition: None,
+                trigger_event: Some(event.clone()),
+                description: None,
+                source_name: String::new(),
+                subject_match_count: None,
+                damage_total: None,
+                die_result: None,
+                provenance: None,
+            },
+        });
+        state
+    }
+
+    /// CR 104.4b: a repeated position is the same position although its stored counter event names
+    /// a later permanent, and a claimed event is recognized whichever number it carries. The count
+    /// is a rules value, so it separates each of them.
+    #[test]
+    fn no_rules_identity_reads_the_number() {
+        for kind in KINDS {
+            let first = counter_event(kind, 1, None, Some(4));
+            let later = counter_event(kind, 1, None, Some(6));
+            let bare = counter_event(kind, 1, None, None);
+            let more = counter_event(kind, 2, None, Some(4));
+            assert_eq!((stamp(&first), stamp(&later)), (Some(4), Some(6)));
+
+            let [first_state, later_state, more_state] = [&first, &later, &more].map(state_storing);
+            assert!(loop_states_equal(&first_state, &first_state.clone()));
+            assert!(loop_states_equal(&first_state, &later_state), "{kind}");
+            assert!(!loop_states_equal(&first_state, &more_state));
+            assert!(
+                position_eq(&first_state.stack[0], &later_state.stack[0]),
+                "{kind}"
+            );
+            assert!(!position_eq(&first_state.stack[0], &more_state.stack[0]));
+
+            let events = [first.clone(), later.clone()];
+            assert_eq!(trigger_event_occurrence(&events, 1), 1, "{kind}");
+            assert_eq!(
+                trigger_event_occurrence(&[first.clone(), more.clone()], 1),
+                0
+            );
+
+            let claim = |event: &GameEvent| ConsumedTriggerEventOccurrence {
+                event: event.clone(),
+                occurrence: 0,
+                scope: ConsumedTriggerEventScope::AllCollectors,
+            };
+            let unclaimed = |event: &GameEvent| {
+                filter_consumed_trigger_events_from(
+                    std::slice::from_ref(event),
+                    0,
+                    TriggerCollectionRequester::Ordinary,
+                    &[claim(&bare)],
+                )
+                .len()
+            };
+            assert_eq!(unclaimed(&first), 0, "{kind}: the claim matches");
+            assert_eq!(unclaimed(&more), 1);
+
+            let projected = |event: &GameEvent| rules_projection(event).expect("a projection");
+            assert_eq!(projected(&first), projected(&later), "{kind}");
+            assert_eq!(projected(&first), projected(&bare), "{kind}");
+            assert_ne!(projected(&first), projected(&more));
+        }
     }
 }

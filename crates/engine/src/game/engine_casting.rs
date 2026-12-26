@@ -10,13 +10,14 @@ use crate::types::ability::{
 use crate::types::actions::GameAction;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
-    ActivationReversal, CastTimingRoute, CollectEvidenceResume, GameState, PendingCast,
-    PendingCastStage, PendingManaAbility, PersistedRestoreError, PlayerDeckPool, SpellCastReversal,
-    SpellCastUndo, WaitingFor,
+    ActivationReversal, CastOfferKind, CastTimingRoute, CastingVariant, CollectEvidenceResume,
+    GameState, PendingCast, PendingCastStage, PendingManaAbility, PersistedRestoreError,
+    PlayerDeckPool, SpellCastReversal, SpellCastUndo, WaitingFor,
 };
 use crate::types::identifiers::ObjectId;
 use crate::types::mana::ManaCost;
 use crate::types::player::PlayerId;
+use crate::types::resolved_commands::{ResolvedPromptTransition, ResolvedRulesCommand};
 use crate::types::zones::{ExileCostSourceZone, Zone};
 
 use super::engine::EngineError;
@@ -167,6 +168,7 @@ impl CastUndoAction {
             | GameAction::SetMayTriggerAutoChoice { .. }
             | GameAction::UnAction { .. }
             | GameAction::SetTriggerOrderTemplate { .. }
+            | GameAction::SetLoopRecordingKey { .. }
             | GameAction::AssignCombatDamage { .. }
             | GameAction::AssignBlockerDamage { .. }
             | GameAction::DistributeAmong { .. }
@@ -540,6 +542,7 @@ pub(super) fn restore_sparse_cast_fields(
     // Otherwise the refresh would take a fresh snapshot for an effect that
     // started long before the canceled cast.
     crate::game::effects::attach::migrate_legacy_protection_start_snapshots(&mut restored);
+    restored.settle_marks_of_an_older_save();
     state.restore_cast_fields(restored, &changed);
     // Restored members are decoded content, whose first derivation records no settle point.
     state.layers_dirty.mark_restored();
@@ -1141,6 +1144,14 @@ fn storage_shared_members(before: &GameState, after: &GameState) -> BTreeSet<&'s
             before
                 .resolved_rules_journal
                 .shares_storage_with(&after.resolved_rules_journal),
+        ),
+        (
+            "damage_tally",
+            match (before.damage_tally.get(), after.damage_tally.get()) {
+                (Some(before), Some(after)) => std::sync::Arc::ptr_eq(before, after),
+                (None, None) => true,
+                (Some(_), None) | (None, Some(_)) => false,
+            },
         ),
     ])
     .filter_map(|(key, shared)| shared.then_some(key))
@@ -1912,10 +1923,10 @@ pub(super) fn cancel_pending_cast(
     // note covers only that incomplete-casting rollback fact.
     //
     // Capture and consume the exact resolution-owned grant before generic
-    // rollback removes the placeholder stack entry.  A normal pending cast
-    // has no such cleanup and retains the historical Priority result; a
-    // resolution cast must instead dispose of its offered card/misses and
-    // resume the parked parent exactly once.
+    // rollback removes the placeholder stack entry.  A resolution cast must
+    // dispose of its offered card/misses and resume the parked parent exactly
+    // once.  No other cast has such a cleanup: a madness or miracle cast
+    // returns to its offer, and the rest return to Priority.
     // CR 733.1: return the announcement carrier from action-local custody
     // before replaying its inverse. No events of the undone input are staged.
     super::announcement_triggers::end_action(state, &[]);
@@ -1932,6 +1943,8 @@ pub(super) fn cancel_pending_cast(
     let parent = resolution_cleanup
         .as_ref()
         .and_then(|_| state.resolving_stack_entry.as_ref().map(|entry| entry.id));
+    // Read before the restore, which can rewind the journal.
+    let offer = originating_cast_offer(state, pending_cast);
     restore_spell_cast_before_cancel(state, player, pending_cast, parent)?;
     // CR 733.1: retain the pending owner's shape until inverse edits have
     // restored it, then retire that owner together with the announcement.
@@ -1951,7 +1964,45 @@ pub(super) fn cancel_pending_cast(
             events,
         );
     }
-    Ok(WaitingFor::Priority { player })
+    Ok(offer.unwrap_or(WaitingFor::Priority { player }))
+}
+
+/// CR 733.1 + CR 733.2: the "may cast" offer a madness or miracle cast was made from
+/// (CR 702.35a, CR 702.94a). Reversing the cast returns its caster there, to redo it in a legal
+/// way or decline. The journal holds the offer as it was shown, latched cost included, and keeps
+/// it while the cast is live (`GameState::retire_repetition_journal`).
+///
+/// `None` for every other cast. The variant tells them apart: an offer declined earlier this turn
+/// is still in the journal when its card is cast another way.
+fn originating_cast_offer(state: &GameState, pending: &PendingCast) -> Option<WaitingFor> {
+    if !matches!(
+        pending.casting_variant,
+        CastingVariant::Madness | CastingVariant::Miracle
+    ) {
+        return None;
+    }
+    state
+        .resolved_rules_journal
+        .entries()
+        .iter()
+        .rev()
+        .find_map(|entry| {
+            let Some(ResolvedRulesCommand::PromptTransition(command)) = &entry.command else {
+                return None;
+            };
+            let ResolvedPromptTransition::Prompt { expected_old, .. } = &command.transition else {
+                return None;
+            };
+            matches!(
+                expected_old,
+                WaitingFor::CastOffer {
+                    kind: CastOfferKind::Madness { object_id, .. }
+                        | CastOfferKind::Miracle { object_id, .. },
+                    ..
+                } if *object_id == pending.object_id
+            )
+            .then(|| expected_old.clone())
+        })
 }
 
 /// CR 601.2a–d + CR 601.6: gives a pending cast that an old save recorded only as cast "as
@@ -2506,7 +2557,7 @@ pub(super) fn handle_exile_for_cost(
     count: usize,
     legal_cards: &[ObjectId],
     chosen: &[ObjectId],
-    paid_cost: Option<&AbilityCost>,
+    paid_cost: Option<casting_costs::SpellCostPayment<'_>>,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
     casting_costs::handle_exile_for_cost(

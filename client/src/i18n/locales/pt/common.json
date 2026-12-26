@@ -74,7 +74,10 @@
     "label": "Detector de combos (experimental)",
     "title": "Detectar loops infinitos: encerrar loops obrigatórios automaticamente, oferecer atalhos para loops que um jogador controla e mostrar recursos ∞ (desativado por padrão)",
     "off": "Desligado",
-    "interactive": "Interativo"
+    "interactive": "Interativo",
+    "tournament": "Torneio",
+    "interactiveTitle": "Loops obrigatórios terminam automaticamente; para loops que um jogador controla, são oferecidos atalhos.",
+    "tournamentTitle": "Segure Ctrl (⌘ no Mac) desde a primeira jogada do seu loop até que sua última etapa seja resolvida; só são oferecidos a você os loops que você jogar enquanto o segura. Loops obrigatórios só terminam automaticamente enquanto algum jogador segura a tecla. Um jogador de IA a segura durante cada um de seus próprios turnos."
   },
   "gameMenu": {
     "sections": {

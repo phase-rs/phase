@@ -5,6 +5,7 @@ import type {
   ObjectAction,
   ObjectId,
   PlayerId,
+  WaitingFor,
 } from "../adapter/types";
 import {
   DICE_RESULT_HOLD_MS,
@@ -163,7 +164,7 @@ interface DeliberateInspection {
   mark: number;
   /** Null for a published card name without a game object (`fallbackCardName`). */
   id: ObjectId | null;
-  faceIndex: number;
+  faceName: string | null;
   placement: PreviewPlacement;
   fallbackCardName: string | null;
   source: PreviewSource | null;
@@ -174,7 +175,7 @@ interface DeliberateInspection {
 const CLEARED_PREVIEW = {
   inspectedObjectId: null,
   inspectedCardName: null,
-  inspectedFaceIndex: 0,
+  inspectedFaceName: null,
   previewPlacement: "cursor",
   previewSource: null,
   previewSticky: false,
@@ -343,6 +344,9 @@ function advanceScryOutcomeQueue(): void {
 }
 
 interface UiStoreState {
+  /** The prompt whose answer the engine has taken and whose animations are still
+   *  playing, before the board that follows it is committed. */
+  answeredPrompt: WaitingFor | null;
   selectedObjectId: ObjectId | null;
   hoveredObjectId: ObjectId | null;
   inspectedObjectId: ObjectId | null;
@@ -352,7 +356,7 @@ interface UiStoreState {
   /** Public printed-card name retained by a historical log entry when its live
    * object is no longer in the current game state. */
   inspectedCardName: string | null;
-  inspectedFaceIndex: number;
+  inspectedFaceName: string | null;
   /** Presentation requested by the element that opened the current preview. */
   previewPlacement: PreviewPlacement;
   /** UI surface that owns the active or pending preview, when cleanup must be
@@ -553,6 +557,7 @@ interface UiStoreState {
 }
 
 interface UiStoreActions {
+  setAnsweredPrompt: (prompt: WaitingFor | null) => void;
   selectObject: (id: ObjectId | null) => void;
   hoverObject: (id: ObjectId | null) => void;
   /** `timing` defaults to "hover" (subject to the configurable preview latency);
@@ -561,7 +566,7 @@ interface UiStoreActions {
    *  game object. `pointerType` is the input that asked for the preview. */
   inspectObject: (
     target: ObjectId | string | null,
-    faceIndex?: number,
+    faceName?: string,
     timing?: "hover" | "immediate",
     placement?: PreviewPlacement,
     source?: PreviewSource,
@@ -577,7 +582,7 @@ interface UiStoreActions {
    * name without a game object; `pointerType` is the input that asked for it. */
   inspectObjectSticky: (
     target: ObjectId | string,
-    faceIndex?: number,
+    faceName?: string,
     placement?: PreviewPlacement,
     fallbackCardName?: string,
     source?: PreviewSource,
@@ -599,7 +604,7 @@ interface UiStoreActions {
    *  `pointerType`, the input that asked for it. */
   requestInspect: (
     id: ObjectId,
-    faceIndex?: number,
+    faceName?: string,
     timing?: "hover" | "immediate",
     placement?: PreviewPlacement,
     source?: PreviewSource,
@@ -743,7 +748,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   hoveredRemovalObjectId: null,
   removalCandidateIds: null,
   inspectedCardName: null,
-  inspectedFaceIndex: 0,
+  inspectedFaceName: null,
   previewPlacement: "cursor",
   previewSource: null,
   altHeld: false,
@@ -788,6 +793,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   abilityChoicePeeked: false,
   enchantmentsDialogPlayer: null,
   schemesDialogOpen: false,
+  answeredPrompt: null,
   schemesDialogPeeked: false,
   attachmentFanHostId: null,
   mobileHandOpen: false,
@@ -820,7 +826,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   isPreviewShownOrPending: () =>
     get().inspectedObjectId != null || get().inspectedCardName != null || pendingShow != null,
   previewRequestMark: () => previewRequestCount,
-  inspectObject: (target, faceIndex, timing = "hover", placement = "cursor", source, owner, pointerType) => {
+  inspectObject: (target, faceName, timing = "hover", placement = "cursor", source, owner, pointerType) => {
     // Dropped while a refusal holds previews back: a hover is not a request to keep.
     if (get().cardReturnPreviewOwners.size > 0) return;
     if (target != null) {
@@ -834,7 +840,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
         set((s) => ({
           inspectedObjectId: id,
           inspectedCardName: name,
-          inspectedFaceIndex: faceIndex ?? 0,
+          inspectedFaceName: faceName ?? null,
           previewPlacement: placement,
           previewSource: source ?? null,
           previewInput: previewInputOf(pointerType),
@@ -977,10 +983,10 @@ export const useUiStore = create<UiStore>()((set, get) => ({
     }
   },
 
-  requestInspect: (id, faceIndex, timing, placement = "cursor", source, pointerType) => {
+  requestInspect: (id, faceName, timing, placement = "cursor", source, pointerType) => {
     const held = get().cardReturnPreviewOwners.size > 0 || get().cardGestureHoldOwners.size > 0;
-    if (held) get().inspectObjectSticky(id, faceIndex ?? 0, placement, undefined, source, hoverOwner(id), pointerType);
-    else get().inspectObject(id, faceIndex, timing, placement, source);
+    if (held) get().inspectObjectSticky(id, faceName, placement, undefined, source, hoverOwner(id), pointerType);
+    else get().inspectObject(id, faceName, timing, placement, source);
   },
 
   closePreviewOf: (owner) => {
@@ -996,7 +1002,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
     return true;
   },
 
-  inspectObjectSticky: (target, faceIndex = 0, placement = "cursor", fallbackCardName, source, owner, pointerType) => {
+  inspectObjectSticky: (target, faceName, placement = "cursor", fallbackCardName, source, owner, pointerType) => {
     // Deliberate requests survive a refusal; GameCardPreview hides them until
     // the return settles. Hover requests are still discarded by inspectObject.
     const id = typeof target === "number" ? target : null;
@@ -1007,7 +1013,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
     set({
       inspectedObjectId: id,
       inspectedCardName: name,
-      inspectedFaceIndex: faceIndex,
+      inspectedFaceName: faceName ?? null,
       previewPlacement: placement,
       previewSource: source ?? null,
       previewSticky: true,
@@ -1020,7 +1026,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
       deliberateInspection: {
         mark: previewRequestCount,
         id,
-        faceIndex,
+        faceName: faceName ?? null,
         placement,
         fallbackCardName: name,
         source: source ?? null,
@@ -1176,7 +1182,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
         return {
           inspectedObjectId: request.id,
           inspectedCardName: request.fallbackCardName,
-          inspectedFaceIndex: request.faceIndex,
+          inspectedFaceName: request.faceName,
           previewPlacement: request.placement,
           previewSource: request.source,
           previewSticky: true,
@@ -1316,6 +1322,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   setAbilityChoicePeeked: (peeked) => set({ abilityChoicePeeked: peeked }),
   setEnchantmentsDialogPlayer: (id) => set({ enchantmentsDialogPlayer: id }),
   setSchemesDialogOpen: (open) => set({ schemesDialogOpen: open }),
+  setAnsweredPrompt: (answeredPrompt) => set({ answeredPrompt }),
   setSchemesDialogPeeked: (peeked) => set({ schemesDialogPeeked: peeked }),
   setAttachmentFanHost: (id) => set({ attachmentFanHostId: id }),
   setMobileHandOpen: (open) => set({ mobileHandOpen: open }),
