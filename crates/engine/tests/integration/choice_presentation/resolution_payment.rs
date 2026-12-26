@@ -1808,7 +1808,8 @@ fn failed_payment_is_not_a_pause() {
         assert!(!probe.cost_payment_failed_flag);
         engine::game::effects::pay::resolve(&mut probe, &frame(&r).ability, &mut vec![]).unwrap();
         assert_eq!(probe.cost_payment_failed_flag, !funded);
-        // CR 118.12: accepting without paying still creates the unpaid Treasure.
+        // CR 608.2d: an impossible payment cannot be chosen. The engine treats this unfunded
+        // Accept submission as a decline.
         decide(&mut r, true);
         finish_draw(&mut r);
         assert_eq!(treasures(&r, P0).len(), usize::from(!funded));
