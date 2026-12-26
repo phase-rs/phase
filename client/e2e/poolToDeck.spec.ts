@@ -141,7 +141,6 @@ async function startBuilder(page: Page, mode: "Sealed" | "Quick Draft", input: "
     await page.getByRole("button", { name: `Fill the remaining 5 packs with ${SET_NAME}` }).click();
     await page.getByRole("button", { name: "Start Sealed", exact: true }).click();
     await page.getByRole("button", { name: "Open all packs", exact: true }).click();
-    await page.getByRole("button", { name: "View your pool", exact: true }).click();
     await page.getByRole("button", { name: "Build deck", exact: true }).click();
   } else {
     await page.getByRole("button", { name: "Start Draft", exact: true }).click();

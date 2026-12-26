@@ -1,54 +1,77 @@
 {
-  "schema_version": 8,
-  "git_sha": "ae46b1c167fd",
-  "card_data_hash": "977bd245dcd7c3d4b928ef95edfacc2d0f8ed2b0",
+  "schema_version": 9,
+  "git_sha": "82c7f4b5f650",
+  "card_data_hash": "06f401ca998d2422ee93e865c4c3cc25766b62ee",
   "base_seed": 2654435769,
   "action_cap": 3000,
   "sample_count": 5,
   "scenarios": [
-    "red-mirror",
-    "affinity-mirror",
-    "enchantress-mirror"
+    {
+      "matchup": "red-mirror",
+      "loop_detection": {
+        "type": "Off"
+      }
+    },
+    {
+      "matchup": "affinity-mirror",
+      "loop_detection": {
+        "type": "Off"
+      }
+    },
+    {
+      "matchup": "enchantress-mirror",
+      "loop_detection": {
+        "type": "Off"
+      }
+    },
+    {
+      "matchup": "affinity-mirror",
+      "loop_detection": {
+        "type": "Interactive"
+      }
+    }
   ],
   "counters": {
     "activation_block_display_abilities_examined": 0,
     "activation_verdict_flush_clones": 0,
-    "activation_verdict_passes": 7627,
-    "attackable_player_sweeps": 1469,
-    "auto_payment_borrowed_wrapper_calls": 4896,
-    "auto_payment_owned_state_clones": 4896,
-    "auto_tap_source_cache_builds": 10,
+    "activation_verdict_passes": 11679,
+    "attackable_player_sweeps": 1611,
+    "auto_payment_borrowed_wrapper_calls": 6356,
+    "auto_payment_owned_state_clones": 6356,
+    "auto_tap_source_cache_builds": 13,
     "block_completion_search_exhaustions": 0,
     "block_declaration_subset_choices_built": 0,
     "block_last_resort_offer_accepted": 0,
     "block_lookahead_constraint_builds": 0,
     "block_team_maximum_unproven": 0,
     "cached_auto_tap_source_rejects": 0,
-    "cached_auto_tap_source_reuses": 43,
+    "cached_auto_tap_source_reuses": 53,
     "combat_shadow_block_scans": 0,
-    "crew_eligibility_scans": 7195,
-    "generation_auto_payment_wrapper_calls": 387,
-    "generation_state_clones": 424,
+    "crew_eligibility_scans": 8592,
+    "generation_auto_payment_wrapper_calls": 545,
+    "generation_state_clones": 611,
     "granted_ability_provider_scans": 0,
     "grouped_mana_readiness_state_clones": 0,
-    "layers_escalated": 72,
-    "layers_full_eval": 6160,
-    "layers_incremental": 492,
-    "legal_actions_spell_cost_sweeps": 10,
-    "legend_rule_mode_gate_scans": 14087,
-    "mana_aura_trigger_scans": 20862,
-    "mana_display_sweeps": 317,
-    "mana_display_swept_objects": 3880,
+    "layers_escalated": 113,
+    "layers_full_eval": 7530,
+    "layers_incremental": 573,
+    "legal_actions_spell_cost_sweeps": 13,
+    "legend_rule_mode_gate_scans": 17418,
+    "mana_aura_trigger_scans": 26955,
+    "mana_display_sweeps": 412,
+    "mana_display_swept_objects": 4793,
+    "period_confirm_replays": 235,
+    "play_trace_actions_recorded": 3890,
     "post_apply_auto_payment_core_calls": 0,
     "post_apply_auto_payment_core_state_clones": 0,
     "post_apply_uncached_source_collections": 0,
-    "priority_cast_probe_builds": 10,
-    "priority_cast_probe_state_clones": 10,
-    "raw_validation_state_clones": 1207,
+    "priority_cast_probe_builds": 13,
+    "priority_cast_probe_state_clones": 13,
+    "raw_validation_state_clones": 1235,
     "restriction_static_exact_scans": 0,
-    "restriction_static_mode_gate_scans": 55518,
-    "sba_battlefield_snapshot_builds": 13923,
-    "sba_empty_battlefield_short_circuits": 33,
+    "restriction_static_mode_gate_scans": 79677,
+    "sba_battlefield_snapshot_builds": 17090,
+    "sba_empty_battlefield_short_circuits": 48,
     "spell_keyword_grant_scans": 0,
     "stack_batch_candidates": 3,
     "stack_batch_observer_refusals": 0,
@@ -56,11 +79,11 @@
     "stack_batched_entries": 6,
     "stack_inert_noop_batches": 0,
     "stack_inert_noop_entries": 0,
-    "state_clone_for_legality": 7866,
+    "state_clone_for_legality": 11154,
     "static_full_scans": 0,
-    "strict_fast_path_auto_payment_wrapper_calls": 318,
+    "strict_fast_path_auto_payment_wrapper_calls": 444,
     "strict_fast_path_mana_readiness_state_clones": 0,
-    "strict_fast_path_state_clones": 318
+    "strict_fast_path_state_clones": 444
   },
-  "wall_clock_ms": 8952
+  "wall_clock_ms": 28138
 }

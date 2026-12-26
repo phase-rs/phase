@@ -140,9 +140,7 @@ export function ReplayPage() {
       {/* The board's Archenemy panel opens this viewer; it mounts inside a
           DialogHost (anchored only while open, since a replay never acts on a
           prompt) as on the game page. */}
-      <DialogHost>
-        <SchemesDialog />
-      </DialogHost>
+      <DialogHost viewers={<SchemesDialog />}>{null}</DialogHost>
     </div>
   );
 }
