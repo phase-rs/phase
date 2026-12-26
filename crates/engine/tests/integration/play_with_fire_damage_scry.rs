@@ -116,6 +116,7 @@ fn cast_play_with_fire(at_player: bool, prevent_player_damage: bool) -> PlayWith
                 scope: PreventionScope::AllDamage,
                 damage_source_filter: None,
                 prevention_duration: None,
+                lifetime: engine::types::ability::RedirectionLifetime::Continuous,
             },
             vec![],
             shield,

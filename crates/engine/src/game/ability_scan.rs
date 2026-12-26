@@ -2425,6 +2425,7 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             // matched per damage event), so it stays in the relaxed group like
             // `ForceAttack`.
             recipient_scope: _,
+            lifetime: _,
         } => {
             let mut acc = Axes::NONE;
             if let Some(x) = amount_dynamic {
@@ -13575,6 +13576,7 @@ mod tests {
                 scope: PreventionScope::AllDamage,
                 damage_source_filter: None,
                 prevention_duration: None,
+                lifetime: crate::types::ability::RedirectionLifetime::Continuous,
             }),
             "the prevention reader reads the recipient"
         );

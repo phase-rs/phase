@@ -2889,7 +2889,8 @@ pub enum ShieldKind {
     PreventionOneShot,
 }
 
-/// CR 614.5 vs CR 611.2a: how many damage events one `ShieldKind::Redirection`
+/// CR 614.5 / CR 615.8 vs CR 611.2a: how many damage events one damage shield
+/// (`ShieldKind::Redirection`, or the shield an `Effect::PreventDamage` creates)
 /// applies to.
 ///
 /// This is a genuine grammar-borne axis, NOT derivable from the shield's other
@@ -2921,6 +2922,12 @@ impl RedirectionLifetime {
     pub fn is_one_opportunity(&self) -> bool {
         matches!(self, RedirectionLifetime::OneOpportunity)
     }
+
+    /// True for the CR 611.2a duration-bound lifetime: the serde default, and so
+    /// the `skip_serializing_if` predicate, of `Effect::PreventDamage::lifetime`.
+    pub fn is_continuous(&self) -> bool {
+        matches!(self, RedirectionLifetime::Continuous)
+    }
 }
 
 impl ShieldKind {
@@ -2945,7 +2952,7 @@ impl ShieldKind {
 /// `[Creature]` with no zone/color properties (the CR 609.7b recheck).
 ///
 /// Single authority shared by the parser-side bare-rider gate
-/// (`oracle_effect::assembly::is_oneshot_target_source_prevent_chain`) and the
+/// (`oracle_effect::assembly::is_one_opportunity_prevent_chain`) and the
 /// resolver-side one-shot discriminator (`prevent_damage::resolve`), so the
 /// two cannot drift. Deliberately strict: a `Typed` leaf carrying extra
 /// constraints (e.g. "target creature spell" — `InZone(Stack)` + Creature, or
@@ -28484,6 +28491,13 @@ pub enum Effect {
         /// combat the same turn. Some(UntilEndOfTurn) from "this turn".
         #[serde(default, skip_serializing_if = "Option::is_none")]
         prevention_duration: Option<Duration>,
+        /// CR 615.8 vs CR 611.2a: how many damage events the shield covers. "The next
+        /// time ..." is spent by one; "prevent all damage ... this turn" is not.
+        #[serde(
+            default = "continuous_lifetime",
+            skip_serializing_if = "RedirectionLifetime::is_continuous"
+        )]
+        lifetime: RedirectionLifetime,
     },
     /// CR 614.9 + CR 614.1a + CR 615: Create a one-shot "the next time [source]
     /// would deal [combat] damage [to X] this turn, [modify/redirect] instead"
@@ -33336,6 +33350,12 @@ fn default_target_filter_none() -> TargetFilter {
 /// `Tap`/`Untap` (single-target) reading when `scope` is omitted.
 fn default_effect_scope_single() -> EffectScope {
     EffectScope::Single
+}
+
+/// Serde default for `Effect::PreventDamage::lifetime`: a record written before the
+/// field keeps its duration-bound (CR 611.2a) reading.
+fn continuous_lifetime() -> RedirectionLifetime {
+    RedirectionLifetime::Continuous
 }
 
 fn default_target_filter_controller() -> TargetFilter {
@@ -49120,7 +49140,8 @@ pub struct ReplacementDefinition {
     /// None = any source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub damage_source_filter: Option<TargetFilter>,
-    /// CR 609.7a + CR 400.7: the source chosen as a finite redirect resolves.
+    /// CR 609.7a + CR 400.7: the source chosen as a finite redirect or a "the
+    /// next time" prevention resolves.
     /// A permanent spell also covers the permanent it becomes on resolution.
     /// Older shields have no recorded incarnation to recover.
     #[serde(default, skip_serializing_if = "Option::is_none")]

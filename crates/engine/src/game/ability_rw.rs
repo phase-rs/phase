@@ -6824,6 +6824,7 @@ fn rw_effect(
             prevention_duration: _,
             amount: _,
             scope: _,
+            lifetime: _,
         } => {
             let mut p = RwProfile::empty();
             if let Some(q) = amount_dynamic {

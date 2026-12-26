@@ -377,6 +377,7 @@ fn illegal_declared_player_gets_no_damage_shield() {
             scope: PreventionScope::AllDamage,
             damage_source_filter: None,
             prevention_duration: None,
+            lifetime: engine::types::ability::RedirectionLifetime::Continuous,
         },
         false,
     );

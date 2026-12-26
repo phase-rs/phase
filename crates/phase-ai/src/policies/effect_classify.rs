@@ -3097,6 +3097,7 @@ mod suspect_scope_tests {
             scope: PreventionScope::AllDamage,
             damage_source_filter: None,
             prevention_duration: None,
+            lifetime: engine::types::ability::RedirectionLifetime::Continuous,
         };
         assert!(
             extract_target_filter(&prevent(EffectScope::Single)).is_some(),

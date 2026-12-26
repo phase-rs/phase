@@ -4723,6 +4723,7 @@ mod tests {
                 scope: PreventionScope::CombatDamage,
                 damage_source_filter: None,
                 prevention_duration: None,
+                lifetime: engine::types::ability::RedirectionLifetime::Continuous,
             },
             Vec::new(),
             shield_source,
