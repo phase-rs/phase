@@ -8,6 +8,10 @@
 // The auto-trait (`Send`) proof for the im-backed `GameState` exceeds the default
 // recursion limit of 128 (a future-incompatibility error on newer toolchains).
 #![recursion_limit = "512"]
+// Debug builds of these tests allocate stack frames above clippy's 512 KB
+// `large_unopt_stack_frames` default. Test threads run with RUST_MIN_STACK = 16 MiB
+// (.cargo/config.toml).
+#![allow(clippy::large_unopt_stack_frames)]
 
 pub mod support;
 
@@ -277,6 +281,7 @@ mod krark_thumb_coin_flip;
 mod krark_thumb_multiple_coin_flip_replacements;
 mod krarks_thumb_printed_card;
 mod kroxa_titan_nonland_discard_life_loss;
+mod kumenas_awakening_instead_only;
 mod kutzils_flanker_mode_one_counter;
 mod kwain_drew_this_way_gains_life;
 mod kylox_voltstrider;
@@ -664,6 +669,7 @@ mod planet_station_thresholds;
 mod play_card_during_resolution;
 mod play_with_fire_damage_scry;
 mod player_action_recording_after_choice;
+mod player_cant_follow_up;
 mod player_hexproof_shroud_grants;
 mod player_leaves_game_ltb_triggers;
 mod player_lost_reasons;
