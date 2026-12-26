@@ -48404,3 +48404,92 @@ fn dark_tutor_face_carries_its_cast_zone_rule() {
         "the spell ability still parses"
     );
 }
+
+/// phase-rs/phase#6910: one spell subject yields the discount and the
+/// prohibition, the latter bound to the caster (CR 707.10: copies aren't cast).
+#[test]
+fn spell_cost_and_cant_be_countered_line_yields_both_statics() {
+    for (line, property) in [
+        (
+            "Spells you cast with mana value 5 or greater cost {1} less to cast and can't be countered.",
+            FilterProp::Cmc {
+                comparator: Comparator::GE,
+                value: QuantityExpr::Fixed { value: 5 },
+            },
+        ),
+        (
+            "Spells with flash you cast cost {1} less to cast and can't be countered.",
+            FilterProp::WithKeyword {
+                value: Keyword::Flash,
+            },
+        ),
+    ] {
+        let defs = parse_static_line_multi(line);
+        assert_eq!(defs.len(), 2, "{defs:?}");
+        let StaticMode::ModifyCost {
+            mode: CostModifyMode::Reduce,
+            amount,
+            spell_filter: Some(spell_filter),
+            ..
+        } = &defs[0].mode
+        else {
+            panic!("expected a reducer: {defs:?}");
+        };
+        assert_eq!(amount, &ManaCost::generic(1));
+        assert!(
+            matches!(spell_filter, TargetFilter::Typed(typed) if typed.properties.contains(&property)),
+            "{spell_filter:?}"
+        );
+        assert_eq!(
+            defs[0].affected,
+            Some(TargetFilter::Typed(
+                TypedFilter::card().controller(ControllerRef::You)
+            ))
+        );
+        assert_eq!(defs[1].mode, StaticMode::CantBeCountered);
+        assert_eq!(
+            defs[1].affected,
+            Some(TargetFilter::And {
+                filters: vec![
+                    TargetFilter::StackSpell,
+                    spell_filter.clone(),
+                    TargetFilter::Typed(TypedFilter::card().properties(vec![
+                        FilterProp::CastThisTurn {
+                            caster: ControllerRef::You,
+                        },
+                    ])),
+                ],
+            })
+        );
+    }
+}
+
+/// Lines with only one of the two predicates keep their single static.
+#[test]
+fn single_predicate_cost_and_countering_lines_stay_single() {
+    for line in [
+        "Spells you cast with mana value 5 or greater cost {1} less to cast.",
+        "Green spells you control can't be countered.",
+        "This spell can't be countered.",
+    ] {
+        let defs = parse_static_line_multi(line);
+        assert_eq!(defs.len(), 1, "{line}: {defs:?}");
+    }
+}
+
+/// Fail closed: a gated or named-origin-zone cost half can't be restated as a filter
+/// over stack spells, so neither static is kept. Synthetic: no printed card has
+/// either shape; Radagast of Rhosgobel and Thryx, the Sudden Storm are nearest.
+#[test]
+fn spell_cost_and_cant_be_countered_line_fails_closed_on_untyped_half() {
+    for line in [
+        "The first creature spell you cast each turn costs {1} less to cast and can't be countered.",
+        "Spells you cast from your graveyard cost {1} less to cast and can't be countered.",
+    ] {
+        assert_eq!(
+            parse_static_line_multi(line),
+            Vec::new(),
+            "must fail closed: {line}"
+        );
+    }
+}

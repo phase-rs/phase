@@ -2445,3 +2445,126 @@ fn deck_compatibility_summary_only_still_skips_coverage() {
         .coverage
         .is_none());
 }
+
+/// CR 905.2c + `DraftEffect::AdditionalPick`: Cogwork Librarian's draft clauses
+/// are recognized by `draft_effect_from_oracle_text` and executed by the draft
+/// reducer (`crates/draft-core/src/pick_pass.rs`), so its historical
+/// `missing_effect` census row is retired and deck/draft coverage reports no
+/// warning for it. Unimplemented draft-matters cards (Agent of Acquisitions)
+/// keep their census rows and continue to report their unsupported clauses.
+#[test]
+fn cogwork_librarian_implemented_draft_clauses_produce_no_warning_while_unsupported_draft_card_stays_flagged(
+) {
+    use engine::database::mtgjson::{AtomicCard, AtomicIdentifiers, SetRelatedCards};
+    use engine::parser::oracle::draft_effect_from_oracle_text;
+    use engine::types::card::DraftEffect;
+
+    const LIBRARIAN_KEY: &str = "cogwork librarian";
+    const LIBRARIAN_ORACLE: &str = "Draft this card face up.\nAs you draft a card, you may draft an additional card from that booster pack. If you do, put this card into that booster pack.";
+    const AGENT_KEY: &str = "agent of acquisitions";
+
+    assert_eq!(
+        draft_effect_from_oracle_text(LIBRARIAN_ORACLE),
+        Some(DraftEffect::AdditionalPick),
+        "Cogwork Librarian's draft clauses are recognized as the implemented AdditionalPick effect"
+    );
+
+    let committed = ConfirmedMisparses::committed();
+    assert_eq!(
+        committed.class_of(LIBRARIAN_KEY),
+        None,
+        "Cogwork Librarian's stale census row must be retired"
+    );
+    let agent_entry = committed
+        .get(AGENT_KEY)
+        .expect("Agent of Acquisitions' unimplemented draft clauses stay in the committed census");
+    assert_eq!(agent_entry.class, MisparseClass::MissingEffect);
+
+    let librarian_atomic = AtomicCard {
+        name: "Cogwork Librarian".to_string(),
+        mana_cost: Some("{4}".to_string()),
+        colors: Vec::new(),
+        color_identity: Vec::new(),
+        power: Some("3".to_string()),
+        toughness: Some("3".to_string()),
+        loyalty: None,
+        defense: None,
+        text: Some(LIBRARIAN_ORACLE.to_string()),
+        layout: "normal".to_string(),
+        type_line: Some("Artifact Creature — Construct".to_string()),
+        types: vec!["Artifact".to_string(), "Creature".to_string()],
+        subtypes: vec!["Construct".to_string()],
+        supertypes: Vec::new(),
+        keywords: None,
+        side: None,
+        face_name: None,
+        mana_value: 4.0,
+        legalities: Default::default(),
+        leadership_skills: None,
+        printings: Vec::new(),
+        rulings: Vec::new(),
+        is_game_changer: false,
+        identifiers: AtomicIdentifiers {
+            scryfall_oracle_id: Some("ec0d964e-ca2c-4252-8551-cf1916576653".to_string()),
+            scryfall_id: None,
+        },
+        foreign_data: Vec::new(),
+        related_cards: SetRelatedCards::default(),
+    };
+    let mut librarian_face =
+        engine::database::synthesis::build_oracle_face(&librarian_atomic, None);
+    assert_eq!(
+        committed
+            .stamp_all(std::iter::once((LIBRARIAN_KEY, &mut librarian_face)))
+            .marked,
+        0
+    );
+    let librarian_value =
+        serde_json::to_value(&librarian_face).expect("Cogwork Librarian face serializes");
+
+    let raw: Map<String, Value> = [
+        (LIBRARIAN_KEY.to_string(), librarian_value.clone()),
+        (AGENT_KEY.to_string(), fixture()[AGENT_KEY].clone()),
+    ]
+    .into_iter()
+    .collect();
+    let db = database(&stamped_export(&raw, committed));
+    let coverage = evaluate_deck_compatibility(
+        &db,
+        &DeckCompatibilityRequest {
+            main_deck: vec![
+                "Cogwork Librarian".to_string(),
+                "Agent of Acquisitions".to_string(),
+            ],
+            ..Default::default()
+        },
+    )
+    .coverage
+    .expect("deck compatibility reports coverage");
+
+    assert_eq!((coverage.total_unique, coverage.supported_unique), (2, 1));
+    assert_eq!(coverage.unsupported_cards.len(), 1);
+    let unsupported = &coverage.unsupported_cards[0];
+    assert_eq!(unsupported.name, "Agent of Acquisitions");
+    assert_eq!(unsupported.entry_names, ["Agent of Acquisitions"]);
+    assert_eq!(unsupported.gaps, ["Misparse:missing_effect"]);
+    assert_eq!(
+        unsupported.gap_details[0].source_text.as_deref(),
+        Some(agent_entry.clauses.join(" / ").as_str())
+    );
+
+    // Reach guard: stamping the retired row would have flagged Cogwork Librarian.
+    let old = one_row(LIBRARIAN_KEY, MisparseClass::MissingEffect);
+    let marked = stamped_export(
+        &[(LIBRARIAN_KEY.to_string(), librarian_value)]
+            .into_iter()
+            .collect(),
+        &old,
+    );
+    let before = report(&database(&marked));
+    assert!(!before[LIBRARIAN_KEY].supported);
+    assert_eq!(
+        handlers(&before[LIBRARIAN_KEY]),
+        ["Misparse:missing_effect"]
+    );
+}

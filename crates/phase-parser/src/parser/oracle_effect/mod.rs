@@ -14894,6 +14894,10 @@ fn parse_effect_clause_inner_with_damage_context(
         return clause;
     }
 
+    if let Some(clause) = imperative::hand_or_top_reveal(tp, ctx) {
+        return clause;
+    }
+
     // CR 608.2d: Inline binary-choice imperative — "discard a card
     // or sacrifice a land" (Highway Robbery) and analogous "A or B" patterns
     // that are not bulleted `Choose one —` modals. The split happens BEFORE
@@ -25730,22 +25734,9 @@ fn try_parse_proliferate_target(text: &str) -> Option<Effect> {
         .to_lowercase()
         .trim_end_matches(['.', ' '])
         .to_string();
-    let (rem, _) = tag::<_, _, E>("give ").parse(rem_lower.as_str()).ok()?;
-    let (rem, _) = alt((
-        tag::<_, _, E>("that permanent or player"),
-        tag("that permanent"),
-        tag("that player"),
-        tag("them"),
-        tag("it"),
-    ))
-    .parse(rem)
-    .ok()?;
-    let (rem, _) = tag::<_, _, E>(" another counter of that kind")
-        .parse(rem)
+    all_consuming(counter::parse_give_another_counter_of_that_kind)
+        .parse(rem_lower.as_str())
         .ok()?;
-    if !rem.is_empty() {
-        return None;
-    }
 
     Some(Effect::ProliferateTarget { target })
 }
@@ -27031,6 +27022,7 @@ fn try_parse_verb_and_target<'a>(
                 let enters_under = bind_control_clause(
                     d.control,
                     name_entry_control_antecedent(Some(&target), ctx),
+                    ctx.entry_controller_for(Zone::Battlefield),
                 );
                 // CR 400.7: Mass returns to the battlefield route to
                 // `ChangeZoneAll` regardless of `enter_with_counters`, threading
@@ -34091,6 +34083,12 @@ fn prior_clause_granter_referent(clauses: &[ClauseIr]) -> Option<ObjectScope> {
 /// your next turn." — and Nahiri, the Harbinger's −8 ("… then shuffle. It
 /// gains haste.") grant to the found card, not to the spell or the planeswalker.
 /// A shuffle that closes no search still stops the walk.
+///
+/// CR 400.7j + CR 608.2c from-among battlefield put: a single card put onto the
+/// battlefield from among looked-at or revealed cards is the referent of a later
+/// "it" ([`clause_puts_one_looked_at_card_onto_battlefield`]). Winota, Joiner of
+/// Forces ("It gains indestructible until end of turn.") and Aethermage's Touch
+/// grant to the card just put, not to the trigger subject or the spell.
 fn chain_has_prior_typed_referent(clauses: &[ClauseIr], skip_first_conditional: bool) -> bool {
     // CR 608.2c: An `Otherwise` else-branch anaphor ("... and it's a 3/3 Robot ...")
     // binds to the referent that was in scope BEFORE the paired conditional it is the
@@ -34124,6 +34122,11 @@ fn chain_has_prior_typed_referent(clauses: &[ClauseIr], skip_first_conditional: 
                 return false;
             }
         }
+        // CR 400.7j + CR 608.2c: "put a [filter] card from among them onto the
+        // battlefield" moves one card to a public zone, so a later "it" names that card.
+        if clause_puts_one_looked_at_card_onto_battlefield(prev) {
+            return true;
+        }
         // CR 608.2c: Chain clauses resolve in written order; an earlier typed referent is visible to a later anaphor.
         // `has_typed_target_widened` mirrors `has_typed_target`'s effect-kind
         // whitelist but also accepts a compound (`And` / `Or` over `Typed`)
@@ -34154,6 +34157,23 @@ fn chain_has_prior_typed_referent(clauses: &[ClauseIr], skip_first_conditional: 
         return false;
     }
     false
+}
+
+/// CR 400.7j: whether `clause` puts exactly one (or up to one) of a looked-at or
+/// revealed pile onto the battlefield. A plural keep, a hand keep and a
+/// reveal-only keep name no single permanent.
+fn clause_puts_one_looked_at_card_onto_battlefield(clause: &ClauseIr) -> bool {
+    matches!(
+        &clause.disposition,
+        ClauseDisposition::Continue {
+            continuation: Some(ContinuationAst::DigFromAmong {
+                quantity: PutCount::Up(QuantityExpr::Fixed { value: 1 })
+                    | PutCount::Exactly(QuantityExpr::Fixed { value: 1 }),
+                destination: Some(Zone::Battlefield),
+                ..
+            }),
+        }
+    )
 }
 
 /// CR 608.2c + CR 701.23a + CR 701.24a: the index of the library search that
@@ -50355,6 +50375,56 @@ pub(crate) fn rebind_attack_anaphor_placeholders_to_attacked_player(def: &mut Ab
     }
 }
 
+/// CR 608.2c: "that player" / "their" is read by the rules of English, so a
+/// player-possessive scalar or anaphoric zone count that names no announced
+/// player binds to the scoped player. CR 115.1 + CR 601.2c: an explicit
+/// "target player's" count keeps its own announcement.
+pub(super) fn rebind_anaphoric_player_ref_to_scoped(qty: &mut QuantityRef) {
+    use crate::types::ability::{CountBinding, CountScope, PlayerScope, QuantityRef, ZoneRef};
+
+    match qty {
+        QuantityRef::LifeTotal { player }
+        | QuantityRef::HandSize { player }
+        | QuantityRef::GraveyardSize { player }
+        | QuantityRef::StartingLifeTotal { player }
+        | QuantityRef::LifeLost { player, .. }
+        | QuantityRef::LifeGained {
+            basis: LifeGainBasis::ThisTurn(player),
+        }
+        | QuantityRef::PartySize { player }
+            if *player == PlayerScope::Target =>
+        {
+            *player = PlayerScope::ScopedPlayer;
+        }
+        // CR 115.1 + CR 601.2c: rebind only anaphoric counts ("their …").
+        // An explicit "target player's/opponent's …" count declares its
+        // own announcement and must survive for the slot machinery —
+        // scope alone cannot tell them apart (both use `TargetPlayer`).
+        QuantityRef::TargetZoneCardCount { zone, binding, .. }
+            if *binding == CountBinding::Anaphoric =>
+        {
+            match zone {
+                ZoneRef::Hand => {
+                    *qty = QuantityRef::HandSize {
+                        player: PlayerScope::ScopedPlayer,
+                    }
+                }
+                ZoneRef::Library | ZoneRef::Graveyard => {
+                    *qty = QuantityRef::ZoneCardCount {
+                        zone: zone.clone(),
+                        card_types: Vec::new(),
+                        scope: CountScope::ScopedPlayer,
+                        filter: None,
+                    };
+                }
+                // No scoped-player equivalent for exile counts; leave as-is.
+                ZoneRef::Exile => {}
+            }
+        }
+        _ => {}
+    }
+}
+
 /// CR 603.2 + CR 608.2c + CR 115.1: Lower an event-anchored anaphoric zone
 /// count to a scoped-player read. In a damage-done trigger whose recipient is
 /// the event player ("... deals damage to that player equal to the number of
@@ -50371,56 +50441,10 @@ pub(crate) fn rebind_attack_anaphor_placeholders_to_attacked_player(def: &mut Ab
 /// `rewrite_event_player_quantity_refs_to_scoped` (exile has no scoped
 /// equivalent and is left as-is).
 pub(crate) fn rewrite_event_anchored_zone_counts_to_scoped(def: &mut AbilityDefinition) {
-    use crate::types::ability::{CountBinding, CountScope, PlayerScope, QuantityRef, ZoneRef};
-
-    fn rewrite_ref(qty: &mut QuantityRef) {
-        match qty {
-            QuantityRef::LifeTotal { player }
-            | QuantityRef::HandSize { player }
-            | QuantityRef::GraveyardSize { player }
-            | QuantityRef::StartingLifeTotal { player }
-            | QuantityRef::LifeLost { player, .. }
-            | QuantityRef::LifeGained {
-                basis: LifeGainBasis::ThisTurn(player),
-            }
-            | QuantityRef::PartySize { player }
-                if *player == PlayerScope::Target =>
-            {
-                *player = PlayerScope::ScopedPlayer;
-            }
-            // CR 115.1 + CR 601.2c: rebind only anaphoric counts ("their …").
-            // An explicit "target player's/opponent's …" count declares its
-            // own announcement and must survive for the slot machinery —
-            // scope alone cannot tell them apart (both use `TargetPlayer`).
-            QuantityRef::TargetZoneCardCount { zone, binding, .. }
-                if *binding == CountBinding::Anaphoric =>
-            {
-                match zone {
-                    ZoneRef::Hand => {
-                        *qty = QuantityRef::HandSize {
-                            player: PlayerScope::ScopedPlayer,
-                        }
-                    }
-                    ZoneRef::Library | ZoneRef::Graveyard => {
-                        *qty = QuantityRef::ZoneCardCount {
-                            zone: zone.clone(),
-                            card_types: Vec::new(),
-                            scope: CountScope::ScopedPlayer,
-                            filter: None,
-                        };
-                    }
-                    // No scoped-player equivalent for exile counts; leave as-is.
-                    ZoneRef::Exile => {}
-                }
-            }
-            _ => {}
-        }
-    }
-
     fn rewrite_effect(effect: &mut Effect) {
         if matches!(effect.target_filter(), Some(TargetFilter::TriggeringPlayer)) {
             each_quantity_expr_mut(effect, &mut |expr| {
-                each_quantity_ref_mut(expr, &mut rewrite_ref)
+                each_quantity_ref_mut(expr, &mut rebind_anaphoric_player_ref_to_scoped)
             });
         }
     }
@@ -55460,7 +55484,9 @@ fn leading_reveal_guard(
     clauses: &[ClauseIr],
     hand_or_search: bool,
 ) -> Result<Option<LeadingRevealGuard>, UnboundRevealGuard> {
-    let adjacent = clauses.last().is_some_and(single_top_reveal);
+    let adjacent = clauses
+        .last()
+        .is_some_and(|clause| single_top_reveal(clause) || single_reveal_choice(clause));
     let guard = conditions::single_reveal_guard(text, |description| {
         if let Some(gate) = conditions::named_reveal_condition(description) {
             Some(gate)
@@ -55516,14 +55542,7 @@ fn named_hand_reveal(clauses: &[ClauseIr]) -> bool {
         || !choice.disposition.is_plain_emit()
         || !is_plain_clause_head(reveal)
         || !reveal.disposition.is_plain_emit()
-        || !matches!(
-            choice.parsed.effect,
-            Effect::Choose {
-                choice_type: ChoiceType::CardName { .. },
-                persist: true,
-                ..
-            }
-        )
+        || !names_a_card(&choice.parsed.effect)
     {
         return false;
     }
@@ -55546,6 +55565,46 @@ fn named_hand_reveal(clauses: &[ClauseIr]) -> bool {
         (effect, None) => whole_hand_reveal_target(effect) == Some(&TargetFilter::TriggeringPlayer),
         _ => false,
     }
+}
+
+/// CR 201.4: an instruction that has its controller or a player name a card.
+fn names_a_card(effect: &Effect) -> bool {
+    matches!(
+        effect,
+        Effect::Choose {
+            choice_type: ChoiceType::CardName { .. },
+            persist: true,
+            ..
+        }
+    )
+}
+
+/// CR 608.2c + CR 701.20a: whether the last two instructions name a card and then
+/// publicly reveal exactly one: the top of a library, or one at random from a hand.
+fn follows_named_single_reveal(clauses: &[ClauseIr]) -> bool {
+    let [.., choice, reveal] = clauses else {
+        return false;
+    };
+    if ![choice, reveal]
+        .iter()
+        .all(|c| c.disposition.is_plain_emit() && is_plain_effect_clause(c))
+        || !names_a_card(&choice.parsed.effect)
+    {
+        return false;
+    }
+    single_top_reveal_player(&reveal.parsed.effect).is_some()
+        || matches!(
+            reveal.parsed.effect,
+            Effect::RevealHand {
+                card_filter: TargetFilter::None,
+                count: Some(QuantityExpr::Fixed { value: 1 }),
+                selection: crate::types::ability::CardSelectionMode::Random,
+                choice_optional: false,
+                reveal: true,
+                choice_count: None,
+                ..
+            }
+        )
 }
 
 // CR 701.20a: whose library a one-card public reveal shows. Assembly demotes
@@ -55653,6 +55712,14 @@ fn single_top_reveal(clause: &ClauseIr) -> bool {
         && clause.delayed_condition.is_none()
         && clause.prefix_delayed_condition.is_none()
         && single_top_reveal_player(&clause.parsed.effect) == Some(&TargetFilter::Controller)
+}
+
+/// CR 608.2d + CR 701.20a: a choice between a card in hand and the top card
+/// also reveals exactly one card, which the next instruction reads.
+fn single_reveal_choice(clause: &ClauseIr) -> bool {
+    crate::types::ability::is_hand_or_top_reveal(&clause.parsed.effect)
+        && clause.disposition.is_plain_emit()
+        && is_plain_effect_clause(clause)
 }
 
 /// CR 701.20e + CR 608.2d: "revealed it" names the optional disclosure of
@@ -56033,6 +56100,7 @@ fn strip_chain_leading_conditional(
     clauses: &[ClauseIr],
     ctx: &mut ParseContext,
     printed_activation_body: Option<PrintedActivationBody>,
+    next_sentence: Option<&str>,
 ) -> (Option<LeadingCondition>, String) {
     if let Some(activation) = printed_activation_body {
         let scoped_guard = disjunctive_target_type_guard(text, clauses, ctx).or_else(|| {
@@ -56052,7 +56120,9 @@ fn strip_chain_leading_conditional(
             );
         }
     }
-    if let Some((condition, body)) = strip_scoped_discard_rider(text, clauses) {
+    if let Some((condition, body)) = strip_scoped_discard_rider(text, clauses)
+        .or_else(|| strip_chosen_name_reveal_gate(text, clauses, next_sentence))
+    {
         return (
             Some(LeadingCondition::Ordinary(
                 condition,
@@ -56150,6 +56220,60 @@ fn strip_scoped_discard_rider(
         },
         body,
     ))
+}
+
+/// CR 201.2a + CR 608.2c: "If that card has the chosen name, ..." reads the one
+/// card revealed by the instruction just after the name was chosen; "If it
+/// doesn't, ..." directly after is the opposite check.
+fn strip_chosen_name_reveal_gate(
+    text: &str,
+    clauses: &[ClauseIr],
+    next_sentence: Option<&str>,
+) -> Option<(AbilityCondition, String)> {
+    use super::oracle_nom::condition::{parse_doesnt, parse_otherwise_branch_connector};
+    use conditions::ReferentPolarity;
+    let (head, body) = conditions::split_leading_conditional(text)?;
+    let lower = head.to_lowercase();
+    let phrase = conditions::parse_leading_conditional_prefix(&lower)?;
+    let (_, polarity) = all_consuming(alt((
+        value(
+            ReferentPolarity::Affirmative,
+            (
+                tag::<_, _, OracleError<'_>>("that card "),
+                tag("has the chosen name"),
+            ),
+        ),
+        value(
+            ReferentPolarity::Negative,
+            (tag::<_, _, OracleError<'_>>("it "), parse_doesnt),
+        ),
+    )))
+    .parse(phrase.trim())
+    .ok()?;
+    let gate = AbilityCondition::RevealedHasCardType {
+        card_types: Vec::new(),
+        additional_filter: None,
+        subtype_filter: Some(Box::new(TargetFilter::HasChosenName)),
+    };
+    match polarity {
+        ReferentPolarity::Affirmative => {
+            // An "Otherwise" branch would become an unconditional else, which
+            // would also run when nothing was revealed.
+            let otherwise_follows = next_sentence
+                .is_some_and(|next| parse_otherwise_branch_connector(&next.to_lowercase()).is_ok());
+            (!otherwise_follows && follows_named_single_reveal(clauses)).then_some((gate, body))
+        }
+        ReferentPolarity::Negative => {
+            (clauses.last()?.condition.as_ref() == Some(&gate)).then(|| {
+                (
+                    AbilityCondition::Not {
+                        condition: Box::new(gate),
+                    },
+                    body,
+                )
+            })
+        }
+    }
 }
 
 fn parse_cast_window_owner_life_loss(
@@ -58412,11 +58536,15 @@ fn parse_effect_chain_ir_body(
             Some(Effect::RevealHand { .. } | Effect::SearchLibrary { .. })
         );
         let mut named_hand_guard = false;
+        let mut instructed_entry_controller = None;
         let (condition, text) = if condition.is_none() {
             match leading_reveal_guard(&text, builder.clauses(), hand_or_search) {
                 Ok(None) => (None, text),
                 Ok(Some(guard)) => {
                     named_hand_guard = guard.named_hand;
+                    if builder.clauses().last().is_some_and(single_reveal_choice) {
+                        instructed_entry_controller = Some(ControllerRef::You);
+                    }
                     (Some(guard.gate), guard.body)
                 }
                 Err(UnboundRevealGuard) => {
@@ -58464,7 +58592,15 @@ fn parse_effect_chain_ir_body(
         // Runs only when no dedicated leading stripper matched. Handles patterns like
         // "if you control 3 or more creatures, draw a card".
         let (leading_cond, text) = if condition.is_none() {
-            strip_chain_leading_conditional(&text, builder.clauses(), ctx, printed_activation_body)
+            strip_chain_leading_conditional(
+                &text,
+                builder.clauses(),
+                ctx,
+                printed_activation_body,
+                chunks
+                    .get(chunk_idx + 1)
+                    .map(|next| strip_leading_sequence_connector(&next.text).trim()),
+            )
         } else {
             (None, text)
         };
@@ -60093,6 +60229,7 @@ fn parse_effect_chain_ir_body(
             .then(|| unless_payer_controller_antecedent(builder.clauses()))
             .flatten();
         let mut chunk_ctx = ParseContext {
+            instructed_entry_controller,
             subject: chunk_subject,
             // CR 608.2k: precedence for a bare object anaphor, nearest antecedent
             // first. A referent established by an EARLIER CLAUSE OF THIS CHAIN wins
@@ -64091,7 +64228,8 @@ fn keep_own_target_gate_readable(ir: &mut EffectChainIr, gate: &AbilityCondition
 /// "and it loses all other abilities" — a `ClauseIr` with `Effect::GenericEffect`
 /// carrying a single `StaticDefinition { mode: Continuous, affected:
 /// Some(TargetFilter::SelfRef), modifications: [RemoveAllAbilities], condition:
-/// None }` and `duration: None`, `target: None` — prepends
+/// None }`, an unset duration (`None` or the `Permanent` sentinel) and
+/// `target: None` — prepends
 /// `ContinuousModification::RemoveAllAbilities` to the `ReturnAsAura`'s grants
 /// list and removes the sibling clause.
 ///
@@ -64099,12 +64237,9 @@ fn keep_own_target_gate_readable(ir: &mut EffectChainIr, gate: &AbilityCondition
 /// `TransientContinuousEffect` so the layer system runs `RemoveAllAbilities`
 /// (CR 613.1f, Layer 6) under the same `Duration::UntilHostLeavesPlay` as the
 /// rest of the Aura's continuous effect (CR 400.7 + CR 611.2a). Without the
-/// fold, the sibling `GenericEffect` resolver would default to
-/// `Duration::UntilEndOfTurn` (engine convention for `GenericEffect.duration ==
-/// None`; the CR baseline per CR 611.2a is "until end of the game", but the
-/// engine uses end-of-turn as a more conservative default for unannotated
-/// continuous effects). Either default is wrong for an Aura's installed
-/// effect, which is anchored to the host object's lifetime per CR 400.7.
+/// fold, the sibling `GenericEffect` would run under its own duration, which is
+/// wrong for an Aura's installed effect: that is anchored to the host object's
+/// lifetime per CR 400.7.
 ///
 /// Old-Growth Troll and Harold and Bob don't trigger the fold (Old-Growth has
 /// no loses-clause; Harold's loses-clause lives in the same chunk and is
@@ -64127,7 +64262,7 @@ fn try_fold_loses_other_sibling(clauses: &mut Vec<ClauseIr>) {
                 // CR 116.2c: fold only a bare "loses all other abilities" sibling.
                 // A sibling carrying a pay-to-end permission is a different clause
                 // shape, and folding it would discard the permission.
-                duration.is_none()
+                duration_is_unset_sentinel(duration)
                     && target.is_none()
                     && end_cost.is_none()
                     && static_abilities.len() == 1
@@ -64856,6 +64991,7 @@ fn try_parse_put_zone_change_parts(
             let enters_under_spec = bind_control_clause(
                 fold_control_clauses(after_put_tp.lower),
                 name_entry_control_antecedent(Some(&target), ctx),
+                ctx.entry_controller_for(destination),
             );
             let enters_under = enters_under_spec.as_controller_ref();
             // CR 122.1 + CR 614.1c: Detect a trailing "with [N] [type] counter(s)
@@ -66773,7 +66909,7 @@ fn constrain_filter_to_stack(filter: TargetFilter) -> TargetFilter {
 ///
 /// Covers Oracle text patterns:
 /// - "change the target of [spell phrase]" → scope: `Single` (CR 115.7a)
-/// - "change a target of [spell phrase]" → scope: `Single` (CR 115.7b — Spellskite, Phyresis)
+/// - "change a target of [spell phrase]" → scope: `OneOf` (CR 115.7b — Spellskite, Mizzium Meddler)
 /// - "you may choose new targets for [spell phrase]" → scope: `All` (CR 115.7d)
 ///
 /// An optional trailing "to [target phrase]" sets `forced_to`.
@@ -66803,7 +66939,7 @@ fn try_parse_change_targets(lower: &str, ctx: &mut ParseContext) -> Option<Effec
             RetargetScope::Single,
             tag::<_, _, E>("change the target of "),
         ),
-        value(RetargetScope::Single, tag("change a target of ")),
+        value(RetargetScope::OneOf, tag("change a target of ")),
         value(RetargetScope::All, tag("you may choose new targets for ")),
         // Peeled form for call sites that have already recorded the governing
         // "you may" modal before dispatching the retarget body.
@@ -72965,6 +73101,64 @@ mod search_closing_shuffle_tests {
             .position(|clause| matches!(clause.parsed.effect, Effect::Shuffle { .. }))
             .unwrap_or_else(|| panic!("Synthesis Pod has a standalone shuffle clause: {pod:?}"));
         assert_eq!(search_closed_by_shuffle(&pod, shuffle), None);
+    }
+
+    /// CR 400.7j + CR 608.2c: only a single-card battlefield put from among a
+    /// looked-at pile introduces a referent. Each hostile still has its
+    /// `DigFromAmong` continuation, so it is refused for its own shape.
+    #[test]
+    fn single_battlefield_put_from_among_is_a_referent() {
+        let dig_from_among = |text: &str| {
+            let clauses = chain_clauses(text);
+            clauses
+                .iter()
+                .find(|clause| {
+                    matches!(
+                        clause.disposition,
+                        ClauseDisposition::Continue {
+                            continuation: Some(ContinuationAst::DigFromAmong { .. })
+                        }
+                    )
+                })
+                .cloned()
+                .unwrap_or_else(|| panic!("no DigFromAmong continuation: {clauses:?}"))
+        };
+
+        // Winota, Joiner of Forces.
+        let winota = dig_from_among(
+            "Look at the top six cards of your library. You may put a Human creature card from \
+             among them onto the battlefield tapped and attacking. It gains indestructible until \
+             end of turn. Put the rest of the cards on the bottom of your library in a random order.",
+        );
+        assert!(clause_puts_one_looked_at_card_onto_battlefield(&winota));
+        assert!(chain_has_prior_typed_referent(
+            std::slice::from_ref(&winota),
+            false
+        ));
+
+        for text in [
+            // Ellywick Tumblestrum: the kept card goes to hand.
+            "Look at the top six cards of your library. You may reveal a creature card from among \
+             them and put it into your hand. If it's legendary, you gain 3 life. Put the rest on \
+             the bottom of your library in a random order.",
+            // Break Out: the kept card is only revealed.
+            "Look at the top six cards of your library. You may reveal a creature card from among \
+             them. If that card has mana value 2 or less, you may put it onto the battlefield and \
+             it gains haste until end of turn. If you didn't put the revealed card onto the \
+             battlefield this way, put it into your hand. Put the rest on the bottom of your \
+             library in a random order.",
+            // Gilgamesh, Master-at-Arms: a plural keep.
+            "Look at the top six cards of your library. You may put any number of Equipment cards \
+             from among them onto the battlefield. Put the rest on the bottom of your library in a \
+             random order. When you put one or more Equipment onto the battlefield this way, you \
+             may attach one of them to a Samurai you control.",
+        ] {
+            let clause = dig_from_among(text);
+            assert!(
+                !clause_puts_one_looked_at_card_onto_battlefield(&clause),
+                "{text}"
+            );
+        }
     }
 }
 
