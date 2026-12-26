@@ -41,6 +41,7 @@ import { useUiStore, type MobileHandGesture } from "../../stores/uiStore.ts";
 import { renderDescription } from "../../utils/description.ts";
 import { ManaCostPips } from "../mana/ManaCostPips.tsx";
 import { RichLabel } from "../mana/RichLabel.tsx";
+import { KeywordMarker } from "../board/KeywordMarker.tsx";
 import { CardArtFallback } from "./CardArtFallback.tsx";
 import type { BackPresentation } from "../../services/sleeves.ts";
 import { useObjectBack } from "../../hooks/useObjectBack.ts";
@@ -2590,7 +2591,12 @@ function CardInfoPanel({
                 aria-describedby={tooltipId}
                 className={`group relative cursor-default rounded-sm focus-visible:outline focus-visible:outline-1 focus-visible:outline-white/60 ${origin.kind === "printed" || origin.kind === "unknown" ? "text-white" : "text-indigo-300"}`}
               >
-                <RichLabel text={getKeywordDisplayText(kw)} size="xs" />
+                <span className="inline-flex items-baseline gap-1">
+                  <span aria-hidden="true" className="inline-block h-[1.35em] w-[1.35em] shrink-0 self-center">
+                    <KeywordMarker keyword={kw} diamond={origin.kind !== "printed"} />
+                  </span>
+                  <RichLabel text={getKeywordDisplayText(kw)} size="xs" />
+                </span>
                 {originText && (
                   <span className="ml-1 text-[10px] text-indigo-400/80">
                     {originText}
