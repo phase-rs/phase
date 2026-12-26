@@ -47474,7 +47474,14 @@ fn refine_damage_target_remainder(target: TargetFilter, remainder: &str) -> (Tar
     // Uses parse_target (not parse_type_phrase_folding) to handle special patterns
     // like "enchanted creature" that aren't plain type phrases.
     if let Ok((after_or, _)) = tag::<_, _, OracleError<'_>>("or ").parse(trimmed) {
-        let (additional, type_rem) = parse_target(after_or);
+        // CR 608.2c: when the first recipient is an already-determined player,
+        // "that player" / "they" after "or" names that player. A fresh context,
+        // so no other antecedent of the caller's can move the reading.
+        let (additional, type_rem) = match target.bound_player_controller_ref() {
+            Some(scope) => ParseContext::default()
+                .with_player_scope(scope, |ctx| parse_target_with_ctx(after_or, ctx)),
+            None => parse_target(after_or),
+        };
         if !matches!(additional, TargetFilter::Any) {
             return (
                 TargetFilter::Or {
