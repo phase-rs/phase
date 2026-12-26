@@ -2027,6 +2027,28 @@ fn a_waiting_granted_trigger_conjures_a_sliver_after_its_source_becomes_weftwind
 const GOOSE: &str = "Gilded Goose";
 const LAZAV: &str = "Lazav, the Multifarious";
 
+/// Activates Lazav's copy ability for each graveyard
+/// card in turn, paying X with mana added for it.
+fn copy_with_lazav(runner: &mut GameRunner, lazav: ObjectId, copied_cards: &[ObjectId]) {
+    for &copied in copied_cards {
+        let x = runner.state().objects[&copied].mana_cost.mana_value();
+        for _ in 0..x {
+            let mana = ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]);
+            runner.state_mut().add_mana_to_pool(P0, mana).unwrap();
+        }
+        let index = runner.state().objects[&lazav]
+            .abilities
+            .iter()
+            .position(|ability| matches!(ability.effect.as_ref(), Effect::BecomeCopy { .. }))
+            .expect("the copy keeps Lazav's ability (CR 707.9a)");
+        runner
+            .activate(lazav, index)
+            .x(x)
+            .target_object(copied)
+            .resolve();
+    }
+}
+
 fn oyaminartok_drafts_after_true_polymorph(copier: Option<&str>, final_form: &str) {
     const BEAR: &str = "Oyaminartok, Polar Werebear";
     let db = shared_card_db().expect("spellbook draft tests require the integration card database");
@@ -2072,23 +2094,7 @@ fn oyaminartok_drafts_after_true_polymorph(copier: Option<&str>, final_form: &st
     assert_real_spellbook(&runner, bear, &book);
     let source = if copier == Some(LAZAV) {
         let lazav = copier_id.unwrap();
-        for copied in [scavenger.unwrap(), bear] {
-            let x = runner.state().objects[&copied].mana_cost.mana_value();
-            for _ in 0..x {
-                let mana = ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]);
-                runner.state_mut().add_mana_to_pool(P0, mana).unwrap();
-            }
-            let index = runner.state().objects[&lazav]
-                .abilities
-                .iter()
-                .position(|ability| matches!(ability.effect.as_ref(), Effect::BecomeCopy { .. }))
-                .expect("the copy keeps Lazav's ability (CR 707.9a)");
-            runner
-                .activate(lazav, index)
-                .x(x)
-                .target_object(copied)
-                .resolve();
-        }
+        copy_with_lazav(&mut runner, lazav, &[scavenger.unwrap(), bear]);
         let copy = &runner.state().objects[&lazav];
         // CR 707.9b: the copy keeps Lazav's name.
         assert_eq!(copy.name, LAZAV);
