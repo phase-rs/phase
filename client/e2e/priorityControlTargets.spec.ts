@@ -128,10 +128,27 @@ for (const layout of LAYOUTS) test.describe(layout.name, () => {
 
       // Measure the drawn faces, not the coarse pointer's larger tap boxes.
       // The bar places itself from its own measured size, so for a moment after the load the two faces can be read
-      // from different layouts: read the pair again until the bar has come to rest.
-      const faces = async () => ({
-        mode: (await chip.locator(":scope > span").first().boundingBox())!,
-        manual: (await manual.locator(":scope > span").first().boundingBox())!,
+      // from different layouts: read both faces in one frame, and accept the pair only when two consecutive frames
+      // show the same geometry.
+      const faces = () => page.evaluate(async () => {
+        const face = (testId: string) => {
+          const button = Array.from(document.querySelectorAll(`[data-testid="${testId}"]`)).find((node) => {
+            const box = node.getBoundingClientRect();
+            return box.width > 0 && box.height > 0 && getComputedStyle(node).visibility !== "hidden";
+          })!;
+          const { left, top, width, height } = button.querySelector(":scope > span")!.getBoundingClientRect();
+          return { x: left, y: top, width, height };
+        };
+        let previous = { mode: face("bar-mode-chip"), manual: face("bar-manual") };
+        for (let frame = 0; frame < 120; frame++) {
+          const { promise, resolve } = Promise.withResolvers<void>();
+          requestAnimationFrame(() => resolve());
+          await promise;
+          const next = { mode: face("bar-mode-chip"), manual: face("bar-manual") };
+          if (JSON.stringify(next) === JSON.stringify(previous)) return next;
+          previous = next;
+        }
+        throw new Error("the mode and Manual faces did not hold still for two frames");
       });
       await expect.poll(async () => {
         const { mode, manual } = await faces();

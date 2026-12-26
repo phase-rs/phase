@@ -333,6 +333,7 @@ for (const [width, height] of [[1920, 1080], [1366, 768]] as const) {
         const flying = page.locator("[data-hand-draw-flight]");
         until = Date.now() + 30_000;
         while (await flying.count() > 0 && Date.now() < until) await frame();
+        expect(await flying.count(), "the flight still painted when the fixed steps ran out").toBe(0);
         await page.clock.resume();
       }, async () => {
         await recordPath(page);
@@ -355,8 +356,21 @@ for (const [width, height] of [[1920, 1080], [1366, 768]] as const) {
       const kinks = steps.slice(1).map((step, i) => Math.hypot(step.x - steps[i].x, step.y - steps[i].y));
       const toward = Math.sign(path[path.length - 1].left - path[0].left);
       const back = Math.max(...steps.map((step) => -toward * step.x));
+      const before = steps.slice(0, toggled - 1);
+      const after = steps.slice(toggled - 1);
+      expect(Math.max(...after.map((step) => Math.hypot(step.x, step.y))), "the hand change bends the flight without a jump")
+        .toBeLessThanOrEqual(2 * Math.max(...before.map((step) => Math.hypot(step.x, step.y))) + 10);
+
+      // The painted card, not only the aim it publishes, turns toward the new pose before the commit.
+      const beforeDy = before.reduce((sum, step) => sum + step.y, 0) / before.length;
+      const paintedTurn = after.filter((_, i) => path[toggled + i].cards === 7)
+        .map((step) => (step.y - beforeDy) * (change === "raised" ? -1 : 1));
+      const turned = Math.max(...paintedTurn);
+      expect(turned, "px by which the painted card's step has turned toward the new pose").toBeGreaterThan(3);
+
       console.log(`draw path: ${path.length} points, largest change of step ${Math.max(...kinks).toFixed(1)} px, `
-        + `largest step back ${back.toFixed(1)} px, aim bent ${Math.max(...bend).toFixed(1)} px`);
+        + `largest step back ${back.toFixed(1)} px, aim bent ${Math.max(...bend).toFixed(1)} px, `
+        + `painted turn ${turned.toFixed(1)} px`);
       expect(Math.max(...kinks), "px by which one step differs from the one before").toBeLessThanOrEqual(14);
       expect(back, "px of a step back").toBeLessThanOrEqual(1);
     });
