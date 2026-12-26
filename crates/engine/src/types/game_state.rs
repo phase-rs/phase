@@ -27926,8 +27926,8 @@ impl GameState {
         Ok(())
     }
 
-    /// CR 602.2b: whether `event` is a target an activation declared that is
-    /// still being announced, so its ability has no stack entry yet.
+    /// Whether `event` came from a pending activation whose engine `StackEntry`
+    /// has yet to be committed.
     fn names_an_announced_activation(&self, event: &GameEvent) -> bool {
         let GameEvent::BecomesTarget { source_id, .. } = event else {
             return false;
@@ -27956,8 +27956,8 @@ impl GameState {
         else {
             return LegacyTargetingEntry::AsRecorded;
         };
-        // CR 602.2b: the activation being announced is not on the stack yet, so
-        // an ability of the same source that is there is not what targeted.
+        // The engine has yet to commit the pending activation's stack entry.
+        // Existing entries from that source belong to other activations.
         if self.names_an_announced_activation(event) {
             return LegacyTargetingEntry::Ambiguous;
         }
