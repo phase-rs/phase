@@ -13515,6 +13515,7 @@ fn surface_next_interactive_activation_cost_leg(
             state,
             player,
             source_id,
+            super::casting::ExileCostSource::Ability,
             granting_object,
             leg.zone,
             Some(leg.filter),
