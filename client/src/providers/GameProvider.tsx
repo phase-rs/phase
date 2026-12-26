@@ -981,7 +981,7 @@ export function GameProvider({
     // cleanup have to share an effect. This is a deliberate re-division of the
     // name/avatar authority `setupDraftMatchAvatars` holds for 1v1 pod matches,
     // not the repair of an oversight: the modes above take their names from a
-    // LOBBY (hence `preservePlayerNames`), and a 1v1 pod match has neither a
+    // LOBBY or the server (hence `preservePlayerNames`), and a 1v1 pod match has neither a
     // lobby nor more than two seats. An N-seat Commander game has no lobby names
     // either — it has commanders, which is exactly what `setupCommanderAvatars`
     // already derives an N-player identity map from.
@@ -1080,6 +1080,9 @@ export function GameProvider({
         useMultiplayerStore.setState({ playerNames: new Map(), playerAvatars: new Map() });
       }
     }
+    // Names are not kept per game. A waiting room gets its own only with
+    // GameStarted, and must not show the last game's until then.
+    if (isOnline) useMultiplayerStore.setState({ playerNames: new Map(), opponentDisplayName: null });
     const hasSession = loadWsSession() !== null;
     const isReconnect = isOnline && !joinCode && hasSession;
 
