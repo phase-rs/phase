@@ -715,6 +715,107 @@ describe("CardPreview chosen attributes", () => {
     }
   });
 
+  function renderMouseZoomGlide() {
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1600 });
+    const cards = [201, 202].map((id) => battlefieldObject({ id, zone: "Hand", name: `Card ${id}` }));
+    useGameStore.setState({
+      gameState: buildGameState({ objects: buildObjectMap(...cards), next_object_id: 203 }),
+      spellCosts: {},
+    });
+    cards.forEach((card, index) => {
+      const source = document.createElement("div");
+      source.dataset.handCard = "";
+      source.dataset.objectId = String(card.id);
+      source.getBoundingClientRect = () => new DOMRect(700 + 150 * index, 580, 120, 168);
+      source.matches = (selector) => selector === ":hover";
+      document.body.append(source);
+    });
+    const preview = (index: number) => (
+      <CardPreview cardName={cards[index].name} objectId={cards[index].id} handSourceObjectId={cards[index].id} />
+    );
+    const { container, rerender } = render(preview(0));
+    const zoom = container.querySelector<HTMLElement>("[data-card-preview]")!;
+    const nextPaint = (elapsed = 16) => new Promise<void>((resolve) => {
+      frame.setup(() => { frameData.timestamp += elapsed; });
+      frame.postRender(() => resolve());
+    });
+    return { zoom, nextPaint, showNextCard: () => rerender(preview(1)) };
+  }
+
+  it("cancels the pending hand zoom hold when the glide starts", async () => {
+    const manualTiming = MotionGlobalConfig.useManualTiming;
+    MotionGlobalConfig.useManualTiming = true;
+    try {
+      const { zoom, nextPaint, showNextCard } = renderMouseZoomGlide();
+      const painted = () => Number.parseFloat(zoom.style.left)
+        + Number.parseFloat(/translateX\(([-\d.]+)px\)/.exec(zoom.style.transform)?.[1] ?? "0");
+      await nextPaint();
+      await nextPaint();
+      await nextPaint(1000);
+      expect(zoom.style.transform).toBe("none");
+      const from = painted();
+
+      // Switch after update, so the glide can start in this postRender while
+      // the hold is still queued for the next frame's update.
+      frame.preRender(() => { act(showNextCard); });
+      await nextPaint();
+      expect(Number.parseFloat(zoom.style.left)).toBeCloseTo(from + 150, 0);
+      expect(painted()).toBeCloseTo(from, 0);
+
+      await nextPaint();
+      await nextPaint(90);
+      expect(painted()).toBeGreaterThan(from);
+      expect(painted()).toBeLessThan(from + 150);
+      await nextPaint(1000);
+      expect(painted()).toBeCloseTo(from + 150, 0);
+    } finally {
+      MotionGlobalConfig.useManualTiming = manualTiming;
+    }
+  });
+
+  it("keeps the hand zoom's horizontal speed when the glide restarts under way", async () => {
+    const manualTiming = MotionGlobalConfig.useManualTiming;
+    MotionGlobalConfig.useManualTiming = true;
+    try {
+      const { zoom, nextPaint, showNextCard } = renderMouseZoomGlide();
+      const offset = visualElementStore.get(zoom)!.getValue("x")!;
+      await nextPaint();
+      await nextPaint();
+      await nextPaint(1000);
+      expect(offset.get()).toBe(0);
+
+      showNextCard();
+      await nextPaint();
+      await nextPaint(24);
+      await nextPaint(24);
+      expect(offset.get()).toBeLessThan(0);
+      const firstSpring = offset.animation;
+      expect(firstSpring).toBeDefined();
+      const left = zoom.style.left;
+
+      // Restart at the same destination by changing the animation speed.
+      // Sample the old spring in preRender, after its last update and before replacement.
+      let speedBefore = 0;
+      act(() => usePreferencesStore.getState().setAnimationSpeedMultiplier(2));
+      frame.preRender(() => { speedBefore = offset.getVelocity(); });
+      await nextPaint(8);
+      expect(speedBefore).toBeGreaterThan(0);
+      expect(zoom.style.left).toBe(left);
+      expect(offset.animation).toBeDefined();
+      expect(offset.animation).not.toBe(firstSpring);
+
+      // A few milliseconds let the new spring tick while it is still near its initial speed.
+      await nextPaint(1);
+      await nextPaint(1);
+      await nextPaint(1);
+      expect(offset.getVelocity()).toBeGreaterThan(speedBefore * 0.8);
+      expect(offset.getVelocity()).toBeLessThan(speedBefore * 1.2);
+      await nextPaint(1000);
+    } finally {
+      MotionGlobalConfig.useManualTiming = manualTiming;
+    }
+  });
+
   it("stops a detached hand zoom spring when dismissal takes over", async () => {
     Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1600 });
     const cards = [201, 202].map((id) => battlefieldObject({ id, zone: "Hand", name: `Card ${id}` }));
