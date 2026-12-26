@@ -5206,7 +5206,8 @@ pub enum RestrictionExpiry {
     /// (`zones.rs` -> `layers.rs::prune_controller_controls_source_on_leave`).
     /// Three operational consequences follow: it is base-installed so it
     /// survives CR 613.1 layer reseeds; it is non-copiable (CR 707.2); and its
-    /// base+live copies are pruned together when the host leaves play.
+    /// base+live copies, and one in the stored face, are pruned together when
+    /// the host leaves play.
     UntilHostLeavesPlay,
 }
 
@@ -16162,7 +16163,8 @@ pub enum QuantityRef {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from_zones: Option<Vec<Zone>>,
     },
-    /// CR 500: Number of turns this player has taken so far in the game.
+    /// CR 500: Number of turns this player, or their team under shared team turns (CR 805.4), has
+    /// taken so far in the game.
     /// Resolved against the controller/scope player.
     TurnsTaken,
     /// CR 400.7 + CR 700.4: Count this turn's zone-change records that match
@@ -20925,8 +20927,8 @@ pub enum ParsedCondition {
     /// cap cannot diverge between the static and restriction readings.
     HasMaxSpeed,
     /// CR 102.1: "The active player is the player whose turn it is." True when
-    /// the scoped player is the active player — gates a casting/restriction
-    /// predicate on "if it's your turn". For "if it's not your turn" the parser
+    /// it is the scoped player's turn, their team's on a shared team turn (CR 805.4a) — gates
+    /// a casting/restriction predicate on "if it's your turn". For "if it's not your turn" the parser
     /// wraps this leaf with `ParsedCondition::Not`. Mirrors
     /// `AbilityCondition::IsYourTurn` (the structural analogue at the
     /// ability-resolution layer), the same way `ParsedCondition::And` mirrors
@@ -20936,18 +20938,8 @@ pub enum ParsedCondition {
     /// scoped player is not on — "a player's opponents are all players not on
     /// their team", so the turn genuinely belongs to an opponent.
     ///
-    /// Deliberately NOT `Not(IsYourTurn)`. `IsYourTurn` compares the scoped
-    /// player against the single `active_player` SEAT, but under the shared
-    /// team turns option (CR 805.4: "Each team takes turns rather than each
-    /// player" — always on in Two-Headed Giant, CR 810.2) a turn belongs to a
-    /// TEAM. When a teammate holds `active_player` the active team is still the
-    /// scoped player's own team, yet `Not(IsYourTurn)` reports it as an
-    /// opponent's turn and wrongly opens an opponent-turn window.
-    ///
-    /// For the same reason this is not a `PlayerRelation` parameterization of
-    /// `IsYourTurn`: the two predicates are asked at different granularities
-    /// (seat vs team), so they are independent leaves rather than two values of
-    /// one scope axis.
+    /// Not the same as Not(IsYourTurn): after the active player leaves, the turn has no active
+    /// player (CR 800.4j), so it is neither your turn nor an opponent's.
     ///
     /// Team membership is never re-derived here — evaluation delegates to the
     /// single authority `crate::game::players::is_opponent`.
@@ -25566,6 +25558,60 @@ impl ChooseOneOfKind {
     }
 }
 
+/// CR 608.2d + CR 701.20a: either source supplies exactly one revealed card.
+/// Only these alternatives can be decided by availability alone.
+pub fn is_hand_or_top_reveal(effect: &Effect) -> bool {
+    fn plain(node: &AbilityDefinition) -> bool {
+        !node.optional && node.condition.is_none()
+    }
+
+    let Effect::ChooseOneOf {
+        kind: ChooseOneOfKind::Ordinary,
+        chooser: PlayerFilter::Controller,
+        branches,
+    } = effect
+    else {
+        return false;
+    };
+    let [hand, top] = branches.as_slice() else {
+        return false;
+    };
+    plain(top)
+        && top.sub_ability.is_none()
+        && matches!(
+            *top.effect,
+            Effect::RevealTop {
+                player: TargetFilter::Controller,
+                count: 1
+            }
+        )
+        && plain(hand)
+        && matches!(&*hand.effect, Effect::ChooseFromZone {
+            count: 1,
+            zone: Zone::Hand,
+            additional_zones,
+            zone_owner: ZoneOwner::Controller,
+            filter: None,
+            chooser: ZoneChoiceChooser::Controller,
+            candidate_source: ZoneChoiceCandidateSource::Direct,
+            reciprocal_role: None,
+            gather_role: None,
+            up_to: false,
+            selection: CardSelectionMode::Chosen,
+            constraint: None,
+        } if additional_zones.is_empty())
+        && hand.sub_ability.as_deref().is_some_and(|reveal| {
+            plain(reveal)
+                && reveal.sub_ability.is_none()
+                && matches!(
+                    *reveal.effect,
+                    Effect::Reveal {
+                        target: TargetFilter::ParentTarget
+                    }
+                )
+        })
+}
+
 /// CR 608.2c + CR 611.2a: the payload of a cast-this-way gains rider — the
 /// continuous modifications granted to the spell cast under the permission
 /// plus the printed spell-quality gate the cast must satisfy for them to
@@ -29333,7 +29379,7 @@ pub enum Effect {
     },
     /// CR 115.7: Change the target(s) of a spell or ability on the stack.
     /// `target` filters which stack entries are valid to select (e.g. "instant or sorcery spell").
-    /// `scope` controls whether a single target or all targets are changed.
+    /// `scope` is which of its targets the wording changes: all or none, one, or any number.
     /// `forced_to` is `Some` only when the new target is specified in Oracle text
     /// (e.g. "change the target of that spell to [target]").
     ChangeTargets {
@@ -43534,10 +43580,11 @@ pub enum AbilityCondition {
     /// reads the casting-time phase snapshot. `phases` is the set of concrete
     /// `Phase` values that satisfy the named phrase; grouped names like "main
     /// phase" map to both main phases (CR 505.1 / CR 505.1a) without
-    /// proliferating sibling variants. This variant checks only the phase; the
-    /// "your" possessive (active player = controller, CR 102.1) is composed
-    /// separately via `And([CurrentPhaseIs, IsYourTurn])`, and the "isn't"
-    /// polarity via `Not`.
+    /// proliferating sibling variants. This variant checks only the phase, so
+    /// it alone reads "it's a [phase]"; the "your" possessive (the turn is the
+    /// controller's, or their team's on a shared team turn, CR 805.4a) is
+    /// composed separately via `And([CurrentPhaseIs, IsYourTurn])`, and the
+    /// "isn't" polarity via `Not`.
     CurrentPhaseIs { phases: Vec<Phase> },
     /// CR 601.3b + CR 702.8a: The source permanent came from a spell cast using
     /// a specific timing permission this turn.
@@ -43830,9 +43877,10 @@ pub enum AbilityCondition {
     /// gates on a casting-time snapshot in `SpellContext`, not the resolution-time
     /// battlefield. The parser pre-binds `ControllerRef::You` and battlefield scope.
     ControllerControlledMatchingAsCast { filter: TargetFilter },
-    /// CR 608.2c: "If it's your turn" — gates sub_ability on whether the active player
-    /// is the ability's controller. For "if it's not your turn", wrap with
-    /// `AbilityCondition::Not`.
+    /// CR 608.2c + CR 805.4a: "If it's your turn" — gates sub_ability on whether
+    /// it is the turn of the scoped player (during each-player iteration) or else
+    /// the ability's controller; a shared team turn belongs to every member of the
+    /// active team. For "if it's not your turn", wrap with `AbilityCondition::Not`.
     IsYourTurn,
     /// CR 103.1 + CR 608.2c: "if you were the starting player" — gates a
     /// follow-up effect on whether the scoped player took the first turn of
@@ -45477,7 +45525,9 @@ pub enum TriggerCondition {
     /// not the permanent that owns the ability. Distinct from
     /// `ZoneChangeObjectMatchesFilter` (zone-change subjects) and
     /// `SourceMatchesFilter` (the ability's own permanent). Used by discard
-    /// riders such as "if it has madness" (Anje Falkenrath).
+    /// riders such as "if it has madness" (Anje Falkenrath). The subject may
+    /// also be the land played, the spell cast or the entering creature ("if it
+    /// shares a card type with the exiled card", Cemetery Protector).
     EventObjectMatchesFilter { filter: TargetFilter },
 
     /// CR 120.1 + CR 108.3 + CR 603.4: Intervening-if predicate that holds when
@@ -45993,7 +46043,7 @@ pub enum ReplacementCondition {
     /// CR 614.1d — Battlebond lands (Luxury Suite, etc.)
     UnlessMultipleOpponents,
     /// "unless it's your turn"
-    /// CR 614.1d + CR 500 — Replacement suppressed when active player is the controller.
+    /// CR 614.1d + CR 500 — Replacement suppressed on the controller's turn, their team's on a shared team turn (CR 805.4a).
     UnlessYourTurn,
     /// General quantity-comparison condition for replacement effects.
     /// "unless <quantity condition>" — suppressed when the comparison is true.
@@ -49112,7 +49162,9 @@ pub struct ReplacementDefinition {
     /// change, so a new incarnation is a new object with no memory of the
     /// departed one's shields. `None` for registry-hosted (population) shields
     /// and for player recipients, which intentionally match whatever object is
-    /// damaged at event time.
+    /// damaged at event time. The "for as long as you control ~" lock and the
+    /// "exile it instead" rider record it too, and a load drops one recorded for an
+    /// earlier object.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_recipient_incarnation: Option<u64>,
     /// CR 614.1a: Restricts to combat-only or noncombat-only damage.

@@ -199,7 +199,8 @@ fn tokens_named(runner: &GameRunner, name: &str) -> Vec<ObjectId> {
 }
 
 fn attack_with(runner: &mut GameRunner, attacker: ObjectId) {
-    runner.state_mut().waiting_for = build_declare_attackers_waiting_for(runner.state());
+    runner.state_mut().waiting_for =
+        build_declare_attackers_waiting_for(runner.state(), runner.state().active_player);
     runner
         .act(GameAction::DeclareAttackers {
             attacks: vec![(attacker, AttackTarget::Player(P1))],

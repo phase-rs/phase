@@ -3413,7 +3413,8 @@ pub(super) fn target_choice_timing_for_parsed(
 ///    this result forwarding.
 ///
 /// Recurses through nested sub-abilities so chains of arbitrary depth
-/// (e.g. Skyhunter's Dig → Attach → PutAtLibraryPosition) are covered.
+/// (e.g. Savage Order's SearchLibrary → ChangeZone → Shuffle → GenericEffect)
+/// are covered.
 /// CR 122.1 + CR 614.1c: "If a Hero enters this way, it enters with an
 /// additional +1/+1 counter on it" riders on a parent battlefield zone change
 /// are entry replacement properties, not post-move `PutCounter` subs.
@@ -13114,7 +13115,17 @@ pub(super) fn try_parse_damage_with_remainder<'a>(
                     None => parse_amount(ctx),
                 })
                 .or_else(|| parse_contextual_bare_card_aggregate(amount_phrase, ctx));
-            if let Some(qty) = qty {
+            if let Some(mut qty) = qty {
+                // CR 608.2c + CR 115.10a: "that player's hand" / "that player's
+                // life total" names each damaged player in turn. The possessive
+                // grammar reads no player scope, so bind it here; left
+                // target-bound, it would demand a target the card never names.
+                if each_player_scope {
+                    super::each_quantity_ref_mut(
+                        &mut qty,
+                        &mut super::rebind_anaphoric_player_ref_to_scoped,
+                    );
+                }
                 // Route based on target phrase
                 if target_phrase == "itself" {
                     // CR 608.2k: When the recipient is "itself", an anaphoric
@@ -13124,7 +13135,6 @@ pub(super) fn try_parse_damage_with_remainder<'a>(
                     // creature's power", `CostPaidObject`) or a demonstrative
                     // ("that creature's toughness", `Demonstrative`) keeps its
                     // fixed referent.
-                    let mut qty = qty;
                     super::rebind_anaphoric_object_scope(
                         &mut qty,
                         crate::types::ability::ObjectScope::Target,
@@ -13247,7 +13257,6 @@ pub(super) fn try_parse_damage_with_remainder<'a>(
                     parse_event_context_ref_with_ctx(target_phrase, ctx)
                 {
                     let (target, ecr_rem) = refine_damage_target_remainder(target, ecr_rem);
-                    let mut qty = qty;
                     let target = rebind_dead_event_player_damage_recipient(target, &mut qty, ctx);
                     #[cfg(debug_assertions)]
                     assert_no_compound_remainder(ecr_rem, target_phrase);
