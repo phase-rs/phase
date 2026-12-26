@@ -26847,7 +26847,13 @@ fn evaluate_trigger_condition_with_source(
         // (e.g. the discarded card). The object may already have left the hand,
         // so fall back to LKI when the live object no longer matches.
         TriggerCondition::EventObjectMatchesFilter { filter } => trigger_event
-            .and_then(crate::game::targeting::extract_source_from_event)
+            // CR 305.1 + CR 603.4: a land play names the land played. The shared
+            // extractor is not widened: it also resolves `TriggeringSource`,
+            // which would change what other land-play effects refer to.
+            .and_then(|event| match event {
+                GameEvent::LandPlayed { object_id, .. } => Some(*object_id),
+                other => crate::game::targeting::extract_source_from_event(other),
+            })
             .is_some_and(|object_id| {
                 let ctx = source_context.map_or_else(FilterContext::neutral, |source| {
                     FilterContext::from_trigger_source_with_controller(source, controller)
@@ -37571,6 +37577,9 @@ pub mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: P0,
             valid_attacker_ids: Vec::new(),
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![AttackTarget::Player(P1)],
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),
@@ -57975,6 +57984,9 @@ pub mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![],
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),
@@ -61647,6 +61659,9 @@ pub mod tests {
             state.waiting_for = WaitingFor::DeclareAttackers {
                 player: PlayerId(0),
                 valid_attacker_ids: vec![],
+                declarer_valid_attacker_ids: vec![],
+                valid_attacker_ids_by_owner: Default::default(),
+                reopened_reason: None,
                 valid_attack_targets: vec![],
                 valid_attack_targets_by_attacker: None,
                 attacker_constraints: Default::default(),
@@ -61736,6 +61751,9 @@ pub mod tests {
             state.waiting_for = WaitingFor::DeclareAttackers {
                 player: PlayerId(0),
                 valid_attacker_ids: vec![],
+                declarer_valid_attacker_ids: vec![],
+                valid_attacker_ids_by_owner: Default::default(),
+                reopened_reason: None,
                 valid_attack_targets: vec![],
                 valid_attack_targets_by_attacker: None,
                 attacker_constraints: Default::default(),
@@ -62026,6 +62044,9 @@ pub mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![],
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),
@@ -62273,6 +62294,9 @@ pub mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![],
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),
@@ -63737,6 +63761,9 @@ pub mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![],
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),

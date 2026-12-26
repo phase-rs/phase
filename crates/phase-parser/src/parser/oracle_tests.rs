@@ -2309,8 +2309,7 @@ fn source_controller_predicate_chains_with_ordinary_controller_effect() {
 
 /// CR 102.3 + CR 805.4a: the opponent-turn gate is the team-aware
 /// `IsOpponentsTurn` leaf, NOT `Not(IsYourTurn)` — the latter also admits a
-/// turn where a teammate holds `active_player`, which under shared team turns
-/// is the activator's own team's turn.
+/// turn with no active player (CR 800.4j).
 fn has_opponents_turn_activation_restriction(restrictions: &[ActivationRestriction]) -> bool {
     restrictions.iter().any(|restriction| {
         matches!(
@@ -8617,7 +8616,7 @@ fn spellskite_activated_change_targets_forced_to_self() {
     assert!(matches!(
         r.abilities[0].effect.as_ref(),
         Effect::ChangeTargets {
-            scope: RetargetScope::Single,
+            scope: RetargetScope::OneOf,
             forced_to: Some(TargetFilter::SelfRef),
             ..
         }

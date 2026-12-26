@@ -72,6 +72,8 @@ import type {
   DraftCardPlacement,
   DraftWorkspaceState,
   DraftZone,
+  WorkspaceArrangement,
+  WorkspaceCommit,
   WorkspaceEditBaseline,
 } from "../components/draft/workspace/types";
 import { BASIC_LAND_NAMES } from "../constants/game";
@@ -242,7 +244,12 @@ interface DraftStoreActions {
   /** Add one authorized copy; `false` when the store or the engine refused it. */
   addBasicLand(name: string, stack?: Pick<DraftCardPlacement, "row" | "column">): boolean;
   removeBasicLand(name: string): void;
-  autoSuggestDeck(): Promise<void>;
+  /**
+   * Install the engine's suggested deck, seated by `arrange` when given.
+   * Resolves to that commit, or `undefined` when nothing was installed: the
+   * store refused, the workspace changed meanwhile, or the deck already matched.
+   */
+  autoSuggestDeck(arrange?: WorkspaceArrangement): Promise<WorkspaceCommit | undefined>;
   autoSuggestLands(): Promise<void>;
   submitDeck(commanders?: string[], companion?: string | null): Promise<void>;
   setPoolSortMode(mode: PoolSortMode): void;
@@ -2045,7 +2052,7 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
     });
   },
 
-  autoSuggestDeck: async () => {
+  autoSuggestDeck: async (arrange) => {
     const state = get();
     const runtime = state.runtime;
     if (workspaceMutationBlocked(state) || !state.adapter || !runtime || !state.workspaceState || !state.view) return;
@@ -2088,14 +2095,15 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
     if (suggested === null) return;
     // A suggestion that changes nothing installs nothing, so it retires no Undo.
     if (suggested === state.workspaceState) return;
-    workspace = suggested;
     installWorkspace({
       kind: "state",
       authoritativeView: state.view,
-      baseWorkspace: workspace,
+      // Arranged in this commit, so the board that shows it has nothing to repair.
+      baseWorkspace: arrange?.(suggested, state.view) ?? suggested,
       patch: {},
       persistence: "schedule",
     });
+    return { before: state.workspaceState, installed: get().workspaceState! };
   },
 
   autoSuggestLands: async () => {
