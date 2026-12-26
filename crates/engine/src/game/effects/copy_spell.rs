@@ -94,9 +94,12 @@ fn card_copied_to_be_cast(state: &GameState, ability: &ResolvedAbility) -> Optio
         )
     });
     // CR 400.7: the stale-referent guard of `prepare` owns a delayed copy whose card moved on.
+    // CR 800.4d: its departed-player guard owns a copy for a player who has left the game, which
+    // isn't created in any zone.
     if !casts_the_copy
         || !additional_modifications.is_empty()
         || ability.pinned_object_targets_all_stale(state)
+        || !crate::game::players::is_alive(state, resolve_copy_controller(state, ability))
     {
         return None;
     }
@@ -294,6 +297,11 @@ fn prepare_from_source(
     // copy this spell"): the targeted player. CR 702.144a (Demonstrate): the
     // `copier` override routes the copy to a player relative to the controller.
     let copy_controller = resolve_copy_controller(state, ability);
+    // CR 800.4b + CR 800.4d: nothing is put onto the stack under the control of
+    // a player who has left the game, and the copy they would own isn't created.
+    if !crate::game::players::is_alive(state, copy_controller) {
+        return Ok(None);
+    }
 
     let (additional_modifications, starting_loyalty_from_casualty_sacrifice) = match &ability.effect
     {

@@ -99,31 +99,43 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// (CR 608.2c), and counts the flips of a finished run for the instructions after it
 /// (Yusri, Fortune's Flame). Earlier formats read another amount; `ReplayPlayer` rejects
 /// such a recording at the answer to that number choice.
-/// Version 19 gives a spell the target player its leading "if target player has exactly N
+/// Version 19 removes an old object's effects from the stored face as well as from the face
+/// that is up when a permanent leaves the battlefield, and the can't-untap lock also when
+/// control of its source is lost (CR 400.7, CR 611.2b). The engine restores the
+/// destination-zone characteristics before it sweeps the departing object's effects. That can
+/// move the old battlefield face into storage before the sweep, so an effect put on it, such as
+/// the can't-untap lock or the exile clause, came back when the next object turned that face
+/// over. CR 712.8a and CR 710.4 describe the card after departure. Earlier formats kept it; they replay with the rules they were made with
+/// (see `StoredFaceCleanupRules`).
+/// Version 20 gives a spell the target player its leading "if target player has exactly N
 /// life" names, and checks that life total as the spell resolves (CR 601.2c, CR 608.2c;
 /// Hidetsugu's Second Rite). Earlier formats cast such a spell without a target, and it dealt
 /// its damage to its caster at any life total. `ReplayPlayer` rejects such a recording at the
 /// step that casts the spell, or stops at a prompt while it is being cast. While no player is
 /// a legal target the spell can no longer be cast. A step in which an older recording cast it (Sunforger), was offered it, or stopped for a player who
-/// could cast it is rejected too. Version 19 also creates the copy of an exiled card that the
+/// could cast it is rejected too. Version 20 also creates the copy of an exiled card that the
 /// next instruction casts ("you may copy the exiled card. If you do, you may cast the copy",
 /// Spellbinder, Isochron Scepter), and those of "copy each card exiled with …" (Arcane
 /// Bombardment), in exile (CR 707.12). Earlier formats put that copy onto the
 /// stack first, and left it there if it wasn't cast. `ReplayPlayer` rejects such a recording at
 /// the step that makes the copy, or in which Arcane Bombardment has no card to copy; one that
-/// declines the copy, or never gets there, replays. Version 19 also finishes a resolution before
+/// declines the copy, or never gets there, replays. Version 20 also finishes a resolution before
 /// anyone gets priority when a spell cast during it divides its effect (CR 608.2g, CR 601.2d), and
 /// `ReplayPlayer` rejects an older recording at that division, unless the cast goes back to the
 /// offer it came from (Invoke Calamity).
 pub const REPLAY_FORMAT_VERSION: u32 = TARGET_LIFE_CHECK_FORMAT_VERSION;
 
 /// First format version in which "if target player has exactly N life" targets that player.
-pub const TARGET_LIFE_CHECK_FORMAT_VERSION: u32 = 19;
+pub const TARGET_LIFE_CHECK_FORMAT_VERSION: u32 = 20;
 
 /// First format version in which the copy of an exiled card is made in exile, not on the stack,
-/// and a division during a resolution no longer gives priority. All changes of version 19 share
+/// and a division during a resolution no longer gives priority. All changes of version 20 share
 /// the number.
 pub const EXILE_CARD_COPY_FORMAT_VERSION: u32 = TARGET_LIFE_CHECK_FORMAT_VERSION;
+
+/// First format version whose departure clean-up also removes an effect from the stored face
+/// of a permanent that leaves the battlefield.
+pub const STORED_FACE_CLEANUP_FORMAT_VERSION: u32 = 19;
 
 /// First format version in which "that many" after a lone number choice is that number.
 pub const CHOSEN_NUMBER_COUNT_FORMAT_VERSION: u32 = 18;

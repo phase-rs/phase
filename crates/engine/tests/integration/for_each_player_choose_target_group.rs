@@ -962,8 +962,12 @@ fn kitesail_excludes_a_chosen_permanent_that_changed_controller() {
     kitesail_rider_witness(false, false, true);
 }
 
-#[test]
-fn afterlife_retarget_restamps_the_reader_with_the_same_seat_replacement() {
+/// "For each player, choose up to one target creature card in that player's graveyard. Put those
+/// cards onto the battlefield under your control." P0 chooses only P1's Grizzly Bears, and Deflecting
+/// Swat changes that target to the creature card of `seat`. The final set holds at most one card for
+/// each player either way (CR 115.7e), and the instruction that puts "those cards" onto the
+/// battlefield reads the new target.
+fn afterlife_retarget_restamps_the_reader(seat: PlayerId) {
     use engine::types::identifiers::ObjectIncarnationRef;
 
     let mut scenario = table(2, Phase::PreCombatMain);
@@ -1001,18 +1005,15 @@ fn afterlife_retarget_restamps_the_reader_with_the_same_seat_replacement() {
         panic!("Swat must ask for new targets");
     };
     assert_eq!(current_targets, &[TargetRef::Object(original)]);
-    assert!(slot_pools[0].contains(&TargetRef::Object(replacement)));
-    assert!(!slot_pools[0].contains(&TargetRef::Object(own)));
-    assert!(runner
-        .act(GameAction::RetargetSpell {
-            new_targets: vec![Some(TargetRef::Object(own))],
-        })
-        .is_err());
+    for offered in [own, replacement] {
+        assert!(slot_pools[0].contains(&TargetRef::Object(offered)));
+    }
+    let chosen = if seat == P0 { own } else { replacement };
     runner
         .act(GameAction::RetargetSpell {
-            new_targets: vec![Some(TargetRef::Object(replacement))],
+            new_targets: vec![Some(TargetRef::Object(chosen))],
         })
-        .expect("same-seat replacement");
+        .expect("one creature card in one player's graveyard");
     let ability = runner
         .state()
         .stack
@@ -1021,15 +1022,30 @@ fn afterlife_retarget_restamps_the_reader_with_the_same_seat_replacement() {
         .and_then(|item| item.ability())
         .expect("Afterlife still on stack for reader inspection");
     let reader = chosen_group_reader(ability);
-    assert_eq!(reader.targets, [TargetRef::Object(replacement)]);
+    assert_eq!(reader.targets, [TargetRef::Object(chosen)]);
     assert_eq!(
         reader.target_pin_at(0),
         Some(ObjectIncarnationRef::from_object(
-            &runner.state().objects[&replacement]
+            &runner.state().objects[&chosen]
         ))
     );
     assert!(resolved(&complete(&mut runner), entry));
-    assert_eq!(runner.state().objects[&replacement].zone, Zone::Battlefield);
-    assert_eq!(runner.state().objects[&original].zone, Zone::Graveyard);
-    assert_eq!(runner.state().objects[&own].zone, Zone::Graveyard);
+    for card in [own, original, replacement] {
+        let zone = if card == chosen {
+            Zone::Battlefield
+        } else {
+            Zone::Graveyard
+        };
+        assert_eq!(runner.state().objects[&card].zone, zone, "{card:?}");
+    }
+}
+
+#[test]
+fn afterlife_retarget_restamps_the_reader_with_the_same_seat_replacement() {
+    afterlife_retarget_restamps_the_reader(P1);
+}
+
+#[test]
+fn afterlife_retarget_restamps_the_reader_with_another_seats_replacement() {
+    afterlife_retarget_restamps_the_reader(P0);
 }

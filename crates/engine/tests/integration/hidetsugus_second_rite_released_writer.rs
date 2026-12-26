@@ -92,7 +92,7 @@ fn assert_refused(player: &mut ReplayPlayer, step: u32) {
     assert_refused_for(player, step, "needed no target");
 }
 
-/// The changes of version 19 are told apart by `reason`.
+/// The changes of version 20 are told apart by `reason`.
 fn assert_refused_for(player: &mut ReplayPlayer, step: u32, reason: &str) {
     let error = player
         .seek(step + 1)
