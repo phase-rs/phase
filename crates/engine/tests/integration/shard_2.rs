@@ -7,6 +7,10 @@
 // The auto-trait (`Send`) proof for the im-backed `GameState` exceeds the default
 // recursion limit of 128 (a future-incompatibility error on newer toolchains).
 #![recursion_limit = "512"]
+// Debug builds of these tests allocate stack frames above clippy's 512 KB
+// `large_unopt_stack_frames` default. Test threads run with RUST_MIN_STACK = 16 MiB
+// (.cargo/config.toml).
+#![allow(clippy::large_unopt_stack_frames)]
 
 pub mod support;
 
@@ -83,6 +87,7 @@ mod angels_grace;
 mod angels_grace_2hg;
 mod anger_milled_into_graveyard;
 mod anger_of_the_gods_die_exile;
+mod animation_module_counter;
 mod announce_locked_x_runtime;
 mod announced_counter_recipient_set;
 mod announced_target_set_placement;
