@@ -4586,9 +4586,8 @@ fn damage_done_applier(
     };
 
     let applied_key = AppliedReplacementKey::for_event(&event, rid);
-    // CR 615.5 + CR 120.1 (merge #5, upstream #10215): the one-shot arm
-    // below needs this independently of the Prevention{All} flow -- a
-    // per-source-reflecting one-shot keeps its rider-only path.
+    // CR 615.5 + CR 120.1: the one-shot arm below stamps the amount of each
+    // portion for a rider that runs per portion.
     let reflects_per_event = shield_rider_reflects_per_event(state, rid);
     // CR 615.5 + CR 615.13 + CR 120.1: A per-source-reflecting shield
     // (Comeuppance) aggregates its PUBLIC prevented amount into the combat
@@ -4883,11 +4882,10 @@ fn damage_done_applier(
             // Merge #5: route through the shared per-(shield,recipient)
             // accumulator (tuple key + parked-record write-back), not the
             // bare-key inline tally upstream's fork uses.
-            let accumulated_in_batch = if !reflects_per_event {
-                accumulate_batch_prevention(state, applied_key, source_id, &target, dmg, is_combat)
-            } else {
-                false
-            };
+            // CR 615.13: a per-source-reflecting shield aggregates its public
+            // amount too, as in the `Prevention` arms; only its rider is per event.
+            let accumulated_in_batch =
+                accumulate_batch_prevention(state, applied_key, source_id, &target, dmg, is_combat);
             // CR 615.13 (Matt R15): inside a batch, the aggregate publisher
             // owns the public event — one per (shield, recipient) — so a
             // per-portion emit here would fragment the application into one
@@ -4902,11 +4900,13 @@ fn damage_done_applier(
                     is_combat: DisplayOnly::new(Some(is_combat)),
                 });
             }
-            // CR 615.13 + CR 615.5: only the runtime rider's amount is
-            // aggregated; the aggregate publisher derives rider provenance
-            // from the shield's resolved source filter, without emitting a
-            // second, sentinel-source prevention event at the rider boundary.
-            if !accumulated_in_batch || shield_has_per_event_execute_followup(state, rid) {
+            // CR 615.13 + CR 615.5: the aggregate publisher stamps the amount
+            // for the riders it fires; a rider that runs per portion reads
+            // this portion's own amount.
+            if !accumulated_in_batch
+                || reflects_per_event
+                || shield_has_per_event_execute_followup(state, rid)
+            {
                 state.last_effect_count = Some(u32_to_i32_saturating(dmg));
             }
             return ApplyResult::Prevented;
