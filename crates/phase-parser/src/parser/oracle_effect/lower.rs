@@ -17393,8 +17393,8 @@ mod tests {
     use super::{
         extract_put_counter_multi_target, gate_other_revealed_card_on_multiplayer_reveal,
         match_create_of_those_tokens, nest_whenever_this_turn_token_cleanup_delayed_trigger,
-        parse_enter_counters_clause_body, parse_where_x_quantity_expression,
-        parse_where_x_quantity_expression_with_owner,
+        parse_choose_then_another_per_kick, parse_enter_counters_clause_body,
+        parse_where_x_quantity_expression, parse_where_x_quantity_expression_with_owner,
         patch_choose_from_zone_counter_continuation_target, relink_gated_token_referent_consumers,
         relink_gated_tracked_set_consumers, strip_redundant_flip_win_quantifier,
         strip_repeat_count_suffix, strip_return_destination_ext_with_remainder,
