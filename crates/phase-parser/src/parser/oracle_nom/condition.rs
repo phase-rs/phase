@@ -13760,6 +13760,46 @@ pub fn parse_you_draw_this_way_condition(input: &str) -> OracleResult<'_, Abilit
     ))
 }
 
+/// CR 608.2c + CR 122.5: Parse "<threshold | no> [<kind>] counter[s] are/were
+/// moved/removed this way" (Black Panther, Wakandan King; Bounty of the Luxa).
+/// Reads the total the preceding counter move or removal published. The kind
+/// word names what that instruction handled, so it is not filtered again.
+pub fn parse_counters_moved_or_removed_this_way_condition(
+    input: &str,
+) -> OracleResult<'_, AbilityCondition> {
+    fn counter_noun(input: &str) -> OracleResult<'_, &str> {
+        alt((tag("counters "), tag("counter "))).parse(input)
+    }
+    let (rest, (threshold, comparator)) = alt((
+        parse_count_threshold,
+        value((0, Comparator::EQ), tag("no ")),
+    ))
+    .parse(input)?;
+    let (rest, _) = alt((
+        preceded(terminated(parse_counter_type_typed, tag(" ")), counter_noun),
+        counter_noun,
+    ))
+    .parse(rest)?;
+    let (rest, _) = alt((tag("are "), tag("is "), tag("were "), tag("was "))).parse(rest)?;
+    let (rest, _) = alt((tag("moved "), tag("removed "))).parse(rest)?;
+    let (rest, _) = tag("this way").parse(rest)?;
+    Ok((
+        rest,
+        AbilityCondition::QuantityCheck {
+            lhs: QuantityExpr::Ref {
+                qty: QuantityRef::PreviousEffectAmount {
+                    channel: DamageChannel::Total,
+                    aggregate: AggregateFunction::Sum,
+                },
+            },
+            comparator,
+            rhs: QuantityExpr::Fixed {
+                value: i32::try_from(threshold).unwrap_or(i32::MAX),
+            },
+        },
+    ))
+}
+
 /// CR 701.23a + CR 701.24a + CR 608.2c: Parse "you search your library this way": the guard of
 /// "search your library for …, put it into your hand. If you search your library this way,
 /// shuffle." True only when the preceding search instruction of the same chain searched the

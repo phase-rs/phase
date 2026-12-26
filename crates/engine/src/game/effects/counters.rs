@@ -2106,13 +2106,14 @@ pub(crate) fn apply_counter_move_commit(
     if !counter_move_commit_is_valid(state, &counter_move) {
         return;
     }
-    apply_counter_removal(
+    let removed = apply_counter_removal(
         state,
         counter_move.source_id,
         counter_move.counter_type.clone(),
         counter_move.remove_count,
         events,
     );
+    let put = counter_move.add_count;
     apply_counter_addition(
         state,
         counter_move.actor,
@@ -2121,6 +2122,10 @@ pub(crate) fn apply_counter_move_commit(
         counter_move.add_count,
         events,
     );
+    // CR 122.5: a counter is moved only if it is both removed and put, so extra
+    // counters from a doubling effect were not moved.
+    let moved_before = u32::try_from(state.last_effect_amount.unwrap_or(0)).unwrap_or(0);
+    publish_counter_removal_total(state, moved_before.saturating_add(removed.min(put)), None);
 }
 
 fn counter_move_commit_is_valid(state: &GameState, counter_move: &PendingCounterMove) -> bool {
@@ -3362,6 +3367,17 @@ pub fn resolve_move(
             _ => return Ok(()),
         };
 
+    let transfer_limit = count
+        .map(|expr| crate::game::quantity::resolve_quantity_with_targets(state, expr, ability))
+        .map(|value| value.max(0) as u32);
+
+    // CR 608.2c + CR 122.5: "moved this way" counts this instruction's own moves.
+    // Start at zero after the printed count is read ("move that many"), so a move
+    // that does nothing reports zero, not an earlier instruction's amount.
+    if mode == CounterTransferMode::Move {
+        publish_counter_removal_total(state, 0, None);
+    }
+
     let source_ids = resolve_counter_transfer_sources(state, ability, source_filter, mode);
     if mode == CounterTransferMode::Move {
         match selection {
@@ -3406,10 +3422,6 @@ pub fn resolve_move(
         });
         return Ok(());
     }
-
-    let transfer_limit = count
-        .map(|expr| crate::game::quantity::resolve_quantity_with_targets(state, expr, ability))
-        .map(|value| value.max(0) as u32);
 
     if mode != CounterTransferMode::Move {
         // CR 122.1 / CR 122.5: Non-move counter transfers copy counters by
@@ -4284,7 +4296,8 @@ fn remove_counter_choice_cap(
 /// `EventContextAmount` count ("create that many", Tetravus) and the
 /// `PreviousEffectAmount` amount ("for each counter removed this way", Hex
 /// Parasite). A named producer also publishes the settled amount to
-/// its pinned occurrence for readers later in the same resolution.
+/// its pinned occurrence for readers later in the same resolution. A counter
+/// move publishes its running total here too.
 pub(super) fn publish_counter_removal_total(
     state: &mut GameState,
     total: u32,
@@ -8223,6 +8236,62 @@ mod tests {
             Some(1),
             "the recipient gets the returned source's current counters, not the departed 2"
         );
+    }
+
+    /// CR 608.2c + CR 122.5: a counter move starts its own total at zero, so a
+    /// move that does nothing never leaves an earlier instruction's amount.
+    #[test]
+    fn counter_move_publishes_its_own_total() {
+        // Synthetic: no printed card puts an amount-producing instruction before
+        // a counter move and reads the amount after it (nearest: Tester of the
+        // Tangential, whose move is a separate reflexive resolution).
+        let mut state = GameState::new_two_player(42);
+        let source_id = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Counter Source".to_string(),
+            Zone::Battlefield,
+        );
+        let dest_id = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Counter Destination".to_string(),
+            Zone::Battlefield,
+        );
+        let ability = ResolvedAbility::new(
+            Effect::MoveCounters {
+                source: TargetFilter::SelfRef,
+                counter_type: Some(CounterType::Plus1Plus1),
+                count: None,
+                mode: CounterTransferMode::Move,
+                selection: CounterMoveSelection::StackTarget,
+                target: TargetFilter::Any,
+            },
+            vec![TargetRef::Object(dest_id)],
+            source_id,
+            PlayerId(0),
+        );
+
+        for held in [0, 2] {
+            if held > 0 {
+                state
+                    .objects
+                    .get_mut(&source_id)
+                    .unwrap()
+                    .counters_mut(Reader::Outside)
+                    .insert(CounterType::Plus1Plus1, held);
+            }
+            state.last_effect_amount = Some(5);
+            state.last_effect_count = Some(5);
+
+            resolve_move(&mut state, &ability, &mut Vec::new()).unwrap();
+
+            let moved = i32::try_from(held).unwrap();
+            assert_eq!(state.last_effect_amount, Some(moved));
+            assert_eq!(state.last_effect_count, Some(moved));
+        }
     }
 
     #[test]

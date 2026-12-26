@@ -1278,6 +1278,7 @@ fn strip_this_way_head(
             .or_else(|_| nom_cond::parse_you_put_into_hand_this_way_condition(rest))
             .or_else(|_| nom_cond::parse_you_put_counters_on_type_this_way_condition(rest))
             .or_else(|_| nom_cond::parse_you_draw_this_way_condition(rest))
+            .or_else(|_| nom_cond::parse_counters_moved_or_removed_this_way_condition(rest))
     {
         let body_lower = strip_reflexive_conditional_body_separator(after_clause);
         let offset = text.len() - body_lower.len();
@@ -12868,6 +12869,51 @@ mod tests {
             ),
             "got {cond:?}"
         );
+    }
+
+    /// CR 608.2c + CR 122.5: "counters are moved / removed this way" reads the
+    /// preceding move's or removal's total.
+    #[test]
+    fn counters_moved_or_removed_this_way_is_previous_effect_amount() {
+        for (head, expected_comparator, expected_value) in [
+            (
+                "one or more +1/+1 counters are moved this way",
+                Comparator::GE,
+                1,
+            ),
+            ("no counters were removed this way", Comparator::EQ, 0),
+            (
+                "three or more charge counters were removed this way",
+                Comparator::GE,
+                3,
+            ),
+            ("exactly one counter was moved this way", Comparator::EQ, 1),
+        ] {
+            let (cond, body) = strip_if_you_do_conditional(&format!("if {head}, draw a card"));
+            assert_eq!(body, "draw a card", "{head}");
+            assert!(
+                matches!(
+                    cond,
+                    Some(AbilityCondition::QuantityCheck {
+                        lhs: QuantityExpr::Ref {
+                            qty: QuantityRef::PreviousEffectAmount { .. }
+                        },
+                        comparator,
+                        rhs: QuantityExpr::Fixed { value },
+                    }) if comparator == expected_comparator && value == expected_value
+                ),
+                "{head}: got {cond:?}"
+            );
+        }
+        for head in [
+            "the last cage counter is removed this way",
+            "one or more counters are removed from ~ this way",
+            "one or more counters are put on ~ this way",
+            "one or more +1/+1 counters are moved",
+        ] {
+            let (cond, _) = strip_if_you_do_conditional(&format!("if {head}, draw a card"));
+            assert!(cond.is_none(), "{head}: got {cond:?}");
+        }
     }
 
     /// CR 102.2 / CR 102.3 + CR 603.2b + CR 608.2c: a leading
