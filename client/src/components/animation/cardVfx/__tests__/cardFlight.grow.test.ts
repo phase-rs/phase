@@ -388,16 +388,16 @@ it.each([
   { label: "a split card", card: LANDING_CARD.named("Dollmaker's Shop // Porcelain Gallery").enchantment() },
   { label: "a battle", card: LANDING_CARD.params({ card_types: { core_types: ["Battle"] } }) },
   { label: "a planeswalker", card: LANDING_CARD.planeswalker() },
-  { label: "a token without a picture", card: LANDING_CARD.creature().params({ is_token: true, display_source: "Token" }), front: null },
+  { label: "a token", card: LANDING_CARD.creature().params({ is_token: true, display_source: "Token" }) },
   { label: "a face-down card", card: LANDING_CARD.creature().params({ face_down: true }) },
-])("matches main's WebGL takeoff and release for $label", ({ card, front }) => {
+])("matches main's WebGL takeoff and release for $label", ({ card }) => {
   useGameStore.setState({
     gameState: buildGameState({ objects: buildObjectMap(card.build()) }),
   });
   setupGrow("wait");
   const due = 1000;
   const timing: BoardFlightTiming = { leaveAtMs: due };
-  const harness = flyGrow({ front, board: { ...boardFor("resolve-permanent"), timing } });
+  const harness = flyGrow({ board: { ...boardFor("resolve-permanent"), timing } });
   expect(harness.faceImage.naturalWidth).toBe(0);
   harness.frame(due - 1);
   expect(timing.startedAtMs).toBeUndefined();

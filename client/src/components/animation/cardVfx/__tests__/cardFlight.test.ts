@@ -3,7 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { FAN_SETTLE_MAX_MS } from "../../../../animation/cardFlightTiming.ts";
 import type { LandingSpec } from "../../../../animation/landingSpec.ts";
+import * as scryfall from "../../../../services/scryfall.ts";
 import { useGameStore } from "../../../../stores/gameStore.ts";
+import { usePreferencesStore } from "../../../../stores/preferencesStore.ts";
 import { buildObjectMap, gameObjectFactory } from "../../../../test/factories/gameObjectFactory.ts";
 import { buildGameState } from "../../../../test/factories/gameStateFactory.ts";
 import { recordDrawRelease, resetDrawApproachEstimate } from "../../../../animation/drawApproach.ts";
@@ -44,6 +46,7 @@ const GROW_STATE = buildGameState({
   objects: buildObjectMap(gameObjectFactory.withId(X).creature().build()),
   derived: { mana_values: { [X]: 6 } },
 });
+const GROW_IMAGE = "https://cards.scryfall.io/normal/front/8/f/8f7a1b2c-3d4e-4f50-9a6b-7c8d9e0f1a2b.jpg";
 const FRAME_MS = 16;
 beforeEach(() => resetDrawApproachEstimate());
 afterEach(() => {
@@ -173,11 +176,31 @@ function card(effectHost: EffectHost) {
 }
 
 function readyGrowFront(): Texture {
+  vi.spyOn(usePreferencesStore, "getState").mockReturnValue({
+    ...usePreferencesStore.getState(),
+    battlefieldCardDisplay: "art_crop",
+  });
+  vi.spyOn(scryfall, "resolveOracleIdSync").mockReturnValue("grow-creature");
+  vi.spyOn(scryfall, "residentCardLayoutSync").mockReturnValue("normal");
+  vi.spyOn(scryfall, "residentOraclePrintings").mockReturnValue([{
+    id: "8f7a1b2c-3d4e-4f50-9a6b-7c8d9e0f1a2b",
+    set: "m19",
+    set_name: "Core Set 2019",
+    collector_number: "314",
+    released_at: "2018-07-13",
+    frame: "2015",
+    border_color: "black",
+    frame_effects: [],
+    full_art: false,
+    faces: [{ normal: GROW_IMAGE }],
+  }]);
   vi.spyOn(growTile, "createGrowTile").mockReturnValue({
     poll: () => "grow", startTravel: () => true, paint: () => "card",
     preparePaint: () => () => "card", finish: vi.fn(), dispose: vi.fn(),
   });
-  return new Texture(document.createElement("img"));
+  const face = document.createElement("img");
+  face.src = GROW_IMAGE;
+  return new Texture(face);
 }
 
 it("drains and lifts on the stagger, then lands on the graveyard stand-in before commit", () => {
@@ -335,6 +358,7 @@ it("calls onTouchdown once for a growing permanent, never for a cast, and not on
     },
   );
   aborted.frame(0);
+  expect(growTile.createGrowTile).toHaveBeenCalledTimes(2);
   abort.abort();
   aborted.frame(BOARD_LAND_MS);
   expect(aborted.touchdowns).toEqual([]);
