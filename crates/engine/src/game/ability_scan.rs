@@ -6280,10 +6280,10 @@ fn scan_trigger_condition(x: &TriggerCondition, mode: ScanMode) -> Axes<'_> {
             history: HistoryReads::NONE,
             that_player: false,
         },
-        // CR 603.3b: Mirrors `CounterAddedThisTurn` (same `counter_added_this_turn`
-        // board ledger) — `projected: true`. NOT the tapped sibling's `Axes::NONE`;
-        // this condition reads the counter journal, so the coverability/ordering
-        // detector must see the projected read (fail-open otherwise).
+        // CR 603.3b: Mirrors `CounterAddedThisTurn` — `projected: true`. NOT the
+        // tapped sibling's `Axes::NONE`; this condition reads the per-object counter
+        // placement tally, so the coverability/ordering detector must see the
+        // projected read (fail-open otherwise).
         TriggerCondition::FirstTimeObjectCountersAddedThisTurn => Axes {
             event: false,
             sibling: SiblingReads::None,

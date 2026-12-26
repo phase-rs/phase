@@ -411,6 +411,8 @@ mod loop_shortcut_representable_count;
 mod loop_shortcut_seat_pin_census;
 mod loop_shortcut_self_multiplying;
 mod loop_shortcut_shortening;
+mod loop_shortcut_take_fold;
+mod loop_shortcut_take_wall_clock;
 mod love_on_the_battlefield_combat_counters;
 mod mandatory_loop_draws;
 mod omnath_unspent_green_mana_2887;

@@ -9164,9 +9164,9 @@ fn parse_first_time_tapped_intervening_if(input: &str) -> OracleResult<'_, Trigg
 /// "it's" is the expletive subject; the real object is "that creature" / "that
 /// permanent" / "it", which binds to the object carried by the `CounterAdded`
 /// event. Sibling in SHAPE of `parse_first_time_tapped_intervening_if`, but the
-/// runtime arm and fail-open walker classifications mirror `CounterAddedThisTurn`
-/// (same `counter_added_this_turn` board ledger), NOT the tapped sibling — see
-/// `game/triggers.rs` (per-object count) and the B1 walker classification.
+/// fail-open walker classifications mirror `CounterAddedThisTurn`, NOT the tapped
+/// sibling — see `game/triggers.rs` (per-object placement tally) and the B1 walker
+/// classification.
 fn parse_first_time_counters_intervening_if(input: &str) -> OracleResult<'_, TriggerCondition> {
     let (rest, _) = alt((
         tag("if it's the first time "),

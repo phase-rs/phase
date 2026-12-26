@@ -2541,9 +2541,12 @@ mod tests {
             state.objects[&bears].zone == Zone::Graveyard,
             predicted_death
         );
-        assert!(!state.counter_added_this_turn.iter().any(|record| {
-            record.object_id == bears && record.counter_type == CounterType::Minus1Minus1
-        }));
+        assert!(
+            !state.counter_added_this_turn.entries().iter().any(|entry| {
+                entry.record.object_id == bears
+                    && entry.record.counter_type == CounterType::Minus1Minus1
+            })
+        );
     }
 
     fn darksteel_myr(scenario: &mut GameScenario) -> ObjectId {
@@ -2621,10 +2624,11 @@ mod tests {
                 assert_eq!(state.objects[&myr].zone, Zone::Graveyard);
                 assert!(state
                     .counter_added_this_turn
+                    .entries()
                     .iter()
-                    .any(|record| record.object_id == myr
-                        && record.counter_type == CounterType::Minus1Minus1
-                        && record.count == 2));
+                    .any(|entry| entry.record.object_id == myr
+                        && entry.record.counter_type == CounterType::Minus1Minus1
+                        && entry.record.count == 2));
             } else {
                 assert_eq!(state.objects[&myr].zone, Zone::Battlefield);
                 assert_eq!(state.objects[&myr].damage_marked(Reader::Outside), 2);
@@ -2723,10 +2727,11 @@ mod tests {
             assert_eq!(
                 state
                     .counter_added_this_turn
+                    .entries()
                     .iter()
-                    .any(|record| record.object_id == myr
-                        && record.counter_type == CounterType::Minus1Minus1
-                        && record.count == 1),
+                    .any(|entry| entry.record.object_id == myr
+                        && entry.record.counter_type == CounterType::Minus1Minus1
+                        && entry.record.count == 1),
                 infect
             );
             if !infect {
@@ -2948,11 +2953,13 @@ mod tests {
             assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
             let counters: u32 = state
                 .counter_added_this_turn
+                .entries()
                 .iter()
-                .filter(|record| {
-                    record.object_id == myr && record.counter_type == CounterType::Minus1Minus1
+                .filter(|entry| {
+                    entry.record.object_id == myr
+                        && entry.record.counter_type == CounterType::Minus1Minus1
                 })
-                .map(|record| record.count)
+                .map(|entry| entry.counters_placed())
                 .sum();
             let expected_death = expected_counters > 0;
             let died = state.objects[&myr].zone == Zone::Graveyard;

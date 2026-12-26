@@ -148,7 +148,11 @@ import { OptionalCostModalContent } from "../components/modal/OptionalCostModal.
 import { ChooseOneOfBranchModal } from "../components/modal/ChooseOneOfBranchModal.tsx";
 import { LifeRedistributionModal } from "../components/modal/LifeRedistributionModal.tsx";
 import { ModeChoiceModal } from "../components/modal/ModeChoiceModal.tsx";
-import { DeclareShortcutModal, RespondToShortcutModal } from "../components/modal/LoopShortcutModal.tsx";
+import {
+  DeclareShortcutModal,
+  RespondToShortcutModal,
+  RespondToShortcutWatchOverlay,
+} from "../components/modal/LoopShortcutModal.tsx";
 import {
   PrecastCopyShortcutOfferModal,
   RespondToPrecastCopyShortcutModal,
@@ -2733,6 +2737,7 @@ function GamePageContent({
             onClose={() => setAiDecisionCaptureEnabled(false)}
           />
           <ResolutionProgressOverlay />
+          <RespondToShortcutWatchOverlay />
 
           {preferencesOpen && (
             <PreferencesModal

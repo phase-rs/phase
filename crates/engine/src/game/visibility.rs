@@ -7399,7 +7399,7 @@ fn redact_hidden_identity_side_tables(
             redact_lki_snapshot(&mut record.lki);
         }
     }
-    for record in state.counter_added_this_turn.iter_mut() {
+    for record in state.counter_added_this_turn.records_mut() {
         if hidden_identity_ids.contains(&record.object_id) {
             redact_counter_added_record(record);
         }
@@ -7423,24 +7423,18 @@ fn redact_counter_added_record(record: &mut crate::types::game_state::CounterAdd
         subtypes,
         supertypes,
         keywords,
-        power,
-        toughness,
         colors,
         mana_value,
         controller: _,
         owner: _,
-        counters,
     } = record;
     *name = HIDDEN_CARD_NAME.to_string();
     core_types.clear();
     subtypes.clear();
     supertypes.clear();
     keywords.clear();
-    *power = None.into();
-    *toughness = None.into();
     colors.clear();
     *mana_value = 0;
-    counters.read_mut(Reader::Outside).clear();
 }
 
 /// A hidden linked-exile member keeps its slot so the per-source count stays correct; only
@@ -8476,20 +8470,19 @@ mod tests {
             subtypes: vec!["Bear".to_string()],
             supertypes: Vec::new(),
             keywords: Vec::new(),
-            power: (Some(3)).into(),
-            toughness: (Some(3)).into(),
             colors: vec![crate::types::mana::ManaColor::Green],
             mana_value: 4,
             controller: owner,
             owner,
-            counters: (HashMap::from([(CounterType::Plus1Plus1, 1)])).into(),
         };
-        state
-            .counter_added_this_turn
-            .push_back(counter_record(secret, "Ledger Sentinel"));
-        state
-            .counter_added_this_turn
-            .push_back(counter_record(public_member, "Public Exile Member"));
+        state.counter_added_this_turn.insert(
+            counter_record(secret, "Ledger Sentinel"),
+            std::num::NonZeroU32::MIN,
+        );
+        state.counter_added_this_turn.insert(
+            counter_record(public_member, "Public Exile Member"),
+            std::num::NonZeroU32::MIN,
+        );
 
         // Reach-guards: every seeded record names the card before projection.
         assert_eq!(
@@ -8512,7 +8505,10 @@ mod tests {
             state.linked_exile_lki[&ObjectId(9_999)][0].snapshot[0].mana_value,
             4
         );
-        assert_eq!(state.counter_added_this_turn[0].name, "Ledger Sentinel");
+        assert_eq!(
+            state.counter_added_this_turn.entries()[0].record.name,
+            "Ledger Sentinel"
+        );
 
         let opponent = filter_state_for_viewer(&state, opponent_id);
         assert_eq!(
@@ -8633,19 +8629,11 @@ mod tests {
         // CR 122.6: the counter ledger keeps who put how many of which counter on the
         // hidden id, and blanks every characteristic of the recipient.
         assert_eq!(opponent.counter_added_this_turn.len(), 2);
-        let counter = &opponent.counter_added_this_turn[0];
+        let counter = &opponent.counter_added_this_turn.entries()[0].record;
         assert_eq!(counter.name, HIDDEN_CARD_NAME);
         assert!(counter.core_types.is_empty());
         assert!(counter.subtypes.is_empty());
         assert!(counter.colors.is_empty());
-        assert!(counter.counters.read(Reader::Outside).is_empty());
-        assert_eq!(
-            (
-                counter.power.read(Reader::Outside),
-                counter.toughness.read(Reader::Outside)
-            ),
-            (None, None)
-        );
         assert_eq!(counter.mana_value, 0);
         assert_eq!(
             (
@@ -8660,7 +8648,8 @@ mod tests {
             "the counted columns are not identity"
         );
         assert_eq!(
-            opponent.counter_added_this_turn[1], state.counter_added_this_turn[1],
+            opponent.counter_added_this_turn.entries()[1],
+            state.counter_added_this_turn.entries()[1],
             "a public recipient keeps its counter record"
         );
 
