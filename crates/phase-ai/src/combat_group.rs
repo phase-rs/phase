@@ -4,8 +4,10 @@
 //! refuses a whole army. [`plan_group_attack`] adds refused attackers back when the
 //! defender's blockers, each used only as often as it may block (CR 509.1a), leave
 //! the wider attack worth more than the one already chosen. It never removes an
-//! attacker. [`held_to_guard_crown`] is the other direction: it only keeps
-//! attackers home, to stop an opponent from taking the monarchy (CR 725.2).
+//! attacker. [`price_attack`] prices any attack the same way, so that free-for-all
+//! attacks at different players can be compared. [`held_to_guard_crown`] is the other
+//! direction: it only keeps attackers home, to stop an opponent from taking the
+//! monarchy (CR 725.2).
 
 use std::collections::{HashMap, HashSet};
 
@@ -26,9 +28,9 @@ use engine::types::player::PlayerId;
 use engine::util::Deadline;
 
 use crate::combat_ai::{
-    assigned_damage, latent_block, latent_blockers, latent_body_can_block, player_damage_prevented,
-    real_block, sum_power, untapped_creature_blockers, BlockLegalitySlices, DefenderBlock,
-    OFF_CLOCK_TURNS,
+    assigned_damage, commander_attack_finishes, latent_block, latent_blockers,
+    latent_body_can_block, player_damage_prevented, real_block, sum_power,
+    untapped_creature_blockers, BlockLegalitySlices, DefenderBlock, OFF_CLOCK_TURNS,
 };
 use crate::config::AiProfile;
 use crate::eval::{evaluate_creature, evaluate_creature_intrinsic};
@@ -40,7 +42,7 @@ const GROUP_WORK_LIMIT: usize = 65_536;
 
 /// CR 725.2: the monarch draws a card at their end step. In `evaluate_creature`
 /// units, where a plain card's body (Grizzly Bears) is worth 2 x 1.5 + 2.
-const MONARCH_CARD_VALUE: f64 = 5.0;
+pub(crate) const MONARCH_CARD_VALUE: f64 = 5.0;
 
 #[cfg(test)]
 thread_local! {
@@ -94,12 +96,81 @@ impl GroupBlock {
     }
 }
 
-/// The result of an attack once the defender has made its blocks.
-struct GroupPrice {
-    net: f64,
-    damage: i32,
+/// CR 509.1a: what an attack is expected to do if each blocker is used only as often
+/// as it may block. Losses are in `evaluate_creature` units.
+pub(crate) struct AttackPrice {
+    pub(crate) damage: i32,
+    /// Damage if nothing is blocked.
+    pub(crate) open_damage: i32,
+    pub(crate) own_losses: f64,
+    pub(crate) opposing_losses: f64,
     /// Unblocked damage of the attackers that die, missing from the next attack.
     lost_damage: i32,
+    /// Damage dealt whatever is blocked: the largest attackers count as stopped, as many
+    /// as the blockers have room for. Evasion, trample and menace would only add to it.
+    sure_damage: i32,
+    /// CR 725.2: a creature connects with the monarch whatever is blocked.
+    pub(crate) takes_crown: bool,
+}
+
+impl AttackPrice {
+    fn net(&self) -> f64 {
+        let crown = if self.takes_crown {
+            MONARCH_CARD_VALUE
+        } else {
+            0.0
+        };
+        f64::from(self.damage) + self.opposing_losses - self.own_losses + crown
+    }
+
+    /// CR 704.5a: does the attack kill a player at `life` whatever is blocked?
+    pub(crate) fn surely_kills(&self, life: i32) -> bool {
+        life > 0 && self.sure_damage >= life
+    }
+}
+
+/// The attackers [`plan_group_attack`] adds, and the price of the whole attack.
+pub(crate) struct GroupAttack {
+    pub(crate) joining: Vec<ObjectId>,
+    pub(crate) price: AttackPrice,
+}
+
+/// Every block worth making against a list of attackers, to price any prefix of it.
+struct BlockPairs {
+    attackers: Vec<GroupAttacker>,
+    /// Costliest first.
+    blocks: Vec<GroupBlock>,
+    /// How many attackers each blocker may block; `None` is any number.
+    capacity: HashMap<ObjectId, Option<u32>>,
+    defends_crown: bool,
+}
+
+/// The price of sending exactly `attackers` at `defender`, whose untapped creatures are
+/// `blockers`. `None` if a block or a damage amount can't be worked out.
+pub(crate) fn price_attack(
+    state: &GameState,
+    defender: PlayerId,
+    slices: &BlockLegalitySlices<'_>,
+    blockers: &[ObjectId],
+    attackers: &[ObjectId],
+) -> Option<AttackPrice> {
+    let mut damage = CombatDamageForecast::new(state);
+    let attackers = attackers
+        .iter()
+        .map(|&id| group_attacker(state, &mut damage, defender, id))
+        .collect::<Option<Vec<_>>>()?;
+    let count = attackers.len();
+    let latent = latent_blockers(state, defender);
+    let pairs = BlockPairs::new(
+        state,
+        &mut damage,
+        defender,
+        slices,
+        blockers,
+        &latent,
+        attackers,
+    )?;
+    Some(pairs.price(count))
 }
 
 /// CR 509.1a: the refused attackers worth sending together with `attacking` at
@@ -108,7 +179,7 @@ pub(crate) fn plan_group_attack(
     state: &GameState,
     player: PlayerId,
     input: GroupAttackInput<'_>,
-) -> Option<Vec<ObjectId>> {
+) -> Option<GroupAttack> {
     let GroupAttackInput {
         opponents,
         defender,
@@ -124,7 +195,7 @@ pub(crate) fn plan_group_attack(
     if refused.is_empty() {
         return None;
     }
-    let clock = swing_back_clock(state, player, opponents, profile)?;
+    let swing_back = swing_back(state, player, opponents, defender, profile)?;
 
     let latent = latent_blockers(state, defender);
     let work = refused
@@ -160,92 +231,46 @@ pub(crate) fn plan_group_attack(
     joining.sort_by(|a, b| a.value.total_cmp(&b.value).then(a.id.cmp(&b.id)));
     attackers.extend(joining);
 
-    let mut capacity: HashMap<ObjectId, Option<u32>> = blockers
-        .iter()
-        .filter_map(|id| state.objects.get(id))
-        .map(|blocker| (blocker.id, block_capacity(state, blocker)))
-        .collect();
-    capacity.extend(latent.iter().map(|body| (body.id, Some(1))));
-
-    let mut blocks = Vec::new();
-    for (index, attacker) in attackers.iter_mut().enumerate() {
-        let object = state.objects.get(&attacker.id)?;
-        let tramples = object.has_keyword(&Keyword::Trample);
-        attacker.possible_blockers = slices.legal_blockers(state, blockers, attacker.id);
-        for &blocker in &attacker.possible_blockers {
-            let exchange = real_block(
-                &mut damage,
-                state.objects.get(&blocker)?,
-                object,
-                attacker.value,
-                evaluate_creature(state, blocker),
-            )
-            .ok()?;
-            // CR 702.19b: only a trampler gets damage past its blocker.
-            let through = if tramples && attacker.open > 0 {
-                damage.damage_to_defender(attacker.id, &[blocker])?
-            } else {
-                0
-            };
-            blocks.push(group_block(index, attacker, blocker, through, &exchange));
-        }
-        for body in &latent {
-            if !latent_body_can_block(body, object) {
-                continue;
-            }
-            let exchange = latent_block(state, &mut damage, body, object, attacker.value).ok()?;
-            // The engine's forecast would read the land, which has no toughness yet.
-            let through = if tramples {
-                attacker.open - body.toughness(Reader::Outside).unwrap_or(0)
-            } else {
-                0
-            };
-            blocks.push(group_block(index, attacker, body.id, through, &exchange));
-            attacker.possible_blockers.push(body.id);
-        }
-    }
-    #[cfg(test)]
-    GROUP_PAIRS.with(|pairs| pairs.set(pairs.get() + blocks.len()));
-    // A rational defender doesn't make a block that costs the attacker nothing.
-    blocks.retain(|block| block.weight() > 0.0);
-    blocks.sort_by(|a, b| {
-        b.weight()
-            .total_cmp(&a.weight())
-            .then(a.attacker.cmp(&b.attacker))
-            .then(a.blocker.cmp(&b.blocker))
-    });
-
-    let price = |count: usize| {
-        let mut price = price_group(&attackers[..count], &blocks, &capacity);
-        // CR 725.2: whoever's creature deals combat damage to the monarch takes the crown.
-        if state.monarch == Some(defender) {
-            let connecting = attackers[..count]
-                .iter()
-                .filter(|attacker| attacker.open > 0)
-                .map(|attacker| attacker.possible_blockers.as_slice());
-            if one_must_connect(connecting, |id| capacity[&id]) {
-                price.net += MONARCH_CARD_VALUE;
-            }
-        }
-        price
-    };
+    let pairs = BlockPairs::new(
+        state,
+        &mut damage,
+        defender,
+        slices,
+        blockers,
+        &latent,
+        attackers,
+    )?;
     let life = state.players[defender.0 as usize].life;
-    let mut best: Option<(usize, f64)> = None;
-    for count in attacking.len() + 1..=attackers.len() {
-        let group = price(count);
-        if best.is_some_and(|(_, net)| group.net <= net) {
+    let start = pairs.price(attacking.len());
+    // A certain kill comes before any price, and more attackers than it needs would only
+    // tap. In a two-player game `adversarial_swarm_witness` has already looked for the
+    // kill. A larger game that is down to one opponent keeps the plain price.
+    let kills = |price: &AttackPrice| opponents.len() > 1 && price.surely_kills(life);
+    if kills(&start) {
+        return None;
+    }
+
+    let rank = |price: &AttackPrice| (kills(price), price.net());
+    let mut best: Option<(usize, AttackPrice)> = None;
+    for count in attacking.len() + 1..=pairs.attackers.len() {
+        let price = pairs.price(count);
+        if best
+            .as_ref()
+            .is_some_and(|(_, best)| rank(&price) <= rank(best))
+        {
             continue;
         }
-        if clock >= OFF_CLOCK_TURNS || kills_within(life, group.damage, group.lost_damage, clock) {
-            best = Some((count, group.net));
+        if swing_back.leaves_time_for(&price, life) {
+            best = Some((count, price));
         }
     }
-    let (count, net) = best?;
-    (net - price(attacking.len()).net > floor).then(|| {
-        attackers[attacking.len()..count]
+    let (count, price) = best?;
+    (kills(&price) || price.net() - start.net() > floor).then(|| GroupAttack {
+        joining: pairs.attackers[attacking.len()..count]
             .iter()
             .map(|attacker| attacker.id)
-            .collect()
+            .collect(),
+        price,
     })
 }
 
@@ -267,22 +292,57 @@ fn may_join(state: &GameState, defender: PlayerId, id: ObjectId) -> bool {
             .all(|trigger| trigger.definition.valid_card == Some(TargetFilter::SelfRef))
 }
 
-/// CR 704.5a + CR 903.10a: `None` if one swing by every opponent could kill `player`,
-/// else the fewest turns in which their summed power or one commander does
-/// (`u32::MAX` if neither can). Tapped creatures count, since they untap first
-/// (CR 502.3), and blockers left at home don't.
-fn swing_back_clock(
+/// How long the opponents need to kill the AI.
+struct SwingBack {
+    life: i32,
+    /// The summed power of every opponent.
+    power: i32,
+    /// The fewest turns in which that power or one commander kills (`u32::MAX` if
+    /// neither can).
+    clock: u32,
+    /// `power` without the defender's: what still swings once the defender is dead.
+    rest: i32,
+    /// `clock` for the commanders of those other opponents alone.
+    rest_commander_clock: u32,
+}
+
+impl SwingBack {
+    /// Is the AI still alive when repeating the attack has killed a defender at `life`,
+    /// and after the others' next swing? The defender doesn't swing on the turn it dies,
+    /// but they do.
+    fn leaves_time_for(&self, attack: &AttackPrice, life: i32) -> bool {
+        if self.clock >= OFF_CLOCK_TURNS {
+            return true;
+        }
+        kills_within(life, attack.damage, attack.lost_damage, self.clock).is_some_and(|turns| {
+            let taken = i64::from(self.power) * i64::from(turns - 1) + i64::from(self.rest);
+            taken < i64::from(self.life) && turns < self.rest_commander_clock
+        })
+    }
+}
+
+/// CR 704.5a + CR 903.10a: `None` if one swing by every opponent could kill `player`.
+/// Tapped creatures count, since they untap first (CR 502.3), and blockers left at home
+/// don't.
+fn swing_back(
     state: &GameState,
     player: PlayerId,
     opponents: &[PlayerId],
+    defender: PlayerId,
     profile: &AiProfile,
-) -> Option<u32> {
+) -> Option<SwingBack> {
     let life = state.players[player.0 as usize].life;
     let mut power = 0;
+    let mut rest = 0;
     let mut clock = u32::MAX;
+    let mut rest_commander_clock = u32::MAX;
     for &opponent in opponents {
         let attackers = creatures_not_held_by_defender(state, opponent);
-        power += sum_power(state, &attackers);
+        let swing = sum_power(state, &attackers);
+        power += swing;
+        if opponent != defender {
+            rest += swing;
+        }
         for id in attackers {
             let Some(headroom) = commander_lethal_headroom(state, player, id) else {
                 continue;
@@ -292,7 +352,11 @@ fn swing_back_clock(
                 return None;
             }
             if damage > 0 {
-                clock = clock.min(headroom.div_ceil(damage));
+                let turns = headroom.div_ceil(damage);
+                clock = clock.min(turns);
+                if opponent != defender {
+                    rest_commander_clock = rest_commander_clock.min(turns);
+                }
             }
         }
     }
@@ -302,7 +366,13 @@ fn swing_back_clock(
     if power > 0 {
         clock = clock.min(life.unsigned_abs().div_ceil(power.unsigned_abs()));
     }
-    Some(clock)
+    Some(SwingBack {
+        life,
+        power,
+        clock,
+        rest,
+        rest_commander_clock,
+    })
 }
 
 fn group_attacker(
@@ -311,17 +381,50 @@ fn group_attacker(
     defender: PlayerId,
     id: ObjectId,
 ) -> Option<GroupAttacker> {
-    let open = if player_damage_prevented(state, defender, id) {
-        0
-    } else {
-        damage.damage_to_defender(id, &[])?
-    };
     Some(GroupAttacker {
         id,
         value: evaluate_creature(state, id),
-        open,
+        open: open_damage(state, damage, defender, id)?,
         possible_blockers: Vec::new(),
     })
+}
+
+/// The damage `id` deals `defender` if unblocked.
+fn open_damage(
+    state: &GameState,
+    damage: &mut CombatDamageForecast<'_>,
+    defender: PlayerId,
+    id: ObjectId,
+) -> Option<i32> {
+    if player_damage_prevented(state, defender, id) {
+        Some(0)
+    } else {
+        damage.damage_to_defender(id, &[])
+    }
+}
+
+/// CR 704.5a + CR 903.10a: could the attack kill `defender` if nothing is blocked, by its
+/// summed damage or by one commander's? Read by power if a damage amount can't be worked
+/// out.
+fn may_kill(
+    state: &GameState,
+    damage: &mut CombatDamageForecast<'_>,
+    defender: PlayerId,
+    attacking: &[ObjectId],
+) -> bool {
+    let life = state.players[defender.0 as usize].life;
+    let open: Option<Vec<i32>> = attacking
+        .iter()
+        .map(|&id| open_damage(state, damage, defender, id))
+        .collect();
+    let Some(open) = open else {
+        return sum_power(state, attacking) >= life;
+    };
+    open.iter().sum::<i32>() >= life
+        || attacking
+            .iter()
+            .zip(&open)
+            .any(|(&id, &open)| commander_attack_finishes(state, defender, id, open))
 }
 
 /// `exchange` as one block of the set, with `through` damage still reaching the defender.
@@ -349,52 +452,150 @@ fn group_block(
     }
 }
 
-/// CR 509.1a: price `attackers` against the defender's costliest blocks. `blocks` is
-/// sorted by weight, highest first, and may name attackers beyond the slice.
-fn price_group(
-    attackers: &[GroupAttacker],
-    blocks: &[GroupBlock],
-    capacity: &HashMap<ObjectId, Option<u32>>,
-) -> GroupPrice {
-    let mut damage: i32 = attackers.iter().map(|attacker| attacker.open).sum();
-    let mut lost_damage = 0;
-    let mut exchanged = 0.0;
-    let mut blocked = vec![false; attackers.len()];
-    let mut used: HashMap<ObjectId, u32> = HashMap::new();
-    let mut dead = HashSet::new();
-    for block in blocks {
-        if blocked.get(block.attacker).is_none_or(|&blocked| blocked) {
-            continue;
+impl BlockPairs {
+    fn new(
+        state: &GameState,
+        damage: &mut CombatDamageForecast<'_>,
+        defender: PlayerId,
+        slices: &BlockLegalitySlices<'_>,
+        blockers: &[ObjectId],
+        latent: &[GameObject],
+        mut attackers: Vec<GroupAttacker>,
+    ) -> Option<Self> {
+        let mut capacity: HashMap<ObjectId, Option<u32>> = blockers
+            .iter()
+            .filter_map(|id| state.objects.get(id))
+            .map(|blocker| (blocker.id, block_capacity(state, blocker)))
+            .collect();
+        capacity.extend(latent.iter().map(|body| (body.id, Some(1))));
+
+        let mut blocks = Vec::new();
+        for (index, attacker) in attackers.iter_mut().enumerate() {
+            let object = state.objects.get(&attacker.id)?;
+            let tramples = object.has_keyword(&Keyword::Trample);
+            attacker.possible_blockers = slices.legal_blockers(state, blockers, attacker.id);
+            for &blocker in &attacker.possible_blockers {
+                let exchange = real_block(
+                    damage,
+                    state.objects.get(&blocker)?,
+                    object,
+                    attacker.value,
+                    evaluate_creature(state, blocker),
+                )
+                .ok()?;
+                // CR 702.19b: only a trampler gets damage past its blocker.
+                let through = if tramples && attacker.open > 0 {
+                    damage.damage_to_defender(attacker.id, &[blocker])?
+                } else {
+                    0
+                };
+                blocks.push(group_block(index, attacker, blocker, through, &exchange));
+            }
+            for body in latent {
+                if !latent_body_can_block(body, object) {
+                    continue;
+                }
+                let exchange = latent_block(state, damage, body, object, attacker.value).ok()?;
+                // The engine's forecast would read the land, which has no toughness yet.
+                let through = if tramples {
+                    attacker.open - body.toughness(Reader::Outside).unwrap_or(0)
+                } else {
+                    0
+                };
+                blocks.push(group_block(index, attacker, body.id, through, &exchange));
+                attacker.possible_blockers.push(body.id);
+            }
         }
-        let used = used.entry(block.blocker).or_default();
-        if capacity[&block.blocker].is_some_and(|limit| *used >= limit) {
-            continue;
-        }
-        *used += 1;
-        blocked[block.attacker] = true;
-        damage -= block.stopped;
-        exchanged -= block.lost;
-        if block.killed > 0.0 && dead.insert(block.blocker) {
-            exchanged += block.killed;
-        }
-        if block.lost > 0.0 {
-            lost_damage += attackers[block.attacker].open;
-        }
+        #[cfg(test)]
+        GROUP_PAIRS.with(|pairs| pairs.set(pairs.get() + blocks.len()));
+        // A rational defender doesn't make a block that costs the attacker nothing.
+        blocks.retain(|block| block.weight() > 0.0);
+        blocks.sort_by(|a, b| {
+            b.weight()
+                .total_cmp(&a.weight())
+                .then(a.attacker.cmp(&b.attacker))
+                .then(a.blocker.cmp(&b.blocker))
+        });
+        Some(Self {
+            attackers,
+            blocks,
+            capacity,
+            defends_crown: state.monarch == Some(defender),
+        })
     }
-    GroupPrice {
-        net: f64::from(damage) + exchanged,
-        damage,
-        lost_damage,
+
+    /// CR 509.1a: price the first `count` attackers against the defender's costliest
+    /// blocks.
+    fn price(&self, count: usize) -> AttackPrice {
+        let attackers = &self.attackers[..count];
+        let open_damage: i32 = attackers.iter().map(|attacker| attacker.open).sum();
+        let mut damage = open_damage;
+        let mut lost_damage = 0;
+        let mut own_losses = 0.0;
+        let mut opposing_losses = 0.0;
+        let mut blocked = vec![false; count];
+        let mut used: HashMap<ObjectId, u32> = HashMap::new();
+        let mut dead = HashSet::new();
+        for block in &self.blocks {
+            if blocked.get(block.attacker).is_none_or(|&blocked| blocked) {
+                continue;
+            }
+            let used = used.entry(block.blocker).or_default();
+            if self.capacity[&block.blocker].is_some_and(|limit| *used >= limit) {
+                continue;
+            }
+            *used += 1;
+            blocked[block.attacker] = true;
+            damage -= block.stopped;
+            own_losses += block.lost;
+            if block.killed > 0.0 && dead.insert(block.blocker) {
+                opposing_losses += block.killed;
+            }
+            if block.lost > 0.0 {
+                lost_damage += attackers[block.attacker].open;
+            }
+        }
+
+        let stoppable = summed_capacity(self.capacity.values().copied()) as usize;
+        let mut open: Vec<i32> = attackers.iter().map(|attacker| attacker.open).collect();
+        open.sort_unstable_by_key(|&open| std::cmp::Reverse(open));
+        AttackPrice {
+            damage,
+            open_damage,
+            own_losses,
+            opposing_losses,
+            lost_damage,
+            sure_damage: open.iter().skip(stoppable).sum(),
+            // CR 725.2: whoever's creature deals combat damage to the monarch takes the
+            // crown.
+            takes_crown: self.defends_crown
+                && one_must_connect(
+                    attackers
+                        .iter()
+                        .filter(|attacker| attacker.open > 0)
+                        .map(|attacker| attacker.possible_blockers.as_slice()),
+                    |id| self.capacity[&id],
+                ),
+        }
     }
 }
 
-/// Do `turns` attacks deal `life`, each weaker than the last by the creatures lost?
-fn kills_within(life: i32, damage: i32, lost_damage: i32, turns: u32) -> bool {
+/// The attack, of at most `turns`, that brings the damage to `life`, if each is weaker
+/// than the last by the creatures lost.
+fn kills_within(life: i32, damage: i32, lost_damage: i32, turns: u32) -> Option<u32> {
     let (damage, lost_damage) = (i64::from(damage), i64::from(lost_damage));
-    let dealt: i64 = (0..i64::from(turns))
-        .map(|turn| (damage - turn * lost_damage).max(0))
-        .sum();
-    dealt >= i64::from(life)
+    let mut dealt = 0;
+    (1..=turns).find(|&turn| {
+        dealt += (damage - i64::from(turn - 1) * lost_damage).max(0);
+        dealt >= i64::from(life)
+    })
+}
+
+/// How many attackers blockers with these limits can block together (CR 509.1a).
+fn summed_capacity(limits: impl IntoIterator<Item = Option<u32>>) -> u32 {
+    limits.into_iter().fold(0, |total: u32, limit| {
+        total.saturating_add(limit.unwrap_or(u32::MAX))
+    })
 }
 
 /// CR 509.1a: does at least one of these attackers connect whatever the other side
@@ -413,10 +614,7 @@ fn one_must_connect<'a>(
         attackers += 1;
         blockers.extend(possible.iter().copied());
     }
-    let stoppable = blockers.into_iter().fold(0u32, |total, id| {
-        total.saturating_add(capacity(id).unwrap_or(u32::MAX))
-    });
-    attackers > stoppable
+    attackers > summed_capacity(blockers.into_iter().map(capacity))
 }
 
 /// CR 725.2: attackers to keep home so that no opposing creature connects next turn
@@ -436,9 +634,8 @@ pub(crate) fn held_to_guard_crown(
     added: &[ObjectId],
     deadline: Deadline,
 ) -> Vec<ObjectId> {
-    if attacking.is_empty()
-        || sum_power(state, attacking) >= state.players[defender.0 as usize].life
-    {
+    let mut damage = CombatDamageForecast::new(state);
+    if attacking.is_empty() || may_kill(state, &mut damage, defender, attacking) {
         return Vec::new();
     }
     // CR 502.3: their tapped creatures untap before they attack.
@@ -459,7 +656,6 @@ pub(crate) fn held_to_guard_crown(
 
     // A chump is no guard: the AI wouldn't make that block, so holding the creature
     // would lose both its damage and the crown.
-    let mut damage = CombatDamageForecast::new(state);
     let guards: Vec<Vec<ObjectId>> = threats
         .iter()
         .map(|threat| {
@@ -579,52 +775,84 @@ mod tests {
 
     /// `plan_group_attack` with every one of P0's creatures refused.
     fn plan(
-        (state, mine, theirs): &(GameState, Vec<ObjectId>, Vec<ObjectId>),
+        board: &(GameState, Vec<ObjectId>, Vec<ObjectId>),
         deadline: Deadline,
     ) -> Option<Vec<ObjectId>> {
+        plan_against(board, &[P1], &[], deadline).map(|group| group.joining)
+    }
+
+    /// `plan_group_attack` at P1 with `attacking` sent and the rest of P0's refused.
+    fn plan_against(
+        (state, mine, theirs): &(GameState, Vec<ObjectId>, Vec<ObjectId>),
+        opponents: &[PlayerId],
+        attacking: &[ObjectId],
+        deadline: Deadline,
+    ) -> Option<GroupAttack> {
+        let mut refused = mine.clone();
+        refused.retain(|id| !attacking.contains(id));
         plan_group_attack(
             state,
             P0,
             GroupAttackInput {
-                opponents: &[P1],
+                opponents,
                 defender: P1,
                 profile: &AiProfile::default(),
                 slices: &BlockLegalitySlices::collect(state),
                 blockers: theirs,
-                attacking: &[],
-                refused: mine.clone(),
+                attacking,
+                refused,
                 floor: 0.0,
                 deadline,
             },
         )
     }
 
+    /// `attackers` and `blocks` against one blocker, 100, with room for `limit`.
+    fn against_one_blocker(
+        attackers: Vec<GroupAttacker>,
+        blocks: Vec<GroupBlock>,
+        limit: Option<u32>,
+    ) -> AttackPrice {
+        let count = attackers.len();
+        BlockPairs {
+            attackers,
+            blocks,
+            capacity: HashMap::from([(ObjectId(100), limit)]),
+            defends_crown: false,
+        }
+        .price(count)
+    }
+
     /// CR 509.1a + CR 101.1: a blocker with room for two attackers stops two.
     #[test]
     fn a_blocker_stops_as_many_attackers_as_it_may_block() {
         let blocker = ObjectId(100);
-        let attackers: Vec<GroupAttacker> = (0..4)
-            .map(|id| GroupAttacker {
-                id: ObjectId(id),
-                value: 2.5,
-                open: 1,
-                possible_blockers: vec![blocker],
-            })
-            .collect();
-        let blocks: Vec<GroupBlock> = (0..4)
-            .map(|attacker| GroupBlock {
-                attacker,
-                blocker,
-                stopped: 1,
-                lost: 2.5,
-                killed: 0.0,
-            })
-            .collect();
+        let attackers = || -> Vec<GroupAttacker> {
+            (0..4)
+                .map(|id| GroupAttacker {
+                    id: ObjectId(id),
+                    value: 2.5,
+                    open: 1,
+                    possible_blockers: vec![blocker],
+                })
+                .collect()
+        };
+        let blocks = || -> Vec<GroupBlock> {
+            (0..4)
+                .map(|attacker| GroupBlock {
+                    attacker,
+                    blocker,
+                    stopped: 1,
+                    lost: 2.5,
+                    killed: 0.0,
+                })
+                .collect()
+        };
         for (limit, damage, lost_damage) in [(Some(1), 3, 1), (Some(2), 2, 2), (None, 0, 4)] {
-            let price = price_group(&attackers, &blocks, &HashMap::from([(blocker, limit)]));
+            let price = against_one_blocker(attackers(), blocks(), limit);
             assert_eq!(
-                (price.damage, price.lost_damage),
-                (damage, lost_damage),
+                (price.damage, price.lost_damage, price.sure_damage),
+                (damage, lost_damage, damage),
                 "limit {limit:?}"
             );
         }
@@ -651,8 +879,8 @@ mod tests {
                 killed: 6.0,
             })
             .collect();
-        let price = price_group(&attackers, &blocks, &HashMap::from([(blocker, None)]));
-        assert_eq!(price.net, 6.0 - 10.0);
+        let price = against_one_blocker(attackers, blocks, None);
+        assert_eq!(price.net(), 6.0 - 10.0);
     }
 
     /// CR 702.111b: a lone creature can't block an attacker with menace.
@@ -674,6 +902,62 @@ mod tests {
         assert_eq!(legal(&blockers[..1], menace), []);
         assert_eq!(legal(&blockers[..1], plain), blockers[..1]);
         assert_eq!(legal(&blockers, menace), blockers);
+    }
+
+    /// The largest attackers count as stopped, one per blocker and one per latent body.
+    #[test]
+    fn sure_damage_leaves_out_the_largest_attackers() {
+        let sure = |theirs: &[&str]| {
+            let (state, mine, theirs) = board(
+                &["Hill Giant", "Mons's Goblin Raiders", "Grizzly Bears"],
+                theirs,
+            );
+            let slices = BlockLegalitySlices::collect(&state);
+            let blockers = untapped_creature_blockers(&state, P1);
+            assert!(blockers.iter().all(|id| theirs.contains(id)));
+            price_attack(&state, P1, &slices, &blockers, &mine)
+                .expect("a priced attack")
+                .sure_damage
+        };
+        assert_eq!(sure(&[]), 6);
+        assert_eq!(sure(&["Craw Wurm"]), 3);
+        assert_eq!(sure(&["Mutavault", "Forest"]), 3, "a latent body");
+        assert_eq!(sure(&["Craw Wurm", "Mutavault", "Forest"]), 1);
+        assert_eq!(sure(&["Palace Guard"]), 0, "blocks any number");
+    }
+
+    /// The group search and `price_attack` agree on the same attack.
+    #[test]
+    fn a_group_is_priced_like_any_other_attack() {
+        let board = board(&["Mons's Goblin Raiders"; 8], &["Grizzly Bears"]);
+        let group = plan_against(&board, &[P1], &[], Deadline::none()).expect("a group");
+        assert_eq!(group.joining.len(), 8);
+        let (state, _, theirs) = &board;
+        let slices = BlockLegalitySlices::collect(state);
+        let price = price_attack(state, P1, &slices, theirs, &group.joining).expect("a price");
+        let facts = |price: &AttackPrice| {
+            (
+                (price.damage, price.open_damage, price.lost_damage),
+                (price.own_losses, price.opposing_losses, price.sure_damage),
+            )
+        };
+        assert_eq!(facts(&group.price), facts(&price));
+        assert_eq!(group.price.damage, 7);
+    }
+
+    /// CR 704.5a: with other opponents alive, nobody joins an attack that kills anyway.
+    #[test]
+    fn a_start_that_surely_kills_gets_no_group() {
+        let mut board = board(&["Mons's Goblin Raiders"; 8], &["Grizzly Bears"]);
+        let start = board.1[..3].to_vec();
+        let joining = |board: &_| {
+            plan_against(board, &[P1, PlayerId(2)], &start, Deadline::none())
+                .map(|group| group.joining.len())
+        };
+        board.0.players.push(board.0.players[1].clone());
+        assert_eq!(joining(&board), Some(5));
+        board.0.players[1].life = 2;
+        assert_eq!(joining(&board), None);
     }
 
     /// The block that made the first step refuse a creature still applies when it
@@ -767,13 +1051,47 @@ mod tests {
 
     #[test]
     fn kills_within_counts_the_attackers_lost_on_the_way() {
-        assert!(!kills_within(20, 7, 1, 3), "7 + 6 + 5 = 18");
-        assert!(kills_within(20, 7, 1, 4), "7 + 6 + 5 + 4 = 22");
-        assert!(
-            !kills_within(4, 2, 1, u32::from(u8::MAX)),
+        assert_eq!(kills_within(20, 7, 1, 3), None, "7 + 6 + 5 = 18");
+        assert_eq!(kills_within(20, 7, 1, 4), Some(4), "7 + 6 + 5 + 4 = 22");
+        assert_eq!(
+            kills_within(4, 2, 1, u32::from(u8::MAX)),
+            None,
             "2 + 1, then nothing"
         );
-        assert!(kills_within(3, 2, 1, 2));
+        assert_eq!(kills_within(3, 2, 1, 2), Some(2));
+    }
+
+    /// The other opponents swing once more after the defender dies.
+    #[test]
+    fn a_kill_must_leave_the_ai_alive_after_the_others_swing() {
+        let price = against_one_blocker(
+            vec![GroupAttacker {
+                id: ObjectId(0),
+                value: 5.0,
+                open: 14,
+                possible_blockers: Vec::new(),
+            }],
+            Vec::new(),
+            Some(1),
+        );
+        let survives = |life: i32, rest: i32, rest_commander_clock: u32| {
+            SwingBack {
+                life,
+                power: 14,
+                clock: life.unsigned_abs().div_ceil(14),
+                rest,
+                rest_commander_clock,
+            }
+            .leaves_time_for(&price, 20)
+        };
+        assert!(
+            survives(20, 0, u32::MAX),
+            "one opponent, dead in two attacks"
+        );
+        assert!(!survives(20, 12, u32::MAX), "14 + 12 of 20");
+        assert!(survives(30, 12, u32::MAX), "14 + 12 of 30");
+        assert!(!survives(30, 12, 2), "CR 903.10a: a commander kills in two");
+        assert!(survives(30, 12, 3));
     }
 
     /// CR 509.1a: which attacks have a creature nothing can be made to stop.
