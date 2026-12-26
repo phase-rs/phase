@@ -166,6 +166,25 @@ it("includes a late WebGL member in a waiting group's picture decision", () => {
   }
 });
 
+it("gives a face loader that joins a waiting slot time to prepare after attaching", () => {
+  const due = 100;
+  const departure = new GrowDeparture(due);
+  const first = departure.join(new AbortController().signal);
+  first.watch(() => "grow");
+  const second = departure.join(new AbortController().signal);
+  second.watch(() => "wait");
+  expect(first.decide(due)).toBe("wait");
+
+  const pending = departure.join(new AbortController().signal);
+  const loadedAt = due + GROW_READY_MAX_MS + 16;
+  second.watch(() => "grow");
+  expect(first.decide(loadedAt)).toBe("wait");
+  pending.watch(() => "wait");
+  expect(first.decide(loadedAt + 16)).toBe("wait");
+  pending.watch(() => "grow");
+  expect(first.decide(loadedAt + 80)).toBe("grow");
+});
+
 function boardFor(mode: "resolve-permanent" | "cast"): NonNullable<CardFlightParams["board"]> {
   return { mode, complete: vi.fn<() => void>(), signal: new AbortController().signal };
 }

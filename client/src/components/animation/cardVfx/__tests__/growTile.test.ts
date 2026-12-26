@@ -200,6 +200,7 @@ async function readyGrowTile(options: TileOptions = {}) {
   const grow = createGrowTile(X, makeFace());
   if (!grow) throw new Error("expected the card to grow into its tile");
   expect(grow.poll()).toBe("wait");
+  await settle();
   flushAnimationFrame();
   await settle();
   expect(grow.poll()).toBe("grow");
@@ -282,12 +283,13 @@ describe("createGrowTile", () => {
     const gate = new Promise<void>((resolve) => {
       release = resolve;
     });
-    decodeMock.mockImplementationOnce(() => gate);
+    decodeMock.mockResolvedValueOnce(undefined).mockImplementationOnce(() => gate);
     const grow = createGrowTile(X, makeFace());
     if (!grow) throw new Error("expected the card to grow into its tile");
     expect(overlay()).toBeNull();
     expect(grow.poll()).toBe("wait");
     expect(grow.poll()).toBe("wait");
+    await settle();
     flushAnimationFrame();
     await settle();
     expect(overlay()).not.toBeNull();
@@ -319,6 +321,8 @@ describe("createGrowTile", () => {
         return () => trace.push(`write ${index}`);
       });
     });
+    flushAnimationFrame(284);
+    await settle();
     flushAnimationFrame(300);
     expect(trace).toEqual([
       ...objects.map((_, index) => `read ${index}`),
@@ -342,6 +346,7 @@ describe("createGrowTile", () => {
     const grow = createGrowTile(X, makeFace())!;
     const append = vi.spyOn(document.body, "appendChild");
     expect(grow.poll()).toBe("wait");
+    await settle();
     grow.dispose();
     flushAnimationFrame();
     await settle();
@@ -359,6 +364,7 @@ describe("createGrowTile", () => {
     makeTile();
     expect(grow.poll("prepare")).toBe("wait");
     expect(overlay()).toBeNull();
+    await settle();
     flushAnimationFrame(100);
     await settle();
     expect(grow.poll()).toBe("grow");
@@ -373,6 +379,7 @@ describe("createGrowTile", () => {
     if (!added) tile.append(attachment);
     const grow = createGrowTile(X, makeFace())!;
     expect(grow.poll("prepare")).toBe("wait");
+    await settle();
     flushAnimationFrame();
     await settle();
     expect(grow.poll("prepare")).toBe("grow");
@@ -384,6 +391,7 @@ describe("createGrowTile", () => {
 
     expect(grow.poll()).toBe("wait");
     expect(overlay()).toBeNull();
+    await settle();
     flushAnimationFrame();
     await settle();
     expect(grow.poll()).toBe("grow");
@@ -458,6 +466,7 @@ describe("createGrowTile", () => {
     expect(scryfallMock.getCardPrintings).toHaveBeenCalledTimes(1);
     scryfallMock.resident.set(ORACLE, [MODERN_ELVES]);
     expect(grow.poll()).toBe("wait");
+    await settle();
     flushAnimationFrame();
     await settle();
     expect(grow.poll()).toBe("grow");
@@ -530,6 +539,7 @@ describe("createGrowTile", () => {
     Object.defineProperty(art, "complete", { configurable: true, value: true });
     Object.defineProperty(art, "naturalWidth", { configurable: true, value: 1000 });
     expect(grow.poll()).toBe("wait");
+    await settle();
     flushAnimationFrame();
     await settle();
     expect(overlay()).not.toBeNull();
@@ -542,6 +552,7 @@ describe("createGrowTile", () => {
     const grow = createGrowTile(X, makeFace());
     if (!grow) throw new Error("expected the card to grow into its tile");
     expect(grow.poll()).toBe("wait");
+    await settle();
     flushAnimationFrame();
     await settle();
     expect(grow.poll()).toBe("grow");
@@ -555,6 +566,7 @@ describe("createGrowTile", () => {
     if (!grow) throw new Error("expected the card to grow into its tile");
     expect(grow.paint(growPose())).toBe("card");
     expect(grow.poll()).toBe("wait");
+    await settle();
     flushAnimationFrame();
     await settle();
     expect(grow.poll()).toBe("grow");
@@ -575,6 +587,7 @@ describe("createGrowTile", () => {
     const grow = createGrowTile(X, makeFace());
     if (!grow) throw new Error("expected the card to grow into its tile");
     expect(grow.poll()).toBe("wait");
+    await settle();
     flushAnimationFrame();
     await settle();
     expect(grow.poll()).toBe("grow");
@@ -740,6 +753,7 @@ describe("createGrowTile", () => {
     const grow = createGrowTile(X, makeFace());
     if (!grow) throw new Error("expected the card to grow into its tile");
     expect(grow.poll()).toBe("wait");
+    await settle();
     flushAnimationFrame();
     await settle();
     expect(grow.poll()).toBe("grow");
@@ -811,17 +825,13 @@ describe("createGrowTile", () => {
   });
 
   it("refuses and never paints when a picture fails to decode", async () => {
-    let failed = false;
-    decodeMock.mockImplementation(() => {
-      if (failed) return Promise.resolve();
-      failed = true;
-      return Promise.reject(new Error("decode failed"));
-    });
+    decodeMock.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("decode failed"));
     placeCard();
     makeTile();
     const grow = createGrowTile(X, makeFace());
     if (!grow) throw new Error("expected the card to grow into its tile");
     expect(grow.poll()).toBe("wait");
+    await settle();
     flushAnimationFrame();
     await settle();
     expect(grow.poll()).toBe("today");
@@ -835,9 +845,10 @@ describe("createGrowTile", () => {
     const { name } = makeTile();
     let fail!: (error: Error) => void;
     const gate = new Promise<void>((_resolve, reject) => { fail = reject; });
-    decodeMock.mockImplementationOnce(() => gate);
+    decodeMock.mockResolvedValueOnce(undefined).mockImplementationOnce(() => gate);
     const grow = createGrowTile(X, makeFace())!;
     expect(grow.poll("prepare")).toBe("wait");
+    await settle();
     flushAnimationFrame(16);
     expect(overlay()?.textContent).toContain("Llanowar Elves");
 

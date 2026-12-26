@@ -36,7 +36,6 @@ import { hasUnclippedAnchor } from "../../../utils/visibleRect.ts";
 import { drawFaceWithdrawn } from "../../../animation/cardDrawFlights.ts";
 import { type AnimationImageSnapshot, ResolvedAnimationImage } from "../ResolvedAnimationImage.tsx";
 import { paintedSwing, swingSprite } from "../CardSlamAnimation.tsx";
-import { scheduleFlightFrame } from "../flightFrame.ts";
 import {
   type Aim,
   type CardPose,
@@ -136,11 +135,6 @@ function skipsQuietRemoval(removal: NonNullable<CardFlightSpec["removal"]>) {
     || usePreferencesStore.getState().animationSpeedMultiplier <= 0;
 }
 
-function growMemberForFace({ board }: CardFlightSpec) {
-  return board?.mode === "resolve-permanent"
-    && usePreferencesStore.getState().battlefieldCardDisplay === "art_crop" ? board.growMember : undefined;
-}
-
 /** Tracks a quiet removal from the moment it is offered until its pending
  *  start settles, so a cancel settles the departure before any cue starts. */
 function trackQuietOffer(
@@ -171,7 +165,7 @@ interface PendingStart {
    *  so the departure surface is kept here. */
   source: HTMLElement | null;
   face: AnimationImageSnapshot;
-  stopBoardWatch?: () => void;
+  stopAbortWatch?: () => void;
   classics: (() => void)[];
   /** The board surface the card rests as while it waits to leave the
    *  battlefield: `undefined` while it loads, `null` to rest as the card. */
@@ -398,8 +392,6 @@ class CardVfxController {
   private fallBack(objectId: ObjectId, token: number) {
     const pending = this.takePending(objectId, token);
     if (!pending) return;
-    // A face failure can hand off before the first flight frame after leaveAt.
-    growMemberForFace(pending.spec)?.decide(performance.now(), "pending-face");
     pending.rest?.surface.dispose();
     if (pending.offerCancelled?.()) {
       // Covered events still run; the quiet flight's own Classic does not.
@@ -549,18 +541,7 @@ class CardVfxController {
       const { signal } = spec.board;
       const abort = () => { this.takePending(objectId, token)?.rest?.surface.dispose(); };
       signal.addEventListener("abort", abort, { once: true });
-      let cancelCheck: (() => void) | undefined;
-      if (growMemberForFace(spec)) {
-        // Start the shared grow clock even when only this face is still pending.
-        const check = (now: number): (() => void) => growMemberForFace(spec)?.decide(now, "pending-face") === "today"
-          ? () => this.fallBack(objectId, token)
-          : () => { cancelCheck = scheduleFlightFrame(check); };
-        cancelCheck = scheduleFlightFrame(check);
-      }
-      waiting.stopBoardWatch = () => {
-        signal.removeEventListener("abort", abort);
-        cancelCheck?.();
-      };
+      waiting.stopAbortWatch = () => signal.removeEventListener("abort", abort);
     }
     if (!tile) return;
     const settle = (rest: BoardSurface | null) => {
@@ -966,7 +947,6 @@ class CardVfxController {
     }
     const pending = this.takePending(objectId, token);
     if (!pending) return;
-    growMemberForFace(pending.spec)?.decide(performance.now(), "pending-face");
     if (pending.offerCancelled?.()) {
       pending.rest?.surface.dispose();
       // Covered events still run; the quiet flight's own Classic does not.
@@ -1012,7 +992,7 @@ class CardVfxController {
     if (pending?.token !== token) return null;
     pending.untrackOffer?.();
     this.takeFace(token);
-    pending.stopBoardWatch?.();
+    pending.stopAbortWatch?.();
     this.pending.delete(objectId);
     return pending;
   }

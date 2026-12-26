@@ -5,7 +5,7 @@
 
 import type { ObjectId } from "../../../adapter/types.ts";
 import { growVerdict, sameCardPicture, warmGrowPrintings } from "../../../animation/growEligibility.ts";
-import type { GrowReadiness } from "../../../animation/growDeparture.ts";
+import type { GrowFallbackReason, GrowReadiness } from "../../../animation/growDeparture.ts";
 import {
   type Box,
   type GrowFrame,
@@ -46,6 +46,10 @@ export interface GrowTile {
   /** `wait` while the printing list or a picture is loading, `today` when this
    *  card flies as it did before. */
   poll(phase?: "prepare"): GrowReadiness;
+  /** Positions the decoded picture behind the source before it can take over. */
+  stage?(pose: GrowPaint): void;
+  hide?(): void;
+  reason?(): GrowFallbackReason;
   /** Draws one frame. */
   paint(pose: GrowPaint): GrowPaintResult;
   /** Reads the live tile for one frame and returns the write phase. */
@@ -69,7 +73,33 @@ const HANDOVER_MAX_FRAMES = 30;
 /** Markers other code finds live permanents by; a copy must carry none. */
 const STRIP: readonly string[] = [...CARD_SURFACE_IDENTITY_ATTRIBUTES, "data-testid"];
 /** Serialized tile content without the foil clock's animated inline style. */
-const signature = (html: string) => html.replace(/--card-foil-time\s*:\s*[^;"]*;?/g, "");
+const signature = (style: string) => style.replace(/--card-foil-time\s*:\s*[^;"]*;?/g, "").trim();
+const shellMotion = /(?:^|;\s*)(?:transform|translate|rotate|scale|visibility|opacity)\s*:[^;]*/g;
+const shellStyle = (style: string) => signature(style.replace(shellMotion, "")).replace(/^;|;$/g, "").trim();
+
+/** Compare the committed picture after a mutation, ignoring live shell motion. */
+function tileContent(root: HTMLElement, art: HTMLImageElement): string {
+  const content = (node: Node): unknown => {
+    if (node.nodeType === Node.TEXT_NODE) return node.nodeValue;
+    if (!(node instanceof Element)) return null;
+    const attributes = Array.from(node.attributes, ({ name, value }) => {
+      if (name === "style") {
+        // The snapshot owns its size, position, rotation and opacity.
+        if (node === root) return null;
+        const style = signature(value);
+        return style ? [name, style] : null;
+      }
+      if (node === art && name === "src") return null; // Compared by printing below.
+      if (node === root && name === "data-tap-angle") return null;
+      if (node === root && name === "class") {
+        return [name, Array.from(root.classList).filter((token) => token !== "invisible").sort().join(" ")];
+      }
+      return [name, value];
+    }).filter((entry) => entry !== null).sort(([a], [b]) => a.localeCompare(b));
+    return [node.localName, attributes, Array.from(node.childNodes, content)];
+  };
+  return JSON.stringify(content(root));
+}
 
 /** Blank slivers beside the printed power/toughness box, stretched behind it.
  *  Past x .915 is the card's own edge rather than the text box. */
@@ -138,7 +168,9 @@ const loaded = (img: HTMLImageElement) => img.complete && img.naturalWidth > 0;
 
 interface Picture {
   preparePaint(pose: GrowPaint): () => GrowPaintResult;
-  stale(phase?: "prepared"): boolean;
+  hide(): void;
+  stale(phase?: "prepared"): GrowFallbackReason | undefined;
+  surface(): HTMLElement;
   remove(): void;
 }
 
@@ -180,6 +212,8 @@ function buildPicture(
   // loads, `currentSrc` still names the picture it replaces.
   const url = face.src;
   const artSrc = art.src;
+  let contentSnapshot = tileContent(el, art);
+  const incarnation = useGameStore.getState().gameState?.objects[id]?.incarnation;
   const root = document.createElement("div");
   root.dataset.growTile = String(id);
   for (let i = 0; i < style.length; i++) {
@@ -226,10 +260,17 @@ function buildPicture(
   const hide = (...nodes: (HTMLElement | null | undefined)[]) => {
     for (const node of nodes) if (node) node.style.visibility = "hidden";
   };
+  // Keep the layout box but only decode crop images in layers that paint art.
+  const omitArt = (copy: HTMLElement) => {
+    const img = artOf(copy);
+    img?.removeAttribute("src");
+    img?.removeAttribute("srcset");
+  };
   /** A copy showing nothing but one part, without the tile's own shadow. */
   const only = (part: "name" | "pt" | "icon") => {
     if (!templateParts[part]) return null;
     const { holder, copy } = copyLayer();
+    omitArt(copy);
     const node = parts(copy)[part];
     copy.style.visibility = "hidden";
     const shadowed = copy.querySelector<HTMLElement>('[class*="drop-shadow-[0_4px_6px"]');
@@ -243,11 +284,13 @@ function buildPicture(
   const frame = copyLayer();
   const framed = parts(frame.copy);
   hide(framed.name, framed.pt, framed.icon, framed.art);
+  omitArt(frame.copy);
   // What the tile paints over its art: shading, counters, overlays.
   const over = copyLayer();
   const overParts = parts(over.copy);
   const header = overParts.name?.parentElement;
   hide(overParts.name, overParts.pt, overParts.icon, overParts.art, header, header?.previousElementSibling as HTMLElement | null);
+  omitArt(over.copy);
   for (let node = overParts.art?.parentElement; node && node !== over.holder; node = node.parentElement) {
     Object.assign(node.style, { background: "none", borderColor: "transparent", boxShadow: "none", filter: "none" });
   }
@@ -321,9 +364,8 @@ function buildPicture(
     }
     return dim;
   };
-  // Tile mutations invalidate a prepared picture, or refresh the full copy at
-  // landing once the flight is underway. The foil clock and the tile's own
-  // inline tap fade and turn do not require a new copy.
+  // Look at final content once per dirty frame. Layout can write and then
+  // restore the same attributes several times inside that frame.
   let dirty = false;
   let changed = false;
   let copyAttempt = 0;
@@ -331,38 +373,42 @@ function buildPicture(
     for (const record of records) {
       if (record.type === "attributes" && record.attributeName === "style") {
         const style = record.target instanceof Element ? record.target.getAttribute("style") ?? "" : "";
-        if (signature(record.oldValue ?? "") === signature(style)) continue;
-        dirty = true;
-        if (record.target === el) continue;
-        changed = true;
-        return;
+        const normalize = record.target === el ? shellStyle : signature;
+        if (normalize(record.oldValue ?? "") === normalize(style)) continue;
       }
+      if (record.target === el && record.attributeName === "data-tap-angle") continue;
       dirty = true;
-      changed = true;
       return;
     }
   };
   const observer = new MutationObserver((records) => markDirty(records));
-  observer.observe(el, {
+  const options = {
     subtree: true, childList: true, characterData: true, attributes: true, attributeOldValue: true,
-  });
-  const staleNow = () => {
-    if (!el.isConnected || permanentSurface(id) !== el) return true;
-    if (!dirty) return false;
-    dirty = false;
-    const object = useGameStore.getState().gameState?.objects[id];
-    if (!object || object.face_down || growVerdict(id, url) !== "grow") return true;
-    const currentArt = artOf(el);
-    if (!currentArt || !sameCardPicture(currentArt.src, artSrc)) return true;
-    const nowStyle = getComputedStyle(el);
-    const w = parseFloat(nowStyle.width) || el.offsetWidth;
-    const h = parseFloat(nowStyle.height) || el.offsetHeight;
-    if (w > 0 && h > 0 && Math.abs(w / h / (W / H) - 1) > 0.01) return true;
-    return false;
   };
-  const stale = (phase?: "prepared") => {
+  observer.observe(el, options);
+  const stale = (phase?: "prepared"): GrowFallbackReason | undefined => {
     markDirty(observer.takeRecords());
-    return (phase === "prepared" && changed) || staleNow();
+    const current = permanentSurface(id);
+    if (!current) return "tile-missing";
+    const object = useGameStore.getState().gameState?.objects[id];
+    if (!object || object.incarnation !== incarnation || object.face_down) return "tile-changed";
+    const remounted = current !== el;
+    if (!dirty && !remounted) return;
+    dirty = false;
+    if (growVerdict(id, url) !== "grow") return "ineligible";
+    const currentArt = artOf(current);
+    if (!currentArt || !sameCardPicture(currentArt.src, artSrc)) return "art-changed";
+    const nowStyle = getComputedStyle(current);
+    const w = parseFloat(nowStyle.width) || current.offsetWidth;
+    const h = parseFloat(nowStyle.height) || current.offsetHeight;
+    if (w > 0 && h > 0 && Math.abs(w / h / (W / H) - 1) > 0.01) return "tile-changed";
+    changed = tileContent(current, currentArt) !== contentSnapshot;
+    if (changed && (phase === "prepared" || remounted)) return "tile-changed";
+    if (remounted) {
+      observer.disconnect();
+      el = current;
+      observer.observe(el, options);
+    }
   };
 
   const tilePart = (holder: HTMLElement | null, placed: (Placed & { opacity: number }) | null) => {
@@ -426,17 +472,18 @@ function buildPicture(
     root.remove();
   };
   return {
-    decoded: Promise.all(Array.from(root.querySelectorAll("img"), async (img) => img.decode())),
+    decoded: Promise.all(Array.from(root.querySelectorAll<HTMLImageElement>("img[src], img[srcset]"), (img) => img.decode())),
     preparePaint(pose) {
-      if (stale()) return () => "stale";
       const turned = Math.cos(pose.flip);
       const { x, y, angleDeg, scaleX, scaleY, t } = pose;
       const done = t >= 1;
       const arriving = Math.min(1, Math.max(0, (t - DIM_FROM) / (1 - DIM_FROM)));
       const opacity = turned > 0 && arriving > 0 ? 1 + (areaOpacity() - 1) * arriving : 1;
       return () => {
-        setFlightStyle(root, "display", turned <= 0 ? "none" : "block");
-        if (turned <= 0) return "card";
+        if (turned <= 0) {
+          setFlightStyle(root, "opacity", "0");
+          return "card";
+        }
         const still = Math.abs(angleDeg) < 0.01 && Math.abs(scaleX - 1) < 0.0005 && Math.abs(scaleY - 1) < 0.0005;
         setFlightStyle(root, "transform", still && turned === 1
           ? `translate(${x}px, ${y}px)`
@@ -447,6 +494,8 @@ function buildPicture(
         // Hand over the updated tile once its pictures have decoded.
         if (done && changed) {
           changed = false;
+          const liveArt = artOf(el);
+          if (liveArt) contentSnapshot = tileContent(el, liveArt);
           replaceCopy(copyTile());
         }
         setFlightStyle(full.holder, "opacity", done ? "1" : "0");
@@ -456,7 +505,9 @@ function buildPicture(
         return "drawn";
       };
     },
+    hide: () => setFlightStyle(root, "opacity", "0"),
     stale,
+    surface: () => el,
     remove,
   };
 }
@@ -472,9 +523,13 @@ export function createGrowTile(
   let picture: Picture | null = null;
   let prepared = false;
   let retried = false;
-  let tile: HTMLElement | null = null;
+  let restPose: GrowPaint | undefined;
+  let cancelStage: (() => void) | undefined;
+  let staged = false;
+  let sourceDecode: "idle" | "pending" | "ready" | "failed" = "idle";
   let decodeState: "pending" | "ready" | "failed" = "pending";
   let refused = false;
+  let reason: GrowFallbackReason = "decode-pending";
   let warming = false;
   let warmSettled = false;
   let missing = 0;
@@ -486,6 +541,9 @@ export function createGrowTile(
   const remove = () => {
     cancelBuild?.();
     cancelBuild = undefined;
+    cancelStage?.();
+    cancelStage = undefined;
+    staged = false;
     cancelHandover?.();
     cancelHandover = undefined;
     observer?.disconnect();
@@ -495,7 +553,12 @@ export function createGrowTile(
     decodeState = "pending";
   };
 
-  const refuse = () => {
+  const waiting = (why: GrowFallbackReason) => {
+    reason = why;
+    return "wait" as const;
+  };
+  const refuse = (why: GrowFallbackReason) => {
+    reason = why;
     refused = true;
     return "today" as const;
   };
@@ -504,67 +567,91 @@ export function createGrowTile(
     const current = picture;
     if (!current) return () => "card";
     prepared = false;
-    const paint = current.preparePaint(pose);
-    return () => {
-      if (picture !== current) return "card";
-      const result = paint();
-      if (result === "stale") {
-        remove();
-        refuse();
-      }
-      return result;
+    const stale = current.stale();
+    if (stale) return () => {
+      remove();
+      refuse(stale);
+      return "stale";
     };
+    const paint = current.preparePaint(pose);
+    return () => picture === current ? paint() : "card";
   };
 
   const poll = (phase?: "prepare" | "build"): GrowReadiness => {
     if (refused) return "today";
-    // A stale copy gets the same retry whether or not its decode succeeded.
-    if (picture && prepared && picture.stale("prepared")) {
+    if (!sameCardPicture(face.src, url)) {
       remove();
-      if (retried) return refuse();
+      return refuse("art-changed");
+    }
+    // A stale copy gets the same retry whether or not its decode succeeded.
+    const stale = prepared && picture?.stale("prepared");
+    if (stale) {
+      remove();
+      if (retried || stale === "art-changed" || stale === "ineligible") return refuse(stale);
       retried = true;
     }
     if (picture) {
       if (decodeState === "failed") {
         remove();
-        return refuse();
+        return refuse("decode-failed");
       }
-      return decodeState === "ready" ? "grow" : "wait";
+      if (decodeState !== "ready") return waiting("decode-pending");
+      if (restPose && !staged) {
+        const current = picture;
+        const pose = restPose;
+        cancelStage ??= scheduleFlightWrite(() => {
+          current.preparePaint(pose)();
+          // A later frame may take over the already painted pose.
+          cancelStage = scheduleFlightFrame(() => { staged = true; return undefined; });
+        });
+        return waiting("paint-pending");
+      }
+      return "grow";
     }
-    if (face.src !== url) return refuse();
     const verdict = growVerdict(id, url);
-    if (verdict === "today") return refuse();
+    if (verdict === "today") return refuse("ineligible");
+    if (sourceDecode === "idle") {
+      sourceDecode = "pending";
+      void face.decode().then(() => {
+        sourceDecode = "ready";
+        if (!refused) poll("prepare");
+      }, () => { sourceDecode = "failed"; });
+    }
     if (verdict === "unknown") {
       // The list could not be read: nothing more will arrive.
-      if (warmSettled) return refuse();
+      if (warmSettled) return refuse("printings-unavailable");
       // A card first seen as it is played: an opponent's land from hand.
       if (!warming) void warmGrowPrintings(id).then(() => { warmSettled = true; });
       warming = true;
-      return "wait";
+      return waiting("printings-loading");
     }
     const el = permanentSurface(id);
     if (!el) {
-      return phase !== "prepare" && phase !== "build" && ++missing >= MISSING_TILE_POLLS ? refuse() : "wait";
+      return phase !== "prepare" && phase !== "build" && ++missing >= MISSING_TILE_POLLS
+        ? refuse("tile-missing") : waiting("tile-missing");
     }
     const art = artOf(el);
-    if (!el.classList.contains("permanent-card-art-crop")
-      || (art && !sameCardPicture(art.src, url))) {
-      return refuse();
-    }
-    if (!art || !loaded(art)) return "wait";
+    if (!el.classList.contains("permanent-card-art-crop")) return refuse("ineligible");
+    if (art && !sameCardPicture(art.src, url)) return refuse("art-changed");
+    if (!art || !loaded(art)) return waiting("art-loading");
+    if (sourceDecode === "failed") return refuse("decode-failed");
+    if (sourceDecode !== "ready") return waiting("decode-pending");
     if (phase !== "build") {
       cancelBuild ??= queueBuild(() => {
         cancelBuild = undefined;
         poll("build");
       });
-      return "wait";
+      return waiting("decode-pending");
     }
-    tile = el;
     const built = buildPicture(id, face, el, art, zIndex);
     picture = built;
     prepared = true;
     void built.decoded.then(
-      () => { if (picture === built) decodeState = "ready"; },
+      () => {
+        if (picture !== built) return;
+        decodeState = "ready";
+        if (restPose) poll("prepare");
+      },
       () => { if (picture === built) decodeState = "failed"; },
     );
     return "wait";
@@ -572,10 +659,13 @@ export function createGrowTile(
 
   return {
     poll,
+    stage(pose) { restPose = pose; },
+    hide() { picture?.hide(); },
+    reason: () => reason,
     paint: (pose) => preparePaint(pose)(),
     preparePaint,
     finish() {
-      const el = tile;
+      const el = picture?.surface();
       if (!el || !picture || finishing) return;
       finishing = true;
       const visible = () => !el.isConnected || getComputedStyle(el).visibility !== "hidden";
@@ -596,7 +686,7 @@ export function createGrowTile(
     dispose() {
       if (!finishing) {
         remove();
-        refuse();
+        refused = true;
       }
     },
   };

@@ -23,6 +23,7 @@ import type { ObjectId } from "../../../adapter/types.ts";
 import type { VfxQuality } from "../../../animation/types.ts";
 import { boardFlightFrame, boardFlightMs, boardFlightWashAmount, BOARD_LAND_PRESS_MS, type BoardFlightWash } from "../../../animation/boardMotion.ts";
 import { DRAW_FLIGHT_MS, FAN_SETTLE_MAX_MS } from "../../../animation/cardFlightTiming.ts";
+import { reportGrowFallback, type GrowFallbackReason } from "../../../animation/growDeparture.ts";
 import { growWaitEndMs, TEXT_GONE_AT } from "../../../animation/growMotion.ts";
 import {
   DRAW_RETARGET_MS,
@@ -489,6 +490,7 @@ class CardFlightEffect implements CardFlight {
   private grow: GrowTile | null | undefined;
   private readonly stopGrowWatch: (() => void) | undefined;
   private growWaitUntilMs: number | undefined;
+  private growFallbackReported = false;
   /** The flight time of the last frame the grow picture drew; negative while it is hidden. */
   private growPaintedT = -1;
   /** The last board frame, for finishing the landing from a lost context. */
@@ -518,10 +520,15 @@ class CardFlightEffect implements CardFlight {
       this.shadow = null;
     }
     if (params.rest) this.restOn(params.rest, back);
+    let sleevesLoading = false;
     this.stopGrowWatch = params.board?.growMember?.watch((now) => {
-      if (!this.sleevesReady(now)) return "wait";
+      sleevesLoading = !this.sleevesReady(now);
+      if (sleevesLoading) return "wait";
       return this.startGrow()?.poll() ?? "today";
-    });
+    }, () => ({
+      objectId: this.objectId,
+      reason: sleevesLoading ? "sleeves-loading" : this.grow?.reason?.() ?? "ineligible",
+    }));
     if (params.board?.mode === "resolve-permanent") {
       params.board.signal.addEventListener("abort", this.cancelGrow, { once: true });
     }
@@ -648,8 +655,7 @@ class CardFlightEffect implements CardFlight {
           return this.params.board ? this.flyBoard(nowMs, this.params.board.mode) : this.fly(nowMs, this.flightStartMs);
         }
         const face = this.params.front?.image;
-        if ((nowMs < this.flightStartMs || !this.sleevesReady(nowMs))
-          && face instanceof HTMLImageElement && face.complete && face.naturalWidth > 0) {
+        if (face instanceof HTMLImageElement && face.complete && face.naturalWidth > 0) {
           this.startGrow()?.poll("prepare");
         }
         // Staggered flights and flights waiting for sleeve art rest on their source.
@@ -685,8 +691,20 @@ class CardFlightEffect implements CardFlight {
         : (this.growWaitUntilMs ??= growWaitEndMs(due, now));
       if (now < deadline) return false;
     }
-    if (state !== "grow") this.dropGrow();
+    if (state !== "grow") {
+      this.reportGrowFallback("ineligible", state === "wait");
+      this.dropGrow();
+    }
     return true;
+  }
+
+  private reportGrowFallback(reason: GrowFallbackReason, timedOut = false) {
+    const { board } = this.params;
+    if (board?.mode !== "resolve-permanent" || this.growFallbackReported) return;
+    this.growFallbackReported = true;
+    reportGrowFallback(this.objectId, board.growMember?.blocker() ?? {
+      objectId: this.objectId, reason: this.grow?.reason?.() ?? reason, ...(timedOut && { timedOut: true }),
+    });
   }
 
   // A permanent's card turns into its battlefield tile on the way, when the
@@ -697,6 +715,14 @@ class CardFlightEffect implements CardFlight {
       this.grow = this.params.board?.mode === "resolve-permanent" && face instanceof HTMLImageElement
         ? createGrowTile(this.objectId, face)
         : null;
+      const { from } = this.params;
+      if (this.grow?.stage) {
+        const origin = this.host.canvasOrigin();
+        this.grow.stage({
+          x: from.x + origin.left, y: from.y + origin.top, angleDeg: from.angleDeg,
+          scaleX: 1, scaleY: 1, flip: 0, t: 0, progress: 0, from, toWidth: from.w,
+        });
+      }
     }
     return this.grow;
   }
@@ -748,6 +774,7 @@ class CardFlightEffect implements CardFlight {
       });
       if (painted === "stale") {
         // The tile changed under the flight: end it as at touchdown-end.
+        this.reportGrowFallback("tile-changed");
         this.dropGrow();
         this.release("land", { kind: "fading", startMs: nowMs, durationMs: 0, frame });
         return false;

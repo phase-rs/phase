@@ -1026,7 +1026,7 @@ describe("CardVfxLayer present contract", () => {
     expect(gl.constructed).toBe(1);
   });
 
-  it.each([false, true])("hands pending WebGL faces to Classic at their departure (lone survivor: %s)", async (solo) => {
+  it.each([false, true])("keeps the face loader deadline for pending WebGL faces (lone survivor: %s)", async (solo) => {
     const { present } = await readyLayer();
     const due = performance.now();
     const departure = new GrowDeparture(due);
@@ -1043,15 +1043,18 @@ describe("CardVfxLayer present contract", () => {
 
     await advance(GROW_READY_MAX_MS - 1);
     for (const { classic } of cards) expect(classic).not.toHaveBeenCalled();
-    // The frame that reaches the shared deadline precedes either face timer.
-    await advance(FRAME_MS + 1);
+    await advance(1);
     for (const { picture, growMember, classic } of cards) {
-      expect(growMember.choice()).toBe("today");
+      expect(growMember.choice()).toBeUndefined();
+      expect(classic).not.toHaveBeenCalled();
+      expect(faceLoader(picture.cardName)).not.toBeNull();
+    }
+    await advance(CARD_FLIGHT_FACE_READY_MAX_MS - GROW_READY_MAX_MS);
+    for (const { picture, growMember, classic } of cards) {
+      expect(growMember.choice()).toBeUndefined();
       expect(classic).toHaveBeenCalledTimes(1);
       expect(faceLoader(picture.cardName)).toBeNull();
     }
-    await advance(CARD_FLIGHT_FACE_READY_MAX_MS - GROW_READY_MAX_MS);
-    for (const { classic } of cards) expect(classic).toHaveBeenCalledTimes(1);
   });
 
   it("keeps the ordinary face timeout in full-card mode even with a grow departure member", async () => {

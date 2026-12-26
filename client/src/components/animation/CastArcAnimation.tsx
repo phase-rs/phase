@@ -5,7 +5,7 @@ import {
   type BoardFlightFrame, type BoardFlightMode,
 } from "../../animation/boardMotion.ts";
 import { sameCardPicture } from "../../animation/growEligibility.ts";
-import type { GrowReadiness } from "../../animation/growDeparture.ts";
+import { reportGrowFallback, type GrowBlocker, type GrowFallbackReason, type GrowReadiness } from "../../animation/growDeparture.ts";
 import { growWaitEndMs } from "../../animation/growMotion.ts";
 import type { BoardArcRequest } from "../../animation/presenters/types.ts";
 import { landingSpecFor } from "../../animation/landingSpec.ts";
@@ -124,6 +124,10 @@ export function CastArcAnimation({
         ?.querySelector<HTMLImageElement>("img") ?? null;
       if (!img || !img.complete || img.naturalWidth === 0) return null;
       const created = createGrowTile(board.objectId, img, boardFlightZIndex(board.layer) - 1);
+      if (!startsMidFlight) created?.stage?.({
+        x: origin.x, y: origin.y, angleDeg: origin.angleDeg, scaleX: 1, scaleY: 1,
+        flip: 0, t: 0, progress: 0, from: origin, toWidth: origin.w,
+      });
       growRef.current = created;
       return created;
     };
@@ -145,11 +149,13 @@ export function CastArcAnimation({
       return departure.src !== arrival.src && !sameCardPicture(departure.src, arrival.src);
     };
     const growMember = board.growMember;
+    const growReason = (): GrowFallbackReason => growRef.current?.reason?.()
+      ?? (!mayGrow ? "disabled" : growRef.current === undefined ? "face-loading" : "ineligible");
     const stopGrowWatch = growMember?.watch(() => {
       if (!mayGrow) return "today";
       const tile = growTileFor();
       return tile?.poll() ?? (growRef.current === null ? "today" : "wait");
-    });
+    }, () => ({ objectId: board.objectId, reason: growReason() }));
     board.signal?.addEventListener("abort", dropGrow, { once: true });
     const resting = () => boardFlightFrame(mode, origin, origin, 0, duration, pressMs, landing);
     const prepareCard = (pose: BoardFlightFrame, now: number) => {
@@ -159,8 +165,8 @@ export function CastArcAnimation({
         setFlightStyle(node, "width", `${w}px`);
         setFlightStyle(node, "height", `${h}px`);
         setFlightStyle(node, "transform", `translate(${x - w / 2}px, ${y - h / 2}px) rotate(${angleDeg}deg) scale(${scaleX}, ${scaleY})`);
-        setFlightStyle(node, "visibility", grown ? "hidden" : "visible");
-        setFlightStyle(node, "opacity", String(alpha));
+        setFlightStyle(node, "visibility", "visible");
+        setFlightStyle(node, "opacity", String(grown ? 0 : alpha));
         paintOpponentRow();
         const wash = board.timing?.wash;
         if (wash) {
@@ -207,6 +213,7 @@ export function CastArcAnimation({
       }
       let discardGrow = growMember?.choice() === "today";
       let departureState: GrowReadiness | undefined;
+      let blocker: GrowBlocker | undefined;
       if (began === undefined) {
         dueAt ??= Math.max(now, board.timing?.leaveAtMs ?? now);
         const due = dueAt;
@@ -220,6 +227,7 @@ export function CastArcAnimation({
           group = growMember?.decide(now);
           if (group === "wait") {
             heldForGrow = true;
+            prepareGrow();
             return prepareRest(now);
           }
           if (group === undefined) {
@@ -236,6 +244,9 @@ export function CastArcAnimation({
             discardGrow = departureState !== "grow";
           }
           if (group === "today") discardGrow = true;
+          if (discardGrow) blocker = growMember?.blocker() ?? {
+            objectId: board.objectId, reason: growReason(), ...(departureState === "wait" && { timedOut: true }),
+          };
         }
         began = group !== undefined || heldForGrow ? now : due;
       }
@@ -254,9 +265,12 @@ export function CastArcAnimation({
         : undefined;
       const paint = prepareCard(pose, now);
       return whileActive(() => {
+        if (blocker) reportGrowFallback(board.objectId, blocker);
         if (discardGrow) dropGrow();
+        if (!paintGrow) grow?.hide?.();
         const grown = paintGrow?.();
         if (grown === "stale") {
+          reportGrowFallback(board.objectId, { objectId: board.objectId, reason: growReason() });
           dropGrow();
           onComplete();
           return;

@@ -274,7 +274,7 @@ it("keeps the first picture deadline when a surviving flight hands off to Classi
   const { advance } = frames();
   const due = 100;
   const firstLook = due + GROW_READY_MAX_MS + 30;
-  const deadline = firstLook + GROW_LATE_LOOK_MS;
+  const deadline = firstLook + GROW_READY_MAX_MS;
   const departure = new GrowDeparture(due);
   const signal = new AbortController().signal;
   const growMember = departure.join(signal);
@@ -572,7 +572,7 @@ it("grows a resolve-permanent Classic card into its tile and finishes before com
     x: FROM.x, y: FROM.y, angleDeg: 0, flip: 0, t: 0, progress: 0, from: FROM, toWidth: TO.w,
   });
   const shell = document.querySelector<HTMLElement>('[data-board-card-flight="resolve-permanent"]')!;
-  expect(shell.style.visibility).toBe("hidden");
+  expect(shell.style.opacity).toBe("0");
 
   fake.setPaintResult("card");
   advance(16);
@@ -689,7 +689,7 @@ it("prepares a solo Classic landing while it rests and uses the picture on the d
   expect(onComplete).toHaveBeenCalledTimes(1);
 });
 
-it("uses the pending face deadline when Classic takes over a lone survivor", () => {
+it("starts the grow wait only when Classic can prepare a surviving flight", () => {
   const due = 1000;
   const departure = new GrowDeparture(due);
   const { signal } = new AbortController();
@@ -697,8 +697,8 @@ it("uses the pending face deadline when Classic takes over a lone survivor", () 
   const peer = new AbortController();
   departure.join(peer.signal);
   peer.abort();
-  // The WebGL face was still pending when its first check ran.
-  growMember.decide(due, "pending-face");
+  // No renderer is registered while the WebGL face loader owns the card.
+  expect(growMember.decide(due)).toBe("wait");
 
   const fake = makeGrowTile("wait");
   growMock.create.mockReturnValue(fake.tile);
@@ -708,10 +708,12 @@ it("uses the pending face deadline when Classic takes over a lone survivor", () 
     board={{ ...growBoard({ leaveAtMs: due }), growMember, signal }}
   />);
   loadedFace();
-  advance(due + GROW_READY_MAX_MS - 16);
+  const readyAt = due + GROW_READY_MAX_MS + 16;
+  advance(readyAt);
+  advance(readyAt + GROW_LATE_LOOK_MS - 1);
   expect(fake.dispose).not.toHaveBeenCalled();
-  advance(due + GROW_READY_MAX_MS);
-  expect(growMember.choice()).toBe("today");
+  advance(readyAt + GROW_LATE_LOOK_MS);
+  expect(growMember.choice()).toBeUndefined();
   expect(fake.dispose).toHaveBeenCalledTimes(1);
   expect(fake.paint).not.toHaveBeenCalled();
 });
@@ -787,7 +789,7 @@ it("holds at the origin until the departure face image loads", () => {
   advance(66);
   expect(growMock.create).toHaveBeenCalledWith(7, face, 45);
   expect(fake.paint).toHaveBeenCalled();
-  expect(shell.style.visibility).toBe("hidden");
+  expect(shell.style.opacity).toBe("0");
 });
 
 it("takes over a Classic flight mounted mid-flight once the grow tile is ready, without holding", () => {
@@ -814,7 +816,7 @@ it("takes over a Classic flight mounted mid-flight once the grow tile is ready, 
   fake.setPoll("grow");
   advance(startedAtMs + 66);
   expect(fake.paint).toHaveBeenCalledTimes(1);
-  expect(shell.style.visibility).toBe("hidden");
+  expect(shell.style.opacity).toBe("0");
 });
 
 it("waits for the middle when Classic takes over a hidden-hand landing in flight", () => {
@@ -857,7 +859,7 @@ it("grows a hidden-hand Classic landing from the arrival face once the back turn
   advance(BOARD_LAND_MS * 0.5);
   expect(fake.paint).toHaveBeenCalledTimes(1);
   expect(fake.paint.mock.calls[0][0].t).toBeCloseTo(0.5, 6);
-  expect(shell.style.visibility).toBe("hidden");
+  expect(shell.style.opacity).toBe("0");
   advance(BOARD_LAND_MS + BOARD_LAND_PRESS_MS);
   expect(fake.finish).toHaveBeenCalledTimes(1);
   expect(onComplete).toHaveBeenCalledTimes(1);
@@ -923,7 +925,7 @@ it("keeps a different departing picture until the middle, then paints the arrivi
   advance(BOARD_LAND_MS * 0.5);
   expect(fake.paint).toHaveBeenCalledTimes(1);
   expect(fake.paint.mock.calls[0][0].t).toBeCloseTo(0.5, 6);
-  expect(shell.style.visibility).toBe("hidden");
+  expect(shell.style.opacity).toBe("0");
 });
 
 it("paints the grow picture from the start when both faces are the same picture", () => {
@@ -958,11 +960,11 @@ it("keeps painting the grow picture when one face's picture changes after the fi
   }
   advance(0);
   expect(fake.paint).toHaveBeenCalledTimes(1);
-  expect(shell.style.visibility).toBe("hidden");
+  expect(shell.style.opacity).toBe("0");
 
   // One face's art resolves to a different printing after the overlay has painted.
   departureFace.src = "https://cards.scryfall.io/normal/front/1/2/grizzlybears.jpg?1";
   advance(BOARD_LAND_MS * 0.25);
   expect(fake.paint).toHaveBeenCalledTimes(2);
-  expect(shell.style.visibility).toBe("hidden");
+  expect(shell.style.opacity).toBe("0");
 });
