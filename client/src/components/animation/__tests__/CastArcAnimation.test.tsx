@@ -508,9 +508,9 @@ it.each(["cast", "resolve-spell", "stack-transfer"] as const)(
   },
 );
 
-it("completes at once when the grow tile goes stale", () => {
+it("completes at once when a painted grow tile goes stale", () => {
   const fake = makeGrowTile("grow");
-  fake.setPaintResult("stale");
+  fake.setPaintResult("drawn");
   growMock.create.mockReturnValue(fake.tile);
   const onComplete = vi.fn();
   const { advance } = frames();
@@ -519,6 +519,9 @@ it("completes at once when the grow tile goes stale", () => {
   />);
   loadedFace();
   advance(0);
+  expect(fake.paint).toHaveReturnedWith("drawn");
+  fake.setPaintResult("stale");
+  advance(16);
   expect(fake.dispose).toHaveBeenCalledTimes(1);
   expect(fake.finish).not.toHaveBeenCalled();
   expect(onComplete).toHaveBeenCalledTimes(1);
@@ -757,6 +760,43 @@ it("grows a hidden-hand Classic landing from the arrival face once the back turn
   advance(BOARD_LAND_MS + BOARD_LAND_PRESS_MS);
   expect(fake.finish).toHaveBeenCalledTimes(1);
   expect(onComplete).toHaveBeenCalledTimes(1);
+});
+
+it("finishes the ordinary Classic arc when grow goes stale before the hidden-hand flip", () => {
+  const fake = makeGrowTile();
+  fake.setPaintResult("drawn");
+  growMock.create.mockReturnValue(fake.tile);
+  const onComplete = vi.fn();
+  const { advance } = frames();
+  render(<CastArcAnimation snapshot={null} mode="resolve-permanent" onComplete={onComplete}
+    board={growBoard(undefined, SNAPSHOT)} />);
+  const face = loadedFace();
+  const arrival = face.parentElement!;
+  const shell = face.closest<HTMLElement>("[data-board-card-flight]")!;
+
+  advance(0);
+  advance(BOARD_LAND_MS * 0.25);
+  expect(growMock.create).toHaveBeenCalledWith(7, face, 45);
+  expect(fake.paint).not.toHaveBeenCalled();
+  expect(arrival.style.visibility).toBe("hidden");
+  const beforeFlip = shell.style.transform;
+
+  fake.setPaintResult("stale");
+  advance(BOARD_LAND_MS * 0.5);
+  expect(fake.paint).toHaveReturnedWith("stale");
+  expect(fake.dispose).toHaveBeenCalledTimes(1);
+  expect(onComplete).not.toHaveBeenCalled();
+  expect(shell.style.visibility).toBe("visible");
+  expect(arrival.style.visibility).toBe("inherit");
+  expect(shell.style.transform).not.toBe(beforeFlip);
+
+  const end = BOARD_LAND_MS + BOARD_LAND_PRESS_MS;
+  advance(end - 1);
+  expect(onComplete).not.toHaveBeenCalled();
+  advance(end);
+  expect(onComplete).toHaveBeenCalledTimes(1);
+  expect(fake.paint).toHaveBeenCalledTimes(1);
+  expect(fake.finish).not.toHaveBeenCalled();
 });
 
 it("holds at the origin for a hidden-hand landing until the arrival face loads", () => {

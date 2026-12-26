@@ -38,7 +38,7 @@ export interface GrowPaint {
 }
 
 /** `drawn` claims the frame for the picture, `card` leaves it to the card
- *  overlay, `stale` means the tile changed and the flight ends. */
+ *  overlay, `stale` means the tile changed and the picture was discarded. */
 export type GrowPaintResult = "drawn" | "card" | "stale";
 
 export interface GrowTile {

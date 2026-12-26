@@ -86,12 +86,14 @@ export function CastArcAnimation({
   const arrivalRef = useRef<HTMLDivElement>(null);
   const departureRef = useRef<HTMLDivElement>(null);
   const growRef = useRef<GrowTile | null | undefined>(undefined);
+  const growPaintedRef = useRef(false);
   const rowOwnerId = board.opponentRow === true ? board.ownerId ?? board.flight?.route.ownerId : undefined;
   const { stripRef, clipRef, preparePaint: prepareOpponentRow, turn } = useOpponentRowFlight(board.opponentRow === true, rowOwnerId);
   // The grow tile outlives an effect re-run; StrictMode's remount starts fresh.
   useLayoutEffect(() => () => {
     growRef.current?.dispose();
     growRef.current = undefined;
+    growPaintedRef.current = false;
   }, []);
   useLayoutEffect(() => {
     const node = nodeRef.current;
@@ -226,9 +228,12 @@ export function CastArcAnimation({
         const grown = paintGrow?.();
         if (grown === "stale") {
           dropGrow();
-          onComplete();
-          return;
+          if (growPaintedRef.current) {
+            onComplete();
+            return;
+          }
         }
+        if (grown === "drawn") growPaintedRef.current = true;
         paint(grown === "drawn");
         lastDestination = destination;
         if (elapsed >= duration + pressMs) {
