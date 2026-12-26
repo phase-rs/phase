@@ -3330,32 +3330,39 @@ mod tests {
         assert!(search_mdfc("sorcery", Some(&cards)).is_empty());
     }
 
-    // CR 205.1: a supertype-only query must find a card through an alternate
-    // face's type line. Aang, Master of Elements is legendary; "legendary"
-    // appears only in its supertype (not its name, core/subtype type line, or
-    // Oracle text), so it is found only once supertypes are included in each
-    // database face's type line.
+    /// CR 205.1 + CR 712.8a: a query reaches the supertypes on a card's other
+    /// face. A Cube copy of Westvale Abbey carries only its front face's `Land`,
+    /// and neither face's Oracle text says "legendary": only the type line of
+    /// Ormendahl, Profane Prince (`Legendary Creature — Demon`) does.
     #[test]
-    fn a_pool_query_supertypes_are_searched_through_face_type_lines() {
+    fn a_pool_query_searches_the_supertypes_of_the_other_face() {
         let cards = CardDatabase::from_integration_fixture_typing_faces_on_read()
             .expect("integration fixture loads");
-        let pool = [draft_card(
-            "Aang, Master of Elements",
-            &["B", "G", "R", "U", "W"],
-            6,
-            "Creature — Avatar Ally",
-        )];
-        let search = |query: &str| {
+        let entries = crate::cube::parse_cube_list("1 Westvale Abbey").unwrap();
+        let pool = crate::cube::cube_cards_from_entries(&entries, &cards).unwrap();
+        let [abbey] = pool.as_slice() else {
+            panic!("one listed card projects one pool copy");
+        };
+        assert_eq!(
+            (abbey.name.as_str(), abbey.type_line.as_str()),
+            ("Westvale Abbey", "Land")
+        );
+        let search = |query: &str, cards| {
             filter_pool_listing(
                 &pool,
                 &PoolFilter {
                     query: query.to_string(),
                     ..PoolFilter::default()
                 },
-                Some(&cards),
+                cards,
             )
         };
-        assert_eq!(search("legendary"), ["Aang, Master of Elements"]);
+        assert_eq!(
+            search("legendary", Some(&cards)),
+            [abbey.instance_id.as_str()]
+        );
+        assert_eq!(search("demon", Some(&cards)), [abbey.instance_id.as_str()]);
+        assert!(search("legendary", None).is_empty());
     }
 
     #[test]
