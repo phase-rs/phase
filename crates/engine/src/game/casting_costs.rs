@@ -8703,22 +8703,12 @@ fn auto_activate_spell_mana_abilities_before_deferred_sacrifice(
     state: &mut GameState,
     player: PlayerId,
     pending: &PendingCast,
-    phyrexian_choices: Option<&[crate::types::game_state::ShardChoice]>,
     resume: Option<&ManaAbilityResume>,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EngineError> {
     let previous_pending = state.pending_cast.clone();
     let mut simulated = state.clone();
     simulated.pending_cast = Some(Box::new(pending.clone()));
-    // CR 107.4f: the symbols the player pays with life need no mana.
-    let tap_cost = match phyrexian_choices {
-        Some(choices) => mana_payment::mana_cost_for_phyrexian_choices(
-            &pending.cost,
-            choices,
-            super::static_abilities::player_life_payment_colors(state, player),
-        ),
-        None => pending.cost.clone(),
-    };
     if pending.activation_ability_index.is_some()
         || pending.payment_mode != CastPaymentMode::Auto
         || cost_has_x(&pending.cost)
@@ -8726,7 +8716,7 @@ fn auto_activate_spell_mana_abilities_before_deferred_sacrifice(
             &simulated,
             player,
             pending.object_id,
-            &tap_cost,
+            &pending.cost,
         )
     {
         return Ok(());
@@ -8742,7 +8732,7 @@ fn auto_activate_spell_mana_abilities_before_deferred_sacrifice(
     auto_tap_mana_sources_with_context_and_resume(
         &mut simulated,
         player,
-        &tap_cost,
+        &pending.cost,
         &mut simulated_events,
         Some(pending.object_id),
         spell_ctx.as_ref(),
@@ -9099,12 +9089,7 @@ fn pay_spell_mana_before_deferred_sacrifice(
 
     validate_deferred_spell_energy(state, player, pending)?;
     auto_activate_spell_mana_abilities_before_deferred_sacrifice(
-        state,
-        player,
-        pending,
-        phyrexian_choices,
-        resume,
-        events,
+        state, player, pending, resume, events,
     )?;
     validate_deferred_spell_costs_at_commit(state, player, pending)?;
     stamp_convoked_creatures(state, pending.object_id, &pending.convoked_creatures);
@@ -23577,16 +23562,7 @@ fn sacrificial_tap_sources_to_keep(
     );
     // CR 605.4a: count the triggered mana the live payment receives.
     super::triggers::settle_echo_bonuses_for_preview(&mut simulated, &events);
-    // This entry doesn't count Phyrexian symbols left to life: while a mana ability can
-    // sacrifice something, the player chooses between that and the life.
-    if super::casting::can_feasibly_pay_mana_cost_with_options(
-        &simulated,
-        player,
-        Some(source_id),
-        cost,
-        super::casting::PausedManaPayment::Resumable,
-        mana_sources::CapacityUse::Castability,
-    ) {
+    if super::casting::can_feasibly_pay_mana_cost(&simulated, player, Some(source_id), cost) {
         return HashSet::new();
     }
     mana_sources::activatable_mana_source_selections(state, player)

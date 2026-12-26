@@ -7,7 +7,7 @@
 //! Metamorph ({3}{U/P}) with Mana Crypt and Talon Gates of Madara, although three
 //! colorless mana and 2 life pay for it.
 
-use engine::ai_support::legal_actions;
+use engine::ai_support::{legal_actions, legal_actions_full};
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -106,6 +106,18 @@ impl Board {
             self.runner.state().waiting_for
         );
         self.runner.act(answer).expect("the answer is legal");
+    }
+
+    /// Taps an untapped land with this name for mana.
+    fn tap_for_mana(&mut self, name: &str) {
+        let state = self.runner.state();
+        let (actions, ..) = legal_actions_full(state);
+        let tap = actions.into_iter().find(|action| {
+            matches!(action, GameAction::TapLandForMana { selection, .. }
+                if state.objects[&selection.source.object_id].name == name)
+        });
+        let tap = tap.expect("the land can be tapped");
+        self.runner.act(tap).expect("the tap is legal");
     }
 
     /// Casts the offered spell with automatic payment up to the prompt for its
@@ -233,7 +245,8 @@ fn canceling_at_the_prompt_takes_the_spell_back() {
 #[test]
 fn dismember_leaves_one_or_both_symbols_to_life() {
     // {1}{B/P}{B/P}: Prismatic Lens alone pays {1}. At 3 life only one {B/P} can be
-    // paid with life, and the Swamp pays the other.
+    // paid with life, and the Swamp pays the other. The engine takes that mix only with the
+    // life first, as before.
     let (either, mixed) = ([ManaOrLife, ManaOrLife], [PayLife, PayMana]);
     for (permanents, life, options, choices, paid) in [
         (
@@ -457,15 +470,12 @@ fn life_for_an_ordinary_black_symbol_costs_no_loyalty() {
 }
 
 #[test]
-fn life_does_not_undercut_trinisphere() {
+fn the_last_resort_does_not_undercut_trinisphere() {
     // "As long as this artifact is untapped, each spell that would cost less than three mana to
     // cast costs three mana to cast." Life for both symbols of Dismember leaves {1}, so three
     // mana are due (CR 601.2b, CR 601.2f), and the Lens makes one.
     let lens = board("Dismember", &["Trinisphere", "Prismatic Lens"], 20);
     assert!(lens.offer().is_none());
-    let three_mana = ["Trinisphere", "Wastes", "Wastes", "Wastes"];
-    let three_mana = board("Dismember", &three_mana, 20);
-    assert_eq!(three_mana.least_life(), Some(4));
     // Life for the {U/P} of Phyrexian Metamorph leaves three mana.
     let sources = ["Trinisphere", "Mana Crypt", "Talon Gates of Madara"];
     let mut metamorph = board("Phyrexian Metamorph", &sources, 20);
@@ -474,44 +484,36 @@ fn life_does_not_undercut_trinisphere() {
 }
 
 #[test]
-fn a_spell_that_escapes_is_paid_with_life_too() {
+fn an_escaped_spell_is_paid_as_before() {
     // Underworld Breach: "The escape cost is equal to the card's mana cost plus exile three
-    // other cards from your graveyard." The cards are exiled only when the mana is paid, so
-    // the mana is made on another path than for a spell from the hand.
-    for permanents in [
-        ["Underworld Breach", "Mana Crypt", "Talon Gates of Madara"],
-        ["Underworld Breach", "Mana Crypt", "Prismatic Lens"],
-    ] {
+    // other cards from your graveyard." The cards are exiled only when the mana is paid, and
+    // that payment makes mana for the whole cost, also when life pays {U/P}: Dimir Aqueduct is
+    // tapped. For the {1} alone, auto-tap would sacrifice Lotus Petal, or tap Ancient Tomb,
+    // whose 2 damage leave too little life.
+    for (other, life) in [("Lotus Petal", 20), ("Ancient Tomb", 3)] {
+        let permanents = [
+            "Underworld Breach",
+            "Wastes",
+            "Wastes",
+            "Dimir Aqueduct",
+            other,
+        ];
         let spell = "Phyrexian Metamorph";
-        let mut board = board_with_spell_in(Zone::Graveyard, spell, &permanents, 20);
+        let mut board = board_with_spell_in(Zone::Graveyard, spell, &permanents, life);
+        for _ in 0..2 {
+            board.tap_for_mana("Wastes");
+        }
         let before = board.resources();
-        board.cast_to_prompt(&[LifeOnly]);
+        board.cast_to_prompt(&[ManaOrLife]);
         assert_eq!(board.count(Zone::Graveyard, "Island"), 3);
         board.answer(GameAction::CancelCast);
         assert_eq!(board.count(Zone::Graveyard, "Island"), 3);
         assert_eq!(board.count(Zone::Graveyard, spell), 1);
         assert_eq!(board.resources(), before);
 
-        assert_eq!(board.cast(&[LifeOnly], &[PayLife]), 2, "{permanents:?}");
+        assert_eq!(board.cast(&[ManaOrLife], &[PayLife]), 2, "{other}");
         assert_eq!(board.count(Zone::Exile, "Island"), 3);
         assert_eq!(board.mana_spent(), 3);
+        assert_eq!(board.count(Zone::Battlefield, other), 1);
     }
-}
-
-#[test]
-fn a_black_symbol_paid_with_life_needs_no_mana() {
-    // K'rrik, Son of Yawgmoth: "For each {B} in a cost, you may pay 2 life rather than pay
-    // that mana." Village Rites costs {B} and a creature, which is sacrificed only when the
-    // mana is paid. Mana Confluence costs 1 life, so tapping it as well would show.
-    let permanents = ["K'rrik, Son of Yawgmoth", "Mana Confluence", "Memnite"];
-    let mut board = board("Village Rites", &permanents, 20);
-    let before = board.resources();
-    assert_eq!(board.cast(&[ManaOrLife], &[PayLife]), 2);
-    assert_eq!(board.resources(), (before.0 - 2, before.1, before.2));
-    assert_eq!(
-        board.count(Zone::Battlefield, "Memnite"),
-        0,
-        "it is sacrificed"
-    );
-    assert_eq!(board.count(Zone::Battlefield, "K'rrik, Son of Yawgmoth"), 1);
 }

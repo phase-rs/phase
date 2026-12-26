@@ -27817,6 +27817,16 @@ fn prepared_price_is_payable(
                 probe,
             )
         })
+        // CR 702.138a: the exile of an escape cost waits for the mana.
+        || (prepared.casting_variant != CastingVariant::Escape
+            && tap_cost_with_symbols_left_to_life(
+                state,
+                player,
+                prepared.object_id,
+                &prepared.mana_cost,
+                probe,
+            )
+            .is_some())
 }
 
 /// CR 608.2d + CR 118.3 + CR 118.9d: whether the mana could be paid for `prepared`, cast
@@ -29576,6 +29586,8 @@ pub fn can_pay_cost_after_auto_tap_with_probe(
 ///
 /// It is the last resort: `None` where tapping for the whole cost pays. A caster with a
 /// manual route makes the mana by hand first, as before. It doesn't cover:
+/// - a cast with other costs that wait for the mana: that payment always makes mana for the
+///   whole cost first (`auto_activate_spell_mana_abilities_before_deferred_sacrifice`).
 /// - a cost that a minimum (Trinisphere) raises once life pays its symbols.
 /// - a player whose life can pay for ordinary mana as well (K'rrik, Son of Yawgmoth).
 /// - a player who can activate a mana ability that sacrifices something without making mana
@@ -29589,7 +29601,12 @@ pub(super) fn tap_cost_with_symbols_left_to_life(
     probe: Option<&PriorityCastProbe>,
 ) -> Option<ManaCost> {
     let symbols = mana_payment::native_phyrexian_shards(cost).len();
+    let other_costs_wait = state
+        .pending_cast
+        .as_ref()
+        .is_some_and(|pending| pending.has_commit_time_costs());
     if symbols == 0
+        || other_costs_wait
         || !super::static_abilities::player_life_payment_colors(state, player).is_empty()
         || can_pay_cost_after_auto_tap_with_probe(state, player, source_id, cost, probe)
         || super::mana_sources::activatable_mana_source_selections(state, player)
@@ -29945,10 +29962,10 @@ pub(crate) enum ManualPaymentRoute {
 /// activates those mana abilities at the mana-payment step (CR 117.1d).
 ///
 /// The single authority, read by two consumers: the castability gate
-/// ([`can_feasibly_pay_mana_cost_without_x_with_probe`]: auto-tap, `Feasible`
-/// or [`tap_cost_with_symbols_left_to_life`]), and the reducer
-/// (`casting_costs::pay_and_push_adventure`), which carries an Auto cast the Auto
-/// payer can't finish into `WaitingFor::ManaPayment` exactly when the route is `Feasible`.
+/// ([`can_feasibly_pay_mana_cost_without_x_with_probe`]: auto-tap or
+/// `Feasible`), and the reducer (`casting_costs::pay_and_push_adventure`),
+/// which carries an Auto cast the Auto payer can't finish into
+/// `WaitingFor::ManaPayment` exactly when the route is `Feasible`.
 pub(crate) fn spell_payment_manual_route(
     state: &GameState,
     player: PlayerId,
@@ -30560,15 +30577,12 @@ fn can_feasibly_pay_mana_cost_without_x_with_probe(
         probe,
         PausedManaPayment::Resumable,
         super::mana_sources::CapacityUse::Castability,
-    ) || source_id.is_some_and(|sid| {
-        tap_cost_with_symbols_left_to_life(state, player, sid, cost, probe).is_some()
-    })
+    )
 }
 
 /// CR 601.2f + CR 601.2g-h: [`can_feasibly_pay_mana_cost`] with the paused-Auto
 /// capability explicit (`Unresumable` doesn't count a paused Auto preview as a
-/// payment) and the manual route's capacity estimate named by `capacity_use`. It doesn't
-/// count a payment that [`tap_cost_with_symbols_left_to_life`] finds.
+/// payment) and the manual route's capacity estimate named by `capacity_use`.
 pub(super) fn can_feasibly_pay_mana_cost_with_options(
     state: &GameState,
     player: PlayerId,
