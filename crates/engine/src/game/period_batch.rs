@@ -761,7 +761,7 @@ fn apply_summed(
                         .and_then(|sum| u32::try_from(sum).ok())
                         .ok_or(REFUSED)?;
                     let command = Summed::Tally {
-                        tally: *tally,
+                        tally: tally.clone(),
                         by,
                         change: *change,
                         cause: x.cause,
@@ -853,8 +853,8 @@ impl Summed {
                 cause,
             } => ResolvedRulesCommand::LedgerEdit(ResolvedLedgerEditCommand {
                 edit: ResolvedLedgerEdit::TurnTally {
+                    expected_old: super::ledger::turn_tally_count(state, &tally),
                     tally,
-                    expected_old: super::ledger::turn_tally_count(state, tally),
                     by,
                     change,
                 },

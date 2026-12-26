@@ -1685,7 +1685,8 @@ fn hidden_view(
 ///   sacrifice or mill payment, collected evidence, or a loyalty tail);
 /// - a deferred life-cost payment (`pending_deferred_life_cost_resume`);
 /// - every activated ability on the stack or departed from it
-///   (`departed_activated_abilities`; a second line of defense).
+///   (`departed_activated_abilities`; a second line of defense);
+/// - the usage-keyed entries of `ability_resolutions_this_turn`.
 ///
 /// The two resume carriers are also dropped wholesale later in this
 /// projection; clearing their records here keeps the redaction local to one
@@ -1693,7 +1694,8 @@ fn hidden_view(
 /// no record at all (they are not journaled).
 fn redact_activation_records(filtered: &mut GameState) {
     use crate::types::game_state::{
-        CollectEvidenceResume, DeferredLifeCostResume, PendingCast, PendingCostMoveResume,
+        AbilityResolutionKey, CollectEvidenceResume, DeferredLifeCostResume, PendingCast,
+        PendingCostMoveResume,
     };
     fn clear(pending: &mut PendingCast) {
         // CR 602.2a + CR 602.5c: engine authority — never shown to a viewer.
@@ -1713,6 +1715,13 @@ fn redact_activation_records(filtered: &mut GameState) {
     // only the projection clears them).
     filtered.departed_activated_abilities_this_turn.clear();
     filtered.departed_activated_abilities_this_game.clear();
+    // Activated entries are keyed by usage keys, engine authority like the journals above.
+    filtered
+        .ability_resolutions_this_turn
+        .retain(|key, _| match key {
+            AbilityResolutionKey::Activated(_) => false,
+            AbilityResolutionKey::Indexed { .. } => true,
+        });
     if let Some(pending) = filtered.pending_cast.as_deref_mut() {
         clear(pending);
     }

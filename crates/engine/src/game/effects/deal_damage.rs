@@ -6898,6 +6898,7 @@ fn keep_chain_identity(
 ) -> ResolvedAbility {
     node.context = ability.context.clone();
     node.ability_index = ability.ability_index;
+    node.inherit_announced_usage_key(ability.announced_usage_key.as_deref());
     // CR 608.2f + CR 700.1: a remaining portion of a simultaneous batch keeps the guards
     // the batch read; nothing else is such a portion (`apply_parent_chain_context`).
     node.context.settled_damage_guards = replacement::settled_damage_guards(state).into();
@@ -10727,6 +10728,43 @@ Planeswalkers you control have \"[+2]: This planeswalker deals 1 damage to each 
             let restored: (DamageOccurrence, DamageRow) = serde_json::from_value(encoded).unwrap();
             assert_eq!(restored, (hit, row));
         }
+    }
+
+    /// No printed card reads an announced key after a parked damage node; Comet, Stellar
+    /// Pup's 4–5 row is the nearest printed parking.
+    #[test]
+    fn parked_damage_node_keeps_the_chain_ability_identity() {
+        use crate::types::game_state::AbilityUsageKey;
+
+        let state = GameState::new_two_player(42);
+        let source = ObjectId(200);
+        let key = AbilityUsageKey {
+            source,
+            provenance: None,
+            description: Some("Ashling the Pilgrim".to_string()),
+            fingerprint: "ashling".to_string(),
+            grant_chain: Vec::new(),
+        };
+        let mut ability = ResolvedAbility::new(
+            Effect::unimplemented("chain probe", "chain probe"),
+            vec![],
+            source,
+            PlayerId(0),
+        );
+        ability.ability_index = Some(3);
+        ability.announced_usage_key = Some(Box::new(key.clone()));
+        let node = keep_chain_identity(
+            &state,
+            ResolvedAbility::new(
+                Effect::unimplemented("parked probe", "parked probe"),
+                vec![],
+                source,
+                PlayerId(0),
+            ),
+            &ability,
+        );
+        assert_eq!(node.ability_index, Some(3));
+        assert_eq!(node.announced_usage_key.as_deref(), Some(&key));
     }
 
     #[test]

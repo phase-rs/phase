@@ -654,6 +654,9 @@ impl<'a> CopyExceptionOperation<'a> {
             | ContinuousModification::GrantAllTriggeredAbilitiesOf { .. }
             | ContinuousModification::GrantReplacement { .. }
             | ContinuousModification::RemoveAllAbilities
+            // CR 613.1f: a layer-6 ability removal, not a copiable value — it
+            // is layered like `RemoveAllAbilities`, never folded into the copy.
+            | ContinuousModification::RemoveSourceAbility { .. }
             | ContinuousModification::RemoveType { .. }
             | ContinuousModification::RemoveSubtype { .. }
             | ContinuousModification::SetDynamicPower { .. }
@@ -1091,11 +1094,7 @@ fn granted_definition(
             });
         }
     }
-    definition.granting_object = None;
-    definition.grant_chain.clear();
-    definition.activated_ability_grant = None;
-    definition.activation_mana_spend_concession = None;
-    definition
+    definition.without_acquisition()
 }
 
 /// CR 707.2 + CR 400.7: an object's copiable values at one incarnation, read at

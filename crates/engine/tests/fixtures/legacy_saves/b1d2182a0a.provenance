@@ -10,7 +10,7 @@ Frozen saves from before `GameObject::linked_color` existed, for the linked
   color prompt. The same four instants are in P0's hand.
 
 frozen; never regenerate with a newer engine. Their value is that they are
-byte-for-byte what the older engine wrote. Its parser dropped "of the chosen
+byte-for-byte what the older engine wrote, except one rewrite (below). Its parser dropped "of the chosen
 color", so the saved triggers have no color condition.
 
 Generating commit: b1d2182a0a689b54e665c1ae88697b9606b532a7 (upstream main)
@@ -271,3 +271,22 @@ fn zz_generate_chosen_color_old_saves() {
         write("chosen_color_rite_batch.json", &mut runner);
     }
 }
+
+----------------------------------------------------------------------------
+
+Rewrite: both saves in b1d2182a0a/ were rewritten with
+
+  s/"AbilityResolved":{"ability_index":\([0-9]*\),"source":\([0-9]*\)}/"AbilityResolved":{"key":{"Indexed":{"ability_index":\1,"source":\2}}}/g
+
+(gzip files: zcat | sed | gzip -9n). Only ledger-journal AbilityResolved
+entries changed, to the slot-keyed shape the current reader decodes; every
+other byte is as generated. The SHA-256 values above record the generated
+files; the rewritten files are:
+  chosen_color_board.json.gz: gzip 41518 bytes, SHA-256
+    081b3b0de60da63474fc910bc2cad218273fe93a07bdb655dd79204496d61ac8
+    uncompressed JSON 782010 bytes, SHA-256
+    68eeade15b14acd093bedcaace8b0ea04b5648be055bb508af2dfc1071ffe30f
+  chosen_color_rite_batch.json.gz: gzip 17626 bytes, SHA-256
+    670527fccca99e9c773f622195ce72614a4dd4125e5593dd347dc3ef4408bcd8
+    uncompressed JSON 299242 bytes, SHA-256
+    21999c1ce0577ec60f35242f290318a91da9fc6747b34319d3661313ef19dc4b

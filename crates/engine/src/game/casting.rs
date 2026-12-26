@@ -26530,6 +26530,7 @@ fn transient_preserves_cast_offer_targets(
             | GrantTrigger { .. }
             | GrantReplacement { .. }
             | RemoveAllAbilities
+            | RemoveSourceAbility { .. }
             | AddType { .. }
             | RemoveType { .. }
             | AddSubtype { .. }
@@ -41942,6 +41943,18 @@ pub(crate) fn record_activation_announcement(
         ability.context.loyalty_counters_removed = Some(0);
     }
     bind_activation_provenance(state, source_id, ability_index, ability);
+    // CR 602.2a + CR 113.7a + CR 113.10: "this ability" is the ability being
+    // announced, read from the same live slot the announcement binds. Read
+    // raw from `abilities` (not the cost-concretized
+    // `activation_ability_definition`) because the layer-6 removal compares it
+    // structurally against that same vector.
+    if let Some(announced) = state
+        .objects
+        .get(&source_id)
+        .and_then(|source| source.abilities.get(ability_index))
+    {
+        ability.bind_source_ability_removal_recursive(announced);
+    }
     // CR 400.7 + CR 602.2a: capture the source incarnation at this announcement
     // — the authoritative pre-payment moment (CR 602.2a creates the ability
     // here; CR 602.2b routes the remainder through the spell-casting steps, so

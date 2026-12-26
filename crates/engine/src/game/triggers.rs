@@ -21896,7 +21896,7 @@ pub(crate) fn gate_binding_diverges(condition: &AbilityCondition, reader: Bindin
             }
         },
         // CR 608.2c + CR 602.2a: the per-turn use ledgers of THIS printed
-        // ability, keyed `(source_id, ability_index)`.
+        // ability, keyed by `AbilityResolutionKey` and `AbilityUsageKey`.
         AbilityCondition::AbilityUseCountThisTurn { .. } => match reader {
             // The fire-time leg has no resolution to publish them.
             BindingReader::DelayedTriggerFireTime => true,

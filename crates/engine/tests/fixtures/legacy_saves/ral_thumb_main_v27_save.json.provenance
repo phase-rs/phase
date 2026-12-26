@@ -14,9 +14,20 @@ Ral Zarek (14 loyalty), parsed from main's committed integration fixture's
 Oracle text, seed 57. Activate Ral's −7 and pass twice. Before any coin has
 settled, the resulting P0 CoinFlipKeepChoice offers [true, false], keep one,
 with no call field. The writer captures the RNG position (word 4) and writes
-serde_json::to_string(&PersistedGameState::capture(state)). No wire edits.
+serde_json::to_string(&PersistedGameState::capture(state)). No wire edits,
+except one rewrite (below).
 
 Main then answers the five prompts using indices 0, 1, 1, 1, 1. It emits one
 kept result per answer for P0, and returns to priority with an empty stack
 and no parked resolution. Observed (kept result, queued extra-turn count):
 [(true, 1), (true, 2), (false, 2), (true, 3), (false, 3)].
+
+Rewrite: the save was rewritten with
+
+  s/"AbilityResolved":{"ability_index":\([0-9]*\),"source":\([0-9]*\)}/"AbilityResolved":{"key":{"Indexed":{"ability_index":\1,"source":\2}}}/g
+
+Only ledger-journal AbilityResolved entries changed, to the slot-keyed shape
+the current reader decodes; every other byte is as generated. The SHA-256
+above records the generated file; the rewritten file is:
+  ral_thumb_main_v27_save.json: 30142 bytes, SHA-256
+    95470c1a97a70cb657ecf8b7fcc9fd650b1d3797b807d3eaeffb7782cf5c14bf

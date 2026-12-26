@@ -6809,7 +6809,13 @@ impl ResolutionStack {
 /// `source_set`, omitted when absent; an earlier writer's marker never names it, so
 /// its save that still owes a return of a tracked set holding a member is refused
 /// (`refuse_legacy_tracked_set_return`).
-pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 31;
+/// Version 32 keys an activated ability's resolution count by its announced usage key;
+/// an earlier writer's slot-keyed count that an activated ability could read is refused
+/// (`refuse_legacy_slot_keyed_activated_resolution_counts`).
+pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 32;
+
+/// The last writer that kept every ability's resolution count under its source and slot.
+const LEGACY_SLOT_KEYED_RESOLUTION_COUNT_RESOLUTION_STATE_WIRE_VERSION: u64 = 31;
 
 /// The last writer that asked for one card when an untargeted move named the resolution's own tracked set, and the last whose forwarded-result marker named no tracked set.
 const LEGACY_TRACKED_SET_PICK_RESOLUTION_STATE_WIRE_VERSION: u64 = 30;
@@ -8391,6 +8397,7 @@ impl ResolutionStateWire {
             | 28
             | LEGACY_SINGLE_FLIP_KEEP_RESOLUTION_STATE_WIRE_VERSION
             | LEGACY_TRACKED_SET_PICK_RESOLUTION_STATE_WIRE_VERSION
+            | LEGACY_SLOT_KEYED_RESOLUTION_COUNT_RESOLUTION_STATE_WIRE_VERSION
             | RESOLUTION_STATE_WIRE_VERSION
                 if version <= latest_supported_version =>
             {
@@ -8877,6 +8884,11 @@ impl ResolutionStateWire {
                     refuse_legacy_tracked_set_pick(&wire.state)?;
                     refuse_legacy_tracked_set_return(&wire.state)?;
                 }
+                if version <= LEGACY_SLOT_KEYED_RESOLUTION_COUNT_RESOLUTION_STATE_WIRE_VERSION
+                    && !terminal
+                {
+                    refuse_legacy_slot_keyed_activated_resolution_counts(&wire.state)?;
+                }
                 crate::game::turns::validate_cleanup_prompt(&wire.state)?;
                 if version > LEGACY_CLEANUP_RESOLUTION_STATE_WIRE_VERSION
                     || wire.state.pending_cleanup_discards.is_some()
@@ -8955,6 +8967,63 @@ fn refuse_legacy_tracked_set_return(state: &GameState) -> Result<(), String> {
     });
     if paused_return || pending_return {
         return Err(LEGACY_TRACKED_SET_RETURN_RESTORE_ERROR.to_string());
+    }
+    Ok(())
+}
+
+const LEGACY_SLOT_KEYED_RESOLUTION_COUNT_RESTORE_ERROR: &str = "RESTORE_INCOMPATIBLE_SLOT_KEYED_RESOLUTION_COUNT: This saved game was made by an earlier version, which counted an activated ability's resolutions this turn in a form this version cannot attribute to that ability. An ability that counts how many times it has resolved this turn would count wrongly.";
+
+/// CR 602.2a + CR 113.2c: refuse an older writer's slot-keyed resolution count
+/// that an activated ability reading its own resolution count could read.
+///
+/// The slot key does not say whether it indexed the activated or the triggered
+/// list. A gone source's count has no reader: a returning card is a new object (CR 400.7).
+fn refuse_legacy_slot_keyed_activated_resolution_counts(state: &GameState) -> Result<(), String> {
+    use crate::types::ability::{AbilityKind, AbilityUseTally};
+    use crate::types::game_state::AbilityResolutionKey;
+
+    fn chain_reads_own_resolutions(ability: &ResolvedAbility) -> bool {
+        ability
+            .condition
+            .as_ref()
+            .is_some_and(|condition| condition.reads_ability_use_count(AbilityUseTally::Resolved))
+            || ability
+                .child_links()
+                .any(|(_, child)| chain_reads_own_resolutions(child))
+    }
+
+    let activated_could_read = |key: &AbilityResolutionKey| match key {
+        AbilityResolutionKey::Activated(_) => false,
+        AbilityResolutionKey::Indexed {
+            source,
+            ability_index,
+        } => {
+            state
+                .objects
+                .get(source)
+                .and_then(|object| object.abilities.get(*ability_index))
+                .is_some_and(|ability| {
+                    matches!(ability.kind, AbilityKind::Activated)
+                        && ability.reads_ability_use_count(AbilityUseTally::Resolved)
+                })
+                || state
+                    .stack
+                    .iter()
+                    .filter_map(|entry| entry.ability())
+                    .any(|ability| {
+                        ability.source_id == *source
+                            && ability.ability_index == Some(*ability_index)
+                            && ability.announced_usage_key.is_some()
+                            && chain_reads_own_resolutions(ability)
+                    })
+        }
+    };
+    if state
+        .ability_resolutions_this_turn
+        .keys()
+        .any(activated_could_read)
+    {
+        return Err(LEGACY_SLOT_KEYED_RESOLUTION_COUNT_RESTORE_ERROR.to_string());
     }
     Ok(())
 }
@@ -15924,7 +15993,7 @@ mod tests {
             GameState::new_two_player(42),
         ))
         .expect("wire serializes");
-        assert_eq!(RESOLUTION_STATE_WIRE_VERSION, 31);
+        assert_eq!(RESOLUTION_STATE_WIRE_VERSION, 32);
         assert_eq!(
             wire["resolution_state_version"],
             Value::from(RESOLUTION_STATE_WIRE_VERSION)
@@ -15945,6 +16014,7 @@ mod tests {
             28,
             LEGACY_SINGLE_FLIP_KEEP_RESOLUTION_STATE_WIRE_VERSION,
             LEGACY_TRACKED_SET_PICK_RESOLUTION_STATE_WIRE_VERSION,
+            LEGACY_SLOT_KEYED_RESOLUTION_COUNT_RESOLUTION_STATE_WIRE_VERSION,
         ] {
             let mut predecessor = wire.clone();
             predecessor["resolution_state_version"] = Value::from(version);
@@ -16432,7 +16502,7 @@ mod tests {
 
     #[test]
     fn decode_mode_for_version_admits_recent_predecessors_as_v4_and_refuses_the_next_version() {
-        for version in [17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29] {
+        for version in [17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31] {
             assert!(matches!(
                 ResolutionStateWire::decode_mode_for_version(
                     version,
@@ -16453,6 +16523,8 @@ mod tests {
         assert!(ResolutionStateWire::decode_mode_for_version(28, 27).is_err());
         assert!(ResolutionStateWire::decode_mode_for_version(29, 28).is_err());
         assert!(ResolutionStateWire::decode_mode_for_version(30, 29).is_err());
+        assert!(ResolutionStateWire::decode_mode_for_version(31, 30).is_err());
+        assert!(ResolutionStateWire::decode_mode_for_version(32, 31).is_err());
         let error = ResolutionStateWire::decode_mode_for_version(
             RESOLUTION_STATE_WIRE_VERSION + 1,
             RESOLUTION_STATE_WIRE_VERSION,

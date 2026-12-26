@@ -183,3 +183,13 @@ Writer: `PersistedGameState::capture(state)` after `state.capture_rng_word_pos()
 
 Commit, command, output and generator source: ../token_equip_v0_148_v12.provenance,
   game A. Never regenerate it with a newer engine.
+
+Rewrite: sturdy_shield_puresteel_metalcraft_pool_cc.json.gz was rewritten with
+
+  s/"AbilityResolved":{"ability_index":\([0-9]*\),"source":\([0-9]*\)}/"AbilityResolved":{"key":{"Indexed":{"ability_index":\1,"source":\2}}}/g
+
+(zcat | sed | gzip -9n). Only its one ledger-journal AbilityResolved entry
+changed, to the slot-keyed shape the current reader decodes; every other byte
+is as generated. The rewritten file is:
+  sturdy_shield_puresteel_metalcraft_pool_cc.json.gz: gzip 123510 bytes, SHA-256
+    d0ddcfd0029e11c2bdb8e4809eea02fb9b0d1e21e483a62c067c27b52439a243

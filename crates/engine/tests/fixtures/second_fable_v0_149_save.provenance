@@ -493,3 +493,18 @@ fn generate_second_fable_v149_recording() {
     std::fs::write(out.join("second_fable_v0_149_save.json"), &save).unwrap();
     println!("GEN written second_fable_v0_149_save.json ({} bytes)", save.len());
 }
+
+----------------------------------------------------------------------------
+
+Rewrite: second_fable_v0_149_save.json.gz was rewritten with
+
+  s/"AbilityResolved":{"ability_index":\([0-9]*\),"source":\([0-9]*\)}/"AbilityResolved":{"key":{"Indexed":{"ability_index":\1,"source":\2}}}/g
+
+(zcat | sed | gzip -9n). Only its one ledger-journal AbilityResolved entry
+changed, to the slot-keyed shape the current reader decodes; every other byte
+is as generated. The SHA-256 value above records the generated file; the
+rewritten file is:
+  second_fable_v0_149_save.json.gz: gzip 156290 bytes, SHA-256
+    788ce8cc84b5086f6b1d1f14afd8d5bca069830eb8c3b037ee7c36e4ae858f3e
+    uncompressed JSON 654257 bytes, SHA-256
+    9907ce5a2b55ae36fee96ac31bf9a77b427cd42d18682a8cc6935ab5071b8973

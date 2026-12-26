@@ -5032,7 +5032,7 @@ fn scan_ability_condition(x: &AbilityCondition, mode: ScanMode) -> Axes<'_> {
         AbilityCondition::DayNightIsNeither => Axes::NONE,
         AbilityCondition::DayNightIs { state: _ } => Axes::NONE,
         // Both tallies are per-turn counters projected from this ability's own
-        // `(source_id, ability_index)` ledger entry — neither reads the
+        // ledger entry — neither reads the
         // triggering event nor any sibling's output, so the axes are identical
         // for `Resolved` and `Activated`. Destructured without `..` so a future
         // field forces re-classification here.
@@ -9428,6 +9428,20 @@ fn scan_continuous_modification(m: &ContinuousModification, mode: ScanMode) -> A
         // descend a granted ability body (GrantAbility). Presence of Gond's aura
         // grants a `{T}: Create ...` activated ability whose token body reads
         // nothing sibling — descending is what lets the firewall NOT over-veto it.
+        // CR 113.10: the announcement-bound definition of the removed ability is a
+        // nested `AbilityDefinition`. It is only ever COMPARED (the layer arm's
+        // `retain`), never resolved, so it reads nothing — but it is descended
+        // anyway, conservatively, so a future read-bearing body inside a
+        // bound definition cannot be missed. Over-reporting costs a wider firewall
+        // verdict; under-reporting would be unsound.
+        ContinuousModification::RemoveSourceAbility {
+            ability_index: _,
+            ability: Some(snapshot),
+        } => ability_definition_axes(snapshot, mode),
+        ContinuousModification::RemoveSourceAbility {
+            ability_index: _,
+            ability: None,
+        } => Axes::NONE,
         ContinuousModification::GrantAbility { definition } => {
             ability_definition_axes(definition, mode)
         }

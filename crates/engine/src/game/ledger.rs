@@ -421,7 +421,7 @@ pub fn record_turn_tally_by(
     if by == 0 {
         return Ok(());
     }
-    let expected_old = turn_tally_count(state, tally);
+    let expected_old = turn_tally_count(state, &tally);
     resolve_and_apply_ledger_edit(
         state,
         ResolvedLedgerEdit::TurnTally {
@@ -441,7 +441,7 @@ pub fn retract_turn_tally(
     state: &mut GameState,
     tally: ResolvedTurnTally,
 ) -> Result<(), ResolvedLedgerEditReplayInvariantError> {
-    let expected_old = turn_tally_count(state, tally);
+    let expected_old = turn_tally_count(state, &tally);
     resolve_and_apply_ledger_edit(
         state,
         ResolvedLedgerEdit::TurnTally {
@@ -481,23 +481,18 @@ pub(crate) fn loop_decision_count(
     }
 }
 
-pub(crate) fn turn_tally_count(state: &GameState, tally: ResolvedTurnTally) -> u32 {
+pub(crate) fn turn_tally_count(state: &GameState, tally: &ResolvedTurnTally) -> u32 {
     let count = match tally {
-        ResolvedTurnTally::AbilityResolved {
-            source,
-            ability_index,
-        } => state
-            .ability_resolutions_this_turn
-            .get(&(source, ability_index)),
-        ResolvedTurnTally::ObjectTapped { object } => state.object_tap_count_this_turn.get(&object),
+        ResolvedTurnTally::AbilityResolved { key } => state.ability_resolutions_this_turn.get(key),
+        ResolvedTurnTally::ObjectTapped { object } => state.object_tap_count_this_turn.get(object),
         ResolvedTurnTally::CounterPlacement { object } => {
-            state.object_counter_placement_count_this_turn.get(&object)
+            state.object_counter_placement_count_this_turn.get(object)
         }
         ResolvedTurnTally::ManaSpentOnSpells { player } => {
-            state.mana_spent_on_spells_this_turn.get(&player)
+            state.mana_spent_on_spells_this_turn.get(player)
         }
         ResolvedTurnTally::CardsDiscarded { player } => {
-            state.cards_discarded_this_turn_by_player.get(&player)
+            state.cards_discarded_this_turn_by_player.get(player)
         }
     };
     count.copied().unwrap_or(0)
@@ -929,10 +924,10 @@ pub fn apply_resolved_ledger_edit(
             by,
             change,
         } => {
-            let found = turn_tally_count(state, *tally);
+            let found = turn_tally_count(state, tally);
             if found != *expected_old {
                 return Err(ResolvedLedgerEditReplayInvariantError::TurnTallyMismatch {
-                    tally: *tally,
+                    tally: tally.clone(),
                     expected: *expected_old,
                     found,
                 });
@@ -945,36 +940,35 @@ pub fn apply_resolved_ledger_edit(
                     .checked_sub(*by)
                     .ok_or(ResolvedLedgerEditReplayInvariantError::CounterUnderflow)?,
             };
-            match *tally {
-                ResolvedTurnTally::AbilityResolved {
-                    source,
-                    ability_index,
-                } => {
+            match tally {
+                ResolvedTurnTally::AbilityResolved { key } => {
                     if next == 0 {
-                        state
-                            .ability_resolutions_this_turn
-                            .remove(&(source, ability_index));
+                        state.ability_resolutions_this_turn.remove(key);
                     } else {
                         state
                             .ability_resolutions_this_turn
-                            .insert((source, ability_index), next);
+                            .insert(key.clone(), next);
                     }
                 }
                 ResolvedTurnTally::ObjectTapped { object } => {
-                    store_turn_tally(&mut state.object_tap_count_this_turn, object, next);
+                    store_turn_tally(&mut state.object_tap_count_this_turn, *object, next);
                 }
                 ResolvedTurnTally::CounterPlacement { object } => {
                     store_turn_tally(
                         &mut state.object_counter_placement_count_this_turn,
-                        object,
+                        *object,
                         next,
                     );
                 }
                 ResolvedTurnTally::ManaSpentOnSpells { player } => {
-                    store_turn_tally(&mut state.mana_spent_on_spells_this_turn, player, next);
+                    store_turn_tally(&mut state.mana_spent_on_spells_this_turn, *player, next);
                 }
                 ResolvedTurnTally::CardsDiscarded { player } => {
-                    store_turn_tally(&mut state.cards_discarded_this_turn_by_player, player, next);
+                    store_turn_tally(
+                        &mut state.cards_discarded_this_turn_by_player,
+                        *player,
+                        next,
+                    );
                 }
             }
         }
@@ -1302,13 +1296,13 @@ mod tests {
         let mut state = GameState::new_two_player(7);
         let object = ObjectIncarnationRef::of(ObjectId(9), 4);
         let tally = ResolvedTurnTally::ObjectTapped { object };
-        record_turn_tally(&mut state, tally).expect("first tap");
-        record_turn_tally(&mut state, tally).expect("second tap");
+        record_turn_tally(&mut state, tally.clone()).expect("first tap");
+        record_turn_tally(&mut state, tally.clone()).expect("second tap");
         assert_eq!(state.object_tap_count_this_turn.get(&object), Some(&2));
 
-        retract_turn_tally(&mut state, tally).expect("one tap is withdrawn");
+        retract_turn_tally(&mut state, tally.clone()).expect("one tap is withdrawn");
         assert_eq!(state.object_tap_count_this_turn.get(&object), Some(&1));
-        retract_turn_tally(&mut state, tally).expect("the last tap is withdrawn");
+        retract_turn_tally(&mut state, tally.clone()).expect("the last tap is withdrawn");
         assert!(
             !state.object_tap_count_this_turn.contains_key(&object),
             "a tally withdrawn to zero has no entry"
@@ -1316,7 +1310,7 @@ mod tests {
 
         let before = state.object_tap_count_this_turn.clone();
         assert_eq!(
-            retract_turn_tally(&mut state, tally),
+            retract_turn_tally(&mut state, tally.clone()),
             Err(ResolvedLedgerEditReplayInvariantError::CounterUnderflow)
         );
         assert_eq!(state.object_tap_count_this_turn, before);
