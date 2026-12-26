@@ -357,7 +357,7 @@ export function MeldForgeAnimation({
       // The picture is a still: a card whose numbers change under it, as when an Aura arrives, takes over at once.
       const numbers = () => {
         const object = useGameStore.getState().gameState?.objects[survivorId];
-        return `${object?.power}/${object?.toughness}/${object?.loyalty}`;
+        return `${object?.power}/${object?.toughness}/${object?.damage_marked}/${object?.loyalty}`;
       };
       const pictured = numbers();
       tile.append(picture);

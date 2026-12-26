@@ -48,7 +48,7 @@ const lands = ["Forest", "Island", "Swamp"].map((name, index) => {
 /** The viewer's board; with `choosing`, they pick a target among the cards under test and the Forest. */
 function boardState(cards: ReturnType<typeof permanent>[], choosing: boolean) {
   const objects = [...cards, ...lands];
-  const legal = [...cards.map(({ id }) => ({ Object: id })), { Object: FOREST }];
+  const legal = objects.map(({ id }) => ({ Object: id }));
   return {
     ...nativeDefaults,
     rng_seed: 1, turn_number: 3, active_player: 0, phase: "PreCombatMain",
@@ -469,6 +469,8 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
       ["closing edge-on", "closing", 0.99], ["opening edge-on", "opening", 0.01],
     ] as const) {
       await turnTo(page, half, share);
+      // The stat box moves with its face, so the resting click area answers for it in both halves.
+      await expect(page.locator(`[data-permanent-card="${CARD}"] > :not(.card-turn-copy) [data-card-label="power"]`)).toHaveCSS("pointer-events", "none");
       await tap(at.face, CARD, moment);
       await tap(at.peek, RANCOR, moment);
       await tap(edge, RANCOR, moment);
@@ -715,7 +717,8 @@ test.describe("tapping face parts that stick past the tile's right edge", () => 
       color: ["White"], base_color: ["White"], attached_to: { type: "Object", data: CARD },
     });
     const arlinn = (name: string) => permanent(CARD, name, "Planeswalker", ["Arlinn"], null, {
-      color: ["Red", "Green"], base_color: ["Red", "Green"], loyalty: 3, attachments: [RANCOR],
+      color: ["Red", "Green"], base_color: ["Red", "Green"], loyalty: 3, counters: { loyalty: 3 },
+      keywords: ["Indestructible"], attachments: [RANCOR],
       card_types: arlinnTypes, base_card_types: arlinnTypes,
     });
     // Her [0]'s Wolf, made in the same resolution as the transform.
@@ -769,9 +772,28 @@ test("a Rancor cast while a melded permanent's picture slides in ends the slide 
   // Its picture waits its full 1.5 s, then its slide starts and watchTile holds it.
   await placeOnce(page, "data-tile-landing");
   // Rancor is cast on the Township in a later update, while that slide is still running.
-  deliver(boardState([township({ power: 9, attachments: [RANCOR] }), rancor], true), []);
+  deliver(boardState([township({ power: 9, attachments: [RANCOR] }), rancor], false), []);
   // The picture is a still with the old power, so the card takes over.
   await expect(page.locator("[data-tile-landing]")).toHaveCount(0);
   await expect(page.locator(`[data-permanent-card="${CARD}"] > .card-turn-copy`)).toHaveCount(0);
   expect(await hitsWhile(page, ""), "at rest").toMatchObject({ face: CARD, peek: RANCOR });
+});
+
+test("damage dealt while a melded permanent's picture slides in ends the slide at once", async ({ page }) => {
+  await watchTile(page, 2);
+  const { deliver } = await join(page, boardState([
+    permanent(CARD, "Hanweir Battlements", "Land", [], null),
+    permanent(PARTNER, "Hanweir Garrison", "Creature", ["Human", "Soldier"], [2, 3], { color: ["Red"], base_color: ["Red"] }),
+  ], false), TOWNSHIP);
+  const types = { supertypes: ["Legendary"], core_types: ["Creature"], subtypes: ["Eldrazi", "Ooze"] };
+  const township = (overrides: Record<string, unknown>) => permanent(CARD, TOWNSHIP, "Creature", [], [7, 4], {
+    incarnation: 2, merge_kind: "Meld", merged_components: [CARD, PARTNER], card_types: types, base_card_types: types,
+    keywords: ["Trample", "Haste"], base_keywords: ["Trample", "Haste"], ...overrides,
+  });
+  deliver(boardState([township({})], false), [{ type: "Melded", data: { object_id: CARD, partner_id: PARTNER, controller: 0 } }]);
+  await placeOnce(page, "data-tile-landing");
+
+  deliver(boardState([township({ damage_marked: 2 })], false), []);
+  await expect(page.locator("[data-tile-landing]")).toHaveCount(0);
+  await expect(page.locator(`[data-permanent-card="${CARD}"] > .card-turn-copy`)).toHaveCount(0);
 });
