@@ -3451,8 +3451,8 @@ pub(super) fn rewrite_two_target_counter_chain(def: &mut AbilityDefinition) {
     // FIGHT class the function is named for, so the rekey is safe by construction
     // rather than by the current pool happening not to trip it (matthewevans
     // review, #4751). Every card in the class (for example Malamet Battle Glyph,
-    // Joust, Hog-Monkey Rampage) carries "those creatures fight each other" as a
-    // later node in the same chain.
+    // Duel for Dominance, Hog-Monkey Rampage) carries its "fight each other"
+    // instruction as a later node in the same chain.
     if count_typed_target_only_slots(def) >= 2 && chain_contains_fight(def) {
         rekey_counter_slot_in_chain(def);
     }

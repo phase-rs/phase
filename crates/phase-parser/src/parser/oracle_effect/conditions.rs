@@ -3923,13 +3923,15 @@ enum ItsReferent {
     /// The ability's own source (Amalia Benavides Aguirre, Lily Bowen).
     Source,
     /// The catch-all: the object a cost or trigger event supplied (Tribute to the World
-    /// Tree's entering creature).
+    /// Tree's entering creature), or a target an earlier instruction declared (Hog-Monkey
+    /// Rampage, whose slot `lower::rewrite_two_target_counter_chain` binds).
     CostPaid,
 }
 
 /// CR 115.1 + CR 608.2c + CR 208.1: when the gated instruction declares one object target,
 /// the "it" of "its <stat>" and "it has <stat>" refers to that target (Ent's Fury). Otherwise
-/// the existing source vs. cost/trigger referent rule applies (Amalia, Lily Bowen, Tribute to the World Tree). The instruction is
+/// the source vs. catch-all rule applies (Amalia, Lily Bowen; Tribute to the World Tree,
+/// Hog-Monkey Rampage). The instruction is
 /// parsed without its condition on a throwaway context; a multi-target or non-object
 /// instruction is not enough evidence to bind the anaphor to the first target slot.
 fn bind_possessive_it(ctx: &ParseContext, gated_instruction: &str) -> ItsReferent {
