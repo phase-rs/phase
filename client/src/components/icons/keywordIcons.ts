@@ -1,5 +1,6 @@
 import type { Keyword } from "../../adapter/types";
 import { getKeywordDetail } from "../../viewmodel/keywordProps";
+import { KEYWORD_QUALITY_MANA_COLORS, type KeywordQuality, type KeywordQualityShape } from "./keywordQualityArt";
 import { MARKER_ART, type MarkerArt } from "./markerArt";
 
 export type KeywordIconSpec = MarkerArt;
@@ -7,35 +8,14 @@ export type KeywordIconSpec = MarkerArt;
 // Line drawings for the small qualifier badge: large silhouettes, round
 // 2-unit strokes, no texture.
 export const QUALIFIER_PATHS: Record<string, string> = {
-  White: "M12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10M12 2v2m0 16v2M2 12h2m16 0h2M5 5l2 2m10 10 2 2M5 19l2-2M17 7l2-2",
-  Blue: "M12 2C9 7 5 10 5 15a7 7 0 0 0 14 0c0-5-4-8-7-13Z",
-  Black: "M5 14V9a7 7 0 0 1 14 0v5l-3 2v5H8v-5ZM8 10h1m6 0h1M10 18v3m4-3v3",
-  Red: "M12 2c2 7 8 8 7 14-1 7-13 7-14 0-1-4 2-7 4-9v6c4-2 3-7 3-11Z",
-  Green: "M12 2 4 12h4l-5 6h7v4h4v-4h7l-5-6h4Z",
   Plains: "M3 18h18M5 13l4-3 4 3 6-3M14 4v3m-5-1 2 2m8-2-2 2",
   Island: "M3 18q4-4 9 0 5-4 9 0M7 12l5-8 5 8Z",
   Swamp: "M12 3v15M5 6l7 5 7-5M3 20q4-3 9 0 5-3 9 0",
   Mountain: "M2 20 10 4l4 7 3-4 5 13ZM7 10l3 2 3-2",
   Forest: "M12 2 4 12h4l-5 6h7v4h4v-4h7l-5-6h4Z",
   Snow: "M12 2v20M3 7l18 10M3 17 21 7M8 4l4 4 4-4M8 20l4-4 4 4",
-  Artifact: "M12 2 21 8v9l-9 5-9-5V8ZM3 8l9 5 9-5M12 13v9",
-  Creature: "M4 13 7 5l5 3 5-3 3 8-3 7H7ZM8 12h1m6 0h1M10 17h4",
-  Enchantment: "M12 2 15 9l7 3-7 3-3 7-3-7-7-3 7-3Z",
-  Land: "M2 19 9 6l5 8 4-4 4 9ZM3 22h18",
-  Instant: "m14 2-9 12h6l-1 8 9-13h-6Z",
-  Sorcery: "M6 3h12v18H6ZM9 7h6M9 11h6M9 15h3",
-  Planeswalker: "M3 7l4 3 5-7 5 7 4-3-3 14H6Z",
-  Battle: "m4 3 16 18M20 3 4 21M2 15l7 7M15 2l7 7",
-  Everything: "M12 2v20M2 12h20M5 5l14 14M5 19 19 5",
-  Multicolored: "M12 2 22 12 12 22 2 12ZM12 2v20M2 12h20",
-  Colorless: "M12 2 22 12 12 22 2 12Z",
-  ChosenColor: "M4 12a8 8 0 1 1 8 8M3 21 12 12M3 16v5h5",
-  ChosenCardType: "M6 3h12v18H6ZM9 12l2 2 4-5",
-  ChosenCardName: "M4 4h16v16H4ZM8 16l4-8 4 8M10 13h4",
-  ChosenPlayer: "M12 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8M4 21v-3a8 6 0 0 1 16 0v3M9 18l2 2 4-5",
-  FromPlayer: "M12 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8M4 21v-3a8 6 0 0 1 16 0v3",
   Filter: "M3 4h18l-7 9v7l-4 2v-9Z",
-  EachColor: "M12 2v20M2 12h20M5 5l14 14M5 19 19 5M7 12a5 5 0 1 0 10 0 5 5 0 0 0-10 0",
+  ChosenCardName: "M4 4h16v16H4ZM8 16l4-8 4 8M10 13h4",
 };
 
 /** Exact wire variant inventory, including off-battlefield and digital keywords.
@@ -258,8 +238,146 @@ export function keywordIcon(keyword: Keyword): KeywordIconSpec {
     : KEYWORD_ICONS.Unknown;
 }
 
+/** Table lookup that ignores inherited keys such as "constructor". */
+function own<T>(table: Readonly<Record<string, T>>, key: string): T | undefined {
+  return Object.prototype.hasOwnProperty.call(table, key) ? table[key] : undefined;
+}
+
+const QUALITY_COLOR: Record<string, KeywordQuality> = {
+  white: "White",
+  blue: "Blue",
+  black: "Black",
+  red: "Red",
+  green: "Green",
+};
+
+const QUALITY_CARD_TYPE: Record<string, KeywordQuality> = {
+  artifact: "Artifact",
+  artifacts: "Artifact",
+  creature: "Creature",
+  creatures: "Creature",
+  enchantment: "Enchantment",
+  enchantments: "Enchantment",
+  instant: "Instant",
+  instants: "Instant",
+  sorcery: "Sorcery",
+  sorceries: "Sorcery",
+  planeswalker: "Planeswalker",
+  planeswalkers: "Planeswalker",
+  land: "Land",
+  lands: "Land",
+};
+
+const QUALITY_NAMED: Record<string, KeywordQuality> = {
+  multicolored: "Multicolored",
+  everything: "Everything",
+  chosencolor: "ChosenColor",
+  chosencardtype: "ChosenCardType",
+  chosenplayer: "ChosenPlayer",
+};
+
+const QUALITY_WORD: Record<string, KeywordQuality> = {
+  colorless: "Colorless",
+  multicolored: "Multicolored",
+};
+
+function cardTypeWord(word: string): KeywordQuality | undefined {
+  const direct = own(QUALITY_CARD_TYPE, word);
+  if (direct) return direct;
+  if (word.endsWith(" spells")) return own(QUALITY_CARD_TYPE, word.slice(0, -7));
+  if (word.endsWith(" spell")) return own(QUALITY_CARD_TYPE, word.slice(0, -6));
+  return undefined;
+}
+
+function cardTypeQuality(value: unknown): KeywordQuality | undefined {
+  if (typeof value !== "string") return undefined;
+  const quality = value.trim().toLowerCase();
+  if (!quality) return undefined;
+  const single = cardTypeWord(quality);
+  if (single) return single;
+  const parts = quality.split(/\s*,\s*(?:and\s+)?|\s+and\s+/).map((part) => part.trim()).filter(Boolean);
+  if (parts.length >= 2 && parts.every((part) => cardTypeWord(part) !== undefined)) return "Several";
+  return undefined;
+}
+
+function isSnowOnlyFilter(filter: unknown): boolean {
+  if (!filter || typeof filter !== "object") return false;
+  const typed = filter as {
+    type?: unknown;
+    type_filters?: unknown;
+    controller?: unknown;
+    properties?: unknown;
+  };
+  if (typed.type !== "Typed") return false;
+  if (typed.type_filters !== undefined && (!Array.isArray(typed.type_filters) || typed.type_filters.length > 0)) return false;
+  if (typed.controller != null) return false;
+  if (!Array.isArray(typed.properties) || typed.properties.length !== 1) return false;
+  const prop = typed.properties[0];
+  if (!prop || typeof prop !== "object") return false;
+  const { type, value } = prop as { type?: unknown; value?: unknown };
+  return type === "HasSupertype" && typeof value === "string" && value.trim().toLowerCase() === "snow";
+}
+
+function protectionQuality(value: unknown): KeywordQuality | undefined {
+  if (typeof value === "string") return own(QUALITY_NAMED, value.trim().toLowerCase());
+  if (!value || typeof value !== "object") return undefined;
+  const payload = value as Record<string, unknown>;
+  if ("Color" in payload) return typeof payload.Color === "string" ? own(QUALITY_COLOR, payload.Color.trim().toLowerCase()) : undefined;
+  if ("CardType" in payload) return cardTypeQuality(payload.CardType);
+  if ("Quality" in payload) return typeof payload.Quality === "string" ? own(QUALITY_WORD, payload.Quality.trim().toLowerCase()) : undefined;
+  if ("Filter" in payload) return isSnowOnlyFilter(payload.Filter) ? "Snow" : undefined;
+  if ("FromPlayer" in payload) return "FromPlayer";
+  if ("EachColor" in payload) return "EachColor";
+  const keys = Object.keys(payload);
+  return keys.length === 1 ? own(QUALITY_NAMED, keys[0].toLowerCase()) : undefined;
+}
+
+function hexproofQuality(value: unknown): KeywordQuality | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const filter = value as { type?: unknown; data?: unknown };
+  if (typeof filter.type !== "string") return undefined;
+  switch (filter.type) {
+    case "Color":
+      return typeof filter.data === "string" ? own(QUALITY_COLOR, filter.data.trim().toLowerCase()) : undefined;
+    case "CardType":
+      return cardTypeQuality(filter.data);
+    case "Quality":
+      return typeof filter.data === "string" ? own(QUALITY_WORD, filter.data.trim().toLowerCase()) : undefined;
+    case "ChosenColor":
+      return "ChosenColor";
+    default:
+      return undefined;
+  }
+}
+
+/** Display-only quality key for the two keyword families with quality drawings. */
+export function keywordQualityKey(keyword: Keyword): KeywordQuality | undefined {
+  if (typeof keyword === "string") return undefined;
+  const variant = keywordVariant(keyword);
+  if (variant === "Protection") return protectionQuality(keyword[variant]);
+  if (variant === "HexproofFrom") return hexproofQuality(keyword[variant]);
+  return undefined;
+}
+
+/** The quality outline a keyword draws, or undefined when it uses the plain marker art. */
+export function keywordQualityShape(keyword: Keyword): KeywordQualityShape | undefined {
+  const variant = keywordVariant(keyword);
+  return (variant === "Protection" || variant === "HexproofFrom") && keywordQualityKey(keyword)
+    ? variant
+    : undefined;
+}
+
+/** The monochrome 2.4-unit outline of a quality shield or hexagon extends past the 24-unit art box. */
+export function keywordDrawingOverflows(keyword: Keyword): boolean {
+  const qualityShape = keywordQualityShape(keyword);
+  const quality = keywordQualityKey(keyword);
+  return qualityShape !== undefined && quality !== undefined && !(quality in KEYWORD_QUALITY_MANA_COLORS);
+}
+
+export type KeywordQualifier = { path?: string; text?: string };
+
 /** Display-only qualifier; never resolves a chosen color, filter or cost. */
-export function keywordQualifier(keyword: Keyword): { path?: string; text?: string } {
+export function keywordQualifier(keyword: Keyword): KeywordQualifier {
   if (typeof keyword === "string") return {};
   const variant = keywordVariant(keyword);
   const payload: unknown = keyword[variant];

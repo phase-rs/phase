@@ -2005,6 +2005,9 @@ pub struct PendingForwardedZoneResult {
     pub producer_effect: Option<EffectKind>,
     pub selected: Option<Vec<ObjectIncarnationRef>>,
     pub group: Option<crate::types::identifiers::LogicalZoneChangeGroupId>,
+    /// Present for a bare tracked-set move, so settlement can drop members whose return was replaced.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_set: Option<crate::types::identifiers::TrackedSetId>,
 }
 
 /// CR 608.2f + CR 700.1: what a printed damage guard read when its simultaneous batch
@@ -4282,8 +4285,11 @@ pub struct ResolvedAbility {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub declared_player_target_slots: Vec<DeclaredPlayerTargetSlot>,
     pub controller: PlayerId,
-    /// CR 109.5: Controller captured for source observations, including
-    /// the trigger source's controller on a copied triggered ability.
+    /// CR 109.5: "You" of this ability, its controller, recorded where
+    /// `controller` can be rebound to the player acting on an instruction. When
+    /// it is `None`, readers fall back to `controller`. A step that changes who
+    /// controls the ability moves this too
+    /// (`set_ability_controller_recursive`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub original_controller: Option<PlayerId>,
     /// CR 115.10 + CR 608.2c: Runtime-only current player for an "each
@@ -7670,6 +7676,21 @@ impl ResolvedAbility {
         self.controller = player;
         for (_, child) in self.child_links_mut() {
             child.set_controller_recursive(player);
+        }
+    }
+
+    /// CR 109.5 + CR 113.8: Make `player` the controller of this ability, across
+    /// every sub/else branch. A copy is controlled by the player who put it on the
+    /// stack (CR 707.10), and a delayed triggered ability by the player who
+    /// controlled its creator (CR 603.7d + CR 603.7e). Unlike
+    /// `set_controller_recursive`, which rebinds only the acting player, "you"
+    /// moves with it: a recorded `original_controller` names `player` afterwards.
+    pub(crate) fn set_ability_controller_recursive(&mut self, player: PlayerId) {
+        self.context.resolving_controller = None;
+        self.controller = player;
+        self.original_controller = self.original_controller.map(|_| player);
+        for (_, child) in self.child_links_mut() {
+            child.set_ability_controller_recursive(player);
         }
     }
 
