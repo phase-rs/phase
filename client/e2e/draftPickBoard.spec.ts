@@ -21,6 +21,8 @@ interface Card {
   shards: Color[];
   coreTypes: string[];
   subtypes: string[];
+  /** The printed text of a card a pick can use while drafting (CR 905.2). */
+  draftEffectText?: string;
 }
 const card = (name: string, generic: number | null, shards: Color[], coreTypes: string[], subtypes: string[] = []): Card => (
   { name, generic, shards, coreTypes, subtypes }
@@ -43,11 +45,16 @@ const CARDS: Card[] = [
   card("Pacifism", 1, ["White"], ["Enchantment"], ["Aura"]),
   card("Evolving Wilds", null, [], ["Land"]),
 ];
+/** The one printed card the engine reads as an additional-pick draft effect. */
+const COGWORK_LIBRARIAN: Card = {
+  ...card("Cogwork Librarian", 4, [], ["Artifact", "Creature"], ["Construct"]),
+  draftEffectText: "Draft this card face up.\nAs you draft a card, you may draft an additional card from that booster pack. If you do, put this card into that booster pack.",
+};
 const colors = ({ shards }: Card) => [...new Set(shards.map((shard) => COLOR_LETTER[shard]))];
 /** CR 202.3: mana value is the total amount of mana in the cost. */
 const manaValue = ({ generic, shards }: Card) => (generic ?? 0) + shards.length;
 
-function draftPools(): Record<string, unknown> {
+function draftPools(cards: Card[]): Record<string, unknown> {
   return {
     [SET_CODE.toLowerCase()]: {
       code: SET_CODE,
@@ -60,12 +67,13 @@ function draftPools(): Record<string, unknown> {
       pack_variants_total_weight: 1,
       sheets: {
         common: {
-          cards: CARDS.map((entry, index) => ({
+          cards: cards.map((entry, index) => ({
             name: entry.name, set_code: SET_CODE, collector_number: String(index + 1), rarity: "common", weight: 1,
             colors: colors(entry), cmc: manaValue(entry),
             type_line: entry.coreTypes.join(" ") + (entry.subtypes.length > 0 ? ` — ${entry.subtypes.join(" ")}` : ""),
+            ...(entry.draftEffectText === undefined ? {} : { draft_effect: "additional_pick" }),
           })),
-          total_weight: CARDS.length,
+          total_weight: cards.length,
           foil: false,
           balance_colors: false,
         },
@@ -76,8 +84,8 @@ function draftPools(): Record<string, unknown> {
   };
 }
 
-function cardDatabase(): Record<string, unknown> {
-  return Object.fromEntries(CARDS.map((entry) => {
+function cardDatabase(cards: Card[]): Record<string, unknown> {
+  return Object.fromEntries(cards.map((entry) => {
     const creature = entry.coreTypes.includes("Creature");
     return [entry.name.toLowerCase(), {
       name: entry.name,
@@ -89,7 +97,7 @@ function cardDatabase(): Record<string, unknown> {
       toughness: creature ? { type: "Fixed", value: 2 } : null,
       loyalty: null,
       defense: null,
-      oracle_text: null,
+      oracle_text: entry.draftEffectText ?? null,
       abilities: [],
       triggers: [],
       static_abilities: [],
@@ -100,10 +108,10 @@ function cardDatabase(): Record<string, unknown> {
   }));
 }
 
-async function startDraft(page: Page): Promise<void> {
-  await page.route("**/draft-pools.json", (route) => route.fulfill({ json: draftPools() }));
+async function startDraft(page: Page, cards = CARDS): Promise<void> {
+  await page.route("**/draft-pools.json", (route) => route.fulfill({ json: draftPools(cards) }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
-  await page.route("**/card-data.json", (route) => route.fulfill({ json: cardDatabase() }));
+  await page.route("**/card-data.json", (route) => route.fulfill({ json: cardDatabase(cards) }));
   await page.goto("/draft");
   await page.getByRole("button", { name: /^Quick Draft/ }).click();
   await page.getByRole("button", { name: `Add a pack of ${SET_NAME}` }).click();
@@ -172,6 +180,23 @@ test("confirmed picks land on the Pool board and the summary counts them", async
   const deck = page.locator('[data-draft-deck-rail] [data-zone="deck"]');
 
   await packCard(page, "Serra Angel").click();
+  // Before committing, the selected pack card previews its curve, type, avg MV and color impact.
+  await expect(summary.locator('[data-mana-curve-meter="5"] [data-mana-curve-preview-bar]')).toBeVisible();
+  await expect(summary.locator('[data-picks-type-delta="creatures"]')).toHaveText("+1");
+  await expect(summary.locator('[data-picks-color-delta="white"]')).toHaveText("+1");
+  await expect(summary.locator("[data-picks-avg-mv-preview]")).toHaveText("\u21925.0");
+
+  // The full DeckStatistics dialog projects the same candidate: the committed pool is
+  // still empty, so only the projection averages 5.00.
+  await expect(summary.locator("[data-picks-avg-mv] dd > span").nth(1)).toHaveText("0.0");
+  await summary.getByRole("button", { name: "Stats", exact: true }).click();
+  const statsDialog = page.getByRole("dialog", { name: "Pick statistics" });
+  await expect(statsDialog.locator("[data-picks-stats-preview]")).toContainText("Serra Angel");
+  await expect(statsDialog.getByText("Average Mana Cost")).toBeVisible();
+  await expect(statsDialog.getByText("5.00")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(statsDialog).toBeHidden();
+
   await page.getByRole("button", { name: "Confirm Pick", exact: true }).click();
   await expect(pool.locator("[data-board-column] [data-instance-id]")).toHaveCount(1);
   await expect(pool.getByRole("button", { name: "Inspect Serra Angel" })).toBeInViewport();
@@ -210,6 +235,77 @@ test("confirmed picks land on the Pool board and the summary counts them", async
   }).toBe(2);
 });
 
+test("an effect pick previews returning Cogwork Librarian only once it is complete, as it then commits", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await startDraft(page, CARDS.map((entry) => entry.name === "Ornithopter" ? COGWORK_LIBRARIAN : entry));
+  const summary = page.locator("[data-draft-picks-summary]");
+  const creatureDelta = summary.locator('[data-picks-type-delta="creatures"]');
+  const spellDelta = summary.locator('[data-picks-type-delta="noncreature_spells"]');
+  const fourDrops = summary.locator('[data-mana-curve-meter="4"]');
+  /** Every type count and curve bucket, each with its preview change applied. */
+  const readout = () => summary.evaluate((element) => ({
+    types: Array.from(element.querySelectorAll("[data-picks-type] dd"), (count) => (
+      Array.from(count.querySelectorAll("span"), (part) => Number(part.textContent)).reduce((total, part) => total + part, 0)
+    )),
+    curve: Array.from(element.querySelectorAll("[data-mana-curve-meter]"), (meter) => (
+      Number(meter.getAttribute("aria-valuenow")) + Number(meter.getAttribute("data-mana-curve-preview-delta") ?? 0)
+    )),
+  }));
+
+  await packCard(page, "Cogwork Librarian").click();
+  await page.getByRole("button", { name: "Confirm Pick", exact: true }).click();
+  await expect(page.locator("[data-pack-toolbar]")).toContainText("Pack 1 Pick 2");
+  await expect(fourDrops).toHaveAttribute("aria-valuenow", "1");
+  await page.getByRole("checkbox", { name: "Cogwork Librarian" }).check();
+
+  // The passed pack lacks one card, so choose among several of each kind.
+  // Found by accessible name: a card shows its name as text only until its art loads.
+  const offered = async (names: string[]) => {
+    const counts = await Promise.all(names.map((name) => packCard(page, name).count()));
+    return names.filter((_, index) => counts[index] > 0);
+  };
+  const [first, second] = await offered(["Shock", "Murder", "Naturalize"]);
+  const [compared] = await offered(["Craw Wurm", "Serra Angel"]);
+  // The pointer parked off the pack leaves the selection itself as the candidate.
+  const leavePack = () => page.mouse.move(5, 5);
+
+  await packCard(page, first).click();
+  await leavePack();
+  await expect(spellDelta).toHaveText("+1");
+  await expect(creatureDelta).toHaveCount(0);
+  await expect(fourDrops).not.toHaveAttribute("data-mana-curve-preview-delta");
+
+  await packCard(page, second).click();
+  await leavePack();
+  await expect(spellDelta).toHaveText("+2");
+  await expect(creatureDelta).toHaveText("-1");
+  await expect(fourDrops).toHaveAttribute("data-mana-curve-preview-delta", "-1");
+
+  await packCard(page, compared).hover();
+  await expect(creatureDelta).toHaveText("+1");
+  await expect(spellDelta).toHaveCount(0);
+  await expect(fourDrops).not.toHaveAttribute("data-mana-curve-preview-delta");
+
+  await leavePack();
+  await expect(creatureDelta).toHaveText("-1");
+  const projected = await readout();
+
+  // Dragging the complete selection commits it through the draft engine.
+  const from = await centerOf(packCard(page, second));
+  const to = await centerOf(page.locator('[data-workspace-composition="pool-first"] > [data-zone="sideboard"] [data-board-column] [data-card-area]').first());
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  // The draft-effect strip lowers the Pool, so the column's center can lie below the screen.
+  await page.mouse.move(to.x, Math.min(to.y, 880), { steps: 8 });
+  await page.mouse.up();
+  await expect(page.locator("[data-pack-toolbar]")).toContainText("Pack 1 Pick 3");
+  await leavePack();
+  await expect(summary.locator("[data-picks-type-delta], [data-mana-curve-preview-delta]")).toHaveCount(0);
+  await expect(fourDrops).toHaveAttribute("aria-valuenow", "0");
+  expect(await readout()).toEqual(projected);
+  expect(projected.types).toEqual([0, 2, 0]);
+});
+
 /** The arrow key that points from one zone to the other as they are laid out on screen. */
 async function arrowToward(from: Locator, to: Locator): Promise<string> {
   const [a, b] = [await from.boundingBox(), await to.boundingBox()];
@@ -246,6 +342,7 @@ test.describe("tablet drafting", () => {
         await expect(page.locator("[data-pack-toolbar]")).toContainText(`Pick ${count + 1}`);
       };
 
+      await expect(page.locator("[data-draft-picks-summary]")).toBeVisible();
       await pick(packCard(page, "Serra Angel"), 1);
       await expect(inspect(pool)).toHaveAccessibleName("Inspect Serra Angel");
       await expect(inspect(pool)).toBeInViewport();

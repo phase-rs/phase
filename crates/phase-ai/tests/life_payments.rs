@@ -306,18 +306,24 @@ fn assert_no_losing_amount(state: &GameState, life: u32) {
         verdicts.keys().any(|&x| x >= life),
         "reach guard: the engine must issue a losing X, got {verdicts:?}"
     );
+    assert_pays_at_most(state, life - 1);
+}
+
+/// Every issued X above `most` is rejected and never chosen, and no other is rejected.
+fn assert_pays_at_most(state: &GameState, most: u32) {
+    let verdicts = x_verdicts(state);
     for (&x, delta) in &verdicts {
-        assert_eq!(delta.is_none(), x >= life, "X={x} in {verdicts:?}");
+        assert_eq!(delta.is_none(), x > most, "X={x} in {verdicts:?}");
     }
     for difficulty in LEVELS {
         let scored = scored_x(state, difficulty);
         assert!(
-            !scored.is_empty() && scored.keys().all(|&x| x < life),
-            "{difficulty:?} must score only surviving amounts, got {scored:?}"
+            !scored.is_empty() && scored.keys().all(|&x| x <= most),
+            "{difficulty:?} must score only amounts up to {most}, got {scored:?}"
         );
         for seed in SEEDS {
             let x = chosen_x(state, difficulty, seed);
-            assert!(x < life, "{difficulty:?} seed {seed} paid {x} of {life}");
+            assert!(x <= most, "{difficulty:?} seed {seed} paid {x}, not {most}");
         }
     }
 }
@@ -339,7 +345,7 @@ fn assert_searched(state: &GameState, amounts: &[u32]) {
 fn fire_covenant_pays_for_the_creature_it_kills() {
     let state = fire_covenant(20, &[Victim::GrizzlyBears]);
     assert_eq!(ranked(&x_verdicts(&state))[0], 2);
-    assert_no_losing_amount(&state, 20);
+    assert_pays_at_most(&state, 2);
     assert_searched(&state, &[2]);
 }
 
@@ -371,12 +377,12 @@ fn fire_covenant_ignores_a_creature_damage_cannot_kill() {
     assert!(verdicts[&1] < verdicts[&2] && verdicts[&3] < verdicts[&2]);
 }
 
-/// At 2 life the only useful X is fatal, so the AI pays nothing. The pool still has an answer.
+/// At 2 life the X that kills the 2/2 is fatal and X=1 kills nothing, so the AI pays nothing.
+/// The pool still has an answer.
 #[test]
 fn fire_covenant_at_two_life_pays_nothing() {
     let state = fire_covenant(2, &[Victim::GrizzlyBears]);
-    assert_eq!(ranked(&x_verdicts(&state))[0], 0);
-    assert_no_losing_amount(&state, 2);
+    assert_pays_at_most(&state, 0);
 }
 
 #[test]

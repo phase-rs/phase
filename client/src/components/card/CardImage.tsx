@@ -7,6 +7,7 @@ import type { CardPrinting, FaceDownCause, PrintedRef, TokenImageRef } from "../
 import { faceDownMarkerName, faceDownMarkerRef } from "./faceDownMarker.ts";
 import { getBevelBorderStyle } from "./cardFrame.ts";
 import { getCardImageSrcSetProps } from "./cardImageSrcSet.ts";
+import { useTileFace, type TileFace } from "./useTileFace.ts";
 import { CardArtFallback } from "./CardArtFallback.tsx";
 import { CardBackFallback } from "./CardBackFallback.tsx";
 import { UnimplementedMechanicsBadge } from "./UnimplementedMechanicsBadge.tsx";
@@ -58,6 +59,8 @@ interface CardImageProps {
    * to load. If omitted, the component looks it up via the engine card database.
    */
   oracleText?: string;
+  /** Set by a board tile: the card then marks the face it has painted. */
+  tileFace?: TileFace;
   /** A battlefield permanent: a name tile (or its card back) stays under the art until the art has painted. */
   battlefieldTile?: boolean;
 }
@@ -95,6 +98,7 @@ export function CardImage({
   foilObjectId,
   foilTilt,
   oracleText,
+  tileFace: board,
   battlefieldTile = false,
 }: CardImageProps) {
   const { t } = useTranslation("game");
@@ -124,6 +128,15 @@ export function CardImage({
   );
   const resolvedOracleText = oracleText ?? fallbackData?.oracle_text ?? undefined;
 
+  const responsive = getCardImageSrcSetProps(src, rungs);
+  const tileFace = useTileFace(
+    board,
+    src,
+    responsive?.srcSet,
+    faceDown ? !(faceDownMarker && src) : !src && !isLoading,
+    advanceFailedSource,
+  );
+
   const tappedStyle = tapped ? "rotate-[90deg] origin-center" : "";
   const baseClasses = `w-[var(--card-w)] h-[var(--card-h)] rounded-lg transition-transform duration-200 ${tappedStyle} ${className}`;
 
@@ -152,7 +165,7 @@ export function CardImage({
   const artSrc = faceDown && !faceDownMarker ? null : src;
 
   return (
-    <div className="relative inline-block w-fit select-none">
+    <div className="relative inline-block w-fit select-none" data-painted-face={tileFace.painted}>
       {battlefieldTile && artSrc && (
         <div aria-hidden="true" className="absolute inset-0">
           {faceDown
@@ -183,12 +196,13 @@ export function CardImage({
           foilObjectId={foilObjectId}
           foilTilt={foilTilt}
           src={src}
-          {...getCardImageSrcSetProps(src, rungs)}
+          {...responsive}
           alt={renderedAlt}
           draggable={false}
+          onLoad={tileFace.onLoad}
           onError={() => advanceFailedSource?.(src)}
           className={`${baseClasses} shadow-lg object-cover ${battlefieldTile ? "relative" : ""}`}
-          style={borderStyle ?? { border: "1px solid #4b5563" }}
+          style={tileFace.hidePicture ? { ...tileStyle, opacity: 0 } : tileStyle}
         />
       )}
       {/* Card backs and markers have no name, and the text tile labels its own heading. */}

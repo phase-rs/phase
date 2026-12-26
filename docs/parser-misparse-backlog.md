@@ -3,8 +3,8 @@
 Consolidated from 50 per-batch clustering passes over the whole card database. Synonymous per-batch clusters were merged into canonical root causes, their card lists unioned and deduped, and ranked by total card appearances (largest first).
 
 - **Canonical root causes:** 29 (numbered 1–31; 22 and 29 have no entries)
-- **Distinct cards implicated:** 4249
-- **Total card appearances across root causes:** 4279 (a card may appear under more than one root cause when it exhibits multiple distinct misparses)
+- **Distinct cards implicated:** 4245
+- **Total card appearances across root causes:** 4275 (a card may appear under more than one root cause when it exhibits multiple distinct misparses)
 
 > **Staleness warning.** This list is pruned one card at a time and has not been
 > regenerated from current parser state. A measurement at `bd1f78ed0` (#8907)
@@ -41,7 +41,7 @@ The owner/phasing repairs in PR #10635 retain distinct binding authorities:
 - A target filter containing only properties is still constrained. Forge of Heroes retains both commander designation and entry-this-turn restrictions.
 - An untargeted Aura-host instruction remains a resolution-time attachment operand. Watery Grasp can shuffle its enchanted creature into that creature's owner's library after the host gains shroud; the activation does not announce the host as a target.
 
-The full-Oracle controls establish these clauses, not complete support for every ability on those cards. Etrata's conditional game-loss clause remains a separate parser gap under [#10728](https://github.com/phase-rs/phase/issues/10728); Forge of Heroes' conditional dual-counter tail remains unsupported under [#8112](https://github.com/phase-rs/phase/issues/8112). Fblthp, Impossibly Lost is a gendered source-reference parsing control, not a claim that its trigger condition is supported.
+The full-Oracle controls establish these clauses, not complete support for every ability on those cards. Forge of Heroes' conditional dual-counter tail remains unsupported under [#8112](https://github.com/phase-rs/phase/issues/8112). Fblthp, Impossibly Lost is a gendered source-reference parsing control, not a claim that its trigger condition is supported.
 
 Mistcaller/Hallowed Moonlight entry-copy regressions additionally pin the selected copy across
 replacement-ordering pauses: Superior Spider-Man retains its selected graveyard card for the
@@ -71,8 +71,8 @@ per-player target announcement.
 
 | # | Root cause | # cards | Fix hint (where it likely lives) |
 |---|------------|--------:|----------------------------------|
-| 1 | Relative-clause / filter restriction on target dropped | 667 | oracle_target.rs / game/filter.rs — extend TargetFilter property extraction for trailing relative clauses |
-| 2 | Dropped intervening-if / gating condition (condition: null) | 548 | oracle_nom/condition.rs parse_inner_condition — trigger/static parsers must delegate condition extraction here |
+| 1 | Relative-clause / filter restriction on target dropped | 666 | oracle_target.rs / game/filter.rs — extend TargetFilter property extraction for trailing relative clauses |
+| 2 | Dropped intervening-if / gating condition (condition: null) | 546 | oracle_nom/condition.rs parse_inner_condition — trigger/static parsers must delegate condition extraction here |
 | 3 | Anaphor bound to wrong referent | 372 | oracle_quantity.rs context-ref resolution + game/ability_utils.rs forward_result wiring |
 | 4 | Conjoined / chained second effect clause dropped | 353 | oracle.rs effect-chain composition — split on 'and'/'then'/sentence boundaries and build sub_ability chain |
 | 5 | Dropped 'for each' / dynamic count collapsed to Fixed | 307 | oracle_quantity.rs parse_for_each_clause / parse_quantity_ref — thread ForEach/ObjectCount into the effect count field |
@@ -86,9 +86,9 @@ per-player target announcement.
 | 13 | State/game-state condition → StaticCondition::Unrecognized | 122 | oracle_nom/condition.rs parse_inner_condition — add typed variant for the predicate class |
 | 14 | Granted/quoted ability or continuous modification dropped | 86 | oracle_static.rs continuous-modification extraction — emit all conjuncts incl. GrantAbility/GrantKeyword |
 | 15 | Multi-target / 'up to N' optionality or count dropped | 73 | parser/oracle_effect/lower.rs `apply_optional_target_fixup` + `imperative.rs` Attach host capture — preserve MultiTargetSpec / optional_targeting; lift the detector exclusions (Transform, Any-target, Token, Counter, MoveCounters, BecomeCopy, CopySpell) as each resolver grows a declined-target no-op |
-| 16 | Keyword payload / multiplicity / mis-tokenization | 76 | game/keywords.rs + oracle keyword parsing — use typed discriminants and guard ability-word labels |
+| 16 | Keyword payload / multiplicity / mis-tokenization | 75 | game/keywords.rs + oracle keyword parsing — use typed discriminants and guard ability-word labels |
 | 17 | Copy 'except' / additional-modification clause dropped | 77 | oracle parser copy handling — populate BecomeCopy/CopyTokenOf additional_modifications from the except-list (CR 707.2) |
-| 18 | Subtype / type-change modification malformed or dropped | 72 | oracle_util.rs SUBTYPES + parse_enchanted_is_type — register subtypes and emit full type-change set |
+| 18 | Subtype / type-change modification malformed or dropped | 71 | oracle_util.rs SUBTYPES + parse_enchanted_is_type — register subtypes and emit full type-change set |
 | 20 | Damage subject/recipient set incomplete | 65 | Effect::DealDamage handling — capture all damage subjects/recipients per CR 120 |
 | 19 | Perpetual (Alchemy) duration mis-mapped to UntilEndOfTurn | 55 | oracle_nom/duration.rs — add Perpetual duration combinator branch |
 | 21 | Token entry flags / keyword / attachment clause dropped | 48 | oracle parser token-description handling — preserve attacking/tapped flags, keyword grants, attach target |
@@ -105,7 +105,7 @@ per-player target announcement.
 
 ## Full card lists per root cause
 
-### 1. Relative-clause / filter restriction on target dropped  (667 cards)
+### 1. Relative-clause / filter restriction on target dropped  (666 cards)
 
 **Signature.** TargetFilter/affected emitted with empty or missing properties; a trailing restrictive clause (type, subtype, color, mana value, zone, combat/temporal/control predicate, exclusion) is silently dropped, over-broadening the filter.
 
@@ -140,7 +140,6 @@ per-player target announcement.
 - Angel of Unity
 - Animus of Night's Reach
 - Apocalypse Chime
-- Appetite for Brains
 - Arashin Sunshield
 - Arc Spitter
 - Arcade Gannon
@@ -395,7 +394,6 @@ per-player target announcement.
 - Incriminate
 - Incubation Triformer
 - Indentured Oaf
-- Infectious Curse
 - Infernal Tutor
 - Infinite Authority
 - Inflame
@@ -490,7 +488,6 @@ per-player target announcement.
 - Mistform Mutant
 - Mistmoon Griffin
 - Mizzium Mortars
-- Monastery Siege
 - Mongrel Pack
 - Murasa Sproutling
 - Narset, Enlightened Master
@@ -779,7 +776,7 @@ per-player target announcement.
 
 </details>
 
-### 2. Dropped intervening-if / gating condition (condition: null)  (548 cards)
+### 2. Dropped intervening-if / gating condition (condition: null)  (546 cards)
 
 **Signature.** Trigger/static/replacement/spell condition left null though Oracle has an 'if/while/as long as/unless' game-state gate; the effect resolves unconditionally (CR 603.4 / 608.2c).
 
@@ -884,7 +881,6 @@ per-player target announcement.
 - Cryptolith Fragment
 - Curator's Ward
 - Curse of Shaken Faith
-- Cursed Scroll
 - Daredevil, Man Without Fear
 - Dawn Evangel
 - Dead Ringers
@@ -905,7 +901,6 @@ per-player target announcement.
 - Dimir Strandcatcher
 - Dire Tactics
 - District Mascot
-- Diviner's Lockbox
 - Domri, Chaos Bringer
 - Doom Foretold
 - Dose of Dawnglow
@@ -930,7 +925,6 @@ per-player target announcement.
 - Equinox
 - Errand-Rider of Gondor
 - Ethrimik, Imagined Fiend
-- Etrata, the Silencer
 - Ever-Watching Threshold
 - Exert Influence
 - Exile into Darkness
@@ -953,7 +947,6 @@ per-player target announcement.
 - Firkraag, Cunning Instigator
 - Firmament Sage
 - First Response
-- Flood of Tears
 - Flutterfox
 - Forceful Cultivator
 - Foriysian Totem
@@ -1086,7 +1079,6 @@ per-player target announcement.
 - Mad Dog
 - Maddening Hex
 - Magmatic Scorchwing
-- Magus of the Scroll
 - Malamet Battle Glyph
 - Malicious Invader
 - Manor Gargoyle
@@ -1104,7 +1096,6 @@ per-player target announcement.
 - Mighty Servant of Leuk-o
 - Mindstorm Crown
 - Minion of the Mighty
-- Mise
 - Mogg Salvage
 - Monk Class
 - Moria Scavenger
@@ -1395,8 +1386,6 @@ per-player target announcement.
 - Burn Away
 - Call of the Death-Dweller
 - Celeborn the Wise
-- Cemetery Gatekeeper
-- Cemetery Protector
 - Chandra's Firemaw
 - Chandra's Incinerator
 - Chaos Warp
@@ -1494,7 +1483,6 @@ per-player target announcement.
 - Haakon, Stromgald Scourge Avatar
 - Hall of Mirrors
 - Harnessed Lightning
-- Heartless Hidetsugu
 - Heat Wave
 - Heavy Mattock
 - Heliod's Punishment
@@ -1527,7 +1515,6 @@ per-player target announcement.
 - Kitesail Skirmisher
 - Kitsune Bonesetter
 - Knight of Grace
-- Know Naught but Fire
 - Kor Scythemaster
 - Krovikan Plague
 - Kroxa, Titan of Death's Hunger
@@ -1590,7 +1577,6 @@ per-player target announcement.
 - Pact Weapon
 - Panther Habit
 - Pay Tribute to Me
-- Petra Sphinx
 - Petty Larceny
 - Phila, Unsealed
 - Pinchy McStingbutt
@@ -1681,7 +1667,6 @@ per-player target announcement.
 - The Dogronmaster
 - The Hive
 - Thelonite Druid
-- Thryx, the Sudden Storm
 - Toluz, Clever Conductor
 - Tomik, Wielder of Law
 - Tourach's Canticle
@@ -1774,7 +1759,6 @@ per-player target announcement.
 - Covenant of Minds
 - Crosis, the Purger
 - Cry of the Carnarium
-- Cunning Nightbonder
 - Cuombajj Witches
 - Dakkon Blackblade Avatar
 - Dark Salvation
@@ -2655,7 +2639,6 @@ per-player target announcement.
 - Archmage's Newt
 - Archnemesis
 - Argivian Welcome
-- Armored Skyhunter
 - Arthur, Marigold Knight
 - Ashiok's Forerunner
 - Biotransference
@@ -2821,7 +2804,6 @@ per-player target announcement.
 - Ultron the Annihilator
 - Ultron's Auxiliary
 - Vampire Charmseeker
-- Vault 101: Birthday Party
 - Vaultborn Tyrant
 - Verdant Mastery
 - Verdant Rejuvenation
@@ -3495,7 +3477,6 @@ Crackling Emergence and Harmonious Emergence still need the destruction replacem
 - Mirri
 - Mirror Strike
 - Mirrormind Crown
-- Moonmist
 - Mount Keralia
 - Mourner's Shield
 - Mtenda Lion
@@ -3903,7 +3884,6 @@ Crackling Emergence and Harmonious Emergence still need the destruction replacem
 - Idris, Soul of the TARDIS
 - Kindle the Inner Flame
 - Kinzu of the Bleak Coven
-- Lizard, Connors's Curse
 - Mercenary Informer
 - Mirage Phalanx
 - Mirran Safehouse
@@ -4050,7 +4030,7 @@ are outside the detector's class.
 
 </details>
 
-### 16. Keyword payload / multiplicity / mis-tokenization  (76 cards)
+### 16. Keyword payload / multiplicity / mis-tokenization  (75 cards)
 
 **Signature.** A keyword cost or discriminant is wrong (ward life cost as {0}, devour type hardcoded, multi-kicker merged, protection color stored on CardType axis), a keyword is deduped, or a flavor ability-word label is read as a keyword.
 
@@ -4080,7 +4060,6 @@ are outside the detector's class.
 - Cactus Preserve
 - Caprichrome
 - Cartel Aristocrat
-- Cat Collector
 - Celestial Gatekeeper
 - Center Soul
 - Chariot of the Sun
@@ -4225,7 +4204,7 @@ are outside the detector's class.
 
 </details>
 
-### 18. Subtype / type-change modification malformed or dropped  (72 cards)
+### 18. Subtype / type-change modification malformed or dropped  (71 cards)
 
 **Signature.** A subtype is missing from SUBTYPES (silently discarded), singularized wrongly, a state/type word is mis-encoded as a Subtype, or a 'becomes/is a [color][type]' modification drops the color/subtype/P-T piece.
 
@@ -4291,7 +4270,6 @@ are outside the detector's class.
 - There and Back Again
 - Timeless Dragon
 - Timeless Witness
-- Transgress the Mind
 - Tsabo Tavoc
 - Turtles Forever
 - Unwavering Initiate
