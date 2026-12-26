@@ -205,7 +205,7 @@ describe("visual-pack animation consumers", () => {
     render(<AnimationOverlay containerRef={containerRef} />);
 
     expect(screen.getByTestId("meld-forge-animation")).toBeInTheDocument();
-    expect([...useAnimationStore.getState().veiledObjectIds].sort()).toEqual([gisela.id, bruna.id]);
+    expect([...useAnimationStore.getState().flightVeiledObjectIds].sort()).toEqual([gisela.id, bruna.id]);
     const requested = vi.mocked(useCardImage).mock.calls.map(([, options]) => options?.oracleId);
     expect(requested).toEqual(
       expect.arrayContaining(["gisela-oracle", "bruna-oracle", "brisela-oracle"]),

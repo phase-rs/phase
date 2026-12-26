@@ -284,7 +284,7 @@ fn static_condition_to_restriction_condition(
         // "it's not your turn".
         StaticCondition::DuringYourTurn => Some(ParsedCondition::IsYourTurn),
         // CR 102.3 + CR 805.4a: keep the opponent relation distinct from
-        // `Not(IsYourTurn)`, which would incorrectly include a teammate's turn.
+        // `Not(IsYourTurn)`, which also holds on a turn with no active player (CR 800.4j).
         StaticCondition::DuringOpponentsTurn => Some(ParsedCondition::IsOpponentsTurn),
         // CR 903.3 / CR 903.3d: both commander-control phrasings mirror directly onto
         // the `ParsedCondition` variant carrying the same `CommanderOwnership` axis.

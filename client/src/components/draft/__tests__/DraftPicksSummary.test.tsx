@@ -49,6 +49,7 @@ function answer(
     statistics: {
       lands: 0, spells: creatures + spells, basic_lands: 0, curve, mean_mana_value: 0, type_rows: [],
       color_pips: [0, 0, 0, 0, 0],
+      color_sources: [0, 0, 0, 0, 0],
       color_counts: { ...NO_COLORS },
       ...extra,
     },

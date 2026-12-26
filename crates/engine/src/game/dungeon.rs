@@ -1303,10 +1303,15 @@ fn creature_token(
 /// Undercity room 8 (Throne of the Dead Three): reveal 10, put a creature from
 /// among them onto the battlefield with three +1/+1 counters, grant hexproof
 /// until your next turn, then shuffle.
+///
+/// The parser covers the whole room. The counters ride
+/// `Effect::Dig.enter_with_counters`, so no counter sub-ability is added.
+/// CR 400.7j + CR 608.2c: "It" is the creature this effect just put onto the
+/// battlefield, so the hexproof grant binds to `ParentTarget`.
 fn throne_of_dead_three(source_id: ObjectId, controller: PlayerId) -> ResolvedAbility {
     const ORACLE: &str = "Reveal the top ten cards of your library. Put a creature card from among them onto the battlefield with three +1/+1 counters on it. It gains hexproof until your next turn. Then shuffle.";
     let def = parse_effect_chain(ORACLE, AbilityKind::Spell);
-    patch_throne_parsed_chain(build_resolved_from_def(&def, source_id, controller))
+    build_resolved_from_def(&def, source_id, controller)
 }
 
 /// CR 309.4c: Dungeon of the Mad Mage room 8 (Mad Wizard's Lair) — draw three,
@@ -1354,16 +1359,6 @@ fn mad_wizards_lair(source_id: ObjectId, controller: PlayerId) -> ResolvedAbilit
     draw
 }
 
-/// The oracle parser covers reveal / counters / hexproof / shuffle: the
-/// dig-from-among form lifts "with N +1/+1 counters on it" onto
-/// `Effect::Dig.enter_with_counters`. Only retarget the hexproof grant at the
-/// dug creature (CR 608.2c) — no counter sub-ability is injected (one lived
-/// here before the Dig carried entry counters, and would now double-apply).
-fn patch_throne_parsed_chain(mut root: ResolvedAbility) -> ResolvedAbility {
-    retarget_hexproof_to_parent(&mut root);
-    root
-}
-
 #[cfg(test)]
 fn resolved_chain_contains(
     ability: &ResolvedAbility,
@@ -1376,22 +1371,6 @@ fn resolved_chain_contains(
         .sub_ability
         .as_ref()
         .is_some_and(|sub| resolved_chain_contains(sub, pred))
-}
-
-fn retarget_hexproof_to_parent(ability: &mut ResolvedAbility) {
-    if let Effect::GenericEffect {
-        static_abilities, ..
-    } = &mut ability.effect
-    {
-        for st in static_abilities.iter_mut() {
-            if matches!(st.affected, Some(TargetFilter::SelfRef)) {
-                st.affected = Some(TargetFilter::ParentTarget);
-            }
-        }
-    }
-    if let Some(sub) = ability.sub_ability.as_mut() {
-        retarget_hexproof_to_parent(sub);
-    }
 }
 
 /// CR 309.4c + CR 115.10 + CR 115.10a: Baldur's Gate Wilderness room 14

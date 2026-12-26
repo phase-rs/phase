@@ -116,6 +116,8 @@ pub(super) fn finish_resolving_stack_entry(
     // CR 706.4 + CR 608.2c: the die results end with the resolution that rolled
     // them, including one that paused for a replacement or copy choice.
     state.die_results_this_resolution.clear();
+    // CR 201.4 + CR 608.2c: so does the chosen card name.
+    state.named_card_name_this_resolution = None;
     // CR 705.2 + CR 608.2c: so do the coin-flip results.
     state.coin_flips_this_resolution.clear();
     // CR 701.20a + CR 608.2n: a reveal-caused triggered ability keeps its card
@@ -2933,6 +2935,9 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
     // CR 706.4 + CR 608.2c: the individual die results a roll instruction
     // published are this resolution's; no other stack object may read them.
     state.die_results_this_resolution.clear();
+    // CR 201.4 + CR 608.2b: this object's target recheck must not read a name
+    // chosen outside its own resolution.
+    state.named_card_name_this_resolution = None;
     // CR 705.2 + CR 608.2c: likewise the coin-flip results.
     state.coin_flips_this_resolution.clear();
 
@@ -11293,12 +11298,14 @@ mod tests {
         };
         for (idx, trigger_event) in [
             GameEvent::LifeChanged {
+                position: Default::default(),
                 player_id: PlayerId(0),
                 amount: 1,
                 new_total: crate::types::events::LifeTotalReading::default(),
                 damage_source: Default::default(),
             },
             GameEvent::LifeChanged {
+                position: Default::default(),
                 player_id: PlayerId(1),
                 amount: 1,
                 new_total: crate::types::events::LifeTotalReading::default(),
@@ -12781,6 +12788,7 @@ mod tests {
 
         fn life_event(player_id: PlayerId, amount: i32) -> GameEvent {
             GameEvent::LifeChanged {
+                position: Default::default(),
                 player_id,
                 amount,
                 new_total: crate::types::events::LifeTotalReading::default(),
@@ -13498,6 +13506,7 @@ mod tests {
 
         fn reported_life_changed(amount: i32, total: i32) -> GameEvent {
             GameEvent::LifeChanged {
+                position: crate::types::events::LifeChangePosition::Later,
                 player_id: PlayerId(0),
                 amount,
                 new_total: crate::types::events::LifeTotalReading(Some(
@@ -13567,6 +13576,9 @@ mod tests {
             use triggers::TriggerCollectionRequester::{Delayed, Ordinary};
 
             let mut state = setup();
+            // CR 603.2c: all three gains must be Later to test equal occurrences.
+            crate::game::effects::life::apply_life_gain(&mut state, PlayerId(0), 1, &mut vec![])
+                .unwrap();
             let source = add_self_counter_source(&mut state, "Soul Warden");
             for _ in 0..3 {
                 push_fixed_controller_gain_life_trigger(
@@ -13626,6 +13638,9 @@ mod tests {
             use triggers::TriggerCollectionRequester::{Delayed, Ordinary};
 
             let mut state = setup();
+            // CR 603.2c: all three gains must be Later to test equal occurrences.
+            crate::game::effects::life::apply_life_gain(&mut state, PlayerId(0), 1, &mut vec![])
+                .unwrap();
             let source = add_self_counter_source(&mut state, "Soul Warden");
             for _ in 0..3 {
                 push_fixed_controller_gain_life_trigger(
