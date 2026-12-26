@@ -8,7 +8,10 @@
 
 use engine::ai_support::CandidateAction;
 use engine::game::mana_payment::{land_subtype_to_mana_type, outer_cost_color_demand, ColorDemand};
-use engine::game::mana_sources::{mana_color_to_type, mana_options_from_production};
+use engine::game::mana_sources::{
+    mana_color_to_type, mana_options_from_production, static_production_colors,
+    StaticProductionColors,
+};
 use engine::types::ability::{
     AbilityDefinition, AbilityKind, CostCategory, Effect, ManaProduction,
 };
@@ -46,54 +49,17 @@ pub fn land_produced_color_types(
 }
 
 /// Union the colors of a single `ManaProduction` into `colors` (deduplicated,
-/// colorless excluded). Exhaustive over every `ManaProduction` variant: the
-/// statically-known producers (Fixed/Mixed/AnyOneColor/AnyCombination, and the
-/// filter-land `ChoiceAmongCombinations`) contribute their colors; the dynamic
-/// producers (chosen/commander-identity/the "could produce" class of either
-/// measure, etc.) and pure Colorless contribute nothing, since their colors
-/// aren't known from the card alone.
-pub(crate) fn collect_mana_production_colors(
-    colors: &mut Vec<ManaType>,
-    produced: &ManaProduction,
-) {
-    match produced {
-        ManaProduction::Fixed {
-            colors: produced, ..
-        }
-        | ManaProduction::Mixed {
-            colors: produced, ..
-        }
-        | ManaProduction::AnyOneColor {
-            color_options: produced,
-            ..
-        }
-        | ManaProduction::AnyCombination {
-            color_options: produced,
-            ..
-        } => {
-            for color in produced {
+/// colorless excluded), as the engine reads them from the card alone. This
+/// caller counts only colors the card itself fixes: a chosen color and every
+/// state-dependent one contribute nothing.
+fn collect_mana_production_colors(colors: &mut Vec<ManaType>, produced: &ManaProduction) {
+    match static_production_colors(produced) {
+        StaticProductionColors::Concrete(produced) => {
+            for color in &produced {
                 push_color(colors, mana_color_to_type(color));
             }
         }
-        ManaProduction::ChoiceAmongCombinations { options } => {
-            for option in options {
-                for color in option {
-                    push_color(colors, mana_color_to_type(color));
-                }
-            }
-        }
-        ManaProduction::Colorless { .. }
-        | ManaProduction::ChosenColor { .. }
-        | ManaProduction::NotedType { .. }
-        | ManaProduction::AnyProduceableBy { .. }
-        | ManaProduction::ChoiceAmongExiledColors { .. }
-        | ManaProduction::AnyInCommandersColorIdentity { .. }
-        | ManaProduction::DistinctColorsAmongPermanents { .. }
-        | ManaProduction::AnyOneColorAmongPermanents { .. }
-        // CR 202.2c: Omnath, Locus of All — colors come from a target object
-        // resolved at trigger time, not known from the card alone.
-        | ManaProduction::AnyCombinationOfObjectColors { .. }
-        | ManaProduction::TriggerEventManaType => {}
+        StaticProductionColors::Chosen | StaticProductionColors::StateDependent => {}
     }
 }
 
@@ -199,5 +165,31 @@ fn sibling_native_tap_pays_demand(
             mana_type,
         } if *sibling_id == object_id => color_is_demanded(demand, *mana_type),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine::database::CardDatabase;
+
+    /// Fixing-land evaluation counts the colors a card itself fixes on each
+    /// ability's root effect. `draft_core::workspace` reads the same cards for
+    /// the deck builder's Sources column, where a chosen color counts for all
+    /// five colors and River of Tears' "add {B} instead" counts too.
+    #[test]
+    fn fixing_evaluation_counts_only_colors_the_card_fixes() {
+        let db = CardDatabase::from_integration_fixture_typing_faces_on_read()
+            .expect("integration fixture loads");
+        let colors = |name: &str| {
+            let face = db.get_face_by_name(name).expect("fixture card");
+            land_produced_color_types(&face.card_type.subtypes, &face.abilities)
+        };
+        assert_eq!(colors("Forest"), [ManaType::Green]);
+        assert_eq!(colors("Mana Confluence").len(), 5);
+        assert_eq!(colors("River of Tears"), [ManaType::Blue]);
+        assert_eq!(colors("Thriving Grove"), []);
+        assert_eq!(colors("Reflecting Pool"), []);
+        assert_eq!(colors("Command Tower"), []);
     }
 }

@@ -635,7 +635,7 @@ fn arm_combat(runner: &mut GameRunner, active: PlayerId) -> Vec<ObjectId> {
     state.phase = Phase::DeclareAttackers;
     state.layers_dirty.mark_full();
     evaluate_layers(state);
-    state.waiting_for = build_declare_attackers_waiting_for(state);
+    state.waiting_for = build_declare_attackers_waiting_for(state, state.active_player);
     match &state.waiting_for {
         WaitingFor::DeclareAttackers {
             player,
