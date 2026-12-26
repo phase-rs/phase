@@ -5,6 +5,7 @@ import { type Mesh, type Object3D, type Points, type Scene, type ShaderMaterial,
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameObject } from "../../../../adapter/types.ts";
+import { audioManager } from "../../../../audio/AudioManager.ts";
 import { useCardBackImage, useCardImage } from "../../../../hooks/useCardImage.ts";
 import { useGameSleeveImage } from "../../../../services/gameSleeves";
 import { CARD_BACK_URL } from "../../../../services/scryfall.ts";
@@ -13,7 +14,7 @@ import { DAMAGE_CAUSE_IMPACT_MS } from "../../../../animation/types.ts";
 import { resetDrawApproachEstimate } from "../../../../animation/drawApproach.ts";
 import {
   BOARD_CAST_MS, BOARD_LAND_MS, BOARD_LAND_PRESS_MS,
-  BOARD_LAND_PRESS_SCALE_X, BOARD_LAND_PRESS_SCALE_Y, type BoardFlightTiming,
+  type BoardFlightTiming,
 } from "../../../../animation/boardMotion.ts";
 import { GROW_READY_MAX_MS } from "../../../../animation/growMotion.ts";
 import { cancelPresentationTails, discardPresentationTail, presentationCancelEpoch } from "../../../../animation/presentationTail.ts";
@@ -1892,11 +1893,11 @@ describe("CardVfxLayer landing dust", () => {
 
   function seedTable(
     objectId: number,
-    { manaValue, controller = 0, players = [0, 1] as number[], isToken = false }:
-      { manaValue: number; controller?: number; players?: number[]; isToken?: boolean },
+    { manaValue, controller = 0, players = [0, 1] as number[], isToken = false, isCardCopy = false }:
+      { manaValue: number; controller?: number; players?: number[]; isToken?: boolean; isCardCopy?: boolean },
   ) {
     const object = gameObjectFactory.withId(objectId).controlledBy(controller)
-      .params(isToken ? { is_token: true } : {})
+      .params(isToken ? { is_token: true, display_source: isCardCopy ? "Card" : "Token" } : {})
       .build();
     act(() => {
       useGameStore.setState({
@@ -1913,23 +1914,28 @@ describe("CardVfxLayer landing dust", () => {
   /** Presents a committed board landing and waits for its first drawn frame (elapsed 0). */
   async function boardLanding(
     present: Present,
-    { id = X, name, manaValue, controller = 0, players = [0, 1] as number[], destination, grow = true }:
-      { id?: number; name: string; manaValue: number; controller?: number; players?: number[]; destination?: CardPose; grow?: boolean },
+    { id = X, name, manaValue, controller = 0, players = [0, 1] as number[], destination, grow = true,
+      route = RESOLVE, hiddenHand = false, isToken = false, isCardCopy = false, noImage = false }:
+      { id?: number; name: string; manaValue: number; controller?: number; players?: number[]; destination?: CardPose;
+        grow?: boolean; route?: CardFlightRoute; hiddenHand?: boolean; isToken?: boolean; isCardCopy?: boolean; noImage?: boolean },
   ) {
     if (grow) stubGrowPicture("grow");
-    seedTable(id, { manaValue, controller, players });
+    seedTable(id, { manaValue, controller, players, isToken, isCardCopy });
+    const picture = noImage ? null : face(id, name, isToken && !isCardCopy);
     const { flight, controller: abort, complete, to } = committedBoard(
-      spec(id, RESOLVE, { startFace: face(id, name), endFace: face(id, name) }, 0),
+      spec(id, route, { startFace: hiddenHand ? null : picture, endFace: picture }, 0),
       "resolve-permanent",
       destination,
     );
     commitEngine();
     canvas().getBoundingClientRect = () => new DOMRect(10, 20, 800, 600);
     const classic = present(flight);
-    await frames(2);
-    const loader = faceLoader(name);
-    if (!loader) throw new Error("no face loader");
-    await act(async () => { fireEvent.load(loader); });
+    if (picture) {
+      await frames(2);
+      const loader = faceLoader(name);
+      if (!loader) throw new Error("no face loader");
+      await act(async () => { fireEvent.load(loader); });
+    }
     await frames(1);
     return { abort, classic, complete, to };
   }
@@ -1958,16 +1964,34 @@ describe("CardVfxLayer landing dust", () => {
     expect(canvas().style.visibility).toBe("hidden");
   });
 
-  it.each(["full_card", "art_crop"] as const)(
-    "uses the ordinary WebGL arc, press and release dust for %s when Grow declines",
-    async (display) => {
+  it.each([
+    { label: "full-card display", display: "full_card" },
+    { label: "an art-crop picture that misses the deadline", wait: true },
+    { label: "a return from graveyard", from: "Graveyard" },
+    { label: "a return from exile", from: "Exile" },
+    { label: "a token", isToken: true, tokenSound: true },
+    { label: "a token copy with a non-growing picture", isToken: true, isCardCopy: true, tokenSound: true },
+    { label: "a hidden hand with a non-growing arrival face", from: "Hand", hiddenHand: true },
+    { label: "a single card without a picture", noImage: true },
+  ] as const)(
+    "matches main's WebGL landing for $label",
+    async (row) => {
+      const display = "display" in row ? row.display : "art_crop";
       const { battlefieldCardDisplay } = usePreferencesStore.getState();
       usePreferencesStore.setState({ battlefieldCardDisplay: display });
       try {
-        const startTravel = display === "art_crop" ? stubGrowPicture("wait") : undefined;
+        const startTravel = "wait" in row ? stubGrowPicture("wait") : undefined;
+        const from = "from" in row ? row.from : "Stack";
+        const sfx = vi.spyOn(audioManager, "playSfx").mockImplementation(() => {});
+        audioManager.playSfxForStep([{
+          duration: 0,
+          event: "tokenSound" in row
+            ? { type: "TokenCreated", data: { object_id: X, name: "Soldier", source_id: Y } }
+            : { type: "ZoneChanged", data: { object_id: X, from, to: "Battlefield" } },
+        }]);
         const { present } = await readyLayer();
-        const { complete, to } = await boardLanding(present, {
-          name: "Colossal Dreadmaw", manaValue: 6, grow: false,
+        const { complete, classic, to } = await boardLanding(present, {
+          ...row, route: { ...RESOLVE, from }, name: "Colossal Dreadmaw", manaValue: 6, grow: false,
         });
         if (startTravel) {
           for (let i = 0; i <= Math.ceil(GROW_READY_MAX_MS / FRAME_MS) && !startTravel.mock.calls.length; i += 1) {
@@ -1978,7 +2002,7 @@ describe("CardVfxLayer landing dust", () => {
 
         const card = () => last(flightRenders())?.children?.find((child) => child.name === "card-flight");
         const sample = 9;
-        const t = sample * FRAME_MS / BOARD_LAND_MS;
+        const t = sample * FRAME_MS / 280;
         await frames(sample);
         expect(card()?.position[0]).toBeCloseTo(60 + (to.x - 70) * t * t * (3 - 2 * t), 2);
 
@@ -1986,17 +2010,19 @@ describe("CardVfxLayer landing dust", () => {
         expect(noDustSeen()).toBe(true);
         const pressFrame = TOUCHDOWN_FRAME + 3;
         await frames(pressFrame - TOUCHDOWN_FRAME);
-        const press = 1 - Math.abs(2 * (pressFrame * FRAME_MS - BOARD_LAND_MS) / BOARD_LAND_PRESS_MS - 1);
-        expect(card()?.object.scale.x).toBeCloseTo(to.w * (1 + press * (BOARD_LAND_PRESS_SCALE_X - 1)), 4);
-        expect(card()?.object.scale.y).toBeCloseTo(to.h * (1 + press * (BOARD_LAND_PRESS_SCALE_Y - 1)), 4);
+        const press = 1 - Math.abs(2 * (pressFrame * FRAME_MS - 280) / 110 - 1);
+        expect(card()?.object.scale.x).toBeCloseTo(to.w * (1 + press * 0.012), 4);
+        expect(card()?.object.scale.y).toBeCloseTo(to.h * (1 - press * 0.02), 4);
 
-        await frames(RELEASE_FRAME - pressFrame - 1);
+        await frames(Math.ceil(390 / FRAME_MS) - pressFrame - 1);
         expect(noDustSeen()).toBe(true);
         expect(complete).not.toHaveBeenCalled();
         await frames(1);
         expect(complete).toHaveBeenCalledTimes(1);
+        expect(classic).not.toHaveBeenCalled();
         expect(dustSpecks()).toBe(110);
         expect(dustClouds()).toBe(1);
+        expect(sfx.mock.calls).toEqual("tokenSound" in row ? [["TokenCreated", 1]] : []);
       } finally {
         usePreferencesStore.setState({ battlefieldCardDisplay });
       }
@@ -2006,6 +2032,11 @@ describe("CardVfxLayer landing dust", () => {
   it.each([2, 3, 4])("raises one ordinary dust cloud per landing at release for a batch of %i", async (count) => {
     const { present } = await readyLayer();
     const ids = Array.from({ length: count }, (_, index) => X + index);
+    const sfx = vi.spyOn(audioManager, "playSfx").mockImplementation(() => {});
+    audioManager.playSfxForStep(ids.map((id) => ({
+      duration: 0,
+      event: { type: "ZoneChanged", data: { object_id: id, from: "Hand", to: "Battlefield" } },
+    })));
     const name = "Colossal Dreadmaw";
     act(() => {
       useGameStore.setState({
@@ -2042,7 +2073,21 @@ describe("CardVfxLayer landing dust", () => {
     expect(drawnFlights).toHaveLength(count);
     for (const { timing } of landings) expect(timing.startedAtMs).toBe(leaveAtMs);
 
-    await frames(RELEASE_FRAME - 1);
+    const cardsInFlight = () => last(flightRenders())?.children?.filter((child) => child.name === "card-flight" && child.visible) ?? [];
+    const sample = 9;
+    const t = sample * FRAME_MS / 280;
+    await frames(sample);
+    expect(cardsInFlight().map(({ position }) => position[0])).toEqual(
+      landings.map(({ to }) => expect.closeTo(60 + (to.x - 70) * t * t * (3 - 2 * t), 2)),
+    );
+    const pressFrame = TOUCHDOWN_FRAME + 3;
+    await frames(pressFrame - sample);
+    const press = 1 - Math.abs(2 * (pressFrame * FRAME_MS - 280) / 110 - 1);
+    cardsInFlight().forEach(({ object }, index) => {
+      expect(object.scale.x).toBeCloseTo(landings[index]!.to.w * (1 + press * 0.012), 4);
+      expect(object.scale.y).toBeCloseTo(landings[index]!.to.h * (1 - press * 0.02), 4);
+    });
+    await frames(Math.ceil(390 / FRAME_MS) - pressFrame - 1);
     expect(noDustSeen()).toBe(true);
     for (const { complete } of landings) expect(complete).not.toHaveBeenCalled();
 
@@ -2051,6 +2096,7 @@ describe("CardVfxLayer landing dust", () => {
     for (const fallback of fallbacks) expect(fallback).not.toHaveBeenCalled();
     expect(visibleDust(last(calls("render")))).toHaveLength(count);
     expect(dustSpecks()).toBe(count * 110);
+    expect(sfx).not.toHaveBeenCalled();
 
     await frames(1);
     expect(dustClouds()).toBe(count);

@@ -26,7 +26,7 @@ import { createClassicPresenter, nextDeathCloneId } from "../../animation/presen
 import { createCardVfxPresenter } from "../../animation/presenters/cardVfx.ts";
 import { cancelLaterReturnedQuietRemoval, cancelReturnedQuietRemoval, releaseQuietRemovalVeil, veilQuietRemoval } from "../../animation/presenters/quietRemovalVeil.ts";
 import { skipsDrawMotion, subscribeDrawMotion } from "../../animation/cardFlightTiming.ts";
-import { useGrowWarmEnabled, warmGrowPrintings } from "../../animation/growEligibility.ts";
+import { canPrepareGrow, useGrowWarmEnabled, warmGrowPrintings } from "../../animation/growEligibility.ts";
 import type {
   ActiveCastArc,
   CastArc,
@@ -332,7 +332,7 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
             ? { kind: "cancelled-cast-return", complete }
             : "all");
           const launch = () => {
-            if (!settled && growWarmEnabled && arc.mode === "resolve-permanent" && !launchedTiming?.skipGrow
+            if (!settled && growWarmEnabled && canPrepareGrow(arc.mode, launchedTiming)
               && game.gameState?.objects[board.objectId]?.display_visible_to_viewer === true) {
               void warmGrowPrintings(board.objectId);
             }

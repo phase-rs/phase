@@ -225,6 +225,25 @@ it("hands the first grow deadline to Classic on context loss while resting", () 
   expect(fake.paint).not.toHaveBeenCalled();
 });
 
+it("hands Classic the takeoff time and chosen landing on early context loss", () => {
+  const fake = setupGrow("grow");
+  const due = 1000;
+  const timing: BoardFlightTiming = { leaveAtMs: due };
+  const onContextLost = vi.fn(() => ({ ...timing }));
+  const { flight, frame, releases } = flyGrow({ board: { ...boardFor("resolve-permanent"), timing }, onContextLost });
+  frame(due);
+  frame(due + 70);
+  expect(flight.currentState().x).toBeCloseTo(FROM.x + (TO.x - FROM.x) * 0.25 ** 1.6, 6);
+  flight.contextLost();
+  expect(onContextLost).toHaveReturnedWith({
+    leaveAtMs: due,
+    startedAtMs: due,
+    landing: { power: 1.6, pressX: 1.025, pressY: 0.96, specks: 70, dust: true },
+  });
+  expect(releases).toEqual([]);
+  expect(fake.finish).not.toHaveBeenCalled();
+});
+
 it("leaves after GROW_READY_MAX_MS, disposes the grow tile and flies visible as before", () => {
   const fake = setupGrow("wait");
   const timeout = flyGrow();

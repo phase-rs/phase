@@ -1,15 +1,14 @@
 import { type Ref, useLayoutEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import {
-  boardFlightFrame, boardFlightMs, boardFlightWashAmount, BOARD_LAND_PRESS_MS,
+  boardFlightFrame, boardFlightMs, boardFlightWashAmount, boardPressMs,
   type BoardFlightFrame, type BoardFlightMode,
 } from "../../animation/boardMotion.ts";
-import { sameCardPicture } from "../../animation/growEligibility.ts";
+import { canPrepareGrow, sameCardPicture } from "../../animation/growEligibility.ts";
 import { growWaitEndMs } from "../../animation/growMotion.ts";
 import type { BoardArcRequest } from "../../animation/presenters/types.ts";
-import { landingSpecFor, type LandingSpec } from "../../animation/landingSpec.ts";
+import { landingAtTakeoff, type LandingSpec } from "../../animation/landingSpec.ts";
 import type { BackPresentation } from "../../services/sleeves.ts";
-import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { GAME_Z } from "../../constants/ui.ts";
 import type { BoardFlightLayer } from "../../animation/boardMotion.ts";
 import { CardBackFallback } from "../card/CardBackFallback.tsx";
@@ -64,8 +63,9 @@ function boardFlightZIndex(layer: BoardFlightLayer | undefined): number {
   return 46;
 }
 
-export function CastCardImage({ snapshot, sleeve, size = "normal" }: {
+export function CastCardImage({ snapshot, sleeve, size = "normal", onExhausted }: {
   snapshot: AnimationImageSnapshot | null; sleeve?: BackPresentation; size?: "normal" | "art_crop";
+  onExhausted?: () => void;
 }) {
   if (!snapshot) return <CardBackFallback sleeve={sleeve} style={fill} />;
   return (
@@ -73,6 +73,7 @@ export function CastCardImage({ snapshot, sleeve, size = "normal" }: {
       snapshot={snapshot}
       size={size}
       alt={snapshot.cardName}
+      onExhausted={onExhausted}
       fallback={snapshot.faceDownMarker
         ? <CardBackFallback sleeve={sleeve} style={fill} />
         : <CardTileFallback cardName={snapshot.cardName} />}
@@ -100,7 +101,9 @@ export function CastArcAnimation({
   const rowTileRef = useRef<HTMLDivElement>(null);
   const departureRef = useRef<HTMLDivElement>(null);
   const growRef = useRef<GrowTile | null | undefined>(undefined);
+  const exhaustedFace = useRef<AnimationImageSnapshot | null>(null);
   const growPaintedRef = useRef(false);
+  const takeoff = useRef<{ at: number; landing: LandingSpec | null; differ: boolean } | null>(null);
   const rowOwnerId = board.opponentRow === true ? board.ownerId ?? board.flight?.route.ownerId : undefined;
   const { stripRef, clipRef, preparePaint: prepareOpponentRow, turn } = useOpponentRowFlight(board.opponentRow === true, rowOwnerId);
   // The grow tile outlives an effect re-run; StrictMode's remount starts fresh.
@@ -108,18 +111,18 @@ export function CastArcAnimation({
     growRef.current?.dispose();
     growRef.current = undefined;
     growPaintedRef.current = false;
+    takeoff.current = null;
   }, []);
   useLayoutEffect(() => {
     const node = nodeRef.current;
     if (!node) return;
     const origin = board.from;
     const duration = boardFlightMs(mode) * timeScale;
-    const pressMs = mode === "resolve-permanent" ? BOARD_LAND_PRESS_MS * timeScale : 0;
-    let landing: LandingSpec | null = null;
-    let began = board.timing?.startedAtMs;
+    const pressMs = boardPressMs(mode, timeScale);
+    let landing = takeoff.current ? takeoff.current.landing : board.timing?.landing ?? null;
+    let began = takeoff.current?.at ?? board.timing?.startedAtMs;
     // A renderer taking over in flight has no grow picture ready at takeoff.
-    const mayGrow = began === undefined && mode === "resolve-permanent" && !board.timing?.skipGrow
-      && usePreferencesStore.getState().battlefieldCardDisplay === "art_crop";
+    const mayGrow = began === undefined && canPrepareGrow(mode, board.timing);
     const selfTimedCopy = mode === "activation-copy" && board.timing === undefined;
     // Start a copy's clock on the tick after its first aimed paint. A long first
     // frame can reach the screen much later than its frame timestamp.
@@ -136,7 +139,7 @@ export function CastArcAnimation({
     let growWaitUntilMs = board.timing?.growWaitUntilMs;
     let heldForGrow = false;
     let lastDestination: CardPose | null = null;
-    let differ = false;
+    let differ = takeoff.current?.differ ?? false;
     let cancelFrame: () => void;
     /** The grow tile, built once its face has loaded. `null` stays
      *  "no grow" for this flight. */
@@ -277,20 +280,20 @@ export function CastArcAnimation({
         if (mayGrow) {
           const tile = growTileFor();
           // Hold at the origin while a visible face or the grow tile loads.
-          if ((board.endFace !== null || snapshot !== null)
+          const face = board.endFace ?? snapshot;
+          if (face && exhaustedFace.current !== face
             && growRef.current !== null && (tile === null || tile.poll() === "wait")) {
             growWaitUntilMs ??= growWaitEndMs(due, now);
             heldForGrow = true;
             if (now < growWaitUntilMs) return prepareRest(now);
           }
           // Make the choice while resting, even when the arriving face is still turned away.
-          discardGrow = tile?.startTravel() !== true;
-          if (!discardGrow) {
-            landing = landingSpecFor(board.objectId);
-            differ = facesDiffer();
-          }
+          landing = landingAtTakeoff(board.objectId, tile);
+          discardGrow = landing === null;
+          if (landing) differ = facesDiffer();
         }
         began = heldForGrow ? now : due;
+        takeoff.current = { at: began, landing, differ };
       }
       const elapsed = Math.max(0, now - began);
       const pose = boardFlightFrame(mode, origin, destination, elapsed, duration, pressMs, landing);
@@ -346,7 +349,8 @@ export function CastArcAnimation({
       {/* The stack face leaves upright; only the face that arrives turns as the resting cards do. */}
       <div ref={arrivalRef} style={{ position: "absolute", inset: 0, visibility: "hidden", transform: turn }}>
         <div ref={ownArrivalRef} style={fill}>
-          <CastCardImage snapshot={board.endFace} sleeve={board.endBack} size={board.arrivalImageSize ?? board.imageSize} />
+          <CastCardImage snapshot={board.endFace} sleeve={board.endBack} size={board.arrivalImageSize ?? board.imageSize}
+            onExhausted={() => { exhaustedFace.current = board.endFace; }} />
         </div>
         {board.arrivalPicture && (<>
           <div style={{ position: "absolute", inset: 0 }}><CardTileFallback ref={rowTileRef} cardName={null} /></div>
@@ -355,7 +359,8 @@ export function CastArcAnimation({
         </>)}
       </div>
       <div ref={departureRef} style={{ position: "absolute", inset: 0 }}>
-        <CastCardImage snapshot={snapshot} sleeve={board.startBack} size={board.imageSize} />
+        <CastCardImage snapshot={snapshot} sleeve={board.startBack} size={board.imageSize}
+          onExhausted={() => { if (!board.endFace) exhaustedFace.current = snapshot; }} />
       </div>
       </div>
     </div>

@@ -12,6 +12,7 @@ import {
 import type { PrintingEntry } from "../services/scryfall.ts";
 import { useGameStore } from "../stores/gameStore.ts";
 import { usePreferencesStore } from "../stores/preferencesStore.ts";
+import type { BoardFlightMode, BoardFlightTiming } from "./boardMotion.ts";
 import { skipsDrawMotion, subscribeDrawMotion } from "./cardFlightTiming.ts";
 
 const ART_PRESERVING_FRAME_EFFECTS: Readonly<Record<string, true>> = { legendary: true };
@@ -23,6 +24,11 @@ const NON_GROW_SUBTYPES: Readonly<Record<string, true>> = {
   Spacecraft: true,
   Planet: true,
 };
+
+export function canPrepareGrow(mode: BoardFlightMode | undefined, timing?: BoardFlightTiming): boolean {
+  return mode === "resolve-permanent" && !timing?.skipGrow && timing?.startedAtMs === undefined
+    && usePreferencesStore.getState().battlefieldCardDisplay === "art_crop" && !skipsDrawMotion();
+}
 
 function hasNormalSingleFaceLayout(obj: GameObject): boolean {
   if (obj.transformed || obj.flipped) return false;

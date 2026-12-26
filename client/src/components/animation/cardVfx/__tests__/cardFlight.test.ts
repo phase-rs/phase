@@ -893,6 +893,30 @@ describe("card flight effect", () => {
     expect(second.releases).toEqual(["land"]);
   });
 
+  it.each(["Graveyard", "Exile", "Stack"] as const)(
+    "keeps main's uncommitted arrival from %s on the legacy curve and settle",
+    (from) => {
+      const slot = own({ ...FROM, y: 200 });
+      const { frame, flight, host, releases, touchdowns } = fly(
+        { from, to: "Battlefield", ownerId: 0 },
+        { aim: () => slot, front: new Texture(document.createElement("img")) },
+      );
+      frame(0);
+      frame(105);
+      const progress = 1 - (1 - 0.25 / 0.72) ** 3;
+      expect(flight.currentState().x).toBeCloseTo(FROM.x + 2 * progress * (1 - progress) * 80, 6);
+      frame(420);
+      frame(495);
+      expect(card(host).scale.x).toBeCloseTo(CARD_W * 0.972, 6);
+      expect(card(host).scale.y).toBeCloseTo(CARD_H * 0.972, 6);
+      frame(569);
+      expect(releases).toEqual([]);
+      frame(570);
+      expect(releases).toEqual(["land"]);
+      expect(touchdowns).toEqual([]);
+    },
+  );
+
   it("V3-6f: a card-shaped slot settles opaque before release; any other shape releases at once and fades", () => {
     const cardSlot = own({ ...TO, w: CARD_W, h: CARD_H });
     const card = fly({ from: "Stack", to: "Battlefield", ownerId: 0 }, { aim: () => cardSlot });

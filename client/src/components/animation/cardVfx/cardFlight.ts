@@ -21,7 +21,7 @@ import {
 
 import type { ObjectId } from "../../../adapter/types.ts";
 import type { VfxQuality } from "../../../animation/types.ts";
-import { boardFlightFrame, boardFlightMs, boardFlightWashAmount, BOARD_LAND_PRESS_MS, type BoardFlightWash } from "../../../animation/boardMotion.ts";
+import { boardFlightFrame, boardFlightMs, boardFlightWashAmount, boardPressMs, type BoardFlightWash } from "../../../animation/boardMotion.ts";
 import { DRAW_FLIGHT_MS, FAN_SETTLE_MAX_MS } from "../../../animation/cardFlightTiming.ts";
 import { growWaitEndMs, TEXT_GONE_AT } from "../../../animation/growMotion.ts";
 import {
@@ -33,7 +33,8 @@ import {
   stepDrawApproach,
 } from "../../../animation/drawApproach.ts";
 import { CARD_ASPECT } from "../../../constants/ui.ts";
-import { landingSpecFor, type LandingSpec } from "../../../animation/landingSpec.ts";
+import { landingAtTakeoff, type LandingSpec } from "../../../animation/landingSpec.ts";
+import { canPrepareGrow } from "../../../animation/growEligibility.ts";
 import type { Aim, CardPose } from "./cardAnchors.ts";
 import type { CardFlightRoute, CommittedBoardFlight, FlightDestination, QuietFlightDrain, RippleLook } from "./cardFlightSpecs.ts";
 import type { EffectHost, SceneEffect, SceneEffectKind } from "./cardVfxScene.ts";
@@ -666,7 +667,7 @@ class CardFlightEffect implements CardFlight {
     if (this.grow === undefined) {
       const face = this.params.front?.image;
       const { board } = this.params;
-      this.grow = board?.mode === "resolve-permanent" && face instanceof HTMLImageElement
+      this.grow = canPrepareGrow(board?.mode, board?.timing) && face instanceof HTMLImageElement
         ? createGrowTile(this.objectId, face)
         : null;
     }
@@ -674,7 +675,7 @@ class CardFlightEffect implements CardFlight {
   }
 
   private growReadyToLeave(nowMs: number, dueMs: number): boolean {
-    if (this.boardStartMs !== undefined || this.params.board?.timing?.skipGrow) return true;
+    if (this.boardStartMs !== undefined) return true;
     if (this.startGrow()?.poll() !== "wait") return true;
     const timing = this.params.board?.timing;
     const deadline = timing
@@ -696,17 +697,21 @@ class CardFlightEffect implements CardFlight {
     const aim = this.params.aim(this.host.canvasOrigin());
     if (aim.kind === "hold") return false;
     if (this.boardStartMs === undefined) {
-      this.boardStartMs = nowMs;
+      const timing = this.params.board?.timing;
+      this.boardStartMs = timing?.startedAtMs ?? nowMs;
       // Decided at take-off: a tile not ready by now flies as a card.
-      if (this.grow) {
-        if (this.grow.startTravel()) this.landing = landingSpecFor(this.objectId);
-        else this.dropGrow();
+      this.landing = timing?.startedAtMs === undefined
+        ? landingAtTakeoff(this.objectId, this.grow ?? null)
+        : timing.landing ?? null;
+      if (!this.landing) this.dropGrow();
+      if (timing) {
+        timing.startedAtMs = this.boardStartMs;
+        timing.landing = this.landing;
       }
     }
-    if (this.params.board?.timing) this.params.board.timing.startedAtMs ??= this.boardStartMs;
     const elapsed = nowMs - this.boardStartMs;
     const duration = boardFlightMs(mode) * pace;
-    const pressMs = mode === "resolve-permanent" ? BOARD_LAND_PRESS_MS * pace : 0;
+    const pressMs = boardPressMs(mode, pace);
     const { t, progress, x, y, w, h, angleDeg, scaleX, scaleY, alpha } = boardFlightFrame(mode, from, aim.pose, elapsed, duration, pressMs, this.landing);
     if (!this.reachedMidpoint && t >= 0.5) {
       this.reachedMidpoint = true;

@@ -1,6 +1,21 @@
 import type { ObjectId } from "../adapter/types.ts";
 import { permanentSurface } from "../components/animation/cardVfx/cardAnchors.ts";
 import { useGameStore } from "../stores/gameStore.ts";
+import type { GrowTile } from "../components/animation/cardVfx/growTile.ts";
+
+export const BOARD_LAND_PRESS_MS = 110;
+export const BOARD_LAND_PRESS_PEAK_MS = 30;
+export const BOARD_LAND_PRESS_SCALE_X = 1.012;
+export const BOARD_LAND_PRESS_SCALE_Y = 0.98;
+export const ORDINARY_LANDING_SPECKS = 110;
+
+/** Main's board travel and press, shared by both renderers. */
+const ORDINARY_LANDING = {
+  progress: (t: number) => t * t * (3 - 2 * t),
+  pressPeak: 0.5,
+  pressX: BOARD_LAND_PRESS_SCALE_X,
+  pressY: BOARD_LAND_PRESS_SCALE_Y,
+};
 
 /** How a permanent comes down onto the battlefield. */
 export interface LandingSpec {
@@ -39,4 +54,20 @@ export function landingSpecFor(objectId: ObjectId): LandingSpec {
   // The engine publishes no entry for mana value 0 or a face-down card.
   const manaValue = useGameStore.getState().gameState?.derived?.mana_values?.[objectId] ?? 0;
   return { power: LANDING_TRAVEL_POWER, ...weight(manaValue), dust: !inSmallRow(objectId) };
+}
+
+/** Commit to the grow landing only when the picture actually starts travelling. */
+export function landingAtTakeoff(objectId: ObjectId, tile: GrowTile | null): LandingSpec | null {
+  return tile?.startTravel() ? landingSpecFor(objectId) : null;
+}
+
+export function landingMotion(landing: LandingSpec | null, t: number, pressTime: number) {
+  const { pressX, pressY } = landing ?? ORDINARY_LANDING;
+  const peak = landing ? BOARD_LAND_PRESS_PEAK_MS / BOARD_LAND_PRESS_MS : ORDINARY_LANDING.pressPeak;
+  const press = Math.max(0, Math.min(pressTime / peak, (1 - pressTime) / (1 - peak)));
+  return {
+    progress: landing ? t ** landing.power : ORDINARY_LANDING.progress(t),
+    scaleX: press * (pressX - 1),
+    scaleY: press * (pressY - 1),
+  };
 }

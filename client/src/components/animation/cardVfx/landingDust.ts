@@ -16,10 +16,10 @@ import {
 } from "three";
 
 import type { ManaColor } from "../../../adapter/types.ts";
+import { ORDINARY_LANDING_SPECKS } from "../../../animation/landingSpec.ts";
 import type { CardPose } from "./cardAnchors.ts";
 import type { EffectHost, SceneEffect, SceneEffectKind } from "./cardVfxScene.ts";
 
-const DUST_PARTICLES = 110;
 /** The longest particle life, in seconds before pace. */
 const DUST_MAX_LIFE_S = 0.7;
 /** How far the dust colour moves from plain dust toward the card's colour. */
@@ -186,7 +186,7 @@ export function createLandingDust(
   colors: readonly ManaColor[] | null,
   pace: number,
   pixelRatio: number,
-  specks = DUST_PARTICLES,
+  specks = ORDINARY_LANDING_SPECKS,
 ): SceneEffect {
   return new LandingDust(host, pose, colors, pace, pixelRatio, specks);
 }

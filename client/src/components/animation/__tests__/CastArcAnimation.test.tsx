@@ -1,7 +1,8 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
-import type { ReactNode } from "react";
+import { type ReactNode, useEffect } from "react";
 import { flushSync } from "react-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { audioManager } from "../../../audio/AudioManager.ts";
 
 import {
   BOARD_LAND_MS,
@@ -12,6 +13,7 @@ import {
   boardFlightMs,
 } from "../../../animation/boardMotion.ts";
 import { GROW_LATE_LOOK_MS, GROW_READY_MAX_MS } from "../../../animation/growMotion.ts";
+import { landingAtTakeoff } from "../../../animation/landingSpec.ts";
 import type { BoardArcRequest } from "../../../animation/presenters/types.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
@@ -22,17 +24,21 @@ import type * as FlightStyleModule from "../flightStyle.ts";
 
 vi.mock("../../card/CardBackFallback.tsx", () => ({ CardBackFallback: () => <span>Card back</span> }));
 vi.mock("../ResolvedAnimationImage.tsx", () => ({
-  ResolvedAnimationImage: ({ snapshot, size, fallback }: {
-    snapshot: { cardName: string }; size: string; fallback: ReactNode;
-  }) => (
-    <span data-size={size}>
-      <img
-        src={`https://cards.scryfall.io/normal/front/8/f/${snapshot.cardName.replace(/[^a-z0-9]/gi, "")}.jpg?1783905591`}
-        alt=""
-      />
-      <span data-testid="fallback">{fallback}</span>
-    </span>
-  ),
+  ResolvedAnimationImage: function Image({ snapshot, size, fallback, onExhausted }: {
+    snapshot: { cardName: string }; size: string; fallback: ReactNode; onExhausted?: () => void;
+  }) {
+    useEffect(() => { if (!snapshot.cardName) onExhausted?.(); }, [snapshot.cardName, onExhausted]);
+    if (!snapshot.cardName) return fallback;
+    return (
+      <span data-size={size}>
+        <img
+          src={`https://cards.scryfall.io/normal/front/8/f/${snapshot.cardName.replace(/[^a-z0-9]/gi, "")}.jpg?1783905591`}
+          alt=""
+        />
+        <span data-testid="fallback">{fallback}</span>
+      </span>
+    );
+  },
 }));
 
 const growMock = vi.hoisted(() => ({
@@ -625,9 +631,11 @@ it.each([2, 3, 4])("flies %i Classic arrivals on main's path and release clock",
 });
 
 it.each([
-  ["full_card", 0],
-  ["art_crop", GROW_READY_MAX_MS],
-] as const)("uses the ordinary Classic arc and press for %s when Grow declines", (display, wait) => {
+  { label: "full-card display", display: "full_card", wait: 0 },
+  { label: "a late picture", display: "art_crop", wait: GROW_READY_MAX_MS },
+  { label: "a single card without a picture", display: "art_crop", wait: 0, missing: true },
+] as const)("matches main's Classic arc, press and release for $label", (row) => {
+  const { display, wait } = row;
   const { battlefieldCardDisplay } = usePreferencesStore.getState();
   usePreferencesStore.setState({ battlefieldCardDisplay: display });
   try {
@@ -635,28 +643,56 @@ it.each([
     growMock.create.mockReturnValue(grow.tile);
     const { advance } = frames();
     const complete = vi.fn();
-    render(<CastArcAnimation snapshot={SNAPSHOT} mode="resolve-permanent" onComplete={complete}
+    const snapshot = "missing" in row ? { ...SNAPSHOT, cardName: "" } : SNAPSHOT;
+    render(<CastArcAnimation snapshot={snapshot} mode="resolve-permanent" onComplete={complete}
       board={growBoard({ leaveAtMs: 1000 })} />);
-    const shell = loadedFace().closest<HTMLElement>("[data-board-card-flight]")!;
+    const shell = document.querySelector<HTMLElement>("[data-board-card-flight]")!;
+    if (!("missing" in row)) loadedFace(shell);
     advance(1000);
     const takeoff = 1000 + wait;
     if (wait > 0) advance(takeoff);
-    advance(takeoff + BOARD_LAND_MS / 2);
+    advance(takeoff + 70);
     const x = Number(/translate\(([-\d.]+)px/.exec(shell.style.transform)?.[1]);
-    expect(x + (FROM.w + TO.w) / 4).toBeCloseTo((FROM.x + TO.x) / 2, 6);
+    expect(x).toBeCloseTo(FROM.x + (TO.x - FROM.x) * 0.15625 - (FROM.w + (TO.w - FROM.w) * 0.15625) / 2, 6);
 
-    advance(takeoff + BOARD_LAND_MS + BOARD_LAND_PRESS_MS / 2);
+    advance(takeoff + 335);
     const [scaleX, scaleY] = (/scale\(([^)]+)\)/.exec(shell.style.transform)?.[1] ?? "").split(", ").map(Number);
     expect(scaleX).toBeCloseTo(BOARD_LAND_PRESS_SCALE_X, 6);
     expect(scaleY).toBeCloseTo(BOARD_LAND_PRESS_SCALE_Y, 6);
     expect(complete).not.toHaveBeenCalled();
-    advance(takeoff + BOARD_LAND_MS + BOARD_LAND_PRESS_MS);
+    advance(takeoff + 389);
+    expect(complete).not.toHaveBeenCalled();
+    advance(takeoff + 390);
     expect(growMock.create).toHaveBeenCalledTimes(wait > 0 ? 1 : 0);
     expect(grow.paint).not.toHaveBeenCalled();
     expect(complete).toHaveBeenCalledTimes(1);
   } finally {
     usePreferencesStore.setState({ battlefieldCardDisplay });
   }
+});
+
+it("resumes a growing WebGL flight on its original curve and press in Classic", () => {
+  const startedAtMs = 1000;
+  const complete = vi.fn();
+  const { advance } = frames();
+  useGameStore.setState({ gameState: buildGameState({ derived: { mana_values: { 7: 6 } } }) });
+  const landing = landingAtTakeoff(7, makeGrowTile().tile);
+  // The profile was chosen with mana value six, so a fresh lookup would get the wrong press.
+  useGameStore.getState().reset();
+  render(<CastArcAnimation snapshot={SNAPSHOT} mode="resolve-permanent" onComplete={complete}
+    board={growBoard({ leaveAtMs: startedAtMs, startedAtMs, landing })} />);
+  const shell = document.querySelector<HTMLElement>("[data-board-card-flight]")!;
+  advance(startedAtMs + 70);
+  const progress = 0.25 ** 1.6;
+  const x = Number(/translate\(([-\d.]+)px/.exec(shell.style.transform)?.[1]);
+  expect(x).toBeCloseTo(FROM.x + (TO.x - FROM.x) * progress - (FROM.w + (TO.w - FROM.w) * progress) / 2, 6);
+  advance(startedAtMs + 310);
+  expect(shell.style.transform).toContain("scale(1.04, 0.93)");
+  advance(startedAtMs + 389);
+  expect(complete).not.toHaveBeenCalled();
+  advance(startedAtMs + 390);
+  expect(complete).toHaveBeenCalledTimes(1);
+  expect(growMock.create).not.toHaveBeenCalled();
 });
 
 it("uses the WebGL grow deadline when Classic takes over a resting flight", () => {
@@ -1019,6 +1055,33 @@ it("rests a landed copy on its entry until the entry can take over", () => {
   holding = false;
   advance(416);
   expect(onComplete).toHaveBeenCalledTimes(1);
+});
+
+it("matches main's Classic activation copy through its first landed frame", () => {
+  const { advance } = frames();
+  const complete = vi.fn();
+  const sfx = vi.spyOn(audioManager, "playSfx").mockImplementation(() => {});
+  audioManager.playSfxForStep([{
+    event: { type: "AbilityActivated", data: { source_id: 7, player_id: 0, kind: "Normal", stack_entry: 8 } },
+    duration: 0,
+  }]);
+  render(<CastArcAnimation snapshot={null} mode="activation-copy" onComplete={complete}
+    board={{ ...growBoard(), aim: () => ({ ...FROM, x: 300 }) }} />);
+  const shell = document.querySelector<HTMLElement>("[data-board-card-flight]")!;
+  advance(0);
+  advance(0);
+  advance(66);
+  expect(shell.style.transform).toContain("translate(99.75px, 156px)");
+  expect(shell.style.transform).toContain("scale(1, 1)");
+  advance(263);
+  expect(complete).not.toHaveBeenCalled();
+  advance(264);
+  expect(complete).not.toHaveBeenCalled();
+  advance(280);
+  expect(complete).toHaveBeenCalledTimes(1);
+  expect(growMock.create).not.toHaveBeenCalled();
+  expect(document.querySelector("[data-card-vfx]")).toBeNull();
+  expect(sfx.mock.calls).toEqual([["AbilityActivated", 1]]);
 });
 
 it("keeps the departure face past the midpoint until the arrival picture decodes, then crosses over while holding", async () => {
