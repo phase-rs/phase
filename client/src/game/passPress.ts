@@ -10,16 +10,17 @@ import { passPresses, usePassPress } from "./passPressState.ts";
  */
 export const DOUBLE_PRESS_MS = 250;
 
+/** Names the board a pass was sent from. An undo starts a new one: the old pass may never be answered. */
 export function passBoardLine({ gameSessionGeneration, rewindCount }: Pick<GameStore, "gameSessionGeneration" | "rewindCount">): string {
   return `${gameSessionGeneration}:${rewindCount}`;
 }
 
 /** Names the priority window on screen: the engine's own pass offer, or the committed board it stands on. */
 export function passWindowKey(
-  store: Pick<GameStore, "gameSessionGeneration" | "rewindCount" | "lastCommittedSeq" | "gameState" | "waitingFor" | "legalActions" | "adapter" | "viewerInteraction">,
+  store: Pick<GameStore, "gameSessionGeneration" | "lastCommittedSeq" | "gameState" | "waitingFor" | "legalActions" | "adapter" | "viewerInteraction">,
 ): string {
   const pass = currentPass(store, getPlayerId());
-  return `${passBoardLine(store)}:${pass?.interactionId ?? `seq-${store.lastCommittedSeq}`}`;
+  return `${store.gameSessionGeneration}:${pass?.interactionId ?? `seq-${store.lastCommittedSeq}`}`;
 }
 
 /** The main button reports what it draws: a window's key, `null` for none, `undefined` once it is gone. */
@@ -41,13 +42,13 @@ export function pressTime(event: { timeStamp: number }): number {
  * no pass of the player's is on its way, and not as the second half of a double click.
  */
 export function passOnce(began: number): void {
-  const store = useGameStore.getState(), { shown, last } = passPresses, game = passBoardLine(store);
-  if (usePassPress.getState().sending === game) return;
+  const store = useGameStore.getState(), { shown, last } = passPresses, game = store.gameSessionGeneration, line = passBoardLine(store);
+  if (usePassPress.getState().sending === line) return;
   if (shown === null || (shown !== undefined && (shown.key !== passWindowKey(store) || began < shown.at))) return;
   if (last.game === game && began - last.at < DOUBLE_PRESS_MS) return;
   passPresses.last = { at: began, game };
   const send = ++passPresses.sends;
-  usePassPress.setState({ sending: game, unanswered: game });
+  usePassPress.setState({ sending: line, unanswered: line });
   // Every way a dispatch ends settles it: applied, dropped, abandoned with its game, or refused (reported there).
   const settled = () => { if (send === passPresses.sends) usePassPress.setState({ sending: null }); };
   void Promise.resolve(dispatchAction({ type: "PassPriority" })).then(settled, settled);

@@ -14,14 +14,14 @@ export function setAutomaticPass(automatic: boolean): void {
   if (usePassPress.getState().automatic !== automatic) usePassPress.setState({ automatic });
 }
 
-const never = { at: -Infinity, game: null };
+const never = { at: -Infinity, game: -1 };
 
 /** What the pass press remembers between two presses. Apart from the rule in passPress.ts, so that it can be cleared without it. */
 export const passPresses: {
   /** The window the main button offers now and when it was first drawn; `null` while the button is up but offers none. */
   shown: { key: string; at: number } | null | undefined;
-  /** When the last press that passed began, and on which board line. */
-  last: { at: number; game: string | null };
+  /** When the last press that passed began, and in which game: another game's press is none of this one's. */
+  last: { at: number; game: number };
   /** Counts the passes sent, so only the newest one's answer frees the button. */
   sends: number;
 } = { shown: undefined, last: never, sends: 0 };

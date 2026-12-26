@@ -6,10 +6,12 @@ import { buildGameState, buildPlayers, buildPriorityWaitingFor, buildStackEntry 
 
 const dispatchAction = vi.fn();
 const dispatchResolveAll = vi.fn();
+let passInFlight = false;
 
 vi.mock("../../dispatch", () => ({
   dispatchAction: (action: unknown) => dispatchAction(action),
   dispatchResolveAll: (...args: unknown[]) => dispatchResolveAll(...args),
+  isAutomaticPassInFlight: () => passInFlight,
 }));
 
 vi.mock("../../../hooks/usePlayerId", () => ({
@@ -416,6 +418,30 @@ describe("gameLoopController auto-pass authorization", () => {
     expect(usePassPress.getState().automatic).toBe(true);
     await vi.advanceTimersByTimeAsync(200);
     expect(dispatchAction).toHaveBeenCalledTimes(1);
+    controller.dispose();
+  });
+
+  it.each([[true, "on its way"], [false, "still queued"]])("a card lifted while the automatic pass is sent (%s) leaves the window to whoever answers it: %s", async (inFlight) => {
+    const waitingFor = priority(0);
+    storeState = { waitingFor, gameState: stateFor(waitingFor, 0), autoPassRecommended: true };
+    let settle = () => {};
+    dispatchAction.mockImplementationOnce(() => new Promise<void>((resolve) => { settle = resolve; }));
+    const controller = createGameLoopController({ mode: "local" });
+    controller.start();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(dispatchAction).toHaveBeenCalledTimes(1);
+
+    passInFlight = inFlight;
+    const owner = newCardGestureHoldOwner();
+    useUiStore.getState().acquireCardGestureHold(owner);
+    expect(usePassPress.getState().automatic).toBe(inFlight);
+
+    // The answer is there: with the card still lifted the window is the player's.
+    passInFlight = false;
+    settle();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(usePassPress.getState().automatic).toBe(false);
+    useUiStore.getState().releaseCardGestureHold(owner);
     controller.dispose();
   });
 

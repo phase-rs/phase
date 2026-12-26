@@ -171,6 +171,10 @@ describe("one press passes one window", () => {
     act(() => useGameStore.setState((s) => ({
       gameState: restored, waitingFor: restored.waiting_for, rewindCount: s.rewindCount + 1, lastCommittedSeq: ++seq,
     })));
+    // Still the second half of a double press, undo or not.
+    press();
+    expect(passes()).toBe(1);
+    later(DOUBLE_PRESS_MS);
     press();
     expect(passes()).toBe(2);
 
@@ -182,6 +186,14 @@ describe("one press passes one window", () => {
     await settle();
     press();
     expect(passes()).toBe(3);
+  });
+
+  it("keeps a press that is under way when a takeback is confirmed on the board it is on", () => {
+    down();
+    later(20);
+    act(() => useGameStore.setState((s) => ({ rewindCount: s.rewindCount + 1 })));
+    up();
+    expect(passes()).toBe(1);
   });
 
   it("keeps a press across board updates with the same legacy pass interaction", async () => {

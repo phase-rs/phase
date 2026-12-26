@@ -507,6 +507,11 @@ export function isDispatchIdle(): boolean {
   return !isAnimating && pendingQueue.length === 0 && inFlightLocalAction === null;
 }
 
+/** True once the game loop's own pass has left the queue, until it settles: from then on it, not the player, answers its window. */
+export function isAutomaticPassInFlight(): boolean {
+  return inFlightLocalAction?.automated === true;
+}
+
 function releaseDispatchMutex(generation: DispatchGeneration): void {
   if (!isCurrentDispatchGeneration(generation)) return;
 

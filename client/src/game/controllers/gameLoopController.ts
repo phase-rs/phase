@@ -9,7 +9,7 @@ import { currentPass, needsBoundPass } from "../../viewmodel/passAdmission";
 import { setAutomaticPass } from "../passPressState";
 import { shouldAutoPass } from "../autoPass";
 import { isAutomaticPassHeld } from "../automaticPassHold";
-import { dispatchAction } from "../dispatch";
+import { dispatchAction, isAutomaticPassInFlight } from "../dispatch";
 import { createAIController, type AISeatBinding } from "./aiController";
 import { createStaleStateWatchdog } from "../staleStateWatchdog";
 import type { OpponentController } from "./types";
@@ -118,8 +118,9 @@ export function createGameLoopController(config: GameLoopConfig): GameLoopContro
     if (!active) return;
     // A held card gesture owns the priority decision until it settles. The offer
     // and its attempt count are left alone, so releasing the card resumes them.
+    // A pass already on its way still answers its window: a press there would be dropped.
     if (isCardGestureHeld(useUiStore.getState())) {
-      setAutomaticPass(false);
+      setAutomaticPass(submitting && isAutomaticPassInFlight() && currentOfferKey() === offered);
       clearAutoPassTimeout();
       return;
     }
