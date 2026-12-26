@@ -3350,8 +3350,8 @@ fn stays_hidden_when_leaving_game(object: &GameObject) -> bool {
 /// journals the event the abilities that see it read (CR 603.6c, CR 603.10a). That move names
 /// exile, but outside the game is not a zone (CR 400.11), so the object is then removed from
 /// the game's zones and from `state.objects` by [`remove_departed_objects_from_game`].
-/// Afterwards its event records and last-known information describe it, and nothing can
-/// target, count or move it (CR 400.11c).
+/// Its event records and last-known information still describe it. It is absent from queries
+/// over the game's zones (CR 400.11).
 ///
 /// `audiences` names the seats that knew each hidden card before the departure
 /// ([`super::visibility::departing_card_audiences`]). A hidden card whose departure does not
