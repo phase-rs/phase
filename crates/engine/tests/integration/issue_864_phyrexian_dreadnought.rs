@@ -117,7 +117,7 @@ fn phyrexian_dreadnought_parsed_etb_carries_power_threshold_unless_cost() {
         .unless_pay
         .as_ref()
         .expect("ETB must carry unless_pay (#864)");
-    assert_eq!(unless_pay.payer, TargetFilter::Controller);
+    assert_eq!(unless_pay.payer, TargetFilter::OriginalController);
     assert!(matches!(
         &unless_pay.cost,
         AbilityCost::Sacrifice(cost)

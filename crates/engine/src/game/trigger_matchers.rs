@@ -2960,6 +2960,19 @@ pub(super) fn matching_attack_events(
         .collect()
 }
 
+/// CR 508.3e + CR 603.2c: a player-led attack head that names the set of the
+/// controller's opponents ("Whenever a player attacks one or more of your
+/// opponents", Jolene, the Plunder Queen). It fires once per attacking player
+/// however many of those opponents that player attacks.
+pub(super) fn player_led_attack_names_opponent_set(trigger: &TriggerDefinition) -> bool {
+    trigger.batched
+        && trigger.valid_target == Some(TargetFilter::Opponent)
+        && trigger
+            .valid_source
+            .as_ref()
+            .is_some_and(TargetFilter::is_player_scope)
+}
+
 /// CR 603.2c + CR 508.3a + CR 508.3b + CR 508.3d: the firings one attack
 /// declaration produces for an `Attacks` trigger, each with its narrowed
 /// context and its admitted attacker set (the cause record, charter D4). The
@@ -3005,21 +3018,24 @@ pub(super) fn attack_firings(
         .valid_source
         .as_ref()
         .filter(|filter| filter.is_player_scope());
-    if let Some(filter) = player_scope.filter(|_| !trigger.batched) {
+    let names_opponent_set = player_led_attack_names_opponent_set(trigger);
+    if let Some(filter) = player_scope.filter(|_| !trigger.batched || names_opponent_set) {
         use crate::types::triggers::AttackTargetFilter;
 
         // CR 508.3d + CR 508.3e + CR 805.10b: a combined declaration can contain
         // multiple actors. A named defending player adds a second grouping
         // axis. Keep the full admitted set for each actor's event conditions.
-        let binds_defender = combat_filter(trigger).is_some()
-            || matches!(
-                trigger.attack_target_filter,
-                Some(
-                    AttackTargetFilter::Player
-                        | AttackTargetFilter::Monarch
-                        | AttackTargetFilter::PlayerOrPlaneswalker
-                )
-            );
+        // An opponent set adds no defender axis.
+        let binds_defender = !names_opponent_set
+            && (combat_filter(trigger).is_some()
+                || matches!(
+                    trigger.attack_target_filter,
+                    Some(
+                        AttackTargetFilter::Player
+                            | AttackTargetFilter::Monarch
+                            | AttackTargetFilter::PlayerOrPlaneswalker
+                    )
+                ));
         let mut groups = indexmap::IndexMap::new();
         for &id in attacker_ids {
             let Some(actor) =
