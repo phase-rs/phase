@@ -26472,6 +26472,272 @@ fn spell_counter_tap_plus_doesnt_untap() {
     );
 }
 
+/// The nodes of an ability's chain: the head, then every `sub_ability`.
+fn chain_nodes(ability: &AbilityDefinition) -> Vec<&AbilityDefinition> {
+    std::iter::successors(Some(ability), |def| def.sub_ability.as_deref()).collect()
+}
+
+/// CR 115.1a + CR 608.2c: Stunning Shot's second instruction announces its own target,
+/// and "it" in the continuation names that creature, not the first instruction's.
+///
+/// Reverting the head's own recipient words in `parse_effect_chain_ir_body` exports
+/// `SetTapState { target: ParentTarget }`.
+#[test]
+fn later_compound_head_keeps_its_announced_target() {
+    let r = parse(
+        "Put two +1/+1 counters on up to one target creature you control. Tap up to one target creature an opponent controls and put a stun counter on it. (If a permanent with a stun counter would become untapped, remove one from it instead.)",
+        "Stunning Shot",
+        &[],
+        &["Sorcery"],
+        &[],
+    );
+    assert_eq!(r.abilities.len(), 1, "one spell ability: {r:?}");
+    assert!(!has_unimplemented(&r.abilities[0]), "{r:?}");
+    let chain = chain_nodes(&r.abilities[0]);
+    assert_eq!(chain.len(), 3, "counters, tap, stun: {chain:?}");
+    let up_to_one = Some(MultiTargetSpec::up_to(QuantityExpr::Fixed { value: 1 }));
+
+    assert!(
+        matches!(
+            chain[0].effect.as_ref(),
+            Effect::PutCounter {
+                counter_type: CounterType::Plus1Plus1,
+                count: QuantityExpr::Fixed { value: 2 },
+                target: TargetFilter::Typed(filter),
+                ..
+            } if filter.type_filters == [TypeFilter::Creature]
+                && filter.controller == Some(ControllerRef::You)
+        ),
+        "got {:?}",
+        chain[0].effect
+    );
+    assert_eq!(chain[0].multi_target, up_to_one);
+
+    assert!(
+        matches!(
+            chain[1].effect.as_ref(),
+            Effect::SetTapState {
+                scope: EffectScope::Single,
+                state: TapStateChange::Tap,
+                target: TargetFilter::Typed(filter),
+            } if filter.type_filters == [TypeFilter::Creature]
+                && filter.controller == Some(ControllerRef::Opponent)
+        ),
+        "the tap keeps the target it announces, got {:?}",
+        chain[1].effect
+    );
+    assert_eq!(chain[1].multi_target, up_to_one);
+
+    assert!(
+        matches!(
+            chain[2].effect.as_ref(),
+            Effect::PutCounter {
+                counter_type: CounterType::Stun,
+                count: QuantityExpr::Fixed { value: 1 },
+                target: TargetFilter::ParentTarget,
+                ..
+            }
+        ),
+        "got {:?}",
+        chain[2].effect
+    );
+}
+
+/// CR 608.2c: a later instruction whose head IS the pronoun announces no target, so it
+/// reads the earlier instruction's: the permanent just gained (Geyadrone Dihada, Mark of
+/// Mutiny) or the creature that can't block (Jet's Brainwashing).
+#[test]
+fn later_compound_pronoun_head_still_reads_the_parent() {
+    let gains_control = |effect: &Effect| matches!(effect, Effect::GainControl { .. });
+
+    let r = parse(
+        "Protection from permanents with corruption counters on them\n[+1]: Each opponent loses 2 life and you gain 2 life. Put a corruption counter on up to one other target creature or planeswalker.\n[\u{2212}3]: Gain control of target creature or planeswalker until end of turn. Untap it and put a corruption counter on it. It gains haste until end of turn.\n[\u{2212}7]: Gain control of each permanent with a corruption counter on it.",
+        "Geyadrone Dihada",
+        &[],
+        &["Planeswalker"],
+        &["Dihada"],
+    );
+    let gain = r
+        .abilities
+        .iter()
+        .find(|def| gains_control(def.effect.as_ref()))
+        .expect("the -3 gains control");
+    assert!(
+        matches!(gain.effect.target_filter(), Some(TargetFilter::Or { .. })),
+        "reach guard: the gain announces a creature or planeswalker, got {:?}",
+        gain.effect
+    );
+    assert!(
+        chain_nodes(gain)[1..].iter().any(|def| matches!(
+            def.effect.as_ref(),
+            Effect::SetTapState {
+                state: TapStateChange::Untap,
+                target: TargetFilter::ParentTarget,
+                ..
+            }
+        )),
+        "\"untap it\" names the permanent gained, got {gain:?}"
+    );
+
+    let r = parse(
+        "Gain control of target creature until end of turn. Put a +1/+1 counter on it and untap it. That creature gains haste until end of turn. (It can attack and {T} this turn.)",
+        "Mark of Mutiny",
+        &[],
+        &["Sorcery"],
+        &[],
+    );
+    let gain = &r.abilities[0];
+    assert!(
+        gains_control(gain.effect.as_ref())
+            && matches!(gain.effect.target_filter(), Some(TargetFilter::Typed(_))),
+        "reach guard: the gain announces a creature, got {:?}",
+        gain.effect
+    );
+    assert!(
+        chain_nodes(gain)[1..].iter().any(|def| matches!(
+            def.effect.as_ref(),
+            Effect::PutCounter {
+                counter_type: CounterType::Plus1Plus1,
+                target: TargetFilter::ParentTarget,
+                ..
+            }
+        )),
+        "\"on it\" names the creature gained, got {gain:?}"
+    );
+
+    let r = parse_oracle_text(
+        "Kicker {3} (You may pay an additional {3} as you cast this spell.)\nTarget creature can't block this turn. If this spell was kicked, gain control of that creature until end of turn, untap it, and it gains haste until end of turn.\nCreate a Clue token. (It's an artifact with \"{2}, Sacrifice this token: Draw a card.\")",
+        "Jet's Brainwashing",
+        &["Kicker".to_string()],
+        &["Sorcery".to_string()],
+        &[],
+    );
+    let cant_block = &r.abilities[0];
+    assert!(
+        matches!(
+            cant_block.effect.target_filter(),
+            Some(TargetFilter::Typed(_))
+        ),
+        "reach guard: the first instruction announces a creature, got {:?}",
+        cant_block.effect
+    );
+    assert!(
+        chain_nodes(cant_block)[1..].iter().any(|def| matches!(
+            def.effect.as_ref(),
+            Effect::GainControl {
+                target: TargetFilter::ParentTarget,
+                ..
+            }
+        )),
+        "\"that creature\" is the one that can't block, got {cant_block:?}"
+    );
+}
+
+/// CR 608.2c: a later instruction that sets up a delayed trigger records empty head words,
+/// which announce no target, so "that creature" in its body is the one the earlier
+/// instruction chose (Jaya, Fiery Negotiator).
+///
+/// Taking the recorded head words in `parse_effect_chain_ir_body` whether or not they
+/// announce a target exports `DealDamage { target: TriggeringSource }`.
+#[test]
+fn later_delayed_trigger_body_still_reads_the_parent() {
+    let r = parse(
+        "[+1]: Create a 1/1 red Monk creature token with prowess.\n[\u{2212}1]: Exile the top two cards of your library. Choose one of them. You may play that card this turn.\n[\u{2212}2]: Choose target creature an opponent controls. Whenever you attack this turn, Jaya deals damage equal to the number of attacking creatures to that creature.\n[\u{2212}8]: You get an emblem with \"Whenever you cast a red instant or sorcery spell, copy it twice. You may choose new targets for the copies.\"",
+        "Jaya, Fiery Negotiator",
+        &[],
+        &["Planeswalker"],
+        &["Jaya"],
+    );
+    let (choose, body) = r
+        .abilities
+        .iter()
+        .find_map(|def| {
+            chain_nodes(def)
+                .into_iter()
+                .find_map(|node| match node.effect.as_ref() {
+                    Effect::CreateDelayedTrigger { effect, .. } => Some((def, effect)),
+                    _ => None,
+                })
+        })
+        .expect("the \u{2212}2 sets up a delayed trigger");
+    assert!(
+        matches!(
+            choose.effect.target_filter(),
+            Some(TargetFilter::Typed(filter))
+                if filter.type_filters == [TypeFilter::Creature]
+                    && filter.controller == Some(ControllerRef::Opponent)
+        ),
+        "reach guard: the first instruction announces a creature, got {:?}",
+        choose.effect
+    );
+    assert!(
+        matches!(
+            body.effect.as_ref(),
+            Effect::DealDamage {
+                target: TargetFilter::ParentTarget,
+                ..
+            }
+        ),
+        "\"to that creature\" is the chosen one, got {:?}",
+        body.effect
+    );
+}
+
+/// CR 601.2c + CR 702.33g + CR 702.174m: not a claim that this reading is right. The engine
+/// announces a paid-only target even when the cost was not paid, so a typed head would ask
+/// an unpaid cast for a creature. Mind Spiral is the only printed card with this sentence.
+/// The kicked one is made up; the nearest printed card is Ana Battlemage ("When this
+/// creature enters, if it was kicked with its {1}{B} kicker, tap target untapped creature
+/// and that creature deals damage equal to its power to its controller."), where the gate is
+/// the trigger's own. Delete this test when the engine asks a paid cast alone.
+#[test]
+fn later_compound_head_gated_on_a_paid_cost_is_unchanged() {
+    for (text, name, keyword) in [
+        (
+            "Gift a tapped Fish (You may promise an opponent a gift as you cast this spell. If you do, they create a tapped 1/1 blue Fish creature token before its other effects.)\nTarget player draws three cards. If the gift was promised, tap target creature an opponent controls and put a stun counter on it. (If a permanent with a stun counter would become untapped, remove one from it instead.)",
+            "Mind Spiral",
+            "Gift",
+        ),
+        (
+            "Kicker {2}\nDraw three cards. If this spell was kicked, tap target creature an opponent controls and put a stun counter on it.",
+            "Made-Up Kicked Tap",
+            "Kicker",
+        ),
+    ] {
+        let r = parse_oracle_text(
+            text,
+            name,
+            &[keyword.to_string()],
+            &["Sorcery".to_string()],
+            &[],
+        );
+        let tap = chain_nodes(&r.abilities[0])
+            .into_iter()
+            .find(|def| matches!(def.effect.as_ref(), Effect::SetTapState { .. }))
+            .unwrap_or_else(|| panic!("{name} taps: {r:?}"));
+        assert!(
+            matches!(
+                tap.condition,
+                Some(AbilityCondition::AdditionalCostPaid { .. })
+            ),
+            "{name}: got {:?}",
+            tap.condition
+        );
+        assert!(
+            matches!(
+                tap.effect.as_ref(),
+                Effect::SetTapState {
+                    target: TargetFilter::ParentTarget,
+                    state: TapStateChange::Tap,
+                    ..
+                }
+            ),
+            "{name}: got {:?}",
+            tap.effect
+        );
+    }
+}
+
 #[test]
 fn spell_code_of_constraint_addendum_tap_and_cant_untap() {
     let r = parse(
@@ -39493,11 +39759,6 @@ fn covetous_elegy_is_deferred_to_the_keeper_recognizer() {
 // --- RevealUntil pile-disposition / rest-shuffle regressions (PR #8929) ---
 // Every card text below is the printed Oracle text from MTGJSON AtomicCards.
 
-/// Effects of `def`'s `sub_ability` chain, head first.
-fn reveal_chain_defs(def: &AbilityDefinition) -> Vec<&AbilityDefinition> {
-    std::iter::successors(Some(def), |d| d.sub_ability.as_deref()).collect()
-}
-
 fn reveal_until_rest_order(defs: &[&AbilityDefinition]) -> crate::types::ability::DigRestOrder {
     defs.iter()
         .find_map(|d| match &*d.effect {
@@ -39523,7 +39784,7 @@ fn aspiring_champion_keeps_demon_rider_after_rest_shuffle() {
         .execute
         .as_deref()
         .expect("trigger must have an execute chain");
-    let defs = reveal_chain_defs(execute);
+    let defs = chain_nodes(execute);
     let effects: Vec<&Effect> = defs.iter().map(|d| &*d.effect).collect();
     assert!(
         matches!(
@@ -39564,7 +39825,7 @@ fn selvalas_stampede_keeps_free_vote_put_after_rest_shuffle() {
         &["Sorcery"],
         &[],
     );
-    let defs = reveal_chain_defs(&result.abilities[0]);
+    let defs = chain_nodes(&result.abilities[0]);
     let shuffle_idx = defs
         .iter()
         .position(|d| {
@@ -39610,7 +39871,7 @@ fn dance_pathetic_marionette_keeps_battlefield_move_across_unparsed_choice() {
         .execute
         .as_deref()
         .expect("trigger must have an execute chain");
-    let defs = reveal_chain_defs(execute);
+    let defs = chain_nodes(execute);
     let effects: Vec<&Effect> = defs.iter().map(|d| &*d.effect).collect();
     assert!(
         matches!(effects[0], Effect::RevealUntil { .. }),
@@ -39656,7 +39917,7 @@ fn reveal_until_third_person_rest_shuffle_binds_revealing_player() {
         ),
     ] {
         let result = parse(text, name, &[], &["Instant"], &[]);
-        let defs = reveal_chain_defs(&result.abilities[0]);
+        let defs = chain_nodes(&result.abilities[0]);
         assert!(
             !def_chain_has_unimplemented(&result.abilities[0]),
             "{name} must parse fully, got {defs:?}"
@@ -39703,7 +39964,7 @@ fn reveal_until_rest_clause_after_intervening_instruction_keeps_printed_order() 
         .as_deref()
         .expect("trigger must have an execute chain");
     assert_eq!(
-        reveal_until_rest_order(&reveal_chain_defs(execute)),
+        reveal_until_rest_order(&chain_nodes(execute)),
         DigRestOrder::Random
     );
 
@@ -39715,7 +39976,7 @@ fn reveal_until_rest_clause_after_intervening_instruction_keeps_printed_order() 
         &[],
     );
     assert_eq!(
-        reveal_until_rest_order(&reveal_chain_defs(&fathom_trawl.abilities[0])),
+        reveal_until_rest_order(&chain_nodes(&fathom_trawl.abilities[0])),
         DigRestOrder::PlayerChoice
     );
 }
@@ -39736,7 +39997,7 @@ fn draw_replacement_player_slots_keep_player_referent() {
         .execute
         .as_deref()
         .expect("replacement must have an execute chain");
-    for def in reveal_chain_defs(execute) {
+    for def in chain_nodes(execute) {
         match &*def.effect {
             Effect::Draw { target, .. } | Effect::Mill { target, .. } => assert_ne!(
                 target,
@@ -39761,7 +40022,7 @@ fn divergent_transformations_retains_unparsed_quantity_marker_without_shuffle() 
         &["Instant"],
         &[],
     );
-    let defs = reveal_chain_defs(&dt.abilities[0]);
+    let defs = chain_nodes(&dt.abilities[0]);
     assert!(
         defs.iter().any(|d| matches!(
             &*d.effect,
@@ -39798,7 +40059,7 @@ fn third_person_rest_shuffle_without_library_rest_pile_stays_an_explicit_gap() {
         ),
     ] {
         let parsed = parse(oracle, name, &[], &[types], &[]);
-        let defs = reveal_chain_defs(&parsed.abilities[0]);
+        let defs = chain_nodes(&parsed.abilities[0]);
         assert!(
             defs.iter().any(|d| matches!(
                 &*d.effect,
@@ -40000,7 +40261,7 @@ fn owner_subject_shuffle_them_into_their_libraries_moves_the_objects() {
         &["Sorcery"],
         &[],
     );
-    let defs = reveal_chain_defs(&parsed.abilities[0]);
+    let defs = chain_nodes(&parsed.abilities[0]);
     assert!(
         defs.iter().any(|d| matches!(
             &*d.effect,
