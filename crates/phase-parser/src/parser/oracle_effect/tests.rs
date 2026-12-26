@@ -35934,16 +35934,21 @@ fn self_departure_body_keeps_its_nearer_possessive_antecedent() {
             ),
             "{text}: got condition {condition:?}"
         );
-        assert!(
-            matches!(
-                effect.effect.as_ref(),
-                Effect::Sacrifice {
-                    target: TargetFilter::ParentTarget,
-                    ..
-                }
-            ),
-            "{text}: the possessor stays the antecedent, got {:?}",
-            effect.effect
+        let Effect::Sacrifice { target, .. } = effect.effect.as_ref() else {
+            panic!("{text}: expected Sacrifice, got {:?}", effect.effect);
+        };
+        // CR 701.21a: the possessor is also named as the sacrificer.
+        assert_eq!(
+            *target,
+            TargetFilter::And {
+                filters: vec![
+                    TargetFilter::ParentTarget,
+                    TargetFilter::Typed(
+                        TypedFilter::permanent().controller(ControllerRef::ParentTargetController)
+                    ),
+                ],
+            },
+            "{text}: the possessor stays the antecedent"
         );
     }
 }
