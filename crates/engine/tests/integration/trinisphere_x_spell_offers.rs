@@ -553,7 +553,7 @@ fn choose_bestow(announced: HydraCast, lands: usize) -> (GameRunner, ObjectId, b
 
 /// Each option is priced by itself: with two Forests the bestow cost, {X}{G}{G} and at least
 /// three mana under Trinisphere, isn't on offer beside the payable creature cast. With three
-/// Forests it is, and the bestowed Hydra resolves as an Aura (CR 702.103a).
+/// Forests it is, and the bestowed Hydra resolves as an Aura (CR 702.103b).
 fn assert_bestow_is_offered_only_when_payable(announced: HydraCast) {
     let (_, _, bestowed) = choose_bestow(announced, 2);
     assert!(!bestowed);

@@ -3390,7 +3390,8 @@ pub(super) fn usable_mana_coverage(
 /// or a replacement that applies to what one of them produces (CR 106.12b). An opponent's
 /// Badgermole Cub ("Whenever you tap a creature for mana, add an additional {G}.") does
 /// neither. An untapped Barbflare Gremlin ("Whenever a player taps a land for mana, if this
-/// creature is tapped, [...]") does only when `player` can tap it for mana first (CR 605.3a).
+/// creature is tapped, [...]") can start adding mana during payment if a mana ability taps
+/// it first, including as part of Springleaf Drum's activation cost (CR 605.3a + CR 106.12).
 fn has_uncounted_mana_effect(
     state: &GameState,
     player: PlayerId,
