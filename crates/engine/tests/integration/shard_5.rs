@@ -290,6 +290,7 @@ mod steelform_sliver_toughness_anthem;
 mod steward_of_the_harvest;
 mod stolen_goodies_zero_targets;
 mod stored_face_cleanup_replay;
+mod storm_of_memories;
 mod strago_cast_this_way_rider;
 mod strefan_maurer_progenitor;
 mod strider_ranger_of_the_north;
