@@ -9,6 +9,7 @@
 
 use engine::ai_support::legal_actions;
 use engine::game::casting::can_cast_object_now;
+use engine::game::combat::AttackTarget;
 use engine::game::object_reads::Reader;
 use engine::game::rehydrate_game_from_card_db;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -1483,23 +1484,64 @@ fn set_tapped(runner: &mut GameRunner, permanents: [ObjectId; 2], tapped: bool) 
     }
 }
 
-/// Barbflare Gremlin ("Whenever a player taps a land for mana, if this creature is tapped, that
-/// player adds one mana of any type that land produced.") adds mana for P0 while it is tapped, as it
-/// stays after attacking in P1's turn.
-#[test]
-fn chalice_of_the_void_is_cast_with_a_tapped_barbflare_gremlin() {
+/// Two Plains and Chalice of the Void of P0's under P1's untapped Trinisphere, in P0's main phase,
+/// after a turn of P1's in which Barbflare Gremlin attacked P0, unblocked, or stayed home.
+fn after_barbflare_gremlins_turn(attacks: bool) -> (GameRunner, ObjectId, ObjectId) {
     let (mut runner, (gremlin, chalice)) = board(Untapped, 2, ManaColor::White, |scenario| {
+        scenario.with_library_top(P0, &["Plains", "Plains"]);
         (
             real_card(scenario, P1, "Barbflare Gremlin", Zone::Battlefield),
             real_card(scenario, P0, "Chalice of the Void", Zone::Hand),
         )
     });
+    let state = runner.state_mut();
+    state.active_player = P1;
+    state.priority_player = P1;
+    state.waiting_for = WaitingFor::Priority { player: P1 };
+    let life = state.players[0].life;
+
+    let mut asked_to_attack = false;
+    while runner.state().active_player == P1 || runner.state().phase != Phase::PreCombatMain {
+        let action = match &runner.state().waiting_for {
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::DeclareAttackers { player, .. } => {
+                assert_eq!(*player, P1);
+                asked_to_attack = true;
+                GameAction::DeclareAttackers {
+                    attacks: attacks
+                        .then_some((gremlin, AttackTarget::Player(P0)))
+                        .into_iter()
+                        .collect(),
+                    bands: vec![],
+                }
+            }
+            WaitingFor::DeclareBlockers { .. } => GameAction::DeclareBlockers {
+                assignments: vec![],
+            },
+            other => panic!("unexpected question {other:?}"),
+        };
+        runner.act(action).expect("the turn goes on");
+    }
+    assert!(asked_to_attack);
+    assert_eq!(runner.state().players[0].life < life, attacks);
+    assert_eq!(runner.state().objects[&gremlin].tapped, attacks);
+    (runner, gremlin, chalice)
+}
+
+/// Barbflare Gremlin ("Whenever a player taps a land for mana, if this creature is tapped, that
+/// player adds one mana of any type that land produced.") adds mana for P0 when it attacked in
+/// P1's turn just before and is still tapped, and none when it stayed untapped.
+#[test]
+fn chalice_of_the_void_is_cast_after_barbflare_gremlin_attacked() {
+    let (runner, _, chalice) = after_barbflare_gremlins_turn(false);
     assert!(!offered(&runner, chalice));
-    runner.state_mut().objects.get_mut(&gremlin).unwrap().tapped = true;
+
+    let (mut runner, gremlin, chalice) = after_barbflare_gremlins_turn(true);
     assert!(offered(&runner, chalice));
     cast(&mut runner, chalice);
     complete_for_zero(&mut runner, chalice);
     assert_eq!(untapped_lands(&runner), 0);
+    assert!(runner.state().objects[&gremlin].tapped);
 }
 
 /// With Inga and Esika ("Creatures you control have vigilance and '{T}: Add one mana of any color.
