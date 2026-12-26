@@ -462,9 +462,9 @@ fn fireball_rejects_a_second_target_it_cannot_pay_for() {
 }
 
 /// Every further target raises Fireball to the same cost, so whether the AI can pay
-/// it is simulated once per prompt, however many targets there are.
+/// it is not simulated again for each target.
 #[test]
-fn a_wide_board_simulates_the_payment_for_a_second_target_once() {
+fn a_wide_board_adds_no_payment_simulations_for_a_second_target() {
     let probes = |creatures: usize| {
         let mut scenario = board(&[ManaColor::Red; 3]);
         let bears: Vec<_> = (0..creatures)

@@ -14605,15 +14605,15 @@ pub(super) fn apply_target_dependent_cost_modifiers(
     );
 }
 
-/// CR 601.2f: what `pending` would cost if its target slots were answered with
-/// `slots`, one entry per announced slot and `None` for each slot left empty.
-/// `None` when the ability cannot take these slots.
+/// CR 601.2f: what `pending` would cost, before cost floors are reapplied, if its
+/// target slots were answered with `slots`, one entry per announced slot and
+/// `None` for each slot left empty. `None` when the ability cannot take these slots.
 pub fn pending_cast_cost_with_targets(
     state: &GameState,
     player: PlayerId,
     pending: &PendingCast,
     slots: &[Option<TargetRef>],
-) -> Option<crate::types::mana::ManaCost> {
+) -> Option<ManaCost> {
     let mut ability = (*pending.ability).clone();
     super::ability_utils::assign_selected_slots_in_chain(state, &mut ability, slots).ok()?;
     let mut cost = pending.cost.clone();
