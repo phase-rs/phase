@@ -162,6 +162,15 @@ const railSelector = "[data-flex-zone='actionRail']";
 const clearedRailStyle = "creature-row-flicker-clear-rail";
 const creature = (id: number) => `${creatureRow} [data-permanent-card="${id}"]`;
 
+const savedRail = (dx: number, dy: number) => ({
+  flexLayout: { activePreset: "custom", widgets: { actionRail: { dx, dy } } },
+});
+// The landscape creature-row placement is the rounded offset from the overlap trace.
+const overCreatures = savedRail(33, -465);
+// The lands start on the left in the portrait fixture. The app fits this offset to the left edge.
+const overPortraitLands = savedRail(-1024, -180);
+const overLeftCreatures = savedRail(-1920, -465);
+
 test.describe.configure({ timeout: 40_000, retries: 0 });
 test.use({ actionTimeout: 7000, navigationTimeout: 10_000 });
 
@@ -174,61 +183,6 @@ async function prepareRestore(page: Page, state: BoardState) {
 
 function restore(page: Page) {
   return page.getByRole("button", { name: "Restore", exact: true }).dispatchEvent("click");
-}
-
-// Use the same editor and pointer drag as a player to park the actual controls over a card.
-async function placeRailOver(page: Page, cardSelector: string, side: "left" | "right" = "right") {
-  await page.getByRole("button", { name: "Game menu", exact: true }).click();
-  await page.getByRole("button", { name: "Settings", exact: true }).click();
-  await page.getByRole("tab", { name: "Visual", exact: true })
-    .or(page.getByRole("button", { name: "Visual", exact: true })).click();
-  await page.getByRole("button", { name: "Customize layout…", exact: true }).click();
-  const done = page.getByRole("button", { name: "Done", exact: true });
-  await expect(done).toBeVisible();
-  const widget = page.locator(railSelector);
-  const { grab, dx, dy } = await widget.evaluate((rail: HTMLElement, { cardSelector, side, viewer }) => {
-    const faces = Array.from(document.querySelectorAll(cardSelector), (card) => card.getBoundingClientRect());
-    const face = faces.filter(({ width, height }) => width > 0 && height > 0)
-      .sort((first, second) => side === "left" ? first.left - second.left : second.right - first.right)[0];
-    const panel = rail.querySelector(".corner-action-panel")!.getBoundingClientRect();
-    if (!face || !panel.width || !panel.height) throw new Error("The rail panel and card must be painted");
-    let x = (face.left + face.right - panel.left - panel.right) / 2;
-    const y = (face.top + face.bottom - panel.top - panel.bottom) / 2;
-    if (side === "left") {
-      const area = document.querySelector(viewer)!.getBoundingClientRect();
-      const box = rail.getBoundingClientRect();
-      x = Math.max(area.left - box.left, Math.min(x, area.left + area.width / 2 - box.right));
-      if (panel.right + x <= face.left || panel.left + x >= face.right) {
-        throw new Error("The rail must overlap a card while parked on the left side of the board");
-      }
-    }
-    const grab = [0.5, 0.25, 0.75].flatMap((column) => [0.25, 0.5, 0.75].map((line) => ({
-      x: panel.left + panel.width * column, y: panel.top + panel.height * line,
-    }))).find(({ x, y }) => {
-      const hit = document.elementFromPoint(x, y);
-      return hit && rail.contains(hit) && !hit.closest('[role="slider"][aria-label="Resize"]');
-    });
-    if (!grab) throw new Error("The rail must offer an exposed point to drag");
-    return { grab, dx: x, dy: y };
-  }, { cardSelector, side, viewer });
-  await page.mouse.move(grab.x, grab.y);
-  await page.mouse.down();
-  try {
-    for (let step = 1; step <= 10; step++) {
-      await page.mouse.move(grab.x + dx * step / 10, grab.y + dy * step / 10);
-      await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
-    }
-    await expect(widget).toHaveAttribute("data-widget-dragging", "", { timeout: 5000 });
-  } finally {
-    await page.mouse.up();
-  }
-  await expect(widget).not.toHaveAttribute("data-widget-dragging", "", { timeout: 5000 });
-  await done.click();
-  return page.evaluate(() => {
-    const layout = JSON.parse(localStorage.getItem("phase-preferences")!).state.flexLayout;
-    if (!layout?.widgets?.actionRail) throw new Error("The rail drag must save its placement");
-    return layout as Record<string, unknown>;
-  });
 }
 
 type Trigger =
@@ -491,12 +445,12 @@ async function stableBoard(page: Page, row = creatureRow) {
 }
 
 async function waitForRoom(page: Page, row = creatureRow, overlapCard?: string) {
-  if (overlapCard && await page.locator(row).getAttribute("data-rail-padded") === null) {
+  if (overlapCard) {
     await expect(page.locator(overlapCard).first()).toBeVisible({ timeout: 5000 });
     await expect(page.locator(`${railSelector} .corner-action-panel`)).toBeVisible({ timeout: 5000 });
-    await placeRailOver(page, overlapCard);
   }
-  await expect(page.locator(row)).toHaveAttribute("data-rail-padded", "", { timeout: 5000 });
+  await expect(page.locator(row), "the starting rail overlaps a card in the row at full size")
+    .toHaveAttribute("data-rail-padded", "", { timeout: 5000 });
   const before = await stableBoard(page, row);
   expect(before.padded, "the starting row still reserves rail room after settling").toBe(true);
   return before;
@@ -551,38 +505,39 @@ test("the creature row does not flip back between line layouts when the rail mov
   expect([...new Set(measuredWidths)], "every unpadded footprint measurement through release used the settled fit")
     .toEqual([settledWidth]);
 
-  await page.locator(railSelector).evaluate((rail, name) => {
-    rail.classList.remove(name);
-    document.getElementById(name)?.remove();
-  }, clearedRailStyle);
-  await placeRailOver(page, `${creatureRow} [data-permanent-card]`, "left");
-  await stableBoard(page);
-  const parked = await page.locator(railSelector).evaluate((rail: HTMLElement, { viewer, creatureRow }) => {
-    const area = document.querySelector(viewer)!.getBoundingClientRect();
-    const box = rail.getBoundingClientRect();
-    const row = document.querySelector<HTMLElement>(creatureRow)!;
-    const cards = Array.from(row.querySelectorAll("[data-permanent-card]"), (card) => card.getBoundingClientRect());
-    const controls = Array.from(rail.querySelectorAll(
-      "[data-testid='turn-status-line'], button:not(.corner-action-fading button), .corner-action-panel, [data-combat-phase-indicator]",
-    )).filter((control) => !control.closest("[data-rail-nudge]")).map((control) => control.getBoundingClientRect());
-    const overlaps = controls.filter((control) => control.width > 0 && control.height > 0 && cards.some((card) =>
-      card.width > 0 && card.height > 0 && card.left < control.right - 1 && card.right > control.left + 1
-      && card.top < control.bottom - 1 && card.bottom > control.top + 1));
-    return {
-      onLeft: box.left >= area.left - 1 && box.right <= area.left + area.width / 2 + 1
-        && box.top < area.bottom && box.bottom > area.top,
-      padding: Number.parseFloat(row.style.paddingLeft),
-      overlaps: overlaps.length,
-    };
-  }, { viewer, creatureRow });
-  expect(parked.onLeft, "the rail remains on the left half of the board").toBe(true);
-  expect(parked.overlaps, "the cards clear the parked rail's controls").toBe(0);
-  expect(parked.padding, "the row made room on the side of the dragged rail").toBeGreaterThan(0);
+  const parkedPage = await page.context().newPage();
+  try {
+    await loadBoard(parkedPage, boardState(BOARD(24)), landscape, overLeftCreatures);
+    await stableBoard(parkedPage);
+    const parked = await parkedPage.locator(railSelector).evaluate((rail: HTMLElement, { viewer, creatureRow }) => {
+      const area = document.querySelector(viewer)!.getBoundingClientRect();
+      const box = rail.getBoundingClientRect();
+      const row = document.querySelector<HTMLElement>(creatureRow)!;
+      const cards = Array.from(row.querySelectorAll("[data-permanent-card]"), (card) => card.getBoundingClientRect());
+      const controls = Array.from(rail.querySelectorAll(
+        "[data-testid='turn-status-line'], button:not(.corner-action-fading button), .corner-action-panel, [data-combat-phase-indicator]",
+      )).filter((control) => !control.closest("[data-rail-nudge]")).map((control) => control.getBoundingClientRect());
+      const overlaps = controls.filter((control) => control.width > 0 && control.height > 0 && cards.some((card) =>
+        card.width > 0 && card.height > 0 && card.left < control.right - 1 && card.right > control.left + 1
+        && card.top < control.bottom - 1 && card.bottom > control.top + 1));
+      return {
+        onLeft: box.left >= area.left - 1 && box.right <= area.left + area.width / 2 + 1
+          && box.top < area.bottom && box.bottom > area.top,
+        padding: Number.parseFloat(row.style.paddingLeft),
+        overlaps: overlaps.length,
+      };
+    }, { viewer, creatureRow });
+    expect(parked.onLeft, "the rail remains on the left half of the board").toBe(true);
+    expect(parked.overlaps, "the cards clear the parked rail's controls").toBe(0);
+    expect(parked.padding, "the row made room on the side of the parked rail").toBeGreaterThan(0);
+  } finally {
+    await parkedPage.close();
+  }
 });
 
 test("restoring one more creature keeps the row beside the rail until the board settles", async ({ page }) => {
   // Both boards still exceed the fitted-row threshold of twelve distinct groups.
-  await loadBoard(page, boardState(BOARD(16)), landscape);
+  await loadBoard(page, boardState(BOARD(16)), landscape, overCreatures);
   await waitForRoom(page, creatureRow, `${creatureRow} [data-permanent-card]`);
   await prepareRestore(page, boardState(BOARD(17)));
   await expect(page.locator(creature(1066))).toHaveCount(0);
@@ -592,7 +547,7 @@ test("restoring one more creature keeps the row beside the rail until the board 
 });
 
 test("restoring one fewer creature keeps the row beside the rail until the board settles", async ({ page }) => {
-  await loadBoard(page, boardState(BOARD(17)), landscape);
+  await loadBoard(page, boardState(BOARD(17)), landscape, overCreatures);
   await waitForRoom(page, creatureRow, `${creatureRow} [data-permanent-card]`);
   await prepareRestore(page, boardState(BOARD(16)));
   await expect(page.locator(creature(1066))).toBeVisible({ timeout: 5000 });
@@ -619,7 +574,7 @@ test("restoring a land into an existing pile keeps the row beside the rail until
   const lands = `${viewer} [data-debug-label="Lands"]`;
   const pile = `${lands} [data-permanent-card][data-grouped-ids~="1000"]`;
   const played = `${pile}[data-grouped-ids~="5000"]`;
-  await loadBoard(page, landState(false), portrait, { collapseLands: "off" });
+  await loadBoard(page, landState(false), portrait, { ...overPortraitLands, collapseLands: "off" });
   const row = `${viewer} [data-rail-yield]:has([data-debug-label="Lands"])`;
   await expect(page.locator(pile)).toBeVisible({ timeout: 5000 });
   await waitForRoom(page, row, pile);
@@ -638,6 +593,7 @@ test("a card filling the hand keeps the row beside the rail until the draw lands
   state.objects[5010] = boardObject(5010, 0, "creature", { zone: "Library" });
   state.players[0].library = [5010];
   await loadBoard(page, state, landscape, {
+    ...overCreatures,
     cardAnimationStyle: "classic",
     dismissedFlowHelpNudge: true, dismissedSandboxToolsNudge: true, dismissedReportCardNudge: true,
   });
@@ -666,14 +622,13 @@ async function expectCreatures(page: Page, seats: Seat[]) {
 }
 
 test("restoring a smaller board gives it the same card sizes and rail room as a fresh load", async ({ page }) => {
-  test.setTimeout(55_000);
   const remaining = boardState(BOARD(2));
   const preferences = {
+    ...overCreatures,
     dismissedFlowHelpNudge: true, dismissedSandboxToolsNudge: true, dismissedReportCardNudge: true,
   };
   await loadBoard(page, boardState(BOARD(24)), landscape, preferences);
   await expect(page.locator(`${railSelector} .corner-action-panel`)).toBeVisible({ timeout: 5000 });
-  const flexLayout = await placeRailOver(page, `${creatureRow} [data-permanent-card]`);
   await prepareRestore(page, remaining);
   const crowded = (await waitForRoom(page)).rows;
   await expectCreatures(page, BOARD(24));
@@ -698,7 +653,7 @@ test("restoring a smaller board gives it the same card sizes and rail room as a 
 
   const fresh = await page.context().newPage();
   try {
-    await loadBoard(fresh, remaining, landscape, { ...preferences, flexLayout });
+    await loadBoard(fresh, remaining, landscape, preferences);
     await expectCreatures(fresh, BOARD(2));
     const expected = (await stableBoard(fresh)).rows;
     await expectCreatures(fresh, BOARD(2));
