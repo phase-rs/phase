@@ -15,6 +15,7 @@ export async function openOnlineFixture(page: Page, initialState: Record<string,
   preferences = {},
   legalActions,
   legalActionsByObject,
+  viewerInteraction,
   offersPass = false,
   offersPassTurn = false,
   afterPass,
@@ -32,6 +33,7 @@ export async function openOnlineFixture(page: Page, initialState: Record<string,
   /** What the server says the viewer may do; by default nothing is offered. */
   legalActions?: GameAction[];
   legalActionsByObject?: Record<string, GameAction[]>;
+  viewerInteraction?: ViewerInteraction;
   /** The server offers the viewer a bound pass. A new decision gets a new offer. `passes` holds those taken. */
   offersPass?: boolean;
   offersPassTurn?: boolean;
@@ -44,7 +46,11 @@ export async function openOnlineFixture(page: Page, initialState: Record<string,
   /** Authoritative response to Stop passing after the first pass. */
   afterStop?: { state: Record<string, unknown>; viewerInteraction: ViewerInteraction };
 }) {
-  const offered = { ...(legalActions ? { legal_actions: legalActions } : {}), ...(legalActionsByObject ? { legal_actions_by_object: legalActionsByObject } : {}) };
+  const offered = {
+    ...(legalActions ? { legal_actions: legalActions } : {}),
+    ...(legalActionsByObject ? { legal_actions_by_object: legalActionsByObject } : {}),
+    ...(viewerInteraction ? { viewer_interaction: viewerInteraction } : {}),
+  };
   let state = initialState;
   const fullKey = { game_code: "GAME01", generation: 1 };
   const playerToken = "e2e-player-token";

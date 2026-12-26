@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use super::card::TokenImageRef;
 use super::identifiers::ObjectId;
 use super::phase::Phase;
 use super::player::PlayerId;
@@ -31,6 +32,9 @@ pub struct GameLogEntry {
     pub segments: Vec<LogSegment>,
     #[serde(default)]
     pub presentation: LogPresentation,
+    /// Picture of the token this entry names first; display only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_image_ref: Option<TokenImageRef>,
 }
 
 /// Engine-authored display metadata for a log entry. Consumers may choose a

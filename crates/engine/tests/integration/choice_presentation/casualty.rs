@@ -826,7 +826,7 @@ fn announcement_and_provisional_spell() {
     let twin = card(&mut s, P0, JOIN, Zone::Hand);
     let r = start(s, id);
     admitted(&r, id, 2);
-    super::bargain::announcement_faults(&r, id, twin);
+    super::bargain::announcement_faults(&r, id, twin, &question(2));
     admitted(&r, id, 2);
 }
 #[test]
@@ -835,7 +835,7 @@ fn history_and_obligations() {
     card(&mut s, P0, BEARS, Zone::Battlefield);
     let r = start(s, id);
     admitted(&r, id, 2);
-    super::bargain::debt_faults(&r, id, food);
+    super::bargain::debt_faults(&r, id, food, &question(2));
     for rows in [
         vec![Payment::new(Origin::Casualty, 0)],
         vec![Payment::new(Origin::Casualty, 1); 2],

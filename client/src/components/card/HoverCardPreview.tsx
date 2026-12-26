@@ -19,6 +19,10 @@ interface HoverCardPreviewProps {
    * global game-board hover preference. */
   forceDockSide?: boolean;
   dockPosition?: CardPreviewDockPosition;
+  /** When true this is an explicit (non-hover) inspection — touch tap or
+   * keyboard focus — that must stay visible even in "shift" hover mode
+   * without Shift held. Mouse hover still requires Shift. */
+  sticky?: boolean;
 }
 
 /**
@@ -33,6 +37,7 @@ export function HoverCardPreview({
   mobileLayout,
   forceDockSide = false,
   dockPosition,
+  sticky = false,
 }: HoverCardPreviewProps) {
   const globalMode = usePreferencesStore((s) => s.cardPreviewMode);
   const globalHoverDelayMs = usePreferencesStore((s) => s.cardPreviewHoverDelayMs);
@@ -64,7 +69,12 @@ export function HoverCardPreview({
     return () => window.clearTimeout(timerId);
   }, [card, effectiveHoverDelayMs, effectiveMode, visibleCard]);
 
-  const previewCard = effectiveMode === "shift" && !shiftHeld ? null : visibleCard;
+  // The Shift gate applies to hover only. An explicit touch or focus
+  // inspection (sticky) stays visible without Shift; mouse hover still
+  // requires Shift. Mirrors GameCardPreview's previewSticky exemption
+  // (client/src/components/card/GameCardPreview.tsx).
+  const previewCard =
+    effectiveMode === "shift" && !shiftHeld && !sticky ? null : visibleCard;
 
   useEffect(() => {
     if (visibleCard == null || onDismiss == null || typeof window === "undefined") {
@@ -93,6 +103,10 @@ export function HoverCardPreview({
       cardName={previewCard?.name ?? null}
       scryfallId={previewCard?.scryfallId}
       sourcePrinting={previewCard?.sourcePrinting}
+      openedPrinting={previewCard?.printing}
+      backFaceName={previewCard?.backFaceName}
+      showsOtherFace={previewCard?.showsOtherFace}
+      onSwitchFace={previewCard?.onSwitchFace}
       dockSide={forceDockSide || effectiveMode === "side"}
       dockPosition={dockPosition}
       onDismiss={onDismiss}

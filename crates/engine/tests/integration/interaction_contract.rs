@@ -2169,6 +2169,7 @@ fn zone_opponent_chooser_exact_choices_surface_distinct_opponents_and_action_cod
             P0,
         )),
         purpose: ZoneOpponentChooserPurpose::Ordinary,
+        suspended_vote: None,
     };
     bind(runner.state_mut(), "zone-opponent-chooser");
 

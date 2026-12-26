@@ -1,0 +1,459 @@
+Frozen released-writer replay fixture for the stored-face clean-up check on a
+lost control of the source (`STORED_FACE_CLEANUP_FORMAT_VERSION`): a two-player
+game recorded by the released v0.149.0 engine (replay format version 13).
+
+Never regenerate this file with a newer engine: its value is that it is what
+v0.149.0 wrote, byte for byte. It is written by the generator below, which runs
+on a clean checkout of the tag.
+
+P1's Spider-Woman, Secret Agent locks P0's Delver of Secrets. P0 casts Moonmist,
+which turns Delver into Insectile Aberration and leaves the lock in the stored
+front face. P0 takes Spider-Woman with Act of Treason, which ends the lock, and
+after control has returned casts a second Moonmist in P1's turn. v0.149.0 brings
+the ended lock back with the front face, and Delver stays tapped through P0's
+next untap step. The recording ends at P0's first main phase after that step.
+
+Generating tag and commit: v0.149.0, 74f777c6d767cd33ee81cfc7a7eb93c1c04d15cf
+Toolchain: the tag's `rust-toolchain.toml`, rustc 1.102.0-nightly
+(65ce8611f 2026-11-18).
+Writer: ReplayLog::new(header), then ReplayLog::push_action(actor, action) after
+  every engine::game::engine::apply that returned Ok, serialized with
+  serde_json::to_string. Public actions only; no Debug action. Card data:
+  v0.149.0's committed integration fixture. Header and decks are in the
+  generator; the seed is the first one that plays the line. Before recording, the
+  generator asserts that both decks pass the tag's deck admission check
+  (`validate_player_deck_for_format`) for the header's format.
+
+Command, in a clean checkout of the tag, with the generator below saved as
+crates/engine/tests/integration/zz_gen_lapse_recording.rs and a matching
+`mod zz_gen_lapse_recording;` line in shard_5.rs:
+
+  mkdir -p <out>
+  CARGO_INCREMENTAL=0 FIXTURE_DIR=<out> cargo test --locked -p phase-engine --test integration_5 \
+    generate_lapsed_lock_recording -- --nocapture
+
+Output fixture: copy `<out>/lapsed_lock_v0_149_v13.json` to
+  crates/engine/tests/fixtures/lapsed_lock_v0_149_v13.json
+Result of the run:
+
+  GEN admission P0: Ok(())
+  GEN admission P1: Ok(())
+  GEN seed=1 total_actions=419 turn=27 phase=PreCombatMain
+  GEN self-check seek(419) == live final state: true
+  lapsed_lock_v0_149_v13.json: 26814 bytes,
+  SHA-256 7f7ffcb2b39e9a0e218a82c6ecf14ba85b5a6d7535a8c0ceb3938221aea7b1fb
+
+Do not edit the JSON recording by hand.
+
+Generator:
+
+//! Scratch generator for the released-writer recording of a lock lost with control of its
+//! source. Not for commit. Run on a clean checkout of v0.149.0 as
+//! crates/engine/tests/integration/zz_gen_lapse_recording.rs with a matching
+//! `mod zz_gen_lapse_recording;` line in shard_5.rs.
+//!
+//! One two-player game through public actions only. P1's Spider-Woman, Secret Agent ("Flash.
+//! When Spider-Woman enters, tap target creature an opponent controls. That creature can't become
+//! untapped for as long as you control Spider-Woman.") locks P0's Delver of Secrets ("At the
+//! beginning of your upkeep, look at the top card of your library. You may reveal that card. If
+//! an instant or sorcery card is revealed this way, transform this creature."; back face
+//! Insectile Aberration, "Flying"). P0 casts Moonmist ("Transform all Humans. Prevent all combat
+//! damage that would be dealt this turn by creatures other than Werewolves and Wolves."), then
+//! takes Spider-Woman with Act of Treason ("Gain control of target creature until end of turn.
+//! Untap that creature. It gains haste until end of turn."), and in P1's next turn casts a second
+//! Moonmist, which turns Delver back.
+
+use std::sync::Arc;
+
+use engine::ai_support::legal_actions_full;
+use engine::database::card_db::CardDatabase;
+use engine::database::ComboTable;
+use engine::game::deck_loading::{DeckList, PlayerDeckList};
+use engine::game::deck_validation::validate_player_deck_for_format;
+use engine::game::engine::apply;
+use engine::game::replay::{reconstruct_initial_state, ReplayPlayer};
+use engine::types::ability::TargetRef;
+use engine::types::actions::{GameAction, MulliganChoice};
+use engine::types::format::FormatConfig;
+use engine::types::game_state::{GameState, WaitingFor};
+use engine::types::identifiers::ObjectId;
+use engine::types::match_config::MatchConfig;
+use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
+use engine::types::replay::{ReplayHeader, ReplayLog};
+
+const P0: PlayerId = PlayerId(0);
+const P1: PlayerId = PlayerId(1);
+const DELVER: &str = "Delver of Secrets";
+const ABERRATION: &str = "Insectile Aberration";
+const MOONMIST: &str = "Moonmist";
+const TREASON: &str = "Act of Treason";
+const SPIDER_WOMAN: &str = "Spider-Woman, Secret Agent";
+const MAX_TURN: u32 = 60;
+
+fn cards(cards: &[(&str, usize)]) -> Vec<String> {
+    cards
+        .iter()
+        .flat_map(|(name, count)| std::iter::repeat_n(name.to_string(), *count))
+        .collect()
+}
+
+fn in_hand(state: &GameState, player: PlayerId, name: &str) -> Option<ObjectId> {
+    state.players[player.0 as usize]
+        .hand
+        .iter()
+        .copied()
+        .find(|id| state.objects[id].name == name)
+}
+
+fn hand_contains(state: &GameState, player: PlayerId, card: ObjectId) -> bool {
+    state.players[player.0 as usize]
+        .hand
+        .iter()
+        .any(|held| *held == card)
+}
+
+fn on_battlefield(state: &GameState, player: PlayerId, name: &str) -> Option<ObjectId> {
+    state
+        .battlefield
+        .iter()
+        .copied()
+        .find(|id| {
+            let object = &state.objects[id];
+            object.controller == player && object.name == name
+        })
+}
+
+fn names_target(action: &GameAction, wanted: ObjectId) -> bool {
+    match action {
+        GameAction::ChooseTarget { target } => *target == Some(TargetRef::Object(wanted)),
+        GameAction::SelectTargets { targets } => targets == &vec![TargetRef::Object(wanted)],
+        GameAction::SelectCards { cards } => cards == &vec![wanted],
+        _ => false,
+    }
+}
+
+fn header(seed: u64) -> ReplayHeader {
+    ReplayHeader {
+        accepted_registrations: None,
+        format_config: FormatConfig::historic(),
+        match_config: MatchConfig::default(),
+        player_count: 2,
+        first_player: Some(0),
+        seed,
+        deck_data: Some(DeckList {
+            player: PlayerDeckList {
+                main_deck: cards(&[
+                    (DELVER, 4),
+                    (MOONMIST, 4),
+                    (TREASON, 4),
+                    ("Island", 18),
+                    ("Forest", 18),
+                    ("Mountain", 12),
+                ]),
+                ..Default::default()
+            },
+            opponent: PlayerDeckList {
+                main_deck: cards(&[(SPIDER_WOMAN, 4), ("Island", 56)]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
+    }
+}
+
+fn untapped_lands(state: &GameState, name: &str) -> usize {
+    state
+        .battlefield
+        .iter()
+        .filter(|id| {
+            let object = &state.objects[*id];
+            object.controller == P0 && object.name == name && !object.tapped
+        })
+        .count()
+}
+
+fn run(
+    seed: u64,
+    db: &Arc<CardDatabase>,
+    combos: &ComboTable,
+) -> Option<(ReplayLog, GameState, Vec<String>)> {
+    let header = header(seed);
+    let mut live = reconstruct_initial_state(&header, Some(db), combos).expect("initial state");
+    let mut log = ReplayLog::new(header);
+    let mut trace = Vec::new();
+    let mut wanted = ObjectId(0);
+    let mut delver: Option<ObjectId> = None;
+    let mut first_mist = false;
+    let mut stolen: Option<u32> = None;
+    let mut second_mist: Option<u32> = None;
+
+    for _ in 0..12000 {
+        if live.turn_number > MAX_TURN || matches!(live.waiting_for, WaitingFor::GameOver { .. }) {
+            return None;
+        }
+        let done = matches!(live.waiting_for, WaitingFor::Priority { player } if player == P0)
+            && live.active_player == P0
+            && live.phase == Phase::PreCombatMain
+            && live.stack.is_empty()
+            && second_mist.is_some_and(|turn| live.turn_number > turn);
+        if done {
+            let id = delver?;
+            let object = &live.objects[&id];
+            return (object.name == DELVER && object.tapped).then_some((log, live, trace));
+        }
+        let state = &live;
+        let (actor, action) = match state.waiting_for.clone() {
+            WaitingFor::MulliganDecision { pending, .. } => (
+                pending[0].player,
+                GameAction::MulliganDecision {
+                    choice: MulliganChoice::Keep,
+                },
+            ),
+            WaitingFor::Priority { player } => {
+                let main = player == state.active_player
+                    && state.stack.is_empty()
+                    && matches!(state.phase, Phase::PreCombatMain | Phase::PostCombatMain);
+                let quiet = state.stack.is_empty();
+                let mut chosen: Option<GameAction> = None;
+                if quiet {
+                    let legal = legal_actions_full(state).0;
+                    let cast = |object: ObjectId| -> Option<GameAction> {
+                        legal
+                            .iter()
+                            .find(|action| {
+                                matches!(
+                                    action,
+                                    GameAction::CastSpell { object_id, .. } if *object_id == object
+                                )
+                            })
+                            .cloned()
+                    };
+                    if main {
+                        let count = |name: &str| {
+                            state
+                                .battlefield
+                                .iter()
+                                .filter(|id| {
+                                    let object = &state.objects[*id];
+                                    object.controller == player && object.name == name
+                                })
+                                .count()
+                        };
+                        chosen = legal
+                            .iter()
+                            .filter(|action| matches!(action, GameAction::PlayLand { .. }))
+                            .min_by_key(|action| match action {
+                                GameAction::PlayLand { object_id, .. } => {
+                                    count(&state.objects[object_id].name)
+                                }
+                                _ => usize::MAX,
+                            })
+                            .cloned();
+                    }
+                    let spider = state
+                        .battlefield
+                        .iter()
+                        .copied()
+                        .find(|id| state.objects[id].name == SPIDER_WOMAN);
+                    let on_board = delver.filter(|id| state.battlefield.iter().any(|on| on == id));
+
+                    if chosen.is_none() && player == P0 {
+                        if delver.is_none() && main {
+                            if let Some(card) = in_hand(state, P0, DELVER) {
+                                if let Some(action) = cast(card) {
+                                    delver = Some(card);
+                                    chosen = Some(action);
+                                }
+                            }
+                        }
+                        if let (None, Some(delver), Some(spider)) = (&chosen, on_board, spider) {
+                            let object = &state.objects[&delver];
+                            let owner = state.objects[&spider].controller;
+                            let mists = state.players[0]
+                                .hand
+                                .iter()
+                                .filter(|id| state.objects[*id].name == MOONMIST)
+                                .count();
+                            let holds_treason = in_hand(state, P0, TREASON).is_some();
+                            if !first_mist {
+                                if main
+                                    && object.name == DELVER
+                                    && object.tapped
+                                    && owner == P1
+                                    && mists >= 2
+                                    && holds_treason
+                                {
+                                    if let Some(action) =
+                                        cast(in_hand(state, P0, MOONMIST).unwrap())
+                                    {
+                                        first_mist = true;
+                                        chosen = Some(action);
+                                    }
+                                }
+                            } else if stolen.is_none() {
+                                let lands = untapped_lands(state, "Island")
+                                    + untapped_lands(state, "Forest")
+                                    + untapped_lands(state, "Mountain");
+                                if main
+                                    && object.name == ABERRATION
+                                    && object.tapped
+                                    && owner == P1
+                                    && mists >= 1
+                                    && lands >= 5
+                                    && untapped_lands(state, "Forest") >= 2
+                                    && untapped_lands(state, "Mountain") >= 1
+                                {
+                                    if let Some(treason) = in_hand(state, P0, TREASON) {
+                                        if let Some(action) = cast(treason) {
+                                            stolen = Some(state.turn_number);
+                                            wanted = spider;
+                                            chosen = Some(action);
+                                        }
+                                    }
+                                }
+                            } else if second_mist.is_none()
+                                && state.active_player == P1
+                                && object.name == ABERRATION
+                                && object.tapped
+                                && owner == P1
+                            {
+                                if let Some(mist) = in_hand(state, P0, MOONMIST) {
+                                    if let Some(action) = cast(mist) {
+                                        second_mist = Some(state.turn_number);
+                                        chosen = Some(action);
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if chosen.is_none()
+                        && player == P1
+                        && state.active_player == P0
+                        && matches!(state.phase, Phase::PreCombatMain | Phase::PostCombatMain)
+                        && spider.is_none()
+                        && !first_mist
+                    {
+                        if let Some(delver) = on_board {
+                            if state.objects[&delver].name == DELVER {
+                                if let Some(card) = in_hand(state, P1, SPIDER_WOMAN) {
+                                    if let Some(action) = cast(card) {
+                                        wanted = delver;
+                                        chosen = Some(action);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                (player, chosen.unwrap_or(GameAction::PassPriority))
+            }
+            WaitingFor::TargetSelection { player, .. }
+            | WaitingFor::TriggerTargetSelection { player, .. } => {
+                let legal = legal_actions_full(state).0;
+                let pick = legal
+                    .iter()
+                    .find(|action| names_target(action, wanted))
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        panic!("seed {seed}: no legal target for {wanted:?} in {legal:?}")
+                    });
+                (player, pick)
+            }
+            WaitingFor::OptionalEffectChoice { player, .. } => {
+                (player, GameAction::DecideOptionalEffect { accept: false })
+            }
+            WaitingFor::DeclareAttackers { .. } => (
+                state.waiting_for.acting_player().unwrap(),
+                GameAction::DeclareAttackers {
+                    attacks: vec![],
+                    bands: vec![],
+                },
+            ),
+            WaitingFor::DeclareBlockers { .. } => (
+                state.waiting_for.acting_player().unwrap(),
+                GameAction::DeclareBlockers {
+                    assignments: vec![],
+                },
+            ),
+            WaitingFor::DiscardToHandSize {
+                player,
+                count,
+                cards,
+            } => {
+                let mut cards = cards.clone();
+                cards.sort_by_key(|id| {
+                    let name = state.objects[id].name.as_str();
+                    !matches!(name, "Island" | "Forest" | "Mountain")
+                });
+                (
+                    player,
+                    GameAction::SelectCards {
+                        cards: cards[..count].to_vec(),
+                    },
+                )
+            }
+            other => panic!("seed {seed}: unexpected prompt {other:?}"),
+        };
+
+        let label = format!("{actor:?} {}", action.variant_name());
+        if let Err(error) = apply(&mut live, actor, action.clone()) {
+            println!("GEN seed {seed} seq {}: {label} rejected: {error:?}", log.actions.len());
+            return None;
+        }
+        if !label.contains("PassPriority") {
+            trace.push(format!(
+                "seq {}: {label} -> turn {} {:?} delver={:?} stolen={stolen:?} second={second_mist:?}",
+                log.actions.len(),
+                live.turn_number,
+                live.phase,
+                delver.map(|id| (live.objects[&id].name.clone(), live.objects[&id].tapped)),
+            ));
+        }
+        log.push_action(actor, action);
+    }
+    None
+}
+
+#[test]
+fn generate_lapsed_lock_recording() {
+    let out = std::env::var("FIXTURE_DIR").expect("FIXTURE_DIR");
+    let out = std::path::Path::new(&out);
+    let db = Arc::new(CardDatabase::from_integration_fixture_cached().expect("integration fixture"));
+    let combos = ComboTable::default();
+    // The released engine's own admission gate, as engine-wasm's validate_deck_list_seats calls it.
+    let decks = header(0);
+    let list = decks.deck_data.as_ref().unwrap();
+    for (seat, deck) in [("P0", &list.player), ("P1", &list.opponent)] {
+        let verdict = validate_player_deck_for_format(
+            &db,
+            deck.clone(),
+            &list.draft_set_codes,
+            &decks.format_config,
+            Some(decks.match_config.match_type),
+            2,
+        );
+        println!("GEN admission {seat}: {verdict:?}");
+        assert!(verdict.is_ok());
+    }
+    let (seed, (log, live, trace)) = (0..5000)
+        .find_map(|seed| run(seed, &db, &combos).map(|result| (seed, result)))
+        .expect("a seed plays the line");
+    for line in trace.iter().filter(|l| !l.contains("PlayLand")) {
+        println!("GEN {line}");
+    }
+    println!("GEN seed={seed} total_actions={} turn={} phase={:?}", log.actions.len(), live.turn_number, live.phase);
+    let json = serde_json::to_string(&log).expect("serialize like export_replay_log");
+    assert!(json.contains("\"format_version\":13"));
+    let mut player = ReplayPlayer::load(serde_json::from_str(&json).unwrap(), Some(&db), &combos)
+        .expect("the released loader reads its own recording");
+    let len = player.len();
+    let end = serde_json::to_value(player.seek(len).expect("seek the end")).unwrap();
+    let same = end == serde_json::to_value(&live).unwrap();
+    println!("GEN self-check seek({len}) == live final state: {same}");
+    assert!(same);
+    let file = "lapsed_lock_v0_149_v13.json";
+    std::fs::write(out.join(file), &json).unwrap();
+    println!("GEN written {file} ({} bytes)", json.len());
+}

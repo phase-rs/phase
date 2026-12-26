@@ -1112,6 +1112,7 @@ fn state_frame(message: &ServerMessage) -> StateFrame<'_> {
         | ServerMessage::InteractionPreviewFailed { .. }
         | ServerMessage::OpponentDisconnected { .. }
         | ServerMessage::OpponentReconnected { .. }
+        | ServerMessage::AwaitedSeats { .. }
         | ServerMessage::GameOver { .. }
         | ServerMessage::AiDriverFault { .. }
         | ServerMessage::TerminalBootstrapResult { .. }
@@ -1882,6 +1883,7 @@ mod codec_tests {
             category: LogCategory::Game,
             segments: vec![LogSegment::Text("bounded presentation fixture".repeat(512))],
             presentation: Default::default(),
+            token_image_ref: None,
         }];
         update
     }

@@ -518,7 +518,7 @@ describe("ActionButton for a teammate with no manual pass left", () => {
 });
 
 describe("End turn while its own look is still fading", () => {
-  it("takes a press over the picture drawn when the server answers mid-fade", () => {
+  it.each([false, true])("takes a press over an interrupted fade and caps outgoing layers (interrupt again: %s)", (interruptAgain) => {
     const speed = usePreferencesStore.getState().animationSpeedMultiplier;
     const pace = useAnimationStore.getState().pace;
     const animate = vi.spyOn(Element.prototype, "animate").mockImplementation(() => ({
@@ -555,6 +555,15 @@ describe("End turn while its own look is still fading", () => {
       fireEvent.pointerDown(endTurn, { clientX: 0, clientY: 0 });
       fireEvent.click(endTurn, { detail: 1 });
       expect(sent()).toEqual([{ type: "SetAutoPass", data: { mode: BASE_MODE } }]);
+
+      if (interruptAgain) {
+        act(() => useMultiplayerStore.setState({ actionPending: true }));
+        act(() => { vi.advanceTimersByTime(300); });
+        const [third] = pictures();
+        expect(third).toBeDefined();
+        expect(third).not.toBe(second);
+        expect(third.querySelectorAll("[data-corner-over]")).toHaveLength(1);
+      }
     } finally {
       vi.useRealTimers();
       animate.mockRestore();

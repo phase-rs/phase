@@ -23,7 +23,8 @@ use super::super::oracle_nom::target::controller_phrase_among;
 use super::super::oracle_target::{parse_target, parse_target_with_ctx, parse_type_phrase_folding};
 use super::super::oracle_util::{contains_possessive, parse_count_expr, parse_subtype, TextPair};
 use super::imperative::{
-    parse_same_name_reference, parse_subject_hand_owner, CHOOSER_DOMAIN_CONTROLLERS,
+    parse_choose_kept_hand_cards, parse_discard_the_rest, parse_same_name_reference,
+    parse_subject_hand_owner, CHOOSER_DOMAIN_CONTROLLERS,
 };
 use super::lower::WhereXBinding;
 use super::{apply_where_x_to_filter, release_iteration_destination, strip_trailing_where_x};
@@ -37,13 +38,14 @@ use crate::parser::oracle_quantity::{
 use crate::types::ability::{
     AbilityCondition, AbilityDefinition, AbilityKind, AttachCardinality, AttachSelection,
     CastingPermission, ChoiceAssignmentSide, ChoiceType, ChooseFromZoneConstraint, Chooser,
-    ChosenGroupId, Comparator, ContinuousModification, ControllerRef, CopyRetargetPermission,
-    CounterSourceRider, DigRestOrder, DigRestRemainder, DigSecondKeep, DigSource, Duration, Effect,
-    EffectScope, ExcessRecipient, ExileConcealment, FaceDownBody, FaceDownProfile, FilterProp,
-    ForEachCategoryAction, LibraryPosition, ManaSpendRestriction, MultiTargetSpec, ObjectScope,
-    PermissionGrantee, PlayerFilter, PtValue, QuantityExpr, QuantityRef, RevealUntilDisposition,
-    SpellStackToGraveyardReplacement, StaticDefinition, SubAbilityLink, TargetChoiceTiming,
-    TargetFilter, ThisWayCause, TokenAttackDestination, TypeFilter, TypedFilter,
+    ChosenGroupId, Comparator, ContinuousModification, ControllerRef, CopyRecipient,
+    CopyRetargetPermission, CounterSourceRider, DigRestOrder, DigRestRemainder, DigSecondKeep,
+    DigSource, Duration, Effect, EffectScope, ExcessRecipient, ExileConcealment, FaceDownBody,
+    FaceDownProfile, FilterProp, ForEachCategoryAction, LibraryPosition, ManaSpendRestriction,
+    MultiTargetSpec, ObjectScope, PermissionGrantee, PlayerFilter, PtValue, QuantityExpr,
+    QuantityRef, RevealUntilDisposition, SpellStackToGraveyardReplacement, StaticDefinition,
+    SubAbilityLink, TargetChoiceTiming, TargetFilter, ThisWayCause, TokenAttackDestination,
+    TypeFilter, TypedFilter,
 };
 use crate::types::card_type::CoreType;
 use crate::types::counter::CounterType;
@@ -1126,9 +1128,20 @@ fn parse_revealed_not_put_remainder(input: &str) -> OracleResult<'_, RevealedNot
 /// "that player's", "that library") selects no player; it must not decide whether
 /// the order instruction is read (Black Cat / Gonti: "... of their library in a
 /// random order" / "... of that library in a random order").
+///
+/// CR 608.2c: "the rest of the/those cards [revealed this way]" names the same
+/// remainder as "the rest". "of the revealed cards" and "of the exiled cards"
+/// name other piles and are not accepted here.
 fn parse_put_rest_on_bottom_line(input: &str) -> OracleResult<'_, DigRestOrder> {
     let (input, _) = (
-        tag("put the rest on the bottom of "),
+        tag("put the rest"),
+        opt((
+            tag(" of "),
+            alt((tag("the"), tag("those"))),
+            tag(" cards"),
+            opt(tag(" revealed this way")),
+        )),
+        tag(" on the bottom of "),
         alt((
             value((), tag("that library")),
             value((), (parse_partition_owner_possessive, tag("library"))),
@@ -2316,6 +2329,20 @@ pub(super) fn split_clause_sequence(text: &str) -> Vec<ClauseChunk> {
                         )
                         .parse(remainder_trimmed)
                         .is_ok();
+                        // CR 608.2c: "choose X cards in your hand and discard the
+                        // rest" (Breakthrough) is one instruction: "the rest" is
+                        // counted from the kept cards, so
+                        // `parse_choose_discard_rest_of_hand` needs both halves.
+                        let keep_hand_cards_discard_rest = terminated(
+                            parse_discard_the_rest,
+                            peek(alt((value((), eof), value((), one_of(".,;"))))),
+                        )
+                        .parse(remainder_trimmed)
+                        .is_ok()
+                            && nom_primitives::scan_at_word_boundaries(&before_lower, |input| {
+                                all_consuming(parse_choose_kept_hand_cards).parse(input)
+                            })
+                            .is_some();
                         // CR 109.5 + CR 608.2c + CR 800.4g: "you and that player each <body>"
                         // (and analogous "you and <player-noun> each <body>" compound
                         // subjects) is a SINGLE compound subject distributing the body
@@ -2534,6 +2561,7 @@ pub(super) fn split_clause_sequence(text: &str) -> Vec<ClauseChunk> {
                         || search_put_destination
                         || inside_except_clause
                         || choice_partition_remainder
+                        || keep_hand_cards_discard_rest
                         || compound_subject_each
                         || compound_subject_each_sticky // CR 109.5 + CR 115.1: keep the whole compound-subject body intact
                         || villainous_choice_sticky // CR 701.55a: keep the whole villainous-choice block intact
@@ -8056,6 +8084,30 @@ pub(super) fn apply_clause_continuation(
                 *toughness = followup_toughness;
             }
         }
+        ContinuationAst::CopyTokenExceptions { modifications } => {
+            // CR 707.9a + CR 707.9b: recognition was gated on a preceding
+            // `CopyTokenOf`, which is the def this sentence keeps defining.
+            if let Some(Effect::CopyTokenOf {
+                extra_keywords,
+                additional_modifications,
+                ..
+            }) = defs.last_mut().map(|previous| &mut *previous.effect)
+            {
+                super::token::push_token_copy_exceptions(
+                    modifications,
+                    extra_keywords,
+                    additional_modifications,
+                );
+            }
+        }
+        ContinuationAst::BecomeCopyExchange => {
+            // CR 707.2: recognition was gated on a preceding self-copy.
+            if let Some(Effect::BecomeCopy { recipient, .. }) =
+                defs.last_mut().map(|previous| &mut *previous.effect)
+            {
+                *recipient = CopyRecipient::Exchange;
+            }
+        }
         ContinuationAst::RevealUntilKept {
             destination,
             enter_tapped: tapped,
@@ -8976,6 +9028,8 @@ pub(super) fn continuation_absorbs_current(
         // lowering appends the placement under it (or fails closed).
         ContinuationAst::PutCountersOnLastCreated { .. } => true,
         ContinuationAst::TokenSourcePowerToughness { .. } => true,
+        // Recognition was gated on the preceding copy effect each one patches.
+        ContinuationAst::CopyTokenExceptions { .. } | ContinuationAst::BecomeCopyExchange => true,
         ContinuationAst::DigFromAmong { .. }
         | ContinuationAst::DigFromAmongFilterUnreadable { .. } => true,
         ContinuationAst::FaceDownProfileSpec { .. } => true,
@@ -9123,6 +9177,7 @@ pub(super) fn parse_intrinsic_continuation_ast(
                 enters_under: bind_control_clause(
                     fold_control_clauses(&full_lower),
                     name_entry_control_antecedent(None, ctx),
+                    ctx.entry_controller_for(destination),
                 ),
                 reveal: *reveal,
                 attach_host,
@@ -10253,6 +10308,33 @@ pub(super) fn clause_is_dig_lookback_transparent(effect: &Effect) -> bool {
         Effect::GrantCastingPermission {
             target: TargetFilter::ParentTarget,
             ..
+        } => true,
+        // CR 608.2c: a continuous effect whose every affected object is the kept
+        // card (Winota's "It gains indestructible until end of turn.",
+        // Aethermage's Touch's granted trigger) moves no library card and names
+        // no other pile.
+        Effect::GenericEffect {
+            static_abilities,
+            target: None | Some(TargetFilter::ParentTarget),
+            ..
+        } if !static_abilities.is_empty()
+            && static_abilities
+                .iter()
+                .all(|def| matches!(def.affected, Some(TargetFilter::ParentTarget))) =>
+        {
+            true
+        }
+        // CR 701.3a + CR 608.2c: attaching the kept card (Armored Skyhunter)
+        // leaves the looked-at pile as it is.
+        Effect::Attach {
+            attachment: TargetFilter::ParentTarget,
+            ..
+        } => true,
+        // CR 701.27a + CR 608.2c: transforming the kept permanent (Nick Fury,
+        // Agent of S.H.I.E.L.D.) leaves the looked-at pile as it is.
+        Effect::Transform {
+            target: TargetFilter::ParentTarget,
+            scope: EffectScope::Single,
         } => true,
         // CR 406.3: turning the exiled card face up is its own resolving effect,
         // not a Dig-lookback-transparent clause.
@@ -11833,6 +11915,30 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
                 destination: entry_continuation_destination(&lower),
             })
         }
+        // CR 707.9a + CR 707.9b: "Its equip cost is equal to its mana cost, and it
+        // has \"<ability>\"" (The Miniaturizer) keeps defining the token copy.
+        Effect::CopyTokenOf { .. }
+            if let Some(modifications) =
+                super::become_copy_except::parse_copy_exception_sentence(text) =>
+        {
+            Some(ContinuationAst::CopyTokenExceptions { modifications })
+        }
+        // CR 707.2 + CR 608.2c: "~ becomes a copy of that creature or planeswalker,
+        // and that creature or planeswalker becomes a copy of ~" (Kallist Rhoka).
+        // The caller admits it only when both halves are one sentence.
+        Effect::BecomeCopy {
+            target: TargetFilter::ParentTarget,
+            recipient: CopyRecipient::Source,
+            mana_value_limit: None,
+            additional_modifications,
+            ..
+        } if additional_modifications.is_empty()
+            && all_consuming(parse_copied_object_becomes_copy_of_self)
+                .parse(lower.trim())
+                .is_ok() =>
+        {
+            Some(ContinuationAst::BecomeCopyExchange)
+        }
         // CR 508.4 / CR 614.1 / CR 614.12: the same followup after a ChangeZone,
         // but the riders may be gated on the MOVED object's type by a leading
         // "if that card is a/an <type>" (Summoner's Grimoire). Condition-aware so
@@ -11908,6 +12014,28 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
             .or_else(|| try_parse_put_counters_on_token_followup(&lower)),
         _ => None,
     }
+}
+
+/// CR 707.2: "that <type phrase> becomes a copy of <self>" — the second half of a
+/// copy swap, whose subject is the object the first half copied.
+fn parse_copied_object_becomes_copy_of_self(input: &str) -> OracleResult<'_, ()> {
+    let (rest, _) = preceded(
+        tag("that "),
+        super::super::oracle_nom::target::parse_type_phrase,
+    )
+    .parse(input)?;
+    value(
+        (),
+        (
+            tag(" becomes a copy of "),
+            verify(
+                super::super::oracle_nom::target::parse_self_reference,
+                |filter: &TargetFilter| matches!(filter, TargetFilter::SelfRef),
+            ),
+            opt(tag(".")),
+        ),
+    )
+    .parse(rest)
 }
 
 /// CR 303.4f + CR 109.2: "only <permanents> can be enchanted this way[.]" — the
@@ -14916,6 +15044,24 @@ mod tests {
         assert_eq!(
             chunks,
             vec!["Put the chosen cards into your graveyard and the rest into your hand"]
+        );
+    }
+
+    // CR 608.2c: the kept-cards head and "discard the rest" are one instruction.
+    #[test]
+    fn bare_and_preserves_keep_hand_cards_discard_rest() {
+        let chunks =
+            clause_texts("Draw four cards, then choose X cards in your hand and discard the rest.");
+        assert_eq!(
+            chunks,
+            vec![
+                "Draw four cards",
+                "choose X cards in your hand and discard the rest"
+            ]
+        );
+        assert_eq!(
+            clause_texts("draw a card and discard a card"),
+            vec!["draw a card", "discard a card"]
         );
     }
 
@@ -21114,6 +21260,9 @@ mod tests {
             "put the rest on the bottom of their library in a random order",
             "put the rest on the bottom of that library in a random order.",
             "put the rest on the bottom of that player's library in a random order",
+            "put the rest of the cards on the bottom of your library in a random order.",
+            "put the rest of those cards on the bottom of your library in a random order.",
+            "put the rest of the cards revealed this way on the bottom of your library in a random order",
         ] {
             assert_eq!(
                 parse_put_rest_on_bottom_line(text)
@@ -21129,6 +21278,16 @@ mod tests {
                 .map(|(_, order)| order),
             Some(DigRestOrder::Preserve)
         );
+        // "of the revealed cards" names another pile; the same line without the
+        // qualifier parses.
+        assert!(parse_put_rest_on_bottom_line(
+            "put the rest of the revealed cards on the bottom of your library in a random order"
+        )
+        .is_err());
+        assert!(parse_put_rest_on_bottom_line(
+            "put the rest on the bottom of your library in a random order"
+        )
+        .is_ok());
     }
 
     /// CR 401.4: "in any order" is the owner's arrangement instruction on the
@@ -21141,6 +21300,9 @@ mod tests {
             "put the rest on the bottom of their library in any order",
             "put the rest on the bottom of that library in any order.",
             "put the rest on the bottom of that player's library in any order",
+            "put the rest of the cards on the bottom of your library in any order",
+            "put the rest of those cards on the bottom of your library in any order",
+            "put the rest of the cards revealed this way on the bottom of your library in any order.",
         ] {
             assert_eq!(
                 parse_put_rest_on_bottom_line(text)
@@ -21150,6 +21312,82 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    /// CR 608.2c: an instruction about the kept card alone does not hide the
+    /// Dig from a later "put the rest"; the same effect about anything else does.
+    #[test]
+    fn dig_lookback_skips_only_instructions_about_the_kept_card() {
+        let effect_of = |text: &str| {
+            *super::super::parse_effect_chain(text, AbilityKind::Spell)
+                .effect
+                .clone()
+        };
+        let grant = |affected: TargetFilter| {
+            // Withstand Death.
+            let mut effect = effect_of("Target creature gains indestructible until end of turn.");
+            let Effect::GenericEffect {
+                static_abilities,
+                target,
+                ..
+            } = &mut effect
+            else {
+                panic!("expected a keyword grant");
+            };
+            *target = Some(affected.clone());
+            for def in static_abilities.iter_mut() {
+                def.affected = Some(affected.clone());
+            }
+            effect
+        };
+
+        assert!(clause_is_dig_lookback_transparent(&grant(
+            TargetFilter::ParentTarget
+        )));
+        assert!(clause_is_dig_lookback_transparent(&Effect::Transform {
+            target: TargetFilter::ParentTarget,
+            scope: EffectScope::Single,
+        }));
+        // Magnetic Theft.
+        let mut attach = effect_of("Attach target Equipment to target creature.");
+        let Effect::Attach { attachment, .. } = &mut attach else {
+            panic!("expected an attach");
+        };
+        *attachment = TargetFilter::ParentTarget;
+        assert!(clause_is_dig_lookback_transparent(&attach));
+
+        assert!(!clause_is_dig_lookback_transparent(&grant(
+            TargetFilter::SelfRef
+        )));
+        assert!(!clause_is_dig_lookback_transparent(&effect_of(
+            "You gain 3 life."
+        )));
+
+        // Ellywick Tumblestrum: the life gain keeps the bottom move its own step.
+        let ellywick = super::super::parse_effect_chain(
+            "Look at the top six cards of your library. You may reveal a creature card from \
+             among them and put it into your hand. If it's legendary, you gain 3 life. Put the \
+             rest on the bottom of your library in a random order.",
+            AbilityKind::Spell,
+        );
+        assert!(
+            matches!(
+                *ellywick.effect,
+                Effect::Dig {
+                    destination: Some(Zone::Hand),
+                    ..
+                }
+            ),
+            "{ellywick:#?}"
+        );
+        let mut tail = &ellywick;
+        while let Some(sub) = tail.sub_ability.as_deref() {
+            tail = sub;
+        }
+        assert!(
+            matches!(*tail.effect, Effect::PutAtLibraryPosition { .. }),
+            "{ellywick:#?}"
+        );
     }
 
     /// Black Cat, Cunning Thief: the number axis is the shared `parse_number`, so "two"

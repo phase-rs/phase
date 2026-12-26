@@ -1,5 +1,5 @@
 import type { ParseKeys } from "i18next";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { motion } from "framer-motion";
 import { useLocation, useNavigate, useSearchParams } from "react-router";
@@ -41,6 +41,7 @@ import {
 import { useDraftWorkspacePreferences } from "../components/draft/workspace/useDraftWorkspacePreferences";
 import { DraftProgress } from "../components/draft/DraftProgress";
 import { LlmDrafterStatus } from "../components/draft/LlmDrafterStatus";
+import { DraftLogModal } from "../components/draft/DraftLogModal";
 import { LimitedDeckBuilder } from "../components/draft/LimitedDeckBuilder";
 import { SealedPackOpening } from "../components/draft/SealedPackOpening";
 import { ScreenChrome } from "../components/chrome/ScreenChrome";
@@ -102,8 +103,12 @@ function FormatPicker({
   onLaunch, onEnd, supportsBo3, pending, error, endError,
 }: { onLaunch: () => void; onEnd: () => void; supportsBo3: boolean; pending: boolean; error: string | null; endError: boolean }) {
   const { t } = useTranslation("draft");
+  const draftView = useDraftStore((s) => s.view);
   const runFormat = useDraftStore((s) => s.runFormat);
   const setRunFormat = useDraftStore((s) => s.setRunFormat);
+  const [draftLogOpen, setDraftLogOpen] = useState(false);
+  const draftLogOpenerRef = useRef<HTMLButtonElement | null>(null);
+  const hasDraftLog = (draftView?.draft_log?.seats.length ?? 0) > 0;
 
   return (
     <div className="flex flex-col items-center gap-8 py-16">
@@ -146,7 +151,7 @@ function FormatPicker({
         ))}
       </div>
 
-      <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center justify-center gap-3">
         <button
           type="button"
           onClick={onLaunch}
@@ -156,6 +161,18 @@ function FormatPicker({
         >
           {t("formatPicker.startMatch")}{pending ? "…" : ""}
         </button>
+        {hasDraftLog && (
+          <button
+            type="button"
+            onClick={(event) => {
+              draftLogOpenerRef.current = event.currentTarget;
+              setDraftLogOpen(true);
+            }}
+            className={menuButtonClass({ tone: "neutral", size: "md" })}
+          >
+            {t("draftLog.openButton")}
+          </button>
+        )}
         <button
           type="button"
           onClick={onEnd}
@@ -167,6 +184,13 @@ function FormatPicker({
         </button>
       </div>
       {error && <p role="alert" className="text-sm text-red-200">{error}</p>}
+      {draftLogOpen && draftView && hasDraftLog && (
+        <DraftLogModal
+          view={draftView}
+          onClose={() => setDraftLogOpen(false)}
+          returnFocusRef={draftLogOpenerRef}
+        />
+      )}
     </div>
   );
 }
@@ -177,8 +201,12 @@ function BetweenMatches({
   onNext, onEnd, pending, error, endError,
 }: { onNext: () => void; onEnd: () => void; pending: boolean; error: string | null; endError: boolean }) {
   const { t } = useTranslation("draft");
+  const draftView = useDraftStore((s) => s.view);
   const runState = useDraftStore((s) => s.runState);
   const runFormat = useDraftStore((s) => s.runFormat);
+  const [draftLogOpen, setDraftLogOpen] = useState(false);
+  const draftLogOpenerRef = useRef<HTMLButtonElement | null>(null);
+  const hasDraftLog = (draftView?.draft_log?.seats.length ?? 0) > 0;
 
   if (!runState) return null;
 
@@ -196,7 +224,7 @@ function BetweenMatches({
 
       <p className="text-sm text-white/45">{t("run.upNext", { number: matchNumber })}</p>
 
-      <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center justify-center gap-3">
         <button
           type="button"
           onClick={onNext}
@@ -206,6 +234,18 @@ function BetweenMatches({
         >
           {t("run.nextMatch")}{pending ? "…" : ""}
         </button>
+        {hasDraftLog && (
+          <button
+            type="button"
+            onClick={(event) => {
+              draftLogOpenerRef.current = event.currentTarget;
+              setDraftLogOpen(true);
+            }}
+            className={menuButtonClass({ tone: "neutral", size: "md" })}
+          >
+            {t("draftLog.openButton")}
+          </button>
+        )}
         <button
           type="button"
           onClick={onEnd}
@@ -216,6 +256,13 @@ function BetweenMatches({
         </button>
       </div>
       {error && <p role="alert" className="text-sm text-red-200">{error}</p>}
+      {draftLogOpen && draftView && hasDraftLog && (
+        <DraftLogModal
+          view={draftView}
+          onClose={() => setDraftLogOpen(false)}
+          returnFocusRef={draftLogOpenerRef}
+        />
+      )}
     </div>
   );
 }
@@ -224,8 +271,12 @@ function BetweenMatches({
 
 function RunComplete({ onDone, pending, error }: { onDone: () => void; pending: boolean; error: string | null }) {
   const { t } = useTranslation("draft");
+  const draftView = useDraftStore((s) => s.view);
   const runState = useDraftStore((s) => s.runState);
   const runFormat = useDraftStore((s) => s.runFormat);
+  const [draftLogOpen, setDraftLogOpen] = useState(false);
+  const draftLogOpenerRef = useRef<HTMLButtonElement | null>(null);
+  const hasDraftLog = (draftView?.draft_log?.seats.length ?? 0) > 0;
 
   if (!runState) return null;
 
@@ -267,16 +318,37 @@ function RunComplete({ onDone, pending, error }: { onDone: () => void; pending: 
 
       <MatchHistory results={runState.results} />
 
-      <button
-        type="button"
-        onClick={onDone}
-        disabled={pending}
-        aria-busy={pending}
-        className={menuButtonClass({ tone: "neutral", size: "lg", disabled: pending })}
-      >
-        {error ? t("run.retryEndRun") : t("run.endRun")}
-      </button>
+      <div className="flex flex-wrap items-center justify-center gap-3">
+        {hasDraftLog && (
+          <button
+            type="button"
+            onClick={(event) => {
+              draftLogOpenerRef.current = event.currentTarget;
+              setDraftLogOpen(true);
+            }}
+            className={menuButtonClass({ tone: "emerald", size: "lg" })}
+          >
+            {t("draftLog.openButton")}
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={onDone}
+          disabled={pending}
+          aria-busy={pending}
+          className={menuButtonClass({ tone: "neutral", size: "lg", disabled: pending })}
+        >
+          {error ? t("run.retryEndRun") : t("run.endRun")}
+        </button>
+      </div>
       {error && <p role="alert" className="text-sm text-red-200">{error}</p>}
+      {draftLogOpen && draftView && hasDraftLog && (
+        <DraftLogModal
+          view={draftView}
+          onClose={() => setDraftLogOpen(false)}
+          returnFocusRef={draftLogOpenerRef}
+        />
+      )}
     </motion.div>
   );
 }
@@ -437,21 +509,31 @@ export function DraftPage() {
   const phoneDeckbuilding = phase === "deckbuilding" && phoneLayout;
   const tabletDeckbuilding = phase === "deckbuilding" && tabletLayout;
   const desktopDeckbuilding = phase === "deckbuilding" && responsiveLayout === "desktop";
+  const sealedOpening = phase === "opening";
+  // These screens are as tall as the shell, and their root scrolls.
+  const scrollsInPage = desktopDeckbuilding || sealedOpening;
   const fillEmbeddedHeight = useInShell()
-    && (responsiveDrafting || phoneDeckbuilding || tabletDeckbuilding || desktopDeckbuilding);
+    && (responsiveDrafting || phoneDeckbuilding || tabletDeckbuilding || scrollsInPage);
+  const scrollRootRef = useRef<HTMLDivElement>(null);
+  // The root outlives its phase, so a new screen would inherit the old scroll.
+  useLayoutEffect(() => {
+    if (scrollRootRef.current) scrollRootRef.current.scrollTop = 0;
+  }, [phase]);
   const compactSteps = responsiveDrafting || phoneDeckbuilding || tabletDeckbuilding;
   useDraftShellChrome(
-    phoneLayout && phase === "drafting"
-      ? "phone-drafting"
-      : phoneDeckbuilding
-        ? "phone-deckbuilding"
-        : tabletDeckbuilding
-          ? "tablet-deckbuilding"
-          : desktopDeckbuilding
-            ? "desktop-deckbuilding"
-            : responsiveDrafting
-              ? "tablet-drafting"
-              : "default",
+    sealedOpening
+      ? "sealed-opening"
+      : phoneLayout && phase === "drafting"
+        ? "phone-drafting"
+        : phoneDeckbuilding
+          ? "phone-deckbuilding"
+          : tabletDeckbuilding
+            ? "tablet-deckbuilding"
+            : desktopDeckbuilding
+              ? "desktop-deckbuilding"
+              : responsiveDrafting
+                ? "tablet-drafting"
+                : "default",
       undefined,
       "quick",
       !phoneLayout,
@@ -724,7 +806,9 @@ export function DraftPage() {
   }), [handleWorkspacePreferencesChange, workspacePreferences]);
 
   return (
-    <div className={`menu-scene relative flex flex-col ${desktopDeckbuilding && fillEmbeddedHeight ? "overflow-y-auto" : "overflow-hidden"} ${fillEmbeddedHeight ? "h-full min-h-0 flex-1" : phoneLayout && phase === "drafting" && introDismissed ? "h-dvh min-h-0 overscroll-none" : tabletLayout && phase === "drafting" && introDismissed ? "h-full min-h-0" : "min-h-screen"}`}>
+    // Setup clips only sideways: `overflow-hidden` would make this a scroll
+    // container and unstick the set picker's pack bar.
+    <div ref={scrollRootRef} className={`menu-scene relative flex flex-col ${scrollsInPage && fillEmbeddedHeight ? "overflow-y-auto" : phase === "setup" ? "overflow-x-clip" : "overflow-hidden"} ${fillEmbeddedHeight ? "h-full min-h-0 flex-1" : phoneLayout && phase === "drafting" && introDismissed ? "h-dvh min-h-0 overscroll-none" : tabletLayout && phase === "drafting" && introDismissed ? "h-full min-h-0" : "min-h-screen"}`}>
       <ScreenChrome onBack={() => navigate("/draft")} />
       {phase === "drafting" && introDismissed && (
         <HoverCardPreview
@@ -742,13 +826,13 @@ export function DraftPage() {
           contentWidthClass="max-w-none"
           compactTopPadding={
             (phoneLayout && (phase === "drafting" || phase === "deckbuilding"))
-            || tabletDeckbuilding || desktopDeckbuilding
+            || tabletDeckbuilding || scrollsInPage
           }
           fillEmbeddedHeight={fillEmbeddedHeight}
-          embeddedOverflow={desktopDeckbuilding ? "grow" : "contain"}
+          embeddedOverflow={scrollsInPage ? "grow" : "contain"}
         >
-        {/* The desktop builder page scrolls, so this column grows with the builder. */}
-        <div className={`flex w-full flex-col ${fillEmbeddedHeight ? desktopDeckbuilding ? "flex-1" : "h-full min-h-0 flex-1" : ""}`}>
+        {/* The desktop builder and Sealed opening scroll, so this column grows with them. */}
+        <div className={`flex w-full flex-col ${fillEmbeddedHeight ? scrollsInPage ? "flex-1" : "h-full min-h-0 flex-1" : ""}`}>
         {resumeLoading ? (
           <div className="flex items-center justify-center py-24">
             <div className="h-8 w-8 animate-spin rounded-full border-2 border-gray-500 border-t-white" />
@@ -912,7 +996,7 @@ export function DraftPage() {
               onPreferencesChange: handleWorkspacePreferencesChange,
               onAddBasicLand: (name, stack) => useDraftStore.getState().addBasicLand(name, stack),
               onRemoveBasicLand: (name) => useDraftStore.getState().removeBasicLand(name),
-              onAutoSuggestDeck: () => useDraftStore.getState().autoSuggestDeck(),
+              onAutoSuggestDeck: (arrange) => useDraftStore.getState().autoSuggestDeck(arrange),
               onAutoSuggestLands: () => useDraftStore.getState().autoSuggestLands(),
               onSubmitDeck: (commanders, companion) => useDraftStore.getState().submitDeck(commanders, companion),
               onCardHover: setHoveredCard,

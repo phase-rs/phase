@@ -232,13 +232,14 @@ function pictureOf(el: HTMLElement): HTMLElement {
 
 /**
  * A change taken up during a cross-fade: the picture to fade next is what is on screen, the button under the last picture
- * with that picture still over it at the strength it had reached. So nothing steps, in colour or in words, whether the
- * change goes on to a third look or turns back to the first.
+ * with the last button still over it at the strength the picture had reached. Keep just those two labels when a
+ * transition is interrupted again.
  */
 function stacked(under: HTMLElement, over: HTMLElement, opacity: number, label: number): HTMLElement {
   const copy = under.cloneNode(true) as HTMLElement;
   for (const each of copy.querySelectorAll<HTMLElement>("[data-corner-label]")) each.style.opacity = String(label);
   const top = over.cloneNode(true) as HTMLElement;
+  top.querySelector("[data-corner-over]")?.remove();
   top.setAttribute("data-corner-over", "");
   Object.assign(top.style, {
     position: "absolute", left: "-1px", top: "-1px", width: "calc(100% + 2px)", height: "calc(100% + 2px)",

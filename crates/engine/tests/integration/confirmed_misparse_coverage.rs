@@ -18,6 +18,8 @@ use engine::types::card::CardFace;
 use engine::types::card_type::CoreType;
 use engine::types::confirmed_misparse::{ConfirmedMisparses, MisparseClass};
 use engine::types::format::{GameFormat, SelectedFormat};
+use engine::types::keywords::Keyword;
+use engine::types::statics::StaticMode;
 use engine::types::triggers::TriggerMode;
 use serde_json::{Map, Value};
 use strum::IntoEnumIterator;
@@ -692,6 +694,54 @@ fn chromatic_orrery_stale_census_row_is_retired() {
     assert_eq!(restored, raw);
 }
 
+/// Samut, Tyrant of Naktamun's `missing_effect` census row is retired: the
+/// parser already produces the continuous Instant/Sorcery controller-You
+/// AddKeyword SplitSecond static, and the engine enforces split second while
+/// the granted spell resolves (`stack_object_keyword_grants.rs`). Runtime
+/// witness: `samut_split_second_stops_casting_during_its_own_resolution`,
+/// `electrodominance_without_samut_casts_bolt_during_resolution` (no-grant
+/// positive control), and `samut_split_second_rejects_a_stale_resolution_cast_pick`.
+#[test]
+fn samut_tyrant_of_naktamun_stale_census_row_is_retired() {
+    const KEY: &str = "samut, tyrant of naktamun";
+    let committed = ConfirmedMisparses::committed();
+    assert_eq!(committed.class_of(KEY), None, "the stale row is retired");
+
+    let raw: Map<String, Value> = [(KEY.to_string(), fixture()[KEY].clone())]
+        .into_iter()
+        .collect();
+    let db = database(&raw);
+    let face = db
+        .get_face_by_name("Samut, Tyrant of Naktamun")
+        .expect("Samut fixture");
+    assert_eq!(
+        face.metadata.confirmed_misparse, None,
+        "the stale fixture marker is removed"
+    );
+    let [stat] = face.static_abilities.as_slice() else {
+        panic!("expected one static, got {:?}", face.static_abilities);
+    };
+    assert_eq!(stat.mode, StaticMode::Continuous);
+    assert_eq!(
+        stat.modifications,
+        [ContinuousModification::AddKeyword {
+            keyword: Keyword::SplitSecond
+        }]
+    );
+    let current = report(&db);
+    assert!(current[KEY].supported, "{:?}", current[KEY].gap_details);
+    assert!(current[KEY].gap_details.is_empty());
+
+    let old = one_row(KEY, MisparseClass::MissingEffect);
+    let marked = stamped_export(&raw, &old);
+    let before = report(&database(&marked));
+    assert!(!before[KEY].supported);
+    assert_eq!(handlers(&before[KEY]), ["Misparse:missing_effect"]);
+
+    let restored = stamped_export(&marked, committed);
+    assert_eq!(restored, raw);
+}
+
 const SAND_SCOUT_KEY: &str = "sand scout";
 const SAND_SCOUT_ORACLE: &str = "When this creature enters, if an opponent controls more lands than you, search your library for a Desert card, put it onto the battlefield tapped, then shuffle.\nWhenever one or more land cards are put into your graveyard from anywhere, create a 1/1 red, green, and white Sand Warrior creature token. This ability triggers only once each turn.";
 
@@ -1029,6 +1079,44 @@ fn krarks_thumb_stale_census_row_is_retired() {
     let before = report(&database(&marked));
     assert!(!before[KEY].supported);
     assert_eq!(handlers(&before[KEY]), ["Misparse:missing_effect"]);
+
+    let restored = stamped_export(&marked, committed);
+    assert_eq!(restored, raw);
+}
+
+/// Yusri, Fortune's Flame: "Whenever Yusri attacks, choose a number between 1 and
+/// 5. Flip that many coins. For each flip you win, draw a card. For each flip you
+/// lose, Yusri deals 2 damage to you. If you won five flips this way, you may cast
+/// spells from your hand this turn without paying their mana costs." The coins
+/// follow the chosen number, the damage and the condition count the flips (CR
+/// 705.2), and the free casting lasts the turn (CR 611.2a). Runtime evidence lives
+/// in `yusri_fortunes_flame.rs`.
+#[test]
+fn yusri_fortunes_flame_census_row_is_retired() {
+    const KEY: &str = "yusri, fortune's flame";
+    let committed = ConfirmedMisparses::committed();
+    assert_eq!(committed.class_of(KEY), None, "the fixed row is retired");
+
+    let raw: Map<String, Value> = [(KEY.to_string(), fixture()[KEY].clone())]
+        .into_iter()
+        .collect();
+    let db = database(&raw);
+    let face = db
+        .get_face_by_name(KEY)
+        .expect("Yusri, Fortune's Flame fixture");
+    assert_eq!(
+        face.metadata.confirmed_misparse, None,
+        "the committed fixture has no marker"
+    );
+    let current = report(&db);
+    assert!(current[KEY].supported, "{:?}", current[KEY].gap_details);
+    assert!(current[KEY].gap_details.is_empty());
+
+    let old = one_row(KEY, MisparseClass::ConditionWrong);
+    let marked = stamped_export(&raw, &old);
+    let before = report(&database(&marked));
+    assert!(!before[KEY].supported);
+    assert_eq!(handlers(&before[KEY]), ["Misparse:condition_wrong"]);
 
     let restored = stamped_export(&marked, committed);
     assert_eq!(restored, raw);
@@ -2356,4 +2444,127 @@ fn deck_compatibility_summary_only_still_skips_coverage() {
     assert!(evaluate_deck_compatibility(&db, &request)
         .coverage
         .is_none());
+}
+
+/// CR 905.2c + `DraftEffect::AdditionalPick`: Cogwork Librarian's draft clauses
+/// are recognized by `draft_effect_from_oracle_text` and executed by the draft
+/// reducer (`crates/draft-core/src/pick_pass.rs`), so its historical
+/// `missing_effect` census row is retired and deck/draft coverage reports no
+/// warning for it. Unimplemented draft-matters cards (Agent of Acquisitions)
+/// keep their census rows and continue to report their unsupported clauses.
+#[test]
+fn cogwork_librarian_implemented_draft_clauses_produce_no_warning_while_unsupported_draft_card_stays_flagged(
+) {
+    use engine::database::mtgjson::{AtomicCard, AtomicIdentifiers, SetRelatedCards};
+    use engine::parser::oracle::draft_effect_from_oracle_text;
+    use engine::types::card::DraftEffect;
+
+    const LIBRARIAN_KEY: &str = "cogwork librarian";
+    const LIBRARIAN_ORACLE: &str = "Draft this card face up.\nAs you draft a card, you may draft an additional card from that booster pack. If you do, put this card into that booster pack.";
+    const AGENT_KEY: &str = "agent of acquisitions";
+
+    assert_eq!(
+        draft_effect_from_oracle_text(LIBRARIAN_ORACLE),
+        Some(DraftEffect::AdditionalPick),
+        "Cogwork Librarian's draft clauses are recognized as the implemented AdditionalPick effect"
+    );
+
+    let committed = ConfirmedMisparses::committed();
+    assert_eq!(
+        committed.class_of(LIBRARIAN_KEY),
+        None,
+        "Cogwork Librarian's stale census row must be retired"
+    );
+    let agent_entry = committed
+        .get(AGENT_KEY)
+        .expect("Agent of Acquisitions' unimplemented draft clauses stay in the committed census");
+    assert_eq!(agent_entry.class, MisparseClass::MissingEffect);
+
+    let librarian_atomic = AtomicCard {
+        name: "Cogwork Librarian".to_string(),
+        mana_cost: Some("{4}".to_string()),
+        colors: Vec::new(),
+        color_identity: Vec::new(),
+        power: Some("3".to_string()),
+        toughness: Some("3".to_string()),
+        loyalty: None,
+        defense: None,
+        text: Some(LIBRARIAN_ORACLE.to_string()),
+        layout: "normal".to_string(),
+        type_line: Some("Artifact Creature — Construct".to_string()),
+        types: vec!["Artifact".to_string(), "Creature".to_string()],
+        subtypes: vec!["Construct".to_string()],
+        supertypes: Vec::new(),
+        keywords: None,
+        side: None,
+        face_name: None,
+        mana_value: 4.0,
+        legalities: Default::default(),
+        leadership_skills: None,
+        printings: Vec::new(),
+        rulings: Vec::new(),
+        is_game_changer: false,
+        identifiers: AtomicIdentifiers {
+            scryfall_oracle_id: Some("ec0d964e-ca2c-4252-8551-cf1916576653".to_string()),
+            scryfall_id: None,
+        },
+        foreign_data: Vec::new(),
+        related_cards: SetRelatedCards::default(),
+    };
+    let mut librarian_face =
+        engine::database::synthesis::build_oracle_face(&librarian_atomic, None);
+    assert_eq!(
+        committed
+            .stamp_all(std::iter::once((LIBRARIAN_KEY, &mut librarian_face)))
+            .marked,
+        0
+    );
+    let librarian_value =
+        serde_json::to_value(&librarian_face).expect("Cogwork Librarian face serializes");
+
+    let raw: Map<String, Value> = [
+        (LIBRARIAN_KEY.to_string(), librarian_value.clone()),
+        (AGENT_KEY.to_string(), fixture()[AGENT_KEY].clone()),
+    ]
+    .into_iter()
+    .collect();
+    let db = database(&stamped_export(&raw, committed));
+    let coverage = evaluate_deck_compatibility(
+        &db,
+        &DeckCompatibilityRequest {
+            main_deck: vec![
+                "Cogwork Librarian".to_string(),
+                "Agent of Acquisitions".to_string(),
+            ],
+            ..Default::default()
+        },
+    )
+    .coverage
+    .expect("deck compatibility reports coverage");
+
+    assert_eq!((coverage.total_unique, coverage.supported_unique), (2, 1));
+    assert_eq!(coverage.unsupported_cards.len(), 1);
+    let unsupported = &coverage.unsupported_cards[0];
+    assert_eq!(unsupported.name, "Agent of Acquisitions");
+    assert_eq!(unsupported.entry_names, ["Agent of Acquisitions"]);
+    assert_eq!(unsupported.gaps, ["Misparse:missing_effect"]);
+    assert_eq!(
+        unsupported.gap_details[0].source_text.as_deref(),
+        Some(agent_entry.clauses.join(" / ").as_str())
+    );
+
+    // Reach guard: stamping the retired row would have flagged Cogwork Librarian.
+    let old = one_row(LIBRARIAN_KEY, MisparseClass::MissingEffect);
+    let marked = stamped_export(
+        &[(LIBRARIAN_KEY.to_string(), librarian_value)]
+            .into_iter()
+            .collect(),
+        &old,
+    );
+    let before = report(&database(&marked));
+    assert!(!before[LIBRARIAN_KEY].supported);
+    assert_eq!(
+        handlers(&before[LIBRARIAN_KEY]),
+        ["Misparse:missing_effect"]
+    );
 }

@@ -1470,7 +1470,8 @@ fn chong_and_lily_mode_two_counts_lore_among_your_sagas() {
     scenario.with_counter(saga_opp, CounterType::Lore, 5);
     let mut runner = scenario.build();
 
-    runner.state_mut().waiting_for = build_declare_attackers_waiting_for(runner.state());
+    runner.state_mut().waiting_for =
+        build_declare_attackers_waiting_for(runner.state(), runner.state().active_player);
     runner
         .act(GameAction::DeclareAttackers {
             attacks: vec![(chong, AttackTarget::Player(P1))],

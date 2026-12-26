@@ -146,6 +146,24 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 1280, height: 720
   });
 }
 
+test("with larger text the picks summary cuts off no curve bucket or color count", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await startDraft(page);
+  await page.addStyleTag({ content: "html { font-size: 24px; }" });
+  const summary = page.locator("[data-draft-picks-summary]");
+  const parts = summary.locator("[data-mana-curve-meter], [data-picks-color]");
+  await expect(parts).toHaveCount(12);
+  // The workspace clips what overflows it, so each part must lie inside the summary and the workspace.
+  const cutOff = await parts.evaluateAll((elements) => elements.filter((element) => {
+    const part = element.getBoundingClientRect();
+    return ["[data-draft-picks-summary]", "[data-responsive-workspace-layout]"].some((container) => {
+      const box = element.closest(container)!.getBoundingClientRect();
+      return part.left < box.left - 0.5 || part.right > box.right + 0.5;
+    });
+  }).map((element) => element.getAttribute("data-mana-curve-meter") ?? element.getAttribute("data-picks-color")));
+  expect(cutOff).toEqual([]);
+});
+
 test("confirmed picks land on the Pool board and the summary counts them", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await startDraft(page);

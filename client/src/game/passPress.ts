@@ -1,5 +1,5 @@
-import type { InteractionSubmission } from "../adapter/types.ts";
-import { getPlayerId } from "../hooks/usePlayerId.ts";
+import type { InteractionSubmission, PriorityPassingMode } from "../adapter/types.ts";
+import { getPlayerId, waitingPlayer } from "../hooks/usePlayerId.ts";
 import { currentPass, currentPassTurn } from "../viewmodel/passAdmission.ts";
 import { useGameStore, type GameStore } from "../stores/gameStore.ts";
 import { dispatchAction } from "./dispatch.ts";
@@ -16,25 +16,29 @@ export function passBoardLine({ gameSessionGeneration, rewindCount }: Pick<GameS
   return `${gameSessionGeneration}:${rewindCount}`;
 }
 
+type PassWindow = Pick<GameStore, "gameSessionGeneration" | "lastCommittedSeq" | "gameState" | "waitingFor" | "legalActions" | "adapter" | "viewerInteraction">;
+
 /** Names the priority window on screen: the engine's own pass offer, or the committed board it stands on. */
-export function passWindowKey(
-  store: Pick<GameStore, "gameSessionGeneration" | "lastCommittedSeq" | "gameState" | "waitingFor" | "legalActions" | "adapter" | "viewerInteraction">,
-): string {
+export function passWindowKey(store: PassWindow): string {
   const actor = getPlayerId();
   const pass = currentPass(store, actor);
-  return passOfferKey(store.gameSessionGeneration, actor, pass, store.lastCommittedSeq);
+  return passOfferKey(store, actor, pass, store.lastCommittedSeq);
 }
 
-/** Pass turn on Fewer stops only answers an engine-issued offer. */
-export function passTurnWindowKey(store: Pick<GameStore, "gameSessionGeneration" | "adapter" | "gameState">): string | null {
+/** Fewer stops has its own offer. A raw request uses the current decision and saved mode. */
+export function passTurnWindowKey(store: PassWindow, mode: PriorityPassingMode): string | null {
+  if (mode !== "SkipLowUseWindows") return JSON.stringify([mode, passWindowKey(store)]);
   const pass = currentPassTurn(store);
-  return pass ? passOfferKey(store.gameSessionGeneration, getPlayerId(), pass) : null;
+  return pass ? passOfferKey(store, getPlayerId(), pass) : null;
 }
 
-function passOfferKey(game: number, actor: number, pass: InteractionSubmission | undefined, fallback?: number): string {
+function passOfferKey({ gameSessionGeneration, gameState, waitingFor }: PassWindow, actor: number, pass: InteractionSubmission | undefined, fallback?: number): string {
   const choice = pass?.response.type === "choose" ? pass.response.data.choiceId : null;
   // A takeback confirmation can update the send lock without changing the displayed offer.
-  return JSON.stringify([game, actor, pass?.interactionId ?? null, pass ? choice : fallback]);
+  return JSON.stringify([
+    gameSessionGeneration, gameState?.turn_number, gameState?.active_player, gameState?.turn_decision_controller,
+    actor, waitingFor?.type, waitingPlayer(waitingFor), pass?.interactionId ?? null, pass ? choice : fallback,
+  ]);
 }
 
 /** Record when the button first drew its current offer. */

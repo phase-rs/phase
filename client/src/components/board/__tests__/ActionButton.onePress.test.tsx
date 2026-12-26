@@ -470,8 +470,8 @@ describe("one press passes one window", () => {
     expect(dispatchPassTurnInteraction).toHaveBeenCalledExactlyOnceWith(submission, 0);
   });
 
-  it("keeps a held Pass All press through a brief lock on the same offer", async () => {
-    const { button, submission } = mountPassAll();
+  it.each(["SkipLowUseWindows", "FullControl"] as const)("keeps a held Pass All press through a brief lock on the same offer in %s", async (priorityMode) => {
+    const { button, submission } = mountPassAll(priorityMode);
     fireEvent.keyDown(document.body, { key: "Tab", code: "Tab" });
     button.focus();
     expect(keyDown(button, " ")).toBe(true);
@@ -483,8 +483,109 @@ describe("one press passes one window", () => {
     expect(off(button)).toBe(false);
 
     await act(async () => { keyUp(button, " "); });
-    expect(dispatchPassTurnInteraction).toHaveBeenCalledExactlyOnceWith(submission, 0);
+    if (priorityMode === "SkipLowUseWindows") {
+      expect(dispatchPassTurnInteraction).toHaveBeenCalledExactlyOnceWith(submission, 0);
+      expect(sent()).toEqual([]);
+    } else {
+      expect(dispatchPassTurnInteraction).not.toHaveBeenCalled();
+      expect(sent()).toEqual(["SetAutoPass"]);
+    }
+  });
+
+  it.each([
+    { input: "mouse", label: "Pass All" },
+    { input: "touch", label: "Pass All" },
+    { input: "Space", label: "Pass All" },
+    { input: "mouse", label: "End turn" },
+    { input: "Space", label: "End turn" },
+    { input: "touch", label: "Pass Priority" },
+    { input: "Space", label: "Resolve" },
+  ])("drops a held $input press on $label when the turn changes under the same label", ({ input, label }) => {
+    const opponentTurn = label === "Pass All" || label === "Pass Priority";
+    const activePlayer = opponentTurn ? 1 : 0;
+    const state = board(0, label === "Resolve" ? 1 : 0);
+    const first: GameState = {
+      ...state,
+      active_player: activePlayer,
+      turn_decision_controller: activePlayer,
+      derived: {
+        ...state.derived, ...buildPassOffer(label === "Resolve" ? { type: "Resolve" } : undefined),
+        turn: { owner: { type: "Individual", data: activePlayer } },
+      },
+    };
+    commit(first);
+    later(400);
+    const button = screen.getByRole<HTMLButtonElement>("button", { name: label });
+    expect(off(button)).toBe(false);
+
+    if (input === "Space") {
+      fireEvent.keyDown(document.body, { key: "Tab", code: "Tab" });
+      button.focus();
+    }
+    const begin = () => input === "Space"
+      ? keyDown(button, " ")
+      : fireEvent.pointerDown(button, { pointerType: input, clientX: 0, clientY: 0 });
+    const release = () => input === "Space" ? keyUp(button, " ") : fireEvent.click(button, { detail: 1 });
+
+    expect(begin()).toBe(true);
+    later(20);
+    // Reuse the offer to exercise turn identity independently of the submission's ID.
+    commit({ ...first, turn_number: first.turn_number + 1 });
+    expect(screen.getByRole("button", { name: label })).toBe(button);
+    release();
     expect(sent()).toEqual([]);
+
+    expect(begin()).toBe(true);
+    release();
+    expect(sent()).toEqual([label === "Pass All" || label === "End turn" ? "SetAutoPass" : "PassPriority"]);
+  });
+
+  it("drops a raw End turn press across a new decision on the same turn", () => {
+    const state = board(0);
+    const button = endTurn();
+    fireEvent.pointerDown(button);
+    later(20);
+    commit({ ...state, phase: "PostCombatMain" });
+    fireEvent.click(button, { detail: 1 });
+    expect(sent()).toEqual([]);
+    fireEvent.pointerDown(button);
+    fireEvent.click(button, { detail: 1 });
+    expect(sent()).toEqual(["SetAutoPass"]);
+  });
+
+  it("drops a held Pass All when the local player changes on the same turn", () => {
+    const { button } = mountPassAll("FullControl");
+    act(() => useGameStore.setState({ gameMode: "online" }));
+    later(20);
+    fireEvent.pointerDown(button);
+    later(20);
+    const waitingFor = buildPriorityWaitingFor({ data: { player: 2 } });
+    const state = useGameStore.getState().gameState!;
+    act(() => {
+      useGameStore.setState({ gameState: { ...state, waiting_for: waitingFor, priority_player: 2 }, waitingFor });
+      useMultiplayerStore.setState({ activePlayerId: 2 });
+    });
+    expect(screen.getByRole("button", { name: "Pass All" })).toBe(button);
+    fireEvent.click(button, { detail: 1 });
+    expect(sent()).toEqual([]);
+    fireEvent.pointerDown(button);
+    fireEvent.click(button, { detail: 1 });
+    expect(sent()).toEqual(["SetAutoPass"]);
+  });
+
+  it("counts one focused Enter per press across successive turns", () => {
+    const state = board(0);
+    const button = endTurn();
+    fireEvent.keyDown(document.body, { key: "Tab", code: "Tab" });
+    button.focus();
+    expect(keyDown(button, "Enter")).toBe(true);
+    later(20);
+    commit({ ...state, turn_number: state.turn_number + 1 });
+    expect(keyDown(button, "Enter", true)).toBe(false);
+    expect(sent()).toEqual(["SetAutoPass"]);
+    keyUp(button, "Enter");
+    expect(keyDown(button, "Enter")).toBe(true);
+    expect(sent()).toEqual(["SetAutoPass", "SetAutoPass"]);
   });
 
   it.each([

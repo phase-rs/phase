@@ -33,7 +33,9 @@ use super::engine::{
     resume_pending_continuation_if_priority, CostMoveDrainBoundary, EngineError,
 };
 use super::engine_priority;
+use super::engine_resolution_choices::DepartureSettlement;
 use super::mana_abilities;
+use super::scoped_unless_poll::ScopedUnlessOpening;
 use super::zone_pipeline::{self, ZoneMoveRequest, ZoneMoveResult};
 
 /// CR 605.4a: the sidecar-aware wrapper around the unmodified baseline handler.
@@ -1076,9 +1078,6 @@ pub(super) fn handle_unless_payment_choose_cost(
                     "A timed spoken payment cannot be combined with other unless-costs".to_string(),
                 ));
             }
-            // strict-failure: CR 118.12a disjunctive unless-costs with a counter branch are
-            // refused at the pick, not removed from the offered `costs` list;
-            // `legal_actions` already excludes the refused index.
             // CR 702.24a + CR 118.12: If more disjunctive prompts remain
             // (cumulative-upkeep `OneOf × N` expansion), accumulate this pick
             // and surface the next prompt without paying anything yet.
@@ -1276,14 +1275,14 @@ pub(crate) fn begin_player_scope_token_unless_sacrifice(
     state: &mut GameState,
     ability: &ResolvedAbility,
     players: Vec<PlayerId>,
-) -> bool {
+) -> ScopedUnlessOpening {
     let Some(modifier) = ability.unless_pay.as_ref() else {
-        return false;
+        return ScopedUnlessOpening::NotAdmitted;
     };
     let Some(costs::SingleChoicePayment::SacrificeOne { .. }) =
         costs::single_choice_payment(&modifier.cost)
     else {
-        return false;
+        return ScopedUnlessOpening::NotAdmitted;
     };
     // The scoped resolver owns the actual payer. Oracle lowering can preserve
     // an anaphoric "they" as `Player` before the outer player scope is applied.
@@ -1297,10 +1296,10 @@ pub(crate) fn begin_player_scope_token_unless_sacrifice(
             }
         )
     ) {
-        return false;
+        return ScopedUnlessOpening::NotAdmitted;
     }
-    let Some((current_player, remaining_players)) = players.split_first() else {
-        return false;
+    let Some(&current_player) = players.first() else {
+        return ScopedUnlessOpening::NotAdmitted;
     };
 
     let mut pending_effect = ability.clone();
@@ -1311,16 +1310,59 @@ pub(crate) fn begin_player_scope_token_unless_sacrifice(
     }
     let pending_effect =
         crate::types::game_state::PendingUnlessEffect::new(pending_effect, modifier.kind);
-    state.pending_player_scope_unless_payment = Some(Box::new(PendingPlayerScopeUnlessPayment {
+    let mut pending = Box::new(PendingPlayerScopeUnlessPayment {
         pending_effect: Box::new(pending_effect),
-        remaining_players: remaining_players.to_vec(),
+        remaining_players: players,
         declining_players: Vec::new(),
-        current_player: *current_player,
+        current_player,
         cost: modifier.cost.clone(),
         payments: Vec::new(),
-    }));
+    });
+    if !seat_next_token_unless_payer(state, &mut pending) {
+        return ScopedUnlessOpening::NoneMayPay(tokens_for_decliners(
+            pending.pending_effect.ability,
+            pending.declining_players.len(),
+        ));
+    }
+    state.pending_player_scope_unless_payment = Some(pending);
     set_player_scope_unless_payment_waiting_for(state);
-    true
+    ScopedUnlessOpening::Asked
+}
+
+/// CR 101.4: move the poll to the next seat with a choice to make; false once
+/// every seat has answered. CR 118.12a + CR 614.17b: a seat that can't choose
+/// to pay isn't asked, and doesn't pay.
+fn seat_next_token_unless_payer(
+    state: &GameState,
+    pending: &mut PendingPlayerScopeUnlessPayment,
+) -> bool {
+    while !pending.remaining_players.is_empty() {
+        let next = pending.remaining_players.remove(0);
+        pending.current_player = next;
+        if costs::unless_payment_is_choosable(
+            state,
+            next,
+            &pending.cost,
+            pending.pending_effect.as_ref(),
+        ) {
+            return true;
+        }
+        pending.declining_players.push(next);
+    }
+    false
+}
+
+/// CR 101.4 + CR 111.2: the poll's one token batch, a token for each decliner.
+fn tokens_for_decliners(
+    mut instruction: ResolvedAbility,
+    decliners: usize,
+) -> Box<ResolvedAbility> {
+    if let Effect::Token { count, .. } = &mut instruction.effect {
+        *count = crate::types::ability::QuantityExpr::Fixed {
+            value: i32::try_from(decliners).expect("a game seats fewer than 256 players"),
+        };
+    }
+    Box::new(instruction)
 }
 
 fn set_player_scope_unless_payment_waiting_for(state: &mut GameState) {
@@ -1352,15 +1394,23 @@ fn advance_player_scope_token_unless_payment(
     if !paid {
         pending.declining_players.push(player);
     }
+    continue_player_scope_token_unless_payment(state, pending, events)
+}
+
+/// CR 101.4: ask the next seat with a choice to make, or settle once every seat
+/// has answered.
+fn continue_player_scope_token_unless_payment(
+    state: &mut GameState,
+    mut pending: Box<PendingPlayerScopeUnlessPayment>,
+    events: &mut Vec<GameEvent>,
+) -> Result<WaitingFor, EngineError> {
     pending.remaining_players.retain(|player| {
         state
             .players
             .get(player.0 as usize)
             .is_some_and(|candidate| !candidate.is_eliminated)
     });
-    if let Some((next, rest)) = pending.remaining_players.split_first() {
-        pending.current_player = *next;
-        pending.remaining_players = rest.to_vec();
+    if seat_next_token_unless_payer(state, &mut pending) {
         state.pending_player_scope_unless_payment = Some(pending);
         set_player_scope_unless_payment_waiting_for(state);
         return Ok(state.waiting_for.clone());
@@ -1387,15 +1437,8 @@ fn settle_player_scope_token_unless_payment(
     let (source_id, controller) = (pending_effect.source_id, pending_effect.controller);
     let mut pending_effect = pending_effect;
     let report = pending_effect.terminal_report.take();
-    let tokens = (!declining_players.is_empty()).then(|| {
-        let mut effect = Box::new(pending_effect.ability);
-        if let Effect::Token { count, .. } = &mut effect.effect {
-            *count = crate::types::ability::QuantityExpr::Fixed {
-                value: declining_players.len() as i32,
-            };
-        }
-        effect
-    });
+    let tokens = (!declining_players.is_empty())
+        .then(|| tokens_for_decliners(pending_effect.ability, declining_players.len()));
     let sacrifices = payments
         .into_iter()
         .map(|payment| (payment.player, payment.objects))
@@ -1442,17 +1485,19 @@ fn record_token_unless_sacrifice(
     advance_player_scope_token_unless_payment(state, player, true, events)
 }
 
-/// CR 800.4a + CR 101.4: After eliminating the current final payer, settle
-/// the same aggregate token batch the ordinary payment path would settle.
-pub(crate) fn settle_eliminated_player_scope_token_unless_payment(
+/// CR 800.4f + CR 101.4: the payer being asked left the game. They answer
+/// nothing; the poll goes on, or settles, as it does after an answer.
+pub(crate) fn continue_token_unless_payment_after_departure(
     state: &mut GameState,
+    pending: Box<PendingPlayerScopeUnlessPayment>,
     events: &mut Vec<GameEvent>,
-) -> Result<WaitingFor, EngineError> {
-    let pending = state
-        .pending_player_scope_unless_payment
-        .take()
-        .expect("elimination settlement requires aggregate state");
-    settle_player_scope_token_unless_payment(state, pending, events)
+) -> Result<DepartureSettlement, EngineError> {
+    continue_player_scope_token_unless_payment(state, pending, events)?;
+    Ok(if state.pending_player_scope_unless_payment.is_some() {
+        DepartureSettlement::NotSettled
+    } else {
+        DepartureSettlement::Settled
+    })
 }
 
 fn finish_player_scope_token_unless_payment(
@@ -1494,6 +1539,14 @@ fn handle_player_scope_token_unless_payment(
         .expect("aggregate state remains live while payment is prompted")
         .pending_effect
         .seat_view();
+    // CR 614.17b + CR 614.17a: re-check on the live board, like
+    // `handle_unless_payment`.
+    if costs::resolution_cost_includes_impossible_event(state, player, &cost, &pending_effect) {
+        return Err(EngineError::InvalidAction(
+            "CR 614.17b: a player can't choose to pay a cost that includes an event that can't happen"
+                .to_string(),
+        ));
+    }
     let eligible =
         eligible_unless_sacrifice_permanents(state, player, pending_effect.source_id, target);
     if eligible.is_empty() {
@@ -2664,14 +2717,7 @@ fn finish_unless_payment(
         if let Some((&next, rest)) = remaining
             .iter()
             .position(|p| {
-                !costs::resolution_cost_includes_impossible_event(
-                    state,
-                    *p,
-                    &poll_cost,
-                    pending_effect.as_ref(),
-                ) && !crate::game::un_actions::cost_requires_unavailable_speech(
-                    state, *p, &poll_cost,
-                )
+                costs::unless_payment_is_choosable(state, *p, &poll_cost, pending_effect.as_ref())
             })
             .and_then(|head| remaining[head..].split_first())
         {
@@ -4449,6 +4495,10 @@ pub(crate) fn prepare_unless_selection_payment(
     pending_effect: &crate::types::game_state::PendingUnlessEffect,
     trigger_event: Option<&GameEvent>,
 ) -> Result<UnlessSelectionPrep, EngineError> {
+    // CR 614.17b: no selection is opened for a payment that can't be chosen.
+    if costs::resolution_cost_includes_impossible_event(state, player, cost, pending_effect) {
+        return Ok(UnlessSelectionPrep::Unpayable);
+    }
     if let Some(counters) = fixed_unless_blight_count(cost) {
         let creatures = effects::blight::eligible_blight_creatures(state, player, counters);
         return Ok(if creatures.is_empty() {

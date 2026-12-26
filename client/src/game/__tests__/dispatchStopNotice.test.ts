@@ -5,7 +5,7 @@ import { useGameStore } from "../../stores/gameStore";
 import { buildEngineAdapterMock } from "../../test/factories/engineAdapterFactory";
 import { buildGameState } from "../../test/factories/gameStateFactory";
 import { envelopeAutoPass, passTurnEnvelopes } from "../../test/factories/passTurnEnvelopes";
-import { dispatchAction } from "../dispatch";
+import { dispatchAction, reportActionError } from "../dispatch";
 
 const armed = passTurnEnvelopes.armedNotHeld;
 const running = buildGameState({ auto_pass: envelopeAutoPass(armed) });
@@ -51,9 +51,23 @@ it("clears the Stop notice when another game session replaces the run", async ()
   expect(notice()).toBeNull();
 });
 
+it("keeps the Stop retry notice after a later failed pass until the recovered run ends", async () => {
+  await failStop();
+  const original = notice();
+  const failure = new AdapterError(AdapterErrorCode.ACTION_OUTCOME_UNKNOWN, "Pass reply lost", true);
+  // Report the later pass failure through the same dispatch error entry point
+  // used by the game loop, even when this board has no remaining pass offer.
+  reportActionError(failure, { type: "PassPriority" });
+  expect(notice()).toBe(original);
+  useGameStore.setState({ gameState: null, viewerInteraction: null });
+  expect(notice()).toBe(original);
+  useGameStore.setState({ gameState: { ...running, auto_pass: {} }, viewerInteraction: null });
+  expect(notice()).toBeNull();
+});
+
 it("keeps a newer notification when the game session changes", async () => {
   await failStop();
-  const replacement = { title: "Another notification", description: "" };
+  const replacement = { title: "Another recovery instruction", description: "", persistent: true };
   useAppNotificationStore.getState().showNotification(replacement);
   useGameStore.getState().reset();
   expect(notice()).toBe(replacement);

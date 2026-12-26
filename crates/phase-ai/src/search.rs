@@ -50,7 +50,7 @@ use crate::planner::{
 };
 use crate::policies::activation_patience::HeldLine;
 use crate::policies::context::{PolicyContext, PolicySweep, SearchDepth};
-use crate::policies::copy_value::score_legend_rule_keep;
+use crate::policies::copy_value::legend_rule_keep;
 use crate::policies::effect_classify::{
     ability_is_temporary_combat_modifier, aura_polarity, EffectPolarity,
 };
@@ -374,6 +374,8 @@ pub fn select_from_worker_scores(
     rng: &mut impl Rng,
     diagnostics: bool,
 ) -> AiDecisionSelection {
+    let seat = contract.semantic_owner;
+    session.note_reversed_casts(state, seat);
     if let Some(action) = take_session_follow_up(state, session, contract) {
         return AiDecisionSelection {
             receipt: diagnostics
@@ -384,6 +386,7 @@ pub fn select_from_worker_scores(
     let admissible: Vec<(GameAction, f64)> = scored
         .into_iter()
         .filter(|(action, _)| contract.contains_action(state, action))
+        .filter(|(action, _)| !session.repeats_reversed_cast(state, seat, action))
         .collect();
     let Some(index) = select_safe_action_index_from_scores(state, &admissible, temperature, rng)
     else {
@@ -438,6 +441,7 @@ fn choose_action_with_session_inner(
 ) -> AiDecisionSelection {
     let state = &*ai_decision_state(state);
     let ai_player = contract.semantic_owner;
+    session.note_reversed_casts(state, ai_player);
     let direct = |action: Option<GameAction>| AiDecisionSelection {
         receipt: diagnostics
             .then(|| {
@@ -674,6 +678,7 @@ fn choose_action_with_session_inner(
     let root_domain = RootPriorityDomain::new(state, ai_player);
     let root_answer =
         certified_lethal_action(config, ensemble_deadline, &root_domain, Some(contract))
+            .filter(|action| !session.repeats_reversed_cast(state, ai_player, action))
             .or_else(|| fast_priority_action(&root_domain, config, session, Some(contract)));
     // Only an absent answer is reusable. `None` means certification declined
     // and then the priority shortcut ran last on this state and found nothing
@@ -738,6 +743,7 @@ fn choose_action_with_session_inner(
             root,
             prompt_answers,
         );
+        scored.retain(|(action, _)| !session.repeats_reversed_cast(state, ai_player, action));
         if durable_pact_routes {
             draft_pact_routes_for_scored_actions(state, ai_player, &scored, session);
         } else {
@@ -1649,6 +1655,9 @@ fn large_board_main_phase_fast_action_from_actions(
         // retain only those candidates before applying the same tactical and
         // loop-safety gates that the normal scoring path uses.
         .filter(|candidate| actions.contains(&candidate.action))
+        // The scorer runs this shortcut again, so a cast that was taken back is dropped
+        // here and the next best play is found in the same bounded pass.
+        .filter(|candidate| !session.repeats_reversed_cast(state, ai_player, &candidate.action))
         .cloned()
         .collect();
     admitted_scores(state, &decision, ai_player, candidates, config, session)
@@ -2829,6 +2838,7 @@ pub fn fallback_action(
             actor,
             controller,
             candidate_objects,
+            withdrawn_candidates,
             ..
         } => {
             // CR 701.38b: object-pool votes (Council's Judgment, Prime
@@ -2836,10 +2846,14 @@ pub fn fallback_action(
             // by option word — the engine's `handle_resolution_choice` rejects
             // `ChooseOption` whenever `candidate_objects` is non-empty. The
             // deadlock-safety fallback must mirror that shape, so vote for the
-            // first candidate object rather than emitting an action the engine
-            // would reject.
+            // first candidate object that can still be voted for rather than
+            // emitting an action the engine would reject.
             if !candidate_objects.is_empty() {
-                return gate(Some(GameAction::SubmitVoteCandidate { candidate_index: 0 }));
+                return gate(
+                    (0..candidate_objects.len() as u32)
+                        .find(|index| !withdrawn_candidates.contains(index))
+                        .map(|candidate_index| GameAction::SubmitVoteCandidate { candidate_index }),
+                );
             }
             // The friend-or-foe heuristic only fires when the controller is
             // labeling other players (the delegated shape) — matching
@@ -2865,14 +2879,9 @@ pub fn fallback_action(
         }
 
         // CR 704.5j: keep the commander / original over ephemeral copy tokens.
-        WaitingFor::ChooseLegend { candidates, .. } => candidates
-            .iter()
-            .max_by(|&&left, &&right| {
-                score_legend_rule_keep(state, left)
-                    .partial_cmp(&score_legend_rule_keep(state, right))
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            })
-            .map(|&keep| GameAction::ChooseLegend { keep }),
+        WaitingFor::ChooseLegend { candidates, .. } => {
+            legend_rule_keep(state, candidates)
+        }
 
         // Battle protector: pick the first candidate.
         WaitingFor::BattleProtectorChoice { candidates, .. } => candidates
@@ -3009,7 +3018,7 @@ pub fn fallback_action(
         // to `current_targets` was tried and is WRONG — worked through, the empty
         // case is reachable only under `Single` (the `All` arm always pushes the
         // unchanged anchor, which `retarget_slot_violation` exempts; `ForcedTo`
-        // never parks a prompt at all), and empty under `Single` entails
+        // is parked only with an accepted answer), and empty under `Single` entails
         // that the current target is NOT in `legal_new_targets`. `apply_retarget`'s
         // `Single` arm rejects on precisely that condition — `!legal_new_targets
         // .contains(&new_targets[0])` — and it runs BEFORE the per-slot authority,
@@ -3022,9 +3031,7 @@ pub fn fallback_action(
         //   submission. (The pool merely excluding the current target is NOT
         //   sufficient — row 2b of `retarget_fallback_action.rs` is exactly that
         //   case and its submission IS accepted.) That is a reducer-level gap,
-        //   not an AI one, and it shares the upstream cause already carried
-        //   below — `FilterProp::HasSingleTarget` is permissive with no
-        //   resolution-time validation. `None` is the correct signal for it: the
+        //   not an AI one. `None` is the correct signal for it: the
         //   AI reporting "I have no legal action" is honest, whereas submitting a
         //   knowingly-rejected action would launder an engine gap into an AI
         //   retry loop.
@@ -3301,6 +3308,10 @@ pub fn score_candidates(
 /// The caller then uses [`choose_action_with_issued_contract`] on the authoritative
 /// worker, which performs proposal drafting and route arming atomically with
 /// root selection.
+///
+/// Only finite scores leave the worker: JSON turns a rejected candidate's `-inf` into
+/// `null`, which the pool's merge adds as 0. When every candidate is rejected the result is
+/// empty, and the caller again decides on the authoritative worker.
 pub fn score_candidates_for_parallel_worker(
     state: &GameState,
     ai_player: PlayerId,
@@ -3317,7 +3328,9 @@ pub fn score_candidates_for_parallel_worker(
     let session = session
         .cloned()
         .unwrap_or_else(|| AiSession::arc_from_game(state));
-    score_candidates_with_session(state, ai_player, config, &session)
+    let mut scored = score_candidates_with_session(state, ai_player, config, &session);
+    scored.retain(|(_, score)| score.is_finite());
+    scored
 }
 
 /// Canonical serialization key for aggregating action scores across
@@ -3945,6 +3958,32 @@ fn evoke_variant_choice(state: &GameState, ai_player: PlayerId) -> Option<GameAc
             ..
         } => Some(evoke_action),
     }
+}
+
+fn legend_rule_choice(state: &GameState, ai_player: PlayerId) -> Option<GameAction> {
+    match &state.waiting_for {
+        WaitingFor::ChooseLegend {
+            player, candidates, ..
+        } if *player == ai_player => legend_rule_keep(state, candidates),
+        _ => None,
+    }
+}
+
+/// CR 702.103a: bestowing is optional. A bestowed Aura that helps its creature is
+/// wasted on an opponent's, so with no friendly creature to enchant the card is
+/// cast as a creature.
+fn bestow_variant_choice(state: &GameState, ai_player: PlayerId) -> Option<GameAction> {
+    let facts =
+        engine::ai_support::bestow_prompt_facts(state).filter(|facts| facts.player == ai_player)?;
+    if aura_polarity(state.objects.get(&facts.object_id)?) != EffectPolarity::Beneficial {
+        return None;
+    }
+    let has_friendly_host = facts.legal_targets(state).iter().any(|target| {
+        matches!(target, TargetRef::Object(id) if state.objects.get(id).is_some_and(|host| {
+            !engine::game::players::is_opponent(state, ai_player, host.controller)
+        }))
+    });
+    (!has_friendly_host).then_some(facts.creature_action)
 }
 
 /// Rank the root beam after validation and gating, retaining already-witnessed
@@ -5119,6 +5158,8 @@ pub(crate) fn deterministic_choice_with_deadline(
     }
     if let Some(action) = resolving_effect_mana_choice(state, ai_player, actions)
         .or_else(|| evoke_variant_choice(state, ai_player))
+        .or_else(|| bestow_variant_choice(state, ai_player))
+        .or_else(|| legend_rule_choice(state, ai_player))
         .or_else(|| {
             crate::policies::graveyard_authority::same_method_announcement(
                 state,
@@ -5549,21 +5590,8 @@ pub(crate) fn deterministic_choice_with_deadline(
     // selection constraint, so ranking its output covers both the single-card
     // and combinatorial cases without a second local beam.
     if matches!(state.waiting_for, WaitingFor::SearchChoice { .. }) {
-        let mut scored: Vec<_> = issued_selections(actions)
-            .map(|cards| {
-                (
-                    cards,
-                    score_search_choice_selection(state, ai_player, cards),
-                )
-            })
-            .collect();
-        // Issue #4878: the enumerator hands these over in `cmp_stable` order and
-        // `sort_by` is stable, so equal scores resolve identically across runs.
-        scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(Ordering::Equal));
-        if let Some((chosen, _)) = scored.first() {
-            return Some(GameAction::SelectCards {
-                cards: chosen.to_vec(),
-            });
+        if let Some(action) = best_search_selection(state, ai_player, actions) {
+            return Some(action);
         }
     }
 
@@ -6033,7 +6061,27 @@ fn validated_declare_attackers(
         .unwrap_or(&default_features);
     let (planned, posture) =
         crate::combat_tax::plan_attack_tax(state, ai_player, features, &attacks);
-    engine::game::combat::complete_attacker_proposal(state, &planned, &[], posture)
+    let action = engine::game::combat::complete_attacker_proposal(state, &planned, &[], posture);
+    // CR 805.10b: the combat fast-path bypasses the candidate pipeline, so
+    // the staged gate runs on its emission here. A share that would break
+    // the merged declaration (over a cap the first share filled) falls back
+    // to the empty share, which stages while this seat still owes one.
+    // Without this the contract refuses the AI's only action and the driver
+    // stalls with ApplyFailed on a prompt it can never answer.
+    if !state.staged_attack_declarations.is_empty() {
+        if let GameAction::DeclareAttackers { attacks, bands } = &action {
+            let acceptable = engine::game::combat::staged_share_is_acceptable;
+            if !acceptable(state, ai_player, attacks, bands)
+                && acceptable(state, ai_player, &[], &[])
+            {
+                return GameAction::DeclareAttackers {
+                    attacks: vec![],
+                    bands: vec![],
+                };
+            }
+        }
+    }
+    action
 }
 
 /// Strict-improvement margin for summed division scores: equal kill sets summed
@@ -6414,6 +6462,40 @@ fn issued_selections(actions: &[GameAction]) -> impl Iterator<Item = &Vec<Object
         GameAction::SelectCards { cards } => Some(cards),
         _ => None,
     })
+}
+
+/// The issued selection of searched cards that `player` values most, or `None`
+/// when no selection is issued.
+fn best_search_selection(
+    state: &GameState,
+    player: PlayerId,
+    actions: &[GameAction],
+) -> Option<GameAction> {
+    let mut scored: Vec<_> = issued_selections(actions)
+        .map(|cards| (cards, score_search_choice_selection(state, player, cards)))
+        .collect();
+    // Issue #4878: the enumerator hands these over in `cmp_stable` order and
+    // `sort_by` is stable, so equal scores resolve identically across runs.
+    scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(Ordering::Equal));
+    scored.first().map(|(chosen, _)| GameAction::SelectCards {
+        cards: chosen.to_vec(),
+    })
+}
+
+/// The settle loop's answer to a split search's second question (CR 701.23a +
+/// CR 608.2c): the best issued selection takes the primary destination, or
+/// `None` at any other prompt. Not part of [`deterministic_choice`], because the
+/// root searches this choice: which land enters tapped can decide this turn's
+/// plays.
+pub(crate) fn search_partition_answer(
+    state: &GameState,
+    player: PlayerId,
+    actions: &[GameAction],
+) -> Option<GameAction> {
+    if !matches!(state.waiting_for, WaitingFor::SearchPartitionChoice { .. }) {
+        return None;
+    }
+    best_search_selection(state, player, actions)
 }
 
 /// Select a non-Pact action from scored `(GameAction, f64)` pairs using
@@ -7421,6 +7503,9 @@ mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: P0,
             valid_attacker_ids: vec![attacker],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![engine::game::combat::AttackTarget::Player(P1)],
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),
@@ -7975,6 +8060,401 @@ mod tests {
         }
     }
 
+    /// Bug 2 (2HG idle teammate): on a shared team turn the non-active
+    /// teammate's main phase is still its team's turn (CR 805.4a + CR 805.5a),
+    /// so the AI must develop there like the representative does — not treat
+    /// the window as an opponent's main phase and pass forever.
+    #[test]
+    fn ai_teammate_casts_creature_on_shared_team_turn() {
+        const P2: PlayerId = PlayerId(2);
+        const P3: PlayerId = PlayerId(3);
+        let db = integration_card_db();
+        let mut scenario =
+            GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 0x2eea_6a11);
+        scenario.at_phase(Phase::PreCombatMain);
+        // Team B's turn with the representative holding nothing: the
+        // teammate's development is the only proactive line.
+        for _ in 0..4 {
+            scenario.add_real_card(P3, "Island", Zone::Battlefield, &db);
+        }
+        let phantom = scenario.add_real_card(P3, "Phantom Monster", Zone::Hand, &db);
+        // Libraries on every seat so passing is not a deck-out winning line.
+        for seat in [P0, P1, P2, P3] {
+            for _ in 0..10 {
+                scenario.add_real_card(seat, "Island", Zone::Library, &db);
+            }
+        }
+        let mut runner = scenario.build();
+        rehydrate_game_from_card_db(runner.state_mut(), &db);
+        let state = runner.state_mut();
+        state.active_player = P2;
+        state.priority_player = P3;
+        state.waiting_for = WaitingFor::Priority { player: P3 };
+        let config = create_config(AiDifficulty::Medium, Platform::Native);
+        let session = AiSession::arc_from_game(runner.state());
+        let mut rng = SmallRng::seed_from_u64(7);
+        let action = choose_action_with_session(runner.state(), P3, &config, &mut rng, &session);
+        assert!(
+            matches!(action, Some(GameAction::CastSpell { object_id, .. }) if object_id == phantom),
+            "the AI teammate must develop on its team's turn, got {action:?}"
+        );
+    }
+
+    /// Headless 2HG smoke sim: four AI seats play a full shared-turn game on
+    /// constructed fixture decks. Prints per-seat activity (lands, casts,
+    /// attacks) for human inspection and asserts the driver never stalls and
+    /// every seat takes part. A seat that only passes while holding spells
+    /// (the 2HG idle-teammate report) fails the liveness leg.
+    #[test]
+    fn headless_2hg_gruul_mirrors_play_out_with_every_seat_casting() {
+        use crate::auto_play::{run_ai_action, AiActionsStop};
+        use std::collections::{HashMap, HashSet};
+        use std::ops::ControlFlow;
+
+        const P2: PlayerId = PlayerId(2);
+        const P3: PlayerId = PlayerId(3);
+        const SPELLS: [&str; 9] = [
+            "Llanowar Elves",
+            "Elvish Mystic",
+            "Raging Goblin",
+            "Grizzly Bears",
+            "Runeclaw Bear",
+            "Giant Spider",
+            "Hill Giant",
+            "Gray Ogre",
+            "Shock",
+        ];
+        let db = integration_card_db();
+        let mut scenario =
+            GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 0x2EA6_1111);
+        for seat in [P0, P1, P2, P3] {
+            for _ in 0..12 {
+                scenario.add_real_card(seat, "Forest", Zone::Library, &db);
+                scenario.add_real_card(seat, "Mountain", Zone::Library, &db);
+            }
+            for name in SPELLS {
+                for _ in 0..4 {
+                    scenario.add_real_card(seat, name, Zone::Library, &db);
+                }
+            }
+        }
+        let mut runner = scenario.build();
+        rehydrate_game_from_card_db(runner.state_mut(), &db);
+        engine::game::engine::start_game_with_starting_player(runner.state_mut(), P0);
+
+        let ai_players: HashSet<PlayerId> = HashSet::from([P0, P1, P2, P3]);
+        let ai_configs: HashMap<PlayerId, AiConfig> = HashMap::from([
+            (P0, create_config(AiDifficulty::Medium, Platform::Native)),
+            (P1, create_config(AiDifficulty::Medium, Platform::Native)),
+            (P2, create_config(AiDifficulty::Medium, Platform::Native)),
+            (P3, create_config(AiDifficulty::Medium, Platform::Native)),
+        ]);
+        let session = AiSession::arc_from_game(runner.state());
+        let mut rng = SmallRng::seed_from_u64(0x2EA6_2222);
+        let mut lands = [0u32; 4];
+        let mut casts = [0u32; 4];
+        let mut attacks = [0u32; 4];
+        let mut total_actions = 0usize;
+        let mut last_stop: Option<AiActionsStop> = None;
+        let mut last_turn = 0u32;
+        const TURN_CAP: u32 = 12;
+        const ACTION_CAP: usize = 50_000;
+        loop {
+            let state = runner.state();
+            if state.game_end.is_some()
+                || state.turn_number > TURN_CAP
+                || total_actions >= ACTION_CAP
+            {
+                break;
+            }
+            if runner.state().turn_number != last_turn {
+                last_turn = runner.state().turn_number;
+                eprintln!(
+                    "  turn {last_turn}: lands={lands:?} casts={casts:?} attacks={attacks:?}"
+                );
+            }
+            match run_ai_action(
+                runner.state_mut(),
+                &ai_players,
+                &ai_configs,
+                &mut rng,
+                &session,
+            ) {
+                ControlFlow::Continue(result) => {
+                    total_actions += 1;
+                    for event in &result.events {
+                        match event {
+                            engine::types::events::GameEvent::LandPlayed { player_id, .. } => {
+                                lands[player_id.0 as usize] += 1;
+                            }
+                            engine::types::events::GameEvent::SpellCast { controller, .. } => {
+                                casts[controller.0 as usize] += 1;
+                            }
+                            engine::types::events::GameEvent::AttackersDeclared {
+                                attacker_ids,
+                                ..
+                            } => {
+                                for id in attacker_ids {
+                                    if let Some(obj) = runner.state().objects.get(id) {
+                                        attacks[obj.controller.0 as usize] += 1;
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                ControlFlow::Break(stop) => {
+                    last_stop = Some(stop);
+                    break;
+                }
+            }
+        }
+        eprintln!(
+            "2HG sim: turns={} actions={} stop={:?} game_end={:?}\n  lands={lands:?}\n  casts={casts:?}\n  attacks={attacks:?}",
+            runner.state().turn_number,
+            total_actions,
+            last_stop,
+            runner.state().game_end,
+        );
+        assert!(
+            !matches!(
+                last_stop,
+                Some(
+                    AiActionsStop::ApplyFailed { .. }
+                        | AiActionsStop::ChooseActionNone { .. }
+                        | AiActionsStop::MissingAiConfig { .. }
+                )
+            ),
+            "the headless driver must not stall a 2HG game, got {last_stop:?}"
+        );
+        assert!(
+            runner.state().game_end.is_some() || runner.state().turn_number > TURN_CAP,
+            "the sim must run to completion or the turn cap, not stop early with {last_stop:?} after {total_actions} actions"
+        );
+        for seat in [P0, P1, P2, P3] {
+            assert!(
+                casts[seat.0 as usize] > 0,
+                "seat {seat:?} must cast in a 12-turn 2HG game: lands={lands:?} casts={casts:?} attacks={attacks:?}"
+            );
+        }
+        assert!(
+            attacks[P1.0 as usize] > 0,
+            "the teammate's creatures must really attack in a 12-turn 2HG game: lands={lands:?} casts={casts:?} attacks={attacks:?}"
+        );
+    }
+
+    /// Headless 2HG Commander sim: the same driver loop on 100-card
+    /// singleton decks with real commanders. Mirrors the reported live game
+    /// (commander casts from the command zone included) — the Gruul-mirror
+    /// sim above stays healthy, so a seat idle HERE isolates the trigger to
+    /// commander-fidelity paths (command zone, tax, complex cards).
+    #[test]
+    fn headless_2hg_commander_reports_per_seat_activity() {
+        use crate::auto_play::{run_ai_action, AiActionsStop};
+        use engine::database::ComboTable;
+        use engine::game::deck_loading::{
+            load_and_hydrate_decks, resolve_deck_list, DeckList, PlayerDeckList,
+        };
+        use std::collections::{HashMap, HashSet};
+        use std::ops::ControlFlow;
+
+        const P2: PlayerId = PlayerId(2);
+        const P3: PlayerId = PlayerId(3);
+        // 19 verified-simple cards plus 44 extracted simple creatures.
+        const SPELLS: [&str; 63] = [
+            "Llanowar Elves",
+            "Elvish Mystic",
+            "Raging Goblin",
+            "Grizzly Bears",
+            "Runeclaw Bear",
+            "Giant Spider",
+            "Hill Giant",
+            "Gray Ogre",
+            "Shock",
+            "Lightning Bolt",
+            "Giant Growth",
+            "Fog",
+            "Incinerate",
+            "Birds of Paradise",
+            "Elite Vanguard",
+            "Phantom Monster",
+            "Sol Ring",
+            "Arcane Signet",
+            "Mind Stone",
+            "Aardvark Sloth",
+            "Abattoir Ghoul",
+            "Absolver Thrull",
+            "Abu Ja'far",
+            "Abyssal Hunter",
+            "Abyssal Nightstalker",
+            "Abyssal Persecutor",
+            "Abyssal Specter",
+            "Abzan Beastmaster",
+            "Abzan Devotee",
+            "Abzan Falconer",
+            "Academy Loremaster",
+            "Academy Manufactor",
+            "Academy Rector",
+            "Academy Wall",
+            "Accursed Witch",
+            "Acid Web Spider",
+            "Acidic Slime",
+            "Acidic Sliver",
+            "Adaptive Armorer",
+            "Adaptive Automaton",
+            "Adaptive Shimmerer",
+            "Adorable Kitten",
+            "Adrenaline Jockey",
+            "Adventurous Eater",
+            "Aerial Toastmaster",
+            "Affa Protector",
+            "Agency Coroner",
+            "Agent of Raffine",
+            "Agent of Stromgald",
+            "Agent of Treachery",
+            "Ahn-Crop Champion",
+            "Ainok Guide",
+            "Air Elemental",
+            "Air Nomad Student",
+            "Ajani's Chosen",
+            "Ajani's Pridemate",
+            "Ajani's Sunstriker",
+            "Akki Ember-Keeper",
+            "Akki Lavarunner",
+            "Akrasan Squire",
+            "Akroan Crusader",
+            "Akroan Horse",
+            "Akron Legionnaire",
+        ];
+        let basics: Vec<String> = ["Plains", "Island", "Swamp", "Mountain", "Forest"]
+            .iter()
+            .enumerate()
+            .flat_map(|(i, land)| {
+                let count = if i == 3 { 8 } else { 7 };
+                std::iter::repeat_n(land.to_string(), count)
+            })
+            .collect();
+        assert_eq!(basics.len(), 36);
+        let mut main_deck = basics;
+        main_deck.extend(SPELLS.iter().map(|name| name.to_string()));
+        assert_eq!(main_deck.len(), 99);
+        let mk_list = || PlayerDeckList {
+            main_deck: main_deck.clone(),
+            commander: vec!["Esika, God of the Tree".to_string()],
+            ..Default::default()
+        };
+        let deck_list = DeckList {
+            player: mk_list(),
+            opponent: mk_list(),
+            ai_decks: vec![mk_list(), mk_list()],
+            ..Default::default()
+        };
+        let db = integration_card_db();
+        let payload = resolve_deck_list(&db, &ComboTable::default(), &deck_list);
+        let mut state = GameState::new(FormatConfig::two_headed_giant_commander(), 4, 0xC0FF_EE11);
+        load_and_hydrate_decks(&mut state, &payload, Some(&db));
+        engine::game::engine::start_game_with_starting_player(&mut state, P0);
+
+        let ai_players: HashSet<PlayerId> = HashSet::from([P0, P1, P2, P3]);
+        let ai_configs: HashMap<PlayerId, AiConfig> = HashMap::from([
+            (P0, create_config(AiDifficulty::Medium, Platform::Native)),
+            (P1, create_config(AiDifficulty::Medium, Platform::Native)),
+            (P2, create_config(AiDifficulty::Medium, Platform::Native)),
+            (P3, create_config(AiDifficulty::Medium, Platform::Native)),
+        ]);
+        let session = AiSession::arc_from_game(&state);
+        let mut rng = SmallRng::seed_from_u64(0xC0FF_EE22);
+        let mut lands = [0u32; 4];
+        let mut casts = [0u32; 4];
+        let mut attacks = [0u32; 4];
+        let mut total_actions = 0usize;
+        let mut last_stop: Option<AiActionsStop> = None;
+        let mut last_turn = 0u32;
+        const TURN_CAP: u32 = 12;
+        const ACTION_CAP: usize = 50_000;
+        // A fresh large-stack thread is unnecessary here: the sim's depth
+        // matches the Gruul sim above, which runs on the test thread.
+        loop {
+            if state.game_end.is_some()
+                || state.turn_number > TURN_CAP
+                || total_actions >= ACTION_CAP
+            {
+                break;
+            }
+            if state.turn_number != last_turn {
+                last_turn = state.turn_number;
+                eprintln!(
+                    "  [cmd] turn {last_turn}: lands={lands:?} casts={casts:?} attacks={attacks:?}"
+                );
+            }
+            // Borrow discipline: tally the batch's events before moving its stop.
+            let mut stop_here = None;
+            // Single-step the driver so one batch cap cannot mask a stall.
+            match run_ai_action(&mut state, &ai_players, &ai_configs, &mut rng, &session) {
+                ControlFlow::Continue(result) => {
+                    total_actions += 1;
+                    for event in &result.events {
+                        match event {
+                            engine::types::events::GameEvent::LandPlayed { player_id, .. } => {
+                                lands[player_id.0 as usize] += 1;
+                            }
+                            engine::types::events::GameEvent::SpellCast { controller, .. } => {
+                                casts[controller.0 as usize] += 1;
+                            }
+                            engine::types::events::GameEvent::AttackersDeclared {
+                                attacker_ids,
+                                ..
+                            } => {
+                                for id in attacker_ids {
+                                    if let Some(obj) = state.objects.get(id) {
+                                        attacks[obj.controller.0 as usize] += 1;
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                ControlFlow::Break(stop) => {
+                    stop_here = Some(stop);
+                }
+            }
+            if let Some(stop) = stop_here {
+                last_stop = Some(stop);
+                break;
+            }
+        }
+        eprintln!(
+            "2HG-CMD sim: turns={} actions={} stop={:?} game_end={:?}\n  lands={lands:?}\n  casts={casts:?}\n  attacks={attacks:?}",
+            state.turn_number,
+            total_actions,
+            last_stop,
+            state.game_end,
+        );
+        assert!(
+            !matches!(
+                last_stop,
+                Some(
+                    AiActionsStop::ApplyFailed { .. }
+                        | AiActionsStop::ChooseActionNone { .. }
+                        | AiActionsStop::MissingAiConfig { .. }
+                )
+            ),
+            "the headless driver must not stall a 2HG Commander game, got {last_stop:?}"
+        );
+        assert!(
+            state.game_end.is_some() || state.turn_number > TURN_CAP,
+            "the sim must run to completion or the turn cap, not stop early with {last_stop:?} after {total_actions} actions"
+        );
+        for seat in [P0, P1, P2, P3] {
+            assert!(
+                casts[seat.0 as usize] > 0,
+                "seat {seat:?} must cast in a 12-turn 2HG Commander game: lands={lands:?} casts={casts:?} attacks={attacks:?}"
+            );
+        }
+    }
+
     #[test]
     fn certified_pact_route_auto_targets_and_auto_pays_at_upkeep() {
         let (mut runner, pact, _) = pact_route_runner(true, 0);
@@ -8146,6 +8626,124 @@ mod tests {
             !matches!(action, Some(GameAction::CastSpell { object_id, .. }) if object_id == pact),
             "a Pact that loses at its next upkeep must not remain a selectable root"
         );
+    }
+
+    /// A pool worker's scores cross to the main worker as JSON, which has no `-inf`: a
+    /// rejected row arrives as `null`, and the pool's merge adds that as 0, above every
+    /// accepted row of a losing seat.
+    ///
+    /// P0 faces five Baneslayer Angels in its own main phase with Evolving Wilds ("{T},
+    /// Sacrifice this land: Search your library for a basic land card, put it onto the
+    /// battlefield tapped, then shuffle."), two Forests and Grizzly Bears in hand.
+    /// `FetchLandPatiencePolicy` rejects the early crack.
+    #[test]
+    fn parallel_worker_scores_omit_a_rejected_fetch_crack() {
+        let db = shared_integration_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let wilds = scenario.add_real_card(P0, "Evolving Wilds", Zone::Battlefield, db);
+        for _ in 0..2 {
+            scenario.add_real_card(P0, "Forest", Zone::Battlefield, db);
+        }
+        let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db);
+        for _ in 0..5 {
+            scenario.add_real_card(P1, "Baneslayer Angel", Zone::Battlefield, db);
+        }
+        for player in [P0, P1] {
+            for _ in 0..10 {
+                scenario.add_real_card(player, "Forest", Zone::Library, db);
+            }
+        }
+        let runner = scenario.build();
+        let state = runner.state();
+        let config = create_config(AiDifficulty::VeryHard, Platform::Wasm).into_measurement(1);
+
+        let every_row = score_candidates(state, P0, &config);
+        assert_eq!(
+            activate_score(&every_row, wilds),
+            Some(f64::NEG_INFINITY),
+            "reach guard: the early crack is a scored, rejected row"
+        );
+        let accepted: Vec<_> = every_row
+            .into_iter()
+            .filter(|(action, _)| {
+                !matches!(action, GameAction::ActivateAbility { source_id, .. } if *source_id == wilds)
+            })
+            .collect();
+        assert!(
+            accepted.iter().all(|(_, score)| *score < 0.0),
+            "reach guard: every accepted row is below the 0 a `null` becomes: {accepted:?}"
+        );
+        assert!(accepted
+            .iter()
+            .any(|(action, _)| *action == GameAction::PassPriority));
+        assert!(accepted.iter().any(
+            |(action, _)| matches!(action, GameAction::CastSpell { object_id, .. } if *object_id == bears)
+        ));
+
+        let worker_rows = score_candidates_for_parallel_worker(state, P0, &config, None);
+        assert_eq!(
+            worker_rows, accepted,
+            "a worker sends every accepted row with its score, and no rejected row"
+        );
+    }
+
+    /// When every answer is rejected the worker sends no scores, and the authoritative
+    /// chooser still answers the prompt.
+    ///
+    /// P0 casts Dowsing Dagger ("When this Equipment enters, target opponent creates two 0/2
+    /// green Plant creature tokens with defender.") against two opponents. CR 603.3d: the
+    /// trigger's controller must choose a target, and `AntiSelfHarmPolicy` rejects giving
+    /// either opponent the tokens.
+    #[test]
+    fn parallel_worker_sends_no_scores_when_every_answer_is_rejected() {
+        let db = shared_integration_card_db();
+        let mut scenario = GameScenario::new_n_player(3, 1);
+        scenario.at_phase(Phase::PreCombatMain);
+        for _ in 0..2 {
+            scenario.add_real_card(P0, "Forest", Zone::Battlefield, db);
+        }
+        let dagger = scenario.add_real_card(P0, "Dowsing Dagger", Zone::Hand, db);
+        for player in [P0, P1, PlayerId(2)] {
+            for _ in 0..10 {
+                scenario.add_real_card(player, "Forest", Zone::Library, db);
+            }
+        }
+        let mut runner = scenario.build();
+        runner.cast(dagger).commit();
+        runner.advance_until_stack_empty();
+        let state = runner.state();
+        assert!(
+            matches!(
+                state.waiting_for,
+                WaitingFor::TriggerTargetSelection { player: P0, .. }
+            ),
+            "reach guard: the enters trigger awaits its target, got {:?}",
+            state.waiting_for
+        );
+        let config = create_config_for_players(AiDifficulty::VeryHard, Platform::Wasm, 3)
+            .into_measurement(1);
+
+        let every_row = score_candidates(state, P0, &config);
+        assert_eq!(
+            every_row.len(),
+            2,
+            "reach guard: one row for each opponent, got {every_row:?}"
+        );
+        assert!(
+            every_row
+                .iter()
+                .all(|(_, score)| *score == f64::NEG_INFINITY),
+            "reach guard: every row is rejected, got {every_row:?}"
+        );
+
+        assert_eq!(
+            score_candidates_for_parallel_worker(state, P0, &config, None),
+            vec![]
+        );
+        let action = choose_action(state, P0, &config, &mut SmallRng::seed_from_u64(1))
+            .expect("the authoritative chooser answers a prompt whose every row is rejected");
+        runner.act(action).expect("the chosen target is legal");
     }
 
     #[test]
@@ -9659,7 +10257,8 @@ mod tests {
                 .goaded_by
                 .insert(PlayerId(1));
         }
-        state.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(&state);
+        state.waiting_for =
+            engine::game::combat::build_declare_attackers_waiting_for(&state, state.active_player);
         (state, attacker)
     }
 
@@ -10566,6 +11165,9 @@ mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![attacker],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![
                 engine::game::combat::AttackTarget::Player(PlayerId(1)),
                 engine::game::combat::AttackTarget::Player(PlayerId(2)),
@@ -10638,7 +11240,8 @@ mod tests {
         obj.card_types.core_types.push(CoreType::Planeswalker);
         obj.set_loyalty(Some(2));
         obj.entered_battlefield_turn = Some(1);
-        state.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(&state);
+        state.waiting_for =
+            engine::game::combat::build_declare_attackers_waiting_for(&state, state.active_player);
         let config = create_config(AiDifficulty::Hard, Platform::Native).into_measurement(17);
         let session = AiSession::arc_from_game(&state);
         let root = score_candidates_core(&state, PlayerId(0), &config, &session, None);
@@ -10674,7 +11277,8 @@ mod tests {
         state.phase = Phase::DeclareAttackers;
         state.active_player = PlayerId(0);
         state.priority_player = PlayerId(0);
-        state.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(&state);
+        state.waiting_for =
+            engine::game::combat::build_declare_attackers_waiting_for(&state, state.active_player);
         let config = create_config(AiDifficulty::Hard, Platform::Native).into_measurement(17);
         let session = AiSession::arc_from_game(&state);
         let root = score_candidates_core(&state, PlayerId(0), &config, &session, None);
@@ -11033,6 +11637,9 @@ mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![attacker],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![
                 engine::game::combat::AttackTarget::Player(PlayerId(1)),
                 engine::game::combat::AttackTarget::Player(PlayerId(2)),
@@ -15628,6 +16235,9 @@ mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![creature],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![],
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),
@@ -15660,6 +16270,9 @@ mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![attacker],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![player_one, player_two],
             valid_attack_targets_by_attacker: Some(targets_by_attacker),
             attacker_constraints: Default::default(),
@@ -15696,6 +16309,9 @@ mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![creature],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![target],
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),
@@ -15843,6 +16459,9 @@ mod tests {
             outcome_template: None,
             visibility: engine::types::ability::VoteVisibility::Open,
             chain_root_targets: Vec::new(),
+            voter_scope: engine::types::ability::VoterScope::ControllerLabels,
+            candidate_filter: None,
+            withdrawn_candidates: Vec::new(),
         }
     }
 
@@ -16291,6 +16910,29 @@ mod tests {
         assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
     }
 
+    /// CR 608.2d: the object-vote fallback skips a candidate that can no longer
+    /// be voted for, which the engine would reject.
+    #[test]
+    fn object_vote_fallback_skips_a_withdrawn_candidate() {
+        let mut state = make_state();
+        let voter = PlayerId(0);
+        let mut vote = vote_choice_for_subject(&state, voter, voter);
+        if let WaitingFor::VoteChoice {
+            candidate_objects,
+            withdrawn_candidates,
+            ..
+        } = &mut vote
+        {
+            *candidate_objects = [ObjectId(11), ObjectId(12)].into_iter().collect();
+            *withdrawn_candidates = vec![0];
+        }
+        state.waiting_for = vote;
+        assert!(matches!(
+            fallback_action_default(&state),
+            Some(GameAction::SubmitVoteCandidate { candidate_index: 1 })
+        ));
+    }
+
     /// A classic vote (`actor == player`) keeps the pre-existing "first
     /// option" fallback — the friend-or-foe heuristic must not leak into
     /// Council's-dilemma votes.
@@ -16315,6 +16957,9 @@ mod tests {
             outcome_template: None,
             visibility: engine::types::ability::VoteVisibility::Open,
             chain_root_targets: Vec::new(),
+            voter_scope: engine::types::ability::VoterScope::AllPlayers,
+            candidate_filter: None,
+            withdrawn_candidates: Vec::new(),
         };
         let action = fallback_action_default(&state).expect("fallback returns an action");
         assert!(
@@ -19627,10 +20272,11 @@ mod tests {
             assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
             assert!(state
                 .counter_added_this_turn
+                .entries()
                 .iter()
-                .any(|record| record.object_id == recipient
-                    && record.counter_type == CounterType::Minus1Minus1
-                    && record.count == 2));
+                .any(|entry| entry.record.object_id == recipient
+                    && entry.record.counter_type == CounterType::Minus1Minus1
+                    && entry.record.count == 2));
         } else {
             assert_eq!(state.objects[&recipient].zone, Zone::Battlefield);
             assert_eq!(state.players[1].life, 0);
@@ -31206,5 +31852,354 @@ one on the bottom of your library.";
                 );
             }
         }
+    }
+
+    // ===== Library searches at the root =====
+
+    const RAMPANT_GROWTH_ORACLE: &str =
+        "Search your library for a basic land card, put that card onto the battlefield tapped, then shuffle.";
+
+    /// A play that searches P0's library for basic lands.
+    #[derive(Clone, Copy, Debug)]
+    enum LandSearchPlay {
+        EvolvingWilds,
+        RampantGrowth,
+        Cultivate,
+    }
+
+    /// P0 with three Forests and `play`, at a window where it is worth making: P0's own end step
+    /// for Evolving Wilds (with a Craw Wurm in hand), its main phase for a sorcery. P0's library
+    /// is twenty copies of `library`. P1 has three Forests and no hand.
+    fn land_search_board(play: LandSearchPlay, library: &str) -> (GameState, ObjectId) {
+        let db = shared_integration_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(match play {
+            LandSearchPlay::EvolvingWilds => Phase::End,
+            LandSearchPlay::RampantGrowth | LandSearchPlay::Cultivate => Phase::PreCombatMain,
+        });
+        for _ in 0..3 {
+            scenario.add_real_card(P0, "Forest", Zone::Battlefield, db);
+            scenario.add_real_card(P1, "Forest", Zone::Battlefield, db);
+        }
+        for _ in 0..20 {
+            scenario.add_real_card(P0, library, Zone::Library, db);
+            scenario.add_real_card(P1, "Craw Wurm", Zone::Library, db);
+        }
+        let source = match play {
+            LandSearchPlay::EvolvingWilds => {
+                scenario.add_real_card(P0, "Craw Wurm", Zone::Hand, db);
+                scenario.add_real_card(P0, "Evolving Wilds", Zone::Battlefield, db)
+            }
+            LandSearchPlay::RampantGrowth => scenario
+                .add_spell_to_hand_from_oracle(P0, "Rampant Growth", false, RAMPANT_GROWTH_ORACLE)
+                .with_mana_cost(ManaCost::Cost {
+                    shards: vec![ManaCostShard::Green],
+                    generic: 1,
+                })
+                .id(),
+            LandSearchPlay::Cultivate => scenario.add_real_card(P0, "Cultivate", Zone::Hand, db),
+        };
+        (scenario.build().state().clone(), source)
+    }
+
+    /// The board after `play` was made by hand and resolved up to its first prompt, if any.
+    fn after_land_search_play(
+        play: LandSearchPlay,
+        state: &GameState,
+        source: ObjectId,
+    ) -> GameState {
+        let mut runner = GameRunner::from_state(state.clone());
+        match play {
+            LandSearchPlay::EvolvingWilds => {
+                runner.activate(source, 0).pay_with(&[source]).resolve();
+            }
+            LandSearchPlay::RampantGrowth | LandSearchPlay::Cultivate => {
+                runner.cast(source).resolve();
+            }
+        }
+        runner.state().clone()
+    }
+
+    fn makes_the_play(action: &GameAction, source: ObjectId) -> bool {
+        match action {
+            GameAction::ActivateAbility { source_id, .. } => *source_id == source,
+            GameAction::CastSpell { object_id, .. } => *object_id == source,
+            _ => false,
+        }
+    }
+
+    /// What one fetched basic is worth to the planner: the static value of Evolving Wilds' search
+    /// answered with a Forest, less that of the same search answered with nothing.
+    fn fetched_land_worth(config: &AiConfig) -> f64 {
+        let play = LandSearchPlay::EvolvingWilds;
+        let (board, wilds) = land_search_board(play, "Forest");
+        let prompt = after_land_search_play(play, &board, wilds);
+        let WaitingFor::SearchChoice { cards, .. } = &prompt.waiting_for else {
+            panic!("Evolving Wilds must search, got {:?}", prompt.waiting_for);
+        };
+        let policies = PolicyRegistry::default();
+        let services = PlannerServices::new_default(P0, config, &policies);
+        let value = |cards: Vec<ObjectId>| {
+            let mut answered = prompt.clone();
+            engine::game::engine::apply_as_current_for_simulation(
+                &mut answered,
+                GameAction::SelectCards { cards },
+            )
+            .expect("the selection is legal");
+            services.reduce_utility(&answered, &services.evaluate_for_planner(&answered))
+        };
+        value(vec![cards[0]]) - value(Vec::new())
+    }
+
+    /// `play`'s root score less the pass's.
+    fn play_over_pass(state: &GameState, source: ObjectId, config: &AiConfig) -> f64 {
+        let session = AiSession::arc_from_game(state);
+        let scored = score_candidates_with_session(state, P0, config, &session);
+        let score = |matches: &dyn Fn(&GameAction) -> bool| {
+            scored
+                .iter()
+                .find(|(action, _)| matches(action))
+                .unwrap_or_else(|| panic!("the action must be scored: {scored:?}"))
+                .1
+        };
+        score(&|action| makes_the_play(action, source))
+            - score(&|action| matches!(action, GameAction::PassPriority))
+    }
+
+    /// Row 10. A search that finds lands must outscore, by the lands, the same search on a board
+    /// where nothing matches. The two boards differ only in what the library holds.
+    fn assert_the_search_is_credited_with_its_lands(play: LandSearchPlay) {
+        let (with_lands, source) = land_search_board(play, "Forest");
+        let (without_lands, blank_source) = land_search_board(play, "Craw Wurm");
+        assert!(matches!(
+            after_land_search_play(play, &with_lands, source).waiting_for,
+            WaitingFor::SearchChoice { player: P0, .. }
+        ));
+        assert!(matches!(
+            after_land_search_play(play, &without_lands, blank_source).waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+
+        let rows: Vec<_> = [AiDifficulty::Medium, AiDifficulty::Hard]
+            .into_iter()
+            .map(|difficulty| {
+                let config = create_config(difficulty, Platform::Native).into_measurement(0);
+                let worth = fetched_land_worth(&config);
+                let lands = play_over_pass(&with_lands, source, &config);
+                let blanks = play_over_pass(&without_lands, blank_source, &config);
+                println!(
+                    "{play:?} {difficulty:?}: worth {worth:.4}, D(X) {lands:.4}, D(Y) {blanks:.4}"
+                );
+                (difficulty, worth, lands, blanks)
+            })
+            .collect();
+        for (difficulty, worth, lands, blanks) in rows {
+            assert!(worth > 0.0, "reach guard: a land is worth something");
+            assert!(lands.is_finite() && blanks.is_finite());
+            assert!(
+                lands - blanks > worth / 2.0,
+                "{play:?} {difficulty:?}: {lands} - {blanks} must exceed half of {worth}"
+            );
+        }
+    }
+
+    #[test]
+    fn root_credits_evolving_wilds_with_its_land() {
+        assert_the_search_is_credited_with_its_lands(LandSearchPlay::EvolvingWilds);
+    }
+
+    #[test]
+    fn root_credits_rampant_growth_with_its_land() {
+        assert_the_search_is_credited_with_its_lands(LandSearchPlay::RampantGrowth);
+    }
+
+    #[test]
+    fn root_credits_cultivate_with_its_lands() {
+        assert_the_search_is_credited_with_its_lands(LandSearchPlay::Cultivate);
+    }
+
+    /// The seeds in 0..8 on which the chooser makes `play`, sampling close to its argmax.
+    fn seeds_making_the_play(play: LandSearchPlay, difficulty: AiDifficulty) -> Vec<u64> {
+        let (state, source) = land_search_board(play, "Forest");
+        (0..8)
+            .filter(|&seed| {
+                let mut config = create_config(difficulty, Platform::Native).into_measurement(seed);
+                config.temperature = 0.01;
+                let mut rng = SmallRng::seed_from_u64(seed);
+                choose_action(&state, P0, &config, &mut rng)
+                    .is_some_and(|action| makes_the_play(&action, source))
+            })
+            .collect()
+    }
+
+    /// Row 11. A ramp spell with a land to find is cast. VeryHard already did.
+    fn assert_the_ramp_spell_is_cast(play: LandSearchPlay) {
+        let every_seed: Vec<u64> = (0..8).collect();
+        assert_eq!(
+            seeds_making_the_play(play, AiDifficulty::VeryHard),
+            every_seed,
+            "paired case"
+        );
+        let cast = [AiDifficulty::Medium, AiDifficulty::Hard]
+            .map(|difficulty| (difficulty, seeds_making_the_play(play, difficulty)));
+        println!("{play:?}: cast on {cast:?}");
+        for (difficulty, seeds) in cast {
+            assert_eq!(seeds, every_seed, "{play:?} at {difficulty:?}");
+        }
+    }
+
+    #[test]
+    fn ai_casts_rampant_growth_when_it_can_find_a_land() {
+        assert_the_ramp_spell_is_cast(LandSearchPlay::RampantGrowth);
+    }
+
+    #[test]
+    fn ai_casts_cultivate_when_it_can_find_lands() {
+        assert_the_ramp_spell_is_cast(LandSearchPlay::Cultivate);
+    }
+
+    /// Cultivate paid with P0's Forest and two Islands, asking which of the found Forest and
+    /// Island enters the battlefield. P0 has its land drop and a Llanowar Elves in hand.
+    fn cultivate_partition_board() -> (GameState, ObjectId, ObjectId) {
+        let db = shared_integration_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        for name in ["Forest", "Island", "Island"] {
+            scenario.add_real_card(P0, name, Zone::Battlefield, db);
+        }
+        scenario.add_real_card(P0, "Llanowar Elves", Zone::Hand, db);
+        let forest = scenario.add_real_card(P0, "Forest", Zone::Library, db);
+        let island = scenario.add_real_card(P0, "Island", Zone::Library, db);
+        for _ in 0..5 {
+            scenario.add_real_card(P0, "Craw Wurm", Zone::Library, db);
+            scenario.add_real_card(P1, "Craw Wurm", Zone::Library, db);
+        }
+        let cultivate = scenario.add_real_card(P0, "Cultivate", Zone::Hand, db);
+        let mut runner = scenario.build();
+        runner.cast(cultivate).resolve();
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![forest, island],
+            })
+            .expect("both basics can be found");
+        let state = runner.state().clone();
+        assert!(
+            matches!(&state.waiting_for, WaitingFor::SearchPartitionChoice {
+                player: P0, cards, primary_destination: Zone::Battlefield, ..
+            } if *cards == [forest, island]),
+            "Cultivate must ask for the partition, got {:?}",
+            state.waiting_for
+        );
+        assert!(
+            state.battlefield.iter().all(|id| state.objects[id].tapped),
+            "every land paid for Cultivate"
+        );
+        (state, forest, island)
+    }
+
+    /// Row 14. The root searches Cultivate's partition: the Island enters tapped, so the Forest
+    /// can be played and Llanowar Elves cast this turn.
+    #[test]
+    fn root_still_searches_the_cultivate_partition() {
+        let (state, forest, island) = cultivate_partition_board();
+        let actions: Vec<_> = engine::ai_support::build_decision_context(&state)
+            .candidates
+            .iter()
+            .map(|candidate| candidate.action.clone())
+            .collect();
+        assert_eq!(
+            search_partition_answer(&state, P0, &actions),
+            Some(GameAction::SelectCards {
+                cards: vec![forest]
+            }),
+            "reach guard: the settle loop's answer is the other land"
+        );
+        for difficulty in [AiDifficulty::Medium, AiDifficulty::Hard] {
+            for seed in 0..8 {
+                let mut config = create_config(difficulty, Platform::Native).into_measurement(seed);
+                config.temperature = 0.01;
+                let mut rng = SmallRng::seed_from_u64(seed);
+                assert_eq!(
+                    choose_action(&state, P0, &config, &mut rng),
+                    Some(GameAction::SelectCards {
+                        cards: vec![island]
+                    }),
+                    "{difficulty:?}, seed {seed}"
+                );
+            }
+        }
+    }
+
+    /// Row 8. Jarad's Orders puts one found creature into hand and the other into the graveyard,
+    /// so the better one takes the primary destination wherever it was listed. The shared chooser
+    /// stays silent, which keeps the root searching this choice.
+    #[test]
+    fn partition_answer_sends_the_best_card_to_the_primary_destination() {
+        let db = shared_integration_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Library, db);
+        let angel = scenario.add_real_card(P0, "Baneslayer Angel", Zone::Library, db);
+        for _ in 0..5 {
+            scenario.add_real_card(P0, "Forest", Zone::Library, db);
+            scenario.add_real_card(P1, "Forest", Zone::Library, db);
+        }
+        let orders = scenario
+            .add_spell_to_hand_from_oracle(
+                P0,
+                "Jarad's Orders",
+                false,
+                "Search your library for up to two creature cards and reveal them. Put one into your hand and the other into your graveyard. Then shuffle.",
+            )
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Black, ManaCostShard::Green],
+                generic: 2,
+            })
+            .id();
+        // Exactly the cost, so nothing is castable afterwards and only the cards are compared.
+        scenario.with_mana_pool(
+            P0,
+            [
+                ManaType::Black,
+                ManaType::Green,
+                ManaType::Green,
+                ManaType::Green,
+            ]
+            .map(|color| ManaUnit::new(color, ObjectId(0), false, vec![]))
+            .to_vec(),
+        );
+        let mut runner = scenario.build();
+        runner.cast(orders).resolve();
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![bears, angel],
+            })
+            .expect("both creatures can be found");
+        let state = runner.state();
+        assert!(
+            matches!(&state.waiting_for, WaitingFor::SearchPartitionChoice {
+                player: P0,
+                cards,
+                primary_destination: Zone::Hand,
+                rest_destination: Zone::Graveyard,
+                ..
+            } if *cards == [bears, angel]),
+            "Jarad's Orders must ask for the partition, got {:?}",
+            state.waiting_for
+        );
+        let actions: Vec<_> = engine::ai_support::build_decision_context(state)
+            .candidates
+            .iter()
+            .map(|candidate| candidate.action.clone())
+            .collect();
+        assert_eq!(
+            search_partition_answer(state, P0, &actions),
+            Some(GameAction::SelectCards { cards: vec![angel] })
+        );
+        let config = create_config(AiDifficulty::Hard, Platform::Native);
+        assert_eq!(
+            deterministic_choice(state, P0, &config, &actions, None),
+            None
+        );
     }
 }

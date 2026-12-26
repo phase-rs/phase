@@ -15,7 +15,7 @@ export function AppToast() {
   useEffect(() => {
     if (!notification || notification.persistent) return;
     const remaining = expiresAt - Date.now();
-    const id = setTimeout(clearNotification, Math.max(0, remaining));
+    const id = setTimeout(() => clearNotification(notification), Math.max(0, remaining));
     return () => clearTimeout(id);
   }, [notification, expiresAt, clearNotification]);
 
@@ -48,14 +48,16 @@ export function AppToast() {
                   {notification.description}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={clearNotification}
-                aria-label={t("actions.close")}
-                className="shrink-0 text-lg leading-none text-slate-500 transition-colors hover:text-slate-300"
-              >
-                &times;
-              </button>
+              {!notification.persistent && (
+                <button
+                  type="button"
+                  onClick={() => clearNotification(notification)}
+                  aria-label={t("actions.close")}
+                  className="shrink-0 text-lg leading-none text-slate-500 transition-colors hover:text-slate-300"
+                >
+                  &times;
+                </button>
+              )}
             </div>
           </div>
         </motion.div>

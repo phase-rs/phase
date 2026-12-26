@@ -193,7 +193,7 @@ fn raptor_does_not_pump_when_the_damage_to_the_dinosaur_is_prevented() {
     assert!(
         events.iter().any(|e| matches!(
             e,
-            GameEvent::DamagePrevented { source_id, target: TargetRef::Object(target), amount: 2 }
+            GameEvent::DamagePrevented { source_id, target: TargetRef::Object(target), amount: 2, .. }
                 if *source_id == raptor && *target == dino
         )),
         "the Raptor's 2 damage to the Dinosaur must be prevented, got {events:?}"
@@ -225,7 +225,7 @@ fn raptor_pumps_when_the_damage_to_the_dinosaur_is_partially_prevented() {
     assert!(
         events.iter().any(|e| matches!(
             e,
-            GameEvent::DamagePrevented { source_id, target: TargetRef::Object(target), amount: 1 }
+            GameEvent::DamagePrevented { source_id, target: TargetRef::Object(target), amount: 1, .. }
                 if *source_id == raptor && *target == dino
         )),
         "Temple Altisaur must prevent all but 1 of the Raptor's damage, got {events:?}"
@@ -475,7 +475,7 @@ fn raptor_does_not_count_a_prevention_riders_reflected_damage() {
     ));
     assert!(events.iter().any(|event| matches!(
         event,
-        GameEvent::DamagePrevented { source_id, target: TargetRef::Player(P1), amount: 2 }
+        GameEvent::DamagePrevented { source_id, target: TargetRef::Player(P1), amount: 2, .. }
             if *source_id == raptor
     )));
     let dealt: Vec<_> = events
@@ -1453,7 +1453,7 @@ fn raptor_damage_ownership_furnace_reflection_survives_save_resume() {
     );
     assert!(events.iter().any(|event| matches!(
         event,
-        GameEvent::DamagePrevented { source_id, target: TargetRef::Player(P1), amount: 2 }
+        GameEvent::DamagePrevented { source_id, target: TargetRef::Player(P1), amount: 2, .. }
             if *source_id == raptor
     )));
     assert_eq!(

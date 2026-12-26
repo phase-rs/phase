@@ -1022,7 +1022,7 @@ fn parse_negative_self_casting_restriction(text: &str) -> Option<CastingRestrict
 
     // "you can't cast ~ during your first[, second, ...] turn[s] of the game"
     // CR 601.3a: The prohibition window is the caster's own first N turns.
-    // Uses TurnsTaken (per-player, CR 500) — NOT turn_number (global), which
+    // Uses TurnsTaken (the caster's or their team's, CR 500 + CR 805.4) — NOT turn_number (global), which
     // would incorrectly count opponent turns toward the threshold.
     if let Some(condition) = parse_during_your_nth_turns_of_game_condition(after_prefix) {
         return Some(CastingRestriction::RequiresCondition {
@@ -1073,7 +1073,7 @@ fn parse_negative_self_casting_restriction(text: &str) -> Option<CastingRestrict
 /// (where `text` is everything after `"you can't cast "`) and return a condition that
 /// is **false** (i.e., blocks casting) while the caster's `turns_taken` ≤ max ordinal.
 ///
-/// CR 500 + CR 601.3a: uses `TurnsTaken` (per-player) — NOT `turn_number` (global),
+/// CR 500 + CR 601.3a: uses `TurnsTaken` (the caster's or, under CR 805.4, their team's) — NOT `turn_number` (global),
 /// which would incorrectly count opponent turns toward the threshold.
 ///
 /// Returns `None` if the phrase doesn't match so the caller falls through to

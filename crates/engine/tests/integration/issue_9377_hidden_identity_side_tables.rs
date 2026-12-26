@@ -26,7 +26,6 @@ use engine::game::casting::display_spell_cost;
 use engine::game::combat::AttackTarget;
 use engine::game::derived_views::{derive_views, ClientGameStateRef};
 use engine::game::mana_abilities::is_mana_ability;
-use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::{filter_state_for_unseated_viewer, filter_state_for_viewer};
@@ -1455,18 +1454,20 @@ fn filtered_cast_history_keeps_type_filtered_cost_reduction() {
 fn counter_records_for(state: &GameState, id: ObjectId) -> Vec<CounterAddedRecord> {
     state
         .counter_added_this_turn
+        .entries()
         .iter()
-        .filter(|r| r.object_id == id)
-        .cloned()
+        .filter(|e| e.record.object_id == id)
+        .map(|e| e.record.clone())
         .collect()
 }
 
 fn plus_one_counter_sum(state: &GameState) -> u32 {
     state
         .counter_added_this_turn
+        .entries()
         .iter()
-        .filter(|r| r.counter_type == CounterType::Plus1Plus1)
-        .map(|r| r.count)
+        .filter(|e| e.record.counter_type == CounterType::Plus1Plus1)
+        .map(|e| e.counters_placed())
         .sum()
 }
 
@@ -1482,20 +1483,6 @@ fn assert_counter_record_blanked(raw: &CounterAddedRecord, view: &CounterAddedRe
     assert!(view.supertypes.is_empty(), "{label}: supertypes kept");
     assert!(view.keywords.is_empty(), "{label}: keywords kept");
     assert!(view.colors.is_empty(), "{label}: colors kept");
-    assert!(
-        view.counters.read(Reader::Outside).is_empty(),
-        "{label}: counters kept"
-    );
-    assert_eq!(
-        view.power.read(Reader::Outside),
-        None,
-        "{label}: power kept"
-    );
-    assert_eq!(
-        view.toughness.read(Reader::Outside),
-        None,
-        "{label}: toughness kept"
-    );
     assert_eq!(view.mana_value, 0, "{label}: mana value kept");
     assert_eq!(
         (
