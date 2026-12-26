@@ -1150,7 +1150,7 @@ describe("owner printing remaining carrier surfaces (group 2)", () => {
       "components/zone/CommandZone.tsx": 1, "components/zone/CommanderCardZone.tsx": 3,
       "components/zone/GraveyardPile.tsx": 1, "components/zone/LibraryPile.tsx": 1,
       "components/animation/ResolvedAnimationImage.tsx": 1, "components/animation/RevealOverlay.tsx": 1,
-      "components/hand/CompanionFanCard.tsx": 1,
+      "components/hand/CompanionFanCard.tsx": 1, "components/animation/TilePictureProbe.tsx": 1,
     };
     const excludedHooks: Record<string, number> = {
       "components/card/CardReportDialog.tsx": 1,
@@ -1315,9 +1315,9 @@ describe("owner printing remaining carrier surfaces (group 2)", () => {
     scan(src);
     expect(failures, failures.join("\n")).toEqual([]);
     expect(hooks).toEqual({ ...objectHooks, ...excludedHooks, ...draftHooks });
-    expect(Object.values(hooks).reduce((sum, count) => sum + count, 0)).toBe(29);
+    expect(Object.values(hooks).reduce((sum, count) => sum + count, 0)).toBe(30);
     expect(draftCarriers).toEqual(expectedDraftCarriers);
-    expect(Object.values(objectHooks).reduce((sum, count) => sum + count, 0)).toBe(19);
+    expect(Object.values(objectHooks).reduce((sum, count) => sum + count, 0)).toBe(20);
     expect(images).toEqual(expectedImages);
     expect(Object.values(images).reduce((sum, count) => sum + count, 0)).toBe(52);
     expect(helpers).toEqual(expectedHelpers);

@@ -457,6 +457,7 @@ mod trigger_index_readiness;
 mod trigger_index_stale_entry_panics;
 mod trigger_that_creature_stat;
 mod triggered_ability_mana_ledger;
+mod trinisphere_x_spell_offers;
 mod triple_triad_owned_plus_lesser_mv_impulse;
 mod triumphant_chomp;
 mod trk_compound_short_names;

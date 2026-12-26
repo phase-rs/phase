@@ -741,6 +741,97 @@ html.game-viewport-lock #root {
   overflow: hidden;
 }
 
+/* A tile turning over (animation/cardTurn.ts): the copy of its old side lies on
+   top while what it covers is transparent, yet keeps focus and hits. Live marks,
+   such as a target outline, are seen above the copy. */
+[data-card-turning] > :not(.card-turn-copy, .card-turn-ring, [data-attach-peek], [data-exile-ghost], [data-attack-arrow], [data-tap-flash], [data-live-mark]) {
+  opacity: 0 !important;
+}
+
+/* A tile whose picture is still loading behind a meld's finished card
+   (MeldForgeAnimation): only its live parts are seen, such as its legal-choice
+   outline, its attack arrow and cards attached to it, yet it keeps focus and hits. */
+[data-tile-unpainted] > :not([data-attach-peek], [data-exile-ghost], [data-attack-arrow], [data-tap-flash], [data-live-mark]) {
+  opacity: 0 !important;
+}
+
+/* The melded tile once its picture is there: a copy of the picture slides in from
+   the forge, markers included, over the other cards, to the tile, which stands in
+   its place with its live parts. */
+[data-tile-landing] {
+  z-index: 60 !important;
+}
+
+[data-tile-landing] > :not(.card-turn-copy, [data-attach-peek], [data-exile-ghost], [data-attack-arrow], [data-tap-flash], [data-live-mark]) {
+  opacity: 0 !important;
+}
+
+/* The turning tile's own glow and outline move to a part of it, which turns.
+   `!important` also beats the animations that paint them. */
+[data-card-turn-ring] {
+  /* Keeps the ring behind the tile's content and above what is behind the tile. */
+  isolation: isolate;
+  box-shadow: none !important;
+  outline-color: transparent !important;
+}
+
+.card-turn-ring {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+}
+
+/* The turning tile's click area, in its face's place: over the face (z-10) and what
+   lies behind it, under the tile's marks and buttons. An attached card stays free
+   where it peeks out. Part of the tile and no node of its own, so a press that
+   outlasts the turn still clicks the tile. `::after` is the 44px touch area of a
+   creature beside the action rail (data-rail-targets), which stays as it is. */
+[data-card-turn-ring]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 11;
+  border-radius: inherit;
+}
+
+/* Marks of the face that stick out past the tile, such as art crop's P/T box, stay
+   part of its click area: grown over them and clipped to the tile and the marks
+   (animation/cardTurn.ts). The clip carries the tile's corners, so no radius. */
+[data-card-turn-overhang][data-card-turn-overhang]::before {
+  content: "";
+  position: absolute;
+  z-index: 11;
+  inset: var(--turn-hit-outset);
+  border-radius: 0;
+  clip-path: var(--turn-hit-clip);
+}
+
+/* While a tile turns, its click area answers for what sticks out of it: the new face's marks are
+   there, unseen, before that face is, and then they move with it. The ring stays for both halves. */
+:is([data-card-turning], [data-card-turn-ring]) > :is([data-permanent-pt], [data-loyalty-badge], [data-card-devotion]),
+:is([data-card-turning], [data-card-turn-ring]) > :not([data-attach-peek], [data-exile-ghost], .card-turn-copy)
+  :is([data-permanent-pt], [data-loyalty-badge], [data-card-devotion]) {
+  pointer-events: none;
+}
+
+/* A copied picture is a canvas; size it as the base styles size an `img`. */
+@layer base {
+  :where(.card-turn-canvas) {
+    max-width: 100%;
+    height: auto;
+  }
+}
+
+.card-turn-copy {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: flex-start;
+  z-index: 10;
+  pointer-events: none;
+}
+
 /* Hidden tab (attribute owned by animation/hiddenDocumentMotion.ts): no CSS
    animation or transition may start. A hidden tab renders no frames, so
    Chromium holds every CSSAnimation/CSSTransition created by a forced style
@@ -1394,8 +1485,17 @@ button.permanent-count-badge:hover {
 
 /* Scope anchors to each face, including members of fans, attached cards and
    the still copies that don't carry lookup attributes. */
-.permanent-card-face {
+.permanent-card-face,
+.card-turn-copy {
   anchor-scope: --status-pt, --status-keywords;
+}
+
+.card-turn-markers {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 40;
+  transform-origin: 0 0;
 }
 
 .permanent-pt-anchor { anchor-name: --status-pt; }
