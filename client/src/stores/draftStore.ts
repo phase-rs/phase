@@ -236,7 +236,7 @@ interface DraftStoreState {
     returnPhase: "deckbuilding" | "launching" | "playing";
     expectedRun: DraftRunState | null;
     expectedDeckRevision: number;
-    previousSessionJson: string;
+    previousSessionJson: string | null;
     previousWorkspace: DraftWorkspaceState;
     previousView: DraftPlayerView;
   } | null;
@@ -2476,10 +2476,13 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
       const reason = gateReason(verdict);
       if (reason) throw new Error(reason);
       if (!fresh()) throw new Error("Stale draft deck submission");
-      const previousSessionJson = await withDraftEngineOperation((lease) => {
-        if (!fresh()) throw new Error("Stale draft deck submission");
-        return lease.quickSession(runtime).exportSession();
-      });
+      // The session an edit falls back to. A first submission has none to keep.
+      const previousSessionJson = edit !== null
+        ? await withDraftEngineOperation((lease) => {
+            if (!fresh()) throw new Error("Stale draft deck submission");
+            return lease.quickSession(runtime).exportSession();
+          })
+        : null;
       if (!fresh()) throw new Error("Stale draft deck submission");
       const view = await withDraftEngineOperation((lease) => {
         if (!fresh()) throw new Error("Stale draft deck submission");
