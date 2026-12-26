@@ -2877,9 +2877,10 @@ fn partial_redirect_rampage_resumes_after_dralnu_sacrifice_choice() {
 fn rampage_redirect_to_hero_records_final_blow() {
     use engine::game::deck_loading::{create_object_from_card_face, load_horde_library};
     use engine::game::derived_views::derive_views;
+    use engine::game::functioning_abilities::active_replacements;
     use engine::game::token_presets::known_token_preset_by_id;
     use engine::game::zones::move_to_zone;
-    use engine::types::ability::{PreventionAmount, ShieldKind};
+    use engine::types::ability::{DamageRedirectTarget, PreventionAmount, ShieldKind};
     use engine::types::events::LossReason;
     use engine::types::game_record::BlowCause;
     use engine::types::mana::{ManaType, ManaUnit};
@@ -2957,23 +2958,24 @@ fn rampage_redirect_to_hero_records_final_blow() {
     assert!(runner.state().stack.is_empty());
     assert_eq!(team_life_total(runner.state(), HERO1), 1);
     assert!(
-        runner
-            .state()
-            .pending_damage_replacements
-            .iter()
-            .any(|shield| {
-                shield.event == ReplacementEvent::DamageDone
-                    && !shield.is_consumed
-                    && matches!(
-                        shield.shield_kind,
-                        ShieldKind::Redirection {
-                            amount: PreventionAmount::Next(1),
-                            ..
-                        }
-                    )
-            }),
-        "reach guard: the activation installed a live finite redirect"
+        active_replacements(runner.state()).any(|(_, host, shield)| {
+            host.id == crusader
+                && shield.event == ReplacementEvent::DamageDone
+                && !shield.is_consumed
+                && shield.valid_card == Some(TargetFilter::SelfRef)
+                && shield.redirect_target == Some(TargetFilter::SpecificPlayer { id: HERO1 })
+                && matches!(
+                    shield.shield_kind,
+                    ShieldKind::Redirection {
+                        recipient: DamageRedirectTarget::ChosenTarget,
+                        amount: PreventionAmount::Next(1),
+                        lifetime,
+                    } if lifetime.is_one_opportunity()
+                )
+        }),
+        "reach guard: Crusader hosts a live one-point redirect to the hero"
     );
+    assert_eq!(runner.state().players[0].library.front(), Some(&rampage));
 
     let mut events = runner.advance_to_phase_collecting_events(Phase::PreCombatMain);
     assert_eq!(runner.state().phase, Phase::PreCombatMain);
