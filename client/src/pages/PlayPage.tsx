@@ -285,19 +285,14 @@ export function PlayPage() {
     setActionNote(null);
     setBusyFormat("quick");
     try {
-      const excluded = (catalog?.formats ?? [])
-        .filter((f) => !onlineGameFormat(f.id))
-        .map((f) => f.id);
-      const quick = await siteApi.quickMatch(excluded);
+      const quick = await siteApi.quickMatch([]);
       const rec = quick.recommended;
       setSelectedFormat(rec.format_id);
       const pre = await siteApi.premadeDecks(rec.format_id);
       setPremades(pre);
       const deck = pre.decks[0] ?? null;
-      setActionNote(`Quick Match picked ${rec.name}: ${rec.reason}.`);
-      if (onlineGameFormat(rec.format_id)) {
-        await launchOnline(rec.format_id, deck);
-      } else if (deck) {
+      setActionNote(`Quick Match picked ${rec.name}: ${rec.reason}. Starting a game vs AI.`);
+      if (deck) {
         launchPractice(rec.format_id, deck);
       }
     } catch (error) {
@@ -305,7 +300,7 @@ export function PlayPage() {
     } finally {
       setBusyFormat(null);
     }
-  }, [catalog, launchOnline, launchPractice]);
+  }, [launchPractice]);
 
   const vote = async (formatId: string) => {
     setBusyFormat(formatId);
@@ -412,11 +407,11 @@ export function PlayPage() {
                 {selectedReady && selectedOnline && (
                   <button
                     type="button"
-                    onClick={() => firstDeck && void launchOnline(selectedFormat, firstDeck)}
+                    onClick={() => firstDeck && launchPractice(selectedFormat, firstDeck)}
                     disabled={joining || !firstDeck}
                     className="rounded-lg bg-amber-400 px-5 py-2.5 text-sm font-bold text-slate-950 hover:bg-amber-300 disabled:cursor-not-allowed disabled:opacity-50"
                   >
-                    {joining ? "Joining online…" : "Play online — free loaner deck"}
+                    Play now — free loaner deck (vs AI)
                   </button>
                 )}
                 {selectedReady && firstDeck && (
@@ -441,9 +436,8 @@ export function PlayPage() {
                 <span className="flex flex-col text-xs">
                   <span className="text-slate-200">Allow Universes Beyond cards</span>
                   <span className="text-slate-500">
-                    Off by default — only face decks without Universes Beyond cards. Public queue
-                    pairs on deck contents, not a separate queue; private rooms use the host&apos;s
-                    setting.
+                    Off by default — decks with Universes Beyond cards are rejected in practice
+                    and rooms. The public queue will pair on deck contents, not a separate queue, when a lobby broker is enabled.
                   </span>
                 </span>
               </label>
@@ -453,8 +447,8 @@ export function PlayPage() {
                   : !selectedReady
                     ? `${selected.name} is in the library with ${selected.curated_decks ?? 0}/${minDecks} curated decks. It is not featured, queued or Play-now enabled until it has ${minDecks} real decks.`
                     : selectedOnline
-                      ? `${selected.name}: online queue + AI practice, ${selected.curated_decks} curated loaners.`
-                      : `${selected.name}: ${selected.curated_decks} curated loaners. Online is not enabled for this format in the engine yet — practice uses Legacy rules until Heirloom price caps are enforced.`}
+                      ? `${selected.name}: ${selected.curated_decks} curated loaners. Play now starts an AI game; online queue awaits a lobby broker on this server.`
+                      : `${selected.name}: ${selected.curated_decks} curated loaners. Play now starts an AI game; online queue awaits a lobby broker on this server.`}
               </p>
               {actionError && (
                 <p role="alert" className="mt-2 text-sm text-red-300">
@@ -561,8 +555,8 @@ export function PlayPage() {
                     Ready-to-play decks for {selected?.name ?? selectedFormat}
                   </h2>
                   <p className="text-xs text-slate-400">
-                    {premades.decks.length} curated, legal loaner decks. Online play saves the
-                    chosen deck as your active deck automatically; no deck editor or import.
+                    {premades.decks.length} curated, legal loaner decks. Play now starts an AI game
+                    with the chosen loaner; no deck editor or import.
                   </p>
                   <ul className="mt-3 grid gap-3 sm:grid-cols-2">
                     {premades.decks.map((deck) => (
@@ -578,22 +572,12 @@ export function PlayPage() {
                             </div>
                           </div>
                           <div className="flex shrink-0 flex-col gap-1">
-                            {selectedOnline && (
-                              <button
-                                type="button"
-                                onClick={() => void launchOnline(selectedFormat, deck)}
-                                disabled={joining}
-                                className="rounded-md bg-slate-100 px-2.5 py-1.5 text-xs font-semibold text-slate-950 hover:bg-white disabled:opacity-50"
-                              >
-                                Play online
-                              </button>
-                            )}
                             <button
                               type="button"
                               onClick={() => launchPractice(selectedFormat, deck)}
-                              className="rounded-md border border-slate-600 px-2.5 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-800"
+                              className="rounded-md bg-slate-100 px-2.5 py-1.5 text-xs font-semibold text-slate-950 hover:bg-white disabled:opacity-50"
                             >
-                              Practice vs AI
+                              Play now
                             </button>
                           </div>
                         </div>
