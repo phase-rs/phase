@@ -18,6 +18,10 @@ import {
 import { createGameLoopController } from "../../../game/controllers/gameLoopController";
 import { envelopeAutoPass, passTurnEnvelopes, passWindowEnvelopes, type PassTurnEnvelope } from "../../../test/factories/passTurnEnvelopes";
 import { ActionButton } from "../ActionButton";
+import { forgetPassPresses } from "../../../game/passPressState.ts";
+
+// Each test starts with no press behind it.
+afterEach(forgetPassPresses);
 
 vi.mock("../../../game/dispatch.ts", async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
@@ -514,7 +518,7 @@ describe("ActionButton for a teammate with no manual pass left", () => {
 });
 
 describe("End turn while its own look is still fading", () => {
-  it("takes a press over the picture copied again when the server answers mid-fade", () => {
+  it("takes a press over the picture drawn when the server answers mid-fade", () => {
     const speed = usePreferencesStore.getState().animationSpeedMultiplier;
     const pace = useAnimationStore.getState().pace;
     const animate = vi.spyOn(Element.prototype, "animate").mockImplementation(() => ({
@@ -535,9 +539,11 @@ describe("End turn while its own look is still fading", () => {
       // An action goes to the server and stays out longer than the panel's hold, so End turn dims, and the answer
       // comes while the first picture still shows.
       act(() => useMultiplayerStore.setState({ actionPending: true }));
-      act(() => { vi.advanceTimersByTime(200); });
+      act(() => { vi.advanceTimersByTime(300); });
       const [first] = pictures();
       expect(first).toBeDefined();
+      // The fade is faked, so the strength it would show by now is written out: the lit look is partly gone.
+      first.style.opacity = "0.4";
       act(() => useMultiplayerStore.setState({ actionPending: false }));
       const [second] = pictures();
       expect(second).toBeDefined();
@@ -613,6 +619,57 @@ describe("End turn while its own look is still fading", () => {
     }
   }
 
+  it("cross-fades new words over the whole movement, never less than half there", () => {
+    withFakeMotion(1, () => {
+      seatLocalPlayer(0, priorityState(0));
+      render(<ActionButton />);
+      const main = () => document.querySelector<HTMLElement>('[data-corner-slot="main"]')!;
+      const frames = (of: Element) => vi.mocked(of.animate).mock.calls
+        .flatMap(([keyframes], i) => vi.mocked(of.animate).mock.contexts[i] === of ? [keyframes as Keyframe[]] : []);
+
+      act(() => seatLocalPlayer(0, priorityState(1)));
+      act(() => { vi.advanceTimersByTime(2500); });
+      expect(main()).toHaveTextContent("Waiting");
+      vi.mocked(main().animate).mockClear();
+      act(() => seatLocalPlayer(0, priorityState(0)));
+      expect(main()).toHaveTextContent("Go to Combat");
+
+      const picture = document.querySelector(".corner-action-fading > *")!;
+      const fade = frames(picture).at(-1)!.map((frame) => Number(frame.opacity));
+      // Even, to the end: at half time the old words are still half there.
+      expect(fade).toEqual(fade.map((_, i) => 1 - i / (fade.length - 1)));
+      const reveal = frames(main().querySelector("[data-corner-label]")!).at(-1)!;
+      expect(reveal.map((frame) => Number(frame.opacity))).toEqual([0.5, 1, 1]);
+    });
+  });
+
+  it("turns back from Waiting out of what is on screen when the answer comes as the word appears", () => {
+    withFakeMotion(1, () => {
+      seatLocalPlayer(0, priorityState(0));
+      render(<ActionButton />);
+      const main = () => document.querySelector<HTMLElement>('[data-corner-slot="main"]')!;
+      const picture = () => Array.from(document.querySelectorAll<HTMLElement>(".corner-action-fading > *"))
+        .find((each) => each.dataset.cornerWas !== "endTurn")!;
+
+      act(() => seatLocalPlayer(0, priorityState(1)));
+      act(() => { vi.advanceTimersByTime(999); });
+      expect(main()).not.toHaveTextContent("Waiting");
+      act(() => { vi.advanceTimersByTime(1); });
+      expect(main()).toHaveTextContent("Waiting");
+      // The fade is faked, so the strength the old look would show 50 ms on is written out.
+      picture().style.opacity = "0.69";
+      act(() => { vi.advanceTimersByTime(50); });
+      act(() => seatLocalPlayer(0, priorityState(0)));
+
+      expect(main()).toHaveTextContent("Go to Combat");
+      const under = picture(), over = under.querySelector<HTMLElement>("[data-corner-over]")!;
+      // The picture that fades now is the whole of what showed: Waiting, with the old look still over it.
+      expect(under.querySelector(":scope > [data-corner-label]")).toHaveTextContent("Waiting");
+      expect(over).toHaveTextContent("Go to Combat");
+      expect(over.style.opacity).toBe("0.69");
+    });
+  });
+
   it("takes no press, by pointer or keyboard, on the buttons it holds", () => {
     withFakeMotion(1, () => {
       seatLocalPlayer(0, priorityState(0));
@@ -661,21 +718,32 @@ describe("End turn while its own look is still fading", () => {
       const panel = document.querySelector(".corner-action-panel");
 
       act(() => useMultiplayerStore.setState({ actionPending: true }));
-      act(() => { vi.advanceTimersByTime(200); });
+      act(() => { vi.advanceTimersByTime(300); });
       expect(panel).toHaveAttribute("data-corner-moving");
       act(() => usePreferencesStore.setState({ animationSpeedMultiplier: 0 }));
       expect(panel).not.toHaveAttribute("data-corner-moving");
     });
   });
 
-  it("holds nothing with motion off", () => {
+  it("changes nothing for a moment and then disables the same buttons, with motion off too", () => {
     withFakeMotion(0, () => {
       seatLocalPlayer(0, priorityState(0));
       render(<ActionButton />);
 
       act(() => useMultiplayerStore.setState({ actionPending: true }));
-      expect(document.querySelector(".corner-action-panel")).not.toHaveAttribute("data-corner-held");
-      expect(screen.getByRole("button", { name: "End turn" })).toBeDisabled();
+      expect(document.querySelector(".corner-action-panel")).toHaveAttribute("data-corner-held");
+      const both = () => ["End turn", "Go to Combat"].map((name) => screen.getByRole("button", { name }));
+      // Switched off by attribute: `disabled` would take the focus from the button that was pressed.
+      for (const button of both()) {
+        expect(button).toBeEnabled();
+        expect(button).toHaveAttribute("aria-disabled", "true");
+        expect(button).toHaveAttribute("data-corner-still");
+      }
+      act(() => { vi.advanceTimersByTime(260); });
+      for (const button of both()) {
+        expect(button).toHaveAttribute("aria-disabled", "true");
+        expect(button).not.toHaveAttribute("data-corner-still");
+      }
     });
   });
 
@@ -691,7 +759,7 @@ describe("End turn while its own look is still fading", () => {
 
       // The buttons change (the press outlasts the hold): down for the movement, back when it ends.
       act(() => useMultiplayerStore.setState({ actionPending: true }));
-      act(() => { vi.advanceTimersByTime(200); });
+      act(() => { vi.advanceTimersByTime(300); });
       expect(panel).toHaveAttribute("data-corner-moving");
       act(() => { vi.advanceTimersByTime(1000); });
       expect(panel).not.toHaveAttribute("data-corner-moving");

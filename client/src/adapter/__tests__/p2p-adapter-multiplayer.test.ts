@@ -19,11 +19,13 @@ import type { DataConnection } from "peerjs";
 
 import digChoiceFixture from "../../../../fixtures/adapter-contract/waiting_for_dig_choice.json";
 import { ContestOverlay } from "../../components/contest/ContestOverlay";
+import { useAppNotificationStore } from "../../stores/appToastStore";
 import { useContestStore } from "../../stores/contestStore";
 import { useGameStore } from "../../stores/gameStore";
-import { buildGameState, buildStackEntry, gameStateFactory } from "../../test/factories/gameStateFactory";
+import { useMultiplayerStore } from "../../stores/multiplayerStore";
+import { buildGameState, buildPassOffer, buildStackEntry, gameStateFactory } from "../../test/factories/gameStateFactory";
 import { trackSeatActivations } from "../../components/board/seatActivation";
-import { dispatchActionWithOutcome } from "../../game/dispatch";
+import { abandonPendingDispatches, dispatchAction, dispatchActionWithOutcome, processRemoteUpdate } from "../../game/dispatch";
 import { retainTouchTracking, UN_TOUCH_ATTRIBUTE, UN_TOUCH_INCARNATION_ATTRIBUTE } from "../../game/unTouch";
 import { P2PGuestAdapter, P2PHostAdapter, playerSlotsFromSeatView, type P2PAdapterEvent } from "../p2p-adapter";
 import { AdapterError, AdapterErrorCode, supportsAiDecisionDiagnostics, supportsMatchConcede, supportsTakeback, supportsTurnRewind, type EngineSnapshot, type FormatConfig, type GameAction, type GameEvent, type GameLogEntry, type GameState, type MatchConfig, type PersistedGameState, type WaitingFor, type RestoredGameStateResult, type TakebackReply, type TakebackVote } from "../types";
@@ -7949,7 +7951,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
 
     await vi.advanceTimersByTimeAsync(1_000);
     await expect(stranded).rejects.toMatchObject({
-      code: "P2P_ERROR",
+      code: "ACTION_OUTCOME_UNKNOWN",
       recoverable: true,
     });
     // The host is silent, not gone: nothing was sent after the action frame.
@@ -7965,12 +7967,14 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     // queue, so it can overlap a queued submit and take the single slot.
     const displaced = adapter.submitAction({ type: "PassPriority" }, 1);
     const displacedId = await lastRequestId(conn, "action");
-    const displacing = adapter.submitInteraction({} as never, 1);
+    const { pass_submission } = buildPassOffer();
+    if (!pass_submission) throw new Error("Missing pass submission fixture");
+    const displacing = adapter.submitInteraction(pass_submission, 1);
     const settled = vi.fn();
     void displacing.then(settled);
 
     await expect(displaced).rejects.toMatchObject({
-      code: "P2P_ERROR",
+      code: "ACTION_OUTCOME_UNKNOWN",
       recoverable: true,
     });
 
@@ -10861,7 +10865,7 @@ describe("P2PHostAdapter — native withheld delivery", () => {
 
   const deliveries = (events: P2PAdapterEvent[]) => events.filter((e) => e.type === "stateDelivery");
 
-  async function startMockedNativeGame(playerCount: 2 | 3) {
+  async function startMockedNativeGame(playerCount: 2 | 3, state = remoteState("started")) {
     const { adapter, emitConnection } = makeNativeHost(playerCount);
     const hostEvents: P2PAdapterEvent[] = [];
     adapter.onEvent((event) => hostEvents.push(event));
@@ -10888,7 +10892,7 @@ describe("P2PHostAdapter — native withheld delivery", () => {
     await vi.waitFor(() => expect(nativeWebSocketMocks.sendSeatMutation).toHaveBeenCalledWith({ type: "Start" }));
     const seats = nativeWebSocketMocks.onEvent.mock.calls.map(([listener]) => listener as (event: WsAdapterEvent) => void);
     expect(seats).toHaveLength(playerCount);
-    for (const seat of seats) seat(viewReport(1, "started"));
+    for (const seat of seats) seat({ type: "stateChanged", snapshot: snapshotOf(state), events: [], serverRevision: 1 });
     await start;
     for (const guest of guests) {
       await vi.waitFor(async () => expect((await gameFrames(guest)).map((m) => m.type)).toEqual(["game_setup"]));
@@ -10896,6 +10900,73 @@ describe("P2PHostAdapter — native withheld delivery", () => {
     hostEvents.length = 0;
     return { adapter, hostEvents, guests, seats };
   }
+
+  it.each([
+    { upstream: "ACTION_NOT_SENT", code: "ACTION_NOT_SENT" },
+    { upstream: "WS_CLOSED", code: "ACTION_OUTCOME_UNKNOWN" },
+  ])("keeps the guest Stop retry notice after upstream $upstream until the run ends", async ({ upstream, code }) => {
+    const board = gameStateFactory.withPlayers(0, 1).onTurn(3).priority(1).build();
+    const armed: GameState = {
+      ...board,
+      auto_pass: { 1: { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } },
+    };
+    const ended = { ...armed, auto_pass: {} };
+    const { adapter, guests: [conn], seats } = await startMockedNativeGame(2, armed);
+    const real = await realGuest();
+    const store = useGameStore.getState();
+    const toast = useAppNotificationStore.getState();
+    const { activePlayerId, setActivePlayerId } = useMultiplayerStore.getState();
+    const unsubscribe = real.guest.onEvent((event) => {
+      if (event.type === "stateChanged") void processRemoteUpdate(event.snapshot, event.events, event.logEntries);
+    });
+    abandonPendingDispatches();
+    store.reset();
+    toast.clearNotification();
+    setActivePlayerId(1);
+    try {
+      await real.feed(await gameFrames(conn));
+      await real.guest.initializeGame();
+      useGameStore.setState({ adapter: real.guest, gameMode: "p2p-join" });
+      store.commitEngineSnapshot(await real.guest.getSnapshot());
+
+      nativeWebSocketMocks.submitAction.mockRejectedValueOnce(new AdapterError(upstream, "Upstream action failed", true));
+      const action = { type: "CancelAutoPass" } as const;
+      const stopped = dispatchAction(action, 1).catch((error: unknown) => error);
+      const requestId = await lastRequestId(real.conn, "action");
+      const request = (await real.conn.getSentMessages() as P2PMessage[]).find((frame) =>
+        frame.type === "action" && frame.requestId === requestId);
+      expect(request).toMatchObject({ type: "action", action, senderPlayerId: 1 });
+      await conn.simulateData(request);
+      const failureFrame = async () => (await conn.getSentMessages() as P2PMessage[])
+        .find((frame) => frame.type === "action_failed" && frame.requestId === requestId);
+      await vi.waitFor(async () => expect(await failureFrame()).toBeDefined());
+      await real.conn.simulateData(await failureFrame());
+
+      expect(nativeWebSocketMocks.submitAction).toHaveBeenCalledExactlyOnceWith(1, action, 1);
+      expect(conn.open && real.conn.open).toBe(true);
+      expect(await stopped).toMatchObject({ code });
+      expect(useGameStore.getState().gameState?.auto_pass).toEqual(armed.auto_pass);
+      expect(useAppNotificationStore.getState().notification).toMatchObject({
+        title: i18n.t("actionError.stopUnconfirmed"),
+        description: i18n.t("actionError.stopAgain"),
+        persistent: true,
+      });
+
+      for (const seat of seats) seat({ type: "stateChanged", snapshot: snapshotOf(ended), events: [], serverRevision: 2 });
+      await vi.waitFor(async () => expect((await gameFrames(conn)).at(-1)).toMatchObject({ type: "state_update", revision: 2 }));
+      await real.feed((await gameFrames(conn)).slice(-1));
+      await vi.waitFor(() => expect(useGameStore.getState().gameState?.auto_pass).toEqual({}));
+      expect(useAppNotificationStore.getState().notification).toBeNull();
+    } finally {
+      unsubscribe();
+      abandonPendingDispatches();
+      real.guest.dispose();
+      adapter.dispose();
+      store.reset();
+      useMultiplayerStore.setState({ activePlayerId });
+      toast.clearNotification();
+    }
+  });
 
   /** Advance one redelivery sweep, then wait for `check` on real time without reaching the next tick. */
   async function sweepAndWaitFor(check: () => void | Promise<void>): Promise<void> {

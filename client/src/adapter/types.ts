@@ -6668,8 +6668,10 @@ export const AdapterErrorCode = {
    * string comparisons are unaffected.
    */
   ACTION_REJECTED: "ACTION_REJECTED",
-  /** The Action frame was definitely not handed to the WebSocket. */
+  /** The submission was definitely not sent. */
   ACTION_NOT_SENT: "ACTION_NOT_SENT",
+  /** The submission may have reached the authority, but no reply confirmed its outcome. */
+  ACTION_OUTCOME_UNKNOWN: "ACTION_OUTCOME_UNKNOWN",
   STALE_ACTION: "STALE_ACTION",
   /** The server refused one request; the connection stays open. */
   REQUEST_FAILED: "REQUEST_FAILED",

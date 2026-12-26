@@ -23,6 +23,7 @@ interface Picture {
 interface Fade {
   slot: string; copy: HTMLElement; at: Box; from: Box; to: Box; start: number;
   host: HTMLElement; topDown: boolean; list: HTMLElement | null;
+  gentle?: boolean;
 }
 
 /** An element's offset from the panel's padding edge, through its offset parents. */
@@ -125,9 +126,11 @@ const FRAMES = 10;
 
 /**
  * Draws an element laid out at `at` going from one box to another, turning about its top left corner. Its label gets the
- * inverse scale about its own centre, so the button changes width while the words keep their shape.
+ * inverse scale about its own centre, so the button changes width while the words keep their shape. A `gentle` fade is
+ * even over the whole movement: a cross-fade with what is under it, for a place that stays. The other fade is for a
+ * button that leaves, and is over by half time.
  */
-function slide(el: HTMLElement, at: Box, from: Box, to: Box, duration: number, fade = false, start = 1): Animation {
+function slide(el: HTMLElement, at: Box, from: Box, to: Box, duration: number, fade = false, start = 1, gentle = false): Animation {
   const boxes = Array.from({ length: FRAMES + 1 }, (_, i) => mixed(from, to, easeControlMotion(i / FRAMES)));
   const timing = { duration, easing: "linear", fill: fade ? "forwards" as const : "none" as const };
   const label = el.querySelector<HTMLElement>("[data-corner-label]")?.animate(
@@ -135,8 +138,8 @@ function slide(el: HTMLElement, at: Box, from: Box, to: Box, duration: number, f
   const move = el.animate(boxes.map((box, i) => ({
     transformOrigin: "0 0",
     transform: `translate(${box.x - at.x}px, ${box.y - at.y}px) scale(${box.w / at.w}, ${box.h / at.h})`,
-    // The old words are gone by half time, before the new ones begin to show (see `reveal`): never two at once.
-    ...(fade ? { opacity: i * 2 >= FRAMES ? 0 : start * (1 - easeControlMotion((i * 2) / FRAMES)) } : {}),
+    // A button that leaves is gone by half time, before a new one begins to show.
+    ...(fade ? { opacity: gentle ? start * (1 - i / FRAMES) : i * 2 >= FRAMES ? 0 : start * (1 - easeControlMotion((i * 2) / FRAMES)) } : {}),
   })), timing);
   if (label) labelMoves.set(move, label);
   return move;
@@ -152,7 +155,7 @@ function stop(move: Shown["move"]) {
   labelMoves.get(move.animation)?.cancel();
 }
 
-/** The second-half fade-in on each label, so a change during it starts the label from what is on screen. */
+/** The fade-in on each label, so a change during it starts the label from what is on screen. */
 const reveals = new WeakMap<Element, Animation>();
 
 /** Stops any fade-in still running on an element's labels. */
@@ -161,12 +164,12 @@ function unreveal(el: HTMLElement) {
 }
 
 /**
- * Shows an element's new words in the second half of the movement, once the old words have faded out above them, so the
- * button never shows two labels over each other. The button itself (its colour and size) is there throughout.
+ * Brings an element's new words up under the old ones, which fade out above them over the whole movement. They are never
+ * less than half there, so a word can be read in every frame. The press guard reads this as words still coming in.
  */
 function reveal(el: HTMLElement, duration: number) {
   for (const label of el.querySelectorAll("[data-corner-label]")) {
-    reveals.set(label, label.animate([{ opacity: 0 }, { opacity: 0, offset: 0.5 }, { opacity: 1 }], { duration, easing: "linear" }));
+    reveals.set(label, label.animate([{ opacity: 0.5 }, { opacity: 1, offset: 0.5 }, { opacity: 1 }], { duration, easing: "linear" }));
   }
 }
 
@@ -197,7 +200,7 @@ function labelOpacity(el: HTMLElement): number {
     if (value !== "") return Number(value);
   }
   const done = reveals.get(label)?.effect?.getComputedTiming().progress;
-  return done == null ? 1 : Math.max(0, Math.min(1, (done - 0.5) * 2));
+  return done == null ? 1 : Math.max(0.5, Math.min(1, 0.5 + done));
 }
 
 /**
@@ -205,12 +208,20 @@ function labelOpacity(el: HTMLElement): number {
  * Class names that only tests and controls go by stay behind; the font they set is written out.
  */
 function pictureOf(el: HTMLElement): HTMLElement {
-  // A disabled button draws its dimmed look from :disabled, so its picture is a disabled button too.
-  const disabled = el instanceof HTMLButtonElement && el.disabled;
+  // A stacked picture (see `stacked`) is already one, and keeps both its looks.
+  if (el.querySelector("[data-corner-over]")) return el.cloneNode(true) as HTMLElement;
+  // A disabled button draws its dimmed look from :disabled (or aria-disabled), so its picture is a disabled button too.
+  const disabled = el instanceof HTMLButtonElement
+    && (el.disabled || (el.getAttribute("aria-disabled") === "true" && !el.hasAttribute("data-corner-still")));
   const copy = document.createElement(disabled ? "button" : "div");
   if (copy instanceof HTMLButtonElement) { copy.disabled = true; copy.tabIndex = -1; copy.type = "button"; }
   copy.className = el.className.replace(/\bcorner-action-(?:primary|secondary-button|offer|turn)\b/g, "");
   copy.style.fontSize = getComputedStyle(el).fontSize;
+  // The dimmed fill is see-through. Over a lit button its picture would look almost lit and the change would be one hard
+  // step, so the picture brings the panel's own colour with it.
+  if (disabled) copy.style.backgroundColor = "var(--color-slate-950)";
+  // A button still lit under the pointer keeps the pointer's colour: the dimmed one takes no pointer, and a picture has none.
+  else if (el.hasAttribute("data-corner-still") && el.matches(":hover")) copy.style.backgroundColor = getComputedStyle(el).backgroundColor;
   // What the picture shows, so the press guard can tell it from something else (see `useCornerPressGuard`).
   // A picture can be copied again while it still fades, and it already carries its action as `cornerWas`.
   const was = el.dataset.cornerPress ?? el.dataset.cornerWas;
@@ -220,14 +231,32 @@ function pictureOf(el: HTMLElement): HTMLElement {
 }
 
 /**
+ * A change taken up during a cross-fade: the picture to fade next is what is on screen, the button under the last picture
+ * with that picture still over it at the strength it had reached. So nothing steps, in colour or in words, whether the
+ * change goes on to a third look or turns back to the first.
+ */
+function stacked(under: HTMLElement, over: HTMLElement, opacity: number, label: number): HTMLElement {
+  const copy = under.cloneNode(true) as HTMLElement;
+  for (const each of copy.querySelectorAll<HTMLElement>("[data-corner-label]")) each.style.opacity = String(label);
+  const top = over.cloneNode(true) as HTMLElement;
+  top.setAttribute("data-corner-over", "");
+  Object.assign(top.style, {
+    position: "absolute", left: "-1px", top: "-1px", width: "calc(100% + 2px)", height: "calc(100% + 2px)",
+    minWidth: "0", minHeight: "0", margin: "0", transform: "none", opacity: String(opacity),
+  });
+  copy.append(top);
+  return copy;
+}
+
+/**
  * Moves the corner panel from one set of buttons to the next. React commits the new buttons at their final places at once,
  * so a press, the layout and every measurement see only those; over them this plays one short movement of transform and
  * opacity alone, inside the panel's own box:
- * - a place whose words or colour changed keeps a picture of the old button on top, which fades out in the first half;
- *   new words show only in the second half, so two labels are never readable at once;
+ * - a place whose words or colour changed keeps a picture of the old button on top, which cross-fades into the new one
+ *   over the whole movement: in every frame the old words, the new ones or both can be read;
  * - a place whose box changed starts from where it was painted and slides to where it is;
  * - a new button fades in in the second half, and one that left fades out where it stood in the first.
- * A change during the movement starts from what is on screen.
+ * A change during the movement starts from what is on screen (see `stacked`).
  *
  * Elements take part by `data-corner-slot` (the place) and `data-corner-face` (what it shows there).
  */
@@ -387,35 +416,34 @@ export function useCornerMotion(panelRef: RefObject<HTMLElement | null>): void {
           }
           dropPicture(slot);
           if (start > 0) {
-            fades.push({ slot, copy, at, from: fadeFrom, to: toLocal, start, host: scroller, topDown: true, list: null });
+            fades.push({ slot, copy, at, from: fadeFrom, to: toLocal, start, host: scroller, topDown: true, list: null, gentle: true });
           }
         } else {
           const sameHost = prev && prev.layer.parentElement === panel ? prev : null;
           const prevOpacity = sameHost ? opacityOf(sameHost.copy) : 0;
           let at = was.box;
-          let fadeFrom = from;
+          const fadeFrom = from;
           let start = Math.min(enteredOpacity(was), labelFade);
           if (sameHost) {
+            at = from;
             if (prevOpacity > 0) {
-              copy = pictureOf(sameHost.copy);
-              at = paintedPicture(sameHost);
-              fadeFrom = at;
-              start = prevOpacity;
+              copy = stacked(was.copy, sameHost.copy, prevOpacity, labelFade);
+              start = enteredOpacity(was);
             } else {
-              at = from;
               start = labelFade;
             }
           }
           dropPicture(slot);
           if (was.visible && place.visible && start > 0) {
-            fades.push({ slot, copy, at, from: fadeFrom, to: box, start, host: panel, topDown: false, list: scroller });
+            fades.push({ slot, copy, at, from: fadeFrom, to: box, start, host: panel, topDown: false, list: scroller, gentle: true });
           }
         }
-        // New words wait for the outgoing ones to go, also when a change takes over a running crossfade. When the outgoing
+        // New words come up as the outgoing ones go, also when a change takes over a running crossfade. When the outgoing
         // words are the ones coming back (a choice made and undone quickly) or only the colour changes, they stay readable
         // throughout: any fade-in still running on them stops.
         unreveal(el);
-        if (copy.textContent !== next.copy.textContent) reveal(el, duration);
+        const outgoing = copy.querySelector("[data-corner-over]") ? was.copy : copy;
+        if (outgoing.textContent !== next.copy.textContent) reveal(el, duration);
       }
       if (!same(from, box)) {
         next.move = { from, animation: slide(el, box, from, box, duration) };
@@ -509,9 +537,9 @@ export function useCornerMotion(panelRef: RefObject<HTMLElement | null>): void {
       });
       layerOf(host).append(copy);
     }
-    for (const { slot, copy, at, from, to, start, host, list } of fades) {
+    for (const { slot, copy, at, from, to, start, host, list, gentle } of fades) {
       const layer = layerOf(host);
-      const fade = slide(copy, at, from, to, duration, true, start);
+      const fade = slide(copy, at, from, to, duration, true, start, gentle);
       const picture: Picture = { copy, fade, layer, from, to, list, listTop: list?.scrollTop ?? 0 };
       active.set(slot, picture);
       const clear = () => {

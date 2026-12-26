@@ -13,7 +13,7 @@ export function AppToast() {
   const anchored = notification?.anchor;
 
   useEffect(() => {
-    if (!notification) return;
+    if (!notification || notification.persistent) return;
     const remaining = expiresAt - Date.now();
     const id = setTimeout(clearNotification, Math.max(0, remaining));
     return () => clearTimeout(id);

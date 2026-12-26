@@ -54,6 +54,7 @@ import {
   useGameStore,
   waitForLocalPublication,
   watchLocalMutationPublication,
+  type GameStore,
   type LocalGameBinding,
   type LocalMutationWitness,
   type LocalReplacementSave,
@@ -69,7 +70,7 @@ import { applySpellPaymentPreference } from "./castPaymentMode";
 import { isHostDialogPrompt } from "../viewmodel/dialogPrompts";
 import { currentPass, currentPassTurn, needsBoundPass } from "../viewmodel/passAdmission";
 import { isGameVictory } from "../viewmodel/gameResult";
-import { turnDisplayFor } from "../viewmodel/stateDisplay";
+import { autoPassKind, turnDisplayFor } from "../viewmodel/stateDisplay";
 
 /** Localized, upper-cased turn-banner headline. The whole template goes
  *  through i18n so a translated player name never lands inside an English
@@ -197,6 +198,7 @@ interface PendingLocalAction {
   observer?: OutcomeObserver;
   /** The submitting gesture owns its refusal feedback: no generic toast. */
   quiet: boolean;
+  stopRun?: StopRun;
   /**
    * The submitter's own check that this command is still the one it wants sent,
    * asked when the queue reaches it: the request it was made for may have been
@@ -549,6 +551,11 @@ export function isDispatchIdle(): boolean {
   return !isAnimating && pendingQueue.length === 0 && inFlightLocalAction === null;
 }
 
+/** True once the game loop's own pass has left the queue, until it settles: from then on it, not the player, answers its window. */
+export function isAutomaticPassInFlight(): boolean {
+  return inFlightLocalAction?.automated === true;
+}
+
 function releaseDispatchMutex(generation: DispatchGeneration): void {
   if (!isCurrentDispatchGeneration(generation)) return;
 
@@ -796,8 +803,58 @@ function shouldShowActionError(err: unknown): boolean {
   return !isStateLost(err) && !isEnginePanic(err) && !isEngineUnresponsive(err) && !isStaleAction(err);
 }
 
-export function reportActionError(err: unknown, action?: GameAction): void {
+type StopRun = (state: GameStore) => boolean;
+
+function captureStopRun(state: GameStore, actor: number): StopRun {
+  const { gameId, gameSessionGeneration, rewindCount, gameState, viewerInteraction } = state;
+  const turn = gameState?.turn_number;
+  const mode = gameState?.auto_pass?.[actor];
+  const kind = autoPassKind(mode);
+  const seats = viewerInteraction?.passTurnCancelSeats ?? [];
+  return (current) => {
+    if (current.gameId !== gameId || current.gameSessionGeneration !== gameSessionGeneration
+      || current.rewindCount !== rewindCount
+      || current.waitingFor?.type === "GameOver") return false;
+    // A reconnect can briefly have no board. Keep the notice until a new
+    // committed board can tell us whether the original run is still armed.
+    if (!current.gameState) return true;
+    const liveMode = current.gameState.auto_pass?.[actor];
+    const ownRun = kind !== "none" && autoPassKind(liveMode) === kind
+      && (mode?.type !== "UntilStackEmpty" || (liveMode?.type === "UntilStackEmpty"
+        && liveMode.initial_stack_len === mode.initial_stack_len));
+    const liveInteraction = current.viewerInteraction;
+    const sameTurn = current.gameState.turn_number === turn;
+    if (kind === "stackResolving") return ownRun;
+    if (!viewerInteraction) return ownRun && (kind !== "turnBoundary" || sameTurn);
+    return seats.some((seat) => (!liveInteraction || liveInteraction.passTurnCancelSeats?.includes(seat))
+      && (seat === actor ? ownRun && (kind !== "turnBoundary" || sameTurn) : sameTurn));
+  };
+}
+
+export function reportActionError(err: unknown, action?: GameAction, stopRun?: StopRun): void {
   if (!shouldShowActionError(err)) return;
+  if (action?.type === "CancelAutoPass" && err instanceof AdapterError
+    && (err.code === AdapterErrorCode.ACTION_NOT_SENT
+      || err.code === AdapterErrorCode.ACTION_OUTCOME_UNKNOWN || err.code === "WS_CLOSED")) {
+    const stillRunning = stopRun ?? captureStopRun(useGameStore.getState(), getPlayerId());
+    if (!stillRunning(useGameStore.getState())) return;
+    const notification = {
+      title: i18n.t("actionError.stopUnconfirmed"),
+      description: i18n.t("actionError.stopAgain"),
+      persistent: true,
+    };
+    useAppNotificationStore.getState().showNotification(notification);
+    const stopWatchingGame = useGameStore.subscribe((state) => {
+      const toast = useAppNotificationStore.getState();
+      if (toast.notification === notification && !stillRunning(state)) toast.clearNotification();
+    });
+    const stopWatchingToast = useAppNotificationStore.subscribe(({ notification: visible }) => {
+      if (visible === notification) return;
+      stopWatchingGame();
+      stopWatchingToast();
+    });
+    return;
+  }
   const title = i18n.t("actionError.title", {
     action: action ? actionLabel(action) : i18n.t("actionError.genericAction"),
   });
@@ -1470,7 +1527,7 @@ async function processQueue(generation: DispatchGeneration): Promise<void> {
       }
       debugLog(`processQueue error (${next.kind}): ${err instanceof Error ? err.message : String(err)}`);
       if (next.kind === "local" && !next.quiet) {
-        reportActionError(err, isInteractionCommand(next.action) ? undefined : next.action);
+        reportActionError(err, isInteractionCommand(next.action) ? undefined : next.action, next.stopRun);
       }
       next.reject(err);
       // If processAction escalated to Layer 3 (notifyEngineLost already
@@ -1587,6 +1644,7 @@ async function admitAction(
   // Snapshot the decision that caused this action. The same action from the
   // same actor is a duplicate only while it answers the same decision.
   const currentDecision = useGameStore.getState();
+  const stopRun = action.type === "CancelAutoPass" ? captureStopRun(currentDecision, actor) : undefined;
   const { action: submittedAction, waitingFor: currentWaitingFor, decision, selection } = admissionContext(action, actor);
   // CR 117.4: a Priority pass answers the engine's current pass offer, not the
   // client's memory of it. Without an offer for this actor there is nothing to
@@ -1648,6 +1706,7 @@ async function admitAction(
         pass,
         observer,
         quiet,
+        stopRun,
         stillWanted,
         // The decision reaches an outcome caller before the promise settles.
         settle: (outcome) => {
@@ -1685,7 +1744,7 @@ async function admitAction(
   } catch (e) {
     if (!isDispatchContextCurrent(generation, session)) return decide({ status: "superseded", cause: lostContextCause() });
     debugLog(`dispatch error for ${submittedAction.type}: ${e instanceof Error ? e.message : String(e)}`);
-    if (!quiet) reportActionError(e, isInteractionCommand(submittedAction) ? undefined : submittedAction);
+    if (!quiet) reportActionError(e, isInteractionCommand(submittedAction) ? undefined : submittedAction, stopRun);
     throw e;
   } finally {
     if (isCurrentDispatchGeneration(generation)) inFlightLocalAction = null;

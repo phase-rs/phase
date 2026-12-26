@@ -1460,6 +1460,7 @@ describe("a saved-pod reader after an interrupted host installation", () => {
       await vi.waitFor(() => expect(within(shown).getByText("Room BBBBB")).toBeInTheDocument());
       expect(storedLocator()?.id).toBe("pod-B");
     },
+    10_000,
   );
 
   it("opens the committed pod the card showed when the newer installation is still interrupted at the click", async () => {

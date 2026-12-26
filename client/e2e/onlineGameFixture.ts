@@ -1,5 +1,5 @@
 import { expect, type Page, type WebSocketRoute } from "@playwright/test";
-import type { GameAction, GameEvent, GameLogEntry, LegalActionsResult } from "../src/adapter/types";
+import type { GameAction, GameEvent, GameLogEntry, LegalActionsResult, ViewerInteraction } from "../src/adapter/types";
 import { PROTOCOL_VERSION } from "../src/generated/protocol-versions";
 
 // The browser joins through its real adapter. Playwright supplies the server frames.
@@ -15,6 +15,12 @@ export async function openOnlineFixture(page: Page, initialState: Record<string,
   preferences = {},
   legalActions,
   legalActionsByObject,
+  offersPass = false,
+  offersPassTurn = false,
+  afterPass,
+  passTurnInteractions,
+  loseFirstPassReply,
+  afterStop,
   viewerInteraction,
 }: {
   database: Record<string, unknown>;
@@ -27,6 +33,17 @@ export async function openOnlineFixture(page: Page, initialState: Record<string,
   /** What the server says the viewer may do; by default nothing is offered. */
   legalActions?: GameAction[];
   legalActionsByObject?: Record<string, GameAction[]>;
+  /** The server offers the viewer a bound pass. A new decision gets a new offer. `passes` holds those taken. */
+  offersPass?: boolean;
+  offersPassTurn?: boolean;
+  /** The board the server answers the first pass with, offering the viewer nothing: somebody else decides on it. */
+  afterPass?: Record<string, unknown>;
+  /** Viewer projections before the pass and on the board it leaves behind. */
+  passTurnInteractions?: { before: ViewerInteraction; after: ViewerInteraction };
+  /** Accept the first pass, then close the socket at this signal without answering it. */
+  loseFirstPassReply?: Promise<void>;
+  /** Authoritative response to Stop passing after the first pass. */
+  afterStop?: { state: Record<string, unknown>; viewerInteraction: ViewerInteraction };
   viewerInteraction?: LegalActionsResult["viewerInteraction"];
 }) {
   const offered = {
@@ -40,24 +57,49 @@ export async function openOnlineFixture(page: Page, initialState: Record<string,
   let stateRevision = 1;
   const sockets: WebSocketRoute[] = [];
   const actions: { socket: WebSocketRoute; action: GameAction }[] = [];
+  const passes: string[] = [];
+  const passTurns: string[] = [];
+  let passOffer = 0;
+  const passTurnSubmission = () => ({
+    interactionId: `pass-turn.0.${passOffer}`,
+    response: { type: "choose", data: { choiceId: `pass-turn.0.${passOffer}.pass-turn` } },
+  });
+  const theirs = () => state === afterPass || state === afterStop?.state;
+  const projection = () => {
+    if (afterStop && state === afterStop.state) return { viewer_interaction: afterStop.viewerInteraction };
+    return passTurnInteractions
+      ? { viewer_interaction: theirs() ? passTurnInteractions.after : passTurnInteractions.before }
+      : {};
+  };
+  const shown = () => (offersPass && !theirs() ? {
+    ...state,
+    derived: {
+      ...(state.derived as Record<string, unknown> | undefined),
+      pass_destination: { type: "Step", data: "BeginCombat" },
+      pass_submission: { interactionId: `pass-${passOffer}`, response: { type: "choose", data: { choiceId: "pass" } } },
+      ...(offersPassTurn ? { pass_turn_submission: passTurnSubmission() } : {}),
+    },
+  } : state);
   const sendStarted = (socket: WebSocketRoute) => socket.send(JSON.stringify({
     type: "GameStarted",
     data: {
       state_revision: stateRevision,
-      state,
+      state: shown(),
       your_player: yourPlayer,
       player_token: playerToken,
       full_key: fullKey,
       ...offered,
+      ...projection(),
     },
   }));
   /** Send an update the viewer did not ask for, as another seat's action does. */
   const deliver = (next: Record<string, unknown>, events: GameEvent[], logEntries?: GameLogEntry[]) => {
     state = next;
+    passOffer += 1;
     stateRevision += 1;
     sockets[sockets.length - 1].send(JSON.stringify({
       type: "StateUpdate",
-      data: { state_revision: stateRevision, state, events, log_entries: logEntries, full_key: fullKey, ...offered },
+      data: { state_revision: stateRevision, state: shown(), events, log_entries: logEntries, full_key: fullKey, ...offered, ...projection() },
     }));
   };
   await page.routeWebSocket(WS_ENDPOINT, (socket) => {
@@ -73,7 +115,10 @@ export async function openOnlineFixture(page: Page, initialState: Record<string,
       },
     }));
     socket.onMessage(async (raw) => {
-      const message = JSON.parse(String(raw)) as { type?: string; data?: { game_code?: string; action?: GameAction } };
+      const message = JSON.parse(String(raw)) as {
+        type?: string;
+        data?: { game_code?: string; action?: GameAction; submission?: ReturnType<typeof passTurnSubmission> };
+      };
       if (message.type === "JoinGameWithPassword") {
         // The join setup frame: ws-adapter.ts:2274-2283.
         expect(message.data?.game_code).toBe("GAME01");
@@ -82,6 +127,7 @@ export async function openOnlineFixture(page: Page, initialState: Record<string,
         const action = message.data?.action;
         if (action) actions.push({ socket, action });
         if (action?.type === "SelectCards" && afterSelectCards) state = afterSelectCards;
+        if (action?.type === "CancelAutoPass" && afterStop) state = afterStop.state;
         // The preference sync sends SetPhaseStops/SetPriorityPassingMode through
         // submitAction; an uncorrelated StateUpdate settles the pending command
         // (submissionSlot.ts:61-69) and carries the Full key the follow-up guard
@@ -89,7 +135,30 @@ export async function openOnlineFixture(page: Page, initialState: Record<string,
         stateRevision += 1;
         socket.send(JSON.stringify({
           type: "StateUpdate",
-          data: { state_revision: stateRevision, state, events: [], full_key: fullKey, ...offered },
+          data: { state_revision: stateRevision, state: shown(), events: [], full_key: fullKey, ...offered, ...projection() },
+        }));
+      } else if (message.type === "Interaction" && offersPass) {
+        // Record every Pass turn attempt, even if the authority rejects its stale offer.
+        const submission = message.data?.submission;
+        if (offersPassTurn && submission?.interactionId.startsWith("pass-turn.")) {
+          passTurns.push(submission.response.data.choiceId);
+          const current = passTurnSubmission();
+          if (submission.interactionId !== current.interactionId || submission.response.data.choiceId !== current.response.data.choiceId) return;
+        } else {
+          if (submission?.interactionId !== `pass-${passOffer}`) return;
+          passes.push(submission.interactionId);
+          if (afterPass && passes.length === 1) state = afterPass;
+        }
+        passOffer += 1;
+        stateRevision += 1;
+        if (loseFirstPassReply && passes.length === 1) {
+          await loseFirstPassReply;
+          await socket.close({ code: 1011, reason: "Reply lost after accepting pass" });
+          return;
+        }
+        socket.send(JSON.stringify({
+          type: "StateUpdate",
+          data: { state_revision: stateRevision, state: shown(), events: [], full_key: fullKey, ...(theirs() ? { legal_actions: [] } : offered), ...projection() },
         }));
       } else if (message.type === "Reconnect") {
         expect(message.data).toMatchObject({ game_code: "GAME01", player_token: playerToken, full_key: fullKey });
@@ -123,5 +192,5 @@ export async function openOnlineFixture(page: Page, initialState: Record<string,
   await page.goto(
     `/game/attack-target-e2e-ws?mode=join&code=GAME01&server=${encodeURIComponent(WS_ENDPOINT)}&players=${playerCount}`,
   );
-  return { sockets, actions, deliver };
+  return { sockets, actions, passes, passTurns, deliver };
 }

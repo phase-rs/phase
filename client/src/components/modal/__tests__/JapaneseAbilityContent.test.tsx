@@ -4,6 +4,7 @@ import i18n from "i18next";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useKeyboardShortcuts } from "../../../hooks/useKeyboardShortcuts.ts";
+import { forgetPassPresses } from "../../../game/passPressState.ts";
 import { ensureCardLocale, type LocalizedFace } from "../../../services/engineRuntime.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
@@ -280,6 +281,7 @@ describe("global activation boundary", () => {
   }
 
   beforeEach(() => {
+    forgetPassPresses();
     dispatchActionMock.mockReset().mockResolvedValue(undefined);
   });
 

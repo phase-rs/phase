@@ -15,6 +15,10 @@ import {
   buildStackEntry,
 } from "../../../test/factories/gameStateFactory.ts";
 import { ActionButton } from "../ActionButton";
+import { forgetPassPresses } from "../../../game/passPressState.ts";
+
+// Each test starts with no press behind it.
+afterEach(forgetPassPresses);
 
 vi.mock("../../../game/dispatch.ts", () => ({
   dispatchAction: vi.fn(),
@@ -110,13 +114,15 @@ describe.each([2, 4])("the pass buttons with %i seats", (seats) => {
       expect(labels()).toEqual(["Go to Combat", "End turn"]);
     });
 
-    it("keeps a one-time pass beside End turn in the last step, as main does", () => {
+    it("keeps a one-time pass beside End turn in the last step, as main does", async () => {
       const { container } = mount({ seats, owner: seat(0), derived: toNextTurn });
       expect(rows(container)).toHaveLength(2);
       expect(labels()).toEqual(["Go to Next Turn", "End turn"]);
       fireEvent.click(screen.getByRole("button", { name: "Go to Next Turn" }));
       expect(dispatchAction).toHaveBeenCalledExactlyOnceWith({ type: "PassPriority" });
       vi.mocked(dispatchAction).mockClear();
+      // While that pass is on its way End turn takes nothing; it is answered here, and the window is still this one.
+      await act(async () => {});
       fireEvent.click(screen.getByRole("button", { name: "End turn" }));
       expect(dispatchAction).toHaveBeenCalledExactlyOnceWith({ type: "SetAutoPass", data: { mode: PASS_REST } });
     });
@@ -207,7 +213,7 @@ describe.each([2, 4])("the pass buttons with %i seats", (seats) => {
     it("idle reads Waiting, with nothing to press", () => {
       mount({ seats, owner: seat(other), holder: other });
       expect(labels()).toEqual(["Waiting", "Pass All"]);
-      for (const button of screen.getAllByRole("button")) expect(button).toBeDisabled();
+      for (const button of screen.getAllByRole("button")) expect(button.matches(':disabled, [aria-disabled="true"]')).toBe(true);
     });
 
     it("a press while Waiting still fades out is dropped when priority arrives; a press after it passes", () => {
@@ -283,7 +289,7 @@ describe("whose turn it is comes from the engine's turn view", () => {
       derived: { ...toCombat, unique_authorized_submitter: 0 },
     });
     expect(labels()).toEqual(["Waiting", "End turn"]);
-    for (const button of screen.getAllByRole("button")) expect(button).toBeDisabled();
+    for (const button of screen.getAllByRole("button")) expect(button.matches(':disabled, [aria-disabled="true"]')).toBe(true);
   });
 
   it("a turn whose player left the game is nobody's: a pass is only a pass", () => {

@@ -1,14 +1,17 @@
 import { getPlayerId } from "../../hooks/usePlayerId";
 import { effectivePriorityPassingMode } from "../../stores/effectivePriorityPassingMode";
 import { useGameStore } from "../../stores/gameStore";
+import { useMultiplayerStore } from "../../stores/multiplayerStore";
 import { holdsFullControl, usePreferencesStore } from "../../stores/preferencesStore";
 import { isCardGestureHeld, useUiStore } from "../../stores/uiStore";
 import { pressureMultiplier } from "../../utils/stackPressure";
 import { effectiveStackPressure } from "../../utils/stackThroughput";
 import { currentPass, needsBoundPass } from "../../viewmodel/passAdmission";
+import { passWindowKey } from "../passPress";
+import { publishPassDecision } from "../passPressState";
 import { shouldAutoPass } from "../autoPass";
 import { isAutomaticPassHeld } from "../automaticPassHold";
-import { dispatchAction } from "../dispatch";
+import { dispatchAction, isAutomaticPassInFlight } from "../dispatch";
 import { createAIController, type AISeatBinding } from "./aiController";
 import { createStaleStateWatchdog } from "../staleStateWatchdog";
 import type { OpponentController } from "./types";
@@ -63,6 +66,8 @@ export function createGameLoopController(config: GameLoopConfig): GameLoopContro
   const staleStateWatchdog = createStaleStateWatchdog();
   let unsubscribe: (() => void) | null = null;
   let unsubscribeHold: (() => void) | null = null;
+  let unsubscribePriorityMode: (() => void) | null = null;
+  let unsubscribeSeat: (() => void) | null = null;
   // The engine's current pass offer this controller has scheduled or tried.
   // A new offer (new prompt, new top of stack) starts fresh attempts. A failed
   // submission leaves the offer unchanged, so the same offer is tried again, up
@@ -70,7 +75,7 @@ export function createGameLoopController(config: GameLoopConfig): GameLoopContro
   // `dispatchAction`, and after the last one the player passes by hand.
   let offered: string | null = null;
   let attempts = 0;
-  let submitting = false;
+  let submittingWindow: string | null = null;
   let autoPassTimeout: ReturnType<typeof setTimeout> | null = null;
 
   function clearAutoPassTimeout(): void {
@@ -85,8 +90,7 @@ export function createGameLoopController(config: GameLoopConfig): GameLoopContro
    * automatable. CR 117.4: the offer is the engine's own pass submission when
    * the connection binds passes; the client never derives where a pass leads.
    */
-  function currentOfferKey(): string | null {
-    const store = useGameStore.getState();
+  function currentOfferKey(store: ReturnType<typeof useGameStore.getState>): string | null {
     const { waitingFor, gameState } = store;
     if (
       !active ||
@@ -115,19 +119,26 @@ export function createGameLoopController(config: GameLoopConfig): GameLoopContro
 
   function onWaitingForChanged(): void {
     if (!active) return;
+    const store = useGameStore.getState();
+    const windowKey = passWindowKey(store);
+    const next = currentOfferKey(store);
+    const cardHeld = isCardGestureHeld(useUiStore.getState());
+    const willAutoPass = !cardHeld && next !== null
+      && (next !== offered || submittingWindow !== null || attempts < MAX_AUTO_PASS_ATTEMPTS);
+    // The mode or gesture can change while dispatch is still answering this window.
+    publishPassDecision(windowKey, willAutoPass || (submittingWindow === windowKey && isAutomaticPassInFlight()));
     // A held card gesture owns the priority decision until it settles. The offer
     // and its attempt count are left alone, so releasing the card resumes them.
-    if (isCardGestureHeld(useUiStore.getState())) {
+    if (cardHeld) {
       clearAutoPassTimeout();
       return;
     }
-    const next = currentOfferKey();
     if (next !== offered) {
       clearAutoPassTimeout();
       offered = next;
       attempts = 0;
     }
-    if (next !== null && attempts < MAX_AUTO_PASS_ATTEMPTS && !submitting && autoPassTimeout === null) {
+    if (next !== null && attempts < MAX_AUTO_PASS_ATTEMPTS && submittingWindow === null && autoPassTimeout === null) {
       scheduleAutoPass();
     }
   }
@@ -157,13 +168,15 @@ export function createGameLoopController(config: GameLoopConfig): GameLoopContro
         scheduleAutoPass(AUTO_PASS_BEAT_MS);
         return;
       }
-      const key = currentOfferKey();
+      const store = useGameStore.getState();
+      const key = currentOfferKey(store);
       if (key === null || key !== offered) {
         onWaitingForChanged();
         return;
       }
       attempts += 1;
-      submitting = true;
+      // Capture what dispatch is answering before a mode or gesture change can revoke today's recommendation.
+      submittingWindow = passWindowKey(store);
       // The auto-pass beat has no caller to propagate to, and `dispatchAction`
       // already surfaces the failure itself through `reportActionError`. Every
       // rejecting submission path therefore has to be absorbed here or it
@@ -178,7 +191,7 @@ export function createGameLoopController(config: GameLoopConfig): GameLoopContro
       })
         .catch(() => undefined)
         .finally(() => {
-          submitting = false;
+          submittingWindow = null;
           // Re-read the live engine offer, never resubmit the captured action.
           onWaitingForChanged();
         });
@@ -219,6 +232,12 @@ export function createGameLoopController(config: GameLoopConfig): GameLoopContro
     unsubscribeHold = useUiStore.subscribe((next, prev) => {
       if (isCardGestureHeld(next) !== isCardGestureHeld(prev)) onWaitingForChanged();
     });
+    unsubscribePriorityMode = usePreferencesStore.subscribe((next, prev) => {
+      if (next.priorityPassingMode !== prev.priorityPassingMode) onWaitingForChanged();
+    });
+    unsubscribeSeat = useMultiplayerStore.subscribe((next, prev) => {
+      if (next.activePlayerId !== prev.activePlayerId) onWaitingForChanged();
+    });
 
     // Process current state immediately
     onWaitingForChanged();
@@ -228,9 +247,14 @@ export function createGameLoopController(config: GameLoopConfig): GameLoopContro
 
   function stop(): void {
     active = false;
+    unsubscribeSeat?.();
+    unsubscribeSeat = null;
+    unsubscribePriorityMode?.();
+    unsubscribePriorityMode = null;
 
     staleStateWatchdog.stop();
     clearAutoPassTimeout();
+    publishPassDecision(null);
     offered = null;
     attempts = 0;
 

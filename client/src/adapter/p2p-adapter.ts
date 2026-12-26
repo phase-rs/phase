@@ -1451,7 +1451,7 @@ const RECONNECT_STEADY_STATE_MS = 60_000;
  * At the worker boundary it would have been, which is exactly why "notify" won
  * there.
  *
- * The code is `P2P_ERROR`, not `ENGINE_UNRESPONSIVE`: the latter is suppressed
+ * The code is `ACTION_OUTCOME_UNKNOWN`, not `ENGINE_UNRESPONSIVE`: the latter is suppressed
  * by `shouldShowActionError` in `dispatch.ts` and routes to `notifyEngineLost`,
  * the wrong surface for a peer that may simply be gone.
  *
@@ -1488,10 +1488,14 @@ function actionFailureFrame(
   if (error instanceof AdapterError && isActionRejection(error.rejection)) {
     return { type: "action_rejected", rejection: error.rejection, requestId };
   }
+  const code = error instanceof AdapterError ? error.code : undefined;
+  const delivery = code === AdapterErrorCode.ACTION_NOT_SENT ? "not-sent"
+    : code === "WS_CLOSED" ? "maybe-sent" : undefined;
   return {
     type: "action_failed",
     message: error instanceof Error ? error.message : String(error),
     requestId,
+    ...(delivery ? { delivery } : {}),
   };
 }
 
@@ -6810,8 +6814,7 @@ export class P2PHostAdapter implements EngineAdapter {
           appliedAction = action;
           transition = await this.applyBrowserAction(action, pid);
         } catch (err) {
-          // The engine refused the action: nothing applied, so this — and only
-          // this — is an action failure the guest must hear about. Reply to the
+          // The submission failed or lost its upstream reply. Reply to the
           // submitting session even if the seat has reconnected: a deferred
           // refusal must never be routed to a replacement session reusing the
           // id (a closed session drops it, which is the point).
@@ -7897,7 +7900,7 @@ type PendingSubmissionOutcome =
 const actionNotSentError = () =>
   new AdapterError(AdapterErrorCode.ACTION_NOT_SENT, "Failed to send action", true);
 const actionInDoubtError = () =>
-  new AdapterError("P2P_ERROR", "Host disconnected while submitting an action", true);
+  new AdapterError(AdapterErrorCode.ACTION_OUTCOME_UNKNOWN, "Host disconnected while submitting an action", true);
 
 /**
  * Guest-side P2P adapter. Maintains the `Peer` reference for auto-reconnect,
@@ -8179,7 +8182,7 @@ export class P2PGuestAdapter implements EngineAdapter {
     // as the engine `actor`. If this client were malicious and claimed
     // another identity, the host would detect the mismatch and drop the
     // action before touching the engine.
-    this.requireAuthenticatedSession();
+    this.requireAuthenticatedSession(AdapterErrorCode.ACTION_NOT_SENT);
     if (action.type === "SayPhrase") {
       return this.submitSaying(action);
     }
@@ -8322,7 +8325,7 @@ export class P2PGuestAdapter implements EngineAdapter {
     submission: InteractionSubmission,
     _actor: PlayerId,
   ): Promise<SubmitResult> {
-    this.requireAuthenticatedSession();
+    this.requireAuthenticatedSession(AdapterErrorCode.ACTION_NOT_SENT);
     return this.submitParked({
       type: "interaction",
       senderPlayerId: this.assignedPlayerId!,
@@ -8923,7 +8926,9 @@ export class P2PGuestAdapter implements EngineAdapter {
         break;
       }
       case "action_failed": {
-        const failure = new AdapterError("P2P_ERROR", msg.message, true);
+        const code = msg.delivery === "not-sent" ? AdapterErrorCode.ACTION_NOT_SENT
+          : msg.delivery === "maybe-sent" ? AdapterErrorCode.ACTION_OUTCOME_UNKNOWN : "P2P_ERROR";
+        const failure = new AdapterError(code, msg.message, true);
         if (!this.settlePendingSubmission({ kind: "reject", error: failure }, msg.requestId)
           && this.submissions.unmatched(msg.requestId).surfaces) {
           this.emit({ type: "operationFailed", message: msg.message });
@@ -9131,7 +9136,7 @@ export class P2PGuestAdapter implements EngineAdapter {
     reject: (error: Error) => void,
   ): PendingSubmission {
     this.rejectPendingSubmission(new AdapterError(
-      "P2P_ERROR",
+      AdapterErrorCode.ACTION_OUTCOME_UNKNOWN,
       "Superseded by a later submission before the host replied",
       true,
     ));
@@ -9141,7 +9146,7 @@ export class P2PGuestAdapter implements EngineAdapter {
       if (!this.submissions.release(pending)) return;
       this.pendingSubmissionTimer = null;
       pending.reject(new AdapterError(
-        "P2P_ERROR",
+        AdapterErrorCode.ACTION_OUTCOME_UNKNOWN,
         "The host did not answer this action in time",
         true,
       ));
@@ -9202,13 +9207,13 @@ export class P2PGuestAdapter implements EngineAdapter {
     return this.session;
   }
 
-  private requireAuthenticatedSession(): PeerSession {
+  private requireAuthenticatedSession(errorCode: "P2P_ERROR" | typeof AdapterErrorCode.ACTION_NOT_SENT = "P2P_ERROR"): PeerSession {
     const session = this.currentAuthenticatedSession();
     if (session) return session;
     if (this.session === null) {
-      throw new AdapterError("P2P_ERROR", "Not connected to host", true);
+      throw new AdapterError(errorCode, "Not connected to host", true);
     }
-    throw new AdapterError("P2P_ERROR", "Not yet assigned a player ID", true);
+    throw new AdapterError(errorCode, "Not yet assigned a player ID", true);
   }
 
   private handleHostDisconnect(session: PeerSession): void {

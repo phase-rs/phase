@@ -298,6 +298,9 @@ async function openMobileHand(page: Page, touch: boolean): Promise<void> {
   await expect(page.locator("[data-draw-drawer-hand]")).toBeVisible({ timeout: 15_000 });
 }
 
+/** Longer than two presses may lie apart to count as one double press (`DOUBLE_PRESS_MS`), whose second half never passes. */
+const NEXT_PRESS_MS = 300;
+
 async function pressSpace(page: Page): Promise<void> {
   await page.evaluate(() => {
     const active = document.activeElement;
@@ -306,17 +309,32 @@ async function pressSpace(page: Page): Promise<void> {
   await page.keyboard.press("Space");
 }
 
-/** The one priority-pass control: "Pass Priority" on another's turn, "Resolve" on your own with a stack. */
-async function passPriority(page: Page): Promise<void> {
-  const named = page.getByRole("button", { name: "Pass Priority", exact: true });
-  const resolve = page.getByRole("button", { name: "Resolve", exact: true });
+async function waitForPassReady(...locators: Locator[]): Promise<void> {
   await expect.poll(async () => {
-    for (const locator of (await named.count()) > 0 ? [named, resolve] : [resolve, named]) {
+    for (const locator of locators) {
       const button = locator.first();
-      if ((await button.count()) > 0 && await button.isVisible() && await button.isEnabled()) return true;
+      if ((await button.count()) === 0 || !await button.isVisible() || !await button.isEnabled()) continue;
+      // Space is admitted once the new words reach the midpoint of their fade.
+      const wordsShowing = await button.evaluate((element) =>
+        [element, ...Array.from(element.querySelectorAll("[data-corner-label]"))].every((part) =>
+          part.getAnimations().every((animation) => {
+            const effect = animation.effect;
+            const progress = effect?.getComputedTiming().progress;
+            return animation.playState !== "running" || progress == null || progress >= 0.5
+              || !(effect instanceof KeyframeEffect) || !effect.getKeyframes().some((frame) => "opacity" in frame);
+          })));
+      if (wordsShowing) return true;
     }
     return false;
   }, { timeout: 30_000 }).toBe(true);
+}
+
+/** The one priority-pass control: "Pass Priority" on another's turn, "Resolve" on your own with a stack. */
+async function passPriority(page: Page): Promise<void> {
+  await waitForPassReady(
+    page.getByRole("button", { name: "Pass Priority", exact: true }),
+    page.getByRole("button", { name: "Resolve", exact: true }),
+  );
   await pressSpace(page);
 }
 
@@ -642,8 +660,14 @@ test("1. nothing waits: Bolt resolves and a pass pressed during the hold takes e
   await waitForGreyLabel(page);
   // Bolt's failed resolution commits while its grey card stays held: the board
   // is PreCombatMain with an empty stack and seat 0 holds priority, so the one
-  // pass button offers "Go to Combat". Poll in the page each frame so the
-  // press lands immediately after the label changes.
+  // pass button offers "Go to Combat". Space the presses apart, then wait for
+  // the new words to admit the second press.
+  await page.waitForTimeout(NEXT_PRESS_MS);
+  await waitForPassReady(page.locator("[data-action-button-panel]")
+    .getByRole("button", { name: "Go to Combat", exact: true }));
+  await pressSpace(page);
+  // Consecutive passes end PreCombatMain, so the next pass offered is
+  // BeginCombat -> DeclareAttackers: a phase change only this pass can cause.
   const waitForMainLabel = (expected: string) =>
     page.waitForFunction((wanted: string) => {
       const main = document.querySelector<HTMLElement>('[data-action-button-panel] [data-corner-slot="main"]');
@@ -651,10 +675,6 @@ test("1. nothing waits: Bolt resolves and a pass pressed during the hold takes e
         ?? main?.textContent?.trim() ?? "";
       return text === wanted;
     }, expected, { timeout: 30_000 });
-  await waitForMainLabel("Go to Combat");
-  await pressSpace(page);
-  // Consecutive passes end PreCombatMain, so the next pass offered is
-  // BeginCombat -> DeclareAttackers: a phase change only this pass can cause.
   await waitForMainLabel("Go to Attackers");
   await waitForGreyGone(page);
   await expect(page.locator("[data-stack-entry]")).toHaveCount(0, { timeout: 5_000 });
@@ -785,6 +805,7 @@ test.describe("2. two items (touch)", () => {
         && Array.from(panel.querySelectorAll("[data-corner-label]"))
           .every((label) => label.getAnimations().every((animation) => animation.playState !== "running"));
     }, undefined, { timeout: 30_000 });
+    await page.waitForTimeout(NEXT_PRESS_MS);
     const main = await page.locator('[data-action-button-panel] [data-corner-slot="main"]').boundingBox();
     expect(main).not.toBeNull();
     await page.touchscreen.tap(main!.x + main!.width / 2, main!.y + main!.height / 2);

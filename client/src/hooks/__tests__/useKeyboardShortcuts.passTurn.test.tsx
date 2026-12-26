@@ -8,17 +8,23 @@ import { dispatchAction, dispatchPassTurnInteraction } from "../../game/dispatch
 import { useGameStore } from "../../stores/gameStore";
 import { useMultiplayerStore } from "../../stores/multiplayerStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
-import { useUiStore } from "../../stores/uiStore";
+import { createGameLoopController } from "../../game/controllers/gameLoopController";
+import { newCardGestureHoldOwner, useUiStore } from "../../stores/uiStore";
 import {
   buildGameState,
   buildPlayers,
   buildPriorityWaitingFor,
   recommendedPassView,
 } from "../../test/factories/gameStateFactory";
+import { buildGameObject, buildObjectMap } from "../../test/factories/gameObjectFactory";
 import { envelopeAutoPass, passTurnEnvelopes } from "../../test/factories/passTurnEnvelopes";
 import type { GameState, InteractionSubmission, PriorityPassingMode, ViewerInteraction } from "../../adapter/types";
 
 import { passWindowEnvelopes } from "../../test/factories/passTurnEnvelopes";
+import { forgetPassPresses, usePassPress } from "../../game/passPressState";
+
+// Each test starts with no press behind it.
+afterEach(forgetPassPresses);
 
 vi.mock("../../game/dispatch", async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
@@ -100,6 +106,38 @@ afterEach(() => {
   cleanup();
   document.body.replaceChildren();
   usePreferencesStore.setState({ priorityPassingMode: initialMode });
+});
+
+it("Space passes a window held by a card gesture until auto-pass resumes on release", () => {
+  usePreferencesStore.setState({ priorityPassingMode: "Standard" });
+  const state = seatState(0, {
+    phase: "PreCombatMain",
+    objects: buildObjectMap(buildGameObject({ id: 1 })),
+    derived: { pass_destination: { type: "Step", data: "BeginCombat" } },
+  } as Partial<GameState>);
+  mountSeat(0, state);
+  const { autoPassRecommended } = useGameStore.getState();
+  act(() => useGameStore.setState({ gameMode: "local", autoPassRecommended: true }));
+  render(<ActionButton />);
+  const controller = createGameLoopController({ mode: "local" });
+  const owner = newCardGestureHoldOwner();
+
+  try {
+    act(() => controller.start());
+    expect(usePassPress.getState().automatic).toBe(true);
+    act(() => useUiStore.getState().acquireCardGestureHold(owner));
+    fireEvent.keyDown(document.body, { key: " ", code: "Space" });
+    expect(sent()).toEqual([{ type: "PassPriority" }]);
+    expect(usePassPress.getState().automatic).toBe(false);
+    act(() => useUiStore.getState().releaseCardGestureHold(owner));
+    expect(usePassPress.getState().automatic).toBe(true);
+  } finally {
+    act(() => {
+      controller.dispose();
+      useUiStore.getState().releaseCardGestureHold(owner);
+      useGameStore.setState({ autoPassRecommended });
+    });
+  }
 });
 
 describe("Enter sends the shared Pass-turn request", () => {
@@ -318,6 +356,8 @@ describe("Space in your own last step", () => {
     ]) {
       vi.mocked(dispatchAction).mockClear();
       vi.mocked(dispatchPassTurnInteraction).mockClear();
+      // Each press is made later than a double press would be.
+      forgetPassPresses();
       press();
       await act(async () => undefined);
       out.push({ sent: sent(), submitted: submitted() });
