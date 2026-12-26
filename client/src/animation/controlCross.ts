@@ -5,7 +5,7 @@
 import { cubicBezier } from "framer-motion";
 
 import { faceImages, measureSurface, viewportCardPose, type CardPose } from "../components/animation/cardVfx/cardAnchors.ts";
-import { combatCardCopy } from "../components/animation/CardSlamAnimation.tsx";
+import { combatCardCopy, rekeyCardPicture } from "../components/animation/CardSlamAnimation.tsx";
 import { usePreferencesStore } from "../stores/preferencesStore.ts";
 import { skipsDrawMotion } from "./cardFlightTiming.ts";
 
@@ -51,14 +51,11 @@ export function paintedOpacity(tile: HTMLElement): number {
   return measureSurface(tile, { left: 0, top: 0 } as DOMRectReadOnly, (node) => node.hasAttribute("data-seat-held")).opacity;
 }
 
-export function pictureOf(tile: HTMLElement, crosses: (id: number) => boolean = () => true): CardPicture {
+export function pictureOf(tile: HTMLElement): CardPicture {
   const element = combatCardCopy(tile);
   const copies = element.querySelectorAll("*");
-  const whole = (tile.dataset.groupedIds?.split(" ") ?? []).every((id) => crosses(Number(id)));
   tile.querySelectorAll("*").forEach((part, index) => {
-    // A pile's counted status counts its members, so it goes along only with the whole pile.
-    const counted = !whole && part.matches(".permanent-status-pill") && part.querySelector(".permanent-status-count");
-    if (part.matches(STAYS) || counted) copies[index].remove();
+    if (part.matches(STAYS)) copies[index].remove();
   });
   const { offsetWidth: width, offsetHeight: height } = tile;
   Object.assign(element.style, {
@@ -67,6 +64,15 @@ export function pictureOf(tile: HTMLElement, crosses: (id: number) => boolean = 
     opacity: String(paintedOpacity(tile)),
   });
   return { element, width, height };
+}
+
+export function copyPileMember(picture: CardPicture): CardPicture {
+  const element = picture.element.cloneNode(true) as HTMLElement;
+  rekeyCardPicture(element);
+  for (const pill of element.querySelectorAll(".permanent-status-pill")) {
+    if (pill.querySelector(".permanent-status-count")) pill.remove();
+  }
+  return { ...picture, element };
 }
 
 /** Whether the tile and the cards attached to it have their pictures. */

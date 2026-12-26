@@ -6,6 +6,7 @@ import {
   CROSS_GLOW_MS,
   CROSS_MS,
   CROSS_PICTURE_WAIT_MS,
+  copyPileMember,
   crossFrame,
   CROSSING_ATTRIBUTE,
   crossPace,
@@ -25,6 +26,7 @@ import { permanentSurface, type CardPose } from "./cardVfx/cardAnchors.ts";
 
 /** The most cards one update lets cross; the rest only glow. */
 const MAX_FLIGHTS = 6;
+let nextCrossing = 0;
 
 /** A permanent this update moves to another player. */
 interface Change {
@@ -34,8 +36,14 @@ interface Change {
 }
 
 /** With what its tile showed before the board repainted, if it was on screen. */
+interface SourcePicture {
+  pose: CardPose;
+  picture: CardPicture;
+  pictured: boolean;
+}
+
 interface Departure extends Change {
-  from: { pose: CardPose; picture: CardPicture; pictured: boolean } | null;
+  from: (SourcePicture & { members: ObjectId[] }) | null;
 }
 
 /**
@@ -104,7 +112,7 @@ export function ControlCrossLayer() {
       running.set(change.id, effect);
     };
 
-    const cross = (change: Change, from: NonNullable<Departure["from"]>, pace: number,
+    const cross = (change: Change, from: SourcePicture, pace: number,
       crossed: ReadonlySet<ObjectId>) => {
       const layer = document.createElement("div");
       layer.dataset.controlCross = String(change.id);
@@ -128,9 +136,14 @@ export function ControlCrossLayer() {
       let frame: number | undefined;
       const began = performance.now();
       const duration = CROSS_MS * pace;
+      const veil = String(++nextCrossing);
+      const veiled = `[${CROSSING_ATTRIBUTE}="${veil}"]`;
+      const unveil = (tile: HTMLElement | null) => {
+        if (tile?.getAttribute(CROSSING_ATTRIBUTE) === veil) tile.removeAttribute(CROSSING_ATTRIBUTE);
+      };
       /** Gives the tile back to the board. */
       const release = () => {
-        held?.removeAttribute(CROSSING_ATTRIBUTE);
+        unveil(held);
         held?.removeAttribute(STILL_ATTRIBUTE);
         held = null;
       };
@@ -139,10 +152,20 @@ export function ControlCrossLayer() {
         end: () => {
           if (frame !== undefined) cancelAnimationFrame(frame);
           release();
+          // A held seat can still show a picture of the tile after it has moved or been rebuilt.
+          for (const copy of document.querySelectorAll(`[data-seat-hold] ${veiled}`)) {
+            copy.removeAttribute(CROSSING_ATTRIBUTE);
+          }
+          window.removeEventListener("pointerdown", onPress, true);
           layer.remove();
           if (running.get(change.id) === effect) running.delete(change.id);
         },
       };
+      const onPress = (event: PointerEvent) => {
+        const target = event.target;
+        if (target instanceof Element && (held?.contains(target) || target.closest(veiled))) effect.end();
+      };
+      window.addEventListener("pointerdown", onPress, true);
       running.set(change.id, effect);
 
       const draw = (now: number) => {
@@ -166,7 +189,7 @@ export function ControlCrossLayer() {
         const joinsPile = standsForOthers(current, crossed);
         // The tile's own picture, with what the new side shows on it, once it has loaded.
         if (!repictured && !joinsPile && pictured(current)) {
-          current.removeAttribute(CROSSING_ATTRIBUTE);
+          unveil(current);
           // A tile just mounted on its new side is still fading in: its picture would fly unseen.
           // Wait until it paints as strongly as the card seen, or has done fading: a seat that is
           // not on turn stays dimmer for good.
@@ -180,8 +203,8 @@ export function ControlCrossLayer() {
             repictured = true;
           }
         }
-        if (joinsPile) current.removeAttribute(CROSSING_ATTRIBUTE);
-        else current.setAttribute(CROSSING_ATTRIBUTE, "");
+        if (joinsPile) unveil(current);
+        else current.setAttribute(CROSSING_ATTRIBUTE, veil);
         const t = Math.min(1, Math.max(0, (now - began) / duration));
         const at = crossFrame(from.pose, to, t);
         card.style.width = `${picture.width}px`;
@@ -207,9 +230,11 @@ export function ControlCrossLayer() {
       const pace = crossPace();
       if (pace === null) return;
       const moving = new Set(changes.map(({ id }) => id));
+      const destinations = new Map(changes.map(({ id }) => [id, permanentSurface(id)] as const));
       const taken = new Set<HTMLElement>();
+      let flights = 0;
       for (const { from, ...change } of changes) {
-        const tile = permanentSurface(change.id);
+        const tile = destinations.get(change.id);
         const to = tile && tilePose(tile);
         // Members of one pile that move together move as its one card.
         if (!tile || !to || taken.has(tile)) continue;
@@ -217,8 +242,13 @@ export function ControlCrossLayer() {
         const host = tile.parentElement?.closest<HTMLElement>("[data-permanent-card]");
         if (host && moving.has(Number(host.dataset.permanentCard))) continue;
         taken.add(tile);
-        if (!from || Math.hypot(to.x - from.pose.x, to.y - from.pose.y) < to.w / 4) glow(change, tile, pace);
-        else cross(change, from, pace, moving);
+        if (!from || flights >= MAX_FLIGHTS || Math.hypot(to.x - from.pose.x, to.y - from.pose.y) < to.w / 4) {
+          glow(change, tile, pace);
+        } else {
+          const wholePile = from.members.every((id) => destinations.get(id) === tile);
+          cross(change, wholePile ? from : { ...from, picture: copyPileMember(from.picture) }, pace, moving);
+          flights++;
+        }
       }
     };
 
@@ -243,7 +273,7 @@ export function ControlCrossLayer() {
         || !before || !after || crossPace() === null) return;
       const movedZone = new Set(next.events.flatMap((event) => (event.type === "ZoneChanged" ? [event.data.object_id] : [])));
       const changed = new Set(next.events.flatMap((event) => (event.type === "ControllerChanged" ? [event.data.object_id] : [])));
-      const flying = new Set<HTMLElement>();
+      const sources = new Map<HTMLElement, NonNullable<Departure["from"]>>();
       departures = [...changed].flatMap((id) => {
         const old = before.objects[id];
         const object = after.objects[id];
@@ -251,18 +281,18 @@ export function ControlCrossLayer() {
           || (old.incarnation ?? 0) !== (object.incarnation ?? 0) || old.controller === object.controller) return [];
         // The board has not repainted yet: the tile is still on its old side.
         const tile = permanentSurface(id);
-        const pose = tile && tilePose(tile);
-        // Decided before the picture is taken, which is what costs: beyond the limit a card only glows.
-        let from: Departure["from"] = null;
-        if (tile && pose && !flying.has(tile) && flying.size < MAX_FLIGHTS) {
-          flying.add(tile);
-          from = {
-            pose,
-            picture: pictureOf(tile, (member) => changed.has(member) && after.objects[member]?.controller === object.controller),
-            pictured: pictured(tile),
-          };
+        if (tile && !sources.has(tile) && sources.size < MAX_FLIGHTS) {
+          const pose = tilePose(tile);
+          if (pose) {
+            sources.set(tile, {
+              pose,
+              picture: pictureOf(tile),
+              pictured: pictured(tile),
+              members: (tile.dataset.groupedIds ?? "").trim().split(/\s+/).filter(Boolean).map(Number),
+            });
+          }
         }
-        return [{ id, incarnation: object.incarnation ?? 0, controller: object.controller, from }];
+        return [{ id, incarnation: object.incarnation ?? 0, controller: object.controller, from: (tile && sources.get(tile)) ?? null }];
       });
     });
 

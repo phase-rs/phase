@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 
 import type { GameEvent, GameObject, GameState, ObjectId, PlayerId } from "../../../adapter/types.ts";
@@ -282,6 +282,34 @@ describe("ControlCrossLayer", () => {
     expect(flights()[0].textContent).toContain("Goaded");
   });
 
+  it.each([2, 7])("flies up to six of %i separated members from one picture of the old pile", (count) => {
+    vi.stubGlobal("innerWidth", 2000);
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    const members = Array.from({ length: count }, (_, i) => i + 2);
+    function Pile() {
+      const objects = useGameStore((s) => s.gameState?.objects);
+      const separate = members.filter((id) => objects?.[id]?.controller === 1);
+      const grouped = [1, ...members.filter((id) => !separate.includes(id))].join(" ");
+      return <><Tile id={1} grouped={grouped} />{separate.map((id) => <Tile key={id} id={id} />)}</>;
+    }
+    commit(board(card(1, 0), ...members.map((id) => card(id, 0))), []);
+    render(<><Pile /><ControlCrossLayer /></>);
+    const capture = vi.spyOn(tile(), "cloneNode");
+
+    commit(board(card(1, 0), ...members.map((id) => card(id, 1))), members.map((id) => changed(id)));
+
+    expect([...flights()].map((flight) => flight.dataset.controlCross)).toEqual(members.slice(0, 6).map(String));
+    expect(glows()).toHaveLength(Math.max(0, count - 6));
+    expect(capture).toHaveBeenCalledOnce();
+    for (const flight of flights()) {
+      expect(flight.firstElementChild).toHaveStyle({ transform: "translate(200px, 500px) rotate(0deg) scale(1)" });
+      expect(flight.textContent).not.toContain("Goaded");
+    }
+    expect(tile()).not.toHaveAttribute("data-control-crossing");
+  });
+
   it("takes the card's picture from a held seat as painted", () => {
     show(board(card(1, 0)), [{ id: 1, held: true }]);
     commit(board(card(1, 1)), [changed(1)]);
@@ -323,7 +351,7 @@ describe("ControlCrossLayer", () => {
     expect(glows()).toHaveLength(1);
   });
 
-  it("leaves the landing tile clickable while the copy is in the air", () => {
+  it("reveals the landing tile before its pointer press handler runs", () => {
     show(board(card(1, 0)));
     commit(board(card(1, 1)), [changed(1)]);
 
@@ -331,10 +359,37 @@ describe("ControlCrossLayer", () => {
     expect(layer).toHaveAttribute("inert");
     expect(layer.style.pointerEvents).toBe("none");
     expect(tile()).toHaveAttribute("data-control-crossing");
+    const pressed = vi.fn(() => tile().hasAttribute("data-control-crossing"));
+    tile().addEventListener("pointerdown", pressed);
+    fireEvent.pointerDown(tile().querySelector("img")!);
+    expect(pressed).toHaveReturnedWith(false);
+    expect(flights()).toHaveLength(0);
+    expect(tile()).not.toHaveAttribute("data-control-still");
     const clicked = vi.fn();
     tile().addEventListener("click", clicked);
     tile().dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
     expect(clicked).toHaveBeenCalledOnce();
+  });
+
+  it("unveils a card in a held seat when its flight ends", async () => {
+    show(board(card(1, 0)), [{ id: 1, held: true }]);
+    commit(board(card(1, 1)), [changed(1)]);
+    const cover = document.createElement("div");
+    cover.dataset.seatHold = "";
+    // Seat fitting keeps the veil on its picture but removes the live lookup.
+    const copy = tile().cloneNode(true) as HTMLElement;
+    copy.removeAttribute("data-permanent-card");
+    cover.append(copy);
+    tile().parentElement!.after(cover);
+
+    await pass(100);
+    expect(flights()).toHaveLength(1);
+    expect(copy).toHaveAttribute("data-control-crossing");
+
+    await pass(CROSS_MS);
+    expect(flights()).toHaveLength(0);
+    expect(cover).toBeInTheDocument();
+    expect(copy).not.toHaveAttribute("data-control-crossing");
   });
 
   it("gives up waiting for the landing picture after 1.5 s and glows", async () => {

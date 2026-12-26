@@ -53,7 +53,7 @@ async function pauseClock(page: Page) {
   await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000));
 }
 
-test("a click at the landing tile's screen position picks the tile while its control-cross copy is in the air", async ({ page }) => {
+test("a press at the landing tile ends the control flight and the click shows selection", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await page.clock.install();
@@ -83,14 +83,17 @@ test("a click at the landing tile's screen position picks the tile while its con
   }, { intervals: [20], timeout: 15_000, message: "the control-cross copy never took off" }).toBe(1);
   await page.clock.runFor(200);
   await expect(copy, "the copy is still in the air").toHaveCount(1);
-  await expect(tile).toHaveAttribute("data-control-crossing", "");
+  await expect(tile).toHaveAttribute("data-control-crossing", /^.*$/);
 
   const box = await tile.boundingBox();
   if (!box) throw new Error("the landing tile has no box on screen");
-  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await expect(copy).toHaveCount(0);
+  await expect(tile).not.toHaveAttribute("data-control-crossing");
+  await page.mouse.up();
 
   // The pick is the board's own selection ring on the landing tile.
   await expect(tile.locator("[data-card-affordance-highlight]")).toHaveClass(/ring-white/);
-  await expect(copy, "the click landed before the flight ended").toHaveCount(1);
   await page.clock.resume();
 });

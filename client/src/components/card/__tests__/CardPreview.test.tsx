@@ -547,26 +547,43 @@ describe("CardPreview chosen attributes", () => {
     const sample = () => { seen.push({ x: painted(), transform: zoom().style.transform }); };
     try {
       const { rerender } = render(preview(0));
-      // The next card is picked on the very frame that first paints the zoom at rest.
-      await new Promise<void>((done) => {
-        const onRest = () => {
-          if (zoom().style.transform !== "none") return;
-          cancelFrame(onRest);
+      const layer = zoom();
+      let grew = false;
+      let from: number | undefined;
+      let frames = 0;
+      const inspect = () => {
+        frames++;
+        const transform = layer.style.transform;
+        if (from !== undefined) sample();
+        else if (transform.includes("scale(")) grew = true;
+        else if (grew && transform === "none") {
+          from = painted();
           act(() => rerender(preview(1)));
-          frame.postRender(sample, true);
-          done();
-        };
-        frame.postRender(onRest, true);
-      });
-      // Its place changes in the render and the transform a frame later: at rest only once both have.
-      await waitFor(() => {
-        expect(seen.length).toBeGreaterThan(3);
-        expect(zoom().style.transform).toBe("none");
-      }, { timeout: 3000 });
-
-      expect(seen.filter(({ transform }) => transform.includes("scale"))).toEqual([]);
+        }
+        if (frames === 120) {
+          cancelFrame(inspect);
+          cancelFrame(advance);
+        }
+      };
+      // Switch after the first settled paint, before the clock can age out the spring's velocity.
+      const advance = () => { frameData.timestamp += 1000 / 60; };
+      const manualTiming = MotionGlobalConfig.useManualTiming;
+      MotionGlobalConfig.useManualTiming = true;
+      try {
+        frame.setup(advance, true);
+        frame.postRender(inspect, true);
+        await waitFor(() => expect(frames).toBe(120));
+        expect(from).toBeDefined();
+        expect(zoom()).toBe(layer);
+        expect(painted()).toBeCloseTo(from! + 150, 0);
+        expect(layer.style.transform).toBe("none");
+        expect(seen.find(({ transform }) => transform.includes("scale("))).toBeUndefined();
+      } finally {
+        cancelFrame(inspect);
+        cancelFrame(advance);
+        MotionGlobalConfig.useManualTiming = manualTiming;
+      }
     } finally {
-      cancelFrame(sample);
       for (const source of sources) source.remove();
     }
   });
