@@ -6,12 +6,15 @@
 //! Riftsweeper ("When this creature enters, choose target face-up exiled card. Its owner shuffles
 //! it into their library.") read exile from both sides of that line.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
+use engine::types::events::GameEvent;
 use engine::types::game_state::{
-    CastPaymentMode, GameState, PersistedGameState, WaitingFor, ZoneDeparture,
+    CastPaymentMode, GameState, PersistedGameState, ReplacementChoiceKind, ShardChoice, WaitingFor,
+    ZoneDeparture,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::phase::Phase;
@@ -307,31 +310,58 @@ fn riftsweeper_cannot_choose_a_departed_players_card() {
     assert!(state.library_of(P1).is_empty());
 }
 
-/// CR 113.7a + CR 608.2h: an ability on the stack outlives its source. P0 controls P1's creature
-/// and has activated it when P1 leaves; the ability deals damage equal to the power the creature
-/// last had, though the creature is no longer an object of the game.
+/// CR 113.7a + CR 608.2h: an ability on the stack outlives its source. P0 took P1's Spikeshot
+/// Goblin with Act of Aggression, made it larger with Giant Growth and activated it. When P1
+/// leaves, the Goblin is no longer an object of the game, and the ability deals damage equal to
+/// the power it last had, not the printed 1.
 #[test]
 fn a_departed_sources_ability_uses_its_last_known_power() {
+    let db = shared_card_db().expect("the integration card fixture is committed");
     let mut scenario = GameScenario::new_n_player(3, 42);
     scenario.at_phase(Phase::PreCombatMain);
-    let source = scenario
-        .add_creature_from_oracle(
-            P1,
-            "Borrowed Thrower",
-            3,
-            3,
-            "{0}: This creature deals damage equal to its power to any target.",
-        )
-        .controlled_by(P0)
-        .id();
+    let aggression = scenario.add_real_card(P0, "Act of Aggression", Zone::Hand, db);
+    let growth = scenario.add_real_card(P0, "Giant Growth", Zone::Hand, db);
+    scenario.add_real_card(P0, "Forest", Zone::Battlefield, db);
+    for _ in 0..6 {
+        scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db);
+    }
+    let goblin = scenario.add_real_card(P1, "Spikeshot Goblin", Zone::Battlefield, db);
     let mut runner = scenario.build();
+    runner.cast(growth).target_object(goblin).resolve();
+    let card_id = runner.state().objects[&aggression].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: aggression,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("P0 can cast Act of Aggression");
+    for _ in 0..8 {
+        let action = match &runner.state().waiting_for {
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::TargetSelection { .. } => GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(goblin)),
+            },
+            WaitingFor::PhyrexianPayment { shards, .. } => GameAction::SubmitPhyrexianChoices {
+                choices: vec![ShardChoice::PayMana; shards.len()],
+            },
+            other => panic!("unexpected prompt while casting Act of Aggression: {other:?}"),
+        };
+        runner.act(action).expect("the answer is legal");
+    }
+    let stolen = &runner.state().objects[&goblin];
+    assert_eq!((stolen.owner, stolen.controller), (P1, P0), "reach");
+    assert_eq!(stolen.power(Reader::Outside), Some(4), "reach");
+
     runner
         .act(GameAction::ActivateAbility {
-            source_id: source,
+            source_id: goblin,
             ability_index: 0,
             payment_mode: CastPaymentMode::Auto,
         })
-        .expect("P0 may activate the creature they control");
+        .expect("P0 controls the Goblin, which has haste, and has {R}");
     runner
         .act(GameAction::ChooseTarget {
             target: Some(TargetRef::Player(P2)),
@@ -342,15 +372,184 @@ fn a_departed_sources_ability_uses_its_last_known_power() {
         1,
         "reach: the ability is on the stack"
     );
+    assert!(
+        runner.state().objects[&goblin].tapped,
+        "reach: its cost is paid"
+    );
 
     runner
         .act(GameAction::Concede { player_id: P1 })
         .expect("a player may concede at any time");
-    assert!(left_the_game(runner.state(), source));
+    assert!(left_the_game(runner.state(), goblin));
     assert_eq!(runner.state().stack.len(), 1, "CR 113.7a: it stays there");
-    let before = runner.state().players[usize::from(P2.0)].life;
+    let before = runner.life(P2);
     runner.advance_until_stack_empty();
-    assert_eq!(runner.state().players[usize::from(P2.0)].life, before - 3);
+    assert_eq!(runner.life(P2), before - 4);
+}
+
+/// P0 exiled P1's `spell` with Gonti, Lord of Luxury ("You may cast that card for as long as it
+/// remains exiled, and mana of any type can be spent to cast that spell.") and announced it.
+/// P0 controls `permanents` too, holds a Hill Giant, and P2 controls `opposing`.
+fn p0_announces_p1s_card(
+    spell: &str,
+    permanents: &[&str],
+    opposing: &[&str],
+) -> (GameRunner, ObjectId, Vec<ObjectId>, ObjectId) {
+    let db = shared_card_db().expect("the integration card fixture is committed");
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let gonti = scenario.add_real_card(P0, "Gonti, Lord of Luxury", Zone::Hand, db);
+    let in_hand = scenario.add_real_card(P0, "Hill Giant", Zone::Hand, db);
+    for _ in 0..9 {
+        scenario.add_real_card(P0, "Swamp", Zone::Battlefield, db);
+    }
+    let permanents = permanents
+        .iter()
+        .map(|name| scenario.add_real_card(P0, name, Zone::Battlefield, db))
+        .collect();
+    for name in opposing {
+        scenario.add_real_card(P2, name, Zone::Battlefield, db);
+    }
+    let spell = scenario.add_real_card(P1, spell, Zone::Library, db);
+    for player in [P0, P1, P2] {
+        for _ in 0..3 {
+            scenario.add_real_card(player, "Forest", Zone::Library, db);
+        }
+    }
+    let mut runner = scenario.build();
+    runner.cast(gonti).commit();
+    for _ in 0..12 {
+        let action = match &runner.state().waiting_for {
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::TriggerTargetSelection { player: P0, .. } => GameAction::ChooseTarget {
+                target: Some(TargetRef::Player(P1)),
+            },
+            WaitingFor::DigChoice { player: P0, .. } => {
+                GameAction::SelectCards { cards: vec![spell] }
+            }
+            other => panic!("unexpected prompt while Gonti resolves: {other:?}"),
+        };
+        runner.act(action).expect("the answer is legal");
+    }
+    assert_eq!(runner.state().objects[&spell].zone, Zone::Exile, "reach");
+    let card_id = runner.state().objects[&spell].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: spell,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("Gonti lets P0 cast the card");
+    (runner, spell, permanents, in_hand)
+}
+
+/// P0 is asked which of two replacement effects applies first to a cost of `spell` when P1, who
+/// owns the card, leaves. CR 800.4a: the spell leaves the game, so nothing is left to pay for:
+/// the question is gone and P0 goes on.
+fn p1_leaves_while_p0_pays(runner: &mut GameRunner, spell: ObjectId) -> Vec<GameEvent> {
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ReplacementChoice {
+                player: P0,
+                kind: ReplacementChoiceKind::Order,
+                ..
+            }
+        ),
+        "reach: P0 orders the replacement effects, got {:?}",
+        runner.state().waiting_for
+    );
+    let events = runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("a player may concede at any time")
+        .events;
+    let state = runner.state();
+    assert!(left_the_game(state, spell));
+    assert!(state.stack.is_empty());
+    assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+    assert!(
+        runner
+            .act(GameAction::ChooseReplacement { index: 0 })
+            .is_err(),
+        "the question is gone"
+    );
+    events
+}
+
+/// CR 800.4a + CR 701.68a: Soul Immolation costs "blight X". Vorinclex and Winding Constrictor
+/// both change how many counters P0 puts, and P0 is choosing which comes first when the spell's
+/// owner leaves. The payment goes with the spell: no counter is put.
+#[test]
+fn an_abandoned_spells_blight_puts_no_counters() {
+    let (mut runner, soul, permanents, _) = p0_announces_p1s_card(
+        "Soul Immolation",
+        &["Vorinclex, Monstrous Raider", "Winding Constrictor"],
+        &[],
+    );
+    let vorinclex = permanents[0];
+    runner
+        .act(GameAction::ChooseX { value: 1 })
+        .expect("X can be 1");
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![vorinclex],
+        })
+        .expect("P0 may blight Vorinclex");
+    let events = p1_leaves_while_p0_pays(&mut runner, soul);
+    assert!(!events
+        .iter()
+        .any(|event| matches!(event, GameEvent::CounterAdded { .. })));
+    for id in permanents {
+        assert!(runner.state().objects[&id]
+            .counters(Reader::Outside)
+            .is_empty());
+    }
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 has priority");
+}
+
+/// The same for a sacrifice. Kalitas and Rest in Peace would both exile the creature P0
+/// sacrifices to Village Rites. It stays on the battlefield.
+#[test]
+fn an_abandoned_spells_sacrifice_is_not_made() {
+    let (mut runner, rites, permanents, _) = p0_announces_p1s_card(
+        "Village Rites",
+        &["Runeclaw Bear"],
+        &["Kalitas, Traitor of Ghet", "Rest in Peace"],
+    );
+    let bear = permanents[0];
+    runner
+        .act(GameAction::SelectCards { cards: vec![bear] })
+        .expect("P0 may sacrifice the Bear");
+    p1_leaves_while_p0_pays(&mut runner, rites);
+    assert_eq!(runner.state().objects[&bear].zone, Zone::Battlefield);
+    assert!(runner.state().battlefield.contains(&bear));
+}
+
+/// The same for a discard. Rest in Peace and Leyline of the Void would both exile the card P0
+/// discards to Tormenting Voice. It stays in hand.
+#[test]
+fn an_abandoned_spells_discard_is_not_made() {
+    let (mut runner, voice, _, in_hand) = p0_announces_p1s_card(
+        "Tormenting Voice",
+        &[],
+        &["Leyline of the Void", "Rest in Peace"],
+    );
+    if matches!(runner.state().waiting_for, WaitingFor::PayCost { .. }) {
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![in_hand],
+            })
+            .expect("P0 may discard the Giant");
+    }
+    p1_leaves_while_p0_pays(&mut runner, voice);
+    assert_eq!(runner.state().objects[&in_hand].zone, Zone::Hand);
+    assert!(runner.state().players[usize::from(P0.0)]
+        .hand
+        .contains(&in_hand));
 }
 
 /// CR 800.4a + CR 707.10: a player owns the spell copy put on the stack under their control.

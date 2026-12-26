@@ -9979,40 +9979,6 @@ mod tests {
         );
     }
 
-    /// A game saved before departed cards were removed from the game holds them in exile, marked.
-    /// Such a card still reads as a card back to whoever did not know it, and its mark is void
-    /// once it moved on (CR 400.7).
-    #[test]
-    fn a_marked_card_an_older_save_kept_in_exile_stays_hidden() {
-        let mut state = GameState::new(crate::types::format::FormatConfig::free_for_all(), 3, 42);
-        state.players[1].is_eliminated = true;
-        state.eliminated_players.push(P1);
-        let dragon = create_object(
-            &mut state,
-            CardId(1),
-            P1,
-            "Shivan Dragon".to_string(),
-            Zone::Exile,
-        );
-        let mark = ObjectIncarnationRef::from_object(&state.objects[&dragon]);
-        state
-            .product_knowledge_state
-            .departed_hidden_cards
-            .push(mark);
-        state.remember_card_identities([PlayerId(2)], &[dragon]);
-        let read_by = |state: &GameState, viewer| {
-            filter_state_for_viewer(state, viewer).objects[&dragon]
-                .name
-                .clone()
-        };
-        assert_eq!(read_by(&state, P0), HIDDEN_CARD_NAME);
-        assert_eq!(read_by(&state, P1), "Shivan Dragon", "its owner");
-        assert_eq!(read_by(&state, PlayerId(2)), "Shivan Dragon", "had seen it");
-
-        crate::game::zones::move_to_zone(&mut state, dragon, Zone::Graveyard, &mut Vec::new());
-        assert_eq!(read_by(&state, P0), "Shivan Dragon");
-    }
-
     /// The same split for the loser's hand between the games of a match.
     #[test]
     fn a_lost_games_hand_is_hidden_by_the_filter_not_by_hidden_from() {

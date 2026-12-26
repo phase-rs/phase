@@ -7,9 +7,9 @@ use crate::types::counter::CounterType;
 use crate::types::events::{GameEvent, LossReason};
 use crate::types::game_state::{
     ActiveSearchDecisionAuthority, CostResume, EventLosses, GameEnd, GameState,
-    LeavingGameDeparture, PayCostKind, PayableResource, PendingCast, PendingCostMoveResume,
-    PendingSacrificeCostCompletion, SpellAlternativeCostElection, StackEntryKind, WaitingFor,
-    ZoneDeparture,
+    LeavingGameDeparture, PayCostKind, PayableResource, PendingCast, PendingCastOwner,
+    PendingCostMoveResume, PendingDiscardForCostResume, PendingSacrificeCostCompletion,
+    SpellAlternativeCostElection, StackEntryKind, WaitingFor, ZoneDeparture,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::match_config::MatchPhase;
@@ -168,6 +168,92 @@ fn is_abandoned_spell(
                 .is_none_or(|object| object.controller == departing_player))
 }
 
+/// CR 601.2h + CR 616.1: whether the parked replacement choice is about an
+/// event that pays the cost of the cast `pending`, held by `owner`: the counters
+/// of its Blight, or the move of an object chosen for it. A choice inside a
+/// replacement's own effect is not: what it belongs to was already paid.
+fn replacement_choice_holds_payment(
+    state: &GameState,
+    owner: PendingCastOwner,
+    pending: &PendingCast,
+) -> bool {
+    let Some(event) = state
+        .pending_replacement
+        .as_ref()
+        .map(|replacement| replacement.delivery_boundary_event())
+    else {
+        return false;
+    };
+    let moves_one_of = |chosen: &[ObjectId]| {
+        matches!(
+            event,
+            ProposedEvent::Sacrifice { object_id, .. }
+            | ProposedEvent::Discard { object_id, .. }
+            | ProposedEvent::ZoneChange { object_id, .. } if chosen.contains(object_id)
+        )
+    };
+    match owner {
+        // CR 701.68a: the payer puts the counters on the one creature chosen.
+        PendingCastOwner::External => matches!(
+            (pending.blight_in_flight, event),
+            (
+                Some(recipient),
+                ProposedEvent::AddCounter {
+                    placement: CounterPlacement::Object {
+                        actor,
+                        object_id,
+                        counter_type: CounterType::Minus1Minus1,
+                        cause: CounterCause::Other,
+                        ability_tag: _,
+                    },
+                    ..
+                },
+            ) if *actor == pending.ability.controller && *object_id == recipient.object_id
+        ),
+        PendingCastOwner::CostMove => match state.pending_cost_move_resume.as_ref() {
+            Some(
+                PendingCostMoveResume::Cast { chosen, .. }
+                | PendingCostMoveResume::SacrificeForCost { chosen, .. }
+                | PendingCostMoveResume::CollectEvidencePayment { chosen, .. },
+            ) => moves_one_of(chosen),
+            Some(PendingCostMoveResume::CounterCostRemovalPayment { removal, .. }) => matches!(
+                event,
+                ProposedEvent::RemoveCounter { object_id, .. }
+                    if *object_id == removal.in_flight.removal.object_id
+            ),
+            Some(PendingCostMoveResume::ActivationMillPayment { player, .. }) => matches!(
+                event,
+                ProposedEvent::Mill { player_id, .. } if player_id == player
+            ),
+            Some(
+                PendingCostMoveResume::WardSacrificePayment { .. }
+                | PendingCostMoveResume::ReplacementMayCost { .. }
+                | PendingCostMoveResume::ReplacementMayCostInnerChoice { .. }
+                | PendingCostMoveResume::Foretell { .. }
+                | PendingCostMoveResume::UnlessBouncePayment { .. }
+                | PendingCostMoveResume::ManaAbilityPayment { .. }
+                | PendingCostMoveResume::LoyaltyActivation { .. }
+                | PendingCostMoveResume::CounterAdditionUnlessPayment { .. }
+                | PendingCostMoveResume::ChosenDiscardUnlessPayment(..)
+                | PendingCostMoveResume::RandomDiscardUnlessPayment(..)
+                | PendingCostMoveResume::PlayerScopeUnlessSettlement(..)
+                | PendingCostMoveResume::TurnFaceUpCostMove { .. },
+            )
+            | None => false,
+        },
+        PendingCastOwner::DiscardForCost => match state.pending_discard_for_cost.as_deref() {
+            Some(PendingDiscardForCostResume::Chosen { chosen, .. }) => moves_one_of(chosen),
+            Some(PendingDiscardForCostResume::Random { paused_pick, .. }) => {
+                moves_one_of(&[paused_pick.occurrence.object_id])
+            }
+            None => false,
+        },
+        // The life payment is made before this owner parks, and a prompt that
+        // embeds the cast is no replacement choice.
+        PendingCastOwner::DeferredLifeCost | PendingCastOwner::Prompt => false,
+    }
+}
+
 /// CR 800.4a: an announced spell or activated ability whose controller leaves
 /// is abandoned wherever its [`PendingCast`] is parked (every
 /// [`PendingCastOwner`]); none may resume into finalization after the
@@ -196,29 +282,13 @@ fn abandon_pending_casts(
         }
         let object_id = pending.object_id;
         dilemma_chooser = dilemma_chooser.or(pending.ability.context.mode_chooser);
-        // CR 800.4a + CR 701.68a: retire this cast's parked Blight placement
-        // with the cast, even if the borrowed recipient survives the caster.
-        let boundary = state
-            .pending_replacement
-            .as_ref()
-            .map(|replacement| replacement.delivery_boundary_event());
-        if matches!(
-            (pending.blight_in_flight, boundary),
-            (
-                Some(recipient),
-                Some(ProposedEvent::AddCounter {
-                    placement: CounterPlacement::Object {
-                        actor,
-                        object_id,
-                        counter_type: CounterType::Minus1Minus1,
-                        cause: CounterCause::Other,
-                        ability_tag: _,
-                    },
-                    ..
-                }),
-            ) if *actor == departing_player && *object_id == recipient.object_id
-        ) {
+        // CR 800.4a + CR 601.2h: a payment of this cast's cost that is still
+        // waiting on a replacement choice goes with the cast. What it would use
+        // may survive a caster who left, and both may survive the owner of the
+        // spell's card.
+        if replacement_choice_holds_payment(state, owner, pending) {
             state.pending_replacement = None;
+            state.pending_single_discard = None;
             state.replacement_may_cost_paused = false;
             super::engine_payment_choices::set_active_priority(state);
         }
@@ -3461,6 +3531,7 @@ fn remove_departed_objects_from_game(state: &mut GameState, player: PlayerId) {
     for (id, zone) in departed {
         // CR 601.2a: an announced spell is on the stack, though its object keeps its old zone
         // until the cast is paid for. Its entry leaves with the card, whoever was casting it.
+        // allow-raw-zone: the move out of the game was already delivered and recorded; no replacement effect applies to a player leaving (CR 800.4a).
         super::zones::remove_from_zone(state, id, Zone::Stack, player);
         super::zones::cease_object(state, id, zone, player);
     }
@@ -3482,15 +3553,16 @@ fn reveal_face_down_objects_leaving_game(
         .filter(|object| {
             object.owner == player && matches!(object.zone, Zone::Battlefield | Zone::Stack)
         })
-        .filter(|object| object.face_down || object.component_face_down == Some(true))
+        .filter(|object| object.face_down || object.is_face_down_component())
         .map(|object| {
-            // A component beneath a face-up card keeps its own name; a face-down object keeps
-            // its printed face aside.
-            let name = match &object.back_face {
-                Some(printed) if object.face_down => printed.name.clone(),
-                _ => object.name.clone(),
-            };
-            (object.id, name)
+            // A card that lies face down keeps its printed face aside, and zone exit restores
+            // it. Beneath a face-up card, `name` is that of the whole merged permanent
+            // (CR 730.2a), so the fallback is the name of the card itself.
+            let name = object
+                .back_face
+                .as_ref()
+                .map_or(&object.base_name, |printed| &printed.name);
+            (object.id, name.clone())
         })
         .collect();
     if revealed.is_empty() {

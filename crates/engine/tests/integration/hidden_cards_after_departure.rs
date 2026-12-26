@@ -23,6 +23,7 @@ use engine::game::deck_loading::{
     load_and_hydrate_decks, DeckEntry, DeckPayload, PlayerDeckPayload,
 };
 use engine::game::engine::start_game_winner_plays_first;
+use engine::game::merge::MergeSide;
 use engine::game::rehydrate_game_from_card_db;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -31,10 +32,12 @@ use engine::game::visibility::{
     filter_events_for_viewer, filter_state_for_unseated_viewer, filter_state_for_viewer,
 };
 use engine::types::ability::TargetRef;
-use engine::types::actions::{GameAction, MulliganChoice};
+use engine::types::actions::{AlternativeCastDecision, GameAction, MulliganChoice};
 use engine::types::events::GameEvent;
 use engine::types::format::{ChallengeDeck, FormatConfig};
-use engine::types::game_state::{CastPaymentMode, GameState, PersistedGameState, WaitingFor};
+use engine::types::game_state::{
+    CastPaymentMode, CastingVariant, GameState, PersistedGameState, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::match_config::{DeckCardCount, MatchPhase, MatchType};
 use engine::types::phase::Phase;
@@ -53,6 +56,9 @@ const HIDDEN: &str = "Hidden Card";
 /// The key under which a saved game lists the cards that left with their owner from a hand, a
 /// library or face down in exile.
 const DEPARTED_CARD_LIST: &str = "departed_hidden_cards";
+
+/// The key under which a saved player lists every object that left the game with them.
+const DEPARTED_OBJECT_LIST: &str = "departed_objects";
 
 fn db() -> &'static CardDatabase {
     shared_card_db().expect("the integration card fixture is committed")
@@ -998,22 +1004,88 @@ fn a_save_without_the_departed_card_list_still_loads() {
     );
 }
 
-/// The list of departed cards tells the projection what to hide. No viewer receives it.
+/// A saved game lists which departed cards to hide, and which objects each player took along.
+/// Both lists are for the engine alone. No viewer receives either, and a restored game keeps
+/// them to itself too.
 #[test]
-fn no_viewer_is_sent_the_departed_card_list() {
-    let (Departure { state, .. }, _) = peeked_at_and_conceded();
-    let authoritative = serde_json::to_value(&state).expect("the state serializes");
-    assert!(
-        authoritative.get(DEPARTED_CARD_LIST).is_some(),
-        "reach: the engine keeps the list"
+fn no_viewer_is_sent_the_lists_of_departed_cards() {
+    let (Departure { state, .. }, dragon) = peeked_at_and_conceded();
+    let save =
+        serde_json::to_value(PersistedGameState::capture(state.clone())).expect("the game saves");
+    assert_eq!(
+        save["state"][DEPARTED_CARD_LIST].as_array().map(Vec::len),
+        Some(1),
+        "reach: the save marks Shivan Dragon"
     );
-    for viewer in [P0, P1, P2, WATCHER] {
+    assert_eq!(
+        save["state"]["players"][usize::from(P1.0)][DEPARTED_OBJECT_LIST],
+        serde_json::json!([dragon]),
+        "reach: the save lists what P1 took along"
+    );
+    let restored = serde_json::from_value::<PersistedGameState>(save)
+        .expect("the save parses")
+        .into_game_state()
+        .expect("the save restores");
+    for state in [&state, &restored] {
+        for list in [DEPARTED_CARD_LIST, DEPARTED_OBJECT_LIST] {
+            for viewer in [P0, P1, P2, WATCHER] {
+                assert!(
+                    !state_json(state, viewer).contains(list),
+                    "{viewer:?} is sent {list}"
+                );
+            }
+            assert!(!unseated_json(state).contains(list), "{list}");
+        }
+    }
+}
+
+/// A save by the engine as it was before departed cards left the game (see the fixture's
+/// `.provenance`): P0 looked at P1's hand with Peek, P1 conceded, and Shivan Dragon lies in
+/// exile, marked as hidden. It must still read as a card back to whoever did not know it.
+/// Pull from Eternity then moves it to a graveyard, where it is a new object that everybody
+/// sees (CR 400.7, CR 404.2).
+#[test]
+fn a_hand_card_an_older_save_kept_in_exile_stays_hidden() {
+    let save = include_str!("../fixtures/legacy_saves/departed_hand_main_256045a2c9.json");
+    assert!(
+        !save.contains(DEPARTED_OBJECT_LIST),
+        "reach: the writer did not know the list"
+    );
+    let restored = serde_json::from_str::<PersistedGameState>(save)
+        .expect("the older save parses")
+        .into_game_state()
+        .expect("the older save restores");
+    let find = |name: &str| {
+        restored
+            .objects
+            .values()
+            .find(|object| object.name == name)
+            .map(|object| object.id)
+            .expect("reach: the card is in the save")
+    };
+    let (dragon, pull) = (find("Shivan Dragon"), find("Pull from Eternity"));
+    assert!(restored.eliminated_players.contains(&P1), "reach: P1 left");
+    assert_eq!(restored.objects[&dragon].owner, P1);
+    assert!(restored.exile.contains(&dragon), "reach: still in exile");
+
+    for viewer in [P0, P1] {
+        assert_eq!(viewed_name(&restored, viewer, dragon), "Shivan Dragon");
+    }
+    for viewer in [P2, WATCHER] {
+        assert_eq!(viewed_name(&restored, viewer, dragon), HIDDEN);
         assert!(
-            !state_json(&state, viewer).contains(DEPARTED_CARD_LIST),
-            "{viewer:?} is sent the list"
+            !state_json(&restored, viewer).contains("Shivan Dragon"),
+            "{viewer:?} reads the card"
         );
     }
-    assert!(!unseated_json(&state).contains(DEPARTED_CARD_LIST));
+    assert!(!unseated_json(&restored).contains("Shivan Dragon"));
+
+    let mut runner = GameRunner::from_state(restored);
+    runner.cast(pull).target_object(dragon).resolve();
+    assert_eq!(runner.state().objects[&dragon].zone, Zone::Graveyard);
+    for viewer in [P0, P1, P2, WATCHER] {
+        assert_eq!(viewed_name(runner.state(), viewer, dragon), "Shivan Dragon");
+    }
 }
 
 /// Malevolent Rumble: "Reveal the top four cards of your library. You may put a permanent card
@@ -1455,6 +1527,12 @@ fn a_card_a_leaver_exiled_face_down_does_not_open_up() {
 /// Manifest Dread: "Look at the top two cards of your library." Stops at P0's choice between
 /// them. CR 701.20e: only P0 is shown the cards.
 fn manifest_dread_choice() -> (GameRunner, [ObjectId; 2]) {
+    manifest_dread_choice_with(|_| {})
+}
+
+fn manifest_dread_choice_with(
+    add_more_cards: impl FnOnce(&mut GameScenario),
+) -> (GameRunner, [ObjectId; 2]) {
     let mut scenario = GameScenario::new_n_player(3, 42);
     scenario.at_phase(Phase::PreCombatMain);
     let spell = scenario.add_real_card(P0, "Manifest Dread", Zone::Hand, db());
@@ -1462,6 +1540,7 @@ fn manifest_dread_choice() -> (GameRunner, [ObjectId; 2]) {
     let cards = ["Shivan Dragon", "Serra Angel"]
         .map(|name| scenario.add_real_card(P0, name, Zone::Library, db()));
     stock_libraries(&mut scenario, &[P0, P1, P2]);
+    add_more_cards(&mut scenario);
     let mut runner = scenario.build();
     runner.cast(spell).commit();
     resolve_stack(&mut runner);
@@ -1542,19 +1621,77 @@ fn a_manifested_card_is_revealed_when_its_owner_leaves() {
     let everybody = [P0, P1, P2, WATCHER];
     departure.assert_left(P0, angel, "Serra Angel", Zone::Graveyard);
     departure.assert_still_named(angel, &everybody);
+    assert_only_the_dragon_is_revealed(&departure, dragon);
+}
+
+/// CR 708.9: the departure reveals P0's face-down Shivan Dragon, by its own name and alone, to
+/// everybody.
+fn assert_only_the_dragon_is_revealed(departure: &Departure, dragon: ObjectId) {
     assert!(left_the_game(&departure.state, dragon));
-    for viewer in everybody {
-        assert!(
+    for viewer in [P0, P1, P2, WATCHER] {
+        let revealed: Vec<_> =
             filter_events_for_viewer(&departure.events, &departure.state, viewer)
-                .iter()
-                .any(|event| matches!(
-                    event,
-                    GameEvent::CardsRevealed { player: P0, card_ids, card_names, .. }
-                        if *card_ids == [dragon] && *card_names == ["Shivan Dragon"]
-                )),
-            "CR 708.9: the manifested card is revealed to {viewer:?}"
+                .into_iter()
+                .filter_map(|event| match event {
+                    GameEvent::CardsRevealed {
+                        player: P0,
+                        card_ids,
+                        card_names,
+                        ..
+                    } => Some((card_ids, card_names)),
+                    _ => None,
+                })
+                .collect();
+        assert_eq!(
+            revealed,
+            [(vec![dragon], vec!["Shivan Dragon".to_string()])],
+            "{viewer:?}"
         );
     }
+}
+
+/// CR 730.2e + CR 708.9: Glowstone Recluse ("Mutate {3}{G}") merges over the manifested Shivan
+/// Dragon. The permanent is face up and called Glowstone Recluse (CR 730.2a), and the Dragon
+/// beneath is still a face-down component, so it is revealed when its owner leaves.
+#[test]
+fn a_manifested_card_beneath_a_mutating_creature_is_revealed_by_its_own_name() {
+    let mut recluse = None;
+    let (mut runner, [dragon, _]) = manifest_dread_choice_with(|scenario| {
+        recluse = Some(scenario.add_real_card(P0, "Glowstone Recluse", Zone::Hand, db()));
+        add_cards(scenario, P0, "Forest", Zone::Battlefield, 4);
+    });
+    let recluse = recluse.expect("the board was set up");
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![dragon],
+        })
+        .expect("P0 may manifest either card");
+    runner
+        .cast(recluse)
+        .alternative_cast(AlternativeCastDecision::Alternative)
+        .casting_variant(CastingVariant::Mutate)
+        .target_object(dragon)
+        .resolve();
+    runner
+        .act(GameAction::ChooseMutateMergeSide {
+            side: MergeSide::Top,
+        })
+        .expect("P0 puts Glowstone Recluse on top");
+    runner.advance_until_stack_empty();
+    let merged = &runner.state().objects[&dragon];
+    assert_eq!(merged.merged_components, [recluse, dragon], "reach");
+    assert_eq!(merged.name, "Glowstone Recluse");
+    assert!(!merged.face_down && merged.is_face_down_component());
+    for viewer in [P1, P2, WATCHER] {
+        assert!(
+            !state_json(runner.state(), viewer).contains("Shivan Dragon"),
+            "reach: {viewer:?} does not know the card beneath"
+        );
+    }
+
+    let departure = concede(&mut runner, P0);
+    assert!(left_the_game(&departure.state, recluse));
+    assert_only_the_dragon_is_revealed(&departure, dragon);
 }
 
 /// CR 723.4 speaks of objects in the game, and a card that left with its owner is no longer one

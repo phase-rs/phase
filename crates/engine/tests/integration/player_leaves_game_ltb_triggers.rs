@@ -6,10 +6,10 @@
 
 use engine::game::combat::AttackTarget;
 use engine::game::game_object::{AttachTarget, PhaseOutCause, PhaseStatus};
+use engine::game::period_batch::apply_command;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::triggers::drain_order_triggers_with_identity;
-use engine::game::zones::{apply_resolved_object_cease, apply_resolved_zone_change};
 use engine::types::ability::{
     DelayedTriggerCondition, DelayedTriggerLifetime, Effect, QuantityExpr, ResolvedAbility,
     TargetFilter,
@@ -578,15 +578,9 @@ fn concession_journal_records_and_replays_the_departure() {
     let mut replayed = before.clone();
     for command in &commands {
         let wire = serde_json::to_string(command).expect("the command serializes");
-        match serde_json::from_str(&wire).expect("the command deserializes") {
-            ResolvedRulesCommand::ZoneChange(command) => {
-                apply_resolved_zone_change(&mut replayed, &command).expect("the command replays");
-            }
-            ResolvedRulesCommand::ObjectCease(command) => {
-                apply_resolved_object_cease(&mut replayed, &command).expect("the command replays");
-            }
-            other => unreachable!("filtered above: {other:?}"),
-        }
+        let command: ResolvedRulesCommand =
+            serde_json::from_str(&wire).expect("the command deserializes");
+        apply_command(&mut replayed, &command).expect("the command replays");
     }
     for state in [runner.state(), &replayed] {
         assert!(left_the_game(state, phased_in));
