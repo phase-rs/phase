@@ -7791,6 +7791,16 @@ impl OutsideGameFaces {
     }
 }
 
+/// CR 400.11b + CR 702.102d + CR 709.3 + CR 712.8a: Database-face-order
+/// `(front, back)` pair cached for a multi-face outside-the-game card so
+/// materialization initializes face index 0 as the live face and face index 1
+/// as `back_face` even when `GameState::card_db` is absent.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutsideGamePrintedFaces {
+    pub front: CardFace,
+    pub back: BackFaceData,
+}
+
 /// CR 400.7 + CR 614.1: Remaining real battlefield entries for one debug
 /// Create Card request. Each item is materialized immediately before its own
 /// entry attempt, so replacement and as-enters choices can suspend without
@@ -40742,20 +40752,18 @@ declare_game_state! {
     #[serde(skip)]
     pub meld_pair_registry: Arc<HashMap<String, MeldPairRecord>>,
 
-    /// CR 709.3 + CR 712.8a + CR 400.11b: Companion back-face data for
-    /// multi-face cards in outside-the-game pools (sideboard, companion,
-    /// booster shelf), keyed by `PrintedCardRef`. Populated by
-    /// `rehydrate_card_db_metadata` so `put_outside_game_face_into` can
-    /// materialize complete multi-face cards even when `state.card_db` is
-    /// absent (e.g. `load_and_hydrate_decks` without `install_card_db`).
+    /// CR 709.3 + CR 702.102d + CR 712.8a + CR 400.11b: Canonical
+    /// database-face-order `(front, back)` pairs for multi-face cards in
+    /// outside-the-game pools (sideboard, companion, booster shelf), keyed by
+    /// `PrintedCardRef`. Populated by `rehydrate_card_db_metadata` so
+    /// `put_outside_game_face_into` initializes face index 0 as the live face
+    /// and face index 1 as `back_face` even when `state.card_db` is absent
+    /// (e.g. `load_and_hydrate_decks` without `install_card_db`).
     /// Deterministic `BTreeMap` inside `Arc` keeps clones O(1) and stack
     /// footprint to 8 bytes.
     #[serde(skip)]
     pub outside_game_back_faces: Arc<
-        std::collections::BTreeMap<
-            crate::types::card::PrintedCardRef,
-            crate::game::game_object::BackFaceData,
-        >,
+        std::collections::BTreeMap<crate::types::card::PrintedCardRef, OutsideGamePrintedFaces>,
     >,
 
     /// Handle to the loaded card database, for the rare resolver that must

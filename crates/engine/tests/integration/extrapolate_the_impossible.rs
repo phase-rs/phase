@@ -32,15 +32,16 @@ use engine::types::display_only::DisplayOnly;
 use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{
-    CastPaymentMode, GameState, OutsideGameChoiceEntry, OutsideGameChoiceSource,
-    OutsideGameChoiceStage, OutsideGameSelectionMode, PlayerDeckPool, WaitingFor,
-    ZoneOpponentChooserPurpose,
+    CastPaymentMode, CastingVariant, CastingVariantFace, GameState, OutsideGameChoiceEntry,
+    OutsideGameChoiceSource, OutsideGameChoiceStage, OutsideGameSelectionMode, PlayerDeckPool,
+    WaitingFor, ZoneOpponentChooserPurpose,
 };
 use engine::types::identifiers::{CardId, ObjectId};
 use engine::types::interaction::{
     InteractionAvailability, InteractionOpportunityResponse, InteractionResponse,
     InteractionSessionId, InteractionSubmission,
 };
+use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::{CompanionInfo, PlayerId};
@@ -2026,7 +2027,7 @@ fn f3_extrapolate_delivers_complete_split_card_both_halves_castable() {
     let db = crate::support::shared_card_db().expect("integration fixture card DB must load");
 
     for (registered_half, expected_front, expected_back, install_db) in
-        [("Fire", "Fire", "Ice", false), ("Ice", "Ice", "Fire", true)]
+        [("Fire", "Fire", "Ice", false), ("Ice", "Fire", "Ice", true)]
     {
         let main_deck: Vec<String> = (0..30)
             .map(|_| "Grizzly Bears".to_string())
@@ -2988,4 +2989,606 @@ fn f3_engine_publishes_selection_mode_and_conflict_keys_for_lurrus_and_split_car
         },
     )
     .expect("[Sideboard(Lurrus), Sideboard(Dark Ritual)] must succeed");
+}
+
+/// F1 (CR 702.102d + CR 709.3 + CR 400.11b): A Fuse split card registered by
+/// its right-half name (`"Entering"` for `Breaking // Entering`) preserves its
+/// submitted registration spelling on `DeckEntry.card` while materializing in
+/// canonical database face order (`Breaking` live, `Entering` in `back_face`
+/// with `LayoutKind::Split`) both without and with `state.card_db`.
+/// Casting it fused resolves `Breaking` (mills 8) strictly BEFORE `Entering`
+/// (reanimates a creature with haste), and both halves remain castable alone.
+#[test]
+fn f1_extrapolate_right_half_breaking_entering_fuses_left_before_right() {
+    let db = crate::support::shared_card_db().expect("integration fixture card DB must load");
+
+    for install_db in [false, true] {
+        let main_deck: Vec<String> = (0..30)
+            .map(|_| "Grizzly Bears".to_string())
+            .chain((0..30).map(|_| "Swamp".to_string()))
+            .collect();
+        let opponent_noncreature_deck: Vec<String> = (0..60).map(|_| "Swamp".to_string()).collect();
+        let deck_list = DeckList {
+            player: PlayerDeckList {
+                main_deck,
+                sideboard: vec!["Entering".to_string(), "Dark Ritual".to_string()],
+                ..Default::default()
+            },
+            opponent: PlayerDeckList {
+                main_deck: opponent_noncreature_deck,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let payload = resolve_deck_list(db, &ComboTable::default(), &deck_list);
+        let mut state = GameState::new(FormatConfig::legacy(), 2, 42);
+        load_and_hydrate_decks(&mut state, &payload, Some(db));
+        if install_db {
+            let db_arc = Arc::new(
+                engine::database::CardDatabase::from_integration_fixture_cached()
+                    .expect("cached fixture DB loads"),
+            );
+            engine::game::install_card_db(&mut state, db_arc);
+            assert!(
+                state.card_db.is_some(),
+                "reach-guard: installed-DB path has state.card_db = Some"
+            );
+        } else {
+            assert!(
+                state.card_db.is_none(),
+                "reach-guard: hydrated path runs with state.card_db = None"
+            );
+        }
+
+        // Preserve submitted sideboard registration spelling ("Entering").
+        assert_eq!(
+            state.deck_pools[0].current_sideboard[0].card.name, "Entering",
+            "sideboard registration spelling must stay Entering"
+        );
+
+        engine::game::start_game_with_starting_player(&mut state, P0);
+        let mut runner = GameRunner::from_state(state);
+        keep_opening_hands_and_reach_p0_main(&mut runner);
+
+        let extrapolate = inject_sorcery_into_hand_from_oracle(
+            runner.state_mut(),
+            P0,
+            "Extrapolate the Impossible",
+            extrapolate_mana_cost(),
+            EXTRAPOLATE_ORACLE,
+        );
+        add_mana_for_extrapolate(&mut runner, P0);
+        cast_and_accept_extrapolate(&mut runner, extrapolate);
+
+        // Stage 1: P0 reveals [Breaking // Entering (slot 0), Dark Ritual (slot 1)].
+        runner
+            .act(GameAction::ChooseOutsideGameCards {
+                selections: vec![
+                    OutsideGameSelection::Sideboard { sideboard_index: 0 },
+                    OutsideGameSelection::Sideboard { sideboard_index: 1 },
+                ],
+            })
+            .expect("Stage 1 reveals Breaking // Entering + Dark Ritual");
+
+        // Hostile sibling: Dark Ritual delivers with `back_face == None`.
+        let mut dark_ritual_probe = runner.state().clone();
+        engine::game::apply_as_current(
+            &mut dark_ritual_probe,
+            GameAction::ChooseOutsideGameCards {
+                selections: vec![OutsideGameSelection::Sideboard { sideboard_index: 1 }],
+            },
+        )
+        .expect("Stage 2 Dark Ritual pick");
+        let ritual_id = dark_ritual_probe.players[P0.0 as usize]
+            .hand
+            .iter()
+            .copied()
+            .find(|id| dark_ritual_probe.objects[id].name == "Dark Ritual")
+            .expect("Dark Ritual delivered to P0 hand");
+        assert!(dark_ritual_probe.objects[&ritual_id].back_face.is_none());
+
+        // Stage 2: P1 picks slot 0 (registered as "Entering").
+        runner
+            .act(GameAction::ChooseOutsideGameCards {
+                selections: vec![OutsideGameSelection::Sideboard { sideboard_index: 0 }],
+            })
+            .expect("Stage 2 delivers Breaking // Entering");
+
+        // Sideboard registration spelling remains "Entering" after delivery.
+        assert_eq!(
+            runner.state().deck_pools[0].current_sideboard[0].card.name,
+            "Entering"
+        );
+
+        let delivered_id = runner.state().players[P0.0 as usize]
+            .hand
+            .iter()
+            .copied()
+            .find(|id| runner.state().objects[id].name == "Breaking")
+            .expect(
+                "CR 702.102d + CR 709.3: right-half registered Breaking // Entering must \
+                 materialize with left half Breaking as the live face",
+            );
+        let delivered = &runner.state().objects[&delivered_id];
+        let back_face = delivered
+            .back_face
+            .as_ref()
+            .expect("delivered Breaking // Entering must carry Entering in back_face");
+        assert_eq!(back_face.name, "Entering");
+        assert_eq!(back_face.layout_kind, Some(LayoutKind::Split));
+
+        // Seed a pre-existing creature in P1's graveyard (cast-time target for Entering,
+        // matching `fuse_runtime.rs`) and record the top 8 cards of P1's library.
+        let bears_face = db
+            .get_face_by_name("Grizzly Bears")
+            .expect("Grizzly Bears in fixture DB");
+        let target_card_id = CardId(runner.state().next_object_id);
+        let reanimation_target = engine::game::zones::create_object(
+            runner.state_mut(),
+            target_card_id,
+            P1,
+            "Grizzly Bears".to_string(),
+            Zone::Graveyard,
+        );
+        engine::game::printed_cards::apply_card_face_to_object(
+            runner
+                .state_mut()
+                .objects
+                .get_mut(&reanimation_target)
+                .unwrap(),
+            bears_face,
+        );
+        let library_markers: Vec<ObjectId> = runner.state().players[P1.0 as usize]
+            .library
+            .iter()
+            .take(8)
+            .copied()
+            .collect();
+        assert_eq!(library_markers.len(), 8);
+
+        let base_hand_state = runner.state().clone();
+
+        // Branch 1: Cast fused (`CastingVariant::Fuse`) — Breaking mills 8 strictly BEFORE
+        // Entering puts `reanimation_target` onto the battlefield under P0's control with haste.
+        let mut fused = GameRunner::from_state(base_hand_state.clone());
+        for mt in [
+            ManaType::Blue,
+            ManaType::Black,
+            ManaType::Black,
+            ManaType::Red,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+        ] {
+            fused.state_mut().players[P0.0 as usize]
+                .mana_pool
+                .add(ManaUnit::new(mt, ObjectId(0), false, vec![]));
+        }
+        let commit = fused
+            .cast(delivered_id)
+            .casting_variant(CastingVariant::Fuse)
+            .target_player(P1)
+            .target_object(reanimation_target)
+            .commit();
+        let selected = commit
+            .selected_casting_variant()
+            .expect("CastingVariantChoice must open for delivered Fuse card");
+        assert_eq!(selected.variant, CastingVariant::Fuse);
+        assert_eq!(selected.face, CastingVariantFace::Left);
+        assert_eq!(selected.mana_cost.mana_value(), 8);
+        let outcome = commit.resolve();
+
+        let last_mill_idx = outcome
+            .events()
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, ev)| match ev {
+                GameEvent::ZoneChanged {
+                    object_id,
+                    from: Some(Zone::Library),
+                    to: Zone::Graveyard,
+                    ..
+                } if library_markers.contains(object_id) => Some(idx),
+                _ => None,
+            })
+            .max()
+            .expect("reach-guard: Breaking must emit mill ZoneChanged events");
+        let mill_effect_idx = outcome
+            .events()
+            .iter()
+            .position(|ev| {
+                matches!(
+                    ev,
+                    GameEvent::EffectResolved {
+                        kind: EffectKind::Mill,
+                        ..
+                    }
+                )
+            })
+            .expect("reach-guard: Breaking must emit EffectResolved(Mill)");
+        let reanimate_idx = outcome
+            .events()
+            .iter()
+            .position(|ev| {
+                matches!(
+                    ev,
+                    GameEvent::ZoneChanged {
+                        object_id,
+                        from: Some(Zone::Graveyard),
+                        to: Zone::Battlefield,
+                        ..
+                    } if *object_id == reanimation_target
+                )
+            })
+            .expect("reach-guard: Entering must emit ZoneChanged(Graveyard -> Battlefield)");
+
+        assert!(
+            last_mill_idx < reanimate_idx,
+            "CR 702.102d (install_db={install_db}): Breaking's mill events (last idx {last_mill_idx}) \
+             must resolve strictly before Entering's reanimation (idx {reanimate_idx})"
+        );
+        assert!(
+            mill_effect_idx < reanimate_idx,
+            "CR 702.102d (install_db={install_db}): EffectResolved(Mill) (idx {mill_effect_idx}) \
+             must precede Entering's reanimation (idx {reanimate_idx})"
+        );
+        outcome.assert_zone(&library_markers, Zone::Graveyard);
+        outcome.assert_zone(&[reanimation_target], Zone::Battlefield);
+        let reanimated = &outcome.state().objects[&reanimation_target];
+        assert_eq!(reanimated.controller, P0);
+        assert!(
+            reanimated.has_keyword(&Keyword::Haste),
+            "Entering must grant haste until end of turn"
+        );
+
+        // Branch 2: Cast `Breaking` alone (`CastingVariantFace::Left`) -> mills 8, 0 reanimated.
+        let mut breaking_only = GameRunner::from_state(base_hand_state.clone());
+        for mt in [ManaType::Blue, ManaType::Black] {
+            breaking_only.state_mut().players[P0.0 as usize]
+                .mana_pool
+                .add(ManaUnit::new(mt, ObjectId(0), false, vec![]));
+        }
+        let breaking_outcome = breaking_only
+            .cast(delivered_id)
+            .casting_variant_face(CastingVariant::Normal, CastingVariantFace::Left)
+            .target_player(P1)
+            .resolve();
+        breaking_outcome.assert_zone(&library_markers, Zone::Graveyard);
+        breaking_outcome.assert_zone(&[reanimation_target], Zone::Graveyard);
+
+        // Branch 3: Cast `Entering` alone (`CastingVariantFace::Right`) -> reanimates with haste, 0 milled.
+        let mut entering_only = GameRunner::from_state(base_hand_state);
+        for mt in [
+            ManaType::Black,
+            ManaType::Red,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+        ] {
+            entering_only.state_mut().players[P0.0 as usize]
+                .mana_pool
+                .add(ManaUnit::new(mt, ObjectId(0), false, vec![]));
+        }
+        let entering_outcome = entering_only
+            .cast(delivered_id)
+            .casting_variant_face(CastingVariant::Normal, CastingVariantFace::Right)
+            .target_object(reanimation_target)
+            .resolve();
+        entering_outcome.assert_zone(&library_markers, Zone::Library);
+        entering_outcome.assert_zone(&[reanimation_target], Zone::Battlefield);
+        let reanimated_solo = &entering_outcome.state().objects[&reanimation_target];
+        assert_eq!(reanimated_solo.controller, P0);
+        assert!(reanimated_solo.has_keyword(&Keyword::Haste));
+    }
+}
+
+/// F2 (CR 701.20a + CR 709.4a + CR 400.11b): Outside-game choice prompts and
+/// reveals project full split-card identity (`"Fire // Ice"`, `"Bind // Liberate"`)
+/// into Stage 1 `choices`, `CardsRevealed.card_names`, and Stage 2 opponent
+/// `ChooseRevealedSubset.choices` (including viewer-filtered P1 state), while
+/// keeping `OutsideGameChoiceSource::Sideboard { sideboard_index }` bound to the
+/// original physical sideboard slot.
+#[test]
+fn f2_extrapolate_reveals_full_split_identity_and_delivers_original_slot() {
+    let db = crate::support::shared_card_db().expect("integration fixture card DB must load");
+    let main_deck: Vec<String> = (0..30)
+        .map(|_| "Grizzly Bears".to_string())
+        .chain((0..30).map(|_| "Swamp".to_string()))
+        .collect();
+    let deck_list = DeckList {
+        player: PlayerDeckList {
+            main_deck: main_deck.clone(),
+            sideboard: vec!["Fire".to_string(), "Dark Ritual".to_string()],
+            ..Default::default()
+        },
+        opponent: PlayerDeckList {
+            main_deck,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let payload = resolve_deck_list(db, &ComboTable::default(), &deck_list);
+    let mut state = GameState::new(FormatConfig::legacy(), 2, 42);
+    load_and_hydrate_decks(&mut state, &payload, Some(db));
+    engine::game::start_game_with_starting_player(&mut state, P0);
+    let mut runner = GameRunner::from_state(state);
+    keep_opening_hands_and_reach_p0_main(&mut runner);
+
+    let extrapolate = inject_sorcery_into_hand_from_oracle(
+        runner.state_mut(),
+        P0,
+        "Extrapolate the Impossible",
+        extrapolate_mana_cost(),
+        EXTRAPOLATE_ORACLE,
+    );
+    add_mana_for_extrapolate(&mut runner, P0);
+    cast_and_accept_extrapolate(&mut runner, extrapolate);
+
+    // Stage 1: choices project "Fire // Ice" for slot 0 and exact "Dark Ritual" for slot 1.
+    match &runner.state().waiting_for {
+        WaitingFor::OutsideGameChoice { choices, .. } => {
+            assert_eq!(choices[0].name, "Fire // Ice");
+            assert!(matches!(
+                &choices[0].source,
+                OutsideGameChoiceSource::Sideboard {
+                    sideboard_index: 0,
+                    card,
+                } if card.name == "Fire"
+            ));
+            assert_eq!(choices[1].name, "Dark Ritual");
+        }
+        other => panic!("expected Stage 1 OutsideGameChoice, got {other:?}"),
+    }
+
+    // Stage 1 reveal: CardsRevealed carries ["Fire // Ice", "Dark Ritual"].
+    let stage1 = runner
+        .act(GameAction::ChooseOutsideGameCards {
+            selections: vec![
+                OutsideGameSelection::Sideboard { sideboard_index: 0 },
+                OutsideGameSelection::Sideboard { sideboard_index: 1 },
+            ],
+        })
+        .expect("Stage 1 reveals Fire // Ice + Dark Ritual");
+    assert!(
+        stage1.events.iter().any(|ev| matches!(
+            ev,
+            GameEvent::CardsRevealed { player, card_names, .. }
+                if *player == P0
+                    && card_names == &["Fire // Ice".to_string(), "Dark Ritual".to_string()]
+        )),
+        "CR 701.20a + CR 709.4a: Stage 1 CardsRevealed must carry full split identity, got {:?}",
+        stage1.events
+    );
+
+    // Stage 2: P1's viewer-filtered prompt exposes "Fire // Ice" bound to original sideboard_index 0.
+    let p1_view = filter_state_for_viewer(runner.state(), P1);
+    match &p1_view.waiting_for {
+        WaitingFor::OutsideGameChoice {
+            player,
+            choices,
+            stage: OutsideGameChoiceStage::ChooseRevealedSubset { owner },
+            ..
+        } if *player == P1 && *owner == P0 => {
+            assert_eq!(choices[0].name, "Fire // Ice");
+            assert!(matches!(
+                &choices[0].source,
+                OutsideGameChoiceSource::Sideboard {
+                    sideboard_index: 0,
+                    card,
+                } if card.name == "Fire"
+            ));
+            assert_eq!(choices[1].name, "Dark Ritual");
+        }
+        other => panic!("expected viewer-filtered Stage 2 OutsideGameChoice for P1, got {other:?}"),
+    }
+
+    // P1 chooses original sideboard_index 0 -> physical Fire // Ice arrives in P0's hand.
+    runner
+        .act(GameAction::ChooseOutsideGameCards {
+            selections: vec![OutsideGameSelection::Sideboard { sideboard_index: 0 }],
+        })
+        .expect("Stage 2 delivers Fire // Ice from sideboard_index 0");
+    let fire_id = runner.state().players[P0.0 as usize]
+        .hand
+        .iter()
+        .copied()
+        .find(|id| runner.state().objects[id].name == "Fire")
+        .expect("delivered Fire // Ice must be in P0 hand");
+    let fire_obj = &runner.state().objects[&fire_id];
+    assert_eq!(
+        fire_obj
+            .back_face
+            .as_ref()
+            .map(|b| (b.name.as_str(), b.layout_kind)),
+        Some(("Ice", Some(LayoutKind::Split)))
+    );
+    assert_eq!(runner.state().outside_game_cards_brought_in.len(), 1);
+    assert_eq!(
+        runner.state().outside_game_cards_brought_in[0].sideboard_index,
+        0
+    );
+
+    // Hostile sibling: FaceUpExile split card (`Bind // Liberate`) also projects
+    // full split identity while single-faced exiled card keeps its single name.
+    let mut exile_scenario = GameScenario::new();
+    exile_scenario.at_phase(Phase::PreCombatMain);
+    let spell_exile = exile_scenario
+        .add_spell_to_hand_from_oracle(P0, "Extrapolate the Impossible", false, EXTRAPOLATE_ORACLE)
+        .with_mana_cost(extrapolate_mana_cost())
+        .id();
+    let exiled_bind = exile_scenario.add_real_card(
+        P0,
+        "bind [ff7c12dd-1a1a-417a-b08a-d1346430858e]",
+        Zone::Exile,
+        db,
+    );
+    let exiled_ritual = exile_scenario.add_real_card(P0, "Dark Ritual", Zone::Exile, db);
+    let mut exile_runner = exile_scenario.build();
+    let rules = test_rules_with_legacy(LegacyRuleSet {
+        wish_scope: WishOutsideGameScope::PreM10ReachesExile,
+        ..LegacyRuleSet::default()
+    });
+    exile_runner.state_mut().format_config = FormatConfig::for_custom_rules(&rules);
+    add_mana_for_extrapolate(&mut exile_runner, P0);
+    cast_and_accept_extrapolate(&mut exile_runner, spell_exile);
+    match &exile_runner.state().waiting_for {
+        WaitingFor::OutsideGameChoice { choices, .. } => {
+            let bind_entry = choices
+                .iter()
+                .find(|c| {
+                    matches!(
+                        c.source,
+                        OutsideGameChoiceSource::FaceUpExile { object_id } if object_id == exiled_bind
+                    )
+                })
+                .expect("FaceUpExile(Bind // Liberate) offered");
+            assert_eq!(bind_entry.name, "Bind // Liberate");
+            let ritual_entry = choices
+                .iter()
+                .find(|c| {
+                    matches!(
+                        c.source,
+                        OutsideGameChoiceSource::FaceUpExile { object_id } if object_id == exiled_ritual
+                    )
+                })
+                .expect("FaceUpExile(Dark Ritual) offered");
+            assert_eq!(ritual_entry.name, "Dark Ritual");
+        }
+        other => panic!("expected pre-M10 Stage 1 OutsideGameChoice, got {other:?}"),
+    }
+}
+
+/// F3 (CR 305.6 + CR 100.4b): Limited game with NO `card_db` AND empty
+/// `card_face_registry` brings in fallback `Forest` (synthesized via
+/// `database::synthesis::synthesize_basic_land_mana`), plays it (`PlayLand`),
+/// and taps it (`TapLandForMana`) for `{G}`. Paired negative control verifies
+/// Commander Draft (`SideboardPolicy::Forbidden`) offers zero Limited basics.
+#[test]
+fn f3_limited_fallback_forest_without_db_or_registry_plays_and_taps_for_green() {
+    let mut state = GameState::new(FormatConfig::limited(), 2, 42);
+    state.active_player = P0;
+    state.priority_player = P0;
+    state.phase = Phase::PreCombatMain;
+    state.waiting_for = WaitingFor::Priority { player: P0 };
+    state.deck_pools = vec![PlayerDeckPool {
+        player: P0,
+        current_sideboard: Arc::new(vec![]),
+        ..Default::default()
+    }];
+    let extrapolate = inject_sorcery_into_hand_from_oracle(
+        &mut state,
+        P0,
+        "Extrapolate the Impossible",
+        extrapolate_mana_cost(),
+        EXTRAPOLATE_ORACLE,
+    );
+    let mut runner = GameRunner::from_state(state);
+    add_mana_for_extrapolate(&mut runner, P0);
+
+    // Reach-guard: neither `card_db` nor `card_face_registry` is populated.
+    assert!(
+        runner.state().card_db.is_none(),
+        "reach-guard: fallback Limited basic test requires card_db == None"
+    );
+    assert!(
+        runner.state().card_face_registry.is_empty(),
+        "reach-guard: fallback Limited basic test requires empty card_face_registry"
+    );
+
+    cast_and_accept_extrapolate(&mut runner, extrapolate);
+    runner
+        .act(GameAction::ChooseOutsideGameCards {
+            selections: vec![
+                OutsideGameSelection::LimitedBasicLand {
+                    land_type: BasicLandType::Forest,
+                },
+                OutsideGameSelection::LimitedBasicLand {
+                    land_type: BasicLandType::Island,
+                },
+            ],
+        })
+        .expect("Stage 1 reveals fallback Forest and Island");
+
+    runner
+        .act(GameAction::ChooseOutsideGameCards {
+            selections: vec![OutsideGameSelection::LimitedBasicLand {
+                land_type: BasicLandType::Forest,
+            }],
+        })
+        .expect("Stage 2 delivers fallback Forest");
+
+    let forest_id = runner.state().players[P0.0 as usize]
+        .hand
+        .iter()
+        .copied()
+        .find(|id| runner.state().objects[id].name == "Forest")
+        .expect("fallback Forest must enter P0 hand");
+    let forest_card_id = runner.state().objects[&forest_id].card_id;
+
+    runner
+        .act(GameAction::PlayLand {
+            object_id: forest_id,
+            card_id: forest_card_id,
+        })
+        .expect("P0 plays fallback Forest");
+    assert!(runner.state().battlefield.contains(&forest_id));
+
+    let (_, _, per_object_actions) = ai_support::legal_actions_full(runner.state());
+    let tap_forest = per_object_actions
+        .get(&forest_id)
+        .and_then(|actions| {
+            actions
+                .iter()
+                .find(|action| matches!(action, GameAction::TapLandForMana { .. }))
+        })
+        .cloned()
+        .expect(
+            "fallback Forest synthesized via synthesize_basic_land_mana must offer TapLandForMana",
+        );
+    runner
+        .act(tap_forest)
+        .expect("tapping fallback Forest for green mana");
+    assert!(runner.state().objects[&forest_id].tapped);
+    assert_eq!(
+        runner.state().players[P0.0 as usize]
+            .mana_pool
+            .count_color(ManaType::Green),
+        1,
+        "CR 305.6: fallback Forest must produce exactly 1 {{G}}"
+    );
+
+    // Hostile negative sibling: Commander Draft (SideboardPolicy::Forbidden) with empty
+    // sideboard and no DB/registry does not offer LimitedBasicLand and finishes to Priority.
+    let mut cd_state = GameState::new(FormatConfig::commander_draft(), 2, 42);
+    cd_state.active_player = P0;
+    cd_state.priority_player = P0;
+    cd_state.phase = Phase::PreCombatMain;
+    cd_state.waiting_for = WaitingFor::Priority { player: P0 };
+    cd_state.deck_pools = vec![PlayerDeckPool {
+        player: P0,
+        current_sideboard: Arc::new(vec![]),
+        ..Default::default()
+    }];
+    let cd_spell = inject_sorcery_into_hand_from_oracle(
+        &mut cd_state,
+        P0,
+        "Extrapolate the Impossible",
+        extrapolate_mana_cost(),
+        EXTRAPOLATE_ORACLE,
+    );
+    let mut cd_runner = GameRunner::from_state(cd_state);
+    add_mana_for_extrapolate(&mut cd_runner, P0);
+    assert!(cd_runner.state().card_db.is_none());
+    assert!(cd_runner.state().card_face_registry.is_empty());
+    cd_runner
+        .cast(cd_spell)
+        .commit()
+        .stop_at_optional()
+        .resolve();
+    assert!(
+        matches!(cd_runner.state().waiting_for, WaitingFor::Priority { player } if player == P0),
+        "Commander Draft with empty sideboard must not offer Limited basic lands"
+    );
 }

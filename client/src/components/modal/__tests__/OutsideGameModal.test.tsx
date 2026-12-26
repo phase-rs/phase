@@ -1,10 +1,26 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { WaitingFor } from "../../../adapter/types.ts";
+import { presentCardsRevealed } from "../../../animation/choreography/cardsRevealed.ts";
+import type {
+  CardVfxPresenter,
+  ChoreographyContext,
+  ClassicPresenter,
+} from "../../../animation/presenters/types.ts";
+import { stepLandings } from "../../../animation/stepLandings.ts";
+import type { StepEffect, VfxQuality } from "../../../animation/types.ts";
+import type { EngineCardFace, ParsedItem } from "../../../hooks/useEngineCardData.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
+import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
+import { useUiStore } from "../../../stores/uiStore.ts";
+import {
+  buildGameObject,
+  buildObjectMap,
+} from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState } from "../../../test/factories/gameStateFactory.ts";
+import { GameCardPreview } from "../../card/GameCardPreview.tsx";
 import { CardChoiceModal } from "../CardChoiceModal.tsx";
 
 const dispatchMock = vi.fn();
@@ -12,6 +28,130 @@ const dispatchMock = vi.fn();
 vi.mock("../../../hooks/useGameDispatch.ts", () => ({
   useGameDispatch: () => dispatchMock,
 }));
+
+const mockCardImages = vi.hoisted(() => {
+  const fireIce = ["fire.png", "ice.png"];
+  return new Map<string, string[]>([
+    ["fire // ice", fireIce],
+    ["fire", fireIce],
+    ["ice", ["ice.png"]],
+    ["dark ritual", ["dark-ritual.png"]],
+  ]);
+});
+
+vi.mock("../../../hooks/useCardImage.ts", () => ({
+  useCardBackImage: () => ({ src: "card-back.png", isLoading: false }),
+  useCardImage: (name: string, options?: { faceIndex?: number }) => {
+    const faceIndex = options?.faceIndex ?? 0;
+    const faces = mockCardImages.get(name.toLowerCase());
+    return {
+      src: faces?.[faceIndex] ?? (faceIndex ? null : "card.png"),
+      isLoading: false,
+      isRotated: false,
+      isFlip: false,
+    };
+  },
+}));
+
+const mockEngineFaces = vi.hoisted((): Map<string, EngineCardFace> => {
+  const instant = { supertypes: [], core_types: ["Instant"], subtypes: [] };
+  return new Map([
+    [
+      "fire",
+      {
+        name: "Fire",
+        card_type: instant,
+        oracle_text:
+          "Fire deals 2 damage divided as you choose among one or two targets.",
+        keywords: [],
+        abilities: [],
+        triggers: [],
+        static_abilities: [],
+        replacements: [],
+      },
+    ],
+    [
+      "ice",
+      {
+        name: "Ice",
+        card_type: instant,
+        oracle_text: "Tap target permanent.\nDraw a card.",
+        keywords: [],
+        abilities: [],
+        triggers: [],
+        static_abilities: [],
+        replacements: [],
+      },
+    ],
+    [
+      "dark ritual",
+      {
+        name: "Dark Ritual",
+        card_type: instant,
+        oracle_text: "Add {B}{B}{B}.",
+        keywords: [],
+        abilities: [],
+        triggers: [],
+        static_abilities: [],
+        replacements: [],
+      },
+    ],
+  ]);
+});
+
+const mockParseDetails = vi.hoisted((): Map<string, ParsedItem[]> => {
+  return new Map([
+    [
+      "fire",
+      [
+        {
+          category: "ability",
+          label: "Deal 2 damage divided among targets",
+          source_text:
+            "Fire deals 2 damage divided as you choose among one or two targets.",
+          supported: true,
+        },
+      ],
+    ],
+    [
+      "ice",
+      [
+        {
+          category: "ability",
+          label: "Tap target permanent and draw a card",
+          source_text: "Tap target permanent.\nDraw a card.",
+          supported: true,
+        },
+      ],
+    ],
+    [
+      "dark ritual",
+      [
+        {
+          category: "ability",
+          label: "Add {B}{B}{B}",
+          source_text: "Add {B}{B}{B}.",
+          supported: true,
+        },
+      ],
+    ],
+  ]);
+});
+
+vi.mock("../../../hooks/useEngineCardData.ts", () => ({
+  useEngineCardData: (cardName: string | null) =>
+    cardName ? (mockEngineFaces.get(cardName.toLowerCase()) ?? null) : null,
+  useCardParseDetails: (cardName: string | null) =>
+    cardName ? (mockParseDetails.get(cardName.toLowerCase()) ?? null) : null,
+  useCardRulings: () => [],
+  useLocalizedCardName: (name: string | null) => name,
+}));
+
+const initialPreferences = {
+  vfxQuality: usePreferencesStore.getState().vfxQuality,
+  cardPreviewMode: usePreferencesStore.getState().cardPreviewMode,
+  cardPreviewHoverDelayMs: usePreferencesStore.getState().cardPreviewHoverDelayMs,
+};
 
 function outsideGameChoice(count: number): WaitingFor {
   return {
@@ -85,6 +225,14 @@ describe("OutsideGameModal", () => {
 
   afterEach(() => {
     cleanup();
+    act(() => {
+      useUiStore.getState().dismissPreview();
+      useUiStore.getState().setAltHeld(false);
+    });
+    usePreferencesStore.setState(initialPreferences);
+    useGameStore.setState({ gameState: null, waitingFor: null });
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
   });
 
   it("clears selected copies synchronously when a new outside-game prompt replaces the old one", () => {
@@ -633,6 +781,281 @@ describe("OutsideGameModal", () => {
           { type: "LimitedBasicLand", data: { land_type: "Swamp" } },
         ],
       },
+    });
+  });
+
+  describe("F2: split-card inspection under minimal VFX", () => {
+    function stage2FireIceChoice(): WaitingFor {
+      return {
+        type: "OutsideGameChoice",
+        data: {
+          player: 1,
+          source_id: 1,
+          choices: [
+            {
+              source: {
+                type: "Sideboard",
+                data: {
+                  sideboard_index: 0,
+                  card: {
+                    name: "Fire",
+                    scryfall_oracle_id: "ae92942b-919c-4ea9-b693-52f8c73f00c8",
+                  },
+                },
+              },
+              count: 1,
+              name: "Fire // Ice",
+            },
+            {
+              source: {
+                type: "Sideboard",
+                data: { sideboard_index: 1, card: { name: "Dark Ritual" } },
+              },
+              count: 1,
+              name: "Dark Ritual",
+            },
+          ],
+          count: 1,
+          reveal: false,
+          up_to: false,
+          destination: "Hand",
+          stage: { type: "ChooseRevealedSubset", data: { owner: 0 } },
+        },
+      };
+    }
+
+    it("skips CardsRevealed ripple animation under minimal VFX while full VFX spawns it", () => {
+      const effect: StepEffect = {
+        event: {
+          type: "CardsRevealed",
+          data: {
+            player: 0,
+            card_ids: [],
+            card_names: ["Fire // Ice", "Dark Ritual"],
+          },
+        },
+        duration: 200,
+      };
+      useGameStore.setState({
+        gameMode: "online",
+        gameState: buildGameState({ next_object_id: 100 }),
+        waitingFor: null,
+      });
+
+      const runWithQuality = (vfxQuality: VfxQuality) => {
+        const spawnRippleReveal = vi.fn();
+        const classic = {
+          pileRect: () => null,
+          center: () => ({ x: 0, y: 0 }),
+          playerHudPosition: () => ({ x: 50, y: 50 }),
+          spawnRippleReveal,
+        } as unknown as ClassicPresenter;
+        const cardVfx = {
+          available: false,
+          present: vi.fn(),
+          presentBlow: vi.fn(),
+        } as unknown as CardVfxPresenter;
+        const context: ChoreographyContext & {
+          readonly landings: ReturnType<typeof stepLandings>;
+        } = {
+          stepEffects: [effect],
+          owningStepMs: 200,
+          snapshotSeq: 1,
+          pace: 1,
+          vfxQuality,
+          reduceMotion: false,
+          classic,
+          cardVfx,
+          landings: stepLandings([effect]),
+        };
+        presentCardsRevealed(effect, context);
+        return spawnRippleReveal;
+      };
+
+      const minimalSpy = runWithQuality("minimal");
+      expect(minimalSpy).not.toHaveBeenCalled();
+
+      const fullSpy = runWithQuality("full");
+      expect(fullSpy).toHaveBeenCalledTimes(1);
+      const revealedCards = fullSpy.mock.calls[0]?.[0] as
+        | Array<{ name: string }>
+        | undefined;
+      expect(revealedCards?.map((card) => card.name)).toEqual([
+        "Fire // Ice",
+        "Dark Ritual",
+      ]);
+    });
+
+    it("lets the opponent inspect both halves of Fire // Ice via desktop hover, Ctrl, and Alt ParsedAbilitiesPanel under minimal VFX", () => {
+      vi.stubGlobal("innerWidth", 1440);
+      usePreferencesStore.setState({
+        vfxQuality: "minimal",
+        cardPreviewMode: "follow",
+        cardPreviewHoverDelayMs: 0,
+      });
+      useMultiplayerStore.setState({ activePlayerId: 1 });
+      setWaitingFor(stage2FireIceChoice());
+
+      render(
+        <>
+          <CardChoiceModal />
+          <GameCardPreview />
+        </>,
+      );
+
+      // Both halves are named in the modal before any hover or confirmation.
+      expect(screen.getByText("Fire // Ice")).toBeInTheDocument();
+      const fireIceBtn = screen.getByRole("button", { name: /Fire \/\/ Ice/ });
+
+      // Desktop hover opens CardPreview showing front half, Ctrl switches to Ice.
+      fireEvent.pointerEnter(fireIceBtn, { pointerType: "mouse" });
+      const preview = document.querySelector("[data-card-preview]");
+      expect(preview).not.toBeNull();
+      expect(preview?.querySelector("img")).toHaveAttribute(
+        "alt",
+        "Fire // Ice",
+      );
+      expect(preview?.querySelector("img")).toHaveAttribute("src", "fire.png");
+
+      fireEvent.keyDown(window, { key: "Control" });
+      expect(preview?.querySelector("img")).toHaveAttribute("alt", "Ice");
+      expect(preview?.querySelector("img")).toHaveAttribute("src", "ice.png");
+
+      fireEvent.keyUp(window, { key: "Control" });
+      expect(preview?.querySelector("img")).toHaveAttribute(
+        "alt",
+        "Fire // Ice",
+      );
+
+      // Alt opens ParsedAbilitiesPanel with Fire's verbatim text, Ctrl switches to Ice's.
+      act(() => {
+        useUiStore.getState().setAltHeld(true);
+      });
+      expect(
+        screen.getByText(
+          "Fire deals 2 damage divided as you choose among one or two targets.",
+        ),
+      ).toBeInTheDocument();
+
+      fireEvent.keyDown(window, { key: "Control" });
+      const iceText = screen.getByText(/Tap target permanent\.\s+Draw a card\./);
+      expect(iceText).toBeInTheDocument();
+      expect(iceText.textContent).toBe("Tap target permanent.\nDraw a card.");
+
+      fireEvent.keyUp(window, { key: "Control" });
+      act(() => {
+        useUiStore.getState().setAltHeld(false);
+      });
+      expect(dispatchMock).not.toHaveBeenCalled();
+    });
+
+    it("lets the opponent inspect both halves via touch long-press MobilePreviewOverlay + Flip and confirms original sideboard_index 0", () => {
+      vi.useFakeTimers();
+      vi.stubGlobal("innerWidth", 1180);
+      usePreferencesStore.setState({
+        vfxQuality: "minimal",
+        cardPreviewMode: "follow",
+        cardPreviewHoverDelayMs: 0,
+      });
+      useMultiplayerStore.setState({ activePlayerId: 1 });
+      setWaitingFor(stage2FireIceChoice());
+
+      render(
+        <>
+          <CardChoiceModal />
+          <GameCardPreview />
+        </>,
+      );
+
+      const fireIceBtn = screen.getByRole("button", { name: /Fire \/\/ Ice/ });
+      const touch = {
+        pointerType: "touch",
+        button: 0,
+        isPrimary: true,
+        pointerId: 1,
+        clientX: 10,
+        clientY: 10,
+      };
+
+      fireEvent.pointerEnter(fireIceBtn, { pointerType: "touch" });
+      fireEvent.pointerDown(fireIceBtn, touch);
+      act(() => {
+        vi.advanceTimersByTime(500);
+      });
+      fireEvent.pointerUp(fireIceBtn, touch);
+      fireEvent.click(fireIceBtn);
+
+      expect(useUiStore.getState().previewSticky).toBe(true);
+      const overlay = document.querySelector("[data-card-preview]")!;
+      expect(overlay).not.toBeNull();
+      expect(overlay.querySelector("img")).toHaveAttribute(
+        "alt",
+        "Fire // Ice",
+      );
+      expect(overlay.querySelector("img")).toHaveAttribute("src", "fire.png");
+      expect(dispatchMock).not.toHaveBeenCalled();
+
+      const flipBtn = screen.getByRole("button", { name: /Flip/ });
+      vi.spyOn(overlay, "getBoundingClientRect").mockReturnValue(
+        new DOMRect(0, 0, 1180, 600),
+      );
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      fireEvent.pointerDown(flipBtn, touch);
+      fireEvent.pointerUp(flipBtn, touch);
+      fireEvent.click(flipBtn);
+      expect(overlay.querySelector("img")).toHaveAttribute("alt", "Ice");
+      expect(overlay.querySelector("img")).toHaveAttribute("src", "ice.png");
+      expect(dispatchMock).not.toHaveBeenCalled();
+
+      // Dismiss sticky preview, then select Fire // Ice and confirm original sideboard_index 0.
+      fireEvent.pointerDown(overlay);
+      expect(useUiStore.getState().previewSticky).toBe(false);
+
+      fireEvent.click(fireIceBtn);
+      fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+      expect(dispatchMock).toHaveBeenCalledTimes(1);
+      expect(dispatchMock).toHaveBeenCalledWith({
+        type: "ChooseOutsideGameCards",
+        data: {
+          selections: [{ type: "Sideboard", data: { sideboard_index: 0 } }],
+        },
+      });
+    });
+
+    it("hovers a FaceUpExile candidate by its live ObjectId", () => {
+      vi.stubGlobal("innerWidth", 1440);
+      usePreferencesStore.setState({
+        vfxQuality: "minimal",
+        cardPreviewMode: "follow",
+        cardPreviewHoverDelayMs: 0,
+      });
+      const waitingFor = outsideGameChoiceWithExile();
+      const exiledNeedle = buildGameObject({
+        id: 42,
+        card_id: 42,
+        owner: 0,
+        controller: 0,
+        zone: "Exile",
+        name: "Pithing Needle",
+        card_types: { supertypes: [], core_types: ["Artifact"], subtypes: [] },
+      });
+      useGameStore.setState({
+        gameMode: "online",
+        gameState: buildGameState({
+          objects: buildObjectMap(exiledNeedle),
+          exile: [42],
+          waiting_for: waitingFor,
+          next_object_id: 100,
+        }),
+        waitingFor,
+      });
+
+      render(<CardChoiceModal />);
+      const exileBtn = screen.getByRole("button", { name: /Pithing Needle/ });
+      fireEvent.pointerEnter(exileBtn, { pointerType: "mouse" });
+      expect(useUiStore.getState().inspectedObjectId).toBe(42);
     });
   });
 });

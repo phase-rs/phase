@@ -10,12 +10,12 @@ use crate::game::filter::{
 use crate::game::quantity::resolve_quantity_with_targets;
 use crate::game::zones;
 use crate::types::ability::{
-    AbilityCost, AbilityDefinition, AbilityKind, BasicLandType, Comparator, Effect, EffectError,
-    EffectKind, LibraryShuffleMode, ManaContribution, ManaProduction, OutsideGameSourcePool,
-    ResolvedAbility, SearchSelectionConstraint, SharedQuality, SharedQualityRelation, TargetFilter,
+    BasicLandType, Comparator, Effect, EffectError, EffectKind, LibraryShuffleMode,
+    OutsideGameSourcePool, ResolvedAbility, SearchSelectionConstraint, SharedQuality,
+    SharedQualityRelation, TargetFilter,
 };
 use crate::types::actions::OutsideGameSelection;
-use crate::types::card::CardFace;
+use crate::types::card::{CardFace, LayoutKind};
 use crate::types::card_printing::DeckSection;
 use crate::types::card_type::{CardType, CoreType, Supertype};
 use crate::types::events::GameEvent;
@@ -42,7 +42,8 @@ pub(crate) fn has_limited_basic_land_supply(state: &GameState) -> bool {
 
 /// CR 305.6: Resolve a `CardFace` for one of the five Limited basic lands.
 /// Prefers `state.card_db`, then `state.card_face_registry`, falling back to
-/// the canonical CR 305.6 basic land face with its intrinsic tap mana ability.
+/// the canonical CR 305.6 basic land face with its intrinsic tap mana ability
+/// synthesized by `database::synthesis::synthesize_basic_land_mana`.
 fn limited_basic_land_face(state: &GameState, land_type: BasicLandType) -> CardFace {
     let name = land_type.as_subtype_str();
     if let Some(face) = state
@@ -55,22 +56,7 @@ fn limited_basic_land_face(state: &GameState, land_type: BasicLandType) -> CardF
     if let Some(face) = state.card_face_registry.get(&name.to_lowercase()) {
         return face.clone();
     }
-    let color = land_type.mana_color();
-    let tap_mana = AbilityDefinition::new(
-        AbilityKind::Activated,
-        Effect::Mana {
-            produced: ManaProduction::Fixed {
-                colors: vec![color],
-                contribution: ManaContribution::Base,
-            },
-            restrictions: vec![],
-            grants: vec![],
-            expiry: None,
-            target: None,
-        },
-    )
-    .cost(AbilityCost::Tap);
-    CardFace {
+    let mut face = CardFace {
         name: name.to_string(),
         mana_cost: ManaCost::NoCost,
         card_type: CardType {
@@ -78,10 +64,53 @@ fn limited_basic_land_face(state: &GameState, land_type: BasicLandType) -> CardF
             core_types: vec![CoreType::Land],
             subtypes: vec![name.to_string()],
         },
-        abilities: vec![tap_mana],
-        color_identity: vec![color],
+        color_identity: vec![land_type.mana_color()],
         ..Default::default()
+    };
+    crate::database::synthesis::synthesize_basic_land_mana(&mut face);
+    face
+}
+
+/// CR 701.20a + CR 709.4a + CR 712.1: Full printed identity for an
+/// outside-the-game `CardFace` shown in choice prompts and public reveals
+/// (`"Front // Back"` for split, transform, modal, and meld cards, matching
+/// `private_library::public_pile_identity`; single face name otherwise).
+pub(crate) fn outside_game_face_display_name(state: &GameState, face: &CardFace) -> String {
+    if face.metadata.off_stack_names.len() > 1 {
+        return face.metadata.off_stack_names.join(" // ");
     }
+    if let Some((front, back)) =
+        crate::game::printed_cards::resolve_outside_game_printed_pair(state, face)
+    {
+        if matches!(
+            back.layout_kind,
+            Some(LayoutKind::Split | LayoutKind::Transform | LayoutKind::Modal | LayoutKind::Meld)
+        ) {
+            return format!("{} // {}", front.name, back.name);
+        }
+    }
+    face.metadata
+        .off_stack_face
+        .as_deref()
+        .unwrap_or(face)
+        .name
+        .clone()
+}
+
+/// CR 701.20a + CR 709.4a + CR 712.1: Full printed identity for a live
+/// `GameObject` shown in outside-game choice prompts or direct wish reveals.
+pub(crate) fn outside_game_object_display_name(
+    obj: &crate::game::game_object::GameObject,
+) -> String {
+    if let Some(back) = obj.back_face.as_ref() {
+        if matches!(
+            back.layout_kind,
+            Some(LayoutKind::Split | LayoutKind::Transform | LayoutKind::Modal | LayoutKind::Meld)
+        ) {
+            return format!("{} // {}", obj.name, back.name);
+        }
+    }
+    obj.name.clone()
 }
 
 /// CR 400.11a + CR 406.3 + CR 702.139a + CR 723.4 + CR 100.4b: Single authority
@@ -134,7 +163,7 @@ fn collect_outside_game_candidates(
                                 card: entry.card.clone(),
                             },
                             count: available_count,
-                            name: entry.card.name.clone(),
+                            name: outside_game_face_display_name(state, &entry.card),
                             max_selectable: None,
                             conflict_keys: Vec::new(),
                         })
@@ -183,7 +212,7 @@ fn collect_outside_game_candidates(
                         card: Box::new(face.clone()),
                     },
                     count: 1,
-                    name: face.name.clone(),
+                    name: outside_game_face_display_name(state, face),
                     max_selectable: None,
                     conflict_keys: Vec::new(),
                 });
@@ -815,7 +844,7 @@ fn collect_face_up_exile_candidates(
             Some(OutsideGameChoiceEntry {
                 source: OutsideGameChoiceSource::FaceUpExile { object_id },
                 count: 1,
-                name: object.name.clone(),
+                name: outside_game_object_display_name(object),
                 max_selectable: None,
                 conflict_keys: Vec::new(),
             })
@@ -3056,5 +3085,47 @@ mod tests {
             .is_err(),
             "CR 201.2b: physical Forest + LimitedBasicLand(Forest) must be rejected"
         );
+    }
+
+    #[test]
+    fn limited_basic_land_fallback_uses_synthesize_basic_land_mana() {
+        let state = GameState::new(crate::types::format::FormatConfig::limited(), 2, 42);
+        assert!(
+            state.card_db.is_none(),
+            "reach-guard: fallback path must run with no card_db"
+        );
+        assert!(
+            state.card_face_registry.is_empty(),
+            "reach-guard: fallback path must run with empty card_face_registry"
+        );
+
+        for &land_type in BasicLandType::all() {
+            let fallback = limited_basic_land_face(&state, land_type);
+            let mut expected = CardFace {
+                name: land_type.as_subtype_str().to_string(),
+                mana_cost: ManaCost::NoCost,
+                card_type: CardType {
+                    supertypes: vec![Supertype::Basic],
+                    core_types: vec![CoreType::Land],
+                    subtypes: vec![land_type.as_subtype_str().to_string()],
+                },
+                color_identity: vec![land_type.mana_color()],
+                ..Default::default()
+            };
+            crate::database::synthesis::synthesize_basic_land_mana(&mut expected);
+
+            assert_eq!(
+                fallback.abilities.len(),
+                1,
+                "CR 305.6: {} fallback must have exactly one intrinsic tap mana ability",
+                land_type.as_subtype_str()
+            );
+            assert_eq!(
+                fallback.abilities,
+                expected.abilities,
+                "CR 305.6: {} fallback abilities must match synthesize_basic_land_mana",
+                land_type.as_subtype_str()
+            );
+        }
     }
 }

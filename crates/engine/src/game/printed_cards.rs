@@ -22,7 +22,8 @@ use crate::types::card_type::{CardType, CoreType};
 use crate::types::counter::CounterType;
 use crate::types::format::GameFormat;
 use crate::types::game_state::{
-    GameState, MeldPairRecord, OutsideGameFaces, PendingCastOwner, StackEntryKind,
+    GameState, MeldPairRecord, OutsideGameFaces, OutsideGamePrintedFaces, PendingCastOwner,
+    StackEntryKind,
 };
 use crate::types::identifiers::ObjectId;
 use crate::types::keywords::Keyword;
@@ -1807,10 +1808,56 @@ pub fn populate_back_face_if_dfc(obj: &mut GameObject, db: &CardDatabase, card_f
     }
 }
 
-/// CR 400.11b + CR 709.3 + CR 712.8a: Initialize a newly materialized
-/// outside-game `GameObject` with its complete printed card data (front face
-/// if registered under an alternate DFC face, plus `back_face` with
-/// `layout_kind` and `specialize_faces`). Consults `state.card_db` first,
+/// CR 400.11b + CR 702.102d + CR 709.3 + CR 712.8a: Resolve the canonical
+/// database-face-order `(front, back)` pair for `card_face` against `db`.
+/// Always places face index 0 (left half of a split/Fuse card, front face of
+/// a DFC/MDFC/Adventure/Flip/Omen/Meld/Prepare) in `front` and face index 1
+/// in `back`, regardless of which face `card_face` represents.
+fn canonical_printed_faces<'a>(
+    db: &'a CardDatabase,
+    card_face: &'a CardFace,
+) -> (&'a CardFace, Option<BackFaceData>) {
+    let front = card_face
+        .metadata
+        .off_stack_face
+        .as_deref()
+        .or_else(|| db.canonical_front_face_of(card_face))
+        .unwrap_or(card_face);
+    let front_ref = printed_ref_from_face(front);
+    let back = back_face_for_card_face_with_printed_ref(db, front, front_ref.as_ref());
+    (front, back)
+}
+
+/// CR 400.11b + CR 702.102d + CR 709.3 + CR 709.4a + CR 712.8a: Resolve the
+/// canonical `(front, back)` pair for an outside-the-game `CardFace`,
+/// consulting `state.card_db` first and falling back to
+/// `state.outside_game_back_faces`. Returns `None` for single-faced cards or
+/// faces with no known second face.
+pub(crate) fn resolve_outside_game_printed_pair(
+    state: &GameState,
+    card_face: &CardFace,
+) -> Option<(CardFace, BackFaceData)> {
+    if let Some(db) = state.card_db.as_deref() {
+        let (front, back) = canonical_printed_faces(db, card_face);
+        return back.map(|back| (front.clone(), back));
+    }
+    let lookup = printed_ref_from_face(card_face)
+        .and_then(|r| state.outside_game_back_faces.get(&r))
+        .or_else(|| {
+            card_face
+                .metadata
+                .off_stack_face
+                .as_deref()
+                .and_then(printed_ref_from_face)
+                .and_then(|r| state.outside_game_back_faces.get(&r))
+        });
+    lookup.map(|entry| (entry.front.clone(), entry.back.clone()))
+}
+
+/// CR 400.11b + CR 702.102d + CR 709.3 + CR 712.8a: Initialize a newly
+/// materialized outside-game `GameObject` in canonical database face order
+/// (face index 0 as the live face, face index 1 in `back_face` with
+/// `layout_kind`, plus `specialize_faces`). Consults `state.card_db` first,
 /// falling back to `state.outside_game_back_faces` when `card_db` was not
 /// installed (e.g. `load_and_hydrate_decks` without `install_card_db`).
 pub(crate) fn initialize_printed_card_from_face(
@@ -1818,29 +1865,45 @@ pub(crate) fn initialize_printed_card_from_face(
     obj_id: ObjectId,
     card_face: &CardFace,
 ) {
-    let primary_face = card_face
-        .metadata
-        .off_stack_face
-        .as_deref()
-        .unwrap_or(card_face);
     let card_db = state
         .card_db
         .as_ref()
         .map(|handle| Arc::clone(handle.arc()));
-    let back_faces = Arc::clone(&state.outside_game_back_faces);
+    let printed_faces = Arc::clone(&state.outside_game_back_faces);
     let Some(obj) = state.objects.get_mut(&obj_id) else {
         return;
     };
-    apply_card_face_to_object(obj, primary_face);
     if let Some(db) = card_db.as_deref() {
-        populate_back_face_if_dfc(obj, db, primary_face);
-        populate_specialize_faces(obj, db, primary_face);
-    } else if obj.back_face.is_none() {
-        if let Some(printed_ref) = obj.printed_ref.as_ref() {
-            if let Some(back) = back_faces.get(printed_ref) {
-                obj.back_face = Some(back.clone());
-            }
+        let (front, back) = canonical_printed_faces(db, card_face);
+        apply_card_face_to_object(obj, front);
+        if obj.back_face.is_none() {
+            obj.back_face = back;
         }
+        populate_specialize_faces(obj, db, front);
+        return;
+    }
+    let cached = printed_ref_from_face(card_face)
+        .and_then(|r| printed_faces.get(&r))
+        .or_else(|| {
+            card_face
+                .metadata
+                .off_stack_face
+                .as_deref()
+                .and_then(printed_ref_from_face)
+                .and_then(|r| printed_faces.get(&r))
+        });
+    if let Some(printed) = cached {
+        apply_card_face_to_object(obj, &printed.front);
+        if obj.back_face.is_none() {
+            obj.back_face = Some(printed.back.clone());
+        }
+    } else {
+        let primary_face = card_face
+            .metadata
+            .off_stack_face
+            .as_deref()
+            .unwrap_or(card_face);
+        apply_card_face_to_object(obj, primary_face);
     }
 }
 
@@ -2184,21 +2247,42 @@ fn populate_outside_game_back_faces(state: &mut GameState, db: &CardDatabase) {
     use crate::types::game_state::{BoosterShelf, OutsideGameChoiceSource, WaitingFor};
     use std::collections::BTreeMap;
 
-    let mut discovered: BTreeMap<PrintedCardRef, BackFaceData> = BTreeMap::new();
+    let mut discovered: BTreeMap<PrintedCardRef, OutsideGamePrintedFaces> = BTreeMap::new();
     let mut record = |face: &CardFace| {
-        let primary = face.metadata.off_stack_face.as_deref().unwrap_or(face);
-        let Some(printed_ref) = printed_ref_from_face(primary) else {
+        let face_ref = printed_ref_from_face(face);
+        if let Some(ref r) = face_ref {
+            if state.outside_game_back_faces.contains_key(r) || discovered.contains_key(r) {
+                return;
+            }
+        }
+        let (front, Some(back)) = canonical_printed_faces(db, face) else {
             return;
         };
-        if state.outside_game_back_faces.contains_key(&printed_ref)
-            || discovered.contains_key(&printed_ref)
-        {
+        let front_ref = printed_ref_from_face(front);
+        let needs_face = face_ref.as_ref().is_some_and(|r| {
+            !state.outside_game_back_faces.contains_key(r) && !discovered.contains_key(r)
+        });
+        let needs_front = front_ref.as_ref().is_some_and(|r| {
+            !state.outside_game_back_faces.contains_key(r) && !discovered.contains_key(r)
+        });
+        if !needs_face && !needs_front {
             return;
         }
-        if let Some(back) =
-            back_face_for_card_face_with_printed_ref(db, primary, Some(&printed_ref))
-        {
-            discovered.insert(printed_ref, back);
+        let entry = OutsideGamePrintedFaces {
+            front: front.clone(),
+            back,
+        };
+        if needs_face {
+            if let Some(r) = face_ref {
+                if front_ref.as_ref() != Some(&r) || !needs_front {
+                    discovered.insert(r, entry.clone());
+                }
+            }
+        }
+        if needs_front {
+            if let Some(r) = front_ref {
+                discovered.insert(r, entry);
+            }
         }
     };
 
@@ -7074,5 +7158,215 @@ mod tests {
             .expect("outside_game_back_faces fallback must populate split back_face");
         assert_eq!(back2.name, "Ice");
         assert_eq!(back2.layout_kind, Some(LayoutKind::Split));
+    }
+
+    #[test]
+    fn initialize_printed_card_from_face_orders_split_and_fuse_faces_by_database_order() {
+        let fire_ice_oid = "fire-ice-order-oracle";
+        let breaking_entering_oid = "breaking-entering-order-oracle";
+        let dark_ritual_oid = "dark-ritual-order-oracle";
+
+        let mtgjson = serde_json::json!({
+            "data": {
+                "Fire // Ice": [
+                    {
+                        "name": "Fire // Ice",
+                        "faceName": "Fire",
+                        "side": "a",
+                        "layout": "split",
+                        "colors": ["R"],
+                        "colorIdentity": ["R", "U"],
+                        "manaCost": "{1}{R}",
+                        "manaValue": 2.0,
+                        "type": "Instant",
+                        "types": ["Instant"],
+                        "subtypes": [],
+                        "supertypes": [],
+                        "text": "Fire deals 2 damage divided as you choose among one or two targets.",
+                        "identifiers": { "scryfallOracleId": fire_ice_oid }
+                    },
+                    {
+                        "name": "Fire // Ice",
+                        "faceName": "Ice",
+                        "side": "b",
+                        "layout": "split",
+                        "colors": ["U"],
+                        "colorIdentity": ["R", "U"],
+                        "manaCost": "{1}{U}",
+                        "manaValue": 2.0,
+                        "type": "Instant",
+                        "types": ["Instant"],
+                        "subtypes": [],
+                        "supertypes": [],
+                        "text": "Tap target permanent.\nDraw a card.",
+                        "identifiers": { "scryfallOracleId": fire_ice_oid }
+                    }
+                ],
+                "Breaking // Entering": [
+                    {
+                        "name": "Breaking // Entering",
+                        "faceName": "Breaking",
+                        "side": "a",
+                        "layout": "split",
+                        "colors": ["U", "B"],
+                        "colorIdentity": ["U", "B", "R"],
+                        "manaCost": "{U}{B}",
+                        "manaValue": 2.0,
+                        "type": "Sorcery",
+                        "types": ["Sorcery"],
+                        "subtypes": [],
+                        "supertypes": [],
+                        "text": "Target player mills eight cards.\nFuse (You may cast one or both halves of this card from your hand.)",
+                        "identifiers": { "scryfallOracleId": breaking_entering_oid }
+                    },
+                    {
+                        "name": "Breaking // Entering",
+                        "faceName": "Entering",
+                        "side": "b",
+                        "layout": "split",
+                        "colors": ["B", "R"],
+                        "colorIdentity": ["U", "B", "R"],
+                        "manaCost": "{4}{B}{R}",
+                        "manaValue": 6.0,
+                        "type": "Sorcery",
+                        "types": ["Sorcery"],
+                        "subtypes": [],
+                        "supertypes": [],
+                        "text": "Put a creature card from a graveyard onto the battlefield under your control. It gains haste until end of turn.\nFuse (You may cast one or both halves of this card from your hand.)",
+                        "identifiers": { "scryfallOracleId": breaking_entering_oid }
+                    }
+                ],
+                "Dark Ritual": [
+                    {
+                        "name": "Dark Ritual",
+                        "layout": "normal",
+                        "colors": ["B"],
+                        "colorIdentity": ["B"],
+                        "manaCost": "{B}",
+                        "manaValue": 1.0,
+                        "type": "Instant",
+                        "types": ["Instant"],
+                        "subtypes": [],
+                        "supertypes": [],
+                        "text": "Add {B}{B}{B}.",
+                        "identifiers": { "scryfallOracleId": dark_ritual_oid }
+                    }
+                ]
+            }
+        });
+        let mut tmp = tempfile::NamedTempFile::new().unwrap();
+        std::io::Write::write_all(&mut tmp, mtgjson.to_string().as_bytes()).unwrap();
+        let db = Arc::new(CardDatabase::from_mtgjson(tmp.path()).expect("MTGJSON loads"));
+
+        let ice = db.get_face_by_name("Ice").expect("Ice face").clone();
+        let entering = db
+            .get_face_by_name("Entering")
+            .expect("Entering face")
+            .clone();
+        let dark_ritual = db
+            .get_face_by_name("Dark Ritual")
+            .expect("Dark Ritual face")
+            .clone();
+        let synthetic = CardFace {
+            name: "Unregistered Synthetic".to_string(),
+            card_type: CardType {
+                core_types: vec![CoreType::Sorcery],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        // Path 1: `state.card_db` installed.
+        let mut with_db = GameState::new_two_player(42);
+        install_card_db(&mut with_db, Arc::clone(&db));
+        for (idx, (input_face, expected_live, expected_back)) in [
+            (&ice, "Fire", Some("Ice")),
+            (&entering, "Breaking", Some("Entering")),
+            (&dark_ritual, "Dark Ritual", None),
+            (&synthetic, "Unregistered Synthetic", None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let obj_id = create_object(
+                &mut with_db,
+                CardId((idx + 1) as u64),
+                PlayerId(0),
+                input_face.name.clone(),
+                Zone::Hand,
+            );
+            initialize_printed_card_from_face(&mut with_db, obj_id, input_face);
+            let obj = &with_db.objects[&obj_id];
+            assert_eq!(
+                obj.name, expected_live,
+                "with_db live face for {}",
+                input_face.name
+            );
+            assert_eq!(
+                obj.back_face
+                    .as_ref()
+                    .map(|b| (b.name.as_str(), b.layout_kind)),
+                expected_back.map(|name| (name, Some(LayoutKind::Split))),
+                "with_db back_face for {}",
+                input_face.name
+            );
+        }
+
+        // Path 2: `state.card_db` is None; hydrated via `rehydrate_card_db_metadata`
+        // with right-half sideboard registrations ("Ice", "Entering") + Dark Ritual.
+        let mut without_db = GameState::new_two_player(42);
+        without_db.deck_pools = vec![crate::types::game_state::PlayerDeckPool {
+            player: PlayerId(0),
+            current_sideboard: Arc::new(vec![
+                crate::game::deck_loading::DeckEntry {
+                    card: ice.clone(),
+                    count: 1,
+                },
+                crate::game::deck_loading::DeckEntry {
+                    card: entering.clone(),
+                    count: 1,
+                },
+                crate::game::deck_loading::DeckEntry {
+                    card: dark_ritual.clone(),
+                    count: 1,
+                },
+            ]),
+            ..Default::default()
+        }];
+        rehydrate_card_db_metadata(&mut without_db, &db);
+        assert!(without_db.card_db.is_none());
+
+        for (idx, (input_face, expected_live, expected_back)) in [
+            (&ice, "Fire", Some("Ice")),
+            (&entering, "Breaking", Some("Entering")),
+            (&dark_ritual, "Dark Ritual", None),
+            (&synthetic, "Unregistered Synthetic", None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let obj_id = create_object(
+                &mut without_db,
+                CardId((idx + 10) as u64),
+                PlayerId(0),
+                input_face.name.clone(),
+                Zone::Hand,
+            );
+            initialize_printed_card_from_face(&mut without_db, obj_id, input_face);
+            let obj = &without_db.objects[&obj_id];
+            assert_eq!(
+                obj.name, expected_live,
+                "without_db live face for {}",
+                input_face.name
+            );
+            assert_eq!(
+                obj.back_face
+                    .as_ref()
+                    .map(|b| (b.name.as_str(), b.layout_kind)),
+                expected_back.map(|name| (name, Some(LayoutKind::Split))),
+                "without_db back_face for {}",
+                input_face.name
+            );
+        }
     }
 }

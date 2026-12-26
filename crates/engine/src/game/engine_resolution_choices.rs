@@ -7970,7 +7970,12 @@ pub(super) fn handle_resolution_choice(
                 }
                 let card_names: Vec<String> = chosen_ids
                     .iter()
-                    .filter_map(|id| state.objects.get(id).map(|obj| obj.name.clone()))
+                    .filter_map(|id| {
+                        state
+                            .objects
+                            .get(id)
+                            .map(effects::search_outside_game::outside_game_object_display_name)
+                    })
                     .collect();
                 events.push(GameEvent::CardsRevealed {
                     player: delivery_owner,

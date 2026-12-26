@@ -306,6 +306,27 @@ impl CardDatabase {
         (front.name != face.name).then_some(front)
     }
 
+    /// CR 400.11b + CR 702.102d + CR 709.3 + CR 712.8a: The database-ordered
+    /// front face (face index 0: left half of a split card, front face of a
+    /// DFC/MDFC/Adventure/Flip/Omen/Meld/Prepare) for `face`, regardless of
+    /// which face `face` represents. Returns `None` when no recorded multi-face
+    /// front exists in this database.
+    pub(crate) fn canonical_front_face_of(&self, face: &CardFace) -> Option<&CardFace> {
+        if let Some(front) = face
+            .scryfall_oracle_id
+            .as_deref()
+            .and_then(|oid| self.front_face_key(Some(oid)))
+            .and_then(|key| self.face_index.get(key))
+        {
+            return Some(front);
+        }
+        self.get_by_name(&face.name).and_then(|rules| {
+            crate::database::synthesis::layout_faces(&rules.layout)
+                .into_iter()
+                .next()
+        })
+    }
+
     /// CR 712.8a + CR 202.3d + CR 709.4b: The faces to combine for an
     /// OFF-STACK characteristic of the whole card `header` belongs to,
     /// whichever face `header` is. Off the battlefield and stack a

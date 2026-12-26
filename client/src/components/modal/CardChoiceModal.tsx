@@ -1004,6 +1004,8 @@ function entryMaxCopies(entry: OutsideGameChoiceEntry): number {
 function OutsideGameModal({ data }: { data: OutsideGameChoice["data"] }) {
   const { t } = useTranslation("game");
   const dispatch = useGameDispatch();
+  const objects = useGameStore((s) => s.gameState?.objects);
+  const hoverProps = useInspectHoverProps();
   // Map keyed by `entryKey(entry)` → number of copies the user has selected.
   const [selectedCounts, setSelectedCounts] = useState<Map<string, number>>(
     new Map(),
@@ -1157,24 +1159,56 @@ function OutsideGameModal({ data }: { data: OutsideGameChoice["data"] }) {
                     })
                   : t("outsideGame.fromCubeBoosterPack")
                 : t("outsideGame.fromSideboard");
+          const inspectTarget =
+            entry.source.type === "FaceUpExile"
+              ? entry.source.data.object_id
+              : entry.name;
+          const exileObj =
+            entry.source.type === "FaceUpExile"
+              ? objects?.[entry.source.data.object_id]
+              : undefined;
+          const cardOracleId =
+            entry.source.type === "FaceUpExile"
+              ? undefined
+              : (entry.source.data.card.scryfall_oracle_id ?? undefined);
           return (
             <button
               key={key}
               type="button"
               disabled={isDisabled}
-              className={`flex items-center justify-between rounded-md border px-3 py-2 text-left text-sm transition disabled:cursor-not-allowed disabled:opacity-40 ${
+              className={`flex items-center justify-between gap-3 rounded-md border px-3 py-2 text-left text-sm transition disabled:cursor-not-allowed disabled:opacity-40 ${
                 isSelected
                   ? "border-emerald-400 bg-emerald-500/20 text-white"
                   : "border-white/15 bg-black/30 text-zinc-100 hover:bg-white/10"
               }`}
               onClick={() => toggleSelect(key)}
+              {...hoverProps(inspectTarget, key)}
             >
-              <span className="flex flex-col">
-                <span>{entry.name}</span>
-                <span className="text-[10px] uppercase tracking-wide text-zinc-400">
-                  {sourceLabel}
+              <div className="flex items-center gap-3">
+                <div aria-hidden="true" className="shrink-0">
+                  {exileObj ? (
+                    <CardImage
+                      {...objectImageProps(exileObj)}
+                      size="small"
+                      className="h-14 w-10 shrink-0 rounded"
+                    />
+                  ) : (
+                    <CardImage
+                      cardName={entry.name}
+                      oracleId={cardOracleId}
+                      faceIndex={0}
+                      size="small"
+                      className="h-14 w-10 shrink-0 rounded"
+                    />
+                  )}
+                </div>
+                <span className="flex flex-col">
+                  <span>{entry.name}</span>
+                  <span className="text-[10px] uppercase tracking-wide text-zinc-400">
+                    {sourceLabel}
+                  </span>
                 </span>
-              </span>
+              </div>
               <span className="text-xs text-zinc-400">
                 {isSelected ? `${selectedCount}/` : ""}x{entry.count}
               </span>
