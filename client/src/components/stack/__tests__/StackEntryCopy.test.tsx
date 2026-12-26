@@ -518,7 +518,7 @@ describe("a copy's card on the stack", () => {
   });
 
   it("simply appears on a stack too deep for entrances", async () => {
-    const copy = show({ pacingMultiplier: 0 });
+    const copy = show({ copyFlights: false });
     expect(copy).not.toHaveAttribute("data-copy-peel");
     await someFrames();
     expect(animate).not.toHaveBeenCalled();

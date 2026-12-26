@@ -92,6 +92,8 @@ interface StackEntryProps {
    * plumbed pressure keep the prior behavior.
    */
   pacingMultiplier?: number;
+  /** Whether a new copy may fly in: the pile's decision, from the true stack depth. */
+  copyFlights?: boolean;
   /**
    * Engine-authored coalesce count (from `stack_display_groups`). When > 1,
    * renders a ×N badge on the representative card. Defaults to 1 so callers
@@ -170,7 +172,7 @@ function useTargetsIllegalSlotCue(objectIds: readonly ObjectId[]): string | null
   return key;
 }
 
-export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds, failedMemberIds = NO_MEMBERS, heldState, heldStackEmpty = false, index, isTop, isPending, calloutOpen = false, calloutSide = "left", cardSize, style, onHoverChange, onHoverRestCancel, onFocusChange, pacingMultiplier = 1, groupCount = 1, joinsGroup = false, details, onTap, onDismissCallout, onAskCallout, onClaimCallout, toggleRoom = false, coveredToggles = [] }: StackEntryProps) {
+export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds, failedMemberIds = NO_MEMBERS, heldState, heldStackEmpty = false, index, isTop, isPending, calloutOpen = false, calloutSide = "left", cardSize, style, onHoverChange, onHoverRestCancel, onFocusChange, pacingMultiplier = 1, copyFlights = true, groupCount = 1, joinsGroup = false, details, onTap, onDismissCallout, onAskCallout, onClaimCallout, toggleRoom = false, coveredToggles = [] }: StackEntryProps) {
   const { t } = useTranslation(["game", "common"]);
   const held = heldState !== undefined;
   const isMobile = useIsMobile();
@@ -449,8 +451,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   const [wasSpellCopy, setWasSpellCopy] = useState(markedAsCopy);
   if (details && markedAsCopy !== wasSpellCopy) setWasSpellCopy(markedAsCopy);
   const isSpellCopy = details ? markedAsCopy : wasSpellCopy;
-  // A deep stack plays no entrances.
-  const peelsIn = useCopyPeel(entry.id, cardRef, instantArrival || pacingMultiplier === 0 ? 0 : animationSpeed);
+  const copyArrival = useCopyPeel(entry.id, cardRef, instantArrival ? 0 : animationSpeed, copyFlights);
   const targetsIllegal = reduced === true ? null : targetsIllegalCue;
   const groupedTargetsIllegal = targetsIllegal !== null && (!held || groupCount > 1);
   const singleTargetsIllegal = targetsIllegal !== null && !groupedTargetsIllegal;
@@ -984,7 +985,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   return (
     <motion.div
       layout
-      initial={flightHidden || instantArrival || peelsIn ? false : { opacity: 0, x: 30, scale: 0.9 }}
+      initial={flightHidden || instantArrival || copyArrival ? false : { opacity: 0, x: 30, scale: 0.9 }}
       animate={{ opacity: 1, x: 0, scale: 1 }}
       exit={joinsGroup || flightHidden || instantArrival ? { opacity: 0, transition: { duration: 0 } } : { opacity: 0, x: 30, scale: 0.9 }}
       transition={

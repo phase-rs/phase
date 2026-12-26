@@ -129,16 +129,15 @@ function newCopy(entryId: ObjectId): SpellCopied | null {
 
 /**
  * A copy of a spell lifts out of the original and settles into its own place, so
- * it can be told apart from a spell that was cast. Returns whether this
- * entry flies in that way, so that it takes no other arrival motion. A `speed` of
- * 0, a cancelled presentation or an undo shows it in its place at once, also
- * while it waits.
+ * it can be told apart from a spell that was cast. Returns whether the copy's
+ * arrival replaces the usual entrance. When flights are disabled, a fresh copy
+ * appears in place. Disabling flights, speed 0 or cancellation also ends a peel.
  */
-export function useCopyPeel(entryId: ObjectId, ref: RefObject<HTMLElement | null>, speed: number): boolean {
+export function useCopyPeel(entryId: ObjectId, ref: RefObject<HTMLElement | null>, speed: number, allowFlight = true): boolean {
   // Decided once, at the entry's first drawing: a later change of speed neither starts nor repeats a flight.
   const [first] = useState(() => {
     const copy = newCopy(entryId);
-    return copy ? { copy, speed } : null;
+    return copy ? { copy, speed: allowFlight ? speed : 0, allowFlight } : null;
   });
   const flight = first && first.speed > 0 ? first : null;
   // A copy first drawn without its flight will not fly when motion comes on later: its
@@ -150,8 +149,8 @@ export function useCopyPeel(entryId: ObjectId, ref: RefObject<HTMLElement | null
   const stop = useRef(() => {});
   const mounted = useRef(false);
   useLayoutEffect(() => {
-    if (!(speed > 0)) stop.current();
-  }, [speed]);
+    if (!allowFlight || !(speed > 0)) stop.current();
+  }, [allowFlight, speed]);
   useLayoutEffect(() => {
     const card = ref.current;
     if (!flight || !card?.animate) return;
@@ -215,7 +214,7 @@ export function useCopyPeel(entryId: ObjectId, ref: RefObject<HTMLElement | null
     frame = requestAnimationFrame(settle);
     return unmount;
   }, [flight, ref]);
-  return flight !== null;
+  return flight !== null || first?.allowFlight === false;
 }
 
 /** Calls `cancel` when the presentation is skipped or abandoned, the game is undone, rewound or replaced, or reduced motion is turned on. */

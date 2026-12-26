@@ -252,20 +252,22 @@ const landPeel = async (call: PeelCall) => {
  * its copies arrive together in one update, grouped as the engine sends them.
  */
 async function replicatedTrainOfThought(copies: number) {
-  const copyIds = Array.from({ length: copies }, (_, index) => TRAIN_COPY + index);
-  const train = trainEntry(TRAIN, 2);
-  await receive(gameState([train], [trainObject(TRAIN)]));
+  await receive(gameState([trainEntry(TRAIN, 2)], [trainObject(TRAIN)]));
   render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
   expect(cardAt(TRAIN)).toBeInTheDocument();
+  return receiveTrainCopies(copies);
+}
 
+async function receiveTrainCopies(copies: number, alreadyOnStack = 0) {
+  const copyIds = Array.from({ length: copies }, (_, index) => TRAIN_COPY + index);
   await receive(
     gameState(
-      [train, ...copyIds.map((id) => trainEntry(id))],
+      [trainEntry(TRAIN, 2), ...copyIds.map((id) => trainEntry(id))],
       [trainObject(TRAIN), ...copyIds.map((id) => trainObject(id, { is_token: true }))],
       {},
       [group(TRAIN, TRAIN), group(TRAIN_COPY, ...copyIds)],
     ),
-    copyIds.map((id) => copied(id, TRAIN_CARD, TRAIN)),
+    copyIds.slice(alreadyOnStack).map((id) => copied(id, TRAIN_CARD, TRAIN)),
   );
   return copyIds;
 }
@@ -704,6 +706,39 @@ describe("a click while a copy flies", () => {
 });
 
 describe("a copy arriving with the animations off", () => {
+  it("shows a fresh stack of 100 entries as two visible rows without a peel", async () => {
+    await receive(gameState([trainEntry(TRAIN, 2)], [trainObject(TRAIN)]));
+    render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+    await receiveTrainCopies(99);
+    const expectVisibleGroup = () => {
+      expect(screen.getAllByTestId("stack-copy-badge")).toHaveLength(1);
+      expect(within(cardAt(TRAIN_COPY)).getByTestId("stack-copy-badge")).toBeInTheDocument();
+      expect(within(cardAt(TRAIN_COPY)).getByText("×99")).toBeInTheDocument();
+      // The row, not the badge: the panel around it is still fading in.
+      expect(cardAt(TRAIN_COPY)).toHaveStyle({ opacity: "1" });
+      expect(document.querySelector("[data-copy-peel]")).toBeNull();
+      expect(peelFlights).toHaveLength(0);
+    };
+    expectVisibleGroup();
+    await act(someFrames);
+    expectVisibleGroup();
+  });
+
+  it("lands an active peel at once when the stack reaches 100 entries", async () => {
+    const [copy] = await replicatedTrainOfThought(2);
+    await waitFor(() => expect(peelFlights).toHaveLength(1));
+    expect(cardAt(copy)).toHaveAttribute("data-copy-peel", "flying");
+
+    await receiveTrainCopies(99, 2);
+
+    expect(peelFlights[0].animation.cancel).toHaveBeenCalled();
+    expect(document.querySelector("[data-copy-peel]")).toBeNull();
+    expect(within(cardAt(copy)).getByText("×99")).toBeInTheDocument();
+    expect(cardAt(copy)).toHaveStyle({ opacity: "1" });
+    await act(someFrames);
+    expect(peelFlights).toHaveLength(1);
+  });
+
   it("stays in its group when motion comes on just after", async () => {
     usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
     await secondCopyOnTheStack();
@@ -720,6 +755,53 @@ describe("a copy arriving with the animations off", () => {
     expect(cardAt(COPY)).toHaveAttribute("data-grouped-ids", `${COPY} ${SECOND_COPY}`);
     expect(within(cardAt(COPY)).getByText("×2")).toBeInTheDocument();
     expect(peelFlights).toHaveLength(0);
+  });
+});
+
+describe("Twinning Staff copies joining Train of Thought's existing copies", () => {
+  it.each([
+    { below: 1, above: 1 },
+    { below: 1, above: 2 },
+    { below: 2, above: 1 },
+  ])("keeps $below settled below and $above new above the flying copy in stack order", async ({ below, above }) => {
+    const [first] = await replicatedTrainOfThought(below);
+    await waitFor(() => expect(peelFlights).toHaveLength(1));
+    await landPeel(peelFlights[0]);
+    const total = below + 1 + above;
+    const copyIds = await receiveTrainCopies(total, below);
+    const flying = copyIds[below];
+    const top = copyIds[below + 1];
+    const liveRows = () => [...document.querySelectorAll("[data-stack-entry]:not([data-stack-departing])")];
+    const expectSplitRows = () => {
+      expect(liveRows()).toEqual([TRAIN, first, flying, top].map(cardAt));
+      expect(screen.getAllByTestId("stack-next-badge")).toEqual([within(cardAt(top)).getByTestId("stack-next-badge")]);
+      for (const ids of [copyIds.slice(0, below), copyIds.slice(below + 1)]) {
+        const row = cardAt(ids[0]);
+        if (ids.length > 1) {
+          expect(row).toHaveAttribute("data-grouped-ids", ids.join(" "));
+          expect(within(row).getByTestId("stack-group-count")).toHaveTextContent("×2");
+        } else {
+          expect(row).not.toHaveAttribute("data-grouped-ids");
+          expect(within(row).queryByTestId("stack-group-count")).not.toBeInTheDocument();
+        }
+      }
+    };
+
+    expect(cardAt(flying)).toHaveAttribute("data-copy-peel", "waiting");
+    expectSplitRows();
+    await waitFor(() => expect(peelFlights).toHaveLength(2));
+    expect(peelFlights[1].target).toBe(cardAt(flying));
+    expect(cardAt(flying)).toHaveAttribute("data-copy-peel", "flying");
+    expectSplitRows();
+    act(() => cardAt(top).focus());
+    expect(cardAt(top)).toHaveFocus();
+
+    await landPeel(peelFlights[1]);
+    await waitFor(() => expect(screen.getAllByTestId("stack-next-badge")).toEqual([within(cardAt(first)).getByTestId("stack-next-badge")]));
+    expect(liveRows()).toEqual([TRAIN, first].map(cardAt));
+    expect(cardAt(first)).toHaveAttribute("data-grouped-ids", copyIds.join(" "));
+    expect(within(cardAt(first)).getByTestId("stack-group-count")).toHaveTextContent(`×${total}`);
+    expect(cardAt(first)).toHaveFocus();
   });
 });
 

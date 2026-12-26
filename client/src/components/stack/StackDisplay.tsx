@@ -552,52 +552,33 @@ export function StackDisplay({
     for (const group of groups) {
       const legalMemberIds = group.member_ids.filter((id) => choiceObjectIds.has(id));
       const split = shouldSplitStackGroup(group, legalMemberIds, stackEntryDetails, showOwnerPrintings);
-      // An arriving copy that joins a group already here has a row of its own to fly into until it lands.
-      const apart = split || !copyFlights
-        ? []
-        : group.member_ids.filter((id) => id !== group.representative && arrivingCopies.has(id));
-      // Copies that arrive together: the representative flies alone, the rest stands beside it in
-      // a row of its own from the start and joins the representative's when that has landed.
-      const arrivesAlone = !split && copyFlights && group.member_ids.length > 1
-        && arrivingCopies.has(group.representative);
-      const rest = group.member_ids.filter((id) => id !== group.representative && !apart.includes(id));
-      const restEntry = arrivesAlone && rest.length > 0 ? entryById.get(rest[0]) : undefined;
-      for (const memberId of group.member_ids) {
-        const row = split || apart.includes(memberId) || memberId === group.representative
-          ? memberId
-          : restEntry ? restEntry.id : group.representative;
-        stackEntryRepresentatives.set(memberId, row);
-      }
-      const representative = entryById.get(group.representative);
-      if (!representative) continue;
-      if (split) {
-        for (const memberId of group.member_ids) {
-          const entry = entryById.get(memberId);
-          if (entry) groupedStack.push({ entry, groupCount: 1 });
+      if (!entryById.has(group.representative)) continue;
+      // The engine lists consecutive members bottom first. Break the run at each solo row.
+      const rows: ObjectId[][] = [];
+      let run: ObjectId[] | undefined;
+      for (const id of group.member_ids) {
+        if (split || (copyFlights && arrivingCopies.has(id))) {
+          rows.push([id]);
+          run = undefined;
+        } else {
+          if (!run) {
+            run = [];
+            rows.push(run);
+          }
+          run.push(id);
         }
-      } else if (arrivesAlone && restEntry) {
-        groupedStack.push({ entry: representative, groupCount: 1 });
-        groupedStack.push({
-          entry: restEntry,
-          choiceObjectId: legalMemberIds.find((id) => rest.includes(id)),
-          groupedObjectIds: rest,
-          groupCount: rest.length,
-          joinsGroup: true,
-        });
-      } else {
-        const groupedIds = group.member_ids.filter((id) => !apart.includes(id));
-        groupedStack.push({
-          entry: representative,
-          choiceObjectId: legalMemberIds.find((id) => groupedIds.includes(id)),
-          groupedObjectIds: groupedIds,
-          groupCount: groupedIds.length,
-        });
       }
-      if (!split) {
-        for (const memberId of apart) {
-          const entry = entryById.get(memberId);
-          if (entry) groupedStack.push({ entry, groupCount: 1, joinsGroup: true });
-        }
+      for (const ids of rows) {
+        const entry = entryById.get(ids[0]);
+        if (!entry) continue;
+        for (const id of ids) stackEntryRepresentatives.set(id, entry.id);
+        groupedStack.push({
+          entry,
+          choiceObjectId: ids.find((id) => choiceObjectIds.has(id)),
+          groupedObjectIds: ids.length > 1 ? ids : undefined,
+          groupCount: ids.length,
+          joinsGroup: !split && entry.id !== group.representative,
+        });
       }
     }
   } else {
@@ -1249,6 +1230,7 @@ export function StackDisplay({
                             coveredToggles={[]}
                             toggleRoom={toggleRoom}
                             pacingMultiplier={pacing}
+                            copyFlights={copyFlights}
                             groupCount={groupCount}
                             joinsGroup={item.joinsGroup}
                             details={details}
@@ -1298,6 +1280,7 @@ export function StackDisplay({
                         coveredToggles={entryLayouts[drawnIndex].coveredToggles}
                         toggleRoom={toggleRoom}
                         pacingMultiplier={pacing}
+                        copyFlights={copyFlights}
                         groupCount={groupCount}
                         joinsGroup={item.joinsGroup}
                         details={details}
