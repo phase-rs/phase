@@ -1155,9 +1155,9 @@ with:
 
 Generator run output:
   test zz_ashling_humility_fixture_gen::generate_v145_ashling_humility_fixture ... AHFIX ashling=ObjectId(1) disenchant=ObjectId(3)
-  AHFIX wrote /home/lgray/vibe-coding/item4-run/plan12669r2-v145-out/ashling_humility_two_resolutions_two_player.json bytes=68673 turn=2 phase=PreCombatMain holder=ObjectId(1) humility=ObjectId(2) counts=[((ObjectId(1), 0), 2)] life=20/20
+  AHFIX wrote <out>/ashling_humility_two_resolutions_two_player.json bytes=68673 turn=2 phase=PreCombatMain holder=ObjectId(1) humility=ObjectId(2) counts=[((ObjectId(1), 0), 2)] life=20/20
   test zz_ashling_humility_fixture_gen::generate_v145_quicksilver_ashling_humility_fixture ... AHFIX elemental=ObjectId(1) ashling=ObjectId(2) gained=1 disenchant=ObjectId(4)
-  AHFIX wrote /home/lgray/vibe-coding/item4-run/plan12669r2-v145-out/quicksilver_ashling_humility_two_resolutions_two_player.json bytes=83767 turn=2 phase=PreCombatMain holder=ObjectId(1) humility=ObjectId(3) counts=[((ObjectId(1), 1), 2), ((ObjectId(1), 0), 1)] life=20/20
+  AHFIX wrote <out>/quicksilver_ashling_humility_two_resolutions_two_player.json bytes=83767 turn=2 phase=PreCombatMain holder=ObjectId(1) humility=ObjectId(3) counts=[((ObjectId(1), 1), 2), ((ObjectId(1), 0), 1)] life=20/20
   test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 198 filtered out; finished in 0.77s
 
 Generator source:
