@@ -261,11 +261,21 @@ fn replacement_choice_holds_payment(
 /// produced still occurred, so its staged triggers are published before the
 /// departure's own trigger settlement (CR 800.4d retires the departed
 /// controllers' contexts).
+///
+/// The caster may still be in the game: the spell's card left with its owner.
+/// Whichever step of the announcement was open then ends, and the caster is
+/// back at priority. CR 800.4a passes priority on only from a player who left,
+/// and nobody else was given it meanwhile (CR 117.3c). `announcer` is that seat,
+/// read before the departure; `None` for a spell cast while another resolves
+/// (CR 608.2g), which the caller settles. Returns whether a caster who stays
+/// was put back at priority.
 fn abandon_pending_casts(
     state: &mut GameState,
     departing_player: PlayerId,
     spell_ids: &[crate::types::identifiers::ObjectId],
-) {
+    announcer: Option<PlayerId>,
+) -> bool {
+    let mut caster_returned = false;
     // The mode chooser latched by the abandoned announcement. Several owners
     // can name the one announcement, so the history is written once, after the
     // loop.
@@ -286,7 +296,10 @@ fn abandon_pending_casts(
         // waiting on a replacement choice goes with the cast. What it would use
         // may survive a caster who left, and both may survive the owner of the
         // spell's card.
-        if replacement_choice_holds_payment(state, owner, pending) {
+        let cancels_payment = replacement_choice_holds_payment(state, owner, pending);
+        caster_returned |= players::is_alive(state, pending.ability.controller)
+            && (cancels_payment || state.prompt_is_announcement_step(owner));
+        if cancels_payment {
             state.pending_replacement = None;
             state.pending_single_discard = None;
             state.replacement_may_cost_paused = false;
@@ -308,6 +321,18 @@ fn abandon_pending_casts(
     if let Some(chooser) = dilemma_chooser {
         super::ability_utils::record_face_dilemma_history(state, chooser);
     }
+    // CR 800.4a: nor can a card that left be announced any more.
+    caster_returned |= state
+        .waiting_for
+        .unannounced_play()
+        .is_some_and(|(player, card)| {
+            players::is_alive(state, player) && !state.objects.contains_key(&card)
+        });
+    if caster_returned {
+        let player = announcer.unwrap_or_else(|| super::engine::living_priority_seat(state));
+        state.set_waiting_for(WaitingFor::Priority { player });
+    }
+    caster_returned
 }
 
 /// Preserve the completed prefix of a replacement-paused resolution sacrifice
@@ -673,7 +698,8 @@ pub enum DepartureResume {
     /// changed) and the remaining choices were walked without a prompt (CR 608.2d).
     ResolutionTail,
     /// CR 117.5 + CR 704.3 + CR 603.3b: the departure completed (or reversed)
-    /// a cast/activation announcement, so the wait is a `Priority` whose
+    /// a cast/activation announcement, or took the announced spell out of the
+    /// game (CR 800.4a), so the wait is a `Priority` whose
     /// boundary is unperformed: the state-based actions, then the triggered
     /// abilities. `events_from` is the first event no collector has claimed: the
     /// departure collected everything before it once (CR 603.10a, CR 603.2c).
@@ -912,6 +938,13 @@ pub(crate) fn eliminate_players(
     // `remove_stack_objects_controlled_by_leaving_players` to re-install around
     // that player's own sweep.
     let mut leave_nodes: Vec<(PlayerId, RulesExecutionNodeRef)> = Vec::new();
+    // CR 117.3c + CR 608.2g: who has priority again if this departure ends the
+    // play under way, and, for a cast a resolving effect offered, what settles
+    // the offer. Read while the spell's card, whose permission tells the two
+    // apart, is still in the game.
+    let announcer = super::casting::interrupted_play_recipient(state);
+    let mut offered_cast = super::casting::resolution_cast_under_way(state);
+    let mut abandoned_announcement = DepartureResume::Settled;
     // Departure order: each listed living player in seat order, then the
     // teammates it folds in.
     let mut leaving: Vec<(PlayerId, BTreeSet<LossReason>)> = Vec::new();
@@ -1146,7 +1179,20 @@ pub(crate) fn eliminate_players(
             // Both run AFTER the first two steps — the owned-object exiles inside
             // `do_eliminate` and the control-effect end directly above — which is
             // why this cannot live in `do_eliminate`.
-            remove_stack_objects_controlled_by_leaving_players(state, &leave_nodes, events);
+            let caster_returned = remove_stack_objects_controlled_by_leaving_players(
+                state,
+                &leave_nodes,
+                announcer,
+                events,
+            );
+            offered_cast = offered_cast.filter(|_| caster_returned);
+            if caster_returned && announcer.is_some() {
+                // CR 117.5 + CR 704.3: a player receives priority again, so state-based
+                // actions and waiting triggers are owed first.
+                abandoned_announcement = DepartureResume::AnnouncementTail {
+                    events_from: events.len(),
+                };
+            }
             retire_suppressors_of_controlled_sources_that_left(state, &leaving_set);
         }
         // CR 800.1 + CR 104.1: the departure ended a two-player game. No control
@@ -1938,6 +1984,39 @@ pub(crate) fn eliminate_players(
             }
         }
 
+        // CR 800.4a + CR 608.2g: a card a resolving effect offered to a player who is
+        // still in the game left with its owner before it was cast. The offer is settled
+        // as one that was not taken up: the player may still cast what else is offered,
+        // and then the resolution goes on.
+        if let Some((caster, card, cleanup)) = offered_cast {
+            let offer_event_start = events.len();
+            match super::engine_resolution_choices::abort_resolution_cast(
+                state, caster, card, cleanup, events,
+            ) {
+                Ok(waiting_for) => {
+                    state.set_waiting_for(waiting_for);
+                    if matches!(state.waiting_for, WaitingFor::Priority { .. }) {
+                        resume = DepartureResume::ResolutionTail;
+                    }
+                }
+                Err(error) => {
+                    tracing::error!(%error, "an offered cast was not settled after its card left");
+                    debug_assert!(
+                        false,
+                        "an offered cast was not settled after its card left: {error}"
+                    );
+                }
+            }
+            if departure_triggers == DepartureTriggers::CollectedByDeparture {
+                super::triggers::collect_unclaimed_triggers_into_deferred(
+                    state,
+                    events,
+                    offer_event_start,
+                    None,
+                );
+            }
+        }
+
         if let Some(waiting_pid) = state.waiting_for.acting_player() {
             let preserve_copy = copy_recovery_unproved
                 && matches!(state.waiting_for, WaitingFor::CopyRetarget { .. });
@@ -2214,7 +2293,7 @@ pub(crate) fn eliminate_players(
         if departure_triggers == DepartureTriggers::CollectedByDeparture {
             resume = resume.merge(announcement_resume);
             if matches!(state.waiting_for, WaitingFor::Priority { .. }) {
-                resume = resume.merge(retired_turn_up);
+                resume = resume.merge(retired_turn_up).merge(abandoned_announcement);
             }
         }
 
@@ -3907,11 +3986,15 @@ fn abandon_pending_zone_change_member_for_player_left(
 /// out of `do_eliminate` does not re-attribute the removals to whatever rules
 /// work happens to be live. Iterated in elimination order over `leave_nodes`
 /// (never over the `HashSet`) so the journal is replay-deterministic.
+///
+/// `announcer` and the result are those of [`abandon_pending_casts`].
 fn remove_stack_objects_controlled_by_leaving_players(
     state: &mut GameState,
     leave_nodes: &[(PlayerId, RulesExecutionNodeRef)],
+    announcer: Option<PlayerId>,
     events: &mut Vec<GameEvent>,
-) {
+) -> bool {
+    let mut caster_returned = false;
     for (player, leave_node) in leave_nodes.iter().copied() {
         let enclosing_node = state.active_rules_execution_node.replace(leave_node);
 
@@ -3939,7 +4022,7 @@ fn remove_stack_objects_controlled_by_leaving_players(
                 abandoned_spell_ids.push(removed.entry.id);
             }
         }
-        abandon_pending_casts(state, player, &abandoned_spell_ids);
+        caster_returned |= abandon_pending_casts(state, player, &abandoned_spell_ids, announcer);
 
         // CR 800.4a fourth step: a CARD-represented stack object is EXILED, not
         // merely un-stacked. A leaver-OWNED spell already left in step 1 (which
@@ -4002,6 +4085,7 @@ fn remove_stack_objects_controlled_by_leaving_players(
         // terminal priority.
         state.pending_trigger_construction_priority_recipient = None;
     }
+    caster_returned
 }
 
 /// Perform the actual elimination of a single player (CR 800.4).

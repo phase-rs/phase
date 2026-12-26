@@ -698,62 +698,52 @@ mod tests {
         assert_eq!(commander_eligible_for_zone_return(&state), None);
     }
 
-    /// CR 903.9a + CR 800.4a at the SBA pause the predicate feeds: a seat eliminated while its
-    /// commander sits in exile is not asked to choose. Both halves run through
-    /// `check_state_based_actions`, the production entry, on the same board shape and the same
-    /// commander.
+    /// CR 903.9a + CR 800.4a at the SBA pause the predicate feeds: a player who left the game is
+    /// not asked about a commander of theirs in exile. A departure takes the commander along, but
+    /// a game saved before it did still lists it in exile, so it is put there as such a save holds
+    /// it. Both halves run through `check_state_based_actions`, the production entry, on the same
+    /// board and differ only in whether its owner is still in the game.
     #[test]
     fn a_departed_seat_is_not_parked_on_a_commander_zone_choice() {
         use crate::game::sba::check_state_based_actions;
         use crate::types::game_state::WaitingFor;
 
-        let build = || {
+        for departed in [false, true] {
             let mut state = setup_commander_game();
+            let mut events = Vec::new();
+            if departed {
+                crate::game::elimination::eliminate_player(
+                    &mut state,
+                    PlayerId(1),
+                    crate::types::events::LossReason::Conceded,
+                    &mut events,
+                );
+                assert!(
+                    state.players.iter().filter(|p| !p.is_eliminated).count() >= 2,
+                    "reach-guard: the game must continue past the departure, or the SBA loop ends \
+                     before it reaches the CR 903.9a check"
+                );
+            }
             let cmd_id =
                 create_commander_in_command_zone(&mut state, PlayerId(1), "Kaalia", vec![]);
-            let mut events = Vec::new();
             crate::game::zones::move_to_zone(&mut state, cmd_id, Zone::Exile, &mut events);
-            (state, cmd_id, events)
-        };
+            assert!(state.exile.contains(&cmd_id), "reach-guard");
 
-        let (mut alive, cmd_id, mut events) = build();
-        check_state_based_actions(&mut alive, &mut events);
-        assert!(
-            matches!(
-                alive.waiting_for,
+            check_state_based_actions(&mut state, &mut events);
+            let asked = matches!(
+                state.waiting_for,
                 WaitingFor::CommanderZoneChoice {
                     player: PlayerId(1),
                     commander_id,
                     current_zone: Zone::Exile,
                 } if commander_id == cmd_id
-            ),
-            "control: with its owner in the game this board DOES park the choice; got {:?}",
-            alive.waiting_for
-        );
-
-        let (mut departed, cmd_id, mut events) = build();
-        crate::game::elimination::eliminate_player(
-            &mut departed,
-            PlayerId(1),
-            crate::types::events::LossReason::Conceded,
-            &mut events,
-        );
-        assert!(
-            !departed.objects.contains_key(&cmd_id),
-            "CR 800.4a: the commander left the game with its owner"
-        );
-        assert!(
-            departed.players.iter().filter(|p| !p.is_eliminated).count() >= 2,
-            "reach-guard: the game must continue past the departure, or the SBA loop ends \
-             before it reaches the CR 903.9a check"
-        );
-
-        check_state_based_actions(&mut departed, &mut events);
-        assert!(
-            !matches!(departed.waiting_for, WaitingFor::CommanderZoneChoice { .. }),
-            "CR 800.4a: the departed owner receives no priority and makes no choice; got {:?}",
-            departed.waiting_for
-        );
+            );
+            assert_eq!(
+                asked, !departed,
+                "only an owner in the game makes the choice; got {:?}",
+                state.waiting_for
+            );
+        }
     }
 
     #[test]

@@ -17635,8 +17635,9 @@ impl GameState {
 
     /// Retires `owner`'s [`PendingCast`] — and the prompt it parked behind —
     /// without finalizing or cancelling it, because `departing_player` left
-    /// (CR 800.4a). A spell's prompt hands priority to the active player. An
-    /// activation's prompt, an external payment prompt left without its
+    /// (CR 800.4a). A spell's prompt hands priority to the active player; the
+    /// departure gives it back to a caster still in the game (CR 117.3c). An
+    /// activation's prompt, an external prompt left without its
     /// `PendingCast`, and a typed cost root's orphaned child prompt become a
     /// priority wait for the same player, which the departure sweep re-points
     /// past a player who has left exactly as it would have re-pointed the
@@ -17649,13 +17650,18 @@ impl GameState {
     ) {
         match owner {
             PendingCastOwner::External => {
-                self.pending_cast = None;
-                if self.waiting_for.has_pending_cast()
-                    && self.waiting_for.pending_cast_ref().is_none()
-                {
-                    if let Some(player) = self.waiting_for.acting_player() {
-                        self.set_waiting_for(WaitingFor::Priority { player });
-                    }
+                let ends_prompt = self.prompt_is_announcement_step(owner)
+                    && self.waiting_for.pending_cast_ref().is_none();
+                let Some(pending) = self.pending_cast.take() else {
+                    return;
+                };
+                self.detach_mana_abilities_from_payment();
+                if ends_prompt {
+                    // The announcer, not whoever is asked: another player
+                    // answers an assist prompt (CR 702.132a).
+                    self.set_waiting_for(WaitingFor::Priority {
+                        player: pending.ability.controller,
+                    });
                 }
             }
             PendingCastOwner::Prompt => {
@@ -17683,6 +17689,72 @@ impl GameState {
             PendingCastOwner::DiscardForCost => {
                 self.pending_discard_for_cost = None;
                 self.retire_orphaned_cost_child_prompt(departing_player);
+            }
+        }
+    }
+
+    /// CR 601.2g + CR 800.4a: a mana ability activated while paying for the
+    /// external `pending_cast` is an ability of its own, so it is finished even
+    /// though that announcement was retired. No payment is left to return to,
+    /// so wherever the activation is parked, it now returns to priority.
+    fn detach_mana_abilities_from_payment(&mut self) {
+        if self
+            .waiting_for
+            .continued_mana_ability()
+            .is_some_and(PendingManaAbility::resumes_pending_cast)
+        {
+            self.edit_waiting_for(|prompt| {
+                if let Some(pending) = prompt.continued_mana_ability_mut() {
+                    pending.detach_from_payment();
+                }
+            });
+        }
+        match self.pending_cost_move_resume.as_mut() {
+            Some(PendingCostMoveResume::ManaAbilityPayment { pending, cursor }) => {
+                pending.detach_from_payment();
+                let mut parent = cursor.parent.as_deref_mut();
+                while let Some(suspended) = parent {
+                    suspended.pending.detach_from_payment();
+                    parent = suspended.cursor.parent.as_deref_mut();
+                }
+            }
+            Some(PendingCostMoveResume::CollectEvidencePayment { resume, .. }) => {
+                if let CollectEvidenceResume::ManaAbility {
+                    pending_mana_ability,
+                } = resume.as_mut()
+                {
+                    pending_mana_ability.detach_from_payment();
+                }
+            }
+            _ => {}
+        }
+        if let Some(DeferredLifeCostResume::ManaRoot { resume, .. }) =
+            self.pending_deferred_life_cost_resume.as_mut()
+        {
+            resume.detach_from_payment();
+        }
+        // These two classify every carrier; the matches above edit only those that can hold one.
+        debug_assert!(
+            !self.parked_mana_cost_resumes_pending_cast()
+                && !self
+                    .waiting_for
+                    .continued_mana_ability()
+                    .is_some_and(PendingManaAbility::resumes_pending_cast),
+            "a mana ability still returns to a payment that is gone, at {}",
+            self.waiting_for.variant_name()
+        );
+        if let Some(triggered) = self.pending_triggered_mana_resume.as_deref_mut() {
+            match &mut triggered.outer_resume {
+                ManaTriggerFixedPointResume::Root { resume, .. } => resume.detach_from_payment(),
+                ManaTriggerFixedPointResume::ColorChoice(choice) => {
+                    if let ManaChoiceContext::ManaAbility(pending) = &mut choice.context {
+                        pending.detach_from_payment();
+                    }
+                }
+                ManaTriggerFixedPointResume::RecipientChoice(choice) => {
+                    choice.pending.detach_from_payment();
+                }
+                ManaTriggerFixedPointResume::Parent => {}
             }
         }
     }
@@ -18641,6 +18713,18 @@ impl ManaAbilityResume {
         }
     }
 
+    /// Returns to priority where [`Self::resumes_pending_cast`] holds. An
+    /// enclosing mana ability keeps its own payment, and is detached in turn.
+    fn detach_from_payment(&mut self) {
+        match self {
+            ManaAbilityResume::ManaAbilityManaPayment {
+                pending_mana_ability,
+            } => pending_mana_ability.detach_from_payment(),
+            root if root.resumes_pending_cast() => *root = ManaAbilityResume::Priority,
+            _ => {}
+        }
+    }
+
     /// CR 601.2g + CR 605.3b: Whether resuming this root continues an automatic
     /// payment that suspended while auto-tap was paying it, rather than opening
     /// a prompt or starting a fresh payment. Exhaustive so a new root has to be
@@ -19121,6 +19205,14 @@ impl PendingManaAbility {
                 .cost_move_resume
                 .as_ref()
                 .is_some_and(ManaAbilityResume::resumes_pending_cast)
+    }
+
+    /// [`ManaAbilityResume::detach_from_payment`] for each root this activation holds.
+    fn detach_from_payment(&mut self) {
+        self.resume.detach_from_payment();
+        if let Some(resume) = self.cost_move_resume.as_mut() {
+            resume.detach_from_payment();
+        }
     }
 
     /// How many activations are suspended beneath this one. With its source this identifies the
@@ -35232,6 +35324,28 @@ impl WaitingFor {
             )
     }
 
+    /// CR 601.2: the player and the card of a play that has not been announced
+    /// yet: the prompt asks which face or which cost they want, before the card
+    /// moves to the stack (CR 601.2a). No `PendingCast` exists.
+    pub(crate) fn unannounced_play(&self) -> Option<(PlayerId, ObjectId)> {
+        match self {
+            WaitingFor::ModalFaceChoice {
+                player, object_id, ..
+            }
+            | WaitingFor::AlternativeCastChoice {
+                player, object_id, ..
+            }
+            | WaitingFor::CastingVariantChoice {
+                player, object_id, ..
+            }
+            | WaitingFor::CastOffer {
+                player,
+                kind: CastOfferKind::Adventure { object_id, .. },
+            } => Some((*player, *object_id)),
+            _ => None,
+        }
+    }
+
     /// Phase's withdrawal policy: whether the current prompt permits
     /// withdrawing the pending spell-cast, a pre-cost keyword-activation
     /// announcement, or a mana ability at its own payment window. Withdrawal
@@ -35486,6 +35600,52 @@ impl WaitingFor {
     /// (`ManaChoiceContext::ResolvingEffect`) is not a mana ability.
     pub fn is_mana_ability_continuation(&self) -> bool {
         self.continued_mana_ability().is_some()
+    }
+
+    /// Mutable counterpart of [`Self::continued_mana_ability`], which lists
+    /// every prompt.
+    fn continued_mana_ability_mut(&mut self) -> Option<&mut PendingManaAbility> {
+        match self {
+            WaitingFor::NamedChoice {
+                source:
+                    Some(NamedChoiceSource {
+                        pending_mana_ability,
+                        ..
+                    }),
+                ..
+            } => pending_mana_ability.as_deref_mut(),
+            WaitingFor::ChooseManaColor {
+                context: ManaChoiceContext::ManaAbility(pending),
+                ..
+            } => Some(pending),
+            WaitingFor::PayCost {
+                resume: CostResume::ManaAbility { mana_ability },
+                ..
+            } => Some(mana_ability),
+            WaitingFor::CollectEvidenceChoice { resume, .. } => match resume.as_mut() {
+                CollectEvidenceResume::ManaAbility {
+                    pending_mana_ability,
+                } => Some(pending_mana_ability),
+                _ => None,
+            },
+            WaitingFor::PayAmountChoice {
+                pending_mana_ability,
+                ..
+            }
+            | WaitingFor::RevealChoice {
+                pending_mana_ability,
+                ..
+            } => pending_mana_ability.as_deref_mut(),
+            WaitingFor::PayManaAbilityMana {
+                pending_mana_ability,
+                ..
+            }
+            | WaitingFor::ManaAbilityManaPayment {
+                pending_mana_ability,
+                ..
+            } => Some(pending_mana_ability),
+            _ => None,
+        }
     }
 
     /// CR 602.2: the begun mana-ability activation this prompt belongs to.
@@ -47801,6 +47961,31 @@ impl GameState {
             PendingCastOwner::DeferredLifeCost
             | PendingCastOwner::CostMove
             | PendingCastOwner::DiscardForCost => self.cost_root_child_prompt_open(),
+        }
+    }
+
+    /// Whether the current prompt asks for a step of the announcement `owner`
+    /// holds, so it goes when that announcement does. A prompt opened
+    /// meanwhile is not one: a mana ability being activated for its payment
+    /// (CR 601.2g), or a replacement choice (CR 616.1), which the caller
+    /// judges by the event it is about.
+    pub(crate) fn prompt_is_announcement_step(&self, owner: PendingCastOwner) -> bool {
+        match owner {
+            PendingCastOwner::Prompt => self.waiting_for.pending_cast_ref().is_some(),
+            PendingCastOwner::External => {
+                self.waiting_for.has_pending_cast()
+                    || matches!(
+                        self.waiting_for,
+                        WaitingFor::DistributeAmong {
+                            scope: DistributionScope::AnnouncedTargets,
+                            ..
+                        } | WaitingFor::AssistChoosePlayer { .. }
+                            | WaitingFor::AssistPayment { .. }
+                    )
+            }
+            PendingCastOwner::DeferredLifeCost
+            | PendingCastOwner::CostMove
+            | PendingCastOwner::DiscardForCost => false,
         }
     }
 

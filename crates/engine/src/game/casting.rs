@@ -20351,6 +20351,62 @@ pub(crate) fn priority_announcement_in_flight_recipient(state: &GameState) -> Op
         .filter(|_| !announcement_resolution_live(state, &state.waiting_for))
 }
 
+/// CR 608.2g: the caster and the card of the cast a resolving effect offered and
+/// that is under way, with the receipt
+/// `engine_resolution_choices::abort_resolution_cast` settles it by when it is
+/// never made. Cloned, because the receipt lies on the card itself.
+pub(crate) fn resolution_cast_under_way(
+    state: &GameState,
+) -> Option<(
+    PlayerId,
+    ObjectId,
+    crate::types::ability::ResolutionCastCleanup,
+)> {
+    let (player, object_id, card_id, index) = match state.active_cast_announcement() {
+        Some(pending) => (
+            pending.ability.controller,
+            pending.object_id,
+            pending.card_id,
+            pending.casting_permission_index?,
+        ),
+        None => {
+            let WaitingFor::ModalFaceChoice {
+                player,
+                object_id,
+                card_id,
+                ..
+            } = &state.waiting_for
+            else {
+                return None;
+            };
+            (
+                *player,
+                *object_id,
+                *card_id,
+                current_resolution_cast_permission_index(state, *player, *object_id, *card_id)?,
+            )
+        }
+    };
+    let cleanup = resolution_cast_cleanup(state, player, object_id, card_id, index)
+        .ok()
+        .flatten()?;
+    Some((player, object_id, cleanup.clone()))
+}
+
+/// CR 117.3c: who has priority again if a departure ends the play under way:
+/// the announcer of an in-flight announcement, or the player still choosing how
+/// to play a card from priority ([`WaitingFor::unannounced_play`]). `None` for a
+/// play a resolving effect told them to make (CR 608.2g).
+pub(crate) fn interrupted_play_recipient(state: &GameState) -> Option<PlayerId> {
+    priority_announcement_in_flight_recipient(state).or_else(|| {
+        state
+            .waiting_for
+            .unannounced_play()
+            .filter(|_| !announcement_resolution_live(state, &state.waiting_for))
+            .map(|(player, _)| player)
+    })
+}
+
 /// Consume exactly the resolution-owned permission that authenticated a
 /// pre-announcement modal choice or an in-flight pending cast.  This is never
 /// a compatible-permission search: an index, card identity, grantee, and the

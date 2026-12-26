@@ -6,6 +6,7 @@
 //! Riftsweeper ("When this creature enters, choose target face-up exiled card. Its owner shuffles
 //! it into their library.") read exile from both sides of that line.
 
+use engine::ai_support::{legal_actions, legal_actions_full};
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -13,10 +14,11 @@ use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
-    CastPaymentMode, GameState, PersistedGameState, ReplacementChoiceKind, ShardChoice, WaitingFor,
-    ZoneDeparture,
+    CastOfferKind, CastPaymentMode, GameState, ManaChoice, PersistedGameState,
+    ReplacementChoiceKind, ShardChoice, WaitingFor, ZoneDeparture,
 };
 use engine::types::identifiers::ObjectId;
+use engine::types::mana::ManaType;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -388,10 +390,12 @@ fn a_departed_sources_ability_uses_its_last_known_power() {
 }
 
 /// P0 exiled P1's `spell` with Gonti, Lord of Luxury ("You may cast that card for as long as it
-/// remains exiled, and mana of any type can be spent to cast that spell.") and announced it.
-/// P0 controls `permanents` too, holds a Hill Giant, and P2 controls `opposing`.
-fn p0_announces_p1s_card(
+/// remains exiled, and mana of any type can be spent to cast that spell."), and has priority in the
+/// main phase of `turn`. P0 controls `permanents` too, holds a Hill Giant, and P2 controls
+/// `opposing`.
+fn p0_may_cast_p1s_card(
     spell: &str,
+    turn: PlayerId,
     permanents: &[&str],
     opposing: &[&str],
 ) -> (GameRunner, ObjectId, Vec<ObjectId>, ObjectId) {
@@ -417,37 +421,86 @@ fn p0_announces_p1s_card(
         }
     }
     let mut runner = scenario.build();
-    runner.cast(gonti).commit();
-    for _ in 0..12 {
+    announce(&mut runner, gonti, CastPaymentMode::Auto);
+    let at_turn = |state: &GameState| {
+        state.active_player == turn
+            && state.phase == Phase::PreCombatMain
+            && state.stack.is_empty()
+            && state.waiting_for == (WaitingFor::Priority { player: P0 })
+    };
+    for _ in 0..150 {
         let action = match &runner.state().waiting_for {
-            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+            WaitingFor::Priority { .. } if at_turn(runner.state()) => break,
             WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::DeclareAttackers { .. } => GameAction::DeclareAttackers {
+                attacks: vec![],
+                bands: vec![],
+            },
+            WaitingFor::OrderTriggers { triggers, .. } => GameAction::OrderTriggers {
+                order: (0..triggers.len()).collect(),
+            },
             WaitingFor::TriggerTargetSelection { player: P0, .. } => GameAction::ChooseTarget {
                 target: Some(TargetRef::Player(P1)),
             },
             WaitingFor::DigChoice { player: P0, .. } => {
                 GameAction::SelectCards { cards: vec![spell] }
             }
-            other => panic!("unexpected prompt while Gonti resolves: {other:?}"),
+            other => panic!("unexpected prompt before the main phase of {turn:?}: {other:?}"),
         };
         runner.act(action).expect("the answer is legal");
     }
+    assert!(at_turn(runner.state()), "reach: P0 may act in that turn");
     assert_eq!(runner.state().objects[&spell].zone, Zone::Exile, "reach");
+    (runner, spell, permanents, in_hand)
+}
+
+fn saved_and_restored(runner: &GameRunner) -> GameRunner {
+    let save = serde_json::to_value(PersistedGameState::capture(runner.state().clone()))
+        .expect("the game saves");
+    GameRunner::from_state(
+        serde_json::from_value::<PersistedGameState>(save)
+            .expect("the save parses")
+            .into_game_state()
+            .expect("the save restores"),
+    )
+}
+
+/// P0 begins to cast `spell`.
+fn announce(runner: &mut GameRunner, spell: ObjectId, payment_mode: CastPaymentMode) {
     let card_id = runner.state().objects[&spell].card_id;
     runner
         .act(GameAction::CastSpell {
             object_id: spell,
             card_id,
             targets: vec![],
-            payment_mode: CastPaymentMode::Auto,
+            payment_mode,
         })
-        .expect("Gonti lets P0 cast the card");
-    (runner, spell, permanents, in_hand)
+        .expect("P0 may cast the card");
+}
+
+/// P1 leaves while P0 is casting their card. CR 800.4a: the spell leaves the game, so the question
+/// P0 was asked is gone. P0 had priority when the cast began, and nobody else has been given it
+/// since (CR 117.3c), so P0 has it again, whoever's turn it is.
+fn p1_leaves_and_p0_has_priority(runner: &mut GameRunner, spell: ObjectId) -> Vec<GameEvent> {
+    let asked = runner.state().waiting_for.clone();
+    let events = runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("a player may concede at any time")
+        .events;
+    let state = runner.state();
+    assert!(left_the_game(state, spell));
+    assert!(state.stack.is_empty());
+    assert_eq!(
+        state.waiting_for,
+        WaitingFor::Priority { player: P0 },
+        "P0 was asked {asked:?}"
+    );
+    assert_eq!(state.priority_player, P0);
+    events
 }
 
 /// P0 is asked which of two replacement effects applies first to a cost of `spell` when P1, who
-/// owns the card, leaves. CR 800.4a: the spell leaves the game, so nothing is left to pay for:
-/// the question is gone and P0 goes on.
+/// owns the card, leaves. Nothing is left to pay for.
 fn p1_leaves_while_p0_pays(runner: &mut GameRunner, spell: ObjectId) -> Vec<GameEvent> {
     assert!(
         matches!(
@@ -461,14 +514,7 @@ fn p1_leaves_while_p0_pays(runner: &mut GameRunner, spell: ObjectId) -> Vec<Game
         "reach: P0 orders the replacement effects, got {:?}",
         runner.state().waiting_for
     );
-    let events = runner
-        .act(GameAction::Concede { player_id: P1 })
-        .expect("a player may concede at any time")
-        .events;
-    let state = runner.state();
-    assert!(left_the_game(state, spell));
-    assert!(state.stack.is_empty());
-    assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+    let events = p1_leaves_and_p0_has_priority(runner, spell);
     assert!(
         runner
             .act(GameAction::ChooseReplacement { index: 0 })
@@ -483,11 +529,13 @@ fn p1_leaves_while_p0_pays(runner: &mut GameRunner, spell: ObjectId) -> Vec<Game
 /// owner leaves. The payment goes with the spell: no counter is put.
 #[test]
 fn an_abandoned_spells_blight_puts_no_counters() {
-    let (mut runner, soul, permanents, _) = p0_announces_p1s_card(
+    let (mut runner, soul, permanents, _) = p0_may_cast_p1s_card(
         "Soul Immolation",
+        P0,
         &["Vorinclex, Monstrous Raider", "Winding Constrictor"],
         &[],
     );
+    announce(&mut runner, soul, CastPaymentMode::Auto);
     let vorinclex = permanents[0];
     runner
         .act(GameAction::ChooseX { value: 1 })
@@ -512,32 +560,39 @@ fn an_abandoned_spells_blight_puts_no_counters() {
 }
 
 /// The same for a sacrifice. Kalitas and Rest in Peace would both exile the creature P0
-/// sacrifices to Village Rites. It stays on the battlefield.
+/// sacrifices to Village Rites. It stays on the battlefield. The turn may be P0's, a bystander's,
+/// or that of the player who leaves.
 #[test]
 fn an_abandoned_spells_sacrifice_is_not_made() {
-    let (mut runner, rites, permanents, _) = p0_announces_p1s_card(
-        "Village Rites",
-        &["Runeclaw Bear"],
-        &["Kalitas, Traitor of Ghet", "Rest in Peace"],
-    );
-    let bear = permanents[0];
-    runner
-        .act(GameAction::SelectCards { cards: vec![bear] })
-        .expect("P0 may sacrifice the Bear");
-    p1_leaves_while_p0_pays(&mut runner, rites);
-    assert_eq!(runner.state().objects[&bear].zone, Zone::Battlefield);
-    assert!(runner.state().battlefield.contains(&bear));
+    for turn in [P0, P1, P2] {
+        let (mut runner, rites, permanents, _) = p0_may_cast_p1s_card(
+            "Village Rites",
+            turn,
+            &["Runeclaw Bear"],
+            &["Kalitas, Traitor of Ghet", "Rest in Peace"],
+        );
+        announce(&mut runner, rites, CastPaymentMode::Auto);
+        let bear = permanents[0];
+        runner
+            .act(GameAction::SelectCards { cards: vec![bear] })
+            .expect("P0 may sacrifice the Bear");
+        p1_leaves_while_p0_pays(&mut runner, rites);
+        assert_eq!(runner.state().objects[&bear].zone, Zone::Battlefield);
+        assert!(runner.state().battlefield.contains(&bear));
+    }
 }
 
 /// The same for a discard. Rest in Peace and Leyline of the Void would both exile the card P0
 /// discards to Tormenting Voice. It stays in hand.
 #[test]
 fn an_abandoned_spells_discard_is_not_made() {
-    let (mut runner, voice, _, in_hand) = p0_announces_p1s_card(
+    let (mut runner, voice, _, in_hand) = p0_may_cast_p1s_card(
         "Tormenting Voice",
+        P0,
         &[],
         &["Leyline of the Void", "Rest in Peace"],
     );
+    announce(&mut runner, voice, CastPaymentMode::Auto);
     if matches!(runner.state().waiting_for, WaitingFor::PayCost { .. }) {
         runner
             .act(GameAction::SelectCards {
@@ -550,6 +605,290 @@ fn an_abandoned_spells_discard_is_not_made() {
     assert!(runner.state().players[usize::from(P0.0)]
         .hand
         .contains(&in_hand));
+}
+
+/// Answers P0's prompt so that the cast has as many steps as it can.
+fn answer(runner: &mut GameRunner) {
+    let action = match runner.state().waiting_for {
+        WaitingFor::ModalFaceChoice { .. } => GameAction::ChooseModalFace { back_face: false },
+        WaitingFor::ModeChoice { .. } => GameAction::SelectModes { indices: vec![1] },
+        WaitingFor::ChooseXValue { .. } => GameAction::ChooseX { value: 1 },
+        WaitingFor::OptionalCostChoice { .. } => GameAction::DecideOptionalCost { index: 0 },
+        _ => legal_actions(runner.state())
+            .into_iter()
+            .rfind(|action| *action != GameAction::CancelCast)
+            .expect("P0 can answer"),
+    };
+    runner.act(action).expect("the answer is legal");
+}
+
+/// CR 800.4a + CR 117.3c: P1 may leave at any step of P0's cast (CR 601.2b-h), also before the
+/// card is on the stack, and always leaves P0 with priority in P2's turn. The game can be saved
+/// there and goes on.
+#[test]
+fn p0_has_priority_whichever_step_of_the_cast_p1_leaves_at() {
+    use CastPaymentMode::{Auto, Manual};
+    let graves = &["Leyline of the Void", "Rest in Peace"][..];
+    let creature = &["Runeclaw Bear"][..];
+    for (name, payment_mode, opposing, steps) in [
+        (
+            "Fire",
+            Auto,
+            &[][..],
+            &[
+                "ModalFaceChoice",
+                "TargetSelection",
+                "TargetSelection",
+                "DistributeAmong",
+            ][..],
+        ),
+        (
+            "Izzet Charm",
+            Auto,
+            creature,
+            &["ModeChoice", "TargetSelection"],
+        ),
+        (
+            "Into the Flood Maw",
+            Auto,
+            creature,
+            &["OptionalCostChoice", "ChooseGiftRecipient"],
+        ),
+        (
+            "Biomass Mutation",
+            Manual,
+            &[],
+            &["ChooseXValue", "ManaPayment"],
+        ),
+        (
+            "Village Rites",
+            Auto,
+            &["Kalitas, Traitor of Ghet", "Rest in Peace"],
+            &["PayCost", "ReplacementChoice"],
+        ),
+        (
+            "Bitter Triumph",
+            Auto,
+            graves,
+            &["TargetSelection", "OptionalCostChoice", "ReplacementChoice"],
+        ),
+        (
+            "Gut Shot",
+            Auto,
+            &[],
+            &["TargetSelection", "PhyrexianPayment"],
+        ),
+        (
+            "Burst Lightning",
+            Manual,
+            &[],
+            &["TargetSelection", "OptionalCostChoice", "ManaPayment"],
+        ),
+    ] {
+        let (mut runner, spell, _, _) =
+            p0_may_cast_p1s_card(name, P2, &["Mountain", "Runeclaw Bear"], opposing);
+        announce(&mut runner, spell, payment_mode);
+        let mut asked = Vec::new();
+        while !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+            let step = runner.state().waiting_for.variant_name();
+            asked.push(step);
+            let mut departure = GameRunner::from_state(runner.state().clone());
+            p1_leaves_and_p0_has_priority(&mut departure, spell);
+            saved_and_restored(&departure)
+                .act(GameAction::PassPriority)
+                .expect("P0 has priority");
+            if asked.len() == steps.len() {
+                break;
+            }
+            answer(&mut runner);
+        }
+        assert_eq!(asked, steps, "reach: the steps of casting {name}");
+    }
+}
+
+/// Manabarbs: "Whenever a player taps a land for mana, this enchantment deals 1 damage to that
+/// player." P0 taps a Swamp to pay for P1's Burst Lightning in P2's turn, and P1 leaves. The
+/// ability triggered all the same. It is put on the stack before P0 has priority (CR 117.5).
+#[test]
+fn what_triggered_during_an_abandoned_cast_is_put_on_the_stack_first() {
+    let (mut runner, bolt, _, _) =
+        p0_may_cast_p1s_card("Burst Lightning", P2, &["Mountain"], &["Manabarbs"]);
+    announce(&mut runner, bolt, CastPaymentMode::Manual);
+    while !matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }) {
+        answer(&mut runner);
+    }
+    let (_, _, by_object) = legal_actions_full(runner.state());
+    let tap = by_object
+        .into_values()
+        .flatten()
+        .find(|action| matches!(action, GameAction::TapLandForMana { .. }))
+        .expect("P0 has untapped lands");
+    runner.act(tap).expect("P0 taps a land");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }),
+        "reach: P0 is still paying"
+    );
+
+    runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("a player may concede at any time");
+    let state = runner.state();
+    assert!(left_the_game(state, bolt));
+    assert_eq!(state.stack.len(), 1, "Manabarbs triggered once");
+    assert_eq!(state.stack[0].controller, P2);
+    assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+    let before = runner.life(P0);
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.life(P0), before - 1);
+}
+
+/// Huddle Up has assist (CR 702.132a): P0 may ask P2 to pay for part of it. P1 leaves while P2 is
+/// deciding how much. P2 was only helping: priority is P0's.
+#[test]
+fn a_helper_asked_to_assist_does_not_get_priority() {
+    let (mut runner, huddle, _, _) = p0_may_cast_p1s_card("Huddle Up", P0, &[], &["Island"]);
+    announce(&mut runner, huddle, CastPaymentMode::Manual);
+    for player in [P0, P2] {
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Player(player)),
+            })
+            .expect("two target players each draw a card");
+    }
+    runner
+        .act(GameAction::ChooseAssistPlayer { player: Some(P2) })
+        .expect("P2 may help");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::AssistPayment { chosen: P2, .. }
+        ),
+        "reach: P2 decides, got {:?}",
+        runner.state().waiting_for
+    );
+    p1_leaves_and_p0_has_priority(&mut runner, huddle);
+}
+
+/// CR 605.3b: Phyrexian Altar's "Sacrifice a creature: Add one mana of any color." is an ability
+/// of its own. P0 began to activate it to pay for P1's Village Rites. P1 leaves at any of its
+/// steps, and it is finished all the same: the Bear is gone, P0 has the mana, and priority.
+#[test]
+fn a_mana_ability_for_an_abandoned_spell_is_finished() {
+    let (mut runner, rites, permanents, _) = p0_may_cast_p1s_card(
+        "Village Rites",
+        P2,
+        &["Runeclaw Bear", "Runeclaw Bear", "Phyrexian Altar"],
+        &["Kalitas, Traitor of Ghet", "Rest in Peace"],
+    );
+    let [first, second, altar] = permanents[..] else {
+        unreachable!("P0 has two Bears and the Altar")
+    };
+    announce(&mut runner, rites, CastPaymentMode::Manual);
+    let select = |id| GameAction::SelectCards { cards: vec![id] };
+    let order = || GameAction::ChooseReplacement { index: 0 };
+    let color = || GameAction::ChooseManaColor {
+        choice: ManaChoice::SingleColor(ManaType::Red),
+        count: 1,
+    };
+    let activate = GameAction::ActivateAbility {
+        source_id: altar,
+        ability_index: 0,
+        payment_mode: CastPaymentMode::Auto,
+    };
+    for action in [select(first), activate] {
+        runner.act(action).expect("P0 is paying for Village Rites");
+    }
+
+    let mut steps = vec![("PayCost", select(second)), ("ReplacementChoice", order())];
+    steps.push(("ChooseManaColor", color()));
+    for left_at in 0..steps.len() {
+        let mut runner = GameRunner::from_state(runner.state().clone());
+        for (index, (prompt, action)) in steps.iter().enumerate() {
+            assert_eq!(runner.state().waiting_for.variant_name(), *prompt, "reach");
+            if index == left_at {
+                runner
+                    .act(GameAction::Concede { player_id: P1 })
+                    .expect("a player may concede at any time");
+                assert!(left_the_game(runner.state(), rites));
+                runner = saved_and_restored(&runner);
+            }
+            runner.act(action.clone()).expect("the activation goes on");
+        }
+        let state = runner.state();
+        assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+        assert_eq!(state.objects[&second].zone, Zone::Exile);
+        assert_eq!(state.players[usize::from(P0.0)].mana_pool.total(), 1);
+        runner
+            .act(GameAction::PassPriority)
+            .expect("P0 has priority");
+    }
+}
+
+/// Etali, Primal Conqueror: "When Etali enters, each player exiles cards from the top of their
+/// library until they exile a nonland card. You may cast any number of spells from among the
+/// nonland cards exiled this way without paying their mana costs." P1 leaves while P0 is casting
+/// theirs. The ability is still resolving (CR 608.2g), so nobody has priority yet: P0 may cast P2's
+/// card, and then the ability is done.
+#[test]
+fn the_other_offered_spells_can_still_be_cast() {
+    let db = shared_card_db().expect("the integration card fixture is committed");
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let etali = scenario.add_real_card(P0, "Etali, Primal Conqueror", Zone::Hand, db);
+    for _ in 0..7 {
+        scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db);
+    }
+    for player in [P0, P1, P2] {
+        scenario.add_real_card(player, "Forest", Zone::Library, db);
+    }
+    let charm = scenario.add_real_card(P1, "Izzet Charm", Zone::Library, db);
+    let dragon = scenario.add_real_card(P2, "Shivan Dragon", Zone::Library, db);
+    let mut runner = scenario.build();
+    runner.cast(etali).commit();
+    let offered = |state: &GameState| {
+        matches!(
+            state.waiting_for,
+            WaitingFor::CastOffer {
+                player: P0,
+                kind: CastOfferKind::FreeCastWindow { .. }
+            }
+        )
+    };
+    for _ in 0..12 {
+        if offered(runner.state()) {
+            break;
+        }
+        runner
+            .act(GameAction::PassPriority)
+            .expect("Etali resolves, then its ability");
+    }
+    let cast = |id| GameAction::FreeCastWindowChoice {
+        selection: Some(id),
+    };
+    runner.act(cast(charm)).expect("P0 may cast the Charm");
+    assert_eq!(
+        runner.state().waiting_for.variant_name(),
+        "ModeChoice",
+        "reach: P0 is casting the Charm"
+    );
+
+    runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("a player may concede at any time");
+    assert!(left_the_game(runner.state(), charm));
+    assert!(
+        offered(runner.state()),
+        "P0 is asked again, got {:?}",
+        runner.state().waiting_for
+    );
+    let mut runner = saved_and_restored(&runner);
+    assert!(runner.act(cast(charm)).is_err(), "the Charm is gone");
+    runner.act(cast(dragon)).expect("P0 may cast the Dragon");
+    runner.advance_until_stack_empty();
+    let state = runner.state();
+    assert_eq!(state.objects[&dragon].zone, Zone::Battlefield);
+    assert_eq!(state.objects[&dragon].controller, P0);
+    assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
 }
 
 /// CR 800.4a + CR 707.10: a player owns the spell copy put on the stack under their control.
