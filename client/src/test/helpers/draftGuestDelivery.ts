@@ -30,6 +30,7 @@ interface StartedHost {
   seatTokens: Map<number, string>;
   disconnectedSeats: Map<number, { deadlineAt: number; timer: null }>;
   handleNewConnection(connection: TransportConnection): void;
+  dispose(): Promise<void>;
 }
 
 /**
@@ -57,8 +58,6 @@ export async function deliverViewToDraftGuest(view: DraftPlayerView): Promise<Dr
   host.procedure = { packs_per_player: 1, min_deck_size: 40 };
   host.seatTokens.set(GUEST_SEAT, GUEST_TOKEN);
   host.disconnectedSeats.set(GUEST_SEAT, { deadlineAt: Date.now() + 60_000, timer: null });
-  host.handleNewConnection(hostEnd as unknown as TransportConnection);
-
   const guest = new P2PDraftGuest(
     {} as never, "phase2-ABCDE", guestEnd as unknown as TransportConnection,
     { kind: "reconnect", roomCode: "ABCDE", displayName: "Guest", draftToken: GUEST_TOKEN },
@@ -67,11 +66,17 @@ export async function deliverViewToDraftGuest(view: DraftPlayerView): Promise<Dr
   guest.onEvent((event) => {
     if (event.type === "viewUpdated") published.push(event.view);
   });
-  await guest.initialize(undefined, 1);
-  await vi.waitFor(() => {
-    if (published.length < 2) throw new Error("the guest has not published the host's state update");
-  });
-  guest.dispose();
-  hostEnd.close();
-  return published;
+  try {
+    host.handleNewConnection(hostEnd as unknown as TransportConnection);
+    await guest.initialize(undefined, 1);
+    await vi.waitFor(() => {
+      if (published.length < 2) throw new Error("the guest has not published the host's state update");
+    });
+    return published;
+  } finally {
+    // The host first: once it is closed, losing its guest starts no reconnect timer.
+    await host.dispose();
+    guest.dispose();
+    hostEnd.close();
+  }
 }

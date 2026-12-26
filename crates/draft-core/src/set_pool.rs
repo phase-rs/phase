@@ -102,10 +102,9 @@ pub struct LimitedSetPool {
     pub pack_variants_total_weight: u32,
     pub sheets: BTreeMap<String, SheetDefinition>,
     pub prints: Vec<LimitedCardPrint>,
-    /// This set's own basic-land names. Not a classification of the cards a
-    /// booster opens: exports older than the current extraction list nonbasic
-    /// lands here (Dragon's Maze Guildgates), and a sheet may hold another
-    /// set's basics. [`SheetCard::type_line`] is the per-card authority.
+    /// Set-local names selected by the Basic supertype. Older exports may also
+    /// contain land-sheet names, and booster sheets may hold another set's cards.
+    /// Use [`SheetCard::type_line`] to classify individual drafted copies.
     pub basic_lands: Vec<String>,
 }
 
