@@ -28,7 +28,7 @@ vi.mock("../ResolvedAnimationImage.tsx", () => ({
     snapshot: { cardName: string }; size: string; fallback: ReactNode; onExhausted?: () => void;
   }) {
     useEffect(() => { if (!snapshot.cardName) onExhausted?.(); }, [snapshot.cardName, onExhausted]);
-    if (!snapshot.cardName) return fallback;
+    if (!snapshot.cardName) return <span data-testid="fallback">{fallback}</span>;
     return (
       <span data-size={size}>
         <img

@@ -675,7 +675,7 @@ class CardFlightEffect implements CardFlight {
   }
 
   private growReadyToLeave(nowMs: number, dueMs: number): boolean {
-    if (this.boardStartMs !== undefined) return true;
+    if (this.params.board?.mode !== "resolve-permanent" || this.boardStartMs !== undefined) return true;
     if (this.startGrow()?.poll() !== "wait") return true;
     const timing = this.params.board?.timing;
     const deadline = timing
@@ -698,16 +698,17 @@ class CardFlightEffect implements CardFlight {
     if (aim.kind === "hold") return false;
     if (this.boardStartMs === undefined) {
       const timing = this.params.board?.timing;
-      this.boardStartMs = timing?.startedAtMs ?? nowMs;
-      // Decided at take-off: a tile not ready by now flies as a card.
-      this.landing = timing?.startedAtMs === undefined
-        ? landingAtTakeoff(this.objectId, this.grow ?? null)
-        : timing.landing ?? null;
-      if (!this.landing) this.dropGrow();
-      if (timing) {
-        timing.startedAtMs = this.boardStartMs;
-        timing.landing = this.landing;
+      this.boardStartMs = nowMs;
+      if (mode === "resolve-permanent") {
+        this.boardStartMs = timing?.startedAtMs ?? nowMs;
+        // Decided at take-off: a tile not ready by now flies as a card.
+        this.landing = timing?.startedAtMs === undefined
+          ? landingAtTakeoff(this.objectId, this.grow ?? null)
+          : timing.landing ?? null;
+        if (!this.landing) this.dropGrow();
+        if (timing) timing.landing = this.landing;
       }
+      if (timing) timing.startedAtMs ??= this.boardStartMs;
     }
     const elapsed = nowMs - this.boardStartMs;
     const duration = boardFlightMs(mode) * pace;
@@ -724,7 +725,7 @@ class CardFlightEffect implements CardFlight {
       quaternion: planar.clone().multiply(new Quaternion().setFromAxisAngle(Y_AXIS, flip)),
     };
     this.state = frame;
-    this.lastBoardFrame = frame;
+    if (this.grow) this.lastBoardFrame = frame;
     // Before the release below, so a frame that skips the whole press still touches down.
     if (this.landing && !this.touchedDown && elapsed >= duration) {
       this.touchedDown = true;
@@ -973,7 +974,8 @@ class CardFlightEffect implements CardFlight {
   private release(reason: FlightRelease, next: FlightPhase) {
     this.phase = next;
     if (reason === "land" && this.params.board) this.boardReleased = true;
-    this.params.onRelease(reason, this.landing);
+    if (this.landing) this.params.onRelease(reason, this.landing);
+    else this.params.onRelease(reason);
   }
 
   private draw(pose: FlightFrame, squash: number, alpha: number, squashY = squash) {

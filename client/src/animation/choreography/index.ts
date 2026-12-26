@@ -214,8 +214,10 @@ export function presentEffect(effect: StepEffect, context: ChoreographyContext):
     if (!boardFlight) return false;
     const cue = stackExit ? counter?.get(event.data.object_id) : undefined;
     const leaveAtMs = Math.max(performance.now() + boardFlight.delayMs, cue?.leaveAtMs ?? 0);
-    const skipGrow = boardArrival && !still
-      && hasOtherBoardFlight(event, context, specContext);
+    const skipGrow = boardArrival && !still && (
+      (stackExit && pre?.objects[event.data.object_id]?.is_copy === true)
+      || hasOtherBoardFlight(event, context, specContext)
+    );
     return presentBoardFlight(effect, {
       ...context, landings, boardFlight, boardTiming: { ...cue, leaveAtMs, ...(skipGrow && { skipGrow }) },
     });
