@@ -38,7 +38,7 @@ use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
-use crate::support::shared_card_db;
+use crate::support::{left_the_game, shared_card_db};
 
 const P2: PlayerId = PlayerId(2);
 const P3: PlayerId = PlayerId(3);
@@ -2379,7 +2379,7 @@ fn conceding_during_the_choice_of_new_targets_offers_what_the_departure_made_leg
         StackResolutionOutcome::Resolved
     );
     assert_eq!(zone_of(&r, p1_bears), Zone::Hand);
-    assert_eq!(zone_of(&r, p2_second), Zone::Exile);
+    assert!(left_the_game(r.state(), p2_second));
 }
 
 /// P2 concedes while P1 chooses new targets, and no artifact or creature of an opponent of P0 is
