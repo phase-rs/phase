@@ -631,7 +631,7 @@ describe("Watching a game from the lobby", () => {
     // A later ambient response for the old room still opens the Join dialog.
     await reply(lobby, passwordRequired);
     expect(screen.getByPlaceholderText("Enter password")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Cancel", exact: true }));
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
 
     await reply(lobby, joinTargetInfo());
     const game = await socketWhere((socket) => socket.sentTypes().includes("SpectatorJoin"));
@@ -683,7 +683,7 @@ describe("Watching a game from the lobby", () => {
       await publishWaitingRoom();
       const field = screen.getByRole("textbox");
       await user.type(field, CODE);
-      await user.click(within(field.parentElement!).getByRole("button", { name: action, exact: true }));
+      await user.click(within(field.parentElement!).getByRole("button", { name: action }));
       const lookup = await lookupSocket(LISTING_URL);
       unmount();
       await reply(lookup, action === "Watch"
