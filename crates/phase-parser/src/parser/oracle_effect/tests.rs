@@ -2728,6 +2728,82 @@ fn two_target_fight_pump_keeps_both_slots_and_buffs_slot_zero() {
     }
 }
 
+/// CR 208.1 + CR 608.2c: Hog-Monkey Rampage's full Oracle text. Both targets are
+/// declared, the counter goes on the first declared creature, and its "if it has
+/// power 4 or greater" tests that same slot rather than the opponent's creature
+/// declared after it. Runtime coverage: `hog_monkey_rampage.rs` (engine).
+#[test]
+fn hog_monkey_rampage_counter_condition_tests_the_counters_recipient() {
+    let parsed = parse_oracle_text(
+        "Choose target creature you control and target creature an opponent controls. \
+         Put a +1/+1 counter on the creature you control if it has power 4 or greater. \
+         Then those creatures fight each other. \
+         (Each deals damage equal to its power to the other.)",
+        "Hog-Monkey Rampage",
+        &[],
+        &["Instant".to_string()],
+        &[],
+    );
+    let [ability] = parsed.abilities.as_slice() else {
+        panic!("expected one spell ability: {:#?}", parsed.abilities);
+    };
+    assert!(
+        !ability_chain_has_unimplemented(ability),
+        "no clause may be left unread: {ability:#?}"
+    );
+    let mut chain = Vec::new();
+    collect_test_tree(ability, false, &mut chain);
+
+    let controllers: Vec<Option<ControllerRef>> = chain
+        .iter()
+        .filter_map(|node| match node.effect.as_ref() {
+            Effect::TargetOnly {
+                target: TargetFilter::Typed(tf),
+            } => Some(tf.controller.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        controllers,
+        [Some(ControllerRef::You), Some(ControllerRef::Opponent)]
+    );
+
+    let counter_at = chain
+        .iter()
+        .position(|node| {
+            matches!(
+                node.effect.as_ref(),
+                Effect::PutCounter {
+                    target: TargetFilter::ParentTargetSlot { index: 0 },
+                    ..
+                }
+            )
+        })
+        .unwrap_or_else(|| panic!("the counter must go on slot 0: {ability:#?}"));
+    assert_eq!(
+        chain[counter_at].condition,
+        Some(AbilityCondition::TargetMatchesFilter {
+            filter: TargetFilter::Typed(TypedFilter::default().properties(vec![
+                FilterProp::PtComparison {
+                    stat: crate::types::ability::PtStat::Power,
+                    scope: crate::types::ability::PtValueScope::Current,
+                    comparator: Comparator::GE,
+                    value: QuantityExpr::Fixed { value: 4 },
+                }
+            ])),
+            use_lki: false,
+            subject_slot: Some(0),
+            subject: ObjectScope::Target,
+        })
+    );
+    assert!(
+        chain[counter_at + 1..]
+            .iter()
+            .any(|node| matches!(node.effect.as_ref(), Effect::Fight { .. })),
+        "the fight follows the counter: {ability:#?}"
+    );
+}
+
 /// CR 109.4 + CR 115.1 + CR 608.2c + CR 608.2d: Life at Stake — "You and target
 /// creature's controller each secretly choose a number 0 or greater."
 ///
@@ -43131,7 +43207,7 @@ fn seek_land_and_nonland_cards_lowers_to_chain() {
 fn choose_from_sentence_bare_card_from_it_is_any_card() {
     let mut ctx = ParseContext::default();
     let filter = parse_choose_filter_from_sentence("that player exiles a card from it", &mut ctx);
-    assert_eq!(filter, TargetFilter::Any);
+    assert_eq!(filter, Some(TargetFilter::Any));
     assert!(
         ctx.diagnostics.is_empty(),
         "bare card choice should not emit target fallback diagnostics: {:?}",
@@ -43208,7 +43284,7 @@ fn parse_choose_filter_merges_trailing_cmc_suffix() {
     assert!(
         matches!(
             &filter,
-            TargetFilter::Typed(tf)
+            Some(TargetFilter::Typed(tf))
                 if tf.type_filters.iter().any(|t| matches!(t, TypeFilter::Non(inner) if **inner == TypeFilter::Land))
                 && tf.properties.iter().any(|p| matches!(
                     p,
@@ -43220,6 +43296,240 @@ fn parse_choose_filter_merges_trailing_cmc_suffix() {
         ),
         "expected nonland + CMC<=2, got {filter:?}"
     );
+}
+
+/// CR 202.3 + CR 608.2d: with only an article before "card from it", a trailing restriction
+/// qualifies the noun "card"; with no restriction every card in the pool is a legal choice.
+#[test]
+fn parse_choose_filter_bare_article_restriction_qualifies_card() {
+    let card_with_mana_value_at_least = |value| {
+        TargetFilter::Typed(TypedFilter::card().properties(vec![FilterProp::Cmc {
+            comparator: Comparator::GE,
+            value: QuantityExpr::Fixed { value },
+        }]))
+    };
+    for (lower, expected) in [
+        // Appetite for Brains
+        (
+            "you choose a card from it with mana value 4 or greater and exile that card",
+            card_with_mana_value_at_least(4),
+        ),
+        // Pelakka Predation
+        (
+            "you choose a card from it with mana value 3 or greater",
+            card_with_mana_value_at_least(3),
+        ),
+        // Coercion
+        ("you choose a card from it", TargetFilter::Any),
+        // Break Expectations: digital only, and no printed card has this wording. The nearest
+        // printed card is Coercion, above.
+        (
+            "you choose a card from among those cards",
+            TargetFilter::Typed(TypedFilter::card()),
+        ),
+    ] {
+        let mut ctx = ParseContext::default();
+        assert_eq!(
+            parse_choose_filter(lower, &mut ctx),
+            Some(expected),
+            "{lower:?}"
+        );
+        assert!(
+            ctx.diagnostics.is_empty(),
+            "{lower:?} must parse without diagnostics: {:?}",
+            ctx.diagnostics
+        );
+    }
+}
+
+/// CR 608.2d: a restriction this parser can't read has no filter, so no card may be offered by it.
+#[test]
+fn parse_choose_filter_refuses_an_unread_restriction() {
+    for (lower, unread) in [
+        // Sly Spy
+        (
+            "you choose a card from it with the longest name",
+            "with the longest name",
+        ),
+        // Lobotomy
+        (
+            "you choose a card other than a basic land card from it",
+            "other than a basic land",
+        ),
+    ] {
+        let mut ctx = ParseContext::default();
+        // The second pass guards against `push_diagnostic` dropping the repeated diagnostic.
+        for pass in 0..2 {
+            assert_eq!(
+                parse_choose_filter(lower, &mut ctx),
+                None,
+                "{lower:?} {pass}"
+            );
+        }
+        assert!(
+            ctx.diagnostics.iter().any(|diagnostic| matches!(
+                diagnostic,
+                OracleDiagnostic::TargetFallback { text, .. } if text == unread
+            )),
+            "{lower:?}: {:?}",
+            ctx.diagnostics
+        );
+    }
+}
+
+/// Every printed descriptor before "card from it" except "a card other than a basic land"
+/// (Lobotomy, Double Cross) is read in full, so none of these cards is refused.
+#[test]
+fn parse_choose_filter_reads_every_printed_hand_descriptor() {
+    for descriptor in [
+        "a nonland",                                // Thoughtseize
+        "a nonland permanent",                      // Auntie's Sentence
+        "an instant or sorcery",                    // Collective Brutality
+        "a noncreature, nonland",                   // Duress
+        "a creature or planeswalker",               // Despise
+        "a green or white creature",                // Lifebane Zombie
+        "a spirit or arcane",                       // Psychic Spear
+        "an artifact, instant, or sorcery",         // Nimble Larcenist
+        "a creature, enchantment, or planeswalker", // Extract the Truth
+        "a creature or battle",                     // Traumatic Revelation
+        "a nonbasic land",                          // Encroach
+        "a nonlegendary, nonland",                  // Lay Bare the Heart
+        "an artifact or creature",                  // Divest
+        "a noncreature",                            // Entomber Exarch
+        "an artifact",                              // Shattered Dreams
+        "a creature",                               // Ostracize
+    ] {
+        let mut ctx = ParseContext::default();
+        let filter =
+            parse_choose_filter(&format!("you choose {descriptor} card from it"), &mut ctx);
+        assert!(
+            filter.is_some_and(|filter| !is_unrestricted_card_filter(&filter)),
+            "{descriptor:?} must be read"
+        );
+        assert!(
+            ctx.diagnostics.is_empty(),
+            "{descriptor:?}: {:?}",
+            ctx.diagnostics
+        );
+    }
+}
+
+/// CR 608.2c + CR 608.2d: an unread restriction makes the reveal choice, and every clause that
+/// reads the chosen card, an explicit gap. The reveal and independent instructions stay.
+#[test]
+fn unread_reveal_choice_gaps_the_choice_and_its_consumers() {
+    let gap = |node: &AbilityDefinition| {
+        unimplemented_name(node).map(|name| {
+            (
+                name.to_string(),
+                node.effect.unimplemented_description().unwrap().to_string(),
+            )
+        })
+    };
+    let owned = |name: &str, text: &str| Some((name.to_string(), text.to_string()));
+
+    let sly_spy = parse_named_face(
+        "Whenever this creature deals combat damage to a player, that player reveals their hand. You choose a card from it with the longest name. That player discards that card.",
+        "Sly Spy",
+        &["Creature"],
+    );
+    let root = sly_spy.triggers[0].execute.as_deref().expect("execute");
+    let nodes = chain_nodes(root);
+    assert_eq!(nodes.len(), 3, "{root:#?}");
+    assert!(matches!(
+        &*nodes[0].effect,
+        Effect::RevealHand {
+            target: TargetFilter::TriggeringPlayer,
+            card_filter: TargetFilter::None,
+            reveal: true,
+            ..
+        }
+    ));
+    assert!(nodes.iter().all(|node| !parks_reveal_choice(node)));
+    assert_eq!(
+        gap(nodes[1]),
+        owned(
+            "reveal_choice_card_filter",
+            "You choose a card from it with the longest name"
+        )
+    );
+    assert_eq!(
+        gap(nodes[2]),
+        owned("unbound_reveal_choice", "That player discards that card")
+    );
+
+    let lobotomy = parse_named_face(
+        "Target player reveals their hand, then you choose a card other than a basic land card from it. Search that player's graveyard, hand, and library for all cards with the same name as the chosen card and exile them. Then that player shuffles.",
+        "Lobotomy",
+        &["Sorcery"],
+    );
+    let root = &lobotomy.abilities[0];
+    let nodes = chain_nodes(root);
+    assert!(matches!(
+        &*nodes[0].effect,
+        Effect::RevealHand {
+            card_filter: TargetFilter::None,
+            reveal: true,
+            ..
+        }
+    ));
+    assert!(nodes.iter().all(|node| {
+        !parks_reveal_choice(node) && !matches!(&*node.effect, Effect::ChangeZone { .. })
+    }));
+    let names: Vec<_> = nodes
+        .iter()
+        .filter_map(|node| unimplemented_name(node))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "reveal_choice_card_filter",
+            "unparsed_verb_arguments",
+            "unbound_reveal_choice"
+        ],
+        "{root:#?}"
+    );
+    // The shuffle doesn't read the chosen card.
+    assert!(matches!(
+        &*nodes.last().unwrap().effect,
+        Effect::Shuffle { .. }
+    ));
+
+    // No printed card has an unread restriction in the fused form (nearest: Biting-Palm Ninja)
+    // or in a choose clause away from its reveal (nearest: Thought Prison); both callers refuse
+    // through the same gap.
+    let fused = parse_effect_chain(
+        "That player reveals their hand and you choose a card from it with the longest name. Exile that card.",
+        AbilityKind::Spell,
+    );
+    let names: Vec<_> = chain_nodes(&fused)
+        .into_iter()
+        .filter_map(unimplemented_name)
+        .collect();
+    assert_eq!(
+        names,
+        ["reveal_choice_card_filter", "unbound_reveal_choice"],
+        "{fused:#?}"
+    );
+    assert!(matches!(
+        parse_effect("choose a card from it with the longest name"),
+        Effect::Unimplemented { ref name, .. } if name == "reveal_choice_card_filter"
+    ));
+
+    // Controls: the same shapes with a readable restriction, or none, keep an executable choice
+    // and consumer.
+    for (name, text) in [
+        ("Appetite for Brains", "Target opponent reveals their hand. You choose a card from it with mana value 4 or greater and exile that card."),
+        ("Inquisition of Kozilek", "Target player reveals their hand. You choose a nonland card from it with mana value 3 or less. That player discards that card."),
+        ("Coercion", "Target opponent reveals their hand. You choose a card from it. That player discards that card."),
+    ] {
+        let def = parse_effect_chain(text, AbilityKind::Spell);
+        let nodes = chain_nodes(&def);
+        assert_eq!(nodes.len(), 2, "{name}: {def:#?}");
+        assert!(parks_reveal_choice(nodes[0]), "{name}");
+        assert!(nodes.iter().all(|node| unimplemented_name(node).is_none()), "{name}");
+        assert_eq!(nodes[1].effect.target_filter(), Some(&TargetFilter::ParentTarget), "{name}");
+    }
 }
 
 #[test]
@@ -72532,6 +72842,65 @@ fn put_zone_change_lifts_transformed_and_finality_counter_suffix() {
             );
         }
         other => panic!("expected ChangeZone, got {other:?}"),
+    }
+}
+
+/// CR 109.2a + CR 122.6 — SHAPE: the put clause reads an entry-counter rider
+/// only after the destination. A "with a <kind> counter on it" phrase before
+/// it describes which card moves, like the dig keep's filter-side phrase
+/// (`sequence::tests::dig_keep_entry_counters_ignores_filter_side_and_non_battlefield`).
+///
+/// The two clauses are the whole printed class: Karn, Scion of Urza's "−1: Put
+/// a card you own with a silver counter on it from exile into your hand." and
+/// Imbraham, Dean of Theory's "Then you may put a card you own in exile with a
+/// study counter on it into your hand.", each as the put parser receives it.
+/// The rider after the destination stays lifted:
+/// `put_zone_change_lifts_with_counters_suffix`.
+#[test]
+fn put_zone_change_reads_entry_counters_only_after_the_destination() {
+    for (text, kind) in [
+        (
+            "put a card you own with a silver counter on it from exile into your hand",
+            "silver",
+        ),
+        (
+            "put a card you own in exile with a study counter on it into your hand",
+            "study",
+        ),
+    ] {
+        let lower = text.to_lowercase();
+        let effect = try_parse_put_zone_change(&lower, text).expect("the put clause parses");
+        let Effect::ChangeZone {
+            destination,
+            target,
+            enter_with_counters,
+            ..
+        } = effect
+        else {
+            panic!("expected ChangeZone for {text:?}, got {effect:?}");
+        };
+        assert_eq!(destination, Zone::Hand, "{text}");
+        // Reach guard: the phrase was read, as a property of the moved card.
+        let TargetFilter::Typed(typed) = &target else {
+            panic!("expected a typed card filter for {text:?}, got {target:?}");
+        };
+        assert!(
+            typed.properties.iter().any(|prop| matches!(
+                prop,
+                FilterProp::Counters {
+                    counters: crate::types::counter::CounterMatch::OfType(CounterType::Generic(name)),
+                    comparator: Comparator::GE,
+                    count: QuantityExpr::Fixed { value: 1 },
+                } if name == kind
+            )),
+            "{text}: the {kind}-counter qualifier stays on the filter, got {:?}",
+            typed.properties
+        );
+        // CR 122.2: the card reaches the hand with no counters; this clause adds none.
+        assert!(
+            enter_with_counters.is_empty(),
+            "{text}: a filter-side counter is not an entry rider, got {enter_with_counters:?}"
+        );
     }
 }
 
@@ -121579,30 +121948,65 @@ fn undercity_plague_sacrifice_is_scoped_to_target_player() {
     assert_eq!(legs[0].controller, Some(ControllerRef::TargetPlayer));
 }
 
-/// CR 608.2c + CR 701.21a: Nicol Bolas, Planeswalker's −9 "That player or that
-/// planeswalker's controller ... then sacrifices seven permanents" is the
-/// player declared by the damage node, the same one its discard reads.
+/// SHAPE. CR 608.2c + CR 109.4: "that player or that planeswalker's controller"
+/// as an acting subject is the parent target's controller, which answers for a
+/// player target and for a planeswalker target. The declared player names no one
+/// for a planeswalker. Nicol Bolas's elided "then sacrifices" (CR 701.21a)
+/// carries the same player.
 #[test]
-fn nicol_bolas_minus_nine_sacrifice_is_the_declared_player() {
-    let parsed = parse_oracle_text(
-        "[+3]: Destroy target noncreature permanent.\n[\u{2212}2]: Gain control of target creature.\n[\u{2212}9]: Nicol Bolas deals 7 damage to target player or planeswalker. That player or that planeswalker's controller discards seven cards, then sacrifices seven permanents of their choice.",
-        "Nicol Bolas, Planeswalker",
-        &[],
-        &["Planeswalker".to_string()],
-        &["Bolas".to_string()],
-    );
-    let nodes = all_card_defs(&parsed);
-    let group = nodes
-        .iter()
-        .find(|d| matches!(&*d.effect, Effect::DealDamage { .. }))
-        .and_then(|d| d.declares_chosen_group)
-        .expect("the damage node declares a group");
-    let legs = typed_legs(first_sacrifice(&nodes));
-    assert_eq!(legs.len(), 1);
-    assert_eq!(
-        legs[0].controller,
-        Some(ControllerRef::DeclaredPlayer { group })
-    );
+fn player_or_planeswalker_controller_subject_is_the_parent_targets_controller() {
+    for (name, core_type, text) in [
+        ("Blightning", "Sorcery", "Blightning deals 3 damage to target player or planeswalker. That player or that planeswalker's controller discards two cards."),
+        ("Rakdos's Return", "Sorcery", "Rakdos's Return deals X damage to target opponent or planeswalker. That player or that planeswalker's controller discards X cards."),
+        ("Nicol Bolas, Planeswalker", "Planeswalker", "[+3]: Destroy target noncreature permanent.\n[\u{2212}2]: Gain control of target creature.\n[\u{2212}9]: Nicol Bolas deals 7 damage to target player or planeswalker. That player or that planeswalker's controller discards seven cards, then sacrifices seven permanents of their choice."),
+    ] {
+        let parsed = parse_oracle_text(text, name, &[], &[core_type.to_string()], &[]);
+        let nodes = all_card_defs(&parsed);
+        // Reach guard: the chain does announce a player, so the bare-anaphor rewrite is armed.
+        assert!(
+            nodes.iter().any(|d| matches!(&*d.effect, Effect::DealDamage { .. })
+                && d.declares_chosen_group.is_some()),
+            "{name}"
+        );
+        let discard = nodes
+            .iter()
+            .find(|d| matches!(&*d.effect, Effect::Discard { .. }))
+            .expect("a Discard node");
+        assert_eq!(
+            discard.effect.target_filter(),
+            Some(&TargetFilter::ParentTargetController),
+            "{name}"
+        );
+        if core_type == "Planeswalker" {
+            let legs = typed_legs(first_sacrifice(&nodes));
+            assert_eq!(legs.len(), 1);
+            assert_eq!(
+                legs[0].controller,
+                Some(ControllerRef::ParentTargetController)
+            );
+        }
+    }
+}
+
+/// CR 608.2c: the compound referent is not a bare "that player"; every bare one
+/// still counts, including one in the same text as the compound.
+#[test]
+fn player_anaphor_scan_skips_only_the_compound_referent() {
+    for (text, expected) in [
+        // Blightning, in both apostrophe forms.
+        ("that player or that planeswalker's controller discards two cards", false),
+        ("that player or that planeswalker\u{2019}s controller discards two cards", false),
+        // Duress.
+        ("that player discards that card", true),
+        // Chain of Plasma: its "any target" announces no player, so nothing rebinds it.
+        ("that player or that permanent's controller may discard a card", true),
+        // Quenchable Fire.
+        ("it deals an additional 3 damage to that player or planeswalker at the beginning of your next upkeep step unless that player or that planeswalker's controller pays {u} before that step", true),
+        // Flames of the Blood Hand.
+        ("if that player or that planeswalker's controller would gain life this turn, that player gains no life instead", true),
+    ] {
+        assert_eq!(has_player_anaphoric_reference(text), expected, "{text}");
+    }
 }
 
 /// CR 608.2c: the declared-player sacrifice scope does not reach zone changes.
@@ -130556,6 +130960,65 @@ fn that_player_or_planeswalker_is_not_a_resolution_choice() {
         target
     ));
     assert_ne!(node.target_choice_timing, TargetChoiceTiming::Resolution);
+}
+
+/// The card is named after the keyword action "exile" (CR 701.13a), so the
+/// self-reference normalizer must not consume its leading verb into `~`
+/// (see `mask_card_name_keyword_action`). Without that guard the spell parsed
+/// to an `Unimplemented` gap and did not exile anything.
+#[test]
+fn exile_card_exiles_nonwhite_attacking_creature_and_gains_life() {
+    let parsed = parse_oracle_text(
+        "Exile target nonwhite attacking creature. You gain life equal to its toughness.",
+        "Exile",
+        &[],
+        &["Instant".to_string()],
+        &[],
+    );
+    let spell = parsed.abilities.first().expect("the spell");
+    match &*spell.effect {
+        Effect::ChangeZone {
+            destination: Zone::Exile,
+            target: TargetFilter::Typed(tf),
+            ..
+        } => {
+            assert!(
+                tf.type_filters
+                    .iter()
+                    .any(|f| matches!(f, TypeFilter::Creature)),
+                "expected a creature target filter, got {tf:?}"
+            );
+            assert!(
+                tf.properties.iter().any(|p| matches!(
+                    p,
+                    FilterProp::NotColor {
+                        color: ManaColor::White
+                    }
+                )),
+                "expected the nonwhite restriction, got {tf:?}"
+            );
+            assert!(
+                tf.properties
+                    .iter()
+                    .any(|p| matches!(p, FilterProp::Attacking { .. })),
+                "expected the attacking restriction, got {tf:?}"
+            );
+        }
+        other => panic!("expected an Exile change-zone, got {other:?}"),
+    }
+    match spell.sub_ability.as_deref().map(|sub| &*sub.effect) {
+        Some(Effect::GainLife {
+            amount:
+                QuantityExpr::Ref {
+                    qty:
+                        QuantityRef::Toughness {
+                            scope: ObjectScope::Anaphoric,
+                        },
+                },
+            ..
+        }) => {}
+        other => panic!("expected a gain-life tail, got {other:?}"),
+    }
 }
 
 /// CR 608.2c + CR 115.10a (#8119): in "damage to each <player> equal to …", a

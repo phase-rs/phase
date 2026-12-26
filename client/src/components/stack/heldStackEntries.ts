@@ -12,6 +12,8 @@ export interface LiveStackItem {
   choiceObjectId?: ObjectId;
   groupedObjectIds?: ObjectId[];
   groupCount: number;
+  /** A temporary row that vanishes in place when it joins its stack group. */
+  joinsGroup?: boolean;
   details: StackEntryDisplay | undefined;
 }
 
