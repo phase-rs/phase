@@ -18,7 +18,8 @@ use engine::database::CardDatabase;
 use engine::game::deck_loading::{
     load_and_hydrate_decks, resolve_deck_list, DeckList, DeckPayload, PlayerDeckList,
 };
-use engine::types::game_state::{GameState, WaitingFor};
+use engine::types::game_state::{GameState, LoopDetectionMode, WaitingFor};
+use engine::types::match_config::MatchConfig;
 use engine::types::player::PlayerId;
 use rand::rngs::StdRng;
 use rand::SeedableRng;
@@ -891,7 +892,14 @@ fn run_game(
     seed: u64,
     difficulty: AiDifficulty,
 ) -> (Option<PlayerId>, u32) {
-    drive_game(Some(db), payload, seed, difficulty, MAX_TOTAL_ACTIONS)
+    drive_game(
+        Some(db),
+        payload,
+        seed,
+        difficulty,
+        MAX_TOTAL_ACTIONS,
+        LoopDetectionMode::Off,
+    )
 }
 
 /// [`run_game`]'s observing sibling — same `MAX_TOTAL_ACTIONS` cap, so harvested
@@ -911,6 +919,7 @@ fn run_game_observed(
         seed,
         difficulty,
         MAX_TOTAL_ACTIONS,
+        LoopDetectionMode::Off,
         observe,
     )
 }
@@ -929,7 +938,7 @@ fn run_game_observed(
 /// realized count may overshoot the cap within a batch — identical semantics to
 /// the historical `run_game` body, which capped at `MAX_TOTAL_ACTIONS`). The
 /// result `(winner, turn_number)` is a function of
-/// `(binary, db, payload, seed, difficulty, action_cap)` and nothing this function
+/// `(binary, db, payload, seed, difficulty, action_cap, loop_detection)` and nothing this function
 /// itself reads. `projection.rs`'s wall-clock projection cap is now gated on
 /// measurement mode (`projection::projection_deadline` returns
 /// `Deadline::none()` under `ExecutionMode::Measurement`), so projections here
@@ -942,12 +951,21 @@ pub(crate) fn drive_game(
     seed: u64,
     difficulty: AiDifficulty,
     action_cap: usize,
+    loop_detection: LoopDetectionMode,
 ) -> (Option<PlayerId>, u32) {
     // Delegate with a no-op observer. The `&mut dyn FnMut` closure is called once
     // per `run_ai_actions` *batch* (a batch spans many engine applies), so at
     // measurement granularity this is perf-neutral vs the historical body — the
     // unchanged `ai-perf-gate` baseline is the witness.
-    drive_game_observed(db, payload, seed, difficulty, action_cap, &mut |_, _| {})
+    drive_game_observed(
+        db,
+        payload,
+        seed,
+        difficulty,
+        action_cap,
+        loop_detection,
+        &mut |_, _| {},
+    )
 }
 
 /// [`drive_game`] with an observer seam: `observe(&state, &ai_session)` fires
@@ -961,9 +979,14 @@ pub(crate) fn drive_game_observed(
     seed: u64,
     difficulty: AiDifficulty,
     action_cap: usize,
+    loop_detection: LoopDetectionMode,
     observe: &mut dyn FnMut(&GameState, &std::sync::Arc<crate::session::AiSession>),
 ) -> (Option<PlayerId>, u32) {
     let mut state = GameState::new_two_player(seed);
+    state.set_match_config(MatchConfig {
+        loop_detection,
+        ..MatchConfig::default()
+    });
     load_and_hydrate_decks(&mut state, payload, db);
     engine::game::engine::start_game(&mut state);
 
@@ -1479,13 +1502,21 @@ mod tests {
     fn observer_seam_is_inert_for_noop_observer() {
         let payload = DeckPayload::default();
         let seed = 4242;
-        let baseline = drive_game(None, &payload, seed, AiDifficulty::Easy, 200);
+        let baseline = drive_game(
+            None,
+            &payload,
+            seed,
+            AiDifficulty::Easy,
+            200,
+            LoopDetectionMode::Off,
+        );
         let observed = drive_game_observed(
             None,
             &payload,
             seed,
             AiDifficulty::Easy,
             200,
+            LoopDetectionMode::Off,
             &mut |_, _| {},
         );
         assert_eq!(

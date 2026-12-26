@@ -1648,6 +1648,17 @@ pub fn apply_resolved_counter_edit(
     state: &mut GameState,
     command: &ResolvedObjectCounterCommand,
 ) -> Result<(), ResolvedObjectCounterReplayInvariantError> {
+    apply_resolved_counter_edits(state, command, std::num::NonZeroU32::MIN)
+}
+
+/// CR 122.1 + CR 122.6: [`apply_resolved_counter_edit`] for `repeats` identical deliveries: the
+/// count moves by the delivered count `repeats` times, and an addition is recorded as that many
+/// placement events.
+pub fn apply_resolved_counter_edits(
+    state: &mut GameState,
+    command: &ResolvedObjectCounterCommand,
+    repeats: std::num::NonZeroU32,
+) -> Result<(), ResolvedObjectCounterReplayInvariantError> {
     let object = state.objects.get(&command.object.object_id).ok_or(
         ResolvedObjectCounterReplayInvariantError::MissingObject(command.object),
     )?;
@@ -1680,25 +1691,29 @@ pub fn apply_resolved_counter_edit(
             if *count == 0 {
                 return Err(ResolvedObjectCounterReplayInvariantError::ZeroCount);
             }
-            command.expected_old.checked_add(*count).ok_or(
-                ResolvedObjectCounterReplayInvariantError::CounterOverflow {
+            count
+                .checked_mul(repeats.get())
+                .and_then(|added| command.expected_old.checked_add(added))
+                .ok_or(ResolvedObjectCounterReplayInvariantError::CounterOverflow {
                     counter_type: command.counter_type.clone(),
                     previous: command.expected_old,
-                    added: *count,
-                },
-            )?
+                    added: count.saturating_mul(repeats.get()),
+                })?
         }
         ResolvedObjectCounterEdit::Remove { count } => {
             if *count == 0 {
                 return Err(ResolvedObjectCounterReplayInvariantError::ZeroCount);
             }
-            command.expected_old.checked_sub(*count).ok_or(
-                ResolvedObjectCounterReplayInvariantError::CounterPreconditionMismatch {
-                    counter_type: command.counter_type.clone(),
-                    expected: command.expected_old,
-                    found: *count,
-                },
-            )?
+            count
+                .checked_mul(repeats.get())
+                .and_then(|removed| command.expected_old.checked_sub(removed))
+                .ok_or(
+                    ResolvedObjectCounterReplayInvariantError::CounterPreconditionMismatch {
+                        counter_type: command.counter_type.clone(),
+                        expected: command.expected_old,
+                        found: count.saturating_mul(repeats.get()),
+                    },
+                )?
         }
     };
 
@@ -1767,20 +1782,12 @@ pub fn apply_resolved_counter_edit(
                     subtypes: object.card_types.subtypes.clone(),
                     supertypes: object.card_types.supertypes.clone(),
                     keywords: object.keywords.clone(),
-                    power: (object.power(Reader::Bookkeeping)).into(),
-                    toughness: (object.toughness(Reader::Bookkeeping)).into(),
                     // CR 709.4b + CR 202.3d: combined colors / mana value for a
                     // split card off the stack remain part of the event-time fact.
                     colors: object.effective_colors(),
                     mana_value: object.effective_mana_value(),
                     controller: object.controller,
                     owner: object.owner,
-                    counters: (object
-                        .counters(Reader::Bookkeeping)
-                        .iter()
-                        .map(|(counter_type, count)| (counter_type.clone(), *count))
-                        .collect::<HashMap<_, _>>())
-                    .into(),
                 })
             }
             ResolvedObjectCounterEdit::Remove { .. } => {
@@ -1840,7 +1847,7 @@ pub fn apply_resolved_counter_edit(
     // Mark layers dirty unconditionally rather than whitelisting counter kinds.
     state.layers_dirty.mark_full();
     if let Some(record) = added_record {
-        state.counter_added_this_turn.push_back(record);
+        state.counter_added_this_turn.insert(record, repeats);
     }
     Ok(())
 }
@@ -4574,6 +4581,65 @@ pub(crate) fn drain_pending_counter_removals(state: &mut GameState, events: &mut
 #[cfg(test)]
 mod tests {
     #[test]
+    fn repeated_counter_deliveries_equal_that_many_single_deliveries() {
+        let mut start = GameState::new_two_player(1);
+        let bears = create_object(
+            &mut start,
+            CardId(1),
+            PlayerId(0),
+            "Bears".into(),
+            Zone::Battlefield,
+        );
+        let object = ObjectIncarnationRef::from_object(&start.objects[&bears]);
+        let cause = start.current_or_begin_rules_execution_node();
+        let command = |expected_old, edit| ResolvedObjectCounterCommand {
+            object,
+            counter_type: CounterType::Plus1Plus1,
+            expected_old,
+            edit,
+            cause,
+        };
+        let plus = |state: &GameState| {
+            state.objects[&bears]
+                .counters(Reader::Bookkeeping)
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+        };
+        let add = ResolvedObjectCounterEdit::Add {
+            actor: PlayerId(0),
+            count: 2,
+        };
+        let three = std::num::NonZeroU32::new(3).unwrap();
+        let mut repeated = start.clone();
+        apply_resolved_counter_edits(&mut repeated, &command(0, add.clone()), three).unwrap();
+        let mut single = start.clone();
+        for expected_old in [0, 2, 4] {
+            apply_resolved_counter_edit(&mut single, &command(expected_old, add.clone())).unwrap();
+        }
+        assert_eq!(plus(&start), None);
+        assert_eq!(plus(&repeated), Some(6));
+        assert_eq!(plus(&single), Some(6));
+        assert_eq!(
+            repeated.counter_added_this_turn,
+            single.counter_added_this_turn
+        );
+        let repeats: Vec<u32> = repeated
+            .counter_added_this_turn
+            .entries()
+            .iter()
+            .map(|entry| entry.repeats.get())
+            .collect();
+        assert_eq!(repeats, [3]);
+        apply_resolved_counter_edits(
+            &mut repeated,
+            &command(6, ResolvedObjectCounterEdit::Remove { count: 1 }),
+            three,
+        )
+        .unwrap();
+        assert_eq!(plus(&repeated), Some(3));
+    }
+
+    #[test]
     fn counter_removal_invalid_distributions_preserve_prompt_and_counters() {
         let mut state = GameState::new_two_player(1);
         let left = create_object(
@@ -7252,14 +7318,22 @@ mod tests {
             state.objects[&obj_id].counters(Reader::Outside)[&CounterType::Plus1Plus1],
             4
         );
-        assert_eq!(state.counter_added_this_turn.len(), 1);
-        assert_eq!(state.counter_added_this_turn[0].actor, PlayerId(0));
-        assert_eq!(state.counter_added_this_turn[0].object_id, obj_id);
+        assert_eq!(state.counter_added_this_turn.entries().len(), 1);
         assert_eq!(
-            state.counter_added_this_turn[0].counter_type,
+            state.counter_added_this_turn.entries()[0].record.actor,
+            PlayerId(0)
+        );
+        assert_eq!(
+            state.counter_added_this_turn.entries()[0].record.object_id,
+            obj_id
+        );
+        assert_eq!(
+            state.counter_added_this_turn.entries()[0]
+                .record
+                .counter_type,
             CounterType::Plus1Plus1
         );
-        assert_eq!(state.counter_added_this_turn[0].count, 2);
+        assert_eq!(state.counter_added_this_turn.entries()[0].record.count, 2);
     }
 
     #[test]
