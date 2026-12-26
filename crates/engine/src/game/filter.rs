@@ -19016,8 +19016,40 @@ mod tests {
             from_zone,
             ..blank()
         };
+        let flying = || SpellCastRecord {
+            keywords: vec![Keyword::Flying],
+            ..blank()
+        };
 
         let rows: Vec<(FilterProp, SpellCastRecord, SpellCastRecord)> = vec![
+            (
+                FilterProp::WithKeyword {
+                    value: Keyword::Flying,
+                },
+                flying(),
+                blank(),
+            ),
+            (
+                FilterProp::WithoutKeyword {
+                    value: Keyword::Flying,
+                },
+                blank(),
+                flying(),
+            ),
+            (
+                FilterProp::HasKeywordKind {
+                    value: KeywordKind::Flying,
+                },
+                flying(),
+                blank(),
+            ),
+            (
+                FilterProp::WithoutKeywordKind {
+                    value: KeywordKind::Flying,
+                },
+                blank(),
+                flying(),
+            ),
             (
                 FilterProp::HasColor {
                     color: ManaColor::Red,
@@ -19192,19 +19224,6 @@ mod tests {
             }),
             typed(FilterProp::ManaValueParity {
                 parity: ParitySource::LastNamedChoice,
-            }),
-            // The record holds the spell's own keywords, without granted ones.
-            typed(FilterProp::WithKeyword {
-                value: Keyword::Flying,
-            }),
-            typed(FilterProp::WithoutKeyword {
-                value: Keyword::Flying,
-            }),
-            typed(FilterProp::HasKeywordKind {
-                value: KeywordKind::Flying,
-            }),
-            typed(FilterProp::WithoutKeywordKind {
-                value: KeywordKind::Flying,
             }),
             // The record holds one name; a fused split spell has two.
             typed(FilterProp::Named {

@@ -12158,12 +12158,13 @@ pub fn ledger_filter_is_evaluable(filter: &TargetFilter) -> bool {
 /// refused until it is listed. Each entry has a row in
 /// `spell_history_guard_agrees_with_matcher` (`game/filter.rs`); add both together.
 ///
-/// Two things the matcher compares are refused because the record holds less than
-/// the spell had:
-/// - keywords: the record stores the spell object's own, without those another
-///   effect grants the spell;
-/// - names: the record stores one, and a fused split spell has two (CR 709.4d,
-///   CR 201.2a).
+/// Names are refused although the matcher compares them: the record stores one, and
+/// a fused split spell has two (CR 709.4d, CR 201.2a).
+///
+/// Known limit: keyword properties are answered from the spell's own keywords. A
+/// keyword that another effect gives the spell while it is being cast is not in the
+/// record. The filter for the spell being cast reads the same keywords, so the count
+/// and the effect that depends on it still agree.
 ///
 /// `type_filters` is not screened, because the matcher reads every `TypeFilter`
 /// from the record.
@@ -12185,7 +12186,11 @@ pub fn spell_history_filter_is_evaluable(filter: &TargetFilter) -> bool {
 
 fn spell_history_prop_is_evaluable(prop: &FilterProp) -> bool {
     match prop {
-        FilterProp::HasColor { .. }
+        FilterProp::WithKeyword { .. }
+        | FilterProp::WithoutKeyword { .. }
+        | FilterProp::HasKeywordKind { .. }
+        | FilterProp::WithoutKeywordKind { .. }
+        | FilterProp::HasColor { .. }
         | FilterProp::NotColor { .. }
         | FilterProp::ColorCount { .. }
         | FilterProp::HasSupertype { .. }

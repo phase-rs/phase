@@ -25504,7 +25504,7 @@ fn target_count_differs_across_or(filter: &TargetFilter) -> bool {
 /// CR 205.3k: instants and sorceries share their subtypes, so in "Adventure instant
 /// or sorcery spell" (Lucky Clover) the spell type describes both. This reads only
 /// that plain form; [`spell_subtype_reach_is_unclear`] refuses the rest.
-fn parse_shared_spell_subtype(phrase: &str) -> Option<TargetFilter> {
+pub(crate) fn parse_shared_spell_subtype(phrase: &str) -> Option<TargetFilter> {
     let (subtype, consumed) = parse_subtype(phrase)?;
     if noncreature_subtype_set(&subtype) != Some(SubtypeSet::Spell) {
         return None;
@@ -25536,7 +25536,7 @@ fn parse_shared_spell_subtype(phrase: &str) -> Option<TargetFilter> {
 /// CR 205.3k: whether one type phrase puts a spell type before an instant or sorcery
 /// that a later side of its "or" lacks ("Arcane instant or legendary sorcery spell").
 /// The phrase does not say whether the spell type describes that side too.
-fn spell_subtype_reach_is_unclear(filter: &TargetFilter) -> bool {
+pub(crate) fn spell_subtype_reach_is_unclear(filter: &TargetFilter) -> bool {
     fn types(side: &TargetFilter) -> &[TypeFilter] {
         match side {
             TargetFilter::Typed(typed) => &typed.type_filters,

@@ -615,20 +615,21 @@ pub(crate) fn try_parse_cost_modification(
         None
     };
 
-    let nth_qualified_spell = match parse_nth_qualified_spell_filter(lower) {
-        // CR 601.2f: A recognized "the first … spell <timing> costs …" subject
-        // whose qualifier/timing can't be lowered to a filter + once-per-turn
-        // gate (e.g. "the first kicked spell you cast each turn costs {1} less").
-        // Declining here is mandatory — falling through to the generic
-        // cost-modifier path would emit a filterless, conditionless reducer that
-        // drops both the printed "first … each turn" restriction and the
-        // qualifier, reducing every spell the controller casts.
+    // The subject ends at the cost verb; the reader refuses text it can't read.
+    let cost_subject =
+        nom_primitives::split_once_on(lower, " costs ").map_or(lower, |(_, (subject, _))| subject);
+    let nth_qualified_spell = match parse_nth_qualified_spell_filter(cost_subject) {
+        // CR 601.2f: an ordinal subject the reader refuses (Head of the Class's
+        // "that targets a creature") gives no static. The generic cost-modifier
+        // path would drop the ordinal and the qualifier and reduce every spell the
+        // controller casts.
         NthQualifiedSpell::UnsupportedQualifier => return None,
         NthQualifiedSpell::NotApplicable => None,
         NthQualifiedSpell::Supported {
             filter,
             timing,
             ordinal,
+            ..
         } => Some((filter, timing, ordinal)),
     };
     let nth_qualified_spell_filter = nth_qualified_spell.as_ref().map(|(filter, _, _)| filter);
@@ -637,11 +638,13 @@ pub(crate) fn try_parse_cost_modification(
     // Extract "from [zone(s)]" clause between player scope and "cost".
     // E.g., "cast from graveyards or from exile" → [Graveyard, Exile]
     // This must be extracted before type parsing so it doesn't pollute type_desc.
+    // The ordinal reader has already put its subject's origin in the filter.
     let mut origin_exclusion: Option<FilterProp> = None;
     let cast_from_zones: Vec<Zone> = {
         let mut zones = Vec::new();
         // allow-noncombinator: moved legacy static parser code; refactor-only split preserves behavior.
-        if let Some(cost_idx) = lower.find(" cost") {
+        let cost_idx = lower.find(" cost");
+        if let Some(cost_idx) = cost_idx.filter(|_| nth_qualified_spell.is_none()) {
             // allow-noncombinator: moved legacy static parser code; refactor-only split preserves behavior.
             let prefix = &lower[..cost_idx];
             // Look for "from <zone> or from <zone>" or "from <zone>" after "cast".

@@ -1102,6 +1102,19 @@ pub(crate) fn parse_static_line_inner(
     let lower = text.to_lowercase();
     let tp = TextPair::new(&text, &lower);
 
+    // A line with an ordinal cast subject ("the first spell you cast each
+    // turn") belongs to the readers below. A line they refuse stays unparsed: every
+    // later arm would drop the ordinal or its qualifier.
+    if !matches!(
+        parse_nth_qualified_spell_filter(tp.lower),
+        NthQualifiedSpell::NotApplicable
+    ) {
+        return parse_conditional_static(&text)
+            .or_else(|| parse_spells_have_keyword(&tp, &text))
+            .or_else(|| try_parse_cost_modification(&text, &lower, None))
+            .or_else(|| parse_cast_as_though_flash_static(&tp, &text));
+    }
+
     if let Ok((_, (combat_scope, source_filter))) =
         parse_damage_prevention_disabled_static(lower.trim())
     {

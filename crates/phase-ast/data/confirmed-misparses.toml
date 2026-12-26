@@ -1948,7 +1948,6 @@ face = [
   { key = "tangle", class = "wrong_duration", clauses = ["Each attacking creature doesn't untap during its controller's next untap step."] },
   { key = "tanuki transplanter", class = "other", clauses = ["Whenever this creature or equipped creature attacks, add an amount of {G} equal to its power."] },
   { key = "tardis", class = "wrong_duration", clauses = ["Whenever this Vehicle attacks, if you control a Time Lord, the next spell you cast this turn has cascade and you may planeswalk."] },
-  { key = "tardis bay", class = "dropped_qualifier", clauses = ["The first spell you cast during each of your turns with mana value 2 or greater has cascade."] },
   { key = "tarelily, lovestruck archer", class = "missing_effect", clauses = ["As long as this creature is paired with another creature, both creatures have reach.", "If that creature is a Dwarf, both creatures have lifelink."] },
   { key = "tariel, reckoner of souls", class = "target_wrong", clauses = ["{T}: Choose a creature card at random from target opponent's graveyard."] },
   { key = "tasha, the witch queen", class = "dropped_qualifier", clauses = ["Whenever you cast a spell you don't own, create a 3/3 black Demon creature token.", "For each opponent, exile up to one target instant or sorcery card from that player's graveyard and put a page counter on it.", "[−3]: You may cast a spell from among cards in exile with page counters on them without paying its mana cost."] },

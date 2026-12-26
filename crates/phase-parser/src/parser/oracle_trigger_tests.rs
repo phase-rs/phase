@@ -55455,6 +55455,12 @@ fn nth_spell_triggers_refuse_filters_the_cast_history_cannot_answer() {
             },
         ),
         ("spell from exile", FilterProp::InZone { zone: Zone::Exile }),
+        (
+            "creature spell with flying",
+            FilterProp::WithKeyword {
+                value: Keyword::Flying,
+            },
+        ),
     ] {
         let def = cast_trigger(&format!("you cast your first {payload} each turn"));
         let filter = nth_spell_filter(&def).expect("the printed restriction");

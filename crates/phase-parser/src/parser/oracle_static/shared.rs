@@ -2878,7 +2878,7 @@ fn parse_nth_spell_cost_and_flash(text: &str) -> Option<Vec<StaticDefinition>> {
         return None;
     }
     let flash = super::keyword_grant::nth_qualified_spell_grant(
-        subject,
+        parse_nth_qualified_spell_filter(subject),
         StaticMode::CastWithFlash,
         None,
         text,
