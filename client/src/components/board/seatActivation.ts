@@ -249,6 +249,10 @@ export function coveredSeats(): CoveredSeat[] {
   });
 }
 
+export function seatCoverFor(element: Element, covered: readonly CoveredSeat[]): CoveredSeat | undefined {
+  return covered.find(({ content }) => content.contains(element));
+}
+
 function standInFor(copy: Element, data: ReadonlyMap<string, string>): Element {
   const standIn = document.createElement(copy.localName);
   for (const [name, value] of data) standIn.setAttribute(name, value);
@@ -277,6 +281,17 @@ export function findPictured({ picture }: CoveredSeat, selector: string): Pictur
   }
   const { all, shown } = index;
   return Array.from(all.querySelectorAll(selector), (standIn) => shown.get(standIn)!);
+}
+
+/** The live and pictured elements that a selector names on screen. */
+export function shownSurfaces(selector: string, covered: readonly CoveredSeat[]) {
+  const live = Array.from(document.querySelectorAll(selector));
+  const showing = live.filter((element) => !seatCoverFor(element, covered))
+    .map((element) => ({ element, shown: element }));
+  for (const seat of covered) {
+    for (const { copy, live: element } of findPictured(seat, selector)) showing.push({ element, shown: copy });
+  }
+  return { showing, arriving: showing.length === 0 && live.length > 0 };
 }
 
 const standIns = new WeakMap<Element, Element>();

@@ -12,6 +12,7 @@ import {
   ATTACH_GLOW_MS,
   ATTACH_NUDGE,
   ATTACH_NUDGE_MS,
+  ATTACH_SINK_FROM_MS,
   attachedHosts,
   attachFrame,
   attachReadings,
@@ -46,7 +47,7 @@ import {
   tilesCoveredBefore,
   type TileOwner,
 } from "../../animation/tileOwner.ts";
-import { outermostTile, tileBox, tileZoom, type TileBox } from "../../animation/tilePose.ts";
+import { isPermanentTile, outermostTile, tileBox, tileZoom, type TileBox } from "../../animation/tilePose.ts";
 import {
   ARRIVING_ATTRIBUTE,
   paintReach,
@@ -62,6 +63,7 @@ import { useGameStore } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { visibleRect } from "../../utils/visibleRect.ts";
 import { samePT } from "../../viewmodel/cardProps.ts";
+import { closestPictured, coveredSeats, findPictured, picturedData, seatCoverFor, shownSurfaces, type CoveredSeat } from "../board/seatActivation.ts";
 import { CardArtFallback } from "../card/CardArtFallback.tsx";
 import { viewportCardPose, zoneSurface, type CardPose } from "./cardVfx/cardAnchors.ts";
 import {
@@ -185,8 +187,15 @@ function openMover(): Mover {
 /** The spot on screen a card leaves, if the viewer sees it there. */
 function visibleTile(tile: HTMLElement | null): HTMLElement | null {
   if (!tile || tile.classList.contains("invisible")) return null;
-  const { width, height } = visibleRect(tile);
+  const { width, height } = visibleRect(tile, undefined, picturedData(tile) ? closestPictured : undefined);
   return width > 0 && height > 0 ? tile : null;
+}
+
+/** The tile's geometry comes from the picture even if React has rebuilt its live element. */
+function picturedTile(cover: CoveredSeat, { id, incarnation }: TurningObject): HTMLElement | null {
+  const copy = findPictured(cover, `[data-permanent-card="${id}"][data-object-incarnation="${incarnation}"]`)[0]?.copy
+    ?? findPictured(cover, `[data-permanent-card][data-grouped-occurrences~="${id}:${incarnation}"]`)[0]?.copy;
+  return copy instanceof HTMLElement ? copy : null;
 }
 
 /** Where the card stood before this update brought it onto the battlefield. */
@@ -370,17 +379,18 @@ export function AttachLayer() {
       }
     };
     /** What of the cards around `at` the copy must stay behind. */
-    const addCoverAround = (shapes: Shape[], move: Move, host: HTMLElement, at: AttachPose, cards: string) => {
+    const addCoverAround = (shapes: Shape[], move: Move, host: HTMLElement, at: AttachPose, cards: string, seats: readonly CoveredSeat[]) => {
       const id = String(move.id);
-      for (const card of document.querySelectorAll<HTMLElement>(cards)) {
+      for (const { shown: card } of shownSurfaces(cards, seats).showing) {
+        if (!(card instanceof HTMLElement)) continue;
         // What hangs on another card is among that card's own parts.
-        if (host.contains(card) || card.parentElement?.closest("[data-permanent-card]")
+        if (host.contains(card) || (card.parentElement && closestPictured(card.parentElement, "[data-permanent-card]"))
           || card.dataset.stackEntry === id) continue;
         const { left, top, right, bottom, width, height } = card.getBoundingClientRect();
         const distance = Math.hypot(left + width / 2 - at.x, top + height / 2 - at.y);
         if (!(width > 0) || !(distance < at.w + Math.hypot(width, height) / 2 + BADGE_REACH_PX)
           || window.getComputedStyle(card).visibility === "hidden") continue;
-        if (card.hasAttribute("data-permanent-card")) {
+        if (isPermanentTile(card)) {
           addCardShapes(shapes, move, card, tileBox(card));
         } else {
           const strip = move.opponentHandClips && card.matches(OPPONENT_HAND_CARDS)
@@ -402,10 +412,11 @@ export function AttachLayer() {
       }
     };
 
-    const clipFor = (move: Move, outer: HTMLElement, pose: AttachPose, width: number, height: number, host?: TileBox, cards = OTHER_CARDS) => {
+    const clipFor = (move: Move, outer: HTMLElement, pose: AttachPose, width: number, height: number,
+      seats: readonly CoveredSeat[], host?: TileBox, cards = OTHER_CARDS) => {
       const cover: Shape[] = [];
       if (host) addCardShapes(cover, move, outer, host);
-      addCoverAround(cover, move, outer, pose, cards);
+      addCoverAround(cover, move, outer, pose, cards, seats);
       // Include the whole card, its shadow and the parts around the tile.
       const reach = Math.max(pose.w, (pose.w * height) / width) * 1.2 + CLIP_MARGIN_PX;
       return cutAround(pose, reach, cover);
@@ -447,20 +458,29 @@ export function AttachLayer() {
       }
     };
 
-    /** Moves the clock on, held below the host until the card has its tile's look. */
-    const advance = (move: Move, now: number) => {
+    /** Waits below for the tile's art and in front of the host for a place to sink. */
+    const advance = (move: Move, now: number, waitingForTile: boolean) => {
       const passed = move.last === undefined ? 0 : (now - move.last) / move.pace;
       move.last = now;
       if (!move.fromStack && !move.full && move.whole && move.art && move.clock >= ATTACH_FADE_FROM_MS) move.faded += passed;
       const waits = !move.full && (!move.art || (!move.fromStack && move.whole && move.faded < ATTACH_FADE_MS));
       const next = move.clock + passed;
-      move.clock = Math.min(waits ? ATTACH_BELOW_MS : ATTACH_END_MS, next);
+      move.clock = Math.min(waits ? ATTACH_BELOW_MS : waitingForTile ? ATTACH_SINK_FROM_MS : ATTACH_END_MS, next);
     };
 
-    const step = (move: Move, now: number) => {
+    const step = (move: Move, now: number, seats: readonly CoveredSeat[]) => {
       const hostTile = check(move);
       if (!hostTile || move.waitingForGlide) return;
       const tile = move.tile!;
+      const cover = seatCoverFor(hostTile, seats);
+      const shownHost = cover ? picturedTile(cover, move.host) : hostTile;
+      if (!shownHost) {
+        if (move.last !== undefined) move.last = now;
+        return;
+      }
+      const destination = cover ? picturedTile(cover, move) : tile;
+      // The same card can be in the picture at its old spot, outside the new host.
+      const waitingForTile = !!cover && (!destination || destination === shownHost || !shownHost.contains(destination));
       if (endLayoutGlide(tile)) {
         move.waitingForGlide = true;
         motionFrame.postRender(() => { move.waitingForGlide = false; });
@@ -497,12 +517,13 @@ export function AttachLayer() {
         if (!move.from) move.clock = ATTACH_BELOW_MS;
         payFor(move, move.leaves);
       }
-      advance(move, now);
+      advance(move, now, waitingForTile);
 
-      const outer = outermostTile(hostTile);
+      const outer = outermostTile(shownHost);
       const outerBox = tileBox(outer);
-      const host = move.full || hostTile === outer ? outerBox : tileBox(hostTile);
-      const end = move.full ? { ...host, w: host.w * HIDDEN_SCALE, h: host.h * HIDDEN_SCALE } : tileBox(tile);
+      const host = move.full || shownHost === outer ? outerBox : tileBox(shownHost);
+      const end = move.full ? { ...host, w: host.w * HIDDEN_SCALE, h: host.h * HIDDEN_SCALE }
+        : destination && !waitingForTile ? tileBox(destination) : host;
       const { behind, front } = attachFrame(move.from, host, end, move.clock);
       const width = move.full ? outer.offsetWidth : move.art?.[0].width ?? tile.offsetWidth;
       const height = move.full ? outer.offsetHeight : move.art?.[0].height ?? tile.offsetHeight;
@@ -513,9 +534,9 @@ export function AttachLayer() {
       // only on the copy sinking into the attachment strip.
       const approaches = move.fromStack && !front;
       const sinkCover = move.fromStack ? STACK_SINK_CARDS : OTHER_CARDS;
-      const behindClip = behind ? clipFor(move, outer, behind.pose, width, height,
+      const behindClip = behind ? clipFor(move, outer, behind.pose, width, height, seats,
         approaches ? undefined : outerBox, approaches ? HAND_CARDS : sinkCover) : "";
-      const frontClip = front ? clipFor(move, outer, front.pose, width, height,
+      const frontClip = front ? clipFor(move, outer, front.pose, width, height, seats,
         undefined, move.fromStack ? HAND_CARDS : OTHER_CARDS) : "";
       // The attached tile is part of its host, and as pale.
       const opacity = behind && front ? Number(window.getComputedStyle(outer).opacity || 1) : 1;
@@ -552,29 +573,45 @@ export function AttachLayer() {
       if (move.clock >= ATTACH_END_MS && (painted || expired)) land(move, hostTile);
     };
 
+    const placeMove = (move: Move, seats: readonly CoveredSeat[]) => {
+      const hostTile = findTurnTile(move.host);
+      const tile = findTurnTile(move);
+      if (!hostTile || hostTile.classList.contains("invisible") || tile?.classList.contains("invisible")) {
+        release(move);
+        return;
+      }
+      const cover = seatCoverFor(hostTile, seats);
+      const shownHost = cover ? picturedTile(cover, move.host) : hostTile;
+      // Behind a "+N" count, offscreen, or without a permitted full-card face,
+      // only the glow plays. Wait if a still picture would hide it too.
+      const glowOnly = !tile || (move.full && !move.whole) || (shownHost && !visibleTile(shownHost));
+      if (glowOnly && cover) {
+        if (tile) check(move);
+        return;
+      }
+      move.placed = true;
+      if (glowOnly) land(move, hostTile);
+      else check(move);
+    };
+
     const watch = (move: Move) => {
       const frame = () => {
         if (move.landed) check(move);
-        else step(move, performance.now());
+        else {
+          const seats = coveredSeats();
+          if (!move.placed) placeMove(move, seats);
+          if (move.placed && !move.landed && moves.get(move.id) === move) step(move, performance.now(), seats);
+        }
         if (moves.get(move.id) === move) move.frame = requestAnimationFrame(frame);
       };
       move.frame = requestAnimationFrame(frame);
     };
 
     place.current = () => {
+      const seats = moves.size > 0 ? coveredSeats() : [];
       for (const move of [...moves.values()]) {
-        if (move.placed) continue;
-        move.placed = true;
-        const hostTile = findTurnTile(move.host);
-        const tile = findTurnTile(move);
-        if (!hostTile || hostTile.classList.contains("invisible") || tile?.classList.contains("invisible")) {
-          release(move);
-          continue;
-        }
-        // Behind a "+N" count, or on a host scrolled out of view, only the glow plays;
-        // so too for a full card without a picture the viewer may see.
-        if (!tile || !visibleTile(hostTile) || (move.full && !move.whole)) land(move, hostTile);
-        else if (!check(move)) continue;
+        if (move.frame !== undefined) continue;
+        placeMove(move, seats);
         if (moves.get(move.id) === move) watch(move);
       }
       // No card moves for these: its tile was busy, or it turns over instead.
@@ -586,13 +623,17 @@ export function AttachLayer() {
       const old = before.objects[id];
       const object = after.objects[id];
       const full = usePreferencesStore.getState().battlefieldCardDisplay !== "art_crop";
-      const found = old?.zone === "Battlefield" ? findTurnTile({ id, incarnation: old.incarnation ?? 0 }) : null;
+      const departure = { id, incarnation: old?.incarnation ?? 0 };
+      const found = old?.zone === "Battlefield" ? findTurnTile(departure) : null;
+      const cover = found && seatCoverFor(found, coveredSeats());
+      const shownDeparture = cover ? picturedTile(cover, departure) : found;
       // An attached full card is out of sight behind its host: it comes out from there.
-      const tile = visibleTile(found && full ? outermostTile(found) : found);
+      const tile = found && full ? outermostTile(found) : found;
+      const shown = visibleTile(shownDeparture && full ? outermostTile(shownDeparture) : shownDeparture);
       const entering = old && old.zone !== "Battlefield" && !old.face_down && !object.face_down && old.name
         ? visibleAnimationImageSnapshot(old) : null;
       const snapshot = full ? paintedPermanentSnapshot(object) : entering;
-      const from = tile ? tileBox(tile) : old && snapshot && entryPose(old, news);
+      const from = shown ? tileBox(shown) : old && snapshot && entryPose(old, news);
       const fromStack = from !== null && old?.zone === "Stack";
       const move: Move = {
         id, incarnation: object.incarnation ?? 0,
@@ -601,7 +642,7 @@ export function AttachLayer() {
         behind: openMover(), front: openMover(), parts: new WeakMap(),
         tile: null, settled: false, placed: false, landed: false, clock: 0, faded: 0, animations: [], end: () => release(move),
       };
-      if (tile && (!full || tile === found) && tilePaintsFace(tile, move.face)) {
+      if (shown && tile && (!full || tile === found) && tilePaintsFace(tile, move.face)) {
         showArt(move, pictureTwice(tile));
       }
       if (snapshot && (full || from)) {

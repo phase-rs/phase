@@ -1,4 +1,5 @@
 /** How a board tile stands on screen, for an effect that starts or ends on it. */
+import { picturedData } from "../components/board/seatActivation.ts";
 
 /** A board tile on screen: its centre, its own size (not its bounding box) and its angle. */
 export interface TileBox {
@@ -13,7 +14,7 @@ export interface TileBox {
 export function outermostTile(tile: HTMLElement): HTMLElement {
   let outer = tile;
   for (let host = tile.parentElement; host; host = host.parentElement) {
-    if (host.hasAttribute("data-permanent-card")) outer = host;
+    if (isPermanentTile(host)) outer = host;
   }
   return outer;
 }
@@ -34,9 +35,13 @@ export function tileZoom(tile: HTMLElement): number {
 export function tileAngle(tile: HTMLElement): number {
   let angle = 0;
   for (let element: HTMLElement | null = tile; element; element = element.parentElement) {
-    if (element.hasAttribute("data-permanent-card")) angle += Number(element.dataset.tapAngle ?? 0);
+    if (isPermanentTile(element)) angle += Number(element.dataset.tapAngle ?? 0);
   }
   return angle;
+}
+
+export function isPermanentTile(element: Element): boolean {
+  return element.hasAttribute("data-permanent-card") || picturedData(element)?.has("data-permanent-card") === true;
 }
 
 export function tileBox(tile: HTMLElement): TileBox {

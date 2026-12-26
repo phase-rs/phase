@@ -1,4 +1,4 @@
-import { closestPictured, coveredSeats, findPictured, picturedData, type CoveredSeat } from "../components/board/seatActivation.ts";
+import { closestPictured, coveredSeats, picturedData, seatCoverFor, shownSurfaces, type CoveredSeat } from "../components/board/seatActivation.ts";
 import { arrowAttachedToFocus, ARROW_DIMMED_OPACITY, ARROW_WAITING_OPACITY, type ArrowFocusTarget } from "../components/targeting/arrowVisuals.ts";
 import {
   cardsInMotion,
@@ -629,17 +629,12 @@ interface Seen {
 
 const glance = (): Seen => ({ rects: new Map(), surfaces: new Map(), covered: coveredSeats() });
 
-const isCovered = (element: Element, { covered }: Seen) => covered.some(({ content }) => content.contains(element));
-
 /** Everything on screen that `selector` names. `arriving` when all there is lies under a
  *  picture taken before it came. */
 function surfacesOf(selector: string, seen: Seen): { readonly showing: readonly Surface[]; readonly arriving: boolean } {
   let surfaces = seen.surfaces.get(selector);
   if (!surfaces) {
-    const live = Array.from(document.querySelectorAll(selector));
-    const showing = live.filter((element) => !isCovered(element, seen)).map((element) => ({ element, shown: element }));
-    for (const seat of seen.covered) showing.push(...findPictured(seat, selector).map(({ copy, live: element }) => ({ element, shown: copy })));
-    surfaces = { showing, arriving: showing.length === 0 && live.length > 0 };
+    surfaces = shownSurfaces(selector, seen.covered);
     seen.surfaces.set(selector, surfaces);
   }
   return surfaces;
@@ -713,7 +708,7 @@ function look(end: End, selectors: AnchorSelectors, seat: PlayerId | undefined, 
 /** A leaving arrow stays with the surfaces it had. Its card may show up in another zone,
  *  and the arrow has no business there. */
 function follow(end: End, seen: Seen): void {
-  if (!end.found?.element.isConnected || isCovered(end.found.element, seen)) return;
+  if (!end.found?.element.isConnected || seatCoverFor(end.found.element, seen.covered)) return;
   const rect = rectOf(end.found.element, seen);
   if (!rect) return;
   const { rect: before, aim } = end.found;

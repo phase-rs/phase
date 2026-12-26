@@ -15,6 +15,7 @@ import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { buildGameObject, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState } from "../../../test/factories/gameStateFactory.ts";
+import { markPictured } from "../../board/seatActivation.ts";
 import { ArtCropCard } from "../../card/ArtCropCard.tsx";
 import { AttachLayer } from "../AttachLayer.tsx";
 import { CardTurnLayer } from "../CardTurnLayer.tsx";
@@ -287,6 +288,38 @@ async function board(before: GameState, shown = 1, layout: Layout = {}, attachFi
   );
   await loadImages();
   return view;
+}
+
+function holdSeat(boxes: Partial<Record<ObjectId, number[]>>, trialHeight = 700) {
+  const content = document.querySelector<HTMLElement>('[data-flex-zone="battlefield"]')!;
+  content.setAttribute("data-seat-rows-scroller", "");
+  content.title = `box:0,0,900,${trialHeight}`;
+  Object.defineProperty(content, "offsetWidth", { value: 0 });
+  const copy = content.cloneNode(true) as HTMLElement;
+  copy.title = "box:0,0,900,700";
+  Object.defineProperty(copy, "offsetWidth", { value: 0 });
+  const copies = copy.querySelectorAll<HTMLElement>("*");
+  const picture = document.createElement("div");
+  picture.setAttribute("data-seat-hold", "");
+  markPictured(copy, content);
+  content.querySelectorAll<HTMLElement>("*").forEach((live, index) => {
+    const shown = copies[index];
+    markPictured(shown, live);
+    const box = boxes[Number(live.dataset.permanentCard)];
+    if (box) shown.title = `box:${box}`;
+    for (const { name } of Array.from(shown.attributes)) {
+      if (name.startsWith("data-") && name !== "data-tap-angle") shown.removeAttribute(name);
+    }
+  });
+  copy.removeAttribute("data-seat-rows-scroller");
+  copy.removeAttribute("data-flex-zone");
+  content.setAttribute("data-seat-held", "");
+  picture.append(copy);
+  content.after(picture);
+  return () => {
+    picture.remove();
+    content.removeAttribute("data-seat-held");
+  };
 }
 
 /** The Aura has resolved from the stack at 800,100 and every picture is there. */
@@ -571,6 +604,52 @@ describe("AttachLayer", () => {
     expect(copy().style.width).toBe("120px");
     expect(copy().style.transform).toContain("scale(0.5)");
     expect(copy().querySelectorAll(".card-attach-face")).toHaveLength(1);
+  });
+
+  it("takes off from the pictured tile when the trial layout clips the live tile", async () => {
+    await board(loose());
+    const start = [520, 430, 80, 60];
+    const host = [220, 180, 90, 68];
+    holdSeat({ [CARD]: start, [BEARS]: host }, 450);
+    commit(equipped(), [attached(BEARS)]);
+    await loadImages();
+    await pass(16);
+
+    expectCentre(middle(start));
+    const flight = copy();
+    const scale = Number(/scale\(([^)]+)\)/.exec(flight.style.transform)![1]);
+    expect(parseFloat(flight.style.width) * scale).toBeCloseTo(start[2]);
+
+    await pass(272);
+    expect(clips(drawn()[0])).toContain("M 226 180");
+    expect(clips(drawn()[0])).not.toContain("M 106 300");
+    await pass(240);
+    expectCentre(middle(host));
+  });
+
+  it("holds the landing while the picture lacks the tile on its new host", async () => {
+    await board(loose());
+    const host = [220, 180, 90, 68];
+    const uncover = holdSeat({ [BEARS]: host });
+    commit(equipped(), [attached(BEARS)]);
+    await loadImages();
+    await pass(1600);
+
+    // The picture contains the Equipment at its old spot, but has no tile there
+    // to take over from the flight on the creature.
+    const front = drawn().at(-1)?.querySelector<HTMLElement>(".card-attach-card");
+    expect(front).toBeDefined();
+    expect(front!.style.opacity).toBe("1");
+    expect(centreOf(front!)).toEqual(middle(host));
+    expect(tile().closest("[data-attach-peek]")).toHaveAttribute("data-attach-arriving");
+    expect(seen()).toBe(false);
+    expect(glows()).toHaveLength(0);
+
+    uncover();
+    await pass(240);
+    expect(layers()).toHaveLength(0);
+    expect(seen()).toBe(true);
+    expect(tile(BEARS).contains(glows()[0])).toBe(true);
   });
 
   it("moves an attachment from its old host to the new one", async () => {
