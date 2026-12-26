@@ -10,7 +10,7 @@ use crate::game_submission_tests::{basic_land_test_database, connect_and_hello};
 use crate::issue_4548_full_create_tests::{
     recv_server_message, send_test_message, spawn_full_mode_server_with_db,
 };
-use crate::socket_test_hooks::{room_request, run_async_test};
+use crate::socket_test_hooks::{awaited_seats_in, room_request, run_async_test};
 use engine::types::actions::{GameAction, MulliganChoice};
 use engine::types::player::PlayerId;
 use server_core::protocol::{
@@ -542,6 +542,13 @@ fn assert_draft_handoff(scenario: HandoffScenario) {
                             break;
                         }
                     }
+                    let awaited = loop {
+                        let message = recv_server_message(&mut target_player).await;
+                        if let Some(awaited) = awaited_seats_in(&message) {
+                            break awaited;
+                        }
+                    };
+                    assert!(matches!(awaited[..], [(0, _)]), "{awaited:?}");
                     validation_database
                         .take()
                         .unwrap()

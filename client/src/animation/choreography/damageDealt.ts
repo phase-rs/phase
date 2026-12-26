@@ -1,5 +1,4 @@
 import { audioManager } from "../../audio/AudioManager.ts";
-import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import {
   applyCombatKnockback,
   applyCombatSlam,
@@ -18,10 +17,8 @@ import { touchPoint } from "../swingPath.ts";
 /** Radius of a burst's bright core and ring while the number it changes is new. */
 const BURST_REACH_PX = 56;
 
-/** Under the New style a card on the stack never leaves its place to deal damage: a hit the
- *  card effects don't draw flies no card. A player who picked Classic keeps its swing. */
-const staysPut = (card: HTMLElement): boolean =>
-  usePreferencesStore.getState().cardAnimationStyle !== "classic" && card.closest("[data-stack-entry]") !== null;
+/** A card on the stack never leaves its place to deal damage: its hit flies no card. */
+const staysPut = (card: HTMLElement): boolean => card.closest("[data-stack-entry]") !== null;
 
 /** Combat copies use the measured, already advanced card in either renderer.
  * Non-combat damage keeps its existing cause-specific presentation below. */
