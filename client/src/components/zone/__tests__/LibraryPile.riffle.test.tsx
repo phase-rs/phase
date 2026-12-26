@@ -60,7 +60,7 @@ function tree(key = "focused") {
 function reportShuffle(playerId = 0) {
   act(() => {
     const animation = useAnimationStore.getState();
-    animation.clearQueue();
+    if (animation.activeStep) animation.advanceStep();
     const event: GameEvent = { type: "PlayerPerformedAction", data: { player_id: playerId, action: "ShuffledLibrary" } };
     animation.enqueueSteps(normalizeEvents([event]), ++seq);
   });
@@ -120,6 +120,23 @@ it("keeps the running DOM and start time on an overlapping report, but replaces 
   expect(riffle()).not.toBe(first);
   expect(riffle()).toBeInTheDocument();
   expect(riffle()?.style.animationDelay).toBe("0ms");
+});
+
+it("cancels a live riffle on tab hide after the step drains and on game reset", () => {
+  start();
+  act(() => useAnimationStore.getState().advanceStep());
+  expect(riffle()).toBeInTheDocument();
+
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+  act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+  expect(riffle()).toBeNull();
+  expect(useLibraryRiffleStore.getState().bySeat.size).toBe(0);
+
+  hidden.mockReturnValue(false);
+  reportShuffle();
+  expect(riffle()).toBeInTheDocument();
+  act(() => useGameStore.getState().reset());
+  expect(useLibraryRiffleStore.getState().bySeat.size).toBe(0);
 });
 
 it("resumes a rebuilt pile at the original age and leaves an expired pile alone without animationend", () => {

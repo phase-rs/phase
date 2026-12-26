@@ -49,7 +49,7 @@ import { usePresentationPace } from "../../hooks/usePresentationPace.ts";
 import { getPerspectivePlayerId } from "../../hooks/usePlayerId.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
-import { libraryRiffleDuration, startLibraryRiffle } from "../../stores/libraryRiffleStore.ts";
+import { clearLibraryRiffles, libraryRiffleDuration, startLibraryRiffle } from "../../stores/libraryRiffleStore.ts";
 import { useMultiplayerStore } from "../../stores/multiplayerStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { resolvePileSeat } from "../../viewmodel/gameStateView.ts";
@@ -529,6 +529,7 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
       presentationLifetimeRef.current?.abort();
       presentationLifetimeRef.current = null;
       clearTargetsIllegalCues();
+      clearLibraryRiffles();
       cancelCardSlams();
       clearCardLandings();
       clearReleaseOrigins();

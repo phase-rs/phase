@@ -71,6 +71,19 @@ test("Evolving Wilds riffles without blocking a board click", async ({ page }) =
   const riffle = page.locator('[data-library-pile="0"] > [data-library-riffle]');
   await expect(riffle).toHaveCSS("animation-name", "library-riffle-spread, library-riffle-bump");
   await expect(search).toHaveCount(0);
+  const { duration, hitsPile } = await riffle.locator(":scope > div").first().evaluate((back) => {
+    // The spread and bump share a CSS clock on the backs' wrapper.
+    const wrapper = back.parentElement!;
+    const pile = wrapper.parentElement!;
+    const { x, y, width, height } = pile.getBoundingClientRect();
+    const hit = document.elementFromPoint(x + width / 2, y + height / 2);
+    return {
+      duration: Math.min(...getComputedStyle(wrapper).animationDuration.split(",").map(parseFloat)),
+      hitsPile: hit?.closest("[data-library-pile]") === pile && !hit.closest("[data-library-riffle]"),
+    };
+  });
+  expect(duration).toBeGreaterThanOrEqual(0.6);
+  expect(hitsPile).toBe(true);
   const secondLand = page.locator('[data-permanent-card="16"]');
   await expect(riffle).toBeVisible();
   await secondLand.click();

@@ -24,6 +24,12 @@ export function startLibraryRiffle(seat: number, duration: number): void {
   useLibraryRiffleStore.setState({ bySeat: new Map(bySeat).set(seat, { id: ++nextId, startedAt }) });
 }
 
+export function clearLibraryRiffles(): void {
+  if (useLibraryRiffleStore.getState().bySeat.size > 0) {
+    useLibraryRiffleStore.setState(useLibraryRiffleStore.getInitialState());
+  }
+}
+
 export function finishLibraryRiffle(seat: number, id: number): void {
   const { bySeat } = useLibraryRiffleStore.getState();
   if (bySeat.get(seat)?.id !== id) return;
