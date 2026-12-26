@@ -1489,7 +1489,6 @@ per-player target announcement.
 - Haakon, Stromgald Scourge Avatar
 - Hall of Mirrors
 - Harnessed Lightning
-- Heartless Hidetsugu
 - Heat Wave
 - Heavy Mattock
 - Heliod's Punishment
@@ -1522,7 +1521,6 @@ per-player target announcement.
 - Kitesail Skirmisher
 - Kitsune Bonesetter
 - Knight of Grace
-- Know Naught but Fire
 - Kor Scythemaster
 - Krovikan Plague
 - Kroxa, Titan of Death's Hunger
