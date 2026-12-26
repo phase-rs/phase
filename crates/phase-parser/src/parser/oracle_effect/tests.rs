@@ -55047,6 +55047,45 @@ fn arachnogenesis_prevent_all_non_spider() {
     }
 }
 
+/// CR 609.7b + CR 615.1a (issue #6899): "by creatures other than <type-list>"
+/// scopes the prevention shield's source to creatures lacking every listed type.
+#[test]
+fn other_than_type_list_scopes_prevention_source() {
+    let subtype = |name: &str| TypeFilter::Non(Box::new(TypeFilter::Subtype(name.to_string())));
+    for (text, excluded) in [
+        (
+            "Transform all Humans. Prevent all combat damage that would be dealt this turn by creatures other than Werewolves and Wolves.",
+            vec!["Werewolf", "Wolf"],
+        ),
+        (
+            "Prevent all combat damage that would be dealt this turn by creatures other than Phyrexians.",
+            vec!["Phyrexian"],
+        ),
+    ] {
+        let chain = parse_effect_chain(text, AbilityKind::Spell);
+        let prevent = chain
+            .sub_ability
+            .as_ref()
+            .map_or(chain.effect.as_ref(), |sub| sub.effect.as_ref());
+        let mut type_filters = vec![TypeFilter::Creature];
+        type_filters.extend(excluded.into_iter().map(subtype));
+        let expected = TargetFilter::Typed(TypedFilter {
+            type_filters,
+            ..Default::default()
+        });
+        match prevent {
+            Effect::PreventDamage {
+                amount: PreventionAmount::All,
+                scope: PreventionScope::CombatDamage,
+                damage_source_filter: Some(filter),
+                prevention_duration: Some(Duration::UntilEndOfTurn),
+                ..
+            } => assert_eq!(filter, &expected, "{text:?}"),
+            other => panic!("expected PreventDamage, got {other:?}"),
+        }
+    }
+}
+
 #[test]
 fn kenessos_activated_subtype_or_condition() {
     let chain = parse_effect_chain(
