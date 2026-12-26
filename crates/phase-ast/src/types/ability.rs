@@ -5206,7 +5206,8 @@ pub enum RestrictionExpiry {
     /// (`zones.rs` -> `layers.rs::prune_controller_controls_source_on_leave`).
     /// Three operational consequences follow: it is base-installed so it
     /// survives CR 613.1 layer reseeds; it is non-copiable (CR 707.2); and its
-    /// base+live copies are pruned together when the host leaves play.
+    /// base+live copies, and one in the stored face, are pruned together when
+    /// the host leaves play.
     UntilHostLeavesPlay,
 }
 
@@ -49146,7 +49147,9 @@ pub struct ReplacementDefinition {
     /// change, so a new incarnation is a new object with no memory of the
     /// departed one's shields. `None` for registry-hosted (population) shields
     /// and for player recipients, which intentionally match whatever object is
-    /// damaged at event time.
+    /// damaged at event time. The "for as long as you control ~" lock and the
+    /// "exile it instead" rider record it too, and a load drops one recorded for an
+    /// earlier object.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_recipient_incarnation: Option<u64>,
     /// CR 614.1a: Restricts to combat-only or noncombat-only damage.
