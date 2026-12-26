@@ -96,11 +96,29 @@ function gameObject(key: string, id: number, owner: number, zone: string, overri
   };
 }
 
+/** The regeneration shield `regenerate.rs` installs, as the engine serializes it. */
+function regenShield(consumed = false): Json {
+  return {
+    event: "Destroy", execute: null, mode: { type: "Mandatory" },
+    valid_card: { type: "SelfRef" }, description: "Regenerate", condition: null,
+    shield_kind: "Regeneration", ...(consumed ? { is_consumed: true } : {}),
+    expiry: { type: "EndOfTurn" }, origin: "Resolution",
+  };
+}
+
+/** `permanents` with a regeneration shield on each target, unused or used up. */
+function shielded(permanents: Json[], targets: TargetRef[], consumed: boolean): Json[] {
+  const ids = new Set(targets.flatMap((target) => ("Object" in target ? [target.Object] : [])));
+  return permanents.map((permanent) => ids.has(permanent.id as number)
+    ? { ...permanent, replacement_definitions: [regenShield(consumed)] }
+    : permanent);
+}
+
 /** Seat 0's main phase: River Boa on seat 0's side, intact or after regenerating. */
 function boardState(regenerated: boolean, spell = gameObject("lightning bolt", BOLT, 0, "Graveyard")): Json {
   const boa = gameObject("river boa", BOA, 0, "Battlefield", regenerated
-    ? { tapped: true, damage_marked: 0 }
-    : {});
+    ? { tapped: true, damage_marked: 0, replacement_definitions: [regenShield(true)] }
+    : { replacement_definitions: [regenShield(false)] });
   const objects = [boa, spell];
   return {
     ...native,
@@ -331,7 +349,9 @@ interface Scenario { trace: ProbeTrace; page: Page }
 async function runScenario(page: Page, speed: number): Promise<Scenario> {
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await page.route("https://cards.scryfall.io/**", (route) => route.abort());
-  const { deliver } = await openOnlineFixture(page, boardState(false), {
+  const bolt = gameObject("lightning bolt", BOLT, 0, "Graveyard");
+  const target = { Object: BOA };
+  const { deliver } = await openOnlineFixture(page, withSpellOnStack([gameObject("river boa", BOA, 0, "Battlefield")], bolt, [target]), {
     database: {}, playerCount: 2, preferences: { animationSpeedMultiplier: speed },
   });
   const boa = page.locator(`[data-permanent-card="${BOA}"]`);
@@ -343,10 +363,11 @@ async function runScenario(page: Page, speed: number): Promise<Scenario> {
 
   await installProbe(page);
   const events: GameEvent[] = [
-    { type: "DamageDealt", data: { source_id: BOLT, target: { Object: BOA }, amount: 3, is_combat: false } },
+    { type: "DamageDealt", data: { source_id: BOLT, target, amount: 3, is_combat: false } },
+    { type: "ZoneChanged", data: { object_id: BOLT, from: "Stack", to: "Graveyard" } },
     { type: "Regenerated", data: { object_id: BOA } },
   ];
-  deliver(boardState(true), events);
+  deliver(boardState(true, bolt), events);
   await expect(boa).toHaveAttribute("data-tap-angle", /.+/);
   await expect(boa.locator("[data-permanent-pt]")).toHaveText("2/1");
   if (speed > 0) {
@@ -376,17 +397,22 @@ function alsoOnBoard(state: Json, permanent: Json): Json {
 }
 
 /** A board with the Boa's ring up, slowed so it can be probed while it shows. */
-async function ringUp(page: Page, waitingFor?: Json, extra?: Json) {
-  const withExtra = (state: Json) => (extra ? alsoOnBoard(state, extra) : state);
+async function ringUp(page: Page, waitingFor?: Json, extra?: Json, stackEntries: StackEntry[] = []) {
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await page.route("https://cards.scryfall.io/**", (route) => route.abort());
-  const { deliver } = await openOnlineFixture(page, withExtra(boardState(false)), {
-    database: {}, playerCount: 2, preferences: { animationSpeedMultiplier: 6 },
-  });
+  const bolt = gameObject("lightning bolt", BOLT, 0, "Graveyard");
+  const permanents = [gameObject("river boa", BOA, 0, "Battlefield"), ...(extra ? [extra] : [])];
+  const before = withSpellOnStack(permanents, bolt, [{ Object: BOA }]);
+  const { deliver } = await openOnlineFixture(page,
+    { ...before, stack: [...(before.stack as StackEntry[]), ...stackEntries] }, {
+      database: {}, playerCount: 2, preferences: { animationSpeedMultiplier: 6 },
+    });
   const boa = page.locator(`[data-permanent-card="${BOA}"]`);
   await expect(boa).toBeVisible({ timeout: 20_000 });
   await page.waitForTimeout(1200);
-  deliver({ ...withExtra(boardState(true)), ...(waitingFor ? { waiting_for: waitingFor } : {}) }, [
+  const after = extra ? alsoOnBoard(boardState(true, bolt), extra) : boardState(true, bolt);
+  deliver({ ...after, stack: stackEntries, ...(waitingFor ? { waiting_for: waitingFor } : {}) }, [
+    { type: "ZoneChanged", data: { object_id: BOLT, from: "Stack", to: "Graveyard" } },
     { type: "Regenerated", data: { object_id: BOA } },
   ]);
   await expect(page.locator(RING)).toHaveCount(1, { timeout: 8_000 });
@@ -449,7 +475,7 @@ function withSpellOnStack(permanents: Json[], spell: Json, targets: TargetRef[])
     id, source_id: id, controller: spell.controller as number,
     kind: { type: "Spell", data: { card_id: spell.card_id as number, ability: { targets } } },
   };
-  return { ...boardWith(permanents, { ...spell, zone: "Stack" }), stack: [entry] };
+  return { ...boardWith(shielded(permanents, targets, false), { ...spell, zone: "Stack" }), stack: [entry] };
 }
 
 /** Opens `initial` with the ring slowed, so it can be probed while it shows. */
@@ -552,7 +578,7 @@ test("a scrolling creature row clips a partial ring and keeps the whole ring on 
   }` });
   await scroller.evaluate((node) => { (node as HTMLElement).style.overflowY = "auto"; });
   await expect.poll(() => scroller.evaluate((node) => node.scrollHeight - node.clientHeight)).toBeGreaterThan(50);
-  deliver(boardWith(permanents, bolt), [
+  deliver(boardWith(shielded(permanents, [target], true), bolt), [
     { type: "DamageDealt", data: { source_id: BOLT, target, amount: 3, is_combat: false } },
     { type: "ZoneChanged", data: { object_id: BOLT, from: "Stack", to: "Graveyard" } },
     { type: "Regenerated", data: { object_id: BOA } },
@@ -657,8 +683,20 @@ for (const device of VIEWPORTS) {
 
     test("the ring lies over a dialog and takes none of its clicks", async ({ page }) => {
       // Fathom Mage: "Whenever a +1/+1 counter is put on this creature, you may draw a card."
+      // It has just received a +1/+1 counter, so its trigger is on the stack.
+      const mage = gameObject("fathom mage", FATHOM_MAGE, 0, "Battlefield", {
+        counters: { P1P1: 1 }, power: 2, toughness: 2,
+      });
+      const trigger: StackEntry = {
+        id: 890, source_id: FATHOM_MAGE, controller: 0,
+        kind: { type: "TriggeredAbility", data: {
+          source_id: FATHOM_MAGE, source_name: "Fathom Mage",
+          description: "Whenever a +1/+1 counter is put on this creature, you may draw a card.",
+          ability: { targets: [], description: "Draw a card." },
+        } },
+      };
       await ringUp(page, { type: "OptionalEffectChoice", data: { player: 0, source_id: FATHOM_MAGE, description: "Draw a card." } },
-        gameObject("fathom mage", FATHOM_MAGE, 0, "Battlefield"));
+        mage, [trigger]);
       const button = page.getByRole("dialog").getByRole("button", { name: "Yes", exact: true });
       await expect(button).toBeVisible();
       const point = await coverWithRing(page, button);
@@ -676,7 +714,7 @@ for (const device of VIEWPORTS) {
       await expect(page.locator(RING), "the ring was still up at the click").toHaveCount(1);
     });
 
-    test("the ring lies over the hit flash", async ({ page }) => {
+    test("the ring paints above the hit flash's particle canvas", async ({ page }) => {
       await ringUp(page);
       await expectRingAbove(page, "canvas[data-particle-canvas]");
     });
@@ -703,7 +741,7 @@ for (const device of VIEWPORTS) {
       const face = `[data-attachment-fan] [data-object-id="${BOA}"]`;
       await expect(fan.locator(`[data-object-id="${BONESPLITTER}"]`)).toBeVisible();
       await expect(page.locator(face)).toBeVisible();
-      deliver(boardWith(equipped(true), bolt), [
+      deliver(boardWith(shielded(equipped(true), [target], true), bolt), [
         { type: "DamageDealt", data: { source_id: BOLT, target, amount: 3, is_combat: false } },
         { type: "ZoneChanged", data: { object_id: BOLT, from: "Stack", to: "Graveyard" } },
         { type: "Regenerated", data: { object_id: BOA } },
@@ -716,27 +754,40 @@ for (const device of VIEWPORTS) {
     });
 
     test("a Sol Ring in the open support drawer wears the ring and hides the word when scrolled", async ({ page }) => {
-      const solRing = (tapped: boolean) => gameObject("sol ring", SOL_RING, 0, "Battlefield", { tapped });
-      // Reknit protects it, then the opponent's Shatter makes it regenerate.
+      const solRing = (tapped: boolean, consumed = false) => gameObject("sol ring", SOL_RING, 0, "Battlefield", {
+        tapped, ...(consumed ? { replacement_definitions: [regenShield(true)] } : {}),
+      });
+      // Reknit has resolved (it is in player 0's graveyard) and shielded the Sol Ring;
+      // the opponent's Shatter is still on the stack and makes it regenerate.
+      const target = { Object: SOL_RING };
+      const shatter = gameObject("shatter", SHATTER, 1, "Graveyard");
+      const reknit = gameObject("reknit", REKNIT, 0, "Graveyard");
       const resolved = (): Json => {
-        const state = boardWith([solRing(true)]);
+        const state = boardWith([solRing(true, true)], reknit);
         return {
           ...state,
-          objects: { ...(state.objects as Json),
-            [REKNIT]: gameObject("reknit", REKNIT, 0, "Graveyard"),
-            [SHATTER]: gameObject("shatter", SHATTER, 1, "Graveyard") },
-          players: (state.players as Json[]).map((player) => player.id === 0
-            ? { ...player, graveyard: [BOLT, REKNIT] } : { ...player, graveyard: [SHATTER] }),
+          objects: { ...(state.objects as Json), [SHATTER]: shatter },
+          players: (state.players as Json[]).map((player) => player.id === 1
+            ? { ...player, graveyard: [SHATTER] } : player),
         };
       };
-      const { deliver } = await openSlowed(page, boardWith([solRing(false)]), {
+      const before = withSpellOnStack([solRing(false)], shatter, [target]);
+      const { deliver } = await openSlowed(page, {
+        ...before,
+        objects: { ...(before.objects as Json), [REKNIT]: reknit },
+        players: (before.players as Json[]).map((player) => player.id === 0
+          ? { ...player, graveyard: [REKNIT] } : player),
+      }, {
         preferences: { collapseSupport: "on", battlefieldCardDisplay: "art_crop" },
       }, "reduce");
       await page.getByTestId("player-area-0").locator("[data-zone-summary] > button").first().click({ timeout: 20_000 });
       const card = `[data-battlefield-drawer] [data-permanent-card="${SOL_RING}"]`;
       await expect(page.locator(card)).toBeVisible();
       await page.waitForTimeout(600);
-      deliver(resolved(), [{ type: "Regenerated", data: { object_id: SOL_RING } }]);
+      deliver(resolved(), [
+        { type: "ZoneChanged", data: { object_id: SHATTER, from: "Stack", to: "Graveyard" } },
+        { type: "Regenerated", data: { object_id: SOL_RING } },
+      ]);
       await expect(page.locator(RING)).toHaveCount(1, { timeout: 8_000 });
       await expect(page.locator(RING)).toBeVisible();
       await expectRingAbove(page, card);
@@ -804,7 +855,7 @@ for (const device of VIEWPORTS) {
         await page.waitForTimeout(1200);
         // Bolt hits one shielded Boa. Arc Trail hits two distinct shielded Boas before either regenerates.
         const damage = members === 1 ? [3] : [2, 1];
-        deliver(boardWith(permanents, spell), [
+        deliver(boardWith(shielded(permanents, targets, true), spell), [
           ...targets.map((target, i): GameEvent => ({
             type: "DamageDealt", data: { source_id: source, target, amount: damage[i], is_combat: false },
           })),
