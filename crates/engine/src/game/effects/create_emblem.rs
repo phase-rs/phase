@@ -100,7 +100,8 @@ fn emblem_link_binding(
 }
 
 /// CR 400.2 + CR 400.7: prefer an exact, public face-up observation of the
-/// source. If none qualifies, use the current public face for display only.
+/// source. CR 708.9 reveals a face-down permanent as it leaves the battlefield.
+/// Use that face for display only while its recorded public successor remains there.
 fn emblem_display_source(state: &GameState, ability: &ResolvedAbility) -> Option<EmblemSource> {
     let bound = ability
         .trigger_source
@@ -152,7 +153,10 @@ fn emblem_display_source(state: &GameState, ability: &ResolvedAbility) -> Option
         });
     }
 
-    live.map(display_live)
+    let row = departure_row.filter(|row| row.departed_face_down())?;
+    let successor = row.recorded_zone_change_successor()?;
+    live.filter(|source| source.incarnation == successor.incarnation && source.zone == row.to_zone)
+        .map(display_live)
 }
 
 /// CR 114.1 + CR 114.4: Create an emblem in the command zone with the given
