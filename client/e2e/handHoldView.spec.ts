@@ -245,7 +245,7 @@ for (const screen of screens) {
 test.describe("castable graveyard wing", () => {
   test.use({ viewport: { width: 820, height: 1180 }, hasTouch: true, isMobile: true });
 
-  test("a hold on a castable wing closes on lift without any further input", async ({ page }) => {
+  test("a hold on a castable wing closes on lift without any further input", { tag: "@smoke" }, async ({ page }) => {
     await loadHand(page, wingState(2));
     const wing = page.locator('[data-zone-fan-card="Graveyard"]');
     await expect(wing).toHaveCount(1);
