@@ -358,7 +358,8 @@ describe("PermanentCard activation under a saved Manual preference (real WASM)",
     await resolveTop(adapter);
     expect(isTapped(board.bears)).toBe(false);
     expect(isTapped(board.forest)).toBe(true);
-  });
+    // Mounts the board cold; a busy machine has taken 5.2 s, more than the default limit.
+  }, 15_000);
 
   it("the per-game Manual override opens the same window under a saved Auto preference", async () => {
     await rehydrateSavedPreference("auto");

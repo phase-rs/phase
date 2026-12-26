@@ -18,6 +18,8 @@ use engine::types::card::CardFace;
 use engine::types::card_type::CoreType;
 use engine::types::confirmed_misparse::{ConfirmedMisparses, MisparseClass};
 use engine::types::format::{GameFormat, SelectedFormat};
+use engine::types::keywords::Keyword;
+use engine::types::statics::StaticMode;
 use engine::types::triggers::TriggerMode;
 use serde_json::{Map, Value};
 use strum::IntoEnumIterator;
@@ -678,6 +680,54 @@ fn chromatic_orrery_stale_census_row_is_retired() {
         panic!("expected one static, got {:?}", face.static_abilities);
     };
     assert_eq!(spend.affected, Some(TargetFilter::Controller));
+    let current = report(&db);
+    assert!(current[KEY].supported, "{:?}", current[KEY].gap_details);
+    assert!(current[KEY].gap_details.is_empty());
+
+    let old = one_row(KEY, MisparseClass::MissingEffect);
+    let marked = stamped_export(&raw, &old);
+    let before = report(&database(&marked));
+    assert!(!before[KEY].supported);
+    assert_eq!(handlers(&before[KEY]), ["Misparse:missing_effect"]);
+
+    let restored = stamped_export(&marked, committed);
+    assert_eq!(restored, raw);
+}
+
+/// Samut, Tyrant of Naktamun's `missing_effect` census row is retired: the
+/// parser already produces the continuous Instant/Sorcery controller-You
+/// AddKeyword SplitSecond static, and the engine enforces split second while
+/// the granted spell resolves (`stack_object_keyword_grants.rs`). Runtime
+/// witness: `samut_split_second_stops_casting_during_its_own_resolution`,
+/// `electrodominance_without_samut_casts_bolt_during_resolution` (no-grant
+/// positive control), and `samut_split_second_rejects_a_stale_resolution_cast_pick`.
+#[test]
+fn samut_tyrant_of_naktamun_stale_census_row_is_retired() {
+    const KEY: &str = "samut, tyrant of naktamun";
+    let committed = ConfirmedMisparses::committed();
+    assert_eq!(committed.class_of(KEY), None, "the stale row is retired");
+
+    let raw: Map<String, Value> = [(KEY.to_string(), fixture()[KEY].clone())]
+        .into_iter()
+        .collect();
+    let db = database(&raw);
+    let face = db
+        .get_face_by_name("Samut, Tyrant of Naktamun")
+        .expect("Samut fixture");
+    assert_eq!(
+        face.metadata.confirmed_misparse, None,
+        "the stale fixture marker is removed"
+    );
+    let [stat] = face.static_abilities.as_slice() else {
+        panic!("expected one static, got {:?}", face.static_abilities);
+    };
+    assert_eq!(stat.mode, StaticMode::Continuous);
+    assert_eq!(
+        stat.modifications,
+        [ContinuousModification::AddKeyword {
+            keyword: Keyword::SplitSecond
+        }]
+    );
     let current = report(&db);
     assert!(current[KEY].supported, "{:?}", current[KEY].gap_details);
     assert!(current[KEY].gap_details.is_empty());

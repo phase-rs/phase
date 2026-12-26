@@ -1037,6 +1037,7 @@ export function StackDisplay({
           transition={{ type: "spring", stiffness: 340, damping: 34 }}
           onAnimationComplete={measureCalloutFit}
           data-testid="stack-panel"
+          data-stack-panel=""
           // Takes focus (by script only) from a focused card that leaves the stack, so a
           // keyboard user stays in the panel without opening another card's preview.
           tabIndex={-1}
@@ -1196,6 +1197,7 @@ export function StackDisplay({
                         choiceObjectId={choiceObjectId}
                         groupedObjectIds={groupedObjectIds}
                         failedMemberIds={heldDraw.failedMemberIds.get(entry.id)}
+                        failedIds={heldDraw.failedIds}
                         index={liveIndex}
                         isTop={entry.id === liveTopEntry?.id}
                         calloutOpen={calloutOpen}
