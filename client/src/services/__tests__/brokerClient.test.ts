@@ -836,13 +836,15 @@ describe("claimQueueMatch", () => {
       JSON.stringify({
         type: "QueueMatched",
         data: {
-          pair_id: "p1",
-          format: "Standard",
-          host_queue_id: "h1",
-          guest_queue_id: "g1",
-          host_name: "Alice",
-          guest_name: "Bob",
-          game_code: "ABC123",
+          pair: {
+            pair_id: "p1",
+            format: "Standard",
+            host_queue_id: "h1",
+            guest_queue_id: "g1",
+            host_name: "Alice",
+            guest_name: "Bob",
+            game_code: "ABC123",
+          },
         },
       }),
     );

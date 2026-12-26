@@ -56,6 +56,20 @@ describe("queueStore", () => {
     expect(s.gameCode).toBe("ABC123");
   });
 
+  it("hands the guest to the table with the queued-deck flag", () => {
+    vi.spyOn(useMultiplayerStore.getState(), "ensureSubscriptionSocket").mockResolvedValue(null);
+    useQueueStore.setState({
+      status: "matched",
+      pairId: "p1",
+      role: "guest",
+      gameCode: "ABC123",
+      originUrl: "wss://broker.example",
+    });
+    expect(useQueueStore.getState().acceptMatch()).toBe(
+      "/multiplayer?join=ABC123@wss%3A%2F%2Fbroker.example&queue=1",
+    );
+  });
+
   it("requeues on opponent_left and resets to idle on expiry", () => {
     useQueueStore.setState({ status: "matched", pairId: "p1", role: "guest", gameCode: "ABC123" });
     useQueueStore.getState().handleFrame({

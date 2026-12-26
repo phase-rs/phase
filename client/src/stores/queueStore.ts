@@ -320,7 +320,7 @@ export const useQueueStore = create<QueueState>((set, get) => ({
     if (s.status !== "matched" || !s.pairId || !s.format || !s.originUrl) return null;
     if (s.role === "guest") {
       if (!s.gameCode) return null;
-      const url = `/multiplayer?join=${encodeURIComponent(s.gameCode)}@${encodeURIComponent(s.originUrl)}`;
+      const url = `/multiplayer?join=${encodeURIComponent(s.gameCode)}@${encodeURIComponent(s.originUrl)}&queue=1`;
       // The guest's queue entry is still server-side; leave it before joining.
       get().leave();
       return url;

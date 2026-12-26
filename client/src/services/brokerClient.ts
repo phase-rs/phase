@@ -351,10 +351,14 @@ export function makeBrokerClient(socket: PhaseSocket): BrokerClient {
           return;
         }
         if (msg.type === "QueueMatched") {
-          const data = msg.data as { pair_id?: string; game_code?: string | null };
-          if (data.pair_id !== pairId) return;
+          // LobbyServerMessage::QueueMatched carries the view under `pair`,
+          // matching parseAmbientFrame; the ack is nested like every other
+          // QueueMatched frame, not flattened at the top of `data`.
+          const pair = (msg.data as { pair?: { pair_id?: string; game_code?: string | null } })
+            .pair;
+          if (!pair || pair.pair_id !== pairId) return;
           cleanup();
-          resolve(data.game_code === gameCode);
+          resolve(pair.game_code === gameCode);
         } else if (msg.type === "Error") {
           cleanup();
           resolve(false);

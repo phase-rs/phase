@@ -1164,6 +1164,7 @@ function MultiplayerPageContent({
       format?: GameFormat,
       context?: LobbyGame,
       onNotFound?: () => void,
+      autoDeck = false,
     ) => {
       preparationAttempt.current += 1;
       const trimmedCode = code.trim();
@@ -1191,13 +1192,18 @@ function MultiplayerPageContent({
           navigateDirectP2PJoin(directP2PCode);
           return;
         }
-        setPendingAction({
+        const directAction: PendingAction = {
           type: "join",
           code,
           password,
           format,
           origin,
-        });
+        };
+        if (autoDeck) {
+          const joined = await executeAction(directAction, activeDeckName);
+          if (joined) return;
+        }
+        setPendingAction(directAction);
         setView("deck-select");
         return;
       }
@@ -1252,6 +1258,10 @@ function MultiplayerPageContent({
         void executeAction(action);
         return;
       }
+      if (autoDeck && activeDeckName) {
+        const joined = await executeAction(action, activeDeckName);
+        if (joined) return;
+      }
       setPendingAction(action);
       setView("deck-select");
     },
@@ -1261,7 +1271,7 @@ function MultiplayerPageContent({
   // Guest join from a Discord link. A room the host has not opened yet (or has
   // closed) is a wait, not an error, so "not found" offers Retry. The origin
   // is the link's, latched here and in the resulting pending join.
-  const joinFromBotLink = (code: string, origin: LobbySource) => {
+  const joinFromBotLink = (code: string, origin: LobbySource, autoDeck = false) => {
     setJoinErrorDialog(null);
     void handleJoinGame(code, origin, undefined, undefined, undefined, () =>
       setJoinErrorDialog({
@@ -1269,9 +1279,10 @@ function MultiplayerPageContent({
         message: t("page.waitingForHostMessage"),
         primaryAction: {
           label: t("connectionToast.retry"),
-          onClick: () => joinFromBotLink(code, origin),
+          onClick: () => joinFromBotLink(code, origin, autoDeck),
         },
       }),
+      autoDeck,
     );
   };
 
@@ -1292,7 +1303,7 @@ function MultiplayerPageContent({
           showToast(t("page.invalidGameLink"));
           return;
         }
-        joinFromBotLink(link.code, origin);
+        joinFromBotLink(link.code, origin, link.autoDeck === true);
         return;
       }
     }
