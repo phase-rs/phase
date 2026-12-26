@@ -20,7 +20,9 @@ Writer: ReplayLog::new(header), then ReplayLog::push_action(actor, action) after
   every engine::game::engine::apply that returned Ok, serialized with
   serde_json::to_string. Public actions only; no Debug action. Card data:
   v0.149.0's committed integration fixture. Header and decks are in the
-  generator; the seed is the first one that plays the line.
+  generator; the seed is the first one that plays the line. Before recording, the
+generator asserts that both decks pass the tag's deck admission check
+(`validate_player_deck_for_format`) for the header's format.
 
 Command, in a clean checkout of the tag, with the generator below saved as
 crates/engine/tests/integration/zz_gen_lapse_recording.rs and a matching
@@ -34,10 +36,12 @@ Output fixture: copy `<out>/lapsed_lock_v0_149_v13.json` to
   crates/engine/tests/fixtures/lapsed_lock_v0_149_v13.json
 Result of the run:
 
+  GEN admission P0: Ok(())
+  GEN admission P1: Ok(())
   GEN seed=1 total_actions=419 turn=27 phase=PreCombatMain
   GEN self-check seek(419) == live final state: true
-  lapsed_lock_v0_149_v13.json: 26822 bytes,
-  SHA-256 f618ecae964e74c3070b34f5599c3945cbd2742d8ba981688ceba55b299af66d
+  lapsed_lock_v0_149_v13.json: 26814 bytes,
+  SHA-256 7f7ffcb2b39e9a0e218a82c6ecf14ba85b5a6d7535a8c0ceb3938221aea7b1fb
 
 Do not edit the JSON recording by hand.
 
@@ -65,6 +69,7 @@ use engine::ai_support::legal_actions_full;
 use engine::database::card_db::CardDatabase;
 use engine::database::ComboTable;
 use engine::game::deck_loading::{DeckList, PlayerDeckList};
+use engine::game::deck_validation::validate_player_deck_for_format;
 use engine::game::engine::apply;
 use engine::game::replay::{reconstruct_initial_state, ReplayPlayer};
 use engine::types::ability::TargetRef;
@@ -140,10 +145,10 @@ fn header(seed: u64) -> ReplayHeader {
             player: PlayerDeckList {
                 main_deck: cards(&[
                     (DELVER, 4),
-                    (MOONMIST, 8),
+                    (MOONMIST, 4),
                     (TREASON, 4),
-                    ("Island", 16),
-                    ("Forest", 16),
+                    ("Island", 18),
+                    ("Forest", 18),
                     ("Mountain", 12),
                 ]),
                 ..Default::default()
@@ -417,6 +422,21 @@ fn generate_lapsed_lock_recording() {
     let out = std::path::Path::new(&out);
     let db = Arc::new(CardDatabase::from_integration_fixture_cached().expect("integration fixture"));
     let combos = ComboTable::default();
+    // The released engine's own admission gate, as engine-wasm's validate_deck_list_seats calls it.
+    let decks = header(0);
+    let list = decks.deck_data.as_ref().unwrap();
+    for (seat, deck) in [("P0", &list.player), ("P1", &list.opponent)] {
+        let verdict = validate_player_deck_for_format(
+            &db,
+            deck.clone(),
+            &list.draft_set_codes,
+            &decks.format_config,
+            Some(decks.match_config.match_type),
+            2,
+        );
+        println!("GEN admission {seat}: {verdict:?}");
+        assert!(verdict.is_ok());
+    }
     let (seed, (log, live, trace)) = (0..5000)
         .find_map(|seed| run(seed, &db, &combos).map(|result| (seed, result)))
         .expect("a seed plays the line");
