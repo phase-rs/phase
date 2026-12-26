@@ -1027,7 +1027,7 @@ fn coffers_manual_payment_board(observers: &[&'static str]) -> (GameRunner, Obje
 
 /// P0 confirms Cabal Coffers' manual payment by passing in its payment window
 /// (CR 601.2h via CR 602.2b): the {2} is paid from the pool, Coffers taps and
-/// adds {B} for its controller's one Swamp (CR 605.3a).
+/// adds {B} for its controller's one Swamp (CR 605.3b).
 fn confirm_coffers_payment(runner: &mut GameRunner, coffers: ObjectId) {
     runner
         .act(GameAction::PassPriority)
