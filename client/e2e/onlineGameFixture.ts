@@ -1,5 +1,5 @@
 import { expect, type Page, type WebSocketRoute } from "@playwright/test";
-import type { GameAction, GameEvent, GameLogEntry, ViewerInteraction } from "../src/adapter/types";
+import type { GameAction, GameEvent, GameLogEntry, LegalActionsResult, ViewerInteraction } from "../src/adapter/types";
 import { PROTOCOL_VERSION } from "../src/generated/protocol-versions";
 
 // The browser joins through its real adapter. Playwright supplies the server frames.
@@ -15,13 +15,13 @@ export async function openOnlineFixture(page: Page, initialState: Record<string,
   preferences = {},
   legalActions,
   legalActionsByObject,
-  viewerInteraction,
   offersPass = false,
   offersPassTurn = false,
   afterPass,
   passTurnInteractions,
   loseFirstPassReply,
   afterStop,
+  viewerInteraction,
 }: {
   database: Record<string, unknown>;
   playerCount: number;
@@ -33,7 +33,6 @@ export async function openOnlineFixture(page: Page, initialState: Record<string,
   /** What the server says the viewer may do; by default nothing is offered. */
   legalActions?: GameAction[];
   legalActionsByObject?: Record<string, GameAction[]>;
-  viewerInteraction?: ViewerInteraction;
   /** The server offers the viewer a bound pass. A new decision gets a new offer. `passes` holds those taken. */
   offersPass?: boolean;
   offersPassTurn?: boolean;
@@ -45,6 +44,7 @@ export async function openOnlineFixture(page: Page, initialState: Record<string,
   loseFirstPassReply?: Promise<void>;
   /** Authoritative response to Stop passing after the first pass. */
   afterStop?: { state: Record<string, unknown>; viewerInteraction: ViewerInteraction };
+  viewerInteraction?: LegalActionsResult["viewerInteraction"];
 }) {
   const offered = {
     ...(legalActions ? { legal_actions: legalActions } : {}),
