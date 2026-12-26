@@ -1007,7 +1007,7 @@ fn vm8_visibility_redaction_stage1_private_vs_stage1_5_and_stage2_public() {
                 .get(&dark_ritual_id)
                 .map(|obj| obj.name.as_str()),
             Some("Dark Ritual"),
-            "CR 701.20a: {label} must still identify publicly revealed Dark Ritual in P0's hand"
+            "{label} retains the known identity of Dark Ritual in P0's hand"
         );
         assert_eq!(
             view.objects
@@ -1018,9 +1018,9 @@ fn vm8_visibility_redaction_stage1_private_vs_stage1_5_and_stage2_public() {
         );
     }
 
-    // CR 701.20a + CR 800.4a (#12655): if P0 subsequently concedes while P1 and P2
-    // remain in the game, Dark Ritual was already publicly known so it is NOT
-    // redacted on departure, whereas the unrevealed hand card is redacted.
+    // CR 800.4a (#12655): P0 concedes while P1 and P2 remain in the game. On
+    // departure, the engine preserves the already-known Dark Ritual identity and
+    // redacts the unrevealed hand card.
     runner
         .act(GameAction::Concede { player_id: P0 })
         .expect("P0 concession in 3P should succeed");
@@ -1042,7 +1042,7 @@ fn vm8_visibility_redaction_stage1_private_vs_stage1_5_and_stage2_public() {
                 .get(&dark_ritual_id)
                 .map(|obj| obj.name.as_str()),
             Some("Dark Ritual"),
-            "CR 701.20a + CR 800.4a: {label} must still identify Dark Ritual after P0 departs"
+            "{label} retains Dark Ritual's known identity after P0 departs"
         );
         assert_eq!(
             view.objects
