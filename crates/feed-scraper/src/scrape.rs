@@ -255,9 +255,8 @@ fn collector_number(variant: &str) -> Option<&str> {
     (!number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())).then_some(number)
 }
 
-/// Maps MTGGoldfish's set code to Scryfall's. MTGGoldfish uses some Magic Online
-/// codes; the renames here are the `mtgo_code` values in Scryfall's set list that
-/// are not themselves the Scryfall code of another set.
+/// Maps MTGGoldfish's set code to Scryfall's. MTGGoldfish uses Magic Online codes
+/// for some sets; those renames follow `mtgo_code` in Scryfall's set list.
 fn scryfall_set_code(code: &str) -> String {
     let code = code.to_ascii_lowercase();
     match code.as_str() {
@@ -284,7 +283,9 @@ fn scryfall_set_code(code: &str) -> String {
         "ms3" => "mp2",
         "ms4" => "med",
         "plist" => "plst",
-        // The Duel Decks Anthology sets, such as `DD3_EVG`.
+        // The original Elves vs. Goblins deck. Scryfall's `evg` is its Anthology
+        // reprint, which MTGGoldfish tags `DD3_EVG` like the other three decks.
+        "evg" => "dd1",
         other => other.strip_prefix("dd3_").unwrap_or(other),
     }
     .to_string()
@@ -536,6 +537,10 @@ mod tests {
             (
                 "1 Ancient Tomb [PLIST]",
                 json!({"count": 1, "name": "Ancient Tomb", "sourcePrinting": {"setCode": "plst"}}),
+            ),
+            (
+                "1 Goblin Ringleader [EVG]",
+                json!({"count": 1, "name": "Goblin Ringleader", "sourcePrinting": {"setCode": "dd1"}}),
             ),
             (
                 "1 Goblin Warchief [DD3_EVG]",
