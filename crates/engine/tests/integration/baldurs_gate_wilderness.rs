@@ -20,7 +20,8 @@ use engine::types::ability::{Effect, ResolvedAbility};
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
-use engine::types::game_state::WaitingFor;
+use engine::types::game_state::{ActionResult, WaitingFor};
+use engine::types::log::LogSegment;
 use engine::types::player::PlayerId;
 
 fn freeform_config() -> FormatConfig {
@@ -404,11 +405,15 @@ fn enter_room(runner: &mut GameRunner, room: u8) {
 /// with choices drive their own loops. Note the prompt check comes first:
 /// some continuations (e.g. a search choice) pause with an empty stack.
 fn drain(runner: &mut GameRunner) {
+    drain_with_results(runner, |_| {});
+}
+
+fn drain_with_results(runner: &mut GameRunner, mut observe: impl FnMut(ActionResult)) {
     for _ in 0..64 {
         match runner.state().waiting_for.clone() {
             WaitingFor::Priority { .. } if runner.state().stack.is_empty() => return,
             WaitingFor::Priority { .. } => {
-                runner.act(GameAction::PassPriority).unwrap();
+                observe(runner.act(GameAction::PassPriority).unwrap());
             }
             WaitingFor::OrderTriggers { .. } => {
                 engine::game::triggers::drain_order_triggers_with_identity(runner.state_mut());
@@ -561,9 +566,48 @@ fn room_16_steel_watch_foundry_emblem_pumps_your_team() {
     let bear = scenario.add_creature(P0, "Emblem Bear", 2, 2).id();
     let mut runner = scenario.build();
     enter_room(&mut runner, 16);
-    drain(&mut runner);
 
-    let object = &runner.state().objects[&bear];
+    let mut created = None;
+    let mut announced = false;
+    drain_with_results(&mut runner, |result| {
+        for event in result.events {
+            if let GameEvent::EmblemCreated {
+                player_id,
+                object_id,
+            } = event
+            {
+                assert!(
+                    created.replace((player_id, object_id)).is_none(),
+                    "room 16 must emit only one EmblemCreated event"
+                );
+            }
+        }
+        for row in result.log_entries.into_iter().filter(|row| {
+            row.segments.iter().any(
+                |segment| matches!(segment, LogSegment::Text(text) if text.contains(" gets an emblem")),
+            )
+        }) {
+            assert!(!announced, "room 16 must log only one emblem grant");
+            assert!(matches!(
+                row.segments.as_slice(),
+                [LogSegment::PlayerName { player_id, .. }, LogSegment::Text(text)]
+                    if *player_id == P0 && text == " gets an emblem"
+            ));
+            announced = true;
+        }
+    });
+
+    let state = runner.state();
+    let emblem = state
+        .command_zone
+        .iter()
+        .copied()
+        .find(|id| state.objects[id].is_emblem)
+        .expect("room 16 must create an emblem in the command zone");
+    assert_eq!(created, Some((P0, emblem)));
+    assert!(announced, "room 16 must log the emblem grant");
+
+    let object = &state.objects[&bear];
     assert_eq!(object.power(Reader::Outside), Some(4));
     assert_eq!(object.toughness(Reader::Outside), Some(4));
     assert!(object
