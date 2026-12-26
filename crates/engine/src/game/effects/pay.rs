@@ -72,6 +72,53 @@ fn prepare_pay_cost_life_amount(
     }
 }
 
+/// CR 118.1 + CR 608.2h: the cost of a `PayCost` whose mana base is paid once
+/// per counted object ("pay {1} for each artifact they control"), counted now
+/// for `payer`. `None` when there is no such count: no scale, a base that isn't
+/// mana, or a scale that still carries the engine's X for an amount the payer
+/// chooses (CR 107.1c).
+pub(crate) fn counted_payment_cost(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    payer: PlayerId,
+) -> Option<AbilityCost> {
+    let Effect::PayCost {
+        cost: AbilityCost::Mana { cost: base },
+        scale: Some(times),
+        ..
+    } = &ability.effect
+    else {
+        return None;
+    };
+    if times.contains_x() {
+        return None;
+    }
+    let mut payment_ability = ability.clone();
+    payment_ability.controller = payer;
+    let times = resolve_quantity_with_targets(state, times, &payment_ability).max(0);
+    Some(AbilityCost::Mana {
+        cost: scale_mana_cost(base, u32::try_from(times).unwrap_or(0)),
+    })
+}
+
+/// CR 608.2g + CR 608.2h: a counted payment is counted once, as it is offered.
+/// The payer may activate mana abilities before answering, and sacrificing a
+/// Treasure for mana doesn't lower a cost paid "for each artifact they control".
+pub(crate) fn fix_counted_payment_cost(state: &GameState, ability: &mut ResolvedAbility) {
+    let Effect::PayCost { payer, .. } = &ability.effect else {
+        return;
+    };
+    let Some(counted) = resolve_effect_player_ref(state, ability, payer)
+        .and_then(|payer| counted_payment_cost(state, ability, payer))
+    else {
+        return;
+    };
+    if let Effect::PayCost { cost, scale, .. } = &mut ability.effect {
+        *cost = counted;
+        *scale = None;
+    }
+}
+
 /// CR 118.1: Pay a cost as part of an effect resolution.
 /// CR 117.1: Mana payment uses auto-tap + pool deduction.
 /// CR 119.4: Paying life IS losing life — replacement effects and the
@@ -139,18 +186,19 @@ pub fn resolve(
     // `times` resolves to 0 the scaled cost is `{0}` — paid trivially as a no-op
     // SUCCESS (the empty selection IS the acknowledgment), never a payment
     // failure. The concrete scaled `Mana` cost routes through the authority.
-    if let Some(times) = scale {
+    if scale.is_some() {
         let AbilityCost::Mana { cost: base } = cost else {
             return Err(EffectError::InvalidParam(
                 "PayCost.scale requires a Mana cost base".to_string(),
             ));
         };
-        // CR 107.1c + CR 107.3f + CR 118.1: a scale that still carries the unannounced X
-        // ("pay any amount of {R}") is a player-chosen multiplier — offer 0..=max and pay
-        // base.scaled(n) on submit (engine_resolution_choices). A scale without X
-        // (TrackedSetSize: Thelon's Curse, Magnetic Mountain, Mudslide, Dream Tides)
-        // was already chosen by an earlier instruction and stays on the direct path below.
-        if times.contains_x() {
+        // A scale without X is a count, paid directly: a chosen set's TrackedSetSize
+        // (Thelon's Curse, Magnetic Mountain, Mudslide, Dream Tides), or a printed
+        // "for each" count (Overencumbered) when a remembered answer skipped the offer.
+        let Some(scaled) = counted_payment_cost(state, ability, payer) else {
+            // CR 107.1c + CR 118.1: a scale that still carries the engine's internal X
+            // ("pay any amount of {R}") is a player-chosen multiplier — offer 0..=max and pay
+            // base.scaled(n) on submit (engine_resolution_choices).
             let max = resolution_mana_per_unit_max(state, payer, ability.source_id, base);
             state.set_waiting_for(WaitingFor::PayAmountChoice {
                 player: payer,
@@ -166,18 +214,8 @@ pub fn resolve(
                 pending_mana_ability: None,
             });
             return Ok(());
-        }
-        let times = resolve_quantity_with_targets(state, times, &payment_ability).max(0);
-        let times = u32::try_from(times).unwrap_or(0);
-        let scaled = scale_mana_cost(base, times);
-        resolve_ability_cost_payment(
-            state,
-            &payment_ability,
-            payer,
-            &AbilityCost::Mana { cost: scaled },
-            origin,
-            events,
-        )?;
+        };
+        resolve_ability_cost_payment(state, &payment_ability, payer, &scaled, origin, events)?;
         return Ok(());
     }
 

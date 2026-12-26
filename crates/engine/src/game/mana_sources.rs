@@ -453,20 +453,25 @@ pub fn mana_actions_for_player(
 ) -> Vec<GameAction> {
     let aura_sources = taps_for_mana_trigger_sources(state);
     let mana_activation_gates = mana_abilities::ManaActivationGates::compute_for(state, purpose);
-    let suspend_hand = super::casting::reserved_suspend_card(state, player)
-        .map(|_| &state.players[player.0 as usize].hand);
+    let mut sources: Vec<ObjectId> = state.battlefield.iter().copied().collect();
+    // CR 605.3a + CR 608.2g + CR 113.6m: an optional "you may pay {cost}" offer
+    // counts mana abilities in every zone they work from (Elvish Spirit Guide's in
+    // hand, `casting::has_manual_mana_ability_for_effect_payment`), so it lists them.
+    let pays_optional_effect = super::engine_payment_choices::optional_effect_pays_mana(state);
+    if pays_optional_effect || super::casting::reserved_suspend_card(state, player).is_some() {
+        sources.extend(state.players[player.0 as usize].hand.iter().copied());
+    }
+    if pays_optional_effect {
+        sources.extend(state.graveyard_of(player).iter().copied());
+        sources.extend(state.exile.iter().copied());
+        sources.extend(state.command_zone.iter().copied());
+    }
     let mut actions = Vec::new();
-    for &object_id in state
-        .battlefield
-        .iter()
-        .chain(suspend_hand.into_iter().flatten())
-    {
+    for object_id in sources {
         let Some(object) = state.objects.get(&object_id) else {
             continue;
         };
-        if !matches!(object.zone, Zone::Battlefield | Zone::Hand)
-            || object.controller_or_owner() != player
-        {
+        if object.controller_or_owner() != player {
             continue;
         }
 
@@ -3826,46 +3831,99 @@ pub(crate) fn has_activatable_player_choice_mana_ability_for_payment(
             return false;
         }
         obj.abilities.iter().enumerate().any(|(idx, ability)| {
-            if ability.kind != AbilityKind::Activated || !mana_abilities::is_mana_ability(ability) {
-                return false;
-            }
-            let in_scope = match scope {
-                ManualManaAbilityScope::HandReveal => reveal_then_mana_shape(ability).is_some(),
-                ManualManaAbilityScope::AnyManual => {
-                    // Choice-free tap-cost and unambiguous self-sacrifice abilities
-                    // (Sol Ring, Gold, Treasure) are already covered by
-                    // `is_active_tap_mana_ability` on the auto-tap path; a tap cost
-                    // that chooses an object (CR 605.3a) belongs here with the
-                    // ambiguous non-tap costs (KCI's "Sacrifice an artifact",
-                    // discard, pay-life). A reveal-then-mana ability (Metalworker) is
-                    // never auto-tapped: its reveal is the payer's choice at
-                    // resolution (CR 107.1c), so it stays here even though its cost
-                    // is a plain {T}. An inline-preamble ability (Empowered
-                    // Autogenerator) likewise resolves its counter and colour choice
-                    // live, which auto-tap does not drive.
-                    let payer_chooses_at_resolution = reveal_then_mana_shape(ability).is_some()
-                        || crate::types::ability::inline_mana_preamble(ability).is_some()
-                        || crate::types::ability::chosen_player_mana_production(ability).is_some();
-                    payer_chooses_at_resolution
-                        || !((has_tap_component(&ability.cost)
-                            && !mana_abilities::cost_requires_object_choice(
-                                state, controller, object_id, ability,
-                            ))
-                            || has_unambiguous_self_sacrifice_component(&ability.cost))
-                }
-            };
-            if !in_scope {
-                return false;
-            }
-            if !mana_abilities::can_activate_mana_ability_now(
-                state, controller, object_id, idx, ability,
-            ) {
-                return false;
-            }
-            if !activation_condition_satisfied(state, controller, object_id, idx, ability) {
-                return false;
-            }
-            payment_production_restrictions(ability).is_some_and(|restrictions| {
+            player_choice_mana_ability_usable_for_payment(
+                state,
+                controller,
+                object_id,
+                idx,
+                ability,
+                payment_context,
+                scope,
+            )
+        })
+    })
+}
+
+/// One ability of [`has_activatable_player_choice_mana_ability_for_payment`], from
+/// whichever zone it functions in.
+pub(super) fn player_choice_mana_ability_usable_for_payment(
+    state: &GameState,
+    controller: PlayerId,
+    object_id: ObjectId,
+    idx: usize,
+    ability: &AbilityDefinition,
+    payment_context: Option<&PaymentContext<'_>>,
+    scope: ManualManaAbilityScope,
+) -> bool {
+    if !is_payment_mana_ability(ability) {
+        return false;
+    }
+    let in_scope = match scope {
+        ManualManaAbilityScope::HandReveal => reveal_then_mana_shape(ability).is_some(),
+        ManualManaAbilityScope::AnyManual => {
+            // Choice-free tap-cost and unambiguous self-sacrifice abilities
+            // (Sol Ring, Gold, Treasure) are already covered by
+            // `is_active_tap_mana_ability` on the auto-tap path; a tap cost
+            // that chooses an object (CR 605.3a) belongs here with the
+            // ambiguous non-tap costs (KCI's "Sacrifice an artifact",
+            // discard, pay-life). A reveal-then-mana ability (Metalworker) is
+            // never auto-tapped: its reveal is the payer's choice at
+            // resolution (CR 107.1c), so it stays here even though its cost
+            // is a plain {T}. An inline-preamble ability (Empowered
+            // Autogenerator) likewise resolves its counter and colour choice
+            // live, which auto-tap does not drive.
+            let payer_chooses_at_resolution = reveal_then_mana_shape(ability).is_some()
+                || crate::types::ability::inline_mana_preamble(ability).is_some()
+                || crate::types::ability::chosen_player_mana_production(ability).is_some();
+            payer_chooses_at_resolution
+                || !((has_tap_component(&ability.cost)
+                    && !mana_abilities::cost_requires_object_choice(
+                        state, controller, object_id, ability,
+                    ))
+                    || has_unambiguous_self_sacrifice_component(&ability.cost))
+        }
+    };
+    in_scope
+        && mana_ability_usable_for_payment(
+            state,
+            controller,
+            object_id,
+            idx,
+            ability,
+            payment_context,
+        )
+}
+
+/// CR 605.3a: whether `controller` may get more mana by activating this ability
+/// by hand than auto-tap, which can activate it, finds:
+/// - its cost asks for mana, so one such ability can pay for the next (two Boros
+///   Signets) or be activated after the mana it multiplies (Doubling Cube);
+/// - its cost lets the player choose an amount, such as an announced X (CR 107.3a)
+///   or Bottomless Vault's "Remove any number of storage counters" (CR 107.1c);
+/// - its permanent has another usable mana ability that adds a different amount
+///   (Crystal Vein) or doesn't need {T} (Horn of Ramos).
+///
+/// It doesn't check whether that is more mana, or enough of it.
+pub(super) fn auto_tap_may_underuse_mana_ability(
+    state: &GameState,
+    controller: PlayerId,
+    object_id: ObjectId,
+    idx: usize,
+    ability: &AbilityDefinition,
+    payment_context: Option<&PaymentContext<'_>>,
+) -> bool {
+    if !is_payment_mana_ability(ability) {
+        return false;
+    }
+    if mana_abilities::mana_sub_cost_of(&ability.cost).is_some()
+        || mana_abilities::mana_ability_cost_amount_is_chosen(&ability.cost)
+    {
+        // CR 106.6: a shape whose production isn't sized names no restriction
+        // (Doubling Cube).
+        return mana_abilities::can_activate_mana_ability_now(
+            state, controller, object_id, idx, ability,
+        ) && activation_condition_satisfied(state, controller, object_id, idx, ability)
+            && payment_production_restrictions(ability).is_none_or(|restrictions| {
                 mana_ability_allowed_for_payment(
                     ability,
                     restrictions,
@@ -3873,8 +3931,30 @@ pub(crate) fn has_activatable_player_choice_mana_ability_for_payment(
                     object_id,
                     payment_context,
                 )
-            })
-        })
+            });
+    }
+    let abilities = &state.objects[&object_id].abilities;
+    if abilities
+        .iter()
+        .filter(|a| is_payment_mana_ability(a))
+        .count()
+        < 2
+    {
+        return false;
+    }
+    let usable = mana_ability_capacities(
+        state,
+        object_id,
+        controller,
+        payment_context,
+        CapacityUse::Castability,
+        None,
+    );
+    let Some(&(_, this_adds)) = usable.iter().find(|(index, _)| *index == idx) else {
+        return false;
+    };
+    usable.iter().any(|&(other, adds)| {
+        other != idx && (adds != this_adds || !has_tap_component(&abilities[other].cost))
     })
 }
 

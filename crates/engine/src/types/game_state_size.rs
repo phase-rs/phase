@@ -294,6 +294,12 @@
 //! probe measured 16,800 B on x86_64-unknown-linux-gnu (nightly-2026-11-19).
 //! The merged ceiling is 16,800.next_multiple_of(256) + 256 = 17,152 B.
 //!
+//! With the trigger-placement ledger (`trigger_placements`) merged with `main` at
+//! `bb52f3c1a3` (the game record, damage tally and started-static-effect fields), a
+//! `size_of::<GameState>()` probe measured 17,184 B on x86_64-unknown-linux-gnu
+//! (nightly-2026-11-19). Every grown field is a small hot one, so the ceiling moves to
+//! 17,184.next_multiple_of(256) + 256 = 17,664 B.
+//!
 //! When one of these fires, re-run the measurement above and change the number
 //! deliberately — do not widen a ceiling to make a build pass.
 //!
@@ -303,7 +309,7 @@
 const _: () = {
     use core::mem::size_of;
     assert!(
-        size_of::<crate::types::game_state::GameState>() <= 17_152,
+        size_of::<crate::types::game_state::GameState>() <= 17_664,
         "GameState grew past its stack budget. It is moved by value through the \
          phase-server action + AI path, so an overrun is an uncatchable \
          guard-page abort, not a panic. Re-run the -Zprint-type-sizes command in \

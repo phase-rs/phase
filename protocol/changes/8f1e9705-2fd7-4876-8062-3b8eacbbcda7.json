@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Abilities can count the flips of a finished coin-flip run (QuantityRef CoinFlipCount with a CoinFlipFilter), and game states carry what the kept coins of the resolving stack entry showed (coin_flips_this_resolution)."
+}

@@ -776,10 +776,10 @@ describe("DraftPage local deckbuilding wiring", () => {
           contentWidthClass="max-w-none"
           compactTopPadding={
             (phoneLayout && (phase === "drafting" || phase === "deckbuilding"))
-            || tabletDeckbuilding || desktopDeckbuilding
+            || tabletDeckbuilding || scrollsInPage
           }
           fillEmbeddedHeight={fillEmbeddedHeight}
-          embeddedOverflow={desktopDeckbuilding ? "grow" : "contain"}
+          embeddedOverflow={scrollsInPage ? "grow" : "contain"}
         >`);
   });
 
@@ -848,6 +848,8 @@ describe("DraftPage local deckbuilding wiring", () => {
     render(<MemoryRouter><DraftPage /></MemoryRouter>);
     expect(screen.getByTestId("complete-opening")).toBeInTheDocument();
     expect(screen.queryByTestId("limited-deck-builder")).toBeNull();
+    // The opening scrolls below the shell chrome rather than underneath it.
+    expect(captured.shellMode).toBe("sealed-opening");
 
     fireEvent.click(screen.getByTestId("complete-opening"));
 

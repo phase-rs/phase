@@ -1216,7 +1216,7 @@ pub(super) fn teamwork_offer() -> (GameRunner, ObjectId, ObjectId, ObjectId, Obj
     card(&mut s, P0, LION, Zone::Graveyard);
     let r = start(s, id);
     assert!(offer(&r, id).1.ability.targets.is_empty());
-    queued(&r, id, Origin::Teamwork, 0);
+    super::teamwork::admitted(&r, id, Some(4));
     (r, id, tapper, high, low)
 }
 #[test]
@@ -1224,7 +1224,13 @@ fn teamwork_targets() {
     for i in [0, 1] {
         let (mut r, id, tapper, high, low) = teamwork_offer();
         answer(&mut r, i);
-        payment(&mut r, &[tapper]);
+        assert_eq!(
+            matches!(r.state().waiting_for, WaitingFor::PayCost { .. }),
+            i == 0
+        );
+        if i == 0 {
+            pay_cards(&mut r, &[tapper]);
+        }
         if i == 1 {
             assert!(matches!(
                 r.state().waiting_for,
@@ -1248,22 +1254,13 @@ fn teamwork_targets() {
 }
 #[test]
 fn teamwork_modes() {
-    let (mut s, id) = board("Atlantis Attacks", "CCCCCUU");
-    card(&mut s, P0, "Serra Angel", Zone::Battlefield);
-    card(&mut s, P1, BEARS, Zone::Battlefield);
-    let mut r = start(s, id);
-    legacy(&r);
-    assert!(matches!(
-        r.state().waiting_for,
-        WaitingFor::ModeChoice { .. }
-    ));
-    assert!(r
-        .act(GameAction::SelectModes {
-            indices: vec![0, 1]
-        })
-        .is_err());
-    r.act(GameAction::SelectModes { indices: vec![0] }).unwrap();
-    select(&mut r, vec![TargetRef::Player(P0)]);
+    let mut r = super::teamwork::historical_atlantis();
+    let WaitingFor::OptionalCostChoice { pending_cast, .. } = &r.state().waiting_for else {
+        panic!("expected historical post-mode offer")
+    };
+    let id = pending_cast.object_id;
+    assert_eq!(pending_cast.ability.context.chosen_modes, [0]);
+    assert_eq!(pending_cast.ability.targets, [TargetRef::Player(P0)]);
     queued(&r, id, Origin::Teamwork, 0);
     answer(&mut r, 1);
     finished(&r, id, &[], 7);
@@ -1276,6 +1273,7 @@ pub(super) fn conspire_offer() -> (GameRunner, ObjectId, [ObjectId; 2]) {
     let bears = card(&mut s, P1, BEARS, Zone::Battlefield);
     let lions = [0, 1].map(|_| card(&mut s, P0, LION, Zone::Battlefield));
     let mut r = build(s);
+    bind_interaction_authority(r.state_mut(), InteractionSessionId("combat".into())).unwrap();
     r.state_mut().active_player = P1;
     r.state_mut().priority_player = P1;
     r.state_mut()
@@ -1286,7 +1284,7 @@ pub(super) fn conspire_offer() -> (GameRunner, ObjectId, [ObjectId; 2]) {
     r.act(GameAction::PassPriority).unwrap();
     cast(&mut r, id);
     assert_eq!(offer(&r, id).1.ability.targets, [TargetRef::Object(bears)]);
-    queued(&r, id, Origin::Conspire, 0);
+    super::teamwork::admitted(&r, id, None);
     (r, id, lions)
 }
 #[test]
@@ -1295,7 +1293,13 @@ fn conspire_queue() {
         let (mut r, id, lions) = conspire_offer();
         let attacker = offer(&r, id).1.ability.targets.clone();
         answer(&mut r, i);
-        payment(&mut r, &lions);
+        assert_eq!(
+            matches!(r.state().waiting_for, WaitingFor::PayCost { .. }),
+            i == 0
+        );
+        if i == 0 {
+            pay_cards(&mut r, &lions);
+        }
         assert_eq!(finished(&r, id, &[], 4).unwrap().targets, attacker);
         for lion in lions {
             assert_eq!(r.state().objects[&lion].tapped, i == 0);
@@ -1818,7 +1822,11 @@ fn permission_identity() {
 pub(super) fn hidden_offer(name: &str) -> (GameRunner, ObjectId) {
     let (mut s, gonti) = board(
         "Gonti, Lord of Luxury",
-        if name == "Join the Maestros" {
+        if name == "Crossover Collaboration" {
+            "CCBBCCR"
+        } else if name == "Ghastly Discovery" {
+            "CCBBCCU"
+        } else if name == "Join the Maestros" {
             "CCBBCCCCB"
         } else if name == "Beseech the Mirror" {
             "CCBBCBBB"
@@ -1834,7 +1842,15 @@ pub(super) fn hidden_offer(name: &str) -> (GameRunner, ObjectId) {
     for _ in 0..2 {
         card(&mut s, P1, "Forest", Zone::Library);
     }
-    if name == "Join the Maestros" {
+    if name == "Ghastly Discovery" {
+        card(
+            &mut s,
+            P0,
+            "Merfolk of the Pearl Trident",
+            Zone::Battlefield,
+        );
+        card(&mut s, P0, "Storm Crow", Zone::Battlefield);
+    } else if matches!(name, "Join the Maestros" | "Crossover Collaboration") {
         card(&mut s, P0, BEARS, Zone::Battlefield);
     } else if name == "Beseech the Mirror" {
         card(&mut s, P0, "Memnite", Zone::Battlefield);
@@ -1858,7 +1874,8 @@ pub(super) fn hidden_offer(name: &str) -> (GameRunner, ObjectId) {
     assert!(r.state().objects[&id].face_down);
     let grants = r.state().objects[&id].casting_permissions.clone();
     cast(&mut r, id);
-    if name != KAVU
+    if !matches!(name, "Crossover Collaboration" | "Ghastly Discovery")
+        && name != KAVU
         && name != buyback::DRAW
         && name != "Agate Instigator"
         && name != "Beseech the Mirror"
@@ -1952,7 +1969,19 @@ pub(super) fn kicker_with_controller(
         card(&mut s, PlayerId(2), BEARS, Zone::Battlefield)
     });
     let slaver = card(&mut s, P1, "Mindslaver", Zone::Battlefield);
-    let (lands, land) = if spell == buyback::DRAW {
+    let (lands, land) = if spell == "Crossover Collaboration" {
+        card(&mut s, P0, BEARS, Zone::Battlefield);
+        (3, "Mountain")
+    } else if spell == "Ghastly Discovery" {
+        card(
+            &mut s,
+            P0,
+            "Merfolk of the Pearl Trident",
+            Zone::Battlefield,
+        );
+        card(&mut s, P0, "Storm Crow", Zone::Battlefield);
+        (3, "Island")
+    } else if spell == buyback::DRAW {
         (6, "Island")
     } else {
         (5, "Mountain")
@@ -2330,25 +2359,28 @@ fn incomplete_history() {
     }
 }
 
-/// X3c reaches the same pre-offer refusal on the parent revision. Keep this
-/// separate from successful nonmana prompts so it never counts as one.
+/// CR 702.33a + CR 701.61a: Traverse Valley's Forage kicker is paid through its exile branch; kicking exiles the three graveyard cards and declining keeps them.
 #[test]
 fn forage_kicker_baseline() {
-    let (mut s, id) = board("Traverse Valley", "G");
-    for n in [BEARS, LION, "Shock"] {
-        card(&mut s, P0, n, Zone::Graveyard);
+    for i in [0, 1] {
+        let (mut s, id) = board("Traverse Valley", "G");
+        let picks = [BEARS, LION, "Shock"].map(|n| card(&mut s, P0, n, Zone::Graveyard));
+        let mut r = start(s, id);
+        let AdditionalCost::Kicker { costs, .. } = offer(&r, id).0 else {
+            panic!("Traverse Valley")
+        };
+        assert_eq!(serde_json::to_value(costs).unwrap()[0]["type"], "OneOf");
+        legacy(&r);
+        answer(&mut r, i);
+        payment(&mut r, &picks);
+        finished(&r, id, if i == 0 { &[First] } else { &[] }, 1);
+        for pick in picks {
+            assert_eq!(
+                zone(&r, pick),
+                if i == 0 { Zone::Exile } else { Zone::Graveyard }
+            );
+        }
     }
-    let mut r = build(s);
-    let result = r.act(GameAction::CastSpell {
-        object_id: id,
-        card_id: r.state().objects[&id].card_id,
-        targets: vec![],
-        payment_mode: CastPaymentMode::Auto,
-    });
-    assert!(
-        matches!(result,Err(engine::game::engine::EngineError::ActionNotAllowed(ref reason)) if reason=="Cannot split unresolved choice cost")
-    );
-    legacy(&r);
 }
 
 /// The printed repeatable Optional is owned by Squad even after reload.

@@ -124,6 +124,7 @@ mod tests {
             category: LogCategory::Game,
             segments: vec![LogSegment::Text("test".to_string())],
             presentation: Default::default(),
+            token_image_ref: None,
         }
     }
 

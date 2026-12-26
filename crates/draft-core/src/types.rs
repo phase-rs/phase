@@ -1408,6 +1408,39 @@ pub struct DraftCardInstance {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DraftPack(pub Vec<DraftCardInstance>);
 
+/// Maximum pick log entries retained per seat.
+///
+/// Bounds persisted snapshots and wire views even for large custom cubes
+/// (a standard 3-pack × 15-card draft is 45 picks per seat; Commander Draft is
+/// 30 picks; 256 leaves ample room for oversized multi-pack drafts without
+/// unbounded growth).
+pub const DRAFT_PICK_LOG_CAPACITY_PER_SEAT: usize = 256;
+
+/// Maximum card instance IDs recorded in a single pick log entry's pack
+/// snapshot. Mirrors `cards_per_pack: u8` with headroom for returned
+/// draft-effect cards.
+pub const MAX_DRAFT_PICK_LOG_PACK_CARDS: usize = 256;
+
+/// Maximum card entries retained in a draft log card catalog or removed-cards
+/// ledger. Bounds both persisted snapshots and `DraftLogView.cards`.
+pub const MAX_DRAFT_LOG_CARDS: usize = 4096;
+
+/// One applied pick step recorded for a seat in a pick-and-pass draft.
+///
+/// Captures the exact pack contents immediately BEFORE the pick and the card(s)
+/// taken on that step so the Draft Log can replay every pick pack-by-pack.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftPickLogEntry {
+    /// Zero-based pack round (`0`, `1`, `2`, ...).
+    pub pack_number: u8,
+    /// Zero-based pick step within the pack (`0`, `1`, ...).
+    pub pick_number: u8,
+    /// Card instance IDs in the pack immediately before this pick, in pack order.
+    pub pack_instance_ids: Vec<String>,
+    /// Card instance IDs taken by this seat on this pick step, in selection order.
+    pub picked_instance_ids: Vec<String>,
+}
+
 /// A seat in the draft pod — either a human player or a bot.
 ///
 /// Runtime connection state lives in `DraftSession.connected_seats` — do NOT
@@ -2262,6 +2295,20 @@ pub struct DraftSession {
     #[serde(default)]
     pub current_pack_origins: Vec<Option<u8>>,
     pub pools: Vec<Vec<DraftCardInstance>>,
+    /// Per-seat pick log, indexed by seat (`0..seats.len()`), oldest first and
+    /// bounded per seat by [`DRAFT_PICK_LOG_CAPACITY_PER_SEAT`].
+    ///
+    /// Populated by `pick_pass` as each pick step is applied. Empty on legacy
+    /// snapshots written before this field existed and on non-pick-and-pass
+    /// formats (Sealed, Winston).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pick_log: Vec<Vec<DraftPickLogEntry>>,
+    /// Cards removed from packs without entering any pool (FIFO burn or
+    /// discard-threshold removals), retained so post-draft log projection can
+    /// resolve their [`DraftCardInstance`] metadata. Empty in standard
+    /// pick-and-pass drafts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed_pick_log_cards: Vec<DraftCardInstance>,
     pub submitted_decks: HashMap<PlayerId, DraftDeckSubmission>,
     pub match_records: HashMap<PlayerId, DraftMatchRecord>,
     pub pairings: Vec<DraftPairing>,

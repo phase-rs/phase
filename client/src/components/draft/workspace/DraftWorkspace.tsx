@@ -33,7 +33,7 @@ import { menuButtonClass } from "../../menu/buttonStyles";
 import { MenuSelect } from "../../ui/MenuSelect";
 import { SettingsIcon } from "../../icons/SettingsIcon";
 import { PoolPanel } from "../PoolPanel";
-import type { InspectedCardInfo } from "./CardInspector";
+import type { CardHoverInfo } from "../../card/CardPreview";
 import { CardPoolBoard, type BoardMoveProps, type CrossZoneMove } from "./CardPoolBoard";
 import { CompactSideboard } from "./CompactSideboard";
 import { DeckTypeCounts } from "./DeckTypeCounts";
@@ -276,8 +276,8 @@ export interface DraftWorkspaceProps {
    */
   onWorkspaceChange(next: DraftWorkspaceState, baseline?: WorkspaceEditBaseline): void | boolean;
   onPreferencesChange(next: DraftWorkspacePreferences): void;
-  /** The hovered or focused card; the Inspector layout's Pool board also sends its opened printing. */
-  onCardHover?(info: InspectedCardInfo | null): void;
+  /** The hovered or focused card; a Pool card carries its opened printing. */
+  onCardHover?(info: CardHoverInfo | null): void;
   responsiveLayout?: ResponsiveDraftLayout;
   mobileOverlay?: boolean;
   mobileWorkspaceOpen?: boolean;

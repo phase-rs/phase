@@ -117,7 +117,9 @@ fn la_forge_ignores_a_permanent_that_was_blinked_after_getting_the_counter() {
 fn legacy_unstamped_record_still_counts_for_a_permanent_that_never_moved() {
     let mut b = board();
     put_counter_on_bear(&mut b);
-    let record = b.runner.state().counter_added_this_turn[0].clone();
+    let record = b.runner.state().counter_added_this_turn.entries()[0]
+        .record
+        .clone();
     let mut json = serde_json::to_value(&record).expect("serialize record");
     json.as_object_mut()
         .expect("record is an object")
@@ -129,7 +131,7 @@ fn legacy_unstamped_record_still_counts_for_a_permanent_that_never_moved() {
     b.runner
         .state_mut()
         .counter_added_this_turn
-        .push_back(legacy);
+        .insert(legacy, std::num::NonZeroU32::MIN);
     b.runner
         .state_mut()
         .objects

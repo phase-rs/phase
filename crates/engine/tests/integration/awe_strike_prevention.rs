@@ -87,10 +87,11 @@ fn awe_strike_prevents_first_source_damage_once_then_lets_second_through() {
         "first b1 damage prevented AND P0 gains life equal to the prevented damage"
     );
     assert!(
-        events
-            .iter()
-            .any(|e| matches!(e, GameEvent::DamagePrevented { amount: 3, .. })),
-        "the first damage event must emit DamagePrevented(3)"
+        events.iter().any(|e| matches!(e,
+            GameEvent::DamagePrevented { amount: 3, hits, is_combat, .. }
+                if hits.get().iter().map(|hit| (hit.source_id, hit.amount)).eq([(b1, 3)])
+                    && *is_combat.get() == Some(false))),
+        "the first damage event must emit DamagePrevented(3), all of it b1's"
     );
 
     // Second event: 3 damage from b1 to P0 → goes through (no shield left).
@@ -786,6 +787,7 @@ fn awe_strike_prevents_both_trample_portions_and_gains_five_life_once() {
                 source_id,
                 target,
                 amount,
+                ..
             } => Some((*source_id, target.clone(), *amount)),
             _ => None,
         })

@@ -65,7 +65,7 @@ interface RecordedChild {
 }
 
 interface RendererCall {
-  method: "compileAsync" | "render" | "initTexture" | "setPixelRatio" | "dispose" | "forceContextLoss";
+  method: "compile" | "render" | "initTexture" | "setPixelRatio" | "dispose" | "forceContextLoss";
   arg?: unknown;
   children?: RecordedChild[];
 }
@@ -77,13 +77,32 @@ const gl = vi.hoisted(() => ({
   attempts: 0,
   constructed: 0,
   throwOnCreate: false,
-  holdCompile: false,
-  releaseCompile: [] as Array<() => void>,
+  holdTurns: false,
+  heldTurns: [] as Array<() => void>,
+  effectMissed: (() => false) as () => boolean,
   calls: [] as RendererCall[],
+}));
+
+// The board is quiet unless a test holds the layer's turns; an ended wait never
+// settles, as in the real module.
+vi.mock("../quietTurns.ts", () => ({
+  createQuietTurns: (effectMissed: () => boolean) => {
+    gl.effectMissed = effectMissed;
+    let ended = false;
+    const turn = () => new Promise<void>((resolve) => {
+      const settle = () => {
+        if (!ended) resolve();
+      };
+      if (gl.holdTurns) gl.heldTurns.push(settle);
+      else settle();
+    });
+    return { quiet: turn, dispose: () => { ended = true; } };
+  },
 }));
 
 vi.mock("three", async (importOriginal) => {
   const three = await importOriginal<typeof import("three")>();
+  const { fakeWarmUpGl } = await import("../../../../test/helpers/cardVfxWarmUp.ts");
   const snapshot = (scene: Scene): RecordedChild[] =>
     scene.children.map((object) => ({
       name: object.name,
@@ -107,12 +126,12 @@ vi.mock("three", async (importOriginal) => {
     initTexture(texture: Texture) {
       gl.calls.push({ method: "initTexture", arg: texture });
     }
-    compileAsync(scene: Scene) {
-      gl.calls.push({ method: "compileAsync", children: snapshot(scene) });
-      return new Promise<Scene>((resolve) => {
-        if (gl.holdCompile) gl.releaseCompile.push(() => resolve(scene));
-        else resolve(scene);
-      });
+    readonly info = { programs: null };
+    getContext() {
+      return fakeWarmUpGl();
+    }
+    compile(object: Object3D) {
+      gl.calls.push({ method: "compile", arg: object });
     }
     render(scene: Scene) {
       gl.calls.push({ method: "render", children: snapshot(scene) });
@@ -327,16 +346,29 @@ async function renderLayer({ tier = "full", strict = false }: { tier?: "full" | 
   return { ref, present, ...utils };
 }
 
-/** Renders the layer and drives it through its first-effect init to ready. */
+/** Lets the layer take the turns a test held, and every later one. */
+async function releaseTurns() {
+  await act(async () => {
+    gl.holdTurns = false;
+    for (const settle of gl.heldTurns.splice(0)) settle();
+    await vi.advanceTimersByTimeAsync(0);
+  });
+}
+
+const drawablesUnder = (root: Object3D) => {
+  const drawables: Array<Mesh | Points> = [];
+  root.traverse((object) => {
+    if ((object as Mesh).isMesh || (object as Points).isPoints) drawables.push(object as Mesh | Points);
+  });
+  return drawables;
+};
+
+/** Renders the layer and lets it warm up to ready; no effect is presented. */
 async function readyLayer(options?: Parameters<typeof renderLayer>[0]) {
   const layer = await renderLayer(options);
-  const first = layer.present(spec(99, CAST));
   loadBack();
-  // The init frame posts the init task; the fake clock runs a zero-delay
-  // timer posted mid-tick 1 ms later.
   await frames(1);
-  await advance(1);
-  expect(first).toHaveBeenCalledTimes(1);
+  expect(useAnimationStore.getState().cardVfxReady).toBe(true);
   expect(gl.constructed).toBe(1);
   return layer;
 }
@@ -348,8 +380,8 @@ beforeEach(() => {
   vi.useFakeTimers({
     toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame", "performance"],
   });
-  Object.assign(gl, { attempts: 0, constructed: 0, throwOnCreate: false, holdCompile: false });
-  gl.releaseCompile.length = 0;
+  Object.assign(gl, { attempts: 0, constructed: 0, throwOnCreate: false, holdTurns: false });
+  gl.heldTurns.length = 0;
   gl.calls.length = 0;
   // The file's `afterEach` does not reset a `vi.fn`'s implementation, so an
   // overridden back source would leak into every later test.
@@ -373,6 +405,19 @@ afterEach(() => {
 });
 
 describe("CardVfxLayer present contract", () => {
+  it("tells the warm-up when an effect had to run Classic without it", async () => {
+    gl.holdTurns = true;
+    const { present } = await renderLayer();
+    loadBack();
+    expect(gl.effectMissed()).toBe(false);
+    present(spec(X, CAST));
+    expect(gl.effectMissed()).toBe(true);
+    // A context restored later in the game starts afresh.
+    await releaseTurns();
+    expect(useAnimationStore.getState().cardVfxReady).toBe(true);
+    expect(gl.effectMissed()).toBe(false);
+  });
+
   it("V3-1a: before init, present runs Classic once, synchronously, and veils nothing", async () => {
     const { present } = await renderLayer();
     handCard(X);
@@ -383,38 +428,27 @@ describe("CardVfxLayer present contract", () => {
     expect(useAnimationStore.getState().flightVeiledObjectIds.size).toBe(0);
   });
 
-  it("V3-1b: init waits for the back image, then runs from a task the next frame posts; every present until ready is Classic", async () => {
-    const rafSpy = vi.spyOn(window, "requestAnimationFrame");
+  it("V3-1b: the scene starts with the back image and no effect; every present until ready is Classic", async () => {
     const { present } = await renderLayer();
     handCard(X);
 
+    // Module loaded, back unsettled: an effect starts nothing.
     expect(present(spec(X, CAST))).toHaveBeenCalledTimes(1);
-    // Module loaded, back unsettled: no init frame yet.
-    expect(rafSpy).not.toHaveBeenCalled();
+    await frames(1);
+    expect(gl.attempts).toBe(0);
 
-    let initFrame: FrameRequestCallback | null = null;
-    rafSpy.mockImplementationOnce((callback) => {
-      initFrame = callback;
-      return 1;
-    });
+    gl.holdTurns = true;
     loadBack();
-    expect(rafSpy).toHaveBeenCalledTimes(1);
-    expect(initFrame).not.toBeNull();
-
-    gl.holdCompile = true;
-    act(() => initFrame?.(0));
-    expect(gl.constructed).toBe(0);
-    await advance(0);
-    expect(gl.constructed).toBe(1);
-
+    await frames(1);
+    // The renderer waits for a quiet turn too, and effects do not start another.
+    expect(gl.attempts).toBe(0);
+    expect(gl.effectMissed()).toBe(true);
     expect(present(spec(X, CAST))).toHaveBeenCalledTimes(1);
     expect(veiled(X)).toBe(false);
 
-    await act(async () => {
-      for (const release of gl.releaseCompile) release();
-    });
-    const gl3 = present(spec(X, CAST));
-    expect(gl3).not.toHaveBeenCalled();
+    await releaseTurns();
+    expect(gl.constructed).toBe(1);
+    expect(present(spec(X, CAST))).not.toHaveBeenCalled();
     expect(veiled(X)).toBe(true);
   });
 
@@ -450,14 +484,16 @@ describe("CardVfxLayer present contract", () => {
 
       await readyLayer({ tier });
 
-      const [compile] = calls("compileAsync");
-      const compiled = compile.children?.map((child) => child.object) ?? [];
+      const compiled = calls("compile").map((call) => call.arg as Object3D);
       for (const returned of warmUps) {
         expect(returned.length).toBeGreaterThan(0);
-        for (const object of returned) expect(compiled).toContain(object);
+        for (const root of returned) {
+          for (const object of drawablesUnder(root)) expect(compiled).toContain(object);
+        }
       }
-      const names = compile.children?.map((child) => child.name);
-      expect(names).toEqual(expect.arrayContaining(["card-flight-warmup", "card-shadow-warmup"]));
+      expect(compiled.map((object) => object.name)).toEqual(
+        expect.arrayContaining(["card-flight-warmup", "card-shadow-warmup"]),
+      );
       const card = compiled.find((object) => object.name === "card-flight-warmup") as Mesh<never, ShaderMaterial>;
       expect(card.material.uniforms.uFront.value).toMatchObject({ isTexture: true });
       expect(card.material.uniforms.uBack.value).toMatchObject({ isTexture: true });
@@ -894,21 +930,18 @@ describe("CardVfxLayer present contract", () => {
     expect(present(spec(X, CAST))).toHaveBeenCalledTimes(1);
 
     const callsBeforeRestore = gl.calls.length;
-    gl.holdCompile = true;
+    gl.holdTurns = true;
     act(() => {
       canvas().dispatchEvent(new Event("webglcontextrestored"));
     });
-    const restored = gl.calls.slice(callsBeforeRestore);
-    expect(restored.map((call) => call.method)).toEqual(["initTexture", "compileAsync"]);
+    expect(gl.calls).toHaveLength(callsBeforeRestore);
     expect(present(spec(X, CAST))).toHaveBeenCalledTimes(1);
 
-    await act(async () => {
-      for (const release of gl.releaseCompile) release();
-    });
-    const warmUpRender = gl.calls.slice(callsBeforeRestore).find((call) => call.method === "render");
-    const warmUpMeshes = warmUpRender?.children?.filter((child) => child.name.endsWith("-warmup")) ?? [];
-    expect(warmUpMeshes.length).toBeGreaterThan(0);
-    expect(warmUpMeshes.every((child) => child.visible)).toBe(true);
+    await releaseTurns();
+    const restored = gl.calls.slice(callsBeforeRestore);
+    const compiled = restored.filter((call) => call.method === "compile");
+    expect(compiled.length).toBeGreaterThan(0);
+    expect(restored.filter((call) => call.method === "render")).toHaveLength(compiled.length);
 
     expect(present(spec(X, CAST))).not.toHaveBeenCalled();
     expect(veiled(X)).toBe(true);
@@ -988,12 +1021,7 @@ describe("CardVfxLayer present contract", () => {
 
   it("unmount releases retained warm-up resources exactly once", async () => {
     const { unmount } = await readyLayer();
-    const objects: Array<Mesh | Points> = [];
-    for (const root of calls("compileAsync")[0].children!) {
-      root.object.traverse((object) => {
-        if ((object as Mesh).isMesh || (object as Points).isPoints) objects.push(object as Mesh | Points);
-      });
-    }
+    const objects = calls("compile").map((call) => call.arg as Mesh | Points);
     const geometries = new Set(objects.map((object) => object.geometry));
     const materials = new Set(objects.flatMap((object) => Array.isArray(object.material) ? object.material : [object.material]));
     const card = objects.find((object) => object.name === "card-flight-warmup") as Mesh<never, ShaderMaterial>;
@@ -1007,14 +1035,12 @@ describe("CardVfxLayer present contract", () => {
   it("unmount during context restoration stops the pending warm-up", async () => {
     const { unmount } = await readyLayer();
     act(() => canvas().dispatchEvent(new Event("webglcontextlost")));
-    gl.holdCompile = true;
+    gl.holdTurns = true;
     act(() => canvas().dispatchEvent(new Event("webglcontextrestored")));
-    expect(gl.releaseCompile).toHaveLength(1);
+    expect(gl.heldTurns).toHaveLength(1);
     unmount();
     const renders = calls("render").length;
-    await act(async () => {
-      for (const release of gl.releaseCompile) release();
-    });
+    await releaseTurns();
     expect(calls("render")).toHaveLength(renders);
     expect(calls("dispose")).toHaveLength(1);
     expect(useAnimationStore.getState().cardVfxReady).toBe(false);

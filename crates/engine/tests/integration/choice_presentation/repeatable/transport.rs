@@ -60,6 +60,47 @@ fn exact_choice(state: &GameState, seat: PlayerId, expected: &GameAction) -> Int
 pub fn run(t: &mut impl Transport, db: &Arc<CardDatabase>) {
     for (name, origin, color, budget, hidden, depth) in [
         (
+            "Crossover Collaboration",
+            Origin::Teamwork,
+            ManaColor::Red,
+            3,
+            false,
+            0,
+        ),
+        (
+            "Crossover Collaboration",
+            Origin::Teamwork,
+            ManaColor::Red,
+            3,
+            true,
+            0,
+        ),
+        (
+            "Ghastly Discovery",
+            Origin::Conspire,
+            ManaColor::Blue,
+            3,
+            false,
+            0,
+        ),
+        (
+            "Ghastly Discovery",
+            Origin::Conspire,
+            ManaColor::Blue,
+            3,
+            true,
+            0,
+        ),
+        (
+            "Too Evil to Stay Dead",
+            Origin::Teamwork,
+            ManaColor::Black,
+            3,
+            false,
+            0,
+        ),
+        ("Burn Trail", Origin::Conspire, ManaColor::Red, 4, false, 0),
+        (
             "Join the Maestros",
             Origin::Casualty,
             ManaColor::Black,
@@ -147,6 +188,17 @@ pub fn run(t: &mut impl Transport, db: &Arc<CardDatabase>) {
                     s.add_real_card(player, "Forest", Zone::Library, db);
                 }
             }
+            let tap = matches!(origin, Origin::Teamwork | Origin::Conspire);
+            let mut payment = match name {
+                "Crossover Collaboration" => vec!["Grizzly Bears"],
+                "Too Evil to Stay Dead" => vec!["Serra Angel"],
+                "Burn Trail" => vec!["Goblin Piker", "Hill Giant"],
+                "Ghastly Discovery" => vec!["Merfolk of the Pearl Trident", "Storm Crow"],
+                _ => vec![],
+            }
+            .into_iter()
+            .map(|x| s.add_real_card(P0, x, Zone::Battlefield, db))
+            .collect::<Vec<_>>();
             let food = matches!(origin, Origin::Bargain | Origin::Casualty).then(|| {
                 s.add_real_card(
                     P0,
@@ -159,11 +211,17 @@ pub fn run(t: &mut impl Transport, db: &Arc<CardDatabase>) {
                     db,
                 )
             });
-            let bear = matches!(name, "Torch the Tower" | "Light 'Em Up").then(|| {
-                s.add_real_card(PlayerId(2), "Grizzly Bears", Zone::Battlefield, db);
-                s.add_real_card(PlayerId(2), "Grizzly Bears", Zone::Battlefield, db)
-            });
-            let other = s.add_basic_land(P1, ManaColor::Red);
+            payment.extend(food);
+            let bear = if name == "Too Evil to Stay Dead" {
+                s.add_real_card(P0, "Silvercoat Lion", Zone::Graveyard, db);
+                Some(s.add_real_card(P0, "Grizzly Bears", Zone::Graveyard, db))
+            } else {
+                matches!(name, "Torch the Tower" | "Light 'Em Up" | "Burn Trail").then(|| {
+                    s.add_real_card(PlayerId(2), "Grizzly Bears", Zone::Battlefield, db);
+                    s.add_real_card(PlayerId(2), "Grizzly Bears", Zone::Battlefield, db)
+                })
+            };
+            let other = s.add_basic_land(P1, if tap { color } else { ManaColor::Red });
             let mut lands = vec![];
             let units =
                 |m| ManaUnit::new(m, engine::types::identifiers::ObjectId(0), false, vec![]);
@@ -179,7 +237,14 @@ pub fn run(t: &mut impl Transport, db: &Arc<CardDatabase>) {
                     ManaType::Red,
                     ManaType::Red,
                 ];
-                if origin == Origin::Casualty {
+                if tap {
+                    mana.truncate(6);
+                    mana.push(if origin == Origin::Conspire {
+                        ManaType::Blue
+                    } else {
+                        ManaType::Red
+                    });
+                } else if origin == Origin::Casualty {
                     mana.truncate(7);
                     mana.extend([ManaType::Colorless, ManaType::Black]);
                 } else if food.is_some() {
@@ -259,12 +324,14 @@ pub fn run(t: &mut impl Transport, db: &Arc<CardDatabase>) {
                 assert_eq!(
                     r.state().players[0]
                         .mana_pool
-                        .count_color(if food.is_some() {
+                        .count_color(if origin == Origin::Conspire {
+                            ManaType::Blue
+                        } else if food.is_some() {
                             ManaType::Black
                         } else {
                             ManaType::Red
                         }),
-                    if origin == Origin::Casualty {
+                    if tap || origin == Origin::Casualty {
                         1
                     } else if food.is_some() {
                         3
@@ -274,8 +341,12 @@ pub fn run(t: &mut impl Transport, db: &Arc<CardDatabase>) {
                 );
             }
             let initial = r.state();
-            if let Some(food) = food {
+            if !payment.is_empty() {
                 let (cost, spent) = match name {
+                    "Crossover Collaboration" => (json!({"type":"Teamwork","power":2}), 3),
+                    "Too Evil to Stay Dead" => (json!({"type":"Teamwork","power":4}), 3),
+                    "Burn Trail" => (json!({"type":"Conspire"}), 4),
+                    "Ghastly Discovery" => (json!({"type":"Conspire"}), 3),
                     "Join the Maestros" => (json!({"type":"Casualty","power":2}), 5),
                     "Light 'Em Up" => (json!({"type":"Casualty","power":2}), 2),
                     "Rob the Archives" => (json!({"type":"Casualty","power":1}), 2),
@@ -283,13 +354,13 @@ pub fn run(t: &mut impl Transport, db: &Arc<CardDatabase>) {
                     "Beseech the Mirror" => (json!({"type":"Bargain"}), 4),
                     _ => panic!("unexpected sacrifice fixture"),
                 };
-                sacrifice_transport(
+                object_transport(
                     t,
                     initial,
                     seat,
-                    SacrificeCast {
+                    ObjectCast {
                         id,
-                        food,
+                        payment,
                         bear,
                         other,
                         origin,
@@ -480,9 +551,9 @@ pub fn run(t: &mut impl Transport, db: &Arc<CardDatabase>) {
     }
 }
 
-struct SacrificeCast {
+struct ObjectCast {
     id: ObjectId,
-    food: ObjectId,
+    payment: Vec<ObjectId>,
     bear: Option<ObjectId>,
     other: ObjectId,
     origin: Origin,
@@ -490,21 +561,18 @@ struct SacrificeCast {
     spent: u32,
 }
 
-fn sacrifice_transport(
-    t: &mut impl Transport,
-    initial: &GameState,
-    seat: PlayerId,
-    cast: SacrificeCast,
-) {
-    let SacrificeCast {
+fn object_transport(t: &mut impl Transport, initial: &GameState, seat: PlayerId, cast: ObjectCast) {
+    let ObjectCast {
         id,
-        food,
+        payment,
         bear,
         other,
         origin,
         cost,
         spent,
     } = cast;
+    let tap = matches!(origin, Origin::Teamwork | Origin::Conspire);
+    let copies = matches!(origin, Origin::Casualty | Origin::Conspire);
     let hidden = initial.objects[&id].face_down;
     let announce = |t: &mut dyn Transport, action: &GameAction| {
         assert!(t.act(
@@ -516,7 +584,8 @@ fn sacrifice_transport(
                 payment_mode: CastPaymentMode::Auto
             }
         ));
-        if let Some(target) = bear.filter(|_| origin == Origin::Bargain) {
+        if let Some(target) = bear.filter(|_| matches!(origin, Origin::Bargain | Origin::Conspire))
+        {
             assert!(t.act(
                 seat,
                 GameAction::SelectTargets {
@@ -604,12 +673,19 @@ fn sacrifice_transport(
             if paid {
                 let pay = t.state();
                 assert!(
-                    matches!(&pay.waiting_for,WaitingFor::PayCost{choices,..}if choices.contains(&food) && choices.len()==1+usize::from(hidden && origin==Origin::Casualty))
+                    matches!(&pay.waiting_for,WaitingFor::PayCost{choices,..}if payment.iter().all(|k|choices.contains(k)) && choices.len()==payment.len()+usize::from(hidden && matches!(origin,Origin::Casualty|Origin::Teamwork)))
                 );
 
-                assert!(t.act(seat, GameAction::SelectCards { cards: vec![food] }));
+                assert!(t.act(
+                    seat,
+                    GameAction::SelectCards {
+                        cards: payment.clone()
+                    }
+                ));
             }
-            if let Some(target) = bear.filter(|_| origin == Origin::Casualty) {
+            if let Some(target) =
+                bear.filter(|_| matches!(origin, Origin::Casualty | Origin::Teamwork))
+            {
                 assert!(matches!(
                     t.state().waiting_for,
                     WaitingFor::TargetSelection { .. }
@@ -625,11 +701,8 @@ fn sacrifice_transport(
             if let Some(previous) = completed.replace(json!(state)) {
                 assert_eq!(previous, json!(state));
             }
-            assert_eq!(
-                state.stack.len(),
-                1 + usize::from(paid && origin == Origin::Casualty)
-            );
-            if paid && origin == Origin::Casualty {
+            assert_eq!(state.stack.len(), 1 + usize::from(paid && copies));
+            if paid && copies {
                 assert!(matches!(
                     state.stack[1].kind,
                     StackEntryKind::TriggeredAbility { .. }
@@ -639,17 +712,22 @@ fn sacrifice_transport(
                 matches!(state.waiting_for, WaitingFor::Priority { .. })
                     && state.pending_cast.is_none()
             );
-            assert_eq!(
-                state.objects[&food].zone,
-                if paid {
-                    Zone::Graveyard
-                } else {
-                    Zone::Battlefield
+            for k in &payment {
+                assert_eq!(
+                    state.objects[k].zone,
+                    if paid && !tap {
+                        Zone::Graveyard
+                    } else {
+                        Zone::Battlefield
+                    }
+                );
+                if tap {
+                    assert_eq!(state.objects[k].tapped, paid);
                 }
-            );
+            }
             assert_eq!(state.objects[&id].zone, Zone::Stack);
             let mut row = Payment::new(origin, 1);
-            row.objects_paid = 1;
+            row.objects_paid = u32::from(!tap);
             assert_eq!(
                 state.objects[&id].additional_cost_payments,
                 &[row][..usize::from(paid)]
@@ -682,7 +760,7 @@ fn sacrifice_transport(
                         .iter()
                         .filter(|k| state.objects[k].controller == P0 && state.objects[k].tapped)
                         .count(),
-                    spent as usize
+                    spent as usize + if tap && paid { payment.len() } else { 0 }
                 );
             }
         }

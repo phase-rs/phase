@@ -71,8 +71,7 @@ pub fn resolve(
         }
     };
 
-    // CR 701.17b: A player can't mill/exile more cards than are in their library;
-    // exile as many as possible.
+    // CR 609.3: an effect that attempts the impossible does only as much as possible.
     let player = state
         .players
         .iter()

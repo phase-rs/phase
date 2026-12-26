@@ -2,17 +2,13 @@
 //! control, then return them to the battlefield under their owner's control.
 //! Then repeat this process X more times." (CR 608.2c).
 //!
-//! Another Round is `{X}{X}{W}`, so "X more times" is the mana-{X}. The parser
-//! stamps the ROOT ability with `repeat_for = Offset { Ref(Variable X), +1 }` —
-//! the TOTAL run count ("once + X more"). The ungated whole-chain driver
-//! (`repeated_full_chain`, effects/mod.rs) then loops the full exile→return
-//! process X+1 times.
+//! The parser stamps the ROOT ability with
+//! `repeat_for = Offset { Ref(Variable X), +1 }` — the TOTAL run count
+//! ("once + X more"). The ungated whole-chain driver (`repeated_full_chain`,
+//! effects/mod.rs) then loops the full exile→return process X+1 times.
 //!
-//! The exile "any number of creatures you control" parses to a variable-count
-//! `multi_target` (min 0 / max unbounded), so the chosen creatures are the
-//! ability's targets (as they would be after the cast-time
-//! `MultiTargetSelection`). Each loop iteration re-runs the whole chain against
-//! those targets: exile them, then return them (CR 400.7 — each returns as a new
+//! Each loop iteration re-runs the whole chain: exile the creatures chosen
+//! for that iteration, then return them (CR 400.7 — each returns as a new
 //! object, so they are summoning-sick afterward).
 //!
 //! Discriminating assertions:
@@ -29,11 +25,15 @@
 use engine::game::ability_utils::build_resolved_from_def_with_targets;
 use engine::game::effects::resolve_ability_chain;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::zones::create_object;
 use engine::parser::parse_oracle_text;
 use engine::types::ability::{QuantityExpr, QuantityRef, TargetRef};
+use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
+use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::{CardId, ObjectId};
+use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 
@@ -98,8 +98,8 @@ fn exile_transitions(events: &[GameEvent]) -> usize {
 }
 
 /// Resolve Another Round with `chosen_x` and `num_creatures` P0 creatures on the
-/// battlefield, with the creatures pre-selected as the exile targets (the state
-/// the cast-time `MultiTargetSelection` produces). Returns
+/// battlefield, with the creatures pre-seeded as the exile's targets in place
+/// of its resolution-time choice. Returns
 /// `(exile_transitions, initial_ids, final_state)`.
 fn run_another_round(
     chosen_x: u32,
@@ -216,4 +216,106 @@ fn another_round_parses_to_root_repeat_for_offset_no_unimplemented() {
         !has_repeat_gap(&def),
         "the 'repeat this process X more times' directive must be consumed, not left as a gap node"
     );
+}
+
+/// Cast the real Another Round with `x` over two vanilla creatures, answering
+/// each process's exile prompt with `picks(process, creatures)`. Every prompt
+/// must be that exile choice; after the last answer the spell has finished.
+fn cast_real_another_round(
+    x: u32,
+    picks: impl Fn(usize, &[ObjectId]) -> Vec<ObjectId>,
+) -> (GameRunner, Vec<ObjectId>, Vec<Vec<u64>>) {
+    let db = crate::support::shared_card_db().expect("integration card fixture loads");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let creatures = vec![
+        scenario.add_vanilla(P0, 2, 2),
+        scenario.add_vanilla(P0, 3, 2),
+    ];
+    let spell = scenario.add_real_card(P0, "Another Round", Zone::Hand, db);
+    scenario.with_mana_pool(
+        P0,
+        (0..2 * x + 3)
+            .map(|_| ManaUnit::new(ManaType::White, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    let mut runner = scenario.build();
+    runner.cast(spell).x(x).resolve();
+    let mut incarnations = Vec::new();
+    for process in 0..=x as usize {
+        let WaitingFor::EffectZoneChoice {
+            cards,
+            count: 2,
+            zone: Zone::Battlefield,
+            destination: Some(Zone::Exile),
+            ..
+        } = runner.state().waiting_for.clone()
+        else {
+            panic!(
+                "process {process} must ask only for its exile, got {:?}",
+                runner.state().waiting_for
+            )
+        };
+        assert_eq!(cards, creatures);
+        runner
+            .act(GameAction::SelectCards {
+                cards: picks(process, &creatures),
+            })
+            .unwrap();
+        incarnations.push(
+            creatures
+                .iter()
+                .map(|id| runner.state().objects[id].incarnation)
+                .collect(),
+        );
+    }
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    (runner, creatures, incarnations)
+}
+
+fn battlefield_exiles(runner: &GameRunner, id: ObjectId) -> usize {
+    runner
+        .state()
+        .zone_changes_this_turn
+        .iter()
+        .filter(|r| {
+            r.object_id == id && r.from_zone == Some(Zone::Battlefield) && r.to_zone == Zone::Exile
+        })
+        .count()
+}
+
+#[test]
+fn another_round_cast_returns_every_chosen_creature_each_process() {
+    let (runner, creatures, _) = cast_real_another_round(2, |_, all| all.to_vec());
+    for id in &creatures {
+        assert_eq!(battlefield_exiles(&runner, *id), 3);
+        let object = &runner.state().objects[id];
+        assert_eq!(object.zone, Zone::Battlefield);
+        // CR 400.7: each return is a new object, so it is summoning-sick.
+        assert!(object.summoning_sick);
+    }
+}
+
+#[test]
+fn another_round_each_process_returns_only_its_own_choice() {
+    let (runner, creatures, incarnations) =
+        cast_real_another_round(2, |process, all| match process {
+            0 => all.to_vec(),
+            1 => vec![all[0]],
+            _ => vec![],
+        });
+    let [a, b] = creatures[..] else {
+        unreachable!()
+    };
+    assert_eq!(battlefield_exiles(&runner, a), 2);
+    assert_eq!(battlefield_exiles(&runner, b), 1);
+    assert_eq!(incarnations[1][1], incarnations[0][1]);
+    assert_eq!(incarnations[2], incarnations[1]);
+    for id in [a, b] {
+        assert_eq!(runner.state().objects[&id].zone, Zone::Battlefield);
+    }
 }

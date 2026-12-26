@@ -519,13 +519,14 @@ fn expected_manifest() -> BTreeMap<String, OwnerSpec> {
     for field in [
         "static_gate_truth",
         "remote_type_layer_recipients",
+        "started_static_effects",
         "card_face_registry",
         "meld_pair_registry",
         "pending_taps_for_mana_overrides",
         "combat_prevention_tally",
     ] {
         let shape = match field {
-            "remote_type_layer_recipients" => "im::HashSet",
+            "remote_type_layer_recipients" | "started_static_effects" => "im::HashSet",
             "card_face_registry" | "meld_pair_registry" => "Arc<HashMap>",
             "combat_prevention_tally" => "Option<HashMap>",
             "static_gate_truth" => "im::HashMap",
@@ -549,6 +550,16 @@ fn expected_manifest() -> BTreeMap<String, OwnerSpec> {
         None,
         "destruction_member_index",
         "Option<HashMap>",
+        Classification::SerdeSkip,
+    );
+
+    add_spec(
+        &mut specs,
+        game_state,
+        "CounterAddedLedger",
+        None,
+        "index",
+        "Option<im::HashMap>",
         Classification::SerdeSkip,
     );
 

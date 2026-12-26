@@ -1,7 +1,8 @@
 import { closestPictured, coveredSeats, findPictured, picturedData, type CoveredSeat } from "../components/board/seatActivation.ts";
-import { arrowAttachedToFocus, ARROW_DIMMED_OPACITY, type ArrowFocusTarget } from "../components/targeting/arrowVisuals.ts";
+import { arrowAttachedToFocus, ARROW_DIMMED_OPACITY, ARROW_WAITING_OPACITY, type ArrowFocusTarget } from "../components/targeting/arrowVisuals.ts";
 import {
   cardsInMotion,
+  keepPainted,
   outlined,
   shownRect,
   watchBoardMotion,
@@ -11,6 +12,8 @@ import {
 import {
   boxOf,
   cardTipPoint,
+  contains,
+  covers,
   chooseBow,
   cornersBetween,
   curveOf,
@@ -22,6 +25,7 @@ import {
   pointAlong,
   stubPoint,
   tailPoint,
+  uncovered,
   type Box,
   type Label,
   type Place,
@@ -55,6 +59,8 @@ export interface StageInput {
   readonly relations: readonly ArrowRelation[];
   /** What the player looks at closely: its arrows stay, the others step back. */
   readonly focus: ArrowFocusTarget | null;
+  /** A panel that lies over the board, under the arrows: tips keep to what it leaves in view. */
+  readonly cover?: string;
   /** 0 shows every change at once. */
   readonly motionScale: number;
   /** Changes with another game and with an undo: arrows there already don't come out again. */
@@ -108,6 +114,8 @@ interface Arrow {
   turned: boolean;
   /** The tip has yet to glide to another place on the same card or plate. */
   shifted: boolean;
+  /** Where on its target the tip belonged last, as shares of the target's size from its middle. */
+  goal: Point | null;
   /** The edge of its plate that the tip is at. */
   edge: ReturnType<typeof plateEdge> | null;
   bow: number;
@@ -124,11 +132,14 @@ interface Arrow {
   lostAt: number | null;
 }
 
+/** A tip whose place on its target changes by more than this at once glides there. */
+const PART_CHANGE = 0.15;
+
 const ease = (share: number) => 1 - (1 - Math.min(1, Math.max(0, share))) ** 3;
 const freshEnd = (): End => ({ found: null, missing: true, point: null, landing: null, onPlate: false, glide: null });
 
 /**
- * Draws every combat arrow. An arrow is born once, stays the same element for as long
+ * Draws the arrows of one plane. An arrow is born once, stays the same element for as long
  * as its relation lasts, and leaves once. Its ends are read from the page and written
  * straight to its element, so nothing renders again while a card moves.
  *
@@ -148,9 +159,15 @@ export class ArrowStage {
   private struck = false;
   private stopWatching: (() => void) | null = null;
   private shownLabels = "";
+  private cover: { readonly element: Element; readonly rect: LiveRect } | null = null;
 
-  /** `plane` holds the arrows; `labels` are the paths that make them see-through over text. */
-  constructor(private readonly plane: SVGGElement, private readonly labels: readonly SVGPathElement[]) {}
+  /** `plane` holds the arrows; `labels` are the paths that make them see-through over text,
+   *  and `solid` the one that undoes that where the cover hides the text. */
+  constructor(
+    private readonly plane: SVGGElement,
+    private readonly labels: readonly SVGPathElement[],
+    private readonly solid: SVGPathElement,
+  ) {}
 
   update(input: StageInput): void {
     const wanted = new Map(input.relations.map((relation) => [relation.key, relation]));
@@ -162,6 +179,8 @@ export class ArrowStage {
     for (const [key, arrow] of this.arrows) {
       const relation = wanted.get(key);
       if (relation) {
+        // A spell can be given another target: the same arrow turns to it.
+        if (relation.to[0] !== arrow.relation.to[0]) arrow.turned = true;
         arrow.relation = relation;
         arrow.leaving = false;
       } else if (!arrow.leaving) {
@@ -204,7 +223,7 @@ export class ArrowStage {
     this.size = null;
     for (const [key, arrow] of this.arrows) {
       if (wanted.has(key)) {
-        Object.assign(arrow, { from: freshEnd(), to: freshEnd(), born: null, comesOut: false, leaving: false, lostAt: null });
+        Object.assign(arrow, { from: freshEnd(), to: freshEnd(), born: null, comesOut: false, leaving: false, lostAt: null, goal: null });
       } else {
         arrow.drawing.group.remove();
         this.arrows.delete(key);
@@ -225,6 +244,7 @@ export class ArrowStage {
       out: 0,
       turned: false,
       shifted: false,
+      goal: null,
       edge: null,
       bow: 0,
       fromBeside: false,
@@ -339,7 +359,10 @@ export class ArrowStage {
 
   /** Finds both ends of every arrow. True when one is on another surface or has moved. */
   private findEnds(seen: Seen, now: number): boolean {
-    let changed = false;
+    const cover = this.input?.cover ? document.querySelector(this.input.cover) : null;
+    const rect = cover && rectOf(cover, seen);
+    let changed = !sameRect(this.cover?.rect ?? null, rect);
+    this.cover = cover && rect ? { element: cover, rect } : null;
     for (const arrow of this.arrows.values()) {
       // What it found belongs to the target it no longer has.
       if (arrow.turned) arrow.to.found = null;
@@ -349,9 +372,11 @@ export class ArrowStage {
       ] as const) {
         const { found, missing } = end;
         if (arrow.leaving) follow(end, seen);
-        else look(end, selectors, seat, seen);
+        else look(end, selectors, seat, seen, arrow.relation.tone === "target");
         if (end.missing !== missing || movedFrom(found, end.found)) changed = true;
       }
+      // A spell's row that is hidden or folded away takes its arrows along at once.
+      if (arrow.leaving && arrow.relation.tone === "target" && !isPainted(arrow.from.found?.element)) arrow.from = freshEnd();
       // Nothing shows its new target: it doesn't go on pointing at the old one.
       if (arrow.turned && arrow.to.missing) arrow.to = freshEnd();
       arrow.lostAt = arrow.from.missing || arrow.to.missing ? arrow.lostAt ?? now : null;
@@ -361,7 +386,7 @@ export class ArrowStage {
 
   /** Draws every arrow. True while one has further to go. */
   private draw(input: StageInput, seen: Seen, now: number, elapsed: number): boolean {
-    const labels = this.arrows.size > 0 ? readLabels(seen) : [];
+    const labels = (this.arrows.size > 0 ? readLabels(seen) : []).filter((label) => !this.cover || !covers(this.cover.rect, label));
     const share = input.motionScale === 0 ? 1 : 1 - Math.exp(-elapsed / CLOSE_UP_MS);
     const closingUp = this.shareEnds(share);
 
@@ -491,8 +516,8 @@ export class ArrowStage {
     const card: Box | null = stub ? null : boxOf(from.found.rect);
     const start = card ? tailPoint(card, arrow.tail, scale) : stubPoint(target);
     const end = to.found.plate
-      ? plateTipPoint(target, to.found.aim, start, arrow.head, scale)
-      : cardTipPoint(boxOf(target), arrow.head, arrow.sideways, arrow.lean, scale);
+      ? this.plateTip(to.found, start, arrow.head, scale)
+      : cardTipPoint(this.inView(to.found), arrow.head, arrow.sideways, arrow.lean, scale);
     if (arrow.born === null) {
       arrow.bow = stub ? 0 : this.bowFor(relation, start, end, labels);
       arrow.born = now;
@@ -505,6 +530,12 @@ export class ArrowStage {
     if (edge && arrow.edge && edge !== arrow.edge) arrow.shifted = true;
     arrow.edge = edge;
     const middle = boxOf(target);
+    if (this.cover && middle.width > 0 && middle.height > 0) {
+      const goal = { x: (end.x - middle.x) / middle.width, y: (end.y - middle.y) / middle.height };
+      // The panel's edge has passed and another part of the target is the one in view.
+      if (arrow.goal && Math.hypot(goal.x - arrow.goal.x, goal.y - arrow.goal.y) > PART_CHANGE) arrow.shifted = true;
+      arrow.goal = goal;
+    }
     if (!to.missing && (arrow.turned || to.onPlate !== to.found.plate)) {
       to.glide = to.point && { start: { x: to.point.x - end.x, y: to.point.y - end.y }, at: now, onSurface: false };
     } else if (!to.missing && arrow.shifted && to.landing) {
@@ -536,6 +567,20 @@ export class ArrowStage {
       || (arrow.lostAt !== null && now - arrow.lostAt <= LOST_MS);
   }
 
+  /** Beside the plate, or on the part of it that shows when a panel lies over that place. */
+  private plateTip({ element, rect, aim }: FoundEnd, start: Point, head: Place, scale: number): Point {
+    const tip = plateTipPoint(rect, aim, start, head, scale);
+    if (!this.cover || this.cover.element.contains(element) || !covers(this.cover.rect, tip)) return tip;
+    return cardTipPoint(uncovered(boxOf(rect), this.cover.rect), head, false, 0, scale);
+  }
+
+  /** The card a tip points at, or the part of it beside the panel that lies over it. */
+  private inView({ element, rect }: FoundEnd): Box {
+    const card = boxOf(rect.painted ?? rect);
+    const cover = this.cover && !this.cover.element.contains(element) ? this.cover.rect : null;
+    return uncovered(card, cover, rect.painted && rect);
+  }
+
   /** Chosen once, when the arrow appears. Arrows that come or go later don't change it. */
   private bowFor(relation: ArrowRelation, start: Point, end: Point, labels: readonly Label[]): number {
     const drawn = [...this.arrows.values()].flatMap(({ leaving, born, bow, from, to }) =>
@@ -546,14 +591,19 @@ export class ArrowStage {
   private strengthOf(arrow: Arrow, { focus, damageDone }: StageInput, now: number): number {
     if (arrow.leaving || this.struck || damageDone) return 0;
     if (arrow.lostAt !== null && now - arrow.lostAt > LOST_MS) return 0;
-    return focus && !arrowAttachedToFocus(focus, arrow.relation) ? ARROW_DIMMED_OPACITY : 1;
+    if (focus && !arrowAttachedToFocus(focus, arrow.relation)) return ARROW_DIMMED_OPACITY;
+    return arrow.relation.waiting ? ARROW_WAITING_OPACITY : 1;
   }
 
   private cutLabels(labels: readonly Label[]): void {
-    const outline = labels.map(outlinePath).join("");
-    if (outline === this.shownLabels) return;
-    this.shownLabels = outline;
+    // A tip that keeps to the strip beside the panel can only stand on the card's name.
+    const tips = this.cover ? [...this.arrows.values()].flatMap(({ to }) => (to.point && !to.glide ? [to.point] : [])) : [];
+    const outline = labels.filter((label) => !tips.some((tip) => contains(label, tip))).map(outlinePath).join("");
+    const cover = this.cover ? outlinePath(boxOf(this.cover.rect)) : "";
+    if (outline + cover === this.shownLabels) return;
+    this.shownLabels = outline + cover;
     for (const path of this.labels) path.setAttribute("d", outline);
+    this.solid.setAttribute("d", cover);
   }
 }
 
@@ -606,21 +656,32 @@ function picturedRect(copy: Element): LiveRect {
   const whole = copy.getBoundingClientRect();
   const rect = visibleRect(copy, whole, closestPictured);
   const { left, top, width, height } = rect;
-  return sameBox(rect, whole) ? outlined(copy, { left, top, width, height }) : { left, top, width, height };
+  return sameBox(rect, whole) ? outlined(copy, { left, top, width, height }) : keepPainted(copy, { left, top, width, height }, whole);
 }
 
 const sameBox = (a: DOMRect, b: DOMRect) => a.left === b.left && a.top === b.top && a.width === b.width && a.height === b.height;
 
 function movedFrom(before: FoundEnd | null, now: FoundEnd | null): boolean {
   if (!before || !now) return before !== now;
-  return before.element !== now.element || Math.abs(before.aim.x - now.aim.x) + Math.abs(before.aim.y - now.aim.y)
-    + Math.abs(before.rect.left - now.rect.left) + Math.abs(before.rect.top - now.rect.top)
-    + Math.abs(before.rect.width - now.rect.width) + Math.abs(before.rect.height - now.rect.height) > 0.1;
+  return before.element !== now.element || Math.abs(before.aim.x - now.aim.x) + Math.abs(before.aim.y - now.aim.y) > 0.1
+    || !sameRect(before.rect, now.rect);
 }
 
-/** Finds the first surface that shows, in the order the selectors name them. */
-function look(end: End, selectors: AnchorSelectors, seat: PlayerId | undefined, seen: Seen): void {
+function sameRect(one: LiveRect | null, other: LiveRect | null): boolean {
+  if (!one || !other) return one === other;
+  return Math.abs(one.left - other.left) + Math.abs(one.top - other.top)
+    + Math.abs(one.width - other.width) + Math.abs(one.height - other.height) <= 0.1;
+}
+
+const isPainted = (element: Element | undefined) =>
+  element !== undefined && element.isConnected && getComputedStyle(element).visibility !== "hidden";
+
+/** Finds the first surface that shows, in the order the selectors name them. With
+ *  `boardFirst` one in an open window counts only when the board has none: the window
+ *  lies over the arrows. */
+function look(end: End, selectors: AnchorSelectors, seat: PlayerId | undefined, seen: Seen, boardFirst: boolean): void {
   let arriving = false;
+  let inWindow: FoundEnd | null = null;
   for (const selector of selectors) {
     const plate = selector.includes("[data-player-hud=");
     // A card on its way is no reason to point at its player.
@@ -630,13 +691,19 @@ function look(end: End, selectors: AnchorSelectors, seat: PlayerId | undefined, 
     for (const { element, shown } of surfaces.showing) {
       const rect = rectOf(shown, seen);
       if (!rect) continue;
-      end.found = { element, rect, plate, aim: plate ? aimOf(shown, rect, seat, seen) : middleOf(rect) };
+      const found = { element, rect, plate, aim: plate ? aimOf(shown, rect, seat, seen) : middleOf(rect) };
+      if (boardFirst && element.closest('[aria-modal="true"]')) {
+        inWindow ??= found;
+        continue;
+      }
+      end.found = found;
       end.missing = false;
       return;
     }
   }
+  if (inWindow) end.found = inWindow;
   // Until the picture that doesn't have it yet comes away, an arrow stays where it was.
-  end.missing = !(arriving && end.found);
+  end.missing = !inWindow && !(arriving && end.found);
 }
 
 /** A leaving arrow stays with the surfaces it had. Its card may show up in another zone,

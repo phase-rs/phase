@@ -37,13 +37,14 @@ use crate::parser::oracle_quantity::{
 use crate::types::ability::{
     AbilityCondition, AbilityDefinition, AbilityKind, AttachCardinality, AttachSelection,
     CastingPermission, ChoiceAssignmentSide, ChoiceType, ChooseFromZoneConstraint, Chooser,
-    ChosenGroupId, Comparator, ContinuousModification, ControllerRef, CopyRetargetPermission,
-    CounterSourceRider, DigRestOrder, DigRestRemainder, DigSecondKeep, DigSource, Duration, Effect,
-    EffectScope, ExcessRecipient, ExileConcealment, FaceDownBody, FaceDownProfile, FilterProp,
-    ForEachCategoryAction, LibraryPosition, ManaSpendRestriction, MultiTargetSpec, ObjectScope,
-    PermissionGrantee, PlayerFilter, PtValue, QuantityExpr, QuantityRef, RevealUntilDisposition,
-    SpellStackToGraveyardReplacement, StaticDefinition, SubAbilityLink, TargetChoiceTiming,
-    TargetFilter, ThisWayCause, TokenAttackDestination, TypeFilter, TypedFilter,
+    ChosenGroupId, Comparator, ContinuousModification, ControllerRef, CopyRecipient,
+    CopyRetargetPermission, CounterSourceRider, DigRestOrder, DigRestRemainder, DigSecondKeep,
+    DigSource, Duration, Effect, EffectScope, ExcessRecipient, ExileConcealment, FaceDownBody,
+    FaceDownProfile, FilterProp, ForEachCategoryAction, LibraryPosition, ManaSpendRestriction,
+    MultiTargetSpec, ObjectScope, PermissionGrantee, PlayerFilter, PtValue, QuantityExpr,
+    QuantityRef, RevealUntilDisposition, SpellStackToGraveyardReplacement, StaticDefinition,
+    SubAbilityLink, TargetChoiceTiming, TargetFilter, ThisWayCause, TokenAttackDestination,
+    TypeFilter, TypedFilter,
 };
 use crate::types::card_type::CoreType;
 use crate::types::counter::CounterType;
@@ -8056,6 +8057,30 @@ pub(super) fn apply_clause_continuation(
                 *toughness = followup_toughness;
             }
         }
+        ContinuationAst::CopyTokenExceptions { modifications } => {
+            // CR 707.9a + CR 707.9b: recognition was gated on a preceding
+            // `CopyTokenOf`, which is the def this sentence keeps defining.
+            if let Some(Effect::CopyTokenOf {
+                extra_keywords,
+                additional_modifications,
+                ..
+            }) = defs.last_mut().map(|previous| &mut *previous.effect)
+            {
+                super::token::push_token_copy_exceptions(
+                    modifications,
+                    extra_keywords,
+                    additional_modifications,
+                );
+            }
+        }
+        ContinuationAst::BecomeCopyExchange => {
+            // CR 707.2: recognition was gated on a preceding self-copy.
+            if let Some(Effect::BecomeCopy { recipient, .. }) =
+                defs.last_mut().map(|previous| &mut *previous.effect)
+            {
+                *recipient = CopyRecipient::Exchange;
+            }
+        }
         ContinuationAst::RevealUntilKept {
             destination,
             enter_tapped: tapped,
@@ -8976,6 +9001,8 @@ pub(super) fn continuation_absorbs_current(
         // lowering appends the placement under it (or fails closed).
         ContinuationAst::PutCountersOnLastCreated { .. } => true,
         ContinuationAst::TokenSourcePowerToughness { .. } => true,
+        // Recognition was gated on the preceding copy effect each one patches.
+        ContinuationAst::CopyTokenExceptions { .. } | ContinuationAst::BecomeCopyExchange => true,
         ContinuationAst::DigFromAmong { .. }
         | ContinuationAst::DigFromAmongFilterUnreadable { .. } => true,
         ContinuationAst::FaceDownProfileSpec { .. } => true,
@@ -9123,6 +9150,7 @@ pub(super) fn parse_intrinsic_continuation_ast(
                 enters_under: bind_control_clause(
                     fold_control_clauses(&full_lower),
                     name_entry_control_antecedent(None, ctx),
+                    ctx.entry_controller_for(destination),
                 ),
                 reveal: *reveal,
                 attach_host,
@@ -11833,6 +11861,30 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
                 destination: entry_continuation_destination(&lower),
             })
         }
+        // CR 707.9a + CR 707.9b: "Its equip cost is equal to its mana cost, and it
+        // has \"<ability>\"" (The Miniaturizer) keeps defining the token copy.
+        Effect::CopyTokenOf { .. }
+            if let Some(modifications) =
+                super::become_copy_except::parse_copy_exception_sentence(text) =>
+        {
+            Some(ContinuationAst::CopyTokenExceptions { modifications })
+        }
+        // CR 707.2 + CR 608.2c: "~ becomes a copy of that creature or planeswalker,
+        // and that creature or planeswalker becomes a copy of ~" (Kallist Rhoka).
+        // The caller admits it only when both halves are one sentence.
+        Effect::BecomeCopy {
+            target: TargetFilter::ParentTarget,
+            recipient: CopyRecipient::Source,
+            mana_value_limit: None,
+            additional_modifications,
+            ..
+        } if additional_modifications.is_empty()
+            && all_consuming(parse_copied_object_becomes_copy_of_self)
+                .parse(lower.trim())
+                .is_ok() =>
+        {
+            Some(ContinuationAst::BecomeCopyExchange)
+        }
         // CR 508.4 / CR 614.1 / CR 614.12: the same followup after a ChangeZone,
         // but the riders may be gated on the MOVED object's type by a leading
         // "if that card is a/an <type>" (Summoner's Grimoire). Condition-aware so
@@ -11908,6 +11960,28 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
             .or_else(|| try_parse_put_counters_on_token_followup(&lower)),
         _ => None,
     }
+}
+
+/// CR 707.2: "that <type phrase> becomes a copy of <self>" — the second half of a
+/// copy swap, whose subject is the object the first half copied.
+fn parse_copied_object_becomes_copy_of_self(input: &str) -> OracleResult<'_, ()> {
+    let (rest, _) = preceded(
+        tag("that "),
+        super::super::oracle_nom::target::parse_type_phrase,
+    )
+    .parse(input)?;
+    value(
+        (),
+        (
+            tag(" becomes a copy of "),
+            verify(
+                super::super::oracle_nom::target::parse_self_reference,
+                |filter: &TargetFilter| matches!(filter, TargetFilter::SelfRef),
+            ),
+            opt(tag(".")),
+        ),
+    )
+    .parse(rest)
 }
 
 /// CR 303.4f + CR 109.2: "only <permanents> can be enchanted this way[.]" — the

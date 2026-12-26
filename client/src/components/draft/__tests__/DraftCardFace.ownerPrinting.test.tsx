@@ -1,4 +1,5 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { useState, type ReactNode } from "react";
+import { configure, act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import type { DraftCardInstance, DraftPlayerView } from "../../../adapter/draft-adapter";
@@ -10,8 +11,11 @@ import { visualPackRepository } from "../../../services/visualPacks/repository";
 import { assetKey, catalogRoot, packId } from "../../../services/visualPacks/types";
 import { useConnectivityStore } from "../../../stores/connectivityStore";
 import { usePreferencesStore } from "../../../stores/preferencesStore";
+import type { CardHoverInfo } from "../../card/CardPreview";
+import { HoverCardPreview } from "../../card/HoverCardPreview";
 import { PreferencesModal } from "../../settings/PreferencesModal";
 import { PackDisplay } from "../PackDisplay";
+import { PoolPanel } from "../PoolPanel";
 import { SealedPackOpening } from "../SealedPackOpening";
 import { CardPoolBoard } from "../workspace/CardPoolBoard";
 import { createDraftWorkspaceState, NO_DECK_ONLY_IDS } from "../workspace/workspacePlacement";
@@ -32,6 +36,9 @@ const cardUrl = (id: string, side = "front") =>
 const cryptImage = cardUrl(cryptId);
 const delverFront = cardUrl(delverId);
 const delverBack = cardUrl(delverId, "back");
+const midDelverId = "28059d09-2c7d-4c61-af55-8942107a7c1f";
+const midDelverFront = cardUrl(midDelverId);
+const midDelverBack = cardUrl(midDelverId, "back");
 const delverFallbackBack = "/delver-fallback-back.jpg";
 const crypt: DraftCardInstance = {
   instance_id: "dmr-388-ordinary", name: "Tormod's Crypt", set_code: "DMR",
@@ -46,6 +53,11 @@ const delver: DraftCardInstance = {
   instance_id: "isd-51-foil", name: "Delver of Secrets", set_code: "ISD", collector_number: "51",
   rarity: "common", colors: ["U"], cmc: 1, type_line: "Creature — Human Wizard",
   printing: { set_code: "ISD", collector_number: "51", finish: { foil: "standard" }, resolved_finish: { foil: "standard" } },
+};
+/** A Midnight Hunt pull, whose oldest printing is Innistrad's. */
+const midDelver: DraftCardInstance = {
+  ...delver, instance_id: "mid-47", set_code: "MID", collector_number: "47",
+  printing: { set_code: "MID", collector_number: "47" },
 };
 
 const agrarian: DraftCardInstance = {
@@ -140,7 +152,10 @@ beforeEach(() => {
     }
     const printings = printingsFixtureResponse({
       [cryptOracle]: [printing(crypt, cryptId, "Dominaria Remastered", "2023-01-13", [cryptImage])],
-      [delverOracle]: [printing(delver, delverId, "Innistrad", "2011-09-30", [delverFront, delverBack])],
+      [delverOracle]: [
+        printing(midDelver, midDelverId, "Innistrad: Midnight Hunt", "2021-09-24", [midDelverFront, midDelverBack]),
+        printing(delver, delverId, "Innistrad", "2011-09-30", [delverFront, delverBack]),
+      ],
     }, input);
     if (printings) return printings;
     if (path.endsWith("/scryfall-printings-singletons.json")) return Response.json({
@@ -174,6 +189,11 @@ async function paint(image: HTMLElement, url: string, loaded = true) {
 function foil(image: HTMLElement) {
   return image.nextElementSibling?.getAttribute("data-card-foil") ?? null;
 }
+
+// Images appear only after the pack's real-time exit animation and the catalog and
+// printing lookups, which on a busy machine take longer than waitFor's second.
+configure({ asyncUtilTimeout: 5_000 });
+vi.setConfig({ testTimeout: 15_000 });
 
 async function exactImages(name: string, src: string, count = 1) {
   return waitFor(() => {
@@ -344,4 +364,110 @@ it("requires a newly verified Delver face after a stale event, failure, and relo
   expect(foil(recovered)).toBeNull();
   await paint(recovered, delverBack);
   expect(foil(recovered)).toBe("standard");
+});
+
+/** The open zooms' pictures, in document order. */
+const zoomSrcs = () => [...document.querySelectorAll("[data-card-preview] img")].map((image) => image.getAttribute("src"));
+
+const ART_PREFERENCES = [
+  ["the Oldest Printing rule", () => usePreferencesStore.getState().setArtChain([{ type: "oldest" }])],
+  ["a chosen printing", () => usePreferencesStore.setState({
+    artOverrides: { [delverOracle]: { scryfallId: delverId, setCode: "isd", collectorNumber: "51" } },
+  })],
+] as const;
+
+it.each(ART_PREFERENCES)("zooms both sides of a Sealed pull in its opened printing despite %s", async (_name, prefer) => {
+  prefer();
+  usePreferencesStore.setState({ draftCardPreviewMode: "follow" });
+  render(
+    <>
+      <SealedPackOpening view={view([midDelver], "Sealed")} onComplete={vi.fn()} />
+      {/* The same card with no opened printing: the preference does pick Innistrad. */}
+      <HoverCardPreview card={{ name: midDelver.name }} mode="follow" hoverDelayMs={0} />
+    </>,
+  );
+  await waitFor(() => expect(zoomSrcs()).toEqual([delverFront]));
+
+  fireEvent.click(screen.getByRole("button", { name: "Open pack" }));
+  const flip = await screen.findByRole("button", { name: "Show other face of Delver of Secrets" });
+  await act(async () => {});
+  const tile = flip.closest<HTMLElement>("[data-deck-card-hover]")!;
+  const tileSrc = () => tile.querySelector("img")?.getAttribute("src");
+  fireEvent.pointerEnter(tile, { pointerType: "mouse" });
+  for (const side of [midDelverFront, midDelverBack, midDelverFront]) {
+    await waitFor(() => expect(tileSrc()).toBe(side));
+    await waitFor(() => expect(zoomSrcs()).toEqual([side, delverFront]));
+    fireEvent.click(flip);
+  }
+});
+
+const DECK_PREFERENCES = { sort: "cmc", order: "none", columnCount: 3, rows: "one", showHeaders: true } as const;
+const poolWorkspace = (zone: "sideboard" | "deck") => ({
+  ...createDraftWorkspaceState(),
+  placements: { [midDelver.instance_id]: { zone, row: 0, column: 0, order: 0 } },
+});
+
+/** Every other Limited surface that opens a zoom for a physical card. */
+const ZOOM_SURFACES: [string, (onCardHover: (info: CardHoverInfo | null) => void) => ReactNode, string][] = [
+  ["a draft pack", (onCardHover) => (
+    <PackDisplay
+      controller={{
+        kind: "pod-single-confirm", view: view([midDelver]), selectedCard: null, interactionLocked: false,
+        selectCard: vi.fn(), confirmPick: vi.fn(), pickCardWithDraftEffect: vi.fn(), autoPickCard: vi.fn(),
+      }}
+      presentation={{ packScale: 1, setPackScale: vi.fn() }}
+      onCardHover={onCardHover}
+    />
+  ), midDelverFront],
+  ["the picked cards list", (onCardHover) => {
+    const base = view([midDelver]);
+    const groups = base.pool_groups.type_groups;
+    return (
+      <PoolPanel
+        view={{ ...base, pool_groups: { ...base.pool_groups, color_groups: groups, cmc_groups: groups } }}
+        onCardHover={onCardHover}
+      />
+    );
+  }, midDelverFront],
+  ...(["sideboard", "deck"] as const).flatMap((zone): typeof ZOOM_SURFACES => {
+    // The Deck keeps the player's own art choice, on its tiles and in its zoom.
+    const expected = zone === "sideboard" ? midDelverFront : delverFront;
+    return [
+      [`the builder's ${zone} list`, (onCardHover) => (
+        <PoolPanel
+          onCardHover={onCardHover}
+          controlledWorkspace={{
+            pool: [midDelver], poolGroups: view([midDelver]).pool_groups, workspace: poolWorkspace(zone),
+            preferences: { deck: DECK_PREFERENCES, sideboard: DECK_PREFERENCES }, filter: "combined",
+            ordering: { sort: "type", order: "none" }, onFilterChange: vi.fn(), onResort: vi.fn(), onWorkspaceChange: vi.fn(),
+          }}
+        />
+      ), expected],
+      [`the builder's ${zone} board`, () => (
+        <CardPoolBoard deckOnlyIds={NO_DECK_ONLY_IDS} zone={zone} pool={[midDelver]} poolGroups={view([midDelver]).pool_groups}
+          workspace={poolWorkspace(zone)} preferences={DECK_PREFERENCES} cardPreviewMode="follow" cardPreviewHoverDelayMs={0}
+          onWorkspaceChange={vi.fn()} onPreferencesChange={vi.fn()}
+        />
+      ), expected],
+    ];
+  }),
+];
+
+function ZoomSurface({ surface }: { surface: (typeof ZOOM_SURFACES)[number][1] }) {
+  const [hovered, setHovered] = useState<CardHoverInfo | null>(null);
+  return (
+    <>
+      <div data-testid="surface">{surface(setHovered)}</div>
+      <HoverCardPreview card={hovered} mode="follow" hoverDelayMs={0} />
+    </>
+  );
+}
+
+it.each(ZOOM_SURFACES)("zooms the copy that %s shows", async (_name, surface, expected) => {
+  usePreferencesStore.getState().setArtChain([{ type: "oldest" }]);
+  render(<ZoomSurface surface={surface} />);
+  const label = (await screen.findAllByText(midDelver.name)
+    .catch(() => screen.findAllByAltText(midDelver.name)))[0];
+  fireEvent.mouseEnter(label.closest("button") ?? label.closest("[data-instance-id]") ?? label.parentElement!);
+  await waitFor(() => expect(zoomSrcs()).toEqual([expected]));
 });

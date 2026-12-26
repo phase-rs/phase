@@ -1296,6 +1296,8 @@ export function buildCardPoolBoardModel(
           setCode: card.set_code,
           collectorNumber: card.collector_number,
         };
+        // The Pool shows the copy that was opened, on its tile and in its preview.
+        const opened = zone === "sideboard" && card?.printing ? { printing: card.printing } : {};
         return [{
           key: instanceId,
           instanceId,
@@ -1304,11 +1306,11 @@ export function buildCardPoolBoardModel(
           image: {
             cardName: name,
             sourcePrinting,
-            ...(zone === "sideboard" && card?.printing ? { printing: card.printing } : {}),
+            ...opened,
             alt: name,
             draggable: false,
           },
-          preview: { name, sourcePrinting },
+          preview: { name, sourcePrinting, ...opened },
           isVirtualBasic: card === undefined,
           placement,
           order: placement.order,

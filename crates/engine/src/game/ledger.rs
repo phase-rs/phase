@@ -1009,6 +1009,7 @@ pub fn apply_resolved_ledger_edit(
             }
             // CR 120.8 + CR 608.2i: retain committed, nonzero player damage for lifetime look-backs.
             state.record_player_damage_history(record);
+            super::game_record::count_damage(state, record);
             let source_id = record.source_id;
             let source_incarnation = record.source_incarnation;
             let is_combat = record.is_combat;

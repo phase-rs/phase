@@ -53,17 +53,17 @@ use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind, AggregateFunction,
     AttackSubject, CardTypeSetSource, CastCostModifier, CastFromZoneDriver,
-    CastPermissionConstraint, CastingPermission, ChoiceType, CoinFlipRun, CombatHistoryScope,
-    Comparator, ConjureSource, ContinuousEffectOnset, ContinuousModification, ControllerRef,
-    CountBinding, DamageChannel, DamageSource, DelayedTriggerCondition, Duration, Effect,
-    EffectScope, ExiledSpellRider, FilterProp, GameRestriction, LibraryInstructionActor,
-    LibraryPosition, LingeringCastBudget, MultiTargetSpec, NameStickerSet, ObjectProperty,
-    ObjectScope, PermissionGrantee, PlayerFilter, PlayerRelation, PreventionAmount,
-    PreventionScope, PropertyAggregate, PtValue, QuantityExpr, QuantityRef, RepeatForTiming,
-    ResolutionCastPool, RestrictionPlayerScope, RestrictionScope, RoundingMode,
-    SpellStackToGraveyardReplacement, StaticCondition, StaticDefinition, SubAbilityLink,
-    TargetChoiceTiming, TargetFilter, TargetSelectionMode, TokenCreationMember, TypeFilter,
-    TypedFilter,
+    CastPermissionConstraint, CastingPermission, ChoiceType, CoinFlipFilter, CoinFlipResult,
+    CoinFlipRun, CombatHistoryScope, Comparator, ConjureSource, ContinuousEffectOnset,
+    ContinuousModification, ControllerRef, CountBinding, DamageChannel, DamageSource,
+    DelayedTriggerCondition, Duration, Effect, EffectScope, ExiledSpellRider, FilterProp,
+    GameRestriction, LibraryInstructionActor, LibraryPosition, LingeringCastBudget,
+    MultiTargetSpec, NameStickerSet, ObjectProperty, ObjectScope, PermissionGrantee, PlayerFilter,
+    PlayerRelation, PreventionAmount, PreventionScope, PropertyAggregate, PtValue, QuantityExpr,
+    QuantityRef, RepeatForTiming, ResolutionCastPool, RestrictionPlayerScope, RestrictionScope,
+    RoundingMode, SpellStackToGraveyardReplacement, StaticCondition, StaticDefinition,
+    SubAbilityLink, TargetChoiceTiming, TargetFilter, TargetSelectionMode, TokenCreationMember,
+    TypeFilter, TypedFilter,
 };
 use crate::types::ability_visit::nodes_mut::visit_ability_def;
 use crate::types::ability_visit::DefinitionNodeMut;
@@ -6812,14 +6812,20 @@ pub(super) fn consolidate_die_and_coin_defs(defs: &mut Vec<AbilityDefinition>, _
         // `LastCreated` riders must join the per-head chain, rather than apply
         // only to the final token created by the loop. A single flip ("Flip a coin.
         // Draw a card.") must NOT absorb its following clause: that clause is a
-        // sibling instruction, not a per-heads branch.
+        // sibling instruction, not a per-heads branch. Neither must a run whose
+        // following clause counts its results ("For each flip you lose, Yusri
+        // deals 2 damage to you"): it follows the run once.
         let multi_flip_head = match &*defs[i].effect {
             Effect::FlipCoins {
                 flips: flips @ CoinFlipRun::Exactly { .. },
                 win_effect: None,
                 lose_effect: None,
                 flipper,
-            } if !flips.is_single_flip() && i + 1 < defs.len() => {
+            } if !flips.is_single_flip()
+                && defs
+                    .get(i + 1)
+                    .is_some_and(|next| !reads_coin_flip_count(next)) =>
+            {
                 Some((flips.clone(), flipper.clone()))
             }
             _ => None,
@@ -7173,7 +7179,7 @@ pub(crate) fn strip_redundant_flip_win_quantifier(text: &str) -> Option<String> 
     // form's `cut` offset is a valid boundary in the original casing.
     let lower = text.to_ascii_lowercase();
     if let Some(((), rest)) = nom_on_lower(text, &lower, |i| {
-        value((), terminated(parse_flip_win_quantifier, tag(", "))).parse(i)
+        value((), terminated(parse_won_flip_quantifier, tag(", "))).parse(i)
     }) {
         return Some(rest.to_string());
     }
@@ -7181,9 +7187,9 @@ pub(crate) fn strip_redundant_flip_win_quantifier(text: &str) -> Option<String> 
     // accept it only when nothing but terminal punctuation follows.
     let mut search = lower.as_str();
     while let Ok((at, _)) = take_until::<_, _, OracleError<'_>>(" for each ").parse(search) {
-        if let Ok((_, (_, (), period, _))) = (
+        if let Ok((_, (_, _, period, _))) = (
             tag::<_, _, OracleError<'_>>(" "),
-            parse_flip_win_quantifier,
+            parse_won_flip_quantifier,
             opt(tag(".")),
             eof,
         )
@@ -7197,13 +7203,69 @@ pub(crate) fn strip_redundant_flip_win_quantifier(text: &str) -> Option<String> 
     None
 }
 
-/// CR 705.2: `"for each flip(s) you won|win"` — the per-win quantifier noun.
-fn parse_flip_win_quantifier(input: &str) -> OracleResult<'_, ()> {
+/// CR 705.2: Split a leading `"for each flip you win|lose, "` off a clause and
+/// report which flips it counts (Yusri, Fortune's Flame).
+pub(super) fn strip_leading_flip_result_quantifier(text: &str) -> Option<(CoinFlipResult, &str)> {
+    let lower = text.to_ascii_lowercase();
+    nom_on_lower(text, &lower, |i| {
+        terminated(parse_flip_result_quantifier, tag(", ")).parse(i)
+    })
+}
+
+/// CR 705.2: `"for each flip(s) you won|win|lost|lose"` — the per-flip
+/// quantifier noun and the result it counts.
+fn parse_flip_result_quantifier(input: &str) -> OracleResult<'_, CoinFlipResult> {
     let (input, _) = tag("for each ").parse(input)?;
     let (input, _) = alt((tag("flips"), tag("flip"))).parse(input)?;
     let (input, _) = tag(" you ").parse(input)?;
-    let (input, _) = alt((tag("won"), tag("win"))).parse(input)?;
-    Ok((input, ()))
+    alt((
+        value(CoinFlipResult::Won, alt((tag("won"), tag("win")))),
+        value(CoinFlipResult::Lost, alt((tag("lost"), tag("lose")))),
+    ))
+    .parse(input)
+}
+
+/// CR 705.2: the per-win form only, which a flip run's win branch makes redundant.
+fn parse_won_flip_quantifier(input: &str) -> OracleResult<'_, CoinFlipResult> {
+    verify(parse_flip_result_quantifier, |result| {
+        *result == CoinFlipResult::Won
+    })
+    .parse(input)
+}
+
+/// CR 705.2: the count of this resolution's flips won ("for each flip you win").
+pub(super) fn is_won_flip_count(qty: &QuantityExpr) -> bool {
+    matches!(
+        qty,
+        QuantityExpr::Ref {
+            qty: QuantityRef::CoinFlipCount {
+                filter: CoinFlipFilter::Result(CoinFlipResult::Won)
+            }
+        }
+    )
+}
+
+/// CR 608.2c: whether `def` counts the flips of a finished coin-flip run. Such an
+/// instruction follows the run; it is not a branch of each flip.
+fn reads_coin_flip_count(def: &AbilityDefinition) -> bool {
+    let counts_flips = |qty: &QuantityRef| matches!(qty, QuantityRef::CoinFlipCount { .. });
+    let expr_reads = |expr: &QuantityExpr| expr.any_ref(&mut |qty| counts_flips(qty));
+    let mut effect_reads = false;
+    def.effect
+        .for_each_quantity_expr(&mut |expr| effect_reads |= expr_reads(expr));
+    effect_reads
+        || def.repeat_for.as_ref().is_some_and(expr_reads)
+        || def
+            .condition
+            .as_ref()
+            .is_some_and(|condition| condition.any_quantity_expr(&expr_reads))
+        // `assemble_effect_chain` moves a continuous grant's condition onto its statics.
+        || matches!(&*def.effect, Effect::GenericEffect { static_abilities, .. }
+            if static_abilities.iter().any(|s| {
+                s.condition
+                    .as_ref()
+                    .is_some_and(|condition| condition.any_quantity_ref(&mut |qty| counts_flips(qty)))
+            }))
 }
 
 /// CR 107.1: Parse an anchored `for each <clause>` multiplier for an effect's
