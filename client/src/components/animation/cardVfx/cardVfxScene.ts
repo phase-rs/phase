@@ -527,8 +527,9 @@ class CardVfxSceneRuntime implements CardVfxScene, EffectHost {
       previous.dispose(true);
     }
     const dusty = request.route.to === "Battlefield" && request.tier === "full";
-    const landsOnBoard = request.board?.mode === "resolve-permanent";
-    const kickUpDust = (specks: number) => this.add(
+    const legacyLanding = request.board?.timing?.skipGrow === true;
+    const dustAtTouchdown = request.board?.mode === "resolve-permanent" && !legacyLanding;
+    const kickUpDust = (specks?: number) => this.add(
       createLandingDust(this, flight.currentState(), landingColors, request.pace, this.pixelRatio, specks),
     );
     const flight = createCardFlight(this, {
@@ -542,10 +543,12 @@ class CardVfxSceneRuntime implements CardVfxScene, EffectHost {
         if (dusty && landing.dust) kickUpDust(landing.specks);
       },
       onRelease: (reason) => {
-        // Tokens and cards an effect puts onto the battlefield land here.
-        if (reason === "land" && dusty && !landsOnBoard) {
-          const landing = landingSpecFor(objectId);
-          if (landing.dust) kickUpDust(landing.specks);
+        if (reason === "land" && dusty && !dustAtTouchdown) {
+          if (legacyLanding) kickUpDust();
+          else {
+            const landing = landingSpecFor(objectId);
+            if (landing.dust) kickUpDust(landing.specks);
+          }
         }
         request.onRelease(reason);
       },

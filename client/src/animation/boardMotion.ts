@@ -17,7 +17,7 @@ export interface BoardFlightTiming {
   wash?: BoardFlightWash;
   /** The earliest counter-wash start on this flight's clock; a late launch shifts the whole clock. */
   clockStartMs?: number;
-  /** Steps with multiple board flights use ordinary travel. */
+  /** Steps with multiple board flights use main's travel and landing. */
   skipGrow?: boolean;
   /** The first renderer to wait for a grow picture sets this absolute deadline. */
   growWaitUntilMs?: number;
@@ -53,6 +53,8 @@ export const BOARD_LAND_MS = 280;
 /** An activated permanent's copy travels straight, on the same curve as a cast. */
 export const ACTIVATION_COPY_MS = 264;
 export const BOARD_LAND_PRESS_MS = 110;
+export const BOARD_LAND_PRESS_SCALE_X = 1.012;
+export const BOARD_LAND_PRESS_SCALE_Y = 0.98;
 /** When the press is deepest, after touchdown. */
 export const BOARD_LAND_PRESS_PEAK_MS = 30;
 /** The still highlight an arrival gets where motion is reduced or quality is minimal. */
@@ -148,7 +150,9 @@ export function boardFlightFrame(
   // Down fast to the peak, then a slower rise over the rest of the press.
   const down = pressMs > 0 ? (elapsed - duration) / pressMs : 0;
   const peak = BOARD_LAND_PRESS_PEAK_MS / BOARD_LAND_PRESS_MS;
-  const press = Math.max(0, down < peak ? down / peak : (1 - down) / (1 - peak));
+  const press = pressMs <= 0 ? 0 : landing
+    ? Math.max(0, down < peak ? down / peak : (1 - down) / (1 - peak))
+    : Math.max(0, 1 - Math.abs(2 * (elapsed - duration) / pressMs - 1));
   return {
     t,
     progress,
@@ -157,8 +161,8 @@ export function boardFlightFrame(
     w: from.w + (to.w - from.w) * progress,
     h: from.h + (to.h - from.h) * progress,
     angleDeg: from.angleDeg + turn * progress + tilt * swell,
-    scaleX: scale + press * ((landing?.pressX ?? 1) - 1),
-    scaleY: scale + press * ((landing?.pressY ?? 1) - 1),
+    scaleX: scale + press * ((landing?.pressX ?? BOARD_LAND_PRESS_SCALE_X) - 1),
+    scaleY: scale + press * ((landing?.pressY ?? BOARD_LAND_PRESS_SCALE_Y) - 1),
     alpha: fade ? 1 - progress : 1,
   };
 }

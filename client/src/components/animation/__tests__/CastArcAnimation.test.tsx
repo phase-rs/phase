@@ -583,7 +583,7 @@ it("holds only GROW_LATE_LOOK_MS more after a late first look", () => {
   expect(fake.paint).not.toHaveBeenCalled();
 });
 
-it.each([2, 4])("lands %i Classic cards in a shared slot without making a grow picture", (count) => {
+it.each([2, 3, 4])("flies %i Classic arrivals on main's path and release clock", (count) => {
   growMock.create.mockReturnValue(makeGrowTile("wait").tile);
   const { advance } = frames();
   const complete = vi.fn();
@@ -593,11 +593,21 @@ it.each([2, 4])("lands %i Classic cards in a shared slot without making a grow p
         board={{ ...growBoard({ leaveAtMs: 1000, skipGrow: true }), objectId: 7 + index }} />
     ))}
   </>);
-  const flights = document.querySelectorAll("[data-board-card-flight]");
+  const flights = document.querySelectorAll<HTMLElement>("[data-board-card-flight]");
   expect(flights).toHaveLength(count);
   flights.forEach(loadedFace);
   advance(1000);
   expect(complete).not.toHaveBeenCalled();
+  advance(1000 + BOARD_LAND_MS / 4);
+  const progress = 0.15625; // Main's smoothstep at t = 1/4.
+  const width = FROM.w + (TO.w - FROM.w) * progress;
+  const left = FROM.x + (TO.x - FROM.x) * progress - width / 2;
+  for (const flight of flights) {
+    expect(flight.style.width).toBe(`${width}px`);
+    expect(flight.style.transform).toContain(`translate(${left}px,`);
+  }
+  advance(1000 + BOARD_LAND_MS + BOARD_LAND_PRESS_MS / 2);
+  for (const flight of flights) expect(flight.style.transform).toContain("scale(1.012, 0.98)");
   advance(1000 + BOARD_LAND_MS + BOARD_LAND_PRESS_MS - 1);
   expect(complete).not.toHaveBeenCalled();
   advance(1000 + BOARD_LAND_MS + BOARD_LAND_PRESS_MS);

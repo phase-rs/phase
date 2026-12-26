@@ -666,7 +666,7 @@ class CardFlightEffect implements CardFlight {
     if (this.grow === undefined) {
       const face = this.params.front?.image;
       const { board } = this.params;
-      this.grow = board?.mode === "resolve-permanent" && !board.timing?.skipGrow && face instanceof HTMLImageElement
+      this.grow = board?.mode === "resolve-permanent" && face instanceof HTMLImageElement
         ? createGrowTile(this.objectId, face)
         : null;
     }
@@ -674,7 +674,7 @@ class CardFlightEffect implements CardFlight {
   }
 
   private growReadyToLeave(nowMs: number, dueMs: number): boolean {
-    if (this.boardStartMs !== undefined) return true;
+    if (this.boardStartMs !== undefined || this.params.board?.timing?.skipGrow) return true;
     if (this.startGrow()?.poll() !== "wait") return true;
     const timing = this.params.board?.timing;
     const deadline = timing
@@ -697,7 +697,9 @@ class CardFlightEffect implements CardFlight {
     if (aim.kind === "hold") return false;
     if (this.boardStartMs === undefined) {
       this.boardStartMs = nowMs;
-      if (mode === "resolve-permanent") this.landing = landingSpecFor(this.objectId);
+      if (mode === "resolve-permanent" && !this.params.board?.timing?.skipGrow) {
+        this.landing = landingSpecFor(this.objectId);
+      }
       // Decided at take-off: a tile not ready by now flies as a card.
       if (this.grow && !this.grow.startTravel()) this.dropGrow();
     }

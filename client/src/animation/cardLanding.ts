@@ -1,5 +1,8 @@
 import type { ObjectId } from "../adapter/types.ts";
-import { BOARD_ARRIVAL_FLASH_MS, BOARD_LAND_PRESS_MS, BOARD_LAND_PRESS_PEAK_MS } from "./boardMotion.ts";
+import {
+  BOARD_ARRIVAL_FLASH_MS, BOARD_LAND_PRESS_MS, BOARD_LAND_PRESS_PEAK_MS,
+  BOARD_LAND_PRESS_SCALE_X, BOARD_LAND_PRESS_SCALE_Y,
+} from "./boardMotion.ts";
 import { landingSpecFor } from "./landingSpec.ts";
 import { useGameStore } from "../stores/gameStore.ts";
 import { trackFlight } from "./presentationTail.ts";
@@ -64,13 +67,16 @@ export function clearCardLandings(): void {
 }
 
 export function playCardLanding(
-  element: HTMLElement, objectId: ObjectId, pace: number, seq: number, signal?: AbortSignal,
+  element: HTMLElement, objectId: ObjectId, pace: number, seq: number, signal?: AbortSignal, skipGrow?: boolean,
 ): void {
   if (signal?.aborted || !(pace > 0) || typeof element.animate !== "function") return;
-  const { pressX, pressY } = landingSpecFor(objectId);
+  const { pressX, pressY } = skipGrow
+    ? { pressX: BOARD_LAND_PRESS_SCALE_X, pressY: BOARD_LAND_PRESS_SCALE_Y }
+    : landingSpecFor(objectId);
+  const offset = skipGrow ? 0.5 : BOARD_LAND_PRESS_PEAK_MS / BOARD_LAND_PRESS_MS;
   const animation = element.animate([
     { scale: "1 1" },
-    { scale: `${pressX} ${pressY}`, offset: BOARD_LAND_PRESS_PEAK_MS / BOARD_LAND_PRESS_MS },
+    { scale: `${pressX} ${pressY}`, offset },
     { scale: "1 1" },
   ], { duration: BOARD_LAND_PRESS_MS * pace, easing: "linear" });
   const cancel = () => animation.cancel();

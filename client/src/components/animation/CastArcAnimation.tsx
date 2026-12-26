@@ -115,7 +115,7 @@ export function CastArcAnimation({
     const origin = board.from;
     const duration = boardFlightMs(mode) * timeScale;
     const pressMs = mode === "resolve-permanent" ? BOARD_LAND_PRESS_MS * timeScale : 0;
-    const landing = mode === "resolve-permanent" ? landingSpecFor(board.objectId) : null;
+    const landing = mode === "resolve-permanent" && !board.timing?.skipGrow ? landingSpecFor(board.objectId) : null;
     let began = board.timing?.startedAtMs;
     // A renderer taking over in flight has no grow picture ready at takeoff.
     const mayGrow = began === undefined && mode === "resolve-permanent" && !board.timing?.skipGrow

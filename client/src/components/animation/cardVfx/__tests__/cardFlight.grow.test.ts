@@ -180,18 +180,33 @@ it("waits on wait and leaves once the grow tile says grow", () => {
   expect(fake.finish).not.toHaveBeenCalled();
 });
 
-it.each([2, 4])("lands %i WebGL cards in a shared slot without making a grow picture", (count) => {
+it.each([2, 3, 4])("flies %i staggered WebGL arrivals on main's path and release clock", (count) => {
   setupGrow("wait");
   const due = 1000;
-  const flights = Array.from({ length: count }, () => {
-    const timing: BoardFlightTiming = { leaveAtMs: due, skipGrow: true };
-    return { ...flyGrow({ board: { ...boardFor("resolve-permanent"), timing } }), timing };
+  const flights = Array.from({ length: count }, (_, index) => {
+    const timing: BoardFlightTiming = { leaveAtMs: due + index * 16, skipGrow: true };
+    return { ...flyGrow({ board: { ...boardFor("resolve-permanent"), timing }, route: { ...RESOLVE, from: "Hand" } }), timing };
   });
-  for (const { frame, timing, releases } of flights) {
+  for (const { frame } of flights) frame(due - 1);
+  for (const { frame, timing, flight, host, releases } of flights) {
+    const due = timing.leaveAtMs;
+    frame(due - 1);
+    expect(timing.startedAtMs).toBeUndefined();
+    expect(flight.currentState().x).toBe(FROM.x);
     frame(due);
     expect(timing.startedAtMs).toBe(due);
+    frame(due + BOARD_LAND_MS / 4);
+    expect(flight.currentState().x).toBeCloseTo(FROM.x + (TO.x - FROM.x) * 0.15625, 6);
+    frame(due + BOARD_LAND_MS);
+    expect(flight.currentState().x).toBeCloseTo(TO.x, 6);
+    frame(due + BOARD_LAND_MS + BOARD_LAND_PRESS_MS / 2);
+    const mesh = host.scene.getObjectByName("card-flight")!;
+    expect(mesh.scale.x).toBeCloseTo(CARD_W * 1.012, 6);
+    expect(mesh.scale.y).toBeCloseTo(CARD_H * 0.98, 6);
+    frame(due + PRESS_DONE_MS - 1);
+    expect(releases).toEqual([]);
     frame(due + PRESS_DONE_MS);
-    expect(releases).toContain("land");
+    expect(releases).toEqual(["land"]);
   }
   expect(growMock.create).not.toHaveBeenCalled();
 });

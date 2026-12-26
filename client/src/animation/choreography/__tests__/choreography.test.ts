@@ -2144,6 +2144,7 @@ describe("resolving permanent arrival cue", () => {
   it.each([
     { count: 1, stepMs: 0 },
     { count: 2, stepMs: 0 },
+    { count: 3, stepMs: 0 },
     { count: 4, stepMs: 0 },
     { count: 2, stepMs: 500 },
     { count: 1, stepMs: 0, activation: "visible" },
@@ -2151,11 +2152,11 @@ describe("resolving permanent arrival cue", () => {
   ])("sets grow eligibility for $count board arrivals in a $stepMs ms step (activation: $activation)", ({ count, stepMs, activation }) => {
     useGameStore.setState({ lastCommittedSeq: 0 });
     const ids = Array.from({ length: count }, (_, index) => X + index);
-    const pre = gameState(...ids.map((id) => llanowar(id, "Stack", 1)));
+    const pre = gameState(...ids.map((id) => llanowar(id, "Hand", 1)));
     const post = gameState(...ids.map((id) => llanowar(id, "Battlefield", 2)));
     const events = ids.map((id): GameEvent => ({
       type: "ZoneChanged",
-      data: { object_id: id, from: "Stack", to: "Battlefield", record: { entered_incarnation: 2 } },
+      data: { object_id: id, from: "Hand", to: "Battlefield", record: { entered_incarnation: 2 } },
     }));
     const effects = events.map(effectFor);
     if (activation) {
@@ -2195,8 +2196,11 @@ describe("resolving permanent arrival cue", () => {
     };
     const surfaces = ids.map((id) => {
       const entry = document.createElement("div");
-      entry.dataset.stackEntry = String(id);
+      entry.dataset.handCard = "";
+      entry.dataset.objectId = String(id);
       entry.getBoundingClientRect = () => new DOMRect(300, 200, 63, 88);
+      Object.defineProperty(entry, "offsetWidth", { value: 63 });
+      Object.defineProperty(entry, "offsetHeight", { value: 88 });
       const surface = document.createElement("div");
       surface.getBoundingClientRect = () => new DOMRect(330, 180, 63, 88);
       Object.defineProperty(surface, "offsetWidth", { value: 63 });
@@ -2256,6 +2260,10 @@ describe("resolving permanent arrival cue", () => {
     }, { presentedEvents: events });
     takeCardLanding(overflowId, 2, useGameStore.getState().gameSessionGeneration, 5, surface);
     expect(animate).toHaveBeenCalledTimes(1);
+    expect(animate).toHaveBeenCalledWith(
+      [{ scale: "1 1" }, { scale: "1.012 0.98", offset: 0.5 }, { scale: "1 1" }],
+      expect.objectContaining({ easing: "linear" }),
+    );
     expect(spawnCastArc).not.toHaveBeenCalled();
     cancelPresentationTails();
   });

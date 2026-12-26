@@ -126,12 +126,12 @@ function hasOtherBoardFlight(
     const { event, boardFlightPacing } = effect;
     if (event === current) return false;
     if (event.type === "AbilityActivated") return hasActivationCopy(effect, context, specContext.pre, specContext.post);
-    if (!isBoardFlightEvent(event, specContext.post)) return false;
     if (event.type === "ZoneChanged" && event.data.to === "Battlefield") {
       const object = specContext.post?.objects[event.data.object_id];
       const incarnation = event.data.record?.entered_incarnation;
-      if (object?.zone !== "Battlefield" || (incarnation != null && (object.incarnation ?? 0) !== incarnation)) return false;
+      return object?.zone === "Battlefield" && (incarnation == null || (object.incarnation ?? 0) === incarnation);
     }
+    if (!isBoardFlightEvent(event, specContext.post)) return false;
     const candidate = cardFlightSpecFor(event, { ...specContext, pace: context.pace * (boardFlightPacing ?? 1) });
     return candidate !== null && !candidate.arrivalOnly && boardFlightMode(candidate.route) !== null;
   });
@@ -209,7 +209,7 @@ export function presentEffect(effect: StepEffect, context: ChoreographyContext):
     if (!boardFlight) return false;
     const cue = stackExit ? counter?.get(event.data.object_id) : undefined;
     const leaveAtMs = Math.max(performance.now() + boardFlight.delayMs, cue?.leaveAtMs ?? 0);
-    const skipGrow = boardArrival && !still && !boardFlight.arrivalOnly
+    const skipGrow = boardArrival && !still
       && hasOtherBoardFlight(event, context, specContext);
     return presentBoardFlight(effect, {
       ...context, landings, boardFlight, boardTiming: { ...cue, leaveAtMs, ...(skipGrow && { skipGrow }) },

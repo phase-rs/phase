@@ -141,7 +141,9 @@ export const presentBoardFlight = (
         return;
       }
       if (still) flashCardArrival(surface, spec.pace, snapshotSeq, context.presentationLifetime);
-      else if (spec.arrivalOnly || !from) playCardLanding(surface, objectId, spec.pace, snapshotSeq, context.presentationLifetime);
+      else if (spec.arrivalOnly || !from) {
+        playCardLanding(surface, objectId, spec.pace, snapshotSeq, context.presentationLifetime, context.boardTiming?.skipGrow);
+      }
       else launch(() => viewportCardPose(surface));
     }, releaseVeil);
     if (!registered) releaseVeil?.();
