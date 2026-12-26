@@ -7,6 +7,7 @@
 use engine::game::casting::spell_objects_available_to_cast;
 use engine::game::combat::AttackTarget;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::filter_state_for_viewer;
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{
@@ -1169,6 +1170,70 @@ fn perception_bobblehead_excludes_mana_value_four() {
         .expect("choosing the MV 3 Bobblehead spell must succeed");
     assert_eq!(runner.state().objects[&mana_value_three].zone, Zone::Stack);
     assert_eq!(runner.state().objects[&mana_value_four].zone, Zone::Library);
+}
+
+fn accept_top_card_cast(
+    source: &str,
+    ability: usize,
+    mana: usize,
+) -> (GameRunner, ObjectId, ObjectId) {
+    let db = crate::support::shared_card_db().unwrap();
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let artifact = s.add_real_card(P0, source, Zone::Battlefield, db);
+    let bolt = s.add_real_card(P0, "Lightning Bolt", Zone::Library, db);
+    let island = s.add_real_card(P0, "Island", Zone::Library, db);
+    s.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]); mana],
+    );
+    let mut r = s.build();
+    r.activate(artifact, ability).stop_at_optional().resolve();
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::OptionalEffectChoice { player: P0, .. }
+    ));
+    assert_eq!(r.state().last_revealed_ids, vec![bolt]);
+    r.act(GameAction::DecideOptionalEffect { accept: true })
+        .unwrap();
+    (r, bolt, island)
+}
+
+fn cancel_bolt(r: &mut GameRunner, bolt: ObjectId) -> Vec<ObjectId> {
+    assert!(matches!(&r.state().waiting_for,
+        WaitingFor::TargetSelection { player: P0, pending_cast, .. }
+            if pending_cast.object_id == bolt));
+    r.act(GameAction::CancelCast).unwrap();
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::Priority { player: P0, .. }
+    ));
+    assert!(r.state().stack.is_empty());
+    assert!(r.state().resolving_stack_entry.is_none());
+    assert!(r.state().active_ability_continuation().is_none());
+    assert!(r.state().exile.is_empty());
+    assert_eq!(r.state().objects[&bolt].zone, Zone::Library);
+    assert!(r.state().objects[&bolt].casting_permissions.is_empty());
+    r.state().players[0].library.iter().copied().collect()
+}
+
+// CR 733.1 + CR 608.2c: with one Bobblehead, the only card goes to the bottom.
+#[test]
+fn perception_bobblehead_bottoms_the_only_pick_on_cancel() {
+    let (mut r, bolt, island) = accept_top_card_cast("Perception Bobblehead", 1, 3);
+    assert!(matches!(&r.state().waiting_for,
+        WaitingFor::EffectZoneChoice { player: P0, zone: Zone::Library, cards, .. }
+            if cards == &[bolt]));
+    r.act(GameAction::SelectCards { cards: vec![bolt] })
+        .unwrap();
+    assert_eq!(cancel_bolt(&mut r, bolt), [island, bolt]);
+}
+
+// CR 733.1 + CR 608.2c: Planetarium casts "that card" and leaves it on top on cancel.
+#[test]
+fn planetarium_cancel_keeps_the_top_card_in_place() {
+    let (mut r, bolt, island) = accept_top_card_cast("Planetarium of Wan Shi Tong", 0, 1);
+    assert_eq!(cancel_bolt(&mut r, bolt), [bolt, island]);
 }
 
 #[test]

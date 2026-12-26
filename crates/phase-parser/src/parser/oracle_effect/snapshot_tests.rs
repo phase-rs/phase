@@ -5364,6 +5364,35 @@ fn plural_reveal_requires_agreement_and_complete_description() {
     }
 }
 
+// CR 202.3: only the batch forms that admit a mana-value suffix carry the limit.
+// Perception Bobblehead prints the "them" clause and Talent of the Telepath "the
+// revealed cards". The others are synthetic: no printed card pairs them with
+// "mana value 3 or less", and the nearest is Sunbird's Invocation.
+#[test]
+fn cast_batch_suffix_keeps_the_pronoun_distinction() {
+    for noun in [
+        "them",
+        "cards revealed this way",
+        "the cards revealed this way",
+    ] {
+        let text = format!("a spell with mana value 3 or less from among {noun}");
+        assert!(matches!(
+            parse_dig_peek_suffix_mv_constraint(&text),
+            Some(CastPermissionConstraint::ManaValue {
+                comparator: Comparator::LE,
+                value: QuantityExpr::Fixed { value: 3 },
+            })
+        ));
+    }
+    let those = "a spell with mana value 3 or less from among those cards";
+    assert_eq!(
+        cast_batch_anaphor(those),
+        Some(CastBatchAnaphor::ThoseCards)
+    );
+    assert!(parse_dig_peek_suffix_mv_constraint(those).is_none());
+    assert!(cast_batch_anaphor("from among the revealed cards").is_none());
+}
+
 fn name_gate() -> AbilityCondition {
     AbilityCondition::RevealedHasCardType {
         card_types: Vec::new(),

@@ -43794,6 +43794,31 @@ fn try_parse_one_of_batch_cast_preface(lower: &str, ctx: &ParseContext) -> Optio
     try_parse_cast_effect(lower, ctx)
 }
 
+/// CR 608.2c: how a cast names the cards an earlier instruction produced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CastBatchAnaphor {
+    Them,
+    ThoseCards,
+    RevealedThisWay,
+}
+
+fn cast_batch_anaphor(text: &str) -> Option<CastBatchAnaphor> {
+    nom_primitives::scan_at_word_boundaries(text, |input| {
+        preceded(
+            tag("from among "),
+            alt((
+                value(CastBatchAnaphor::Them, tag("them")),
+                value(CastBatchAnaphor::ThoseCards, tag("those cards")),
+                value(
+                    CastBatchAnaphor::RevealedThisWay,
+                    preceded(opt(tag("the ")), tag("cards revealed this way")),
+                ),
+            )),
+        )
+        .parse(input)
+    })
+}
+
 fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
     type E<'a> = OracleError<'a>;
 
@@ -44316,9 +44341,7 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
     // with the revealed player's `ControllerRef` swapped in for `You`.
     // "...exiled cards" phrasings are unambiguous (the antecedent noun is
     // explicitly "exiled") and always keep the `ExiledBySource` binding.
-    if scan_contains_phrase(rest, "from among them")
-        || scan_contains_phrase(rest, "from among those cards")
-    {
+    if cast_batch_anaphor(rest).is_some() {
         if !ctx.chain_prior_publishers.includes_exile() {
             if let Some(controller) = ctx
                 .chain_prior_hand_reveal_target
@@ -44392,11 +44415,8 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
                 ));
             }
         }
-        // CR 608.2g: a self-library peek ("look at the top N of your library,
-        // you may cast one from among them without paying its mana cost") is a
-        // genuine during-resolution cast of ONE, not an exile-and-grant. Route
-        // it to the one-shot DuringResolution driver, whose private-library
-        // selection also owns the "put the rest on the bottom" cleanup.
+        // CR 608.2g: a look or reveal from your library can offer one
+        // free cast during resolution. The library choice owns the rest.
         //
         // CR 608.2g: every OTHER bare "from among them" anaphor is the batch
         // form — an exile/mill/reveal step in this same resolution produced the
@@ -44408,7 +44428,7 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
         // cap no driver can carry.
         let driver = if mode == CardPlayMode::Cast
             && without_paying
-            && ctx.chain_prior_self_library_peek
+            && ctx.chain_prior_self_library_cast_batch
             && !ctx.chain_prior_publishers.includes_exile()
         {
             // CR 608.2c: `DuringResolution` casts a SINGLE card, so this arm may
@@ -45012,24 +45032,19 @@ fn cast_target_is_chosen_graveyard_card(rest: &str, target: &TargetFilter) -> bo
 }
 
 fn parse_cast_permission_constraint(lower: &str) -> Option<CastPermissionConstraint> {
-    // Two distinct grammar shapes carry a cast-permission mana-value ceiling:
-    // Beseech's post-value suffix ("...mana value is N or less") and the
-    // "with mana value <comparator> <quantity>" pre-value prefix used by Cosmic
-    // Cube. They cannot share a comparator combinator (suffix vs. prefix), so
-    // dispatch over two sub-combinators.
+    // Beseech uses "is N or less". A "with mana value" limit may put
+    // the comparator before the quantity or after it on a batch cast.
     parse_beseech_mv_constraint(lower)
         .or_else(|| parse_with_mana_value_constraint(lower))
         .or_else(|| parse_dig_peek_suffix_mv_constraint(lower))
 }
 
-/// Dig-peek-family constraint: `... from among them ... with mana value N or less`.
-/// CR 202.3: mana value is the comparison subject. CR 601.2e: the suffix gates
-/// cast legality. The `from among them` guard excludes unrelated mana-value
-/// suffixes, including total-mana-value caps.
+/// CR 202.3 + CR 601.2e: only read the mana-value limit on a batch cast.
 fn parse_dig_peek_suffix_mv_constraint(lower: &str) -> Option<CastPermissionConstraint> {
     type E<'a> = OracleError<'a>;
-    if !nom_primitives::scan_contains(lower, "from among them") {
-        return None;
+    match cast_batch_anaphor(lower)? {
+        CastBatchAnaphor::Them | CastBatchAnaphor::RevealedThisWay => {}
+        CastBatchAnaphor::ThoseCards => return None,
     }
     let (after_anchor, _) = many_till(anychar, tag::<_, _, E>("with mana value "))
         .parse(lower)
@@ -48007,10 +48022,14 @@ fn classify_prior_clause(clause: &ClauseIr) -> ChainPriorPublishers {
 /// predicate, and the `DigBarePrivatePeek` antecedent role so the three sites
 /// cannot drift on which `Dig` shape counts as a bare peek.
 pub(super) fn effect_is_bare_private_peek(effect: &Effect) -> bool {
+    matches!(effect, Effect::Dig { reveal: false, .. }) && is_bare_dig(effect)
+}
+
+/// A raw `Dig` that keeps nothing and moves nothing, looked at or revealed.
+fn is_bare_dig(effect: &Effect) -> bool {
     matches!(
         effect,
         Effect::Dig {
-            reveal: false,
             keep_count: None | Some(0),
             keep_count_expr: None,
             filter: TargetFilter::Any,
@@ -48034,6 +48053,29 @@ fn clause_ir_is_self_library_peek(clause: &ClauseIr) -> bool {
                 ..
             } if source.is_library()
         )
+}
+
+/// The public form of [`clause_ir_is_self_library_peek`]. CR 701.20b: revealing
+/// leaves the cards in the library.
+fn clause_ir_is_self_library_reveal(clause: &ClauseIr) -> bool {
+    is_bare_dig(&clause.parsed.effect)
+        && matches!(
+            &clause.parsed.effect,
+            Effect::Dig {
+                player: TargetFilter::Controller,
+                source,
+                reveal: true,
+                ..
+            } if source.is_library()
+        )
+}
+
+/// CR 608.2c + CR 608.2g: whether a free cast "from among" a batch reads the
+/// controller's own library: a private look earlier in the chain, or a public
+/// reveal in the instruction right before it.
+fn chain_has_self_library_cast_batch(clauses: &[ClauseIr]) -> bool {
+    clauses.iter().any(clause_ir_is_self_library_peek)
+        || clauses.last().is_some_and(clause_ir_is_self_library_reveal)
 }
 
 /// CR 608.2c: whether the cards found by an earlier same-chain
@@ -60441,10 +60483,9 @@ fn parse_effect_chain_ir_body(
                     } if clause.parsed.sub_ability.is_none() => Some(ThisWayCause::Milled),
                     _ => None,
                 }),
-            chain_prior_self_library_peek: builder
-                .clauses()
-                .iter()
-                .any(clause_ir_is_self_library_peek),
+            chain_prior_self_library_cast_batch: chain_has_self_library_cast_batch(
+                builder.clauses(),
+            ),
             // CR 603.7a: a delayed trigger's loop (Codie, Vociferous Codex) counts
             // too; the clauses after it are relocated into its payload.
             chain_prior_exile_until_match: builder.clauses().iter().rev().find_map(|clause| {
