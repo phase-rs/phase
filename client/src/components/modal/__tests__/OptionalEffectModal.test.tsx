@@ -758,8 +758,11 @@ describe("choice presentation", () => {
       done_steps: [{ type: "LookAtTop", library: player, count: 1 }],
       later_steps: [{ type: "Draw", player, count: 2 }],
     }} waitingFor={optionalWaitingFor()} dispatch={vi.fn()} />);
-    expect(screen.getByText("Look at the top 1 of Seat 2's library")).toBeInTheDocument();
-    expect(screen.getByText("Have Seat 2 draw 2 cards")).toBeInTheDocument();
+    expect(screen.getAllByRole("listitem").map(item => item.textContent)).toEqual([
+      "✓ Look at the top 1 of Seat 2's library",
+      "Shuffle Seat 2's library?",
+      "Have Seat 2 draw 2 cards",
+    ]);
   });
 
   it("opens Ponder with Keep first and focused, Enter declines without remembering", async () => {

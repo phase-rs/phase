@@ -431,6 +431,7 @@ mod hidden_cards_after_departure;
 mod hidden_class_case_marks;
 mod highcliff_felidar_greatest_power_per_opponent;
 mod hit_the_mother_lode;
+mod hog_monkey_rampage;
 mod hogaak_cant_spend_mana_1095;
 mod hollow_one_cost_reduction;
 mod horde_advanced_deployment;

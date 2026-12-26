@@ -6,7 +6,8 @@
     "mulliganBottom": "La position 1 se retrouve au-dessus de cette pile. La dernière carte se retrouve au-dessous de votre bibliothèque."
   },
   "animation": {
-    "hiddenCard": "Carte cachée"
+    "hiddenCard": "Carte cachée",
+    "regenerated": "Régénéré"
   },
   "priorZoneChoices": {
     "heading": "Choix précédents",
@@ -2731,6 +2732,12 @@
     "keep": "Ne pas se défausser d’un terrain"
   },
   "choicePrompt": {
+    "payQuestion": "Payer {{cost}} ?",
+    "payPlayerQuestion": "Faire payer {{cost}} à {{player}} ?",
+    "pay": "Payer {{cost}}",
+    "dontPay": "Ne pas payer",
+    "payPlayer": "Faire payer {{cost}} à {{player}}",
+    "declinePlayer": "Faire refuser le paiement à {{player}}",
     "step": {
       "lookAtTop_one": "Regarder {{count}} carte",
       "lookAtTop_few": "Regarder {{count}} cartes",

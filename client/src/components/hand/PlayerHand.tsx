@@ -43,12 +43,13 @@ import {
   computeReorderedHand,
   flankingHandIndices,
   isHandPermutation,
-  HAND_REORDER_SELECTOR,
+  cardsInRow,
 } from "./handInsertionSlot.ts";
 import { useCanActivateCompanion, useHandArea, type HandAreaSection } from "../../hooks/useHandArea.ts";
 import { pendingCastForSeat } from "../../viewmodel/pendingCast.ts";
 import { useFlightVeil, useHandFlightVeil } from "../../hooks/useFlightVeil.ts";
 import { useStillPendingCast } from "../../hooks/useStillPendingCast.ts";
+import { centreBandWithHand } from "../../hooks/useBandCentring.ts";
 import { afterReorderFlight, useRestingHover } from "../../hooks/useRestingHover.ts";
 import { ZONE_THEME, type ZoneTheme } from "../../viewmodel/zoneAffordance.ts";
 import { useCardOrganizer } from "../modal/cardChoice/useCardOrganizer.ts";
@@ -110,7 +111,7 @@ const DROP_ARROW_PX = 28;
 const ARROW_TIP_FRAC = 20 / 24;
 
 function readHandRects(container: HTMLElement) {
-  return Array.from(container.querySelectorAll<HTMLElement>(HAND_REORDER_SELECTOR), (el) => {
+  return cardsInRow(container).map((el) => {
     const { left, width, top, height } = el.getBoundingClientRect();
     return { objectId: Number(el.dataset.objectId), left, width, top, height };
   });
@@ -764,7 +765,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
       // Same selector as the handleDrag sweep: the measurement assumes cards[0]
       // carries margin-left 0 and cards[1] the fan overlap, which only holds for
       // the hand's own cards, not the wings.
-      const cards = container?.querySelectorAll<HTMLElement>(HAND_REORDER_SELECTOR);
+      const cards = container ? cardsInRow(container) : undefined;
       if (cards && cards.length >= 2) {
         const cs0 = getComputedStyle(cards[0]);
         const cardWidthPx = parseFloat(cs0.width);
@@ -809,6 +810,19 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
     ui.endTouchHold(id);
     resumeHover(id);
   }, [resumeHover]);
+
+  // Which cards, in any order: a reorder leaves the hand's centre alone. Side by side, because a discarded card can
+  // go straight to the graveyard's.
+  const fanCards = [organizer.ordered, exileCards.map(({ id }) => id), graveyardCards.map(({ id }) => id)]
+    .map((ids) => [...ids].sort((a, b) => a - b).join()).join("|");
+  const centredFor = useRef("");
+  useLayoutEffect(() => {
+    const cards = `${fanCards}|${companionCards.length}`;
+    if (centredFor.current === cards) return;
+    centredFor.current = cards;
+    // Without motion no card would carry the step: the row then glides along with the bar.
+    if (motionEnabled) centreBandWithHand();
+  }, [fanCards, companionCards.length, motionEnabled]);
 
   if (!player || !objects) return null;
 
