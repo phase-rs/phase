@@ -42,7 +42,7 @@ use engine::game::filter::{matches_target_filter, FilterContext};
 use engine::game::keywords::object_has_effective_keyword_kind;
 use engine::game::object_reads::Reader;
 use engine::game::players::{is_opponent, opponents, team_life_total, teammates};
-use engine::game::sba::player_has_cant_lose;
+use engine::game::sba::player_survives_zero_life;
 use engine::game::static_abilities::player_has_cant_lose_life;
 use engine::game::targeting::find_legal_targets;
 use engine::types::ability::{
@@ -309,7 +309,7 @@ impl<'a> LifePrompt<'a> {
     ) -> Option<PolicyVerdict> {
         // CR 119.4a: a shared life total pays as one.
         let life = u32::try_from(team_life_total(self.state, self.player)).unwrap_or(0);
-        let max_safe = if player_has_cant_lose(self.state, self.player) {
+        let max_safe = if player_survives_zero_life(self.state, self.player) {
             self.max
         } else {
             // CR 119.4 + CR 704.5a: the payer loses before the spell resolves, so
@@ -540,7 +540,7 @@ impl<'a> LifePrompt<'a> {
 
     /// CR 119.3 + CR 704.5a: whether losing its life makes `opponent` lose the game.
     fn can_be_killed_by_life_loss(&self, opponent: PlayerId) -> bool {
-        !player_has_cant_lose(self.state, opponent)
+        !player_survives_zero_life(self.state, opponent)
             && !player_has_cant_lose_life(self.state, opponent)
     }
 
