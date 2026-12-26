@@ -1389,8 +1389,6 @@ per-player target announcement.
 - Burn Away
 - Call of the Death-Dweller
 - Celeborn the Wise
-- Cemetery Gatekeeper
-- Cemetery Protector
 - Chandra's Firemaw
 - Chandra's Incinerator
 - Chaos Warp
@@ -1673,7 +1671,6 @@ per-player target announcement.
 - The Dogronmaster
 - The Hive
 - Thelonite Druid
-- Thryx, the Sudden Storm
 - Toluz, Clever Conductor
 - Tomik, Wielder of Law
 - Tourach's Canticle
@@ -1766,7 +1763,6 @@ per-player target announcement.
 - Covenant of Minds
 - Crosis, the Purger
 - Cry of the Carnarium
-- Cunning Nightbonder
 - Cuombajj Witches
 - Dakkon Blackblade Avatar
 - Dark Salvation
@@ -2648,7 +2644,6 @@ per-player target announcement.
 - Archmage's Newt
 - Archnemesis
 - Argivian Welcome
-- Armored Skyhunter
 - Arthur, Marigold Knight
 - Ashiok's Forerunner
 - Biotransference
@@ -3488,7 +3483,6 @@ Crackling Emergence and Harmonious Emergence still need the destruction replacem
 - Mirri
 - Mirror Strike
 - Mirrormind Crown
-- Moonmist
 - Mount Keralia
 - Mourner's Shield
 - Mtenda Lion
@@ -3896,7 +3890,6 @@ Crackling Emergence and Harmonious Emergence still need the destruction replacem
 - Idris, Soul of the TARDIS
 - Kindle the Inner Flame
 - Kinzu of the Bleak Coven
-- Lizard, Connors's Curse
 - Mercenary Informer
 - Mirage Phalanx
 - Mirran Safehouse

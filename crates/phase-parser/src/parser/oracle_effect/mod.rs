@@ -34083,6 +34083,12 @@ fn prior_clause_granter_referent(clauses: &[ClauseIr]) -> Option<ObjectScope> {
 /// your next turn." — and Nahiri, the Harbinger's −8 ("… then shuffle. It
 /// gains haste.") grant to the found card, not to the spell or the planeswalker.
 /// A shuffle that closes no search still stops the walk.
+///
+/// CR 400.7j + CR 608.2c from-among battlefield put: a single card put onto the
+/// battlefield from among looked-at or revealed cards is the referent of a later
+/// "it" ([`clause_puts_one_looked_at_card_onto_battlefield`]). Winota, Joiner of
+/// Forces ("It gains indestructible until end of turn.") and Aethermage's Touch
+/// grant to the card just put, not to the trigger subject or the spell.
 fn chain_has_prior_typed_referent(clauses: &[ClauseIr], skip_first_conditional: bool) -> bool {
     // CR 608.2c: An `Otherwise` else-branch anaphor ("... and it's a 3/3 Robot ...")
     // binds to the referent that was in scope BEFORE the paired conditional it is the
@@ -34116,6 +34122,11 @@ fn chain_has_prior_typed_referent(clauses: &[ClauseIr], skip_first_conditional: 
                 return false;
             }
         }
+        // CR 400.7j + CR 608.2c: "put a [filter] card from among them onto the
+        // battlefield" moves one card to a public zone, so a later "it" names that card.
+        if clause_puts_one_looked_at_card_onto_battlefield(prev) {
+            return true;
+        }
         // CR 608.2c: Chain clauses resolve in written order; an earlier typed referent is visible to a later anaphor.
         // `has_typed_target_widened` mirrors `has_typed_target`'s effect-kind
         // whitelist but also accepts a compound (`And` / `Or` over `Typed`)
@@ -34146,6 +34157,23 @@ fn chain_has_prior_typed_referent(clauses: &[ClauseIr], skip_first_conditional: 
         return false;
     }
     false
+}
+
+/// CR 400.7j: whether `clause` puts exactly one (or up to one) of a looked-at or
+/// revealed pile onto the battlefield. A plural keep, a hand keep and a
+/// reveal-only keep name no single permanent.
+fn clause_puts_one_looked_at_card_onto_battlefield(clause: &ClauseIr) -> bool {
+    matches!(
+        &clause.disposition,
+        ClauseDisposition::Continue {
+            continuation: Some(ContinuationAst::DigFromAmong {
+                quantity: PutCount::Up(QuantityExpr::Fixed { value: 1 })
+                    | PutCount::Exactly(QuantityExpr::Fixed { value: 1 }),
+                destination: Some(Zone::Battlefield),
+                ..
+            }),
+        }
+    )
 }
 
 /// CR 608.2c + CR 701.23a + CR 701.24a: the index of the library search that
@@ -64252,7 +64280,8 @@ fn keep_own_target_gate_readable(ir: &mut EffectChainIr, gate: &AbilityCondition
 /// "and it loses all other abilities" — a `ClauseIr` with `Effect::GenericEffect`
 /// carrying a single `StaticDefinition { mode: Continuous, affected:
 /// Some(TargetFilter::SelfRef), modifications: [RemoveAllAbilities], condition:
-/// None }` and `duration: None`, `target: None` — prepends
+/// None }`, an unset duration (`None` or the `Permanent` sentinel) and
+/// `target: None` — prepends
 /// `ContinuousModification::RemoveAllAbilities` to the `ReturnAsAura`'s grants
 /// list and removes the sibling clause.
 ///
@@ -64260,12 +64289,9 @@ fn keep_own_target_gate_readable(ir: &mut EffectChainIr, gate: &AbilityCondition
 /// `TransientContinuousEffect` so the layer system runs `RemoveAllAbilities`
 /// (CR 613.1f, Layer 6) under the same `Duration::UntilHostLeavesPlay` as the
 /// rest of the Aura's continuous effect (CR 400.7 + CR 611.2a). Without the
-/// fold, the sibling `GenericEffect` resolver would default to
-/// `Duration::UntilEndOfTurn` (engine convention for `GenericEffect.duration ==
-/// None`; the CR baseline per CR 611.2a is "until end of the game", but the
-/// engine uses end-of-turn as a more conservative default for unannotated
-/// continuous effects). Either default is wrong for an Aura's installed
-/// effect, which is anchored to the host object's lifetime per CR 400.7.
+/// fold, the sibling `GenericEffect` would run under its own duration, which is
+/// wrong for an Aura's installed effect: that is anchored to the host object's
+/// lifetime per CR 400.7.
 ///
 /// Old-Growth Troll and Harold and Bob don't trigger the fold (Old-Growth has
 /// no loses-clause; Harold's loses-clause lives in the same chunk and is
@@ -64288,7 +64314,7 @@ fn try_fold_loses_other_sibling(clauses: &mut Vec<ClauseIr>) {
                 // CR 116.2c: fold only a bare "loses all other abilities" sibling.
                 // A sibling carrying a pay-to-end permission is a different clause
                 // shape, and folding it would discard the permission.
-                duration.is_none()
+                duration_is_unset_sentinel(duration)
                     && target.is_none()
                     && end_cost.is_none()
                     && static_abilities.len() == 1
@@ -73127,6 +73153,64 @@ mod search_closing_shuffle_tests {
             .position(|clause| matches!(clause.parsed.effect, Effect::Shuffle { .. }))
             .unwrap_or_else(|| panic!("Synthesis Pod has a standalone shuffle clause: {pod:?}"));
         assert_eq!(search_closed_by_shuffle(&pod, shuffle), None);
+    }
+
+    /// CR 400.7j + CR 608.2c: only a single-card battlefield put from among a
+    /// looked-at pile introduces a referent. Each hostile still has its
+    /// `DigFromAmong` continuation, so it is refused for its own shape.
+    #[test]
+    fn single_battlefield_put_from_among_is_a_referent() {
+        let dig_from_among = |text: &str| {
+            let clauses = chain_clauses(text);
+            clauses
+                .iter()
+                .find(|clause| {
+                    matches!(
+                        clause.disposition,
+                        ClauseDisposition::Continue {
+                            continuation: Some(ContinuationAst::DigFromAmong { .. })
+                        }
+                    )
+                })
+                .cloned()
+                .unwrap_or_else(|| panic!("no DigFromAmong continuation: {clauses:?}"))
+        };
+
+        // Winota, Joiner of Forces.
+        let winota = dig_from_among(
+            "Look at the top six cards of your library. You may put a Human creature card from \
+             among them onto the battlefield tapped and attacking. It gains indestructible until \
+             end of turn. Put the rest of the cards on the bottom of your library in a random order.",
+        );
+        assert!(clause_puts_one_looked_at_card_onto_battlefield(&winota));
+        assert!(chain_has_prior_typed_referent(
+            std::slice::from_ref(&winota),
+            false
+        ));
+
+        for text in [
+            // Ellywick Tumblestrum: the kept card goes to hand.
+            "Look at the top six cards of your library. You may reveal a creature card from among \
+             them and put it into your hand. If it's legendary, you gain 3 life. Put the rest on \
+             the bottom of your library in a random order.",
+            // Break Out: the kept card is only revealed.
+            "Look at the top six cards of your library. You may reveal a creature card from among \
+             them. If that card has mana value 2 or less, you may put it onto the battlefield and \
+             it gains haste until end of turn. If you didn't put the revealed card onto the \
+             battlefield this way, put it into your hand. Put the rest on the bottom of your \
+             library in a random order.",
+            // Gilgamesh, Master-at-Arms: a plural keep.
+            "Look at the top six cards of your library. You may put any number of Equipment cards \
+             from among them onto the battlefield. Put the rest on the bottom of your library in a \
+             random order. When you put one or more Equipment onto the battlefield this way, you \
+             may attach one of them to a Samurai you control.",
+        ] {
+            let clause = dig_from_among(text);
+            assert!(
+                !clause_puts_one_looked_at_card_onto_battlefield(&clause),
+                "{text}"
+            );
+        }
     }
 }
 

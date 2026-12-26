@@ -3413,7 +3413,8 @@ pub(super) fn target_choice_timing_for_parsed(
 ///    this result forwarding.
 ///
 /// Recurses through nested sub-abilities so chains of arbitrary depth
-/// (e.g. Skyhunter's Dig → Attach → PutAtLibraryPosition) are covered.
+/// (e.g. Savage Order's SearchLibrary → ChangeZone → Shuffle → GenericEffect)
+/// are covered.
 /// CR 122.1 + CR 614.1c: "If a Hero enters this way, it enters with an
 /// additional +1/+1 counter on it" riders on a parent battlefield zone change
 /// are entry replacement properties, not post-move `PutCounter` subs.
