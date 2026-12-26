@@ -2630,6 +2630,11 @@ pub enum GameEvent {
     MonarchChanged {
         player_id: PlayerId,
     },
+    /// CR 114.2: A player received an emblem in the command zone.
+    EmblemCreated {
+        player_id: PlayerId,
+        object_id: ObjectId,
+    },
     /// CR 702.131b: A player gained the city's blessing (Ascend).
     CityBlessingGained {
         player_id: PlayerId,
@@ -3025,6 +3030,7 @@ impl GameEvent {
             | Self::DamageDealt { .. }
             | Self::DamagePrevented { .. }
             | Self::SpellCountered { .. }
+            | Self::EmblemCreated { .. }
             | Self::SpellCastCancelled { .. }
             | Self::CounterAdded { .. }
             | Self::SagaChapterAbilityResolved { .. }

@@ -54,6 +54,7 @@ const NON_VISUAL_EVENTS = new Set([
   "PermanentTapped",
   "PermanentUntapped",
   "StackPushed",
+  "EmblemCreated",
   "StackResolved",
   // CR 701.17a: the paired ZoneChanged already animates the card leaving the
   // library — same reason CombatDamageDealtToPlayer is non-visual beside

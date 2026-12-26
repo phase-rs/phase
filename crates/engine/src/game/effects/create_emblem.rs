@@ -5,7 +5,10 @@ use crate::types::ability::{
     StaticDefinition, TriggerDefinition,
 };
 use crate::types::events::GameEvent;
-use crate::types::game_state::GameState;
+use crate::types::game_state::{
+    battlefield_departure_source_context_from_record, exact_battlefield_departure_row,
+    BattlefieldDepartureSourceContext, GameState,
+};
 use crate::types::identifiers::{CardId, ObjectId};
 use crate::types::player::PlayerId;
 use crate::types::zones::Zone;
@@ -95,6 +98,53 @@ fn emblem_link_binding(
     })
 }
 
+/// CR 400.2 + CR 400.7: take the exact source's display fields together
+/// from a public, face-up observation.
+fn emblem_display_source(state: &GameState, ability: &ResolvedAbility) -> Option<EmblemSource> {
+    let bound = ability
+        .trigger_source
+        .as_ref()
+        .filter(|source| source.identity.reference.object_id == ability.source_id);
+    // A trigger's binding is its event-time observation. The stack's placement
+    // stamp may describe a later incarnation if the source moved in between.
+    let identity = bound
+        .map(|source| source.identity.reference)
+        .or_else(|| ability.source_ref(state))?;
+
+    if let Some(source) = state.objects.get(&identity.object_id).filter(|source| {
+        source.incarnation == identity.incarnation
+            && source.zone.is_public()
+            && !source.face_down
+            && bound.is_none_or(|bound| source.zone == bound.identity.expected_zone)
+    }) {
+        return Some(EmblemSource {
+            name: source.name.clone(),
+            printed_ref: source.printed_ref.clone(),
+            printing: source.printing.clone(),
+        });
+    }
+
+    let departure = exact_battlefield_departure_row(state, identity).and_then(|row| {
+        if row.departed_face_down() {
+            return None;
+        }
+        match battlefield_departure_source_context_from_record(row) {
+            BattlefieldDepartureSourceContext::Present(source) => Some(source),
+            BattlefieldDepartureSourceContext::Absent
+            | BattlefieldDepartureSourceContext::Malformed => None,
+        }
+    });
+    let source = departure
+        .into_iter()
+        .chain(bound)
+        .find(|source| source.identity.expected_zone.is_public() && !source.face_down)?;
+    Some(EmblemSource {
+        name: source.lki.name.clone(),
+        printed_ref: source.printed_ref.clone(),
+        printing: source.printing.clone(),
+    })
+}
+
 /// CR 114.1 + CR 114.4: Create an emblem in the command zone with the given
 /// abilities (statics and triggers). Emblems are not permanents — they cannot
 /// be destroyed, exiled, bounced, or sacrificed. Per CR 114.4, both static
@@ -109,19 +159,7 @@ pub fn resolve(
         _ => return Err(EffectError::MissingParam("CreateEmblem".into())),
     };
 
-    // CR 114: Capture display-only provenance from the ability's source (the
-    // planeswalker/spell that created the emblem) BEFORE borrowing the emblem
-    // mutably. The client renders the emblem as a chip bearing the source's art
-    // crop + name; an emblem has no art of its own (CR 114.5). Read here while
-    // the source still exists on the stack/battlefield — it may leave later.
-    let emblem_source = state
-        .objects
-        .get(&ability.source_id)
-        .map(|src| EmblemSource {
-            name: src.name.clone(),
-            printed_ref: src.printed_ref.clone(),
-            printing: src.printing.clone(),
-        });
+    let emblem_source = emblem_display_source(state, ability);
 
     // CR 607.1d + CR 607.5 + CR 400.7: latch the creating object's exact
     // incarnation and the copiable set of the ability creating the emblem.
@@ -143,6 +181,10 @@ pub fn resolve(
     emblem.emblem_source = emblem_source;
     emblem.linked_ability_source = linked_ability_source;
 
+    events.push(GameEvent::EmblemCreated {
+        player_id: emblem.owner,
+        object_id: emblem_id,
+    });
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::from(&ability.effect),
         source_id: ability.source_id,

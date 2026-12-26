@@ -5,7 +5,7 @@ use crate::game::combat::AttackTarget;
 use crate::game::game_object::{DisplaySource, GameObject};
 use crate::game::match_flow::game_on_board;
 use crate::game::planechase::PlanarDieFace;
-use crate::types::ability::{AbilityTag, KeywordAction, TargetRef};
+use crate::types::ability::{AbilityTag, EffectKind, KeywordAction, TargetRef};
 use crate::types::card::TokenImageRef;
 use crate::types::contest::{ContestKind, ContestOutcome, ContestResult};
 use crate::types::events::{
@@ -629,6 +629,7 @@ fn importance(event: &GameEvent) -> LogImportance {
         | GameEvent::DayNightChanged { .. }
         | GameEvent::CrimeCommitted { .. }
         | GameEvent::CascadeMissed { .. }
+        | GameEvent::EmblemCreated { .. }
         | GameEvent::MonarchChanged { .. }
         | GameEvent::CityBlessingGained { .. }
         | GameEvent::DieRolled { result: Some(_), .. }
@@ -772,6 +773,7 @@ fn tone(event: &GameEvent) -> LogTone {
         | GameEvent::CardCopyCreated { .. }
         | GameEvent::CityBlessingGained { .. }
         | GameEvent::EnduringStoryGained { .. }
+        | GameEvent::EmblemCreated { .. }
         | GameEvent::MonarchChanged { .. }
         | GameEvent::InitiativeTaken { .. } => LogTone::Positive,
         GameEvent::DamageDealt { .. }
@@ -995,6 +997,10 @@ fn should_exclude_event(event: &GameEvent) -> bool {
         // own consequences, and countering is already narrated by SpellCountered.
         GameEvent::StackResolved { outcome, .. } => !narrate_stack_failure(*outcome),
         GameEvent::StackPushed { .. } | GameEvent::AbilityTriggered { .. } => true,
+        GameEvent::EffectResolved {
+            kind: EffectKind::CreateEmblem,
+            ..
+        } => true,
         // CR 733.1: a cancelled cast is not narrated; its undo has no log line.
         GameEvent::SpellCastCancelled { .. } => true,
         // ReplacementApplied is engine bookkeeping. The resulting life,
@@ -1489,7 +1495,8 @@ fn categorize(event: &GameEvent) -> LogCategory {
         | GameEvent::DebugPermissionGranted { .. }
         | GameEvent::DebugPermissionRevoked { .. } => LogCategory::Debug,
 
-        GameEvent::MonarchChanged { .. }
+        GameEvent::EmblemCreated { .. }
+        | GameEvent::MonarchChanged { .. }
         | GameEvent::CityBlessingGained { .. }
         | GameEvent::EnduringStoryGained { .. }
         | GameEvent::DieRolled { .. }
@@ -2590,6 +2597,9 @@ fn format_segments_inner(
             num(crate::game::arithmetic::u32_to_i32_saturating(*repetition)),
         ],
 
+        GameEvent::EmblemCreated { player_id, .. } => {
+            vec![player_seg(state, *player_id), text(" gets an emblem")]
+        }
         GameEvent::MonarchChanged { player_id } => {
             vec![player_seg(state, *player_id), text(" is the monarch")]
         }
