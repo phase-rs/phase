@@ -26,7 +26,7 @@
 //! which is not materialized into `ability.targets` (issue #323), so the chained
 //! `ParentTarget` inherited no object to untap. That targeting-path gap (distinct
 //! from this condition-bridge fix) is now closed at parse time:
-//! `sequence::patch_self_ref_head_tap_anaphor` rewrites the chained
+//! `lower::patch_self_ref_head_tap_anaphor` rewrites the chained
 //! single-permanent `SetTapState`'s `ParentTarget` to `SelfRef` whenever the
 //! antecedent head's subject is `SelfRef`, so the untap binds the source via
 //! `tap_untap_target_ids`' `SelfRef` arm. A head with a real or optional target
@@ -190,7 +190,7 @@ fn enrage_when_not_attacking_gates_extra_combat() {
 /// when the attacking gate passes. CR 608.2c + CR 701.26b.
 ///
 /// The head `PutCounter { SelfRef }` never materializes the `SelfRef` antecedent
-/// into `ability.targets` (issue #323). `sequence::patch_self_ref_head_tap_anaphor`
+/// into `ability.targets` (issue #323). `lower::patch_self_ref_head_tap_anaphor`
 /// rewrites the chained `SetTapState`'s `ParentTarget` to `SelfRef` at parse time
 /// (the head's subject is `SelfRef`), so at resolution it binds Hulk via
 /// `tap_untap_target_ids`' `SelfRef` arm.

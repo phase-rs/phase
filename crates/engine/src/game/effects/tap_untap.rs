@@ -49,7 +49,7 @@ fn chosen_group_member_matches(
 ///   A chained "untap him"/"untap it" anaphor after a `SelfRef`-subject head
 ///   (The Incredible Hulk: "put a +1/+1 counter on him ... untap him") is
 ///   rewritten from `ParentTarget` to `SelfRef` at parse time by
-///   `sequence::patch_self_ref_head_tap_anaphor`, so it arrives here as
+///   `lower::patch_self_ref_head_tap_anaphor`, so it arrives here as
 ///   `SelfRef` and binds the source. Resolving the anaphor at parse time (where
 ///   the head's subject is still visible) is mandatory: by resolution time the
 ///   discriminator is erased — a declined "up to one target" anaphor (Tyvar
@@ -703,7 +703,7 @@ mod tests {
     /// referent, so per CR 608.2b the part of the effect that needs it doesn't
     /// happen. (Hulk's `SelfRef`-head "untap him" never reaches this arm — it is
     /// rewritten to `SelfRef` at parse time by
-    /// `sequence::patch_self_ref_head_tap_anaphor`, then binds the source via the
+    /// `lower::patch_self_ref_head_tap_anaphor`, then binds the source via the
     /// `SelfRef` arm above.)
     ///
     /// Discrimination: this is the regression fence for the rejected

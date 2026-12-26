@@ -544,7 +544,6 @@ per-player target announcement.
 - Plot Armor
 - Pollywog Symbiote
 - Pompous Gadabout
-- Popular Egotist
 - Portal of Sanctuary
 - Power Sink
 - Preacher
@@ -751,7 +750,6 @@ per-player target announcement.
 - Wingbright Thief
 - Winter Blast
 - Witch's Vengeance
-- Witch-king of Angmar
 - Witch-king, Bringer of Ruin
 - Wondrous Crucible
 - Wood Sage
@@ -4334,7 +4332,6 @@ are outside the detector's class.
 - Goblin Trapfinder
 - Grow Old Together
 - Hardened Bonds
-- Homarid Warrior
 - Incessant Provocation
 - Indris, the Hydrostatic Surge
 - Inspiring Easel
