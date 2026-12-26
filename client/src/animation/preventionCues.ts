@@ -10,8 +10,12 @@ export const PREVENTION_SHIELD_MS = 800;
 export const PREVENTION_STREAK_MS = 180;
 /** A shield starts to fade at this share of its time. */
 export const PREVENTION_SHIELD_FADE = 0.8;
-/** Every amount is up at least this long at a stretch, at normal speed: at once, or in a turn it is given later. */
+/** How long an amount counts as unread, and its usual turn, at normal speed. */
 export const PREVENTION_READ_MS = 250;
+/** How many unread amounts get a full turn before the turns get shorter. */
+export const PREVENTION_FULL_TURNS = 3;
+/** The shortest turn for an unread amount, at normal speed. */
+export const PREVENTION_MIN_TURN_MS = 150;
 /** How much longer the newest shield stands than the last one beside it, at normal speed. */
 const OUTLASTS_MS = 100;
 
@@ -86,17 +90,20 @@ export const usePreventionCues = create<PreventionCueStore>((set) => ({
     // One on the left has to make room now, so it is read only if it already was, not by the time a streak arrives.
     const unread = here.filter((other) => other.stampsAt + readMs > (other.side === "left" ? now : lands)).sort((a, b) => a.stampsAt - b.stampsAt);
     if (!unread.length) return { cues: [...cues, placed(lands, [])] };
+    const turnMs = unread.length <= PREVENTION_FULL_TURNS
+      ? readMs
+      : Math.max(PREVENTION_MIN_TURN_MS, PREVENTION_FULL_TURNS * PREVENTION_READ_MS / unread.length) * cue.speed;
     const side = cue.sideBySide ? "left" : undefined;
     let turn = lands;
     const earlier = unread.map((other, index): PreventionCue => {
       if (index === 0 && other.stampsAt <= lands) {
         // It is up already: it stays, and moves aside.
-        turn = (cue.sideBySide ? lands : other.stampsAt) + readMs;
+        turn = Math.max(lands, (cue.sideBySide ? lands : other.stampsAt) + turnMs);
         return { ...other, side };
       }
       const stampsAt = turn;
-      turn += readMs;
-      return { ...other, id: (nextId += 1), froms: [], waitMs: stampsAt - now, stampsAt, side, lastsMs: readMs / PREVENTION_SHIELD_FADE };
+      turn += turnMs;
+      return { ...other, id: (nextId += 1), froms: [], waitMs: stampsAt - now, stampsAt, side, lastsMs: turnMs / PREVENTION_SHIELD_FADE };
     });
     return { cues: [
       // One already read makes room on the left at once.

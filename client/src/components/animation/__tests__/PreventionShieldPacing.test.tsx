@@ -8,7 +8,7 @@ import { COMBAT_STRIKE_BANDS } from "../../../animation/combatStrike.ts";
 import { createCardVfxPresenter } from "../../../animation/presenters/cardVfx.ts";
 import type { ChoreographyContext, ClassicPresenter } from "../../../animation/presenters/types.ts";
 import {
-  PREVENTION_READ_MS, PREVENTION_SHIELD_FADE, PREVENTION_SHIELD_MS, usePreventionCues, type PreventionCue,
+  PREVENTION_MIN_TURN_MS, PREVENTION_READ_MS, PREVENTION_SHIELD_FADE, PREVENTION_SHIELD_MS, usePreventionCues, type PreventionCue,
 } from "../../../animation/preventionCues.ts";
 import type { AnimationStep, StepEffect, VfxQuality } from "../../../animation/types.ts";
 import { stepsOf } from "../../../test/preventedDamageBatches.ts";
@@ -208,8 +208,8 @@ function readableRuns(samples: readonly Sample[]): ReadableRun[] {
 }
 
 /** Every amount stands long enough to read, never more than two at once, and of two the earlier hit's is on the left and gone first. */
-function expectEachReadable(samples: readonly Sample[]): void {
-  for (const { from, to } of readableRuns(samples)) expect(to + 10 - from).toBeGreaterThanOrEqual(PREVENTION_READ_MS);
+function expectEachReadable(samples: readonly Sample[], minMs = PREVENTION_READ_MS): void {
+  for (const { from, to } of readableRuns(samples)) expect(to + 10 - from).toBeGreaterThanOrEqual(minMs);
   for (const { readable } of samples) {
     expect(readable.length).toBeLessThanOrEqual(2);
     if (readable.length < 2) continue;
@@ -406,9 +406,41 @@ describe("prevention shield pacing", () => {
       samples.push(sampleStore(container, at));
       act(() => { vi.advanceTimersByTime(10); });
     }
-    expectEachReadable(samples);
-    expect(readableRuns(samples).map(({ cue }) => cue.amount)).toEqual(order);
+    // A 187.5 ms turn can occupy only 18 of the 10 ms samples.
+    expectEachReadable(samples, 180);
+    const runs = readableRuns(samples);
+    expect(runs.map(({ cue }) => cue.amount)).toEqual(order);
+    for (const { cue } of runs.filter(({ cue }) => cue.amount >= 2 && cue.amount <= 4)) {
+      expect(cue.lastsMs).toBe(187.5 / PREVENTION_SHIELD_FADE);
+    }
     expect(Math.max(...samples.map(({ readable }) => readable.length))).toBe(sideBySide ? 2 : 1);
+    expect(samples.at(-1)!.cues).toEqual([]);
+  });
+
+  it("shows five quick hits in order on the smallest card without a long wait for the fifth", () => {
+    const { container } = render(<PreventionShieldLayer />);
+    const apart = 40;
+    const fifthHit = 4 * apart;
+    const origin = performance.now();
+    const samples: Sample[] = [];
+    for (let at = 0; at <= 2500; at += 10) {
+      if (at <= fifthHit && at % apart === 0) {
+        const amount = at / apart + 1;
+        act(() => usePreventionCues.getState().show({
+          target: { Object: 60 }, hit: amount, holdMs: HOLD_MS, at: { x: 200, y: 200 }, underBar: false,
+          amount, froms: [], size: 40, sideBySide: false, speed: 1,
+        }));
+      }
+      act(() => { vi.advanceTimersByTime(0); });
+      samples.push(sampleStore(container, at));
+      act(() => { vi.advanceTimersByTime(10); });
+    }
+    const runs = readableRuns(samples);
+    expect(runs.map(({ cue }) => cue.amount)).toEqual([1, 2, 3, 4, 5]);
+    expect(samples.every(({ readable }) => readable.length <= 1)).toBe(true);
+    expectEachReadable(samples, PREVENTION_MIN_TURN_MS);
+    const fifthWait = runs[4]!.cue.stampsAt - origin - fifthHit;
+    expect(fifthWait).toBeLessThanOrEqual(750);
     expect(samples.at(-1)!.cues).toEqual([]);
   });
 
@@ -433,7 +465,8 @@ describe("prevention shield pacing", () => {
       for (const { amount } of readable) shown.set(amount, (shown.get(amount) ?? 0) + 10);
     }
     expect([...shown.keys()].sort()).toEqual([1, 2, 3, 4, 5]);
-    for (const time of shown.values()) expect(time).toBeGreaterThanOrEqual(PREVENTION_READ_MS);
+    // Four amounts wait as the third hit lands, so each may take a shorter turn.
+    for (const time of shown.values()) expect(time).toBeGreaterThanOrEqual(PREVENTION_MIN_TURN_MS);
     expect(samples.at(-1)!.cues).toEqual([]);
   });
 
