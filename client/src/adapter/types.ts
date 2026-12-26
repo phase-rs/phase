@@ -5154,8 +5154,8 @@ export interface FinalBlow {
   controller: PlayerId;
   /** `LifeLoss` and `Poison` are not sent yet. */
   cause: "Damage" | "LifeLoss" | "Poison" | "CommanderDamage";
-  /** What it did at that moment, not the total; for damage the damage dealt, whatever life
-   *  that cost. */
+  /** What it did since the last check for a loss, not its total; for damage the damage
+   *  dealt, whatever life that cost. */
   amount: number;
   /** Who took it. Absent when several teammates did. */
   taken_by?: PlayerId;
