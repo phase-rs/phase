@@ -9,6 +9,7 @@
 //! Everything else is [`SlotReading::Unread`], and the caller keeps its general
 //! heuristic.
 
+use engine::game::ability_utils::flatten_targets_in_chain;
 use engine::game::filter::{matches_target_filter, FilterContext};
 use engine::game::players;
 use engine::types::ability::{
@@ -190,6 +191,12 @@ impl<'a> SlotChain<'a> {
                 })
                 .unwrap_or_else(|| net_effect(&legs)),
             TargetRef::Player(player) => match net_effect(&legs) {
+                SlotReading::Hurts
+                    if is_player_graveyard_exile(&self.nodes[self.declaring_node()].effect)
+                        && opponent_wants_card_in_graveyard(ctx, *player) =>
+                {
+                    SlotReading::Helps
+                }
                 SlotReading::Hurts if self.exile_costs_nothing(ctx, *player) => SlotReading::NoOp,
                 reading => reading,
             },
@@ -434,6 +441,39 @@ pub(super) fn is_player_graveyard_exile(effect: &Effect) -> bool {
             ..
         }
     )
+}
+
+/// Whether an opponent's spell or ability on the stack targets a card in the graveyard of
+/// `player`, who is on the AI's team, to do anything but exile it (Reanimate). CR 608.2b:
+/// once the card is exiled, that target is illegal.
+pub(super) fn opponent_wants_card_in_graveyard(ctx: &PolicyContext<'_>, player: PlayerId) -> bool {
+    !players::is_opponent(ctx.state, ctx.ai_player, player)
+        && ctx
+            .state
+            .stack
+            .iter()
+            .filter(|entry| players::is_opponent(ctx.state, ctx.ai_player, entry.controller))
+            .filter_map(|entry| entry.ability())
+            .any(|ability| {
+                !exiles_from_graveyard(ability)
+                    && flatten_targets_in_chain(ability).iter().any(|target| {
+                        matches!(target, TargetRef::Object(card)
+                            if ctx.state.graveyard_of(player).contains(card))
+                    })
+            })
+}
+
+fn exiles_from_graveyard(ability: &ResolvedAbility) -> bool {
+    matches!(
+        ability.effect,
+        Effect::ChangeZone {
+            origin: None | Some(Zone::Graveyard),
+            destination: Zone::Exile,
+            ..
+        }
+    ) || ability
+        .child_links()
+        .any(|(_, child)| exiles_from_graveyard(child))
 }
 
 /// What an instruction does to the player it acts on. Showing a hand and losing a

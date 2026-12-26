@@ -58,7 +58,8 @@ use super::effect_classify::{
     targets_creatures, EffectPolarity, PLAYER_IMPACT_PREFERENCE_BAND,
 };
 use super::effect_legs::{
-    is_player_graveyard_exile, slot_reading, slot_targets, untaps_one, SlotReading, StealRider,
+    is_player_graveyard_exile, opponent_wants_card_in_graveyard, slot_reading, slot_targets,
+    untaps_one, SlotReading, StealRider,
 };
 use super::registry::{
     DecisionKind, PolicyId, PolicyReason, PolicySweep, PolicyVerdict, TacticalPolicy, CRITICAL_MAX,
@@ -217,8 +218,8 @@ fn reject_reason(ctx: &PolicyContext<'_>) -> Option<PolicyReason> {
 }
 
 /// An activation that only exiles a player's graveyard (Tormod's Crypt), when no opponent
-/// has one. A pending stack item can make exiling our own graveyard useful, and
-/// sacrificing `source_id` can itself trigger a payoff (Nihil Spellbomb).
+/// has one and none is after a card in a graveyard on the AI's team. Sacrificing
+/// `source_id` can itself trigger a payoff (Nihil Spellbomb).
 fn graveyard_exile_finds_nothing(ctx: &PolicyContext<'_>, source_id: ObjectId) -> bool {
     let effects = ctx.effects();
     !effects.is_empty()
@@ -226,7 +227,11 @@ fn graveyard_exile_finds_nothing(ctx: &PolicyContext<'_>, source_id: ObjectId) -
         && players::opponents(ctx.state, ctx.ai_player)
             .into_iter()
             .all(|opponent| ctx.state.graveyard_of(opponent).is_empty())
-        && (ctx.state.stack.is_empty() || ctx.state.graveyard_of(ctx.ai_player).is_empty())
+        && !ctx
+            .state
+            .players
+            .iter()
+            .any(|player| opponent_wants_card_in_graveyard(ctx, player.id))
         && !sacrifice_fires_extra_trigger(ctx.state, ctx.ai_player, &[source_id], &[])
 }
 
