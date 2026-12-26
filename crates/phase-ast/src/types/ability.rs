@@ -16508,12 +16508,18 @@ pub enum QuantityRef {
     /// the tally). Used by vote-tally effects ("for each X vote, do Y") whose
     /// per-choice count is bound to this ref during vote-block parsing.
     VoteCount { choice_index: u32 },
-    /// CR 706.4 + CR 706.6 + CR 608.2c: Number of individual results of the
-    /// most recent completed die roll instruction in this resolution that match
-    /// `filter` ("for each even result", "if you rolled 6 exactly seven
-    /// times"). Reads `state.die_results_this_resolution`: post-modifier
+    /// CR 706.4 + CR 706.6 + CR 608.2c: A count over the individual results of
+    /// the most recent completed die roll instruction in this resolution that
+    /// match `filter` (`None`: every result), tallied per `tally` ("for each
+    /// even result", "if you rolled 6 exactly seven times", "for each different
+    /// result"). Reads `state.die_results_this_resolution`: post-modifier
     /// results (CR 706.2) of the dice that were not ignored (CR 706.6).
-    DieResultCount { filter: DieResultFilter },
+    DieResultCount {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        filter: Option<DieResultFilter>,
+        #[serde(default, skip_serializing_if = "is_default_die_result_tally")]
+        tally: DieResultTally,
+    },
     /// CR 705.2 + CR 608.2c: Number of flips of the most recent coin-flip
     /// instruction in this resolution that match `filter` ("for each flip you
     /// win", "if you won five flips this way" — Yusri, Fortune's Flame).
@@ -46724,6 +46730,21 @@ impl DieResultFilter {
     }
 }
 
+/// CR 706.4: how a [`QuantityRef::DieResultCount`] counts equal results.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DieResultTally {
+    /// Each die's result counts, equal or not ("for each even result").
+    #[default]
+    EveryResult,
+    /// Equal results count once ("for each different result", Circuits Act:
+    /// 1, 4 and 4 are two different results).
+    DifferentResults,
+}
+
+fn is_default_die_result_tally(value: &DieResultTally) -> bool {
+    matches!(value, DieResultTally::EveryResult)
+}
+
 /// CR 603.2c: How a damage trigger groups recipient occurrences.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DamageReceivedGrouping {
@@ -55857,6 +55878,37 @@ mod tests {
         assert!(even.matches(0) && even.matches(2) && even.matches(6));
         assert!(!even.matches(1) && !even.matches(7));
         assert!(odd.matches(1) && odd.matches(7) && !odd.matches(0));
+    }
+
+    /// A `DieResultCount` stored before the `tally` field existed loads as an
+    /// every-result count and serializes to the same bytes; a count of
+    /// different results writes no `filter` key and survives a round-trip.
+    #[test]
+    fn die_result_count_loads_and_rewrites_payloads_without_a_tally() {
+        let stored = r#"{"type":"DieResultCount","filter":{"Parity":"Even"}}"#;
+        let loaded: QuantityRef = serde_json::from_str(stored).unwrap();
+        assert_eq!(
+            loaded,
+            QuantityRef::DieResultCount {
+                filter: Some(DieResultFilter::Parity(Parity::Even)),
+                tally: DieResultTally::EveryResult,
+            }
+        );
+        assert_eq!(serde_json::to_string(&loaded).unwrap(), stored);
+
+        let different = QuantityRef::DieResultCount {
+            filter: None,
+            tally: DieResultTally::DifferentResults,
+        };
+        let json = serde_json::to_string(&different).unwrap();
+        assert_eq!(
+            json,
+            r#"{"type":"DieResultCount","tally":"DifferentResults"}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<QuantityRef>(&json).unwrap(),
+            different
+        );
     }
 
     #[test]

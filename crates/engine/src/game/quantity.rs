@@ -31,14 +31,14 @@ use crate::types::ability::{
     filter_recipient_read, quantity_ref_object_scope_read, AbilityCondition, AbilityCost,
     AbilityDefinition, AggregateFunction, BasicLandType, CardTypeSetSource, CastManaObjectScope,
     CastManaSpentMetric, CastPermissionConstraint, CastingPermission, CombatHistoryScope,
-    ContinuousModification, ControllerRef, CountScope, CrewRelation, DamageChannel, Duration,
-    Effect, FilterProp, ModalSelectionCondition, ModalSelectionConstraint, NameStickerSet,
-    ObjectProperty, ObjectScope, ObjectScopeRead, ParsedCondition, PlayerFilter, PlayerScope,
-    PossessionAxis, QuantityExpr, QuantityRef, RecipientRead, RepeatContinuation, ResolvedAbility,
-    RoundingMode, SpellCastingOption, StaticCondition, StaticDefinition, SubtypeExclusion,
-    TargetDamageSourceBinding, TargetFilter, TargetRef, ThisWayCause, TrackedAnaphorSource,
-    TriggerCondition, TriggerDefinition, TurnJournalKind, TurnWindow, TypeFilter, TypedFilter,
-    ZoneRef,
+    ContinuousModification, ControllerRef, CountScope, CrewRelation, DamageChannel, DieResultTally,
+    Duration, Effect, FilterProp, ModalSelectionCondition, ModalSelectionConstraint,
+    NameStickerSet, ObjectProperty, ObjectScope, ObjectScopeRead, ParsedCondition, PlayerFilter,
+    PlayerScope, PossessionAxis, QuantityExpr, QuantityRef, RecipientRead, RepeatContinuation,
+    ResolvedAbility, RoundingMode, SpellCastingOption, StaticCondition, StaticDefinition,
+    SubtypeExclusion, TargetDamageSourceBinding, TargetFilter, TargetRef, ThisWayCause,
+    TrackedAnaphorSource, TriggerCondition, TriggerDefinition, TurnJournalKind, TurnWindow,
+    TypeFilter, TypedFilter, ZoneRef,
 };
 use crate::types::card_type::{noncreature_subtype_set, CoreType, SubtypeSet};
 use crate::types::counter::{positive_counter_types, CounterType};
@@ -7327,14 +7327,19 @@ fn resolve_ref_exact(
         // most recent completed roll instruction in this resolution that pass
         // `filter` — "for each even result", "if you rolled 6 exactly seven
         // times". The ledger holds post-modifier results (CR 706.2) of the
-        // surviving dice only.
-        QuantityRef::DieResultCount { filter } => usize_to_i32_saturating(
-            state
+        // surviving dice only. `tally` says whether equal results count
+        // separately or once ("for each different result").
+        QuantityRef::DieResultCount { filter, tally } => {
+            let matching = state
                 .die_results_this_resolution
                 .iter()
-                .filter(|&&result| filter.matches(result))
-                .count(),
-        ),
+                .copied()
+                .filter(|&result| filter.as_ref().is_none_or(|filter| filter.matches(result)));
+            usize_to_i32_saturating(match tally {
+                DieResultTally::EveryResult => matching.count(),
+                DieResultTally::DifferentResults => matching.collect::<HashSet<u8>>().len(),
+            })
+        }
         // CR 705.2 + CR 608.2c: count the kept flips of this resolution's most
         // recent coin-flip instruction that match `filter`.
         QuantityRef::CoinFlipCount { filter } => usize_to_i32_saturating(
@@ -30177,6 +30182,32 @@ mod tests {
             resolve_quantity(&state, &choice1, PlayerId(0), ObjectId(0)),
             0
         );
+    }
+
+    /// CR 706.4 + CR 706.2: `DieResultCount` applies its filter and its tally
+    /// independently. The ledger holds post-modifier results, so 0 and 7 are
+    /// results of a six-sided die too.
+    #[test]
+    fn die_result_count_composes_filter_and_tally() {
+        use crate::types::ability::{DieResultFilter, Parity};
+        let mut state = GameState::new_two_player(42);
+        state.die_results_this_resolution = vec![0, 7, 7, 2, 2];
+        let even = Some(DieResultFilter::Parity(Parity::Even));
+        for (filter, tally, expected) in [
+            (None, DieResultTally::EveryResult, 5),
+            (None, DieResultTally::DifferentResults, 3),
+            (even.clone(), DieResultTally::EveryResult, 3),
+            (even, DieResultTally::DifferentResults, 2),
+        ] {
+            let expr = QuantityExpr::Ref {
+                qty: QuantityRef::DieResultCount { filter, tally },
+            };
+            assert_eq!(
+                resolve_quantity(&state, &expr, PlayerId(0), ObjectId(0)),
+                expected,
+                "{expr:?}"
+            );
+        }
     }
 
     /// CR 506.2 + CR 508.6 + CR 603.4 (issue #2924, Bug A): Suppressor Skyguard's

@@ -34492,6 +34492,7 @@ mod tests {
     const LUCK_BOBBLEHEAD: &str = "{T}: Add one mana of any color.\n{1}, {T}: Roll X six-sided dice, where X is the number of Bobbleheads you control. Create a tapped Treasure token for each even result. If you rolled 6 exactly seven times, you win the game.";
     const CLOWN_CAR: &str = "When this Vehicle enters, roll X six-sided dice. For each odd result, create a 1/1 white Clown Robot artifact creature token. For each even result, put a +1/+1 counter on this Vehicle.\nCrew 2";
     const ATTEMPTED_MURDER: &str = "Choose target creature. Roll X six-sided dice. For each even result, put two -1/-1 counters on that creature. For each odd result, create a 1/2 blue Bird creature token with flying named Storm Crow.";
+    const CIRCUITS_ACT: &str = "Roll three six-sided dice. For each different result, create a 1/1 white Clown Robot artifact creature token.";
 
     fn parse_card(
         text: &str,
@@ -34536,7 +34537,10 @@ mod tests {
         filter: crate::types::ability::DieResultFilter,
     ) -> crate::types::ability::QuantityExpr {
         crate::types::ability::QuantityExpr::Ref {
-            qty: crate::types::ability::QuantityRef::DieResultCount { filter },
+            qty: crate::types::ability::QuantityRef::DieResultCount {
+                filter: Some(filter),
+                tally: crate::types::ability::DieResultTally::EveryResult,
+            },
         }
     }
 
@@ -34680,6 +34684,44 @@ mod tests {
             other => panic!("expected Storm Crow Token, got {other:?}"),
         }
         assert_eq!(crows.repeat_for, None);
+    }
+
+    /// SHAPE. CR 706.4 + CR 701.7a: Circuits Act rolls three six-sided dice and
+    /// creates its Clown Robots in one creation, one per different result: no
+    /// per-result loop.
+    #[test]
+    fn circuits_act_parses_one_token_batch_per_different_result() {
+        use crate::types::ability::{DieResultTally, QuantityExpr, QuantityRef};
+        let parsed = parse_card(CIRCUITS_ACT, "Circuits Act", &["Sorcery"], &[]);
+        assert_fully_parsed_without_swallows(&parsed);
+        let roll = &parsed.abilities[0];
+        assert_eq!(
+            *roll.effect,
+            Effect::RollDie {
+                count: QuantityExpr::Fixed { value: 3 },
+                sides: 6,
+                results: vec![],
+                modifier: None,
+            }
+        );
+        let robots = roll.sub_ability.as_deref().expect("robot clause");
+        match &*robots.effect {
+            Effect::Token { name, count, .. } => {
+                assert_eq!(name, "Clown Robot");
+                assert_eq!(
+                    *count,
+                    QuantityExpr::Ref {
+                        qty: QuantityRef::DieResultCount {
+                            filter: None,
+                            tally: DieResultTally::DifferentResults,
+                        },
+                    }
+                );
+            }
+            other => panic!("expected Clown Robot Token, got {other:?}"),
+        }
+        assert_eq!(robots.repeat_for, None);
+        assert!(robots.sub_ability.is_none());
     }
 
     /// CR 706.2: open-ended upper bound "N+" parses to (min=N, max=u8::MAX) so

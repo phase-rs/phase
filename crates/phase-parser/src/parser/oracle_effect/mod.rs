@@ -64413,9 +64413,9 @@ fn counts_a_finished_flip_run(clauses: &[ClauseIr]) -> bool {
         .unwrap_or(false)
 }
 
-/// CR 706.4 + CR 705.2 + CR 701.7a + CR 122.6 + CR 614.1a: "For each even/odd
-/// result, <create a token | put N counters on X>" and "for each flip you
-/// win/lose, <draw a card | ~ deals N damage to you>" are ONE instruction for
+/// CR 706.4 + CR 705.2 + CR 701.7a + CR 122.6 + CR 614.1a: "For each
+/// even/odd/different result, <create a token | put N counters on X>" and "for
+/// each flip you win/lose, <draw a card | ~ deals N damage to you>" are ONE instruction for
 /// (N × matching results), so a replacement that modifies the whole batch
 /// (Vorinclex's halving, Mystic Reflection's "the next time one or more
 /// creatures enter") applies once. Tokens, counters and damage are one event.
@@ -64434,8 +64434,10 @@ fn try_fold_roll_result_repeat_into_count(effect: &mut Effect, qty: &QuantityExp
     if !matches!(
         qty,
         QuantityExpr::Ref {
-            qty: QuantityRef::DieResultCount { filter: _ }
-                | QuantityRef::CoinFlipCount { filter: _ }
+            qty: QuantityRef::DieResultCount {
+                filter: _,
+                tally: _
+            } | QuantityRef::CoinFlipCount { filter: _ }
         }
     ) {
         return false;
@@ -71993,7 +71995,8 @@ mod iteration_destination_rebinding_tests {
     fn die_results(parity: crate::types::ability::Parity) -> QuantityExpr {
         QuantityExpr::Ref {
             qty: QuantityRef::DieResultCount {
-                filter: crate::types::ability::DieResultFilter::Parity(parity),
+                filter: Some(crate::types::ability::DieResultFilter::Parity(parity)),
+                tally: crate::types::ability::DieResultTally::EveryResult,
             },
         }
     }
