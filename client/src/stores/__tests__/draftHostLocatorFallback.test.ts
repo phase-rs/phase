@@ -33,7 +33,7 @@ const harness = vi.hoisted(() => ({
 }));
 
 vi.mock("@wasm/draft", async () => {
-  const { draftProcedureFixture } = await import("../../adapter/__tests__/draftProcedureFixture");
+  const { draftLobbyMetadataFixture, draftProcedureFixture } = await import("../../adapter/__tests__/draftProcedureFixture");
   return {
     default: vi.fn(async () => {}),
     draft_procedure: vi.fn(() => draftProcedureFixture({
@@ -41,6 +41,7 @@ vi.mock("@wasm/draft", async () => {
       allowed_pod_sizes: [2, 3, 4, 5, 6, 7, 8], packs_per_player: 3, cards_per_pick: 1,
       distribution: "PickAndPass", min_deck_size: 40, match_config: { match_type: "Bo1" },
     } as never)),
+    draft_lobby_metadata: vi.fn(() => draftLobbyMetadataFixture()),
   };
 });
 

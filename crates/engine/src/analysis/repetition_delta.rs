@@ -6892,6 +6892,7 @@ impl AdvanceOperands for GameEvent {
                 record.operands(f);
             }
             Self::LifeChanged {
+                position: _,
                 player_id,
                 amount,
                 new_total,
@@ -15859,6 +15860,7 @@ mod tests {
         };
         let life = |total| {
             vec![GameEvent::LifeChanged {
+                position: Default::default(),
                 player_id: PlayerId(1),
                 amount: -1,
                 new_total: LifeTotalReading(Some(ReportedLife {
