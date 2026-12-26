@@ -92,6 +92,8 @@ export function attachReadings(
         break;
       case "TokenCreated":
       case "ControllerChanged":
+      case "CounterAdded":
+      case "CounterRemoved":
       case "CreatureDestroyed":
       case "PermanentSacrificed":
       case "Melded":

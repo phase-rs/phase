@@ -744,6 +744,14 @@ describe("AttachLayer", () => {
     expect(copy().style.transform).toContain("rotate(0deg)");
   });
 
+  it("leaves the number to its ordinary step when a counter arrives with the attachment", () => {
+    const after = enchanted();
+    const counter: GameEvent = { type: "CounterAdded", data: { object_id: BEARS, counter_type: "P1P1", count: 1 } };
+    const events = [attached(BEARS), reading(BEARS, 2, 3)];
+    expect(attachReadings(events, after)).not.toBeNull();
+    expect(attachReadings([...events, counter], after)).toBeNull();
+  });
+
   it("leaves re-equipping a card with an Aura and both host readings to the board", async () => {
     const production = card(SECOND, PRODUCTION, on(CARD));
     const reequipped = (host: ObjectId) =>
