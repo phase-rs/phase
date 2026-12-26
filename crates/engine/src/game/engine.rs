@@ -4123,56 +4123,50 @@ fn settle_owed_boundary_after_departure(
     }
 }
 
-/// CR 704.3: the terminal half of [`reconcile_terminal_result`] — the player-loss SBA safety net
-/// and the game-over check, without the loop-shortcut evaluation.
-fn reconcile_terminal_sba(state: &mut GameState, result: &mut ActionResult) {
-    // Safety net (fixes #962): If a player-loss SBA would eliminate a player,
-    // run SBAs now. CR 704.3 normally checks SBAs when a player would receive
-    // priority, but skipping them here can leave the engine waiting on a dead
-    // player for a non-priority choice.
-    //
-    // The predicate lives in `sba` so it shares the same CR 101.2 "can't lose"
-    // exception as the real player-loss SBA checks, and stays narrower than the
-    // full SBA loop to avoid unrelated mid-resolution SBA prompts.
-    //
-    // CR 704.3 + CR 104.3b: not while the game is inside a process no player
-    // receives priority during: a cast or activation (CR 601.2h; CR 602.2b), a
-    // special action (CR 116.2), a mana ability (CR 605.3b) or a triggered
-    // mana ability (CR 605.4a). Paying life down to 0 is a legal payment
-    // (CR 119.4), so the 0-life check waits until that process ends and a
-    // player would next receive priority. Until then that player is still in
-    // the game, so waiting on their choices is not the #962 softlock.
-    // CR 117.2e + CR 121.4: one further exclusion is
-    // a parked unless payment of draws: a draw from an empty library loses at the
-    // next priority, after the payment's later replacement prompts.
-    // CR 121.4 + CR 614.11 + CR 704.3: a turn-based draw-step draw from an
-    // empty library can still be replaced, and a replaced draw never happens
-    // (CR 614.6). An empty-library loss
-    // is checked only when a player would receive priority, after the draw
-    // step's draws and their replacement choices have settled. This includes
-    // draw-step statics such as Teferi's emblem, whose replacement choices may
-    // still let the drawing player avoid the loss (e.g. Abundance).
-    // CR 510.2 + CR 704.3: a parked combat damage batch is not a point where a
-    // player would receive priority; its state-based actions are checked once it
-    // completes.
-    // CR 117.2e + CR 704.4: during a live spell or ability's choice, preserve
-    // the #962 emergency only if a chooser will depart. The loss of another
-    // player must wait until the resolution finishes and priority can return.
-    // Sandbox and priority waits do not have this restriction.
-    // CR 514.1 + CR 514.2 + CR 514.3a + CR 104.4a: a cleanup discard and the expiry of
-    // "until end of turn" effects come before the state-based actions of the
-    // cleanup step, so while one is being chosen or delivered no player's loss is
-    // applied, the chooser's included: removing the chooser here could end the game
-    // before an Angel's Grace-style effect expires and turn a draw into a win.
-    // `settle_cleanup` checks losses once the discard is done. Conceding is its own
-    // path and is unaffected.
-    let choosing_players = if turns::cleanup_discard_in_progress(state) {
-        Some(Vec::new())
-    } else {
-        (state.resolving_stack_entry.is_some()
-            && !matches!(state.waiting_for, WaitingFor::Priority { .. }))
-        .then(|| state.waiting_for.acting_players())
-    };
+/// CR 704.3 + CR 104.3b: whether a player's due loss waits because the game is
+/// inside a process during which no player receives priority. A player at 0 or
+/// less life (or who drew from an empty library, CR 121.4) loses "the next time
+/// a player would receive priority", so until the process ends that player is
+/// still in the game and makes every choice it asks of them.
+///
+/// The resolution of a spell or ability is such a process (CR 117.2e, CR 704.4):
+/// a player brought to 0 life by one repetition of Torment of Hailfire chooses
+/// again in the next (ruling, 2017-07-14: "State-based actions aren't checked in
+/// between repetitions of this process."). [`loss_waits_outside_resolution_choice`]
+/// names the others.
+fn player_loss_waits_for_priority(state: &GameState) -> bool {
+    resolution_waits_on_a_choice(state) || loss_waits_outside_resolution_choice(state)
+}
+
+/// CR 608.2d + CR 117.2e: a live spell or ability is paused on a player's choice.
+/// A carrier inside a `Priority` window is not paused.
+fn resolution_waits_on_a_choice(state: &GameState) -> bool {
+    state.resolving_stack_entry.is_some()
+        && !matches!(state.waiting_for, WaitingFor::Priority { .. })
+}
+
+/// CR 704.3: the processes other than a resolution's own choice during which a
+/// due loss waits:
+/// - a cast or activation (CR 601.2h; CR 602.2b), a special action (CR 116.2), a
+///   mana ability (CR 605.3b) or a triggered mana ability (CR 605.4a). Paying
+///   life down to 0 is a legal payment (CR 119.4);
+/// - a parked unless payment of draws (CR 121.4): the payment's later
+///   replacement prompts come first;
+/// - a parked combat damage batch (CR 510.2): its state-based actions are
+///   checked once it completes;
+/// - the draw step's turn-based draws (CR 121.4 + CR 614.11): a draw from an
+///   empty library can still be replaced, and a replaced draw never happens
+///   (CR 614.6). This includes draw-step statics such as Teferi's emblem, whose
+///   replacement choices may still let the drawing player avoid the loss (e.g.
+///   Abundance);
+/// - a cleanup discard (CR 514.1 + CR 514.2 + CR 514.3a + CR 104.4a): it and the
+///   expiry of "until end of turn" effects come before the cleanup step's
+///   state-based actions. Removing the chooser earlier could end the game before
+///   an Angel's Grace-style effect expires and turn a draw into a win.
+///   `settle_cleanup` checks losses once the discard is done.
+///
+/// Conceding is its own path and is unaffected.
+fn loss_waits_outside_resolution_choice(state: &GameState) -> bool {
     let draw_step_draw_pending = state.phase == crate::types::phase::Phase::Draw
         && (state.active_draw_sequence().is_some()
             || !state.pending_team_draw_step.is_empty()
@@ -4183,17 +4177,37 @@ fn reconcile_terminal_sba(state: &mut GameState, result: &mut ActionResult) {
                     crate::types::proposed_event::ProposedEvent::Draw { .. }
                 )
             }));
-    if sba::has_pending_player_loss_sba(state, choosing_players.as_deref())
-        && !state.withholds_priority()
-        && !engine_payment_choices::draw_payment_is_parked(state)
-        && !state.combat_damage_batch_parked()
-        && !draw_step_draw_pending
-    {
-        // CR 117.2e: the loss may cancel the current pause of a resolution
-        // that is still under way (its chooser left). This net applies the
-        // loss at the prompt (#962) rather than at the next priority
-        // (CR 104.3b); the resolution is then finished before any player
-        // receives priority. The departure collected its own triggers and claimed
+    turns::cleanup_discard_in_progress(state)
+        || state.withholds_priority()
+        || engine_payment_choices::draw_payment_is_parked(state)
+        || state.combat_damage_batch_parked()
+        || draw_step_draw_pending
+}
+
+/// CR 704.4: whether a resolution waits on a choice by a player whose loss is
+/// due. The engine removed that player at once until replay format
+/// `RESOLUTION_LOSS_TIMING_FORMAT_VERSION`; now they choose and lose afterwards.
+pub(super) fn resolution_waits_on_a_losing_chooser(state: &GameState) -> bool {
+    resolution_waits_on_a_choice(state)
+        && !loss_waits_outside_resolution_choice(state)
+        && sba::has_pending_player_loss_sba(state, Some(&state.waiting_for.acting_players()))
+}
+
+/// CR 704.3: the terminal half of [`reconcile_terminal_result`] — the player-loss SBA safety net
+/// and the game-over check, without the loop-shortcut evaluation.
+fn reconcile_terminal_sba(state: &mut GameState, result: &mut ActionResult) {
+    // Safety net (fixes #962): outside the processes named by
+    // `player_loss_waits_for_priority`, a player whose loss is due is removed
+    // now, so the game never waits on them for a turn-based or otherwise
+    // unowned choice.
+    //
+    // The predicate lives in `sba` so it shares the same CR 101.2 "can't lose"
+    // exception as the real player-loss SBA checks, and stays narrower than the
+    // full SBA loop to avoid unrelated SBA prompts.
+    if sba::has_pending_player_loss_sba(state, None) && !player_loss_waits_for_priority(state) {
+        // CR 117.2e: the loss may cancel parked work that is still under way;
+        // that work is then finished before any player receives priority. The
+        // departure collected its own triggers and claimed
         // its events (CR 603.10a, CR 603.2c), so the settlement's scan from
         // `departure_start` takes only what happened after it.
         let departure_start = result.events.len();
@@ -29839,10 +29853,11 @@ mod resolving_carrier_settle_tests {
     use crate::types::player::PlayerId;
     use crate::types::zones::Zone;
 
-    // CR 810.8a: the P1 chooser departs when P0 cannot draw, but an
-    // opposing P2 chooser can still complete their printed replacement.
+    // CR 704.3 + CR 704.4 + CR 810.8a: P0's failed draw costs the team the game, but
+    // only once Vision Skeins has resolved. Until then P0's teammate P1, or an
+    // opposing P2, completes their printed replacement.
     #[test]
-    fn team_chooser_departure_follows_effective_loss_membership() {
+    fn a_replacement_chooser_answers_before_a_team_loss() {
         use crate::game::scenario::{GameScenario, P0, P1};
         use crate::game::scenario_db::GameScenarioDbExt;
         use crate::types::format::FormatConfig;
@@ -29938,20 +29953,22 @@ mod resolving_carrier_settle_tests {
                     break;
                 }
             }
-            if chooser == p2 {
-                assert!(losses.is_empty(), "loss waits on the opposing chooser");
-                assert!(state.players.iter().all(|seat| !seat.is_eliminated));
-                assert!(
-                    matches!(state.waiting_for, WaitingFor::ReplacementChoice { player, .. } if player == p2)
-                );
-                let answer = super::apply(state, p2, GameAction::ChooseReplacement { index: 0 })
-                    .expect("answer the opposing player's printed Dredge");
-                assert!(state.players[2].hand.contains(&imp));
-                losses.extend(answer.events.iter().filter_map(|event| match event {
-                    GameEvent::PlayerLost { player_id, .. } => Some(*player_id),
-                    _ => None,
-                }));
-            }
+            assert!(losses.is_empty(), "loss waits on the chooser");
+            assert!(state.players.iter().all(|seat| !seat.is_eliminated));
+            assert!(
+                matches!(state.waiting_for, WaitingFor::ReplacementChoice { player, .. } if player == chooser)
+            );
+            let answer = super::apply(state, chooser, GameAction::ChooseReplacement { index: 0 })
+                .expect("answer the printed Dredge");
+            // P1's hand leaves the game with P1 (CR 800.4a), so read the move itself.
+            assert!(answer.events.iter().any(|event| matches!(
+                event,
+                GameEvent::ZoneChanged { object_id, to: Zone::Hand, .. } if *object_id == imp
+            )));
+            losses.extend(answer.events.iter().filter_map(|event| match event {
+                GameEvent::PlayerLost { player_id, .. } => Some(*player_id),
+                _ => None,
+            }));
             assert_eq!(losses, [P0, P1]);
             assert!(state.players[0].is_eliminated && state.players[1].is_eliminated);
             assert!(!state.players[2].is_eliminated && !state.players[3].is_eliminated);

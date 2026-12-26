@@ -432,6 +432,7 @@ mod top_of_library_mixed_permission;
 mod top_of_library_object_form_permission;
 mod top_of_library_permission_announcement;
 mod torch_the_tower_die_exile;
+mod torment_of_hailfire_loss_timing;
 mod touch_receipt;
 mod toy_boat_say_quickly;
 mod tracked_set_anaphor_quantity_binds;

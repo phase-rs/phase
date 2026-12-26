@@ -1950,55 +1950,68 @@ fn triggered_stack_entries(runner: &GameRunner) -> Vec<(PlayerId, ObjectId)> {
 const GRAVEYARD_ARCHIVIST: &str =
     "Whenever a card is put into your graveyard from anywhere, you gain 1 life.";
 
-/// CR 704.5a + CR 800.4a + CR 608.2m + CR 608.2n: the payer the resolution
-/// waits on is at 0 life when they answer, so the action boundary's
-/// state-based net eliminates them; their pending choice is canonically
-/// declined and the instructions resume against the remaining opponent and
-/// finish. The spell's final part then runs inside that same action, and its
-/// own graveyard move triggers Graveyard Archivist before the action returns.
+/// CR 704.3 + CR 704.4 + CR 608.2n: the payer the resolution waits on is at 0 or
+/// less life. They are in the game until a player would receive priority, so they
+/// finish the payment and the instructions follow (each opponent loses 1 life and,
+/// as the cost was paid, gains 3). The spell's final part then runs inside that same
+/// action, and its own graveyard move triggers Graveyard Archivist before the action
+/// returns. Only then is the payer's life total checked (CR 704.5a): one who is back
+/// above 0 stays in the game.
 #[test]
-fn a_payer_lost_to_the_state_based_net_finishes_the_spell_before_the_action_returns() {
-    let mut scenario = GameScenario::new_n_player(3, 42);
-    scenario.at_phase(Phase::PreCombatMain);
-    let spell = scenario
-        .add_spell_to_hand(P0, "Optional Sacrifice", false)
-        .with_mana_cost(ManaCost::generic(0))
-        .with_ability_definition(optional_sacrifice_spell(TargetFilter::Opponent, 1))
-        .id();
-    let archivist = scenario
-        .add_enchantment_from_oracle(P0, "Graveyard Archivist", GRAVEYARD_ARCHIVIST)
-        .id();
-    scenario.add_creature(P1, "Foreign Fodder", 1, 1);
-    let mut runner = scenario.build();
-    let p2 = PlayerId(2);
-    let p2_life = runner.state().players[p2.0 as usize].life;
-    start_optional_sacrifice_spell(&mut runner, spell);
-    runner.state_mut().players[P1.0 as usize].life = 0;
+fn a_payer_without_life_pays_and_loses_only_if_still_at_zero_when_the_spell_is_done() {
+    for (payer_life, payer_loses) in [(0, false), (-5, true)] {
+        let mut scenario = GameScenario::new_n_player(3, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        let spell = scenario
+            .add_spell_to_hand(P0, "Optional Sacrifice", false)
+            .with_mana_cost(ManaCost::generic(0))
+            .with_ability_definition(optional_sacrifice_spell(TargetFilter::Opponent, 1))
+            .id();
+        let archivist = scenario
+            .add_enchantment_from_oracle(P0, "Graveyard Archivist", GRAVEYARD_ARCHIVIST)
+            .id();
+        let fodder = scenario.add_creature(P1, "Foreign Fodder", 1, 1).id();
+        let mut runner = scenario.build();
+        let p2 = PlayerId(2);
+        let p2_life = runner.life(p2);
+        start_optional_sacrifice_spell(&mut runner, spell);
+        runner.state_mut().players[usize::from(P1.0)].life = payer_life;
 
-    apply(
-        runner.state_mut(),
-        P1,
-        GameAction::ChooseResolutionOptionalPaymentBranch {
-            choice: ResolutionOptionalPaymentChoice::Pay { index: 0 },
-        },
-    )
-    .unwrap();
+        apply(
+            runner.state_mut(),
+            P1,
+            GameAction::ChooseResolutionOptionalPaymentBranch {
+                choice: ResolutionOptionalPaymentChoice::Pay { index: 0 },
+            },
+        )
+        .unwrap();
+        assert_eq!(runner.state().waiting_for.acting_player(), Some(P1));
+        assert!(
+            !runner.state().players[usize::from(P1.0)].is_eliminated,
+            "CR 104.3b: no player would receive priority yet"
+        );
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![fodder],
+            })
+            .expect("the payer sacrifices their creature");
 
-    let state = runner.state();
-    // Reach: the net eliminated the payer and the decline resumed against
-    // the remaining opponent.
-    assert!(state.players[P1.0 as usize].is_eliminated);
-    assert_eq!(state.players[p2.0 as usize].life, p2_life - 1);
-    assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+        let state = runner.state();
+        let payer = &state.players[usize::from(P1.0)];
+        assert_eq!(payer.life, payer_life + 2);
+        assert_eq!(payer.is_eliminated, payer_loses);
+        assert_eq!(state.players[usize::from(p2.0)].life, p2_life + 2);
+        assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
 
-    assert_eq!(state.objects[&spell].zone, Zone::Graveyard);
-    assert!(state.resolving_stack_entry.is_none());
-    assert!(state.owed_spell_final_part().is_none());
-    assert_eq!(
-        triggered_stack_entries(&runner),
-        vec![(P0, archivist)],
-        "CR 603.3: the spell's own move triggers before the action returns"
-    );
+        assert_eq!(state.objects[&spell].zone, Zone::Graveyard);
+        assert!(state.resolving_stack_entry.is_none());
+        assert!(state.owed_spell_final_part().is_none());
+        assert_eq!(
+            triggered_stack_entries(&runner),
+            vec![(P0, archivist)],
+            "CR 603.3: the spell's own move triggers before the action returns"
+        );
+    }
 }
 
 /// CR 608.2n + CR 405.5 + CR 117.5 + CR 603.3: a resolution whose paused

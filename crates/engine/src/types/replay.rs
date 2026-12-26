@@ -99,7 +99,15 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// (CR 608.2c), and counts the flips of a finished run for the instructions after it
 /// (Yusri, Fortune's Flame). Earlier formats read another amount; `ReplayPlayer` rejects
 /// such a recording at the answer to that number choice.
-pub const REPLAY_FORMAT_VERSION: u32 = CHOSEN_NUMBER_COUNT_FORMAT_VERSION;
+/// Version 19 keeps a player whose loss is due in the game until the resolving spell or
+/// ability is done (CR 704.3, CR 704.4), so they make the rest of its choices (Torment of
+/// Hailfire). Earlier formats removed a player at 0 or less life as soon as a resolution
+/// asked them for a choice; `ReplayPlayer` rejects such a recording at that choice.
+pub const REPLAY_FORMAT_VERSION: u32 = RESOLUTION_LOSS_TIMING_FORMAT_VERSION;
+
+/// First format version in which a player whose loss is due still makes the choices of the
+/// spell or ability that is resolving.
+pub const RESOLUTION_LOSS_TIMING_FORMAT_VERSION: u32 = 19;
 
 /// First format version in which "that many" after a lone number choice is that number.
 pub const CHOSEN_NUMBER_COUNT_FORMAT_VERSION: u32 = 18;
