@@ -355,6 +355,8 @@ export interface ResolveGuestOptions {
    */
   timeoutMs?: number;
   reservationToken?: string | null;
+  /** Lets the shared lobby channel retire a socket with a reply still outstanding. */
+  onTimeout?: () => void;
   /**
    * Visible name for the joining guest. The broker rejects a blank
    * `display_name` on `JoinGameWithPassword` (it uses the required-label
@@ -496,6 +498,7 @@ export function resolveGuestOver(
               reason: "connection_lost",
               message: `No response from lobby within ${timeoutMs}ms`,
             });
+            opts.onTimeout?.();
           }, timeoutMs)
         : null;
 
@@ -616,6 +619,7 @@ export function lookupJoinTargetOver(
               reason: "connection_lost",
               message: `No response from lobby within ${timeoutMs}ms`,
             });
+            opts.onTimeout?.();
           }, timeoutMs)
         : null;
 

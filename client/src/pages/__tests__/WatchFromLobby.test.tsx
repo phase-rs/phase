@@ -6,7 +6,7 @@ import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { LOBBY_PROTOCOL_VERSION, PROTOCOL_VERSION } from "../../adapter/ws-adapter";
-import type { PersistedGameState } from "../../adapter/types";
+import type { GameState, PersistedGameState } from "../../adapter/types";
 import ownGameState from "../../../e2e/ponderKeepOrder.state.json";
 import { clearGame, loadActiveGame, loadGameStrict, saveActiveGame, saveResumableGameStrict } from "../../services/gamePersistence";
 import { useGameSleeveImage } from "../../services/gameSleeves";
@@ -227,6 +227,52 @@ function renderLobby() {
 
 async function reply(socket: FakeSocket, frame: unknown) {
   await act(async () => { socket.receive(frame); });
+}
+
+function joinTargetInfo() {
+  return {
+    type: "JoinTargetInfo",
+    data: {
+      game_code: CODE,
+      is_p2p: false,
+      format_config: FREEFORM,
+      match_config: { match_type: "Bo1" },
+      player_count: 2,
+      filled_seats: 1,
+    },
+  };
+}
+
+function startSpectatorGame(socket: FakeSocket, state: GameState) {
+  return reply(socket, {
+    type: "GameStarted",
+    data: {
+      state_revision: 64,
+      state,
+      your_player: 255,
+      opponent_name: null,
+      player_names: ["Ada", "Grace"],
+      legal_actions: [],
+      auto_pass_recommended: false,
+      derived: {
+        pass_destination: null,
+        unique_authorized_submitter: state.priority_player,
+        priority_window_identity: 36,
+      },
+      viewer_interaction: {
+        waitingForKind: { code: "choose", terminal: false, simultaneous: null },
+        authorizedSubmitters: [state.priority_player],
+        canSubmit: false,
+        autoPassRecommended: false,
+        opportunities: [],
+        attachmentFans: {},
+        attachmentViews: {},
+        availability: { type: "waiting" },
+      },
+      full_key: { game_code: CODE, generation: 1 },
+      events: [],
+    },
+  });
 }
 
 async function publishWaitingRoom(hasPassword = false) {
@@ -450,37 +496,7 @@ describe("Watching a game from the lobby", () => {
       .priority(1)
       .build({ format_config: FREEFORM });
 
-    await act(async () => {
-      gameSocket.receive({
-        type: "GameStarted",
-        data: {
-          state_revision: 64,
-          state,
-          your_player: 255,
-          opponent_name: null,
-          player_names: ["Ada", "Grace"],
-          legal_actions: [],
-          auto_pass_recommended: false,
-          derived: {
-            pass_destination: null,
-            unique_authorized_submitter: 1,
-            priority_window_identity: 36,
-          },
-          viewer_interaction: {
-            waitingForKind: { code: "choose", terminal: false, simultaneous: null },
-            authorizedSubmitters: [1],
-            canSubmit: false,
-            autoPassRecommended: false,
-            opportunities: [],
-            attachmentFans: {},
-            attachmentViews: {},
-            availability: { type: "waiting" },
-          },
-          full_key: { game_code: CODE, generation: 1 },
-          events: [],
-        },
-      });
-    });
+    await startSpectatorGame(gameSocket, state);
 
     // The real board must draw the permanent and both life totals.
     await waitFor(() => {
@@ -518,6 +534,88 @@ describe("Watching a game from the lobby", () => {
     expect(await loadGameStrict(watchedGameId)).toBeNull();
     expect(loadActiveGame()).toEqual(ownGame);
     expect(await loadGameStrict(ownGame.id)).toEqual(savedState);
+  });
+
+  it("joins and renders the second Watch after the first Watch's late refusal", async () => {
+    const oversizedCode = "X".repeat(65);
+    const refusal = "game_code must be at most 64 bytes";
+    const user = userEvent.setup();
+    renderLobby();
+    const lobby = await publishWaitingRoom();
+
+    await watchByCode(user, `${oversizedCode}@listed.example`);
+    await waitFor(() => expect(lobby.sentFrames()).toContainEqual(expect.objectContaining({
+      type: "LookupJoinTarget",
+      data: expect.objectContaining({ game_code: oversizedCode }),
+    })));
+    await watchByCode(user, CODE);
+    const lookupCodes = () => lobby.sentFrames()
+      .filter((frame) => frame.type === "LookupJoinTarget")
+      .map((frame) => frame.data?.game_code);
+    const codesBeforeRefusal = lookupCodes();
+    await reply(lobby, { type: "Error", data: { message: refusal } });
+    await waitFor(() => expect(lookupCodes()).toEqual([oversizedCode, CODE]));
+    await reply(lobby, joinTargetInfo());
+
+    const game = await socketWhere((socket) => socket.sentTypes().includes("SpectatorJoin"));
+    expect(game.url).toBe(LISTING_URL);
+    expect(game.sentFrames()).toContainEqual({ type: "SpectatorJoin", data: { game_code: CODE } });
+    const forest = gameObjectFactory.land().named("Forest").onBattlefield().ownedBy(0)
+      .params({ card_types: { supertypes: ["Basic"], subtypes: ["Forest"] } });
+    const bears = gameObjectFactory.creature(2, 2).named("Grizzly Bears").onBattlefield().ownedBy(0)
+      .withCost(["Green"], 1).colored("Green")
+      .params({ card_types: { subtypes: ["Bear"] }, entered_battlefield_turn: 3 });
+    await startSpectatorGame(game, gameStateFactory.withPlayers(0, 1).onTurn(3).activePlayer(0).priority(0)
+      .withObjects(
+        forest.withId(101).tapped().build({ entered_battlefield_turn: 1 }),
+        forest.withId(102).tapped().build({ entered_battlefield_turn: 3 }),
+        bears.withId(103).build(),
+      ).build({ format_config: FREEFORM }));
+    await waitFor(() => {
+      for (const [id, name] of [[101, "Forest"], [102, "Forest"], [103, "Grizzly Bears"]] as const) {
+        const card = document.querySelector<HTMLElement>(`[data-testid="player-area-0"] [data-object-id="${id}"]`);
+        expect(card).not.toBeNull();
+        expect(within(card!).getByRole("img", { name })).toBeInTheDocument();
+      }
+    });
+    expect(codesBeforeRefusal).toEqual([oversizedCode]);
+    expect(screen.queryByText(refusal)).not.toBeInTheDocument();
+  });
+
+  it("runs the next lookup on a fresh socket if the first goes unanswered", async () => {
+    renderLobby();
+    const lobby = await publishWaitingRoom();
+    const { lookupJoinTarget } = useMultiplayerStore.getState();
+    const lookupFrame = (code: string) => expect.objectContaining({
+      type: "LookupJoinTarget",
+      data: expect.objectContaining({ game_code: code }),
+    });
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const first = lookupJoinTarget("NOANSR", LISTING_SOURCE);
+      const second = lookupJoinTarget(CODE, LISTING_SOURCE);
+      await act(async () => {});
+      expect(lobby.sentFrames()).toContainEqual(lookupFrame("NOANSR"));
+      expect(lobby.sentFrames()).not.toContainEqual(lookupFrame(CODE));
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      await expect(first).resolves.toEqual({
+        ok: false,
+        reason: "connection_lost",
+        message: "No response from lobby within 10000ms",
+      });
+      const replacement = FakeSocket.instances.find((socket) => socket !== lobby && socket.url === LISTING_URL);
+      expect(lobby.close).toHaveBeenCalledOnce();
+      expect(replacement?.sentTypes()).toContain("SubscribeLobby");
+      expect(replacement?.sentFrames()).toContainEqual(lookupFrame(CODE));
+
+      await reply(lobby, { type: "Error", data: { message: "Late refusal" } });
+      await reply(replacement!, joinTargetInfo());
+      await expect(second).resolves.toMatchObject({ ok: true, info: { game_code: CODE } });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("hands the unlisted draft's first view and socket to the draft route", async () => {
@@ -562,17 +660,7 @@ describe("Watching a game from the lobby", () => {
     const lookup = await publishWaitingRoom();
     await watchByCode(user, CODE);
     await waitFor(() => expect(lookup.sentTypes()).toContain("LookupJoinTarget"));
-    await reply(lookup, {
-      type: "JoinTargetInfo",
-      data: {
-        game_code: CODE,
-        is_p2p: false,
-        format_config: FREEFORM,
-        match_config: { match_type: "Bo1" },
-        player_count: 2,
-        filled_seats: 1,
-      },
-    });
+    await reply(lookup, joinTargetInfo());
     const game = await socketWhere((socket) => socket.sentTypes().includes("SpectatorJoin"));
     expect(await screen.findByText("Waiting for game...")).toBeInTheDocument();
     await reply(game, { type: "Error", data: { message: "Game has not started yet" } });

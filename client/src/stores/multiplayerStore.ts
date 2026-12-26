@@ -626,6 +626,7 @@ interface SourceChannel {
   /** Awaiters of the first open — resolves once the handshake lands, or with
    * `null` if the factory exhausts all retries without ever connecting. */
   firstOpen: Promise<PhaseSocket | null> | null;
+  cancelFirstOpen: (() => void) | null;
   /**
    * AbortControllers for in-flight join-adjacent RPCs (`resolveGuest`,
    * `lookupJoinTarget`) on this channel, and for every tournament RPC issued
@@ -638,6 +639,7 @@ interface SourceChannel {
    * reconnect use fresh controllers.
    */
   pendingRpcAborts: Set<AbortController>;
+  joinLookupTail: Promise<void> | null;
   watchLookups: Set<{ code: string }>;
   /** Per-socket detach returned by `subscribeLobbyOver`. Re-bound on
    * reconnect; `null` when no listener is attached. */
@@ -717,7 +719,9 @@ function channelFor(url: string): SourceChannel {
   const channel: SourceChannel = {
     reconnect: null,
     firstOpen: null,
+    cancelFirstOpen: null,
     pendingRpcAborts: new Set(),
+    joinLookupTail: null,
     watchLookups: new Set(),
     attachDetach: null,
     ambientDetach: null,
@@ -729,11 +733,7 @@ function channelFor(url: string): SourceChannel {
   return channel;
 }
 
-/** Tear one source's channel down: abort its RPCs, stop listening, close
- * the socket and drop its status row. */
-function closeChannel(set: MultiplayerSet, get: MultiplayerGet, url: string): void {
-  const channel = subscriptionChannels.get(url);
-  if (!channel) return;
+function disconnectSourceChannel(channel: SourceChannel): void {
   for (const ac of channel.pendingRpcAborts) ac.abort();
   channel.pendingRpcAborts.clear();
   channel.attachDetach?.();
@@ -744,9 +744,19 @@ function closeChannel(set: MultiplayerSet, get: MultiplayerGet, url: string): vo
   channel.tournamentDetach = null;
   channel.snapshot = null;
   channel.tournamentSnapshot = null;
+  channel.cancelFirstOpen?.();
+  channel.cancelFirstOpen = null;
   channel.firstOpen = null;
   channel.reconnect?.close();
   channel.reconnect = null;
+}
+
+/** Tear one source's channel down: abort its RPCs, stop listening, close
+ * the socket and drop its status row. */
+function closeChannel(set: MultiplayerSet, get: MultiplayerGet, url: string): void {
+  const channel = subscriptionChannels.get(url);
+  if (!channel) return;
+  disconnectSourceChannel(channel);
   subscriptionChannels.delete(url);
   const status = new Map(get().sourceStatus);
   if (status.delete(url)) set({ sourceStatus: status });
@@ -3317,6 +3327,12 @@ type ConnectionLostResult = {
   message: string;
 };
 
+const lobbyConnectionUnavailable: ConnectionLostResult = {
+  ok: false,
+  reason: "connection_lost",
+  message: "Lobby connection unavailable. Check your server address.",
+};
+
 /**
  * Run one join-adjacent RPC against a specific lobby authority.
  *
@@ -3330,9 +3346,15 @@ async function withOriginSocket<T>(
   set: MultiplayerSet,
   get: MultiplayerGet,
   url: string,
-  run: (socket: PhaseSocket, signal: AbortSignal) => Promise<T>,
+  run: (socket: PhaseSocket, signal: AbortSignal, onTimeout: () => void) => Promise<T>,
+  opts?: { serializeJoinLookup: true },
 ): Promise<T | ConnectionLostResult> {
-  const socket = await get().ensureSubscriptionSocket(url);
+  const opening = get().ensureSubscriptionSocket(url);
+  const openingChannel = subscriptionChannels.get(url);
+  const socket = await opening;
+  if (openingChannel && subscriptionChannels.get(url) !== openingChannel) {
+    return lobbyConnectionUnavailable;
+  }
   if (!socket) {
     // The failed open still created the channel and wrote an "offline"
     // status row. Tear both down on the same condition the success path
@@ -3341,19 +3363,42 @@ async function withOriginSocket<T>(
     if (!lobbySources(get()).some((source) => source.url === url)) {
       closeChannel(set, get, url);
     }
-    return {
-      ok: false,
-      reason: "connection_lost",
-      message: "Lobby connection unavailable. Check your server address.",
-    };
+    return lobbyConnectionUnavailable;
   }
   const channel = channelFor(url);
-  const ac = new AbortController();
-  channel.pendingRpcAborts.add(ac);
+  const reconnect = channel.reconnect;
+  const execute = async () => {
+    if (subscriptionChannels.get(url) !== channel) return lobbyConnectionUnavailable;
+    const activeSocket = opts && channel.reconnect !== reconnect
+      ? await get().ensureSubscriptionSocket(url)
+      : socket;
+    if (!activeSocket || subscriptionChannels.get(url) !== channel) return lobbyConnectionUnavailable;
+
+    const ac = new AbortController();
+    channel.pendingRpcAborts.add(ac);
+    try {
+      return await run(activeSocket, ac.signal, () => {
+        if (channel.reconnect?.current() !== activeSocket) return;
+        // The overdue bare Error cannot be attributed on this socket. Retire
+        // it before the queue moves on, then restore any live subscriptions.
+        disconnectSourceChannel(channel);
+        if (shouldAttachListeners(get, url)) void get().ensureSubscriptionSocket(url);
+      });
+    } finally {
+      channel.pendingRpcAborts.delete(ac);
+    }
+  };
+
+  // Both join-target lookup and guest resolution accept bare Error replies.
+  // Hold the slot through the wire reply even if the UI has moved on.
+  const previous = opts ? channel.joinLookupTail : null;
+  const result = previous ? previous.then(execute) : execute();
+  const tail = opts ? result.then(() => undefined, () => undefined) : null;
+  if (tail) channel.joinLookupTail = tail;
   try {
-    return await run(socket, ac.signal);
+    return await result;
   } finally {
-    channel.pendingRpcAborts.delete(ac);
+    if (channel.joinLookupTail === tail) channel.joinLookupTail = null;
     // The `attachDetach` test is what keeps a tournament page alive against a
     // hand-typed hosting server. Such a URL is not in `lobbySources`, so
     // without it the first tournament RPC to settle would tear down the very
@@ -3362,7 +3407,9 @@ async function withOriginSocket<T>(
     // callers: a channel that carries listeners is a browsed source for them,
     // so that clause was already false.
     if (
-      channel.pendingRpcAborts.size === 0
+      subscriptionChannels.get(url) === channel
+      && channel.pendingRpcAborts.size === 0
+      && channel.joinLookupTail === null
       && channel.attachDetach === null
       && !lobbySources(get()).some((source) => source.url === url)
     ) {
@@ -4103,13 +4150,14 @@ export const useMultiplayerStore = create<MultiplayerState & MultiplayerActions>
         // `withReconnect` bootstrapping without racing handshakes.
         if (channel.firstOpen) return channel.firstOpen;
 
-        channel.firstOpen = new Promise<PhaseSocket | null>((resolve) => {
+        const firstOpen = new Promise<PhaseSocket | null>((resolve) => {
           let settled = false;
           const settle = (val: PhaseSocket | null) => {
             if (settled) return;
             settled = true;
             resolve(val);
           };
+          channel.cancelFirstOpen = () => settle(null);
 
           channel.reconnect = withReconnect(
             (attempt) => {
@@ -4256,11 +4304,16 @@ export const useMultiplayerStore = create<MultiplayerState & MultiplayerActions>
               },
             },
           );
-        }).finally(() => {
-          channel.firstOpen = null;
         });
 
-        return channel.firstOpen;
+        const open: Promise<PhaseSocket | null> = firstOpen.finally(() => {
+          if (channel.firstOpen === open) {
+            channel.firstOpen = null;
+            channel.cancelFirstOpen = null;
+          }
+        });
+        channel.firstOpen = open;
+        return open;
       },
 
       resolveP2PBroker: async (anchor) => {
@@ -4286,19 +4339,20 @@ export const useMultiplayerStore = create<MultiplayerState & MultiplayerActions>
         }
       },
       resolveGuest: async (code, origin, password) =>
-        withOriginSocket(set, get, origin.url, (socket, signal) =>
+        withOriginSocket(set, get, origin.url, (socket, signal, onTimeout) =>
           resolveGuestOver(socket, code, password, {
             signal,
+            onTimeout,
             // The broker rejects a blank display_name on the resolve frame
             // (required-label rule) and the worker shell drops it without a
             // reply — the guest then times out at deck-select. Always carry
             // the player's name so the frame validates.
             displayName: get().displayName || "Player",
-          }),
+          }), { serializeJoinLookup: true },
         ),
 
       lookupJoinTarget: async (code, origin, password, opts) =>
-        withOriginSocket(set, get, origin.url, async (socket, signal) => {
+        withOriginSocket(set, get, origin.url, async (socket, signal, onTimeout) => {
           // A Watch owns its own password refusal on this shared lobby socket.
           const watches = channelFor(origin.url).watchLookups;
           const watch = { code };
@@ -4306,6 +4360,7 @@ export const useMultiplayerStore = create<MultiplayerState & MultiplayerActions>
           try {
             return await lookupJoinTargetOver(socket, code, password, {
               signal,
+              onTimeout,
               reserve: opts?.reserve,
               displayName: opts?.displayName,
               releaseReservationToken: opts?.releaseReservationToken,
@@ -4313,7 +4368,7 @@ export const useMultiplayerStore = create<MultiplayerState & MultiplayerActions>
           } finally {
             watches.delete(watch);
           }
-        }),
+        }, { serializeJoinLookup: true }),
 
       subscribeAmbientLobby: (onFrame) => {
         ambientSubscribers.add(onFrame);
