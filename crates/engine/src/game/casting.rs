@@ -16153,6 +16153,19 @@ fn target_ref_matches_cost_filter(
 ) -> bool {
     match target {
         TargetRef::Object(object_id) => {
+            // CR 109.2: each alternative names its own zone, so read them one
+            // at a time.
+            if let TargetFilter::Or { filters } = filter {
+                return filters.iter().any(|filter| {
+                    target_ref_matches_cost_filter(
+                        state,
+                        static_source_id,
+                        source_controller,
+                        target,
+                        filter,
+                    )
+                });
+            }
             // CR 601.2f: Target-referenced cost filters ("that target this creature")
             // resolve SelfRef against the static's source permanent, not the spell
             // being cast.
@@ -16160,10 +16173,11 @@ fn target_ref_matches_cost_filter(
                 static_source_id,
                 source_controller,
             );
-            if super::filter::matches_stack_target_filter(state, *object_id, filter, &ctx) {
-                return true;
-            }
-            super::filter::matches_target_filter(state, *object_id, filter, &ctx)
+            // CR 109.2: "a creature" is a creature on the battlefield, not a
+            // creature card in a graveyard or a creature spell.
+            super::filter::matches_stack_entry_object_target(state, *object_id, filter, &ctx)
+                || (!super::filter::filter_denotes_battlefield_permanent(filter)
+                    && super::filter::matches_stack_target_filter(state, *object_id, filter, &ctx))
         }
         TargetRef::Player(player_id) => super::filter::player_matches_target_filter_in_state(
             state,
@@ -41902,6 +41916,7 @@ pub(crate) fn capture_activation_record_from(
                     .map(|obj| ActivationTargetFact::Object {
                         id: *id,
                         lki: Box::new(obj.snapshot_public_characteristics()),
+                        zone: obj.zone,
                     })
             }
         })
@@ -45227,13 +45242,31 @@ fn recorded_targets_match_filter(
     static_source_id: ObjectId,
     static_controller: PlayerId,
 ) -> bool {
+    // CR 109.2: each alternative names its own zone, so read them one at a time.
+    if let TargetFilter::Or { filters } = filter {
+        return filters.iter().any(|filter| {
+            recorded_targets_match_filter(
+                state,
+                record,
+                filter,
+                static_source_id,
+                static_controller,
+            )
+        });
+    }
     let ctx = super::filter::FilterContext::from_source_with_controller(
         static_source_id,
         static_controller,
     );
     record.targets.iter().any(|fact| match fact {
-        ActivationTargetFact::Object { id, lki } => {
-            super::filter::matches_target_filter_on_lki_snapshot(state, *id, lki, filter, &ctx)
+        // CR 109.2: a permanent description needs the target to have been on
+        // the battlefield when the ability was activated.
+        ActivationTargetFact::Object { id, lki, zone } => {
+            (*zone == Zone::Battlefield
+                || !super::filter::filter_denotes_battlefield_permanent(filter))
+                && super::filter::matches_target_filter_on_lki_snapshot(
+                    state, *id, lki, filter, &ctx,
+                )
         }
         ActivationTargetFact::Player(player) => target_ref_matches_cost_filter(
             state,

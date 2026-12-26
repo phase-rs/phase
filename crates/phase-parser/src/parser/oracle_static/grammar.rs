@@ -2,7 +2,7 @@
 
 use super::anthem::PrintedSubject;
 use super::evasion::combine_conditions;
-use super::oracle_trigger::NthEventTimingKind;
+use super::oracle_trigger::{with_card_qualifier, NthEventTimingKind};
 #[allow(unused_imports)]
 use super::prelude::*;
 #[allow(unused_imports)]
@@ -2818,6 +2818,21 @@ pub(crate) fn parse_self_spell_target_cost_filter(lower: &str) -> Option<TargetF
     if !remainder.trim().is_empty() || matches!(target_filter, TargetFilter::Any) {
         return None;
     }
+
+    // CR 109.2 + CR 109.2b: "a creature spell" is a spell on the stack.
+    let target_filter = scope_target_spell_phrase(target_filter, target_text);
+    // CR 109.2: "a creature card" is a card, not a permanent.
+    let names_card = pair(
+        nom_target::parse_type_phrase,
+        tag::<_, _, OracleError<'_>>(" card"),
+    )
+    .parse(target_text)
+    .is_ok();
+    let target_filter = if names_card {
+        with_card_qualifier(target_filter)
+    } else {
+        target_filter
+    };
 
     Some(TargetFilter::Typed(TypedFilter::card().properties(vec![
         FilterProp::Targets {

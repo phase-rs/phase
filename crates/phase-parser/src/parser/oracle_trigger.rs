@@ -17978,7 +17978,7 @@ fn subject_ends_with_card_noun(consumed: &str) -> bool {
 
 /// CR 109.2: add the `Card` type qualifier to every typed leaf of a subject
 /// filter whose printed phrase carried the word "card".
-fn with_card_qualifier(filter: TargetFilter) -> TargetFilter {
+pub(crate) fn with_card_qualifier(filter: TargetFilter) -> TargetFilter {
     match filter {
         TargetFilter::Typed(mut typed) => {
             if !typed.type_filters.contains(&TypeFilter::Card) {

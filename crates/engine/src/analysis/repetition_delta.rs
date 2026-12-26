@@ -3226,7 +3226,7 @@ impl AdvanceOperands for ActivationTargetFact {
     fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
         match self {
             Self::Player(_) => {}
-            Self::Object { id, lki } => {
+            Self::Object { id, lki, zone: _ } => {
                 id.operands(f);
                 lki_operands(lki, *id, f);
             }

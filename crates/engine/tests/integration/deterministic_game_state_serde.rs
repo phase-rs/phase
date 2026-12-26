@@ -2280,6 +2280,7 @@ fn build_all_direct_numeric_maps_state() -> GameState {
                 targets: vec![ActivationTargetFact::Object {
                     id: ObjectId(2),
                     lki: Box::new(second_lki.clone()),
+                    zone: engine::types::zones::Zone::Battlefield,
                 }],
             }]),
         ),
