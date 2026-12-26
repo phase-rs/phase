@@ -94,9 +94,12 @@ fn card_copied_to_be_cast(state: &GameState, ability: &ResolvedAbility) -> Optio
         )
     });
     // CR 400.7: the stale-referent guard of `prepare` owns a delayed copy whose card moved on.
+    // CR 800.4d: its departed-player guard owns a copy for a player who has left the game, which
+    // isn't created in any zone.
     if !casts_the_copy
         || !additional_modifications.is_empty()
         || ability.pinned_object_targets_all_stale(state)
+        || !crate::game::players::is_alive(state, resolve_copy_controller(state, ability))
     {
         return None;
     }
