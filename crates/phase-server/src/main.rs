@@ -1522,7 +1522,7 @@ fn build_game_started_message(
 
     ServerMessage::GameStarted {
         state_revision: session.state_revision,
-        state: filtered,
+        state: Box::new(filtered),
         your_player: player,
         opponent_name,
         player_names: session.display_names.clone(),
@@ -1607,7 +1607,7 @@ fn build_state_update_message(
     ServerMessage::StateUpdate {
         full_key: Some(full_key.clone()),
         state_revision: source.revision,
-        state: filtered,
+        state: Box::new(filtered),
         events: server_core::filter_events_for_player(&source.events, raw_state, player),
         legal_actions: player_legals,
         auto_pass_recommended: source.decision.is_some()
@@ -1640,7 +1640,7 @@ fn build_spectator_game_started_message(session: &GameSession) -> Result<ServerM
 
     Ok(ServerMessage::GameStarted {
         state_revision: session.state_revision,
-        state: filtered,
+        state: Box::new(filtered),
         your_player: SPECTATOR_PLAYER_ID,
         opponent_name: None,
         player_names: session.display_names.clone(),
@@ -1692,7 +1692,7 @@ fn build_spectator_state_update_message(
     Ok(ServerMessage::StateUpdate {
         full_key: Some(full_key.clone()),
         state_revision,
-        state: filtered,
+        state: Box::new(filtered),
         events: server_core::filter_events_for_player(events, raw_state, SPECTATOR_PLAYER_ID),
         legal_actions: Vec::new(),
         auto_pass_recommended: false,
@@ -23636,7 +23636,7 @@ async fn seat_guest_and_start(
                             bootstrap: Box::new(ServerMessage::StateUpdate {
                                 full_key: Some(full_key),
                                 state_revision: session.state_revision,
-                                state: filtered,
+                                state: Box::new(filtered),
                                 events: Vec::new(),
                                 legal_actions: Vec::new(),
                                 auto_pass_recommended: false,
