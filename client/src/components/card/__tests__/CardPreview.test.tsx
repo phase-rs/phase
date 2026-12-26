@@ -594,6 +594,65 @@ describe("CardPreview chosen attributes", () => {
     }
   });
 
+  it("keeps the mouse zoom at full size when switching on the first settled frame", async () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1600 });
+    const cards = [201, 202].map((id) => battlefieldObject({ id, zone: "Hand", name: `Card ${id}` }));
+    useGameStore.setState({
+      gameState: buildGameState({ objects: buildObjectMap(...cards), next_object_id: 203 }),
+      spellCosts: {},
+    });
+    cards.forEach((card, index) => {
+      const source = document.createElement("div");
+      source.dataset.handCard = "";
+      source.dataset.objectId = String(card.id);
+      // The zoom is already in place vertically, so its entrance settles when scale does.
+      source.getBoundingClientRect = () => new DOMRect(700 + 150 * index, window.innerHeight - 168, 120, 168);
+      source.matches = (selector) => selector === ":hover";
+      document.body.append(source);
+    });
+    const preview = (index: number) => (
+      <CardPreview cardName={cards[index].name} objectId={cards[index].id} handSourceObjectId={cards[index].id} />
+    );
+    const manualTiming = MotionGlobalConfig.useManualTiming;
+    MotionGlobalConfig.useManualTiming = true;
+    const { container, rerender } = render(preview(0));
+    const zoom = container.querySelector<HTMLElement>("[data-card-preview]")!;
+    const advance = () => { frameData.timestamp += 1000 / 60; };
+    const transforms: string[] = [];
+    let grew = false;
+    let switched = false;
+    const sample = () => {
+      const transform = zoom.style.transform;
+      if (switched) {
+        transforms.push(transform);
+        if (transforms.length === 45) {
+          cancelFrame(sample);
+          cancelFrame(advance);
+        }
+      } else if (transform.includes("scale(")) {
+        grew = true;
+      } else if (grew && transform === "none") {
+        switched = true;
+        // Update in this postRender callback, before the frame's completion microtasks.
+        act(() => rerender(preview(1)));
+      }
+    };
+    try {
+      frame.setup(advance, true);
+      frame.postRender(sample, true);
+      await waitFor(() => expect(transforms).toHaveLength(45), { timeout: 3000 });
+      expect(container.querySelector("[data-card-preview]")).toBe(zoom);
+      expect(zoom.querySelector('[alt="Card 202"]')).not.toBeNull();
+      expect(transforms.some((transform) => transform.includes("translateX("))).toBe(true);
+      expect(transforms.at(-1)).toBe("none");
+      expect(transforms.filter((transform) => transform.includes("scale("))).toEqual([]);
+    } finally {
+      cancelFrame(sample);
+      cancelFrame(advance);
+      MotionGlobalConfig.useManualTiming = manualTiming;
+    }
+  });
+
   it("keeps the mouse zoom on the card it turns back to when the previous glide finishes in that frame", async () => {
     Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1600 });
     const cards = [201, 202].map((id) => battlefieldObject({ id, zone: "Hand", name: `Card ${id}` }));

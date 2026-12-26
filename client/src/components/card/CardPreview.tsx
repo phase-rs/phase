@@ -1,6 +1,6 @@
 import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay.tsx";
 import { ownPermanentSurface } from "../animation/cardVfx/cardAnchors.ts";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type ReactElement, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   AnimatePresence,
   cancelFrame,
@@ -361,9 +361,7 @@ export function CardPreview({
   // the lifted card. The hand-sized drag visual already tracks the live finger
   // position, so translating this second copy during the handoff would make
   // the same card appear in two moving places at once.
-  if (isHeldCardDrag && (dragHandoffComplete || animationSpeedMultiplier <= 0)) {
-    return null;
-  }
+  const hideForDrag = isHeldCardDrag && (dragHandoffComplete || animationSpeedMultiplier <= 0);
 
   const handMeasurementReady =
     handSourceObjectId == null || measuredHandOrigin?.objectId === handSourceObjectId;
@@ -379,41 +377,53 @@ export function CardPreview({
     ? "hand-preview"
     : `${objectId ?? cardName}:${faceIndex ?? 0}:${scryfallId ?? ""}`;
 
-  return (
-    <AnimatePresence>
-      {/* CR 709.5: a permanent with a shared type line doesn't have the name
-          of a half it hasn't unlocked, and CR 709.5d gives a copy of a Room
-          neither unlocked designation — so it has NO name at all. Its art
-          still resolves from the object's `printed_ref`, so an empty name is
-          a preview subject like any other. Only `null` is the caller's
-          "show nothing". */}
-      {cardName != null && handMeasurementReady ? (
-        <CardPreviewInner
-          key={previewKey}
-          cardName={cardName}
-          objectId={objectId}
-          objectGeneration={objectGeneration}
-          openedAs={openedAs}
-          backCatalogName={backCatalogName}
-          backFaceName={backFaceName ?? null}
-          showsOtherFace={showsOtherFace}
-          faceIndex={faceIndex}
-          position={position}
-          scryfallId={scryfallId}
-          sourcePrinting={sourcePrinting}
-          dockSide={dockSide}
-          fromDialog={fromDialog}
-          dockPosition={dockPosition}
-          onDismiss={onDismiss}
-          mobileLayout={mobileLayout}
-          touchInspection={touchInspection}
-          handOrigin={handOrigin}
-          handArtSrc={measuredHandOrigin?.objectId === handSourceObjectId ? measuredHandOrigin?.artSrc : undefined}
-          mobileHandGesture={mobileHandGesture}
-        />
-      ) : null}
-    </AnimatePresence>
-  );
+  const mouseHandHover = handSourceObjectId != null && !position && !dockSide && !touchInspection
+    && mobileHandGesture == null;
+  const lastMeasuredMousePreview = useRef<ReactElement | null>(null);
+  const measuringNextHover = cardName != null && mouseHandHover && !handMeasurementReady;
+
+  // CR 709.5: a permanent with a shared type line doesn't have the name
+  // of a half it hasn't unlocked, and CR 709.5d gives a copy of a Room
+  // neither unlocked designation — so it has NO name at all. Its art
+  // still resolves from the object's `printed_ref`, so an empty name is
+  // a preview subject like any other. Only `null` is the caller's
+  // "show nothing".
+  const preview = cardName != null && handMeasurementReady && !hideForDrag ? (
+    <CardPreviewInner
+      key={previewKey}
+      cardName={cardName}
+      objectId={objectId}
+      objectGeneration={objectGeneration}
+      openedAs={openedAs}
+      backCatalogName={backCatalogName}
+      backFaceName={backFaceName ?? null}
+      showsOtherFace={showsOtherFace}
+      faceIndex={faceIndex}
+      position={position}
+      scryfallId={scryfallId}
+      sourcePrinting={sourcePrinting}
+      dockSide={dockSide}
+      fromDialog={fromDialog}
+      dockPosition={dockPosition}
+      onDismiss={onDismiss}
+      mobileLayout={mobileLayout}
+      touchInspection={touchInspection}
+      handOrigin={handOrigin}
+      handArtSrc={measuredHandOrigin?.objectId === handSourceObjectId ? measuredHandOrigin?.artSrc : undefined}
+      mobileHandGesture={mobileHandGesture}
+    />
+  ) : null;
+  useLayoutEffect(() => {
+    if (!measuringNextHover) {
+      lastMeasuredMousePreview.current = mouseHandHover && handOrigin != null ? preview : null;
+    }
+  }, [handOrigin, measuringNextHover, mouseHandHover, preview]);
+
+  if (hideForDrag) return null;
+
+  // Keep the measured card present until its replacement is ready. An empty
+  // presence boundary in the measurement commit starts a shrink to the hand.
+  return <AnimatePresence>{measuringNextHover ? lastMeasuredMousePreview.current : preview}</AnimatePresence>;
 }
 
 /** The latest value seen while `current` held; once it stops holding, that value stays. */
