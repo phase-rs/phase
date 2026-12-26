@@ -6,11 +6,15 @@
 //! the single counter-placement
 //! authority (`counters::resolve_add`) via a synthetic `Effect::PutCounter` so
 //! all counter placement — replacement effects, evolve triggers, distribution —
-//! flows through one code path.
+//! flows through one code path. A player referent (Animation Module) instead goes
+//! through `counters::apply_counter_addition_plan_item`, the player-counter and
+//! energy replacement path.
 //!
 //! No-op when no counter kind was chosen (the `ChooseCounterKind` was skipped
-//! because the object had no counters, per CR 608.2d).
+//! because the object or player had no counters, per CR 608.2d).
 
+use super::choose_counter_kind::player_referent;
+use super::player_counter::PlayerCounterSource;
 use crate::game::object_reads::Reader;
 use crate::types::ability::{
     ChosenCounterCountCondition, Effect, EffectError, EffectKind, ResolvedAbility, TargetFilter,
@@ -18,7 +22,29 @@ use crate::types::ability::{
 };
 use crate::types::counter::CounterType;
 use crate::types::events::GameEvent;
-use crate::types::game_state::GameState;
+use crate::types::game_state::{GameState, PendingEffectResolved};
+use crate::types::player::Player;
+
+/// CR 608.2c + CR 122.1: Whether `player`'s count of the chosen kind satisfies
+/// the predicate — the player counterpart of [`targets_satisfying_condition`].
+fn player_satisfies_condition(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    player: &Player,
+    chosen_kind: &CounterType,
+    condition: &ChosenCounterCountCondition,
+) -> bool {
+    let count = PlayerCounterSource::from_counter_type(chosen_kind)
+        .map_or(0, |source| source.count_on(player));
+    let rhs = crate::game::quantity::resolve_quantity_for_ability_condition(
+        state,
+        &condition.rhs,
+        ability,
+    );
+    condition
+        .comparator
+        .evaluate(crate::game::arithmetic::u32_to_i32_saturating(count), rhs)
+}
 
 /// CR 608.2c + CR 122.1: Return the resolved objects that independently satisfy
 /// the predicate against their count of the counter kind chosen earlier in
@@ -91,6 +117,9 @@ pub(crate) fn target_condition_is_satisfied(
     let Some(condition) = condition else {
         return true;
     };
+    if let Some(player) = player_referent(state, ability, target) {
+        return player_satisfies_condition(state, ability, player, chosen_kind, condition);
+    }
     let targets = resolved_counter_targets(state, ability, target);
     !targets_satisfying_condition(state, ability, &targets, chosen_kind, condition).is_empty()
 }
@@ -125,6 +154,45 @@ pub fn resolve(
         });
         return Ok(());
     };
+
+    // CR 122.1: "that player" gets the counter. A kind no player can have adds
+    // nothing; it never falls through to the object path.
+    if let Some(player) = player_referent(state, ability, &target) {
+        let addition = PlayerCounterSource::from_counter_type(&counter_type)
+            .filter(|_| {
+                target_condition.is_none_or(|condition| {
+                    player_satisfies_condition(state, ability, player, &counter_type, condition)
+                })
+            })
+            .map(|source| {
+                source.addition(
+                    ability.controller,
+                    player.id,
+                    crate::game::quantity::resolve_amount_with_targets(state, &count, ability),
+                )
+            });
+        if let Some(addition) = addition {
+            if !super::counters::apply_counter_addition_plan_item(state, addition, None, events) {
+                // CR 616.1: the affected player is ordering replacements. The parked
+                // completion publishes this effect once that order is settled.
+                super::counters::stash_pending_counter_additions(
+                    state,
+                    Vec::new(),
+                    PendingEffectResolved::new(
+                        EffectKind::from(&ability.effect),
+                        ability.source_id,
+                    ),
+                );
+                return Ok(());
+            }
+        }
+        events.push(GameEvent::EffectResolved {
+            kind: EffectKind::from(&ability.effect),
+            source_id: ability.source_id,
+            subject: None,
+        });
+        return Ok(());
+    }
 
     // CR 608.2c: Later text can condition this instruction on each resolved
     // object's current count of the kind chosen by the preceding instruction
@@ -218,6 +286,51 @@ mod tests {
             rhs: QuantityExpr::Fixed { value: 0 },
         });
         a
+    }
+
+    /// CR 122.1 + CR 608.2c: a player referent honors the chosen-kind predicate,
+    /// gets nothing of a kind no player can have, and is not the referent when an
+    /// object is also a target.
+    ///
+    /// Synthetic: no printed card puts the predicate on a player or pairs a player
+    /// with an object target here. The nearest printed cards are Animation Module
+    /// (the player referent) and Aven Courier ("if it doesn't have a counter of that
+    /// kind on it").
+    #[test]
+    fn player_referent_placement_respects_kind_condition_and_object_targets() {
+        let (mut state, source, target) = setup();
+        let poison = CounterType::Generic("poison".to_string());
+        let give = |state: &mut GameState, ability: &ResolvedAbility, kind: &CounterType| {
+            state.chosen_counter_kind_this_resolution = Some(kind.clone());
+            let mut events = Vec::new();
+            resolve(state, ability, &mut events).unwrap();
+            assert!(events
+                .iter()
+                .any(|event| matches!(event, GameEvent::EffectResolved { .. })));
+            state.players[1].poison_counters
+        };
+        let to_player = |mut ability: ResolvedAbility| {
+            ability.targets = vec![TargetRef::Player(PlayerId(1))];
+            ability
+        };
+
+        let absent_only = to_player(absent_chosen_counter_ability(source, target));
+        assert_eq!(give(&mut state, &absent_only, &poison), 1);
+        assert_eq!(give(&mut state, &absent_only, &poison), 1, "now present");
+
+        let plain = to_player(ability(source, target));
+        assert_eq!(give(&mut state, &plain, &CounterType::Stun), 1);
+        assert_eq!(give(&mut state, &plain, &poison), 2);
+
+        let mut mixed = ability(source, target);
+        mixed.targets.push(TargetRef::Player(PlayerId(1)));
+        assert_eq!(give(&mut state, &mixed, &poison), 2, "the object gets it");
+        assert_eq!(
+            state.objects[&target]
+                .counters(Reader::Outside)
+                .get(&poison),
+            Some(&1)
+        );
     }
 
     /// CR 122.1 + CR 122.6: The resolution-scoped chosen kind drives one
