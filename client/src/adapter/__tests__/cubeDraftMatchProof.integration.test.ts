@@ -258,6 +258,7 @@ describe("custom Cube submission to real Limited game", () => {
       const sessionJson = await withDraftEngineOperation((lease) => lease.exportLocalFifoSession(owner));
       await persistQuickDraftSnapshot(id, sessionJson, {
         phase: "deckbuilding", workspace: saved, mainDeck: [RUINS, RUINS], landCounts: {}, poolSortMode: "color", poolPanelOpen: true,
+        deckRevision: draft().durableDeckRevision,
       }, {
         id, kind: "Quick", setCode: CUSTOM_CUBE_SET_CODE, difficulty: 0, phase: "deckbuilding",
         pickCount: view.pool.length, updatedAt: Date.now(), localFifoSessionId: sessionId,

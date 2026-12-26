@@ -97,7 +97,7 @@ const persistence = vi.hoisted(() => ({
   drainQuickDraftPersistence: vi.fn(async () => undefined),
   inspectActiveQuickDraftLifecycle: vi.fn<() => Promise<unknown>>(async () => null),
   loadDraftRun: vi.fn<() => Promise<unknown>>(async () => null),
-  saveDraftRun: vi.fn(async (_id: string, _run: DraftRunState) => undefined),
+  replaceDraftRun: vi.fn(async (_id: string, _expected: DraftRunState, _run: DraftRunState) => true),
   loadQuickDraftSession: vi.fn<() => Promise<unknown>>(async () => null),
   persistQuickDraftSnapshot: vi.fn<
     (
@@ -112,10 +112,11 @@ const persistence = vi.hoisted(() => ({
     sessionJson: string;
     snapshot: { phase: string; mainDeck: string[]; landCounts: Record<string, number>; workspace?: unknown };
     expectedRun: DraftRunState | null;
+    expectedDeckRevision: number;
     deck: { playerDeck: string[]; playerMainPrintings?: unknown[]; companion: string | null };
     makeMeta: (run: DraftRunState | null) => ActiveQuickDraftMeta;
   }) => Promise<
-    | { status: "saved"; run: DraftRunState | null }
+    | { status: "saved"; run: DraftRunState | null; deckRevision: number }
     | { status: "conflict"; reason: string; currentRun: DraftRunState | null }
   >>(async (input) => {
     const savedRun = input.expectedRun === null
@@ -129,7 +130,7 @@ const persistence = vi.hoisted(() => ({
           companion: input.deck.companion,
         };
     input.makeMeta(savedRun);
-    return { status: "saved", run: savedRun };
+    return { status: "saved", run: savedRun, deckRevision: input.expectedDeckRevision + 1 };
   }),
   publishInitialDraftMatch: vi.fn<(input: { run: unknown }) => Promise<void>>(
     async () => undefined,
@@ -534,8 +535,11 @@ describe("draft store workspace authority", () => {
         expect(formatGate.evaluate).not.toHaveBeenCalled();
         expect(persistence.publishStagedDraftMatch).not.toHaveBeenCalled();
         expect(navigate).not.toHaveBeenCalled();
-        persistence.loadDraftRun.mockResolvedValue(run);
+        // A sound run saved in another format is adopted, so it is the coherent one.
+        const coherentRun = failure === "conflict" ? { ...run, format: "single" as const } : run;
+        persistence.loadDraftRun.mockResolvedValue(coherentRun);
         await useDraftStore.getState().launchNextMatch(navigate);
+        expect(useDraftStore.getState().runFormat).toBe(coherentRun.format);
         expect(formatGate.evaluate).toHaveBeenCalledTimes(2);
         expect(persistence.publishStagedDraftMatch).toHaveBeenCalledOnce();
         expect(navigate).toHaveBeenCalledOnce();
@@ -1590,7 +1594,7 @@ describe("draft store workspace authority", () => {
     });
     expect(useDraftStore.getState()).toMatchObject({ draftId, runState: null, adapter: null });
     expect(await actualPersistence.loadDraftRun(draftId)).toEqual(malformedRun);
-    expect(persistence.saveDraftRun).not.toHaveBeenCalled();
+    expect(persistence.replaceDraftRun).not.toHaveBeenCalled();
     expect(persistence.cleanupQuickDraftLifecycle).not.toHaveBeenCalled();
 
     // A genuinely absent stage in the same full-session path may launch.
@@ -2065,9 +2069,9 @@ describe("draft store workspace authority", () => {
       return calls.length > 0 ? calls[calls.length - 1][3] : null;
     };
 
-    await settleTimers();
     // Deck submission persisted the Sealed default (Single Match).
-    expect(metaOf()?.runFormat).toBe("single");
+    const [submission] = persistence.persistDraftDeckRevision.mock.calls[0]!;
+    expect(submission.makeMeta(null)).toMatchObject({ phase: "launching", runFormat: "single" });
 
     // Choosing Full Run on the picker must persist: the run record only
     // appears at Start Match, so the persisted meta is the sole pre-run
@@ -2919,8 +2923,8 @@ describe("draft store workspace authority", () => {
       expect(outcome).toEqual({ status: "unavailable", draftId: "legacy", reason: "This draft run is unavailable. End Run to draft again." });
       expect(useDraftStore.getState().runState).toBeNull();
     }
-    expect(persistence.saveDraftRun).toHaveBeenCalledTimes(saves);
-    if (saves) expect(persistence.saveDraftRun).toHaveBeenCalledWith("legacy", expect.objectContaining({ booster_pack_pool: expected, lastOpponentSeat: 1, draft_set_codes: [] }));
+    expect(persistence.replaceDraftRun).toHaveBeenCalledTimes(saves);
+    if (saves) expect(persistence.replaceDraftRun).toHaveBeenCalledWith("legacy", expect.any(Object), expect.objectContaining({ booster_pack_pool: expected, lastOpponentSeat: 1, draft_set_codes: [] }));
   });
 
   it.each([false, true])("durably upgrades a legacy staged launch from the engine view (next=%s)", async (next) => {
@@ -4163,8 +4167,8 @@ describe("draft store workspace authority", () => {
     expect(await useDraftStore.getState().resumeDraft()).toEqual({ status: "resumed", draftId: "codes" });
     const expected = stored ?? codes;
     expect(useDraftStore.getState().runState?.draft_set_codes).toEqual(expected);
-    if (stored === undefined) expect(persistence.saveDraftRun).toHaveBeenCalledWith("codes", expect.objectContaining({ draft_set_codes: codes }));
-    else expect(persistence.saveDraftRun).not.toHaveBeenCalled();
+    if (stored === undefined) expect(persistence.replaceDraftRun).toHaveBeenCalledWith("codes", expect.any(Object), expect.objectContaining({ draft_set_codes: codes }));
+    else expect(persistence.replaceDraftRun).not.toHaveBeenCalled();
     wasm.submit_deck.mockReturnValue({ ...useDraftStore.getState().view!, status: "Pairing" });
     await useDraftStore.getState().submitDeck();
     wasm.get_bot_deck.mockReturnValue({ main_deck: ["Bot 1"], lands: {} });
@@ -4185,7 +4189,7 @@ describe("draft store workspace authority", () => {
     persistence.loadDraftRun.mockResolvedValue(run);
     persistence.loadQuickDraftSession.mockResolvedValue(null);
     expect((await useDraftStore.getState().resumeDraft()).status).toBe("resumed");
-    expect(persistence.saveDraftRun).not.toHaveBeenCalled();
+    expect(persistence.replaceDraftRun).not.toHaveBeenCalled();
     const navigate = vi.fn();
     await useDraftStore.getState().launchNextMatch(navigate);
     expect(formatGate.evaluate).toHaveBeenCalledTimes(2);
@@ -4206,7 +4210,7 @@ describe("draft store workspace authority", () => {
     await expect(useDraftStore.getState().launchNextMatch(navigate)).rejects.toThrow("This draft run is unavailable. End Run to draft again.");
     expect(formatGate.evaluate).not.toHaveBeenCalled();
     expect(persistence.publishStagedDraftMatch).not.toHaveBeenCalled();
-    expect(persistence.saveDraftRun).not.toHaveBeenCalled();
+    expect(persistence.replaceDraftRun).not.toHaveBeenCalled();
     expect(persistence.cleanupQuickDraftLifecycle).not.toHaveBeenCalled();
     expect(useDraftStore.getState().runState).toEqual(run);
     expect(navigate).not.toHaveBeenCalled();
@@ -4951,68 +4955,6 @@ describe("draft store workspace authority", () => {
         expect(persistence.publishInitialDraftMatch).not.toHaveBeenCalled();
       });
 
-      it("restores the durable run's format during conflict recovery so a stale picker choice does not block relaunch", async () => {
-        const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-        const initialRun = runBetweenMatches();  // format: "run"
-        await resumeSubmitted(initialRun);
-
-        // The player had previously picked Single Match on the format picker (stale).
-        useDraftStore.getState().setRunFormat("single");
-        expect(useDraftStore.getState().runFormat).toBe("single");
-
-        useDraftStore.getState().editSubmittedDeck();
-        wasm.export_local_fifo_session
-          .mockReturnValueOnce("session-to-flush")
-          .mockReturnValueOnce("session-deck-A")
-          .mockReturnValueOnce("session-deck-B")
-          .mockReturnValueOnce("session-deck-B");
-        persistence.persistDraftDeckRevision.mockRejectedValueOnce(new Error("quota"));
-        const deckB = await submitRevision();
-        warn.mockRestore();
-
-        expect(useDraftStore.getState()).toMatchObject({
-          phase: "playing",
-          view: { submitted_main_deck: deckB },
-          pendingDeckRevision: expect.objectContaining({ returnPhase: "playing", expectedRun: initialRun }),
-          runFormat: "single",
-        });
-
-        // Tab B's durable run is Full Run; Tab A still holds Single Match.
-        const tabBRun: DraftRunState = {
-          ...initialRun,
-          format: "run",
-          results: [...initialRun.results, { gameId: "tab-b-game-2", result: "loss" }],
-          usedBotSeats: [1, 2],
-          lastOpponentSeat: 2,
-          playerDeck: SUBMITTED,
-        };
-        persistence.loadQuickDraftSession.mockResolvedValueOnce({
-          sessionJson: "session-deck-A",
-          mainDeck: SUBMITTED,
-          landCounts: {},
-          poolSortMode: "color",
-          poolPanelOpen: true,
-          workspace: useDraftStore.getState().workspaceState!,
-          deckRevision: 1,
-        });
-        persistence.persistDraftDeckRevision.mockResolvedValueOnce({
-          status: "conflict",
-          reason: "pending-match",
-          currentRun: tabBRun,
-        });
-        wasm.import_local_fifo_session.mockReturnValueOnce({
-          owner: 14,
-          view: submittedView({ submitted_main_deck: SUBMITTED }),
-        });
-
-        // Next Match conflict-rejects, but reconciliation restores runFormat from the durable run,
-        // so the next retry can relaunch using the saved format instead of the stale picker choice.
-        await expect(useDraftStore.getState().launchNextMatch(vi.fn())).rejects.toThrow();
-        expect(useDraftStore.getState().runFormat).toBe("run");
-        expect(useDraftStore.getState().runState).toEqual(tabBRun);
-        warn.mockRestore();
-      });
-
       it("keeps an accepted revision pending when saving fails, flushes session+run before launch, and retains it after settle and reload", async () => {
         const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
         const stored = runBetweenMatches();
@@ -5162,7 +5104,7 @@ describe("draft store workspace authority", () => {
         expect(persistence.persistQuickDraftSnapshot).not.toHaveBeenCalled();
 
         // Even if stale Tab A later triggers a launching snapshot (e.g., changing run format),
-        // it passes the durable revision guard so quickDraftPersistence refuses to clobber Tab B.
+        // it names the revision it holds, so quickDraftPersistence refuses to clobber Tab B.
         useDraftStore.getState().setRunFormat("bo3");
         await settleTimers();
         expect(persistence.persistQuickDraftSnapshot).toHaveBeenCalledWith(
@@ -5171,8 +5113,6 @@ describe("draft store workspace authority", () => {
           expect.objectContaining({
             phase: "launching",
             deckRevision: 0,
-            expectedDeckRevision: 0,
-            rejectIfRunStarted: true,
           }),
           expect.any(Object),
         );
