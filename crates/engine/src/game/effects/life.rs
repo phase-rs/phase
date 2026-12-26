@@ -878,6 +878,9 @@ pub(crate) fn max_representable_energy_spend(player: &crate::types::player::Play
 /// same-direction edits, each within the `i32` a journaled life edit carries. Saturating
 /// edits in one direction compose, so the result is that of one edit of `delta`.
 pub(crate) fn apply_final_life_change(state: &mut GameState, player: PlayerId, delta: i64) {
+    if delta > 0 {
+        crate::game::game_record::note_life_before_gain(state, player);
+    }
     let mut remaining = delta;
     while remaining != 0 {
         let step = arithmetic::i64_to_i32_saturating(remaining);

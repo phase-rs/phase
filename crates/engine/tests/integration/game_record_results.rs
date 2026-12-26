@@ -8,6 +8,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use engine::analysis::repetition_delta::repetition_states_equal;
 use engine::database::card_db::CardDatabase;
 use engine::game::combat::AttackTarget;
 use engine::game::deck_loading::{load_deck_into_state, DeckEntry, DeckPayload, PlayerDeckPayload};
@@ -37,7 +38,8 @@ use engine::types::game_record::{
 };
 use engine::types::game_state::{
     CastPaymentMode, CastingVariant, FaceState, GameState, LoopDetectionMode, ManaChoice,
-    PersistedGameState, PersistedRestoreFinalization, TrustedGameStateEnvelope, WaitingFor,
+    PayCostKind, PersistedGameState, PersistedRestoreFinalization, TrustedGameStateEnvelope,
+    WaitingFor,
 };
 use engine::types::identifiers::{CardId, ObjectId};
 use engine::types::mana::{ManaColor, ManaType, ManaUnit};
@@ -6761,6 +6763,332 @@ fn a_life_payment_inside_the_hit_names_nobody() {
     );
 }
 
+fn assert_embersmith_offer(runner: &GameRunner, player: PlayerId, embersmith: ObjectId) {
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player: payer, source_id, .. }
+                if payer == player && source_id == embersmith
+        ),
+        "reach guard: {player:?}'s Embersmith offer, got {:?}",
+        runner.state().waiting_for
+    );
+}
+
+fn open_embersmith_offer(
+    runner: &mut GameRunner,
+    player: PlayerId,
+    artifact: ObjectId,
+    embersmith: ObjectId,
+) {
+    let card_id = runner.state().objects[&artifact].card_id;
+    engine::game::engine::apply(
+        runner.state_mut(),
+        player,
+        GameAction::CastSpell {
+            object_id: artifact,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        },
+    )
+    .expect("cast Ornithopter");
+    reach_optional_payment(runner, P0);
+    assert_embersmith_offer(runner, player, embersmith);
+}
+
+fn gain_at_embersmith_offer(
+    runner: &mut GameRunner,
+    player: PlayerId,
+    embersmith: ObjectId,
+    talisman: ObjectId,
+) {
+    assert_embersmith_offer(runner, player, embersmith);
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: talisman,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate Pristine Talisman at the offer");
+    assert_embersmith_offer(runner, player, embersmith);
+    assert!(runner.state().objects[&talisman].tapped);
+    assert_eq!(
+        runner.state().players[usize::from(player.0)]
+            .mana_pool
+            .count_color(ManaType::Colorless),
+        1
+    );
+}
+
+fn concede_during_embersmith_offer(
+    runner: &mut GameRunner,
+    embersmith: ObjectId,
+    persecutor: ObjectId,
+    life: i32,
+) {
+    concede(runner, P1);
+    assert_embersmith_offer_after_concession(runner, embersmith, persecutor, life);
+}
+
+fn assert_embersmith_offer_after_concession(
+    runner: &GameRunner,
+    embersmith: ObjectId,
+    persecutor: ObjectId,
+    life: i32,
+) {
+    assert!(!runner.state().battlefield.contains(&persecutor));
+    assert_eq!(
+        departed_player(runner.state(), P1).reasons,
+        BTreeSet::from([LossReason::Conceded])
+    );
+    assert_embersmith_offer(runner, P0, embersmith);
+    assert_eq!(runner.life(P0), life);
+}
+
+fn accept_embersmith_offer(runner: &mut GameRunner) {
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("pay {1}");
+    settle_optional_hit(runner, P0);
+}
+
+fn decline_embersmith_offer(runner: &mut GameRunner, artifact: ObjectId, embersmith: ObjectId) {
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: false })
+        .expect("decline the payment");
+    runner.advance_until_stack_empty();
+    let state = runner.state();
+    assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+    assert!(state.stack.is_empty());
+    assert_eq!(state.objects[&artifact].zone, Zone::Battlefield);
+    assert!(!state.players[0].is_eliminated);
+    assert_eq!(runner.life(P0), 1);
+    assert!(hit_amounts(state, embersmith, P0).is_empty());
+}
+
+fn assert_embersmith_life_loss(runner: &GameRunner, embersmith: ObjectId, amount: u32) {
+    let state = runner.state();
+    assert_eq!(state.waiting_for, WaitingFor::GameOver { winner: Some(P2) });
+    assert_eq!(hit_amounts(state, embersmith, P0), [amount]);
+    let left = departed_player(state, P0);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    assert_eq!(left.life, Some(0));
+}
+
+/// Gaining out of an already unsafe total must not make the hit look like its first crossing.
+/// A gain from a safe total, even with the same protection in play, must not veto it.
+#[test]
+fn embersmith_life_gain_loss_window() {
+    #[derive(Debug)]
+    enum Checkpoint {
+        BeforeGain,
+        AfterGain,
+        AfterConcession,
+    }
+
+    for (starting_life, shock_damage, before, hit) in [(2, 2, 0, 1), (5, 4, 1, 2)] {
+        let mut scenario = card_game(FormatConfig::free_for_all(), 3);
+        let embersmith = on_board(&mut scenario, P0, "Embersmith");
+        let talisman = on_board(&mut scenario, P0, "Pristine Talisman");
+        on_board(&mut scenario, P0, "Mountain");
+        let persecutor = on_board(&mut scenario, P1, "Abyssal Persecutor");
+        if shock_damage == 4 {
+            on_board(&mut scenario, P0, "Furnace of Rath");
+        }
+        let shock = in_hand(&mut scenario, P0, "Shock");
+        let artifact = in_hand(&mut scenario, P0, "Ornithopter");
+        let mut runner = scenario.build();
+        set_life(&mut runner, &[P0], starting_life);
+        cast_at(&mut runner, P0, shock, &[RED], TargetRef::Player(P0));
+        assert_eq!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P0 }
+        );
+        assert!(runner.state().battlefield.contains(&persecutor));
+        assert!(!runner.state().players[0].is_eliminated);
+        assert_eq!(runner.life(P0), before);
+        assert_eq!(hit_amounts(runner.state(), shock, P0), [shock_damage]);
+
+        open_embersmith_offer(&mut runner, P0, artifact, embersmith);
+        let before_gain = (before == 0).then(|| save(runner.state()));
+        gain_at_embersmith_offer(&mut runner, P0, embersmith, talisman);
+        assert_eq!(runner.life(P0), before + 1);
+        let after_gain = (before == 0).then(|| save(runner.state()));
+        if before == 0 {
+            let mut declined = GameRunner::from_state(runner.state().clone());
+            decline_embersmith_offer(&mut declined, artifact, embersmith);
+            assert!(derive_views(declined.state(), None).game_record.is_none());
+        }
+        concede_during_embersmith_offer(&mut runner, embersmith, persecutor, before + 1);
+        let after_concession = (before == 0).then(|| save(runner.state()));
+        accept_embersmith_offer(&mut runner);
+        assert_embersmith_life_loss(&runner, embersmith, hit);
+        let expected = if before == 0 {
+            None
+        } else {
+            blow("Embersmith", P0, BlowCause::Damage, hit, Some(P0))
+        };
+        assert_eq!(final_blow(runner.state(), P0), expected);
+
+        for (checkpoint, saved) in [
+            (Checkpoint::BeforeGain, before_gain),
+            (Checkpoint::AfterGain, after_gain),
+            (Checkpoint::AfterConcession, after_concession),
+        ] {
+            let Some(saved) = saved else { continue };
+            let mut restored = GameRunner::from_state(restore(saved));
+            assert_embersmith_offer(&restored, P0, embersmith);
+            if matches!(checkpoint, Checkpoint::BeforeGain) {
+                assert_eq!(restored.life(P0), 0);
+                gain_at_embersmith_offer(&mut restored, P0, embersmith, talisman);
+            }
+            assert_eq!(restored.life(P0), 1);
+            if matches!(checkpoint, Checkpoint::AfterConcession) {
+                assert_embersmith_offer_after_concession(&restored, embersmith, persecutor, 1);
+            } else {
+                concede_during_embersmith_offer(&mut restored, embersmith, persecutor, 1);
+            }
+            accept_embersmith_offer(&mut restored);
+            assert_embersmith_life_loss(&restored, embersmith, 1);
+            assert_eq!(final_blow(restored.state(), P0), None, "{checkpoint:?}");
+        }
+    }
+}
+
+/// With no earlier hit, the first offer writes only the gain veto. Declining
+/// settles the window; that veto must not suppress the later offer's lethal hit.
+#[test]
+fn embersmith_life_gain_veto_expires_at_completed_check() {
+    let mut scenario = card_game(FormatConfig::free_for_all(), 3);
+    let embersmith = on_board(&mut scenario, P0, "Embersmith");
+    let talisman = on_board(&mut scenario, P0, "Pristine Talisman");
+    on_board(&mut scenario, P0, "Mountain");
+    let second_mountain = on_board(&mut scenario, P0, "Mountain");
+    let persecutor = on_board(&mut scenario, P1, "Abyssal Persecutor");
+    let first = in_hand(&mut scenario, P0, "Ornithopter");
+    let second = in_hand(&mut scenario, P0, "Ornithopter");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P0], 0);
+
+    open_embersmith_offer(&mut runner, P0, first, embersmith);
+    assert_eq!(runner.life(P0), 0);
+    assert!(runner.state().battlefield.contains(&persecutor));
+    assert!(runner.state().damage_dealt_this_turn.is_empty());
+    gain_at_embersmith_offer(&mut runner, P0, embersmith, talisman);
+    assert_eq!(runner.life(P0), 1);
+    let notes = &runner
+        .state()
+        .loss_notes
+        .get()
+        .as_ref()
+        .expect("loss notes at the offer")
+        .notes;
+    assert!(
+        matches!(
+            notes.as_slice(),
+            [note] if note.total == LossTotal::Life(P0)
+                && note.before == TotalBefore::AtLimit
+                && note.by == NotedSource::SeveralOrUnknown
+        ),
+        "reach guard: the open offer has the gain veto, got {notes:?}"
+    );
+    decline_embersmith_offer(&mut runner, first, embersmith);
+
+    play_out_combat(&mut runner);
+    assert_eq!(runner.state().phase, Phase::PostCombatMain);
+    assert!(runner.state().players[0].mana_pool.is_empty());
+    open_embersmith_offer(&mut runner, P0, second, embersmith);
+    concede_during_embersmith_offer(&mut runner, embersmith, persecutor, 1);
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: second_mountain,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate the second Mountain at the later offer");
+    assert_embersmith_offer(&runner, P0, embersmith);
+    assert!(runner.state().objects[&second_mountain].tapped);
+    assert_eq!(
+        runner.state().players[0]
+            .mana_pool
+            .count_color(ManaType::Red),
+        1
+    );
+    accept_embersmith_offer(&mut runner);
+    assert_embersmith_life_loss(&runner, embersmith, 1);
+    assert_eq!(
+        final_blow(runner.state(), P0),
+        blow("Embersmith", P0, BlowCause::Damage, 1, Some(P0))
+    );
+}
+
+/// The gain happens to P1 but the team total is keyed by P0, who takes both hits.
+#[test]
+fn shared_life_gain_loss_window() {
+    let mut scenario = card_game(FormatConfig::two_headed_giant(), 4);
+    let embersmith = on_board(&mut scenario, P1, "Embersmith");
+    let talisman = on_board(&mut scenario, P1, "Pristine Talisman");
+    let ironworks = on_board(&mut scenario, P1, "Krark-Clan Ironworks");
+    let angel = on_board(&mut scenario, P1, "Platinum Angel");
+    let shock = in_hand(&mut scenario, P0, "Shock");
+    let artifact = in_hand(&mut scenario, P1, "Ornithopter");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P0, P1], 1);
+    assert_eq!(players::team_life_total(runner.state(), P0), 2);
+    cast_at(&mut runner, P0, shock, &[RED], TargetRef::Player(P0));
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+    assert_eq!(hit_amounts(runner.state(), shock, P0), [2]);
+    assert_eq!(players::team_life_total(runner.state(), P0), 0);
+    assert_eq!(
+        runner.life(P1),
+        1,
+        "reach guard: the gaining share is positive"
+    );
+    assert!(runner.state().battlefield.contains(&angel));
+    assert!(!runner.state().players[0].is_eliminated);
+    assert!(!runner.state().players[1].is_eliminated);
+
+    open_embersmith_offer(&mut runner, P1, artifact, embersmith);
+    gain_at_embersmith_offer(&mut runner, P1, embersmith, talisman);
+    assert_eq!(players::team_life_total(runner.state(), P0), 1);
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: ironworks,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate Krark-Clan Ironworks at the offer");
+    assert!(
+        matches!(
+            &runner.state().waiting_for,
+            WaitingFor::PayCost { player: P1, kind: PayCostKind::Sacrifice, choices, .. }
+                if choices.contains(&angel)
+        ),
+        "reach guard: P1 can sacrifice Platinum Angel, got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::SelectCards { cards: vec![angel] })
+        .expect("sacrifice Platinum Angel");
+    assert_eq!(runner.state().objects[&angel].zone, Zone::Graveyard);
+    assert_embersmith_offer(&runner, P1, embersmith);
+    assert_eq!(players::team_life_total(runner.state(), P1), 1);
+    accept_embersmith_offer(&mut runner);
+    assert_embersmith_life_loss(&runner, embersmith, 1);
+    let state = runner.state();
+    assert!(hit_amounts(state, embersmith, P1).is_empty());
+    for player in [P0, P1] {
+        let left = departed_player(state, player);
+        assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+        assert_eq!(left.life, Some(0));
+        assert_eq!(final_blow(state, player), None, "{player:?}");
+    }
+}
+
 /// Biorhythm sets P1's life total to the zero creatures they control, so nobody is named;
 /// Shock taking the same 2 life names itself.
 #[test]
@@ -6893,4 +7221,9 @@ fn the_notes_do_not_take_part_in_state_equality() {
     assert_ne!(noted.loss_notes.get(), bare.loss_notes.get());
     assert_eq!(noted.loss_notes, bare.loss_notes);
     assert_eq!(noted, bare);
+    assert!(repetition_states_equal(&noted, &bare));
+
+    let mut changed_life = noted.clone();
+    changed_life.players[1].life += 1;
+    assert!(!repetition_states_equal(&noted, &changed_life));
 }

@@ -107,7 +107,7 @@ fn final_blow(
         }
         for reason in reasons {
             let total = match reason {
-                LossReason::LifeTotal => life_total_of(state, loser)?,
+                LossReason::LifeTotal => life_pool_reading(state, loser)?.0,
                 LossReason::CommanderDamage => LossTotal::Commander {
                     player: loser,
                     commander: only_commander_at_limit(state, loser)?,
@@ -177,9 +177,15 @@ fn final_blow(
     })
 }
 
-fn life_total_of(state: &GameState, player: PlayerId) -> Option<LossTotal> {
+fn life_pool_reading(state: &GameState, player: PlayerId) -> Option<(LossTotal, TotalBefore)> {
     let pool = players::LossPool::life(state, player)?;
-    first_seat(&pool.members).map(LossTotal::Life)
+    let total = LossTotal::Life(first_seat(&pool.members)?);
+    let before = if pool.reached() {
+        TotalBefore::AtLimit
+    } else {
+        TotalBefore::Safe
+    };
+    Some((total, before))
 }
 
 /// The seat that stands for everyone who shares a total.
@@ -195,23 +201,30 @@ pub(super) fn note_life_loss(
     player: PlayerId,
     dealer: Option<DamageDealer>,
 ) {
-    let Some(pool) = players::LossPool::life(state, player) else {
+    let Some((total, before)) = life_pool_reading(state, player) else {
         return;
     };
-    let Some(first) = first_seat(&pool.members) else {
+    note_loss(state, total, before, player, dealer);
+}
+
+/// CR 704.3 + CR 704.4: a gain inside a resolution can hide a life total that
+/// was already at its limit. Veto attribution without changing an earlier note.
+pub(super) fn note_life_before_gain(state: &mut GameState, player: PlayerId) {
+    let Some(kept) = state.loss_notes.get() else {
         return;
     };
-    note_loss(
-        state,
-        LossTotal::Life(first),
-        if pool.to_threshold > 0 {
-            TotalBefore::Safe
-        } else {
-            TotalBefore::AtLimit
-        },
-        player,
-        dealer,
-    );
+    let Some((total, before @ TotalBefore::AtLimit)) = life_pool_reading(state, player) else {
+        return;
+    };
+    if kept.notes.iter().any(|note| note.total == total) {
+        return;
+    }
+    let kept = state.loss_notes.get_mut().as_mut().expect("notes exist");
+    Arc::make_mut(kept).notes.push(LossNote {
+        total,
+        before,
+        by: NotedSource::SeveralOrUnknown,
+    });
 }
 
 /// CR 903.10a: note the combat damage a commander is about to be credited with.

@@ -157,7 +157,7 @@ fn authority_matrix() -> Value {
         .push(serde_json::json!({
             "field": "loss_notes",
             "classification": "derived",
-            "derivability": "DisplayOnly notes of what brought each player closer to a loss since the last check, for the end screen. No rule reads them. Written where a life loss settles and where commander damage is credited, emptied by each check; the viewer projection clears them on its clone.",
+            "derivability": "DisplayOnly notes of what brought each player closer to a loss since the last check, for the end screen. No rule reads them. Written where a life loss settles and where commander damage is credited. A gain first notes an already unsafe life total if nothing has noted it this window, so a later hit does not get credit. Each completed check empties the notes, and the viewer projection clears them on its clone.",
             "rebuild_entry": "crate::game::game_record::note_life_loss"
         }));
     matrix["fields"]
