@@ -17,13 +17,10 @@ narrowed	saruman of many colors	target	Or
 narrowed	spawnbroker	target_b	Typed(ctrl=Opponent,props=[PtComparison])
 narrowed	spirit-sister's call	target	Typed(ctrl=You,props=[SharesQuality])
 wide	battle myrsphere	target	Or
-wide	blast of genius	target	Or
 wide	braids, arisen nightmare	target	Typed(ctrl=You,props=[SharesQuality])
 wide	cavalcade of calamity	target	Or
 wide	cloak and dagger, entwined	target	Or
 wide	daring thief	target_b	Typed(ctrl=Opponent,props=[SharesQuality])
-wide	erratic explosion	target	Or
-wide	explosive revelation	target	Or
 wide	fathom fleet swordjack	target	Or
 wide	hellrider	target	Or
 wide	jodah, the unifier	target	And
@@ -32,7 +29,6 @@ wide	myr battlesphere	target	Or
 wide	raid bombardment	target	Or
 wide	rakdos roustabout	target	Or
 wide	reins of the vinesteed	target	Typed(ctrl=None,props=[SharesQuality])
-wide	riddle of lightning	target	Or
 wide	ryan sinclair	target	And
 wide	scorch spitter	target	Or
 wide	spirit-sister's call	target	Typed(ctrl=You,props=[SharesQuality])
