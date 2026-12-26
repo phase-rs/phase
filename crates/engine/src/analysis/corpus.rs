@@ -857,57 +857,248 @@ pub(crate) fn family_matches_axis(
     axis: &ResourceAxis,
     proposer: PlayerId,
 ) -> bool {
+    use ResourceAxis as A;
     use ResourceFamily as F;
     match family {
-        F::Mana => matches!(axis, ResourceAxis::Mana(_)),
-        F::Tokens => matches!(axis, ResourceAxis::TokensCreated),
+        F::Mana => match axis {
+            A::Mana(_) => true,
+            A::Life(_)
+            | A::DamageDealt(_)
+            | A::LibraryDelta(_)
+            | A::Counter(_, _)
+            | A::Trigger(_)
+            | A::TokensCreated
+            | A::CardsDrawn
+            | A::Casts
+            | A::LandfallTriggers
+            | A::CombatPhases
+            | A::ExtraTurns
+            | A::DeathTriggers
+            | A::EtbTriggers
+            | A::LtbTriggers
+            | A::SacTriggers
+            | A::Poison(_)
+            | A::Energy(_) => false,
+        },
+        F::Tokens => match axis {
+            A::TokensCreated => true,
+            A::Mana(_)
+            | A::Life(_)
+            | A::DamageDealt(_)
+            | A::LibraryDelta(_)
+            | A::Counter(_, _)
+            | A::Trigger(_)
+            | A::CardsDrawn
+            | A::Casts
+            | A::LandfallTriggers
+            | A::CombatPhases
+            | A::ExtraTurns
+            | A::DeathTriggers
+            | A::EtbTriggers
+            | A::LtbTriggers
+            | A::SacTriggers
+            | A::Poison(_)
+            | A::Energy(_) => false,
+        },
         // CR 120.3a: damage dealt to a player without infect causes that player to lose that
         // much life, so an opponent's falling life is the damage family's axis too.
         F::Damage | F::DrawDamage => match axis {
-            ResourceAxis::DamageDealt(_) => true,
-            ResourceAxis::Life(seat) => *seat != proposer,
-            _ => false,
+            A::DamageDealt(_) => true,
+            A::Life(seat) => *seat != proposer,
+            A::Mana(_)
+            | A::LibraryDelta(_)
+            | A::Counter(_, _)
+            | A::Trigger(_)
+            | A::TokensCreated
+            | A::CardsDrawn
+            | A::Casts
+            | A::LandfallTriggers
+            | A::CombatPhases
+            | A::ExtraTurns
+            | A::DeathTriggers
+            | A::EtbTriggers
+            | A::LtbTriggers
+            | A::SacTriggers
+            | A::Poison(_)
+            | A::Energy(_) => false,
         },
-        F::Drain => matches!(axis, ResourceAxis::Life(_) | ResourceAxis::DamageDealt(_)),
-        F::Mill => matches!(axis, ResourceAxis::LibraryDelta(_)),
-        F::Death => matches!(
-            axis,
-            ResourceAxis::DeathTriggers
-                | ResourceAxis::SacTriggers
-                | ResourceAxis::LtbTriggers
-                | ResourceAxis::TokensCreated
-                | ResourceAxis::DamageDealt(_)
-                | ResourceAxis::Life(_)
-        ),
-        F::Landfall => matches!(
-            axis,
-            ResourceAxis::LandfallTriggers | ResourceAxis::EtbTriggers | ResourceAxis::Mana(_)
-        ),
+        F::Drain => match axis {
+            A::Life(_) | A::DamageDealt(_) => true,
+            A::Mana(_)
+            | A::LibraryDelta(_)
+            | A::Counter(_, _)
+            | A::Trigger(_)
+            | A::TokensCreated
+            | A::CardsDrawn
+            | A::Casts
+            | A::LandfallTriggers
+            | A::CombatPhases
+            | A::ExtraTurns
+            | A::DeathTriggers
+            | A::EtbTriggers
+            | A::LtbTriggers
+            | A::SacTriggers
+            | A::Poison(_)
+            | A::Energy(_) => false,
+        },
+        F::Mill => match axis {
+            A::LibraryDelta(_) => true,
+            A::Mana(_)
+            | A::Life(_)
+            | A::DamageDealt(_)
+            | A::Counter(_, _)
+            | A::Trigger(_)
+            | A::TokensCreated
+            | A::CardsDrawn
+            | A::Casts
+            | A::LandfallTriggers
+            | A::CombatPhases
+            | A::ExtraTurns
+            | A::DeathTriggers
+            | A::EtbTriggers
+            | A::LtbTriggers
+            | A::SacTriggers
+            | A::Poison(_)
+            | A::Energy(_) => false,
+        },
+        F::Death => match axis {
+            A::Life(_)
+            | A::DamageDealt(_)
+            | A::TokensCreated
+            | A::DeathTriggers
+            | A::LtbTriggers
+            | A::SacTriggers => true,
+            A::Mana(_)
+            | A::LibraryDelta(_)
+            | A::Counter(_, _)
+            | A::Trigger(_)
+            | A::CardsDrawn
+            | A::Casts
+            | A::LandfallTriggers
+            | A::CombatPhases
+            | A::ExtraTurns
+            | A::EtbTriggers
+            | A::Poison(_)
+            | A::Energy(_) => false,
+        },
+        F::Landfall => match axis {
+            A::Mana(_) | A::LandfallTriggers | A::EtbTriggers => true,
+            A::Life(_)
+            | A::DamageDealt(_)
+            | A::LibraryDelta(_)
+            | A::Counter(_, _)
+            | A::Trigger(_)
+            | A::TokensCreated
+            | A::CardsDrawn
+            | A::Casts
+            | A::CombatPhases
+            | A::ExtraTurns
+            | A::DeathTriggers
+            | A::LtbTriggers
+            | A::SacTriggers
+            | A::Poison(_)
+            | A::Energy(_) => false,
+        },
         // CR 121.1: a draw moves the top card of its drawer's library, so the proposer's falling
         // library is the draw family's axis too.
         F::Draw => match axis {
-            ResourceAxis::CardsDrawn | ResourceAxis::DamageDealt(_) => true,
-            ResourceAxis::LibraryDelta(seat) => *seat == proposer,
-            ResourceAxis::Mana(_)
-            | ResourceAxis::Life(_)
-            | ResourceAxis::Counter(_, _)
-            | ResourceAxis::Trigger(_)
-            | ResourceAxis::TokensCreated
-            | ResourceAxis::Casts
-            | ResourceAxis::LandfallTriggers
-            | ResourceAxis::CombatPhases
-            | ResourceAxis::ExtraTurns
-            | ResourceAxis::DeathTriggers
-            | ResourceAxis::EtbTriggers
-            | ResourceAxis::LtbTriggers
-            | ResourceAxis::SacTriggers
-            | ResourceAxis::Poison(_)
-            | ResourceAxis::Energy(_) => false,
+            A::DamageDealt(_) | A::CardsDrawn => true,
+            A::LibraryDelta(seat) => *seat == proposer,
+            A::Mana(_)
+            | A::Life(_)
+            | A::Counter(_, _)
+            | A::Trigger(_)
+            | A::TokensCreated
+            | A::Casts
+            | A::LandfallTriggers
+            | A::CombatPhases
+            | A::ExtraTurns
+            | A::DeathTriggers
+            | A::EtbTriggers
+            | A::LtbTriggers
+            | A::SacTriggers
+            | A::Poison(_)
+            | A::Energy(_) => false,
         },
-        F::Combat => matches!(axis, ResourceAxis::CombatPhases),
-        F::Turns => matches!(axis, ResourceAxis::ExtraTurns),
-        F::Counters => matches!(axis, ResourceAxis::Counter(_, _) | ResourceAxis::Life(_)),
-        F::Proliferate => matches!(axis, ResourceAxis::Trigger(_)),
+        F::Combat => match axis {
+            A::CombatPhases => true,
+            A::Mana(_)
+            | A::Life(_)
+            | A::DamageDealt(_)
+            | A::LibraryDelta(_)
+            | A::Counter(_, _)
+            | A::Trigger(_)
+            | A::TokensCreated
+            | A::CardsDrawn
+            | A::Casts
+            | A::LandfallTriggers
+            | A::ExtraTurns
+            | A::DeathTriggers
+            | A::EtbTriggers
+            | A::LtbTriggers
+            | A::SacTriggers
+            | A::Poison(_)
+            | A::Energy(_) => false,
+        },
+        F::Turns => match axis {
+            A::ExtraTurns => true,
+            A::Mana(_)
+            | A::Life(_)
+            | A::DamageDealt(_)
+            | A::LibraryDelta(_)
+            | A::Counter(_, _)
+            | A::Trigger(_)
+            | A::TokensCreated
+            | A::CardsDrawn
+            | A::Casts
+            | A::LandfallTriggers
+            | A::CombatPhases
+            | A::DeathTriggers
+            | A::EtbTriggers
+            | A::LtbTriggers
+            | A::SacTriggers
+            | A::Poison(_)
+            | A::Energy(_) => false,
+        },
+        F::Counters => match axis {
+            A::Life(_) | A::Counter(_, _) => true,
+            A::Mana(_)
+            | A::DamageDealt(_)
+            | A::LibraryDelta(_)
+            | A::Trigger(_)
+            | A::TokensCreated
+            | A::CardsDrawn
+            | A::Casts
+            | A::LandfallTriggers
+            | A::CombatPhases
+            | A::ExtraTurns
+            | A::DeathTriggers
+            | A::EtbTriggers
+            | A::LtbTriggers
+            | A::SacTriggers
+            | A::Poison(_)
+            | A::Energy(_) => false,
+        },
+        F::Proliferate => match axis {
+            A::Trigger(_) => true,
+            A::Mana(_)
+            | A::Life(_)
+            | A::DamageDealt(_)
+            | A::LibraryDelta(_)
+            | A::Counter(_, _)
+            | A::TokensCreated
+            | A::CardsDrawn
+            | A::Casts
+            | A::LandfallTriggers
+            | A::CombatPhases
+            | A::ExtraTurns
+            | A::DeathTriggers
+            | A::EtbTriggers
+            | A::LtbTriggers
+            | A::SacTriggers
+            | A::Poison(_)
+            | A::Energy(_) => false,
+        },
         F::Engine => true, // engine combos pump heterogeneous axes (mana/ETB/tokens/…)
     }
 }

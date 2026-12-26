@@ -3286,6 +3286,81 @@ mod tests {
         }
     }
 
+    /// CR 603.3b + CR 117.3d: under a standing auto-pass for both players, the Soul's Attendant
+    /// ("Whenever another creature enters, you may gain 1 life") triggers from two Ambush Vipers
+    /// resolving in turn go on the stack in separate batches, though only passes separate them.
+    #[test]
+    fn triggers_placed_across_automatic_passes_are_placed_apart() {
+        use crate::game::scenario::{GameScenario, P0, P1};
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::actions::GameAction;
+        use crate::types::game_state::{LoopDetectionMode, PriorityPassingMode};
+        let db = crate::test_support::shared_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.add_real_card(P0, "Soul's Attendant", Zone::Battlefield, db);
+        let vipers = [(); 2].map(|()| scenario.add_real_card(P0, "Ambush Viper", Zone::Hand, db));
+        for _ in 0..4 {
+            scenario.add_real_card(P0, "Forest", Zone::Battlefield, db);
+        }
+        for seat in [P0, P1] {
+            for _ in 0..5 {
+                scenario.add_real_card(seat, "Island", Zone::Library, db);
+            }
+        }
+        let mut runner = scenario.build();
+        runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+        for viper in vipers {
+            drop(runner.cast(viper).commit());
+        }
+        for seat in [P1, P0] {
+            crate::game::engine::select_priority_passing_mode(
+                runner.state_mut(),
+                seat,
+                PriorityPassingMode::AutoPass,
+            )
+            .expect("a seat may set its own mode");
+        }
+        runner
+            .act(GameAction::PassPriority)
+            .expect("P0 may pass priority");
+        let prompted = |state: &GameState| {
+            matches!(state.waiting_for, WaitingFor::OptionalEffectChoice { .. })
+        };
+        assert!(prompted(runner.state()), "reach: the first trigger asks");
+        runner
+            .act(GameAction::DecideOptionalEffect { accept: true })
+            .expect("P0 may gain the life");
+        let state = runner.state();
+        assert!(prompted(state), "reach: the second trigger asks");
+        assert_eq!(
+            state.players[0].life, 21,
+            "reach: the first trigger resolved"
+        );
+        let trace = state.play_trace.as_deref().expect("the step's trace");
+        let mut placed: Vec<(usize, Placement)> = trace
+            .placed
+            .iter()
+            .map(|(at, placed)| (*at, *placed))
+            .collect();
+        placed.sort_by_key(|(at, _)| *at);
+        let nodes: Vec<Option<usize>> = placed
+            .iter()
+            .map(|(at, _)| match trace.entries[*at].kind {
+                EntryKind::Resolution { node } => Some(node),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            nodes.len() == 2 && nodes[0].is_some() && nodes[0] == nodes[1],
+            "reach: two resolutions of one trigger {nodes:?}"
+        );
+        assert_ne!(
+            placed[0].1, placed[1].1,
+            "the two Soul's Attendant triggers"
+        );
+    }
+
     /// CR 603.3b: of two Brain Maggot triggers put on the stack together, the second is no new
     /// point of the repetition, so the period starts at the first; triggers placed in separate
     /// batches each start one, whatever the stack's shape. No card text is exercised.

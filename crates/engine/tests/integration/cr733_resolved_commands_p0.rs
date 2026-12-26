@@ -235,8 +235,23 @@ fn authority_matrix() -> Value {
         .expect("CR733 authority matrix must contain a fields array")
         .push(serde_json::json!({
             "field": "trigger_placements",
-            "classification": "out_of_reachable_closure",
-            "reason": "Written only by the trigger-placement record at the CR 603.3b placement authority (push_pending_trigger_to_stack_with_firing_and_duration_events), which prunes entries that left the stack, and by the batch bump at a priority pass (handle_priority_pass_with_limit) or an action at priority (apply_action_boundary_core); serde-skipped and excluded from the comparison destructure; no ability-cost, mana-ability or replacement-resolution writer."
+            "classification": "proposed_authority",
+            "reason": "The placement authority that inserts stack_trigger_event_batches stamps each trigger it puts on the stack with the current batch, and the batch advances when a player receives priority; loop recognition reads the stamps across resolutions.",
+            "authority_status": "proposed_p2_seam",
+            "owning_module": "crates/engine/src/game/triggers.rs",
+            "final_authority": "crate::game::triggers::apply_resolved_trigger_occurrence (P2, new)",
+            "command_family": "Trigger/LKI collection",
+            "command_scopes": [
+                {
+                    "family": "Trigger/LKI collection",
+                    "scope": "exact stack-entry insertion of the current batch when push_pending_trigger_to_stack_with_firing_and_duration_events puts a trigger on the stack, removing entries no longer on the stack."
+                },
+                {
+                    "family": "Turn/combat/game outcome",
+                    "scope": "batch advance when a player receives priority: a priority pass (handle_priority_pass_with_limit) or an action taken at priority (apply_action_boundary_core)."
+                }
+            ],
+            "composition_policy": "Monotone batch counter; a stamp records the counter when its entry is placed and is never recomputed, and pruning removes only entries that left the stack."
         }));
     matrix["fields"]
         .as_array_mut()

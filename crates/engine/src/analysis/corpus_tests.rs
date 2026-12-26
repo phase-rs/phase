@@ -2537,6 +2537,49 @@ fn triggers_put_on_the_stack_together_share_a_placement_apart_from_an_earlier_on
     assert_ne!(placed[0], placed[1], "the first and second Attendant");
 }
 
+/// CR 603.3b + CR 117.3c: Young Pyromancer's "Whenever you cast an instant or sorcery spell,
+/// create a 1/1 red Elemental creature token" triggers from two Lightning Bolts cast while P0
+/// holds priority go on the stack in separate batches.
+#[test]
+fn triggers_from_casts_at_one_held_priority_are_placed_apart() {
+    use crate::game::scenario_db::GameScenarioDbExt;
+    use crate::types::game_state::StackEntryKind;
+    use crate::types::zones::Zone;
+    let db = card_db();
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P0, "Young Pyromancer", Zone::Battlefield, db);
+    let bolts = [(); 2].map(|()| scenario.add_real_card(P0, "Lightning Bolt", Zone::Hand, db));
+    for _ in 0..2 {
+        scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db);
+    }
+    let mut runner = scenario.build();
+    let mut first = runner.cast(bolts[0]).target_player(P1).commit();
+    let second = first.cast(bolts[1]).target_player(P1).commit();
+    let state = second.state();
+    let names: Vec<&str> = state
+        .stack
+        .iter()
+        .map(|entry| match &entry.kind {
+            StackEntryKind::TriggeredAbility { source_name, .. } => source_name.as_str(),
+            _ => state.objects[&entry.id].name.as_str(),
+        })
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "Lightning Bolt",
+            "Young Pyromancer",
+            "Lightning Bolt",
+            "Young Pyromancer"
+        ],
+        "reach"
+    );
+    let placed = [1, 3].map(|at| state.trigger_placements.of(state.stack[at].id));
+    assert!(placed.iter().all(Option::is_some), "{placed:?}");
+    assert_ne!(placed[0], placed[1], "the two Young Pyromancer triggers");
+}
+
 /// Shrieking Drake's loop under Vedalken Orrery + Omniscience with `attendants` Soul's Attendants,
 /// played to its offer.
 fn drake_offer(attendants: usize) -> Box<LoopCertificate> {
