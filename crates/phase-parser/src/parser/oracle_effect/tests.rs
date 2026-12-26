@@ -74029,8 +74029,16 @@ fn attach_just_moved_armored_skyhunter_dig_with_zone_changed_this_way() {
 
     // Parent: Dig{destination: Battlefield} with forward_result: true.
     match &*def.effect {
-        Effect::Dig { destination, .. } => {
+        Effect::Dig {
+            destination,
+            rest_destination,
+            rest_order,
+            ..
+        } => {
             assert_eq!(*destination, Some(Zone::Battlefield));
+            // CR 608.2c: "Put the rest of those cards ..." is the Dig's rest pile.
+            assert_eq!(*rest_destination, Some(Zone::Library));
+            assert_eq!(*rest_order, crate::types::ability::DigRestOrder::Random);
         }
         other => panic!("expected outer Dig, got {other:?}"),
     }
@@ -74044,6 +74052,10 @@ fn attach_just_moved_armored_skyhunter_dig_with_zone_changed_this_way() {
         .sub_ability
         .as_ref()
         .expect("expected Attach sub_ability");
+    assert!(
+        attach.sub_ability.is_none(),
+        "the Attach is the last step: {attach:#?}"
+    );
     match &*attach.effect {
         Effect::Attach { target, .. } => {
             // Target slot must not be vacuous (Any) — either a typed
@@ -86505,11 +86517,11 @@ fn the_other_cards_revealed_this_way_is_a_batch_bottom_placement() {
 }
 
 /// CR 401.4 + CR 608.2c: "put the rest of the cards revealed this way on the
-/// bottom of your library in any order" (Aethermage's Touch) is ONE batch move
-/// to the library bottom: the clause's subject is the rest, so there is no
-/// second "and the rest …" half to emit.
+/// bottom of your library in any order" (Aethermage's Touch) is ONE bottom
+/// batch: the clause is the Dig's rest pile, not a move of its own.
 #[test]
 fn the_rest_of_the_cards_revealed_this_way_is_one_bottom_batch() {
+    use crate::types::ability::DigRestOrder;
     const AETHERMAGES_TOUCH: &str = "Reveal the top four cards of your library. You may put a \
          creature card from among them onto the battlefield. It gains \"At the beginning of your \
          end step, return this creature to its owner's hand.\" Then put the rest of the cards \
@@ -86522,26 +86534,122 @@ fn the_rest_of_the_cards_revealed_this_way_is_one_bottom_batch() {
         &[],
     );
     let ability = parsed.abilities.first().expect("spell ability");
-    let mut cursor = ability;
-    while let Some(sub) = cursor.sub_ability.as_deref() {
-        cursor = sub;
-    }
-    let Effect::ChangeZoneAll {
-        destination,
-        library_position,
-        target,
+    assert!(!ability_chain_has_unimplemented(ability), "{ability:#?}");
+    let Effect::Dig {
+        rest_destination,
+        rest_order,
         ..
-    } = cursor.effect.as_ref()
+    } = ability.effect.as_ref()
     else {
-        panic!("the last step is the batch move, got {:?}", cursor.effect);
+        panic!("the first step is the Dig, got {:?}", ability.effect);
     };
-    assert_eq!(*destination, Zone::Library);
-    assert_eq!(*library_position, Some(LibraryPosition::Bottom));
+    assert_eq!(*rest_destination, Some(Zone::Library));
+    assert_eq!(*rest_order, DigRestOrder::PlayerChoice);
+    let grant = ability.sub_ability.as_deref().expect("the grant step");
+    assert_grant_to_parent_target(grant);
     assert!(
-        matches!(target, TargetFilter::TrackedSetFiltered { filter, .. }
-            if !matches!(filter.as_ref(), TargetFilter::Not { .. })),
-        "the move is the rest itself, not an empty complement: {target:?}"
+        grant.sub_ability.is_none(),
+        "no separate ChangeZoneAll after the grant: {grant:#?}"
     );
+}
+
+/// The step is a continuous grant whose every affected object is the card the
+/// previous step put onto the battlefield.
+fn assert_grant_to_parent_target(def: &AbilityDefinition) {
+    let Effect::GenericEffect {
+        static_abilities, ..
+    } = def.effect.as_ref()
+    else {
+        panic!("expected a grant, got {:?}", def.effect);
+    };
+    assert!(!static_abilities.is_empty());
+    assert!(
+        static_abilities
+            .iter()
+            .all(|st| st.affected == Some(TargetFilter::ParentTarget)),
+        "{static_abilities:?}"
+    );
+}
+
+/// CR 400.7j + CR 608.2c: Winota, Joiner of Forces. The rest pile belongs to the
+/// Dig and "It" is the Human just put onto the battlefield.
+#[test]
+fn winota_grants_to_the_put_human_and_bottoms_the_rest_with_the_dig() {
+    use crate::types::ability::DigRestOrder;
+    let parsed = parse_oracle_text(
+        "Whenever a non-Human creature you control attacks, look at the top six cards of your \
+         library. You may put a Human creature card from among them onto the battlefield tapped \
+         and attacking. It gains indestructible until end of turn. Put the rest of the cards on \
+         the bottom of your library in a random order.",
+        "Winota, Joiner of Forces",
+        &[],
+        &["Creature".to_string()],
+        &["Human".to_string(), "Warrior".to_string()],
+    );
+    let ability = parsed
+        .triggers
+        .first()
+        .and_then(|trigger| trigger.execute.as_deref())
+        .expect("attack trigger body");
+    assert!(!ability_chain_has_unimplemented(ability), "{ability:#?}");
+    let Effect::Dig {
+        rest_destination,
+        rest_order,
+        ..
+    } = ability.effect.as_ref()
+    else {
+        panic!("the first step is the Dig, got {:?}", ability.effect);
+    };
+    assert_eq!(*rest_destination, Some(Zone::Library));
+    assert_eq!(*rest_order, DigRestOrder::Random);
+    let grant = ability.sub_ability.as_deref().expect("the grant step");
+    assert_grant_to_parent_target(grant);
+    assert!(grant.sub_ability.is_none(), "{grant:#?}");
+}
+
+/// CR 701.27a + CR 608.2c: Nick Fury's optional transform of the kept card does
+/// not hide the Dig from "Put the rest".
+#[test]
+fn nick_fury_transform_step_leaves_the_rest_with_the_dig() {
+    use crate::types::ability::DigRestOrder;
+    let parsed = parse_oracle_text(
+        "Power-up \u{2014} {W}{U}{B}{R}{G}: Put two +1/+1 counters on Nick Fury, then look at \
+         the top seven cards of your library. You may put a Hero, Equipment, or Vehicle card \
+         from among them onto the battlefield. If it's a double-faced card, you may transform \
+         it. Put the rest on the bottom of your library in a random order.",
+        "Nick Fury, Agent of S.H.I.E.L.D.",
+        &[],
+        &["Creature".to_string()],
+        &["Human".to_string(), "Spy".to_string(), "Hero".to_string()],
+    );
+    let ability = parsed.abilities.first().expect("power-up ability");
+    assert!(!ability_chain_has_unimplemented(ability), "{ability:#?}");
+    let mut dig = ability;
+    while !matches!(dig.effect.as_ref(), Effect::Dig { .. }) {
+        dig = dig.sub_ability.as_deref().expect("a Dig in the chain");
+    }
+    let Effect::Dig {
+        rest_destination,
+        rest_order,
+        ..
+    } = dig.effect.as_ref()
+    else {
+        unreachable!("the walk stops at a Dig");
+    };
+    assert_eq!(*rest_destination, Some(Zone::Library));
+    assert_eq!(*rest_order, DigRestOrder::Random);
+    let transform = dig.sub_ability.as_deref().expect("the transform step");
+    assert!(
+        matches!(
+            transform.effect.as_ref(),
+            Effect::Transform {
+                target: TargetFilter::ParentTarget,
+                ..
+            }
+        ),
+        "{transform:#?}"
+    );
+    assert!(transform.sub_ability.is_none(), "{transform:#?}");
 }
 
 const CODIE_CONTINUATION_TEXT: &str = "Add {W}{U}{B}{R}{G}. When you next cast a spell this turn, \
