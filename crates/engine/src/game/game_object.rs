@@ -536,6 +536,36 @@ impl CharacteristicTriggerSlot {
     }
 }
 
+/// CR 607.2d: a permanent's answer to its linked "As this enters, choose a
+/// color", read by the ability linked to it ("of the chosen color").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LinkedColor {
+    /// The answer, and the ability set whose choice it answered (CR 607.5).
+    Chosen {
+        color: ManaColor,
+        set: CharacteristicSetRef,
+    },
+    /// CR 607.5a: no choice was made, so the chosen color is undefined.
+    Undefined,
+    /// The permanent has no record although a color was or should have been
+    /// chosen: it was loaded from a save written before this record existed, or it
+    /// entered in a way that does not ask for the color yet (conjured, or as a
+    /// token copy that enters with counters). The linked ability ignores the
+    /// color, as it did before the record existed.
+    /// Written as a missing key.
+    Legacy,
+}
+
+impl LinkedColor {
+    fn legacy() -> Self {
+        Self::Legacy
+    }
+
+    fn is_legacy(&self) -> bool {
+        *self == Self::Legacy
+    }
+}
+
 /// CR 607.2a: older links carry the characteristic pair alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairedExileSupplier {
@@ -1987,6 +2017,14 @@ pub struct GameObject {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub chosen_attributes: Vec<ChosenAttribute>,
 
+    /// CR 607.2d: the color answered as this permanent entered. Unlike a `Color`
+    /// in `chosen_attributes`, no later choice of another ability changes it.
+    #[serde(
+        default = "LinkedColor::legacy",
+        skip_serializing_if = "LinkedColor::is_legacy"
+    )]
+    pub linked_color: LinkedColor,
+
     /// CR 702.106a / CR 702.106f: Secretly chosen card names for face-down
     /// hidden-agenda / double-agenda conspiracies in the command zone.
     /// Kept secret from observers until the conspiracy is turned face up,
@@ -2066,11 +2104,15 @@ pub struct GameObject {
     #[serde(default, skip_serializing_if = "is_false")]
     pub is_saddled: bool,
 
-    /// CR 702.171c: The creatures that saddled this permanent (tapped to pay the
-    /// saddle cost). Cleared in lockstep with `is_saddled` at end of turn or when
-    /// the permanent leaves the battlefield.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub saddled_by: Vec<ObjectId>,
+    /// CR 702.171c + CR 400.7: Each creature that saddled this permanent, at its
+    /// incarnation when tapped to pay the saddle cost. Cleared in lockstep with
+    /// `is_saddled` at end of turn or when the permanent leaves the battlefield.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_saddle_riders"
+    )]
+    pub saddled_by: Vec<ObjectIncarnationRef>,
 
     /// CR 510.1a + CR 101.1 + CR 613.11: Which characteristic this creature
     /// uses to assign combat damage in place of its power. `Some`
@@ -2528,6 +2570,7 @@ fn _gameobject_partition_is_total(o: &GameObject) {
         foretold: _,
         exiled_by: _,
         chosen_attributes: _,
+        linked_color: _,
         secret_chosen_names: _,
         goaded_by: _,
         detained_by: _,
@@ -4282,6 +4325,7 @@ impl GameObject {
             foretold: false,
             exiled_by: None,
             chosen_attributes: Vec::new(),
+            linked_color: LinkedColor::Undefined,
             secret_chosen_names: Vec::new(),
             goaded_by: std::collections::HashSet::new(),
             detained_by: std::collections::HashSet::new(),
@@ -4582,6 +4626,7 @@ impl GameObject {
         self.paired_with = None;
         self.pair_controller = None;
         self.chosen_attributes.clear();
+        self.linked_color = LinkedColor::Undefined;
         self.cast_variant_paid = None;
         // CR 400.7d: the cast-cost-paid object (e.g. the emerge-sacrificed
         // creature) is bound to the casting event that produced this object. A
@@ -5155,6 +5200,8 @@ impl GameObject {
     /// by `apply_zone_exit_cleanup` in zones.rs.
     pub fn reset_for_battlefield_exit(&mut self) {
         self.base_controller = Some(self.owner);
+        // CR 400.7: the new object has made no linked choice (CR 607.5a).
+        self.linked_color = LinkedColor::Undefined;
         // CR 719.3b: keep the designation through copy changes, not through battlefield exit.
         if let Some(case) = &mut self.case_state {
             case.is_solved = false;
@@ -5581,13 +5628,15 @@ impl GameObject {
 
     /// CR 608.2d: "the current answer" — the most recently chosen
     /// colour. Newest (last match), the `.rev()` idiom `chosen_card_name`
-    /// already uses. Called by ONE of `game/filter.rs`'s two `IsChosenColor`
-    /// arms; the other inlines the same `.rev()` scan because its `source` is a
-    /// `SourceContext` carrying its own `chosen_attributes`, not a `GameObject`,
-    /// so it cannot reach this accessor. Also read by
-    /// `game/effects/prevent_damage.rs`'s prevention-shield read, both of
-    /// which want the current answer rather than the historical (CR 607.2d)
-    /// one `chosen_color` returns. Drift guard: if this object can hold more
+    /// already uses. Called by ONE of `game/filter.rs`'s two
+    /// `ChosenColorBy::Source` arms; the other inlines the same `.rev()` scan
+    /// because its `source` is a `SourceContext` carrying its own
+    /// `chosen_attributes`, not a `GameObject`, so it cannot reach this
+    /// accessor. Also read by `game/effects/prevent_damage.rs`'s
+    /// prevention-shield read. These want the current answer rather than the
+    /// historical (CR 607.2d) one `chosen_color` returns.
+    /// `ChosenColorBy::SourceLinked` reads neither: its color is
+    /// [`GameObject::linked_color`]. Drift guard: if this object can hold more
     /// than one `ChosenAttribute::Color` (Wash Out / Prismatic Strands
     /// recast, or a re-activated persisting chooser), `chosen_color` and
     /// `current_chosen_color` can disagree — that disagreement is the whole
@@ -5965,6 +6014,26 @@ fn is_initial_trigger_base_set_instance(value: &TriggerBaseSetInstanceRef) -> bo
 
 fn is_initial_next_trigger_base_set_instance(value: &u64) -> bool {
     *value == GameObject::initial_next_trigger_base_set_instance()
+}
+
+pub(crate) const LEGACY_SADDLER_ERROR: &str = "this saved game is from an older version that recorded which creatures saddled a Mount in a format this version cannot resume";
+
+/// CR 400.7: a bare payer id cannot name the incarnation that saddled, so a save holding one
+/// is refused.
+pub(crate) fn deserialize_saddle_riders<'de, D>(
+    deserializer: D,
+) -> Result<Vec<ObjectIncarnationRef>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let riders = Vec::<ObjectIncarnationRef>::deserialize(deserializer)?;
+    if riders
+        .iter()
+        .any(|rider| rider.incarnation == crate::types::identifiers::LEGACY_INCARNATION)
+    {
+        return Err(serde::de::Error::custom(LEGACY_SADDLER_ERROR));
+    }
+    Ok(riders)
 }
 
 fn is_false(value: &bool) -> bool {

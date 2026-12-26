@@ -18,6 +18,8 @@ use engine::types::card::CardFace;
 use engine::types::card_type::CoreType;
 use engine::types::confirmed_misparse::{ConfirmedMisparses, MisparseClass};
 use engine::types::format::{GameFormat, SelectedFormat};
+use engine::types::keywords::Keyword;
+use engine::types::statics::StaticMode;
 use engine::types::triggers::TriggerMode;
 use serde_json::{Map, Value};
 use strum::IntoEnumIterator;
@@ -692,6 +694,54 @@ fn chromatic_orrery_stale_census_row_is_retired() {
     assert_eq!(restored, raw);
 }
 
+/// Samut, Tyrant of Naktamun's `missing_effect` census row is retired: the
+/// parser already produces the continuous Instant/Sorcery controller-You
+/// AddKeyword SplitSecond static, and the engine enforces split second while
+/// the granted spell resolves (`stack_object_keyword_grants.rs`). Runtime
+/// witness: `samut_split_second_stops_casting_during_its_own_resolution`,
+/// `electrodominance_without_samut_casts_bolt_during_resolution` (no-grant
+/// positive control), and `samut_split_second_rejects_a_stale_resolution_cast_pick`.
+#[test]
+fn samut_tyrant_of_naktamun_stale_census_row_is_retired() {
+    const KEY: &str = "samut, tyrant of naktamun";
+    let committed = ConfirmedMisparses::committed();
+    assert_eq!(committed.class_of(KEY), None, "the stale row is retired");
+
+    let raw: Map<String, Value> = [(KEY.to_string(), fixture()[KEY].clone())]
+        .into_iter()
+        .collect();
+    let db = database(&raw);
+    let face = db
+        .get_face_by_name("Samut, Tyrant of Naktamun")
+        .expect("Samut fixture");
+    assert_eq!(
+        face.metadata.confirmed_misparse, None,
+        "the stale fixture marker is removed"
+    );
+    let [stat] = face.static_abilities.as_slice() else {
+        panic!("expected one static, got {:?}", face.static_abilities);
+    };
+    assert_eq!(stat.mode, StaticMode::Continuous);
+    assert_eq!(
+        stat.modifications,
+        [ContinuousModification::AddKeyword {
+            keyword: Keyword::SplitSecond
+        }]
+    );
+    let current = report(&db);
+    assert!(current[KEY].supported, "{:?}", current[KEY].gap_details);
+    assert!(current[KEY].gap_details.is_empty());
+
+    let old = one_row(KEY, MisparseClass::MissingEffect);
+    let marked = stamped_export(&raw, &old);
+    let before = report(&database(&marked));
+    assert!(!before[KEY].supported);
+    assert_eq!(handlers(&before[KEY]), ["Misparse:missing_effect"]);
+
+    let restored = stamped_export(&marked, committed);
+    assert_eq!(restored, raw);
+}
+
 const SAND_SCOUT_KEY: &str = "sand scout";
 const SAND_SCOUT_ORACLE: &str = "When this creature enters, if an opponent controls more lands than you, search your library for a Desert card, put it onto the battlefield tapped, then shuffle.\nWhenever one or more land cards are put into your graveyard from anywhere, create a 1/1 red, green, and white Sand Warrior creature token. This ability triggers only once each turn.";
 
@@ -783,6 +833,81 @@ fn sand_scout_stale_census_row_is_retired() {
         restored, raw,
         "restoring the committed registry clears the old marker"
     );
+}
+
+const FACE_YOURSELF_KEY: &str = "face yourself";
+
+/// Face Yourself is not in the committed fixture, so build its face through the
+/// production MTGJSON -> Oracle path from its verbatim Oracle text, printed
+/// mana cost ({5}{R}{R}) and type line (Sorcery).
+fn face_yourself_face() -> CardFace {
+    use engine::database::mtgjson::{AtomicCard, AtomicIdentifiers, SetRelatedCards};
+    let card = AtomicCard {
+        name: "Face Yourself".to_string(),
+        mana_cost: Some("{5}{R}{R}".to_string()),
+        colors: vec!["R".to_string()],
+        color_identity: vec!["R".to_string()],
+        power: None,
+        toughness: None,
+        loyalty: None,
+        defense: None,
+        text: Some(
+            "For each creature target player controls, create a token that's a copy of that creature, except it has haste and \"At the beginning of the end step, if you don't control a planeswalker, sacrifice this token.\""
+                .to_string(),
+        ),
+        layout: "normal".to_string(),
+        type_line: Some("Sorcery".to_string()),
+        types: vec!["Sorcery".to_string()],
+        subtypes: Vec::new(),
+        supertypes: Vec::new(),
+        keywords: None,
+        side: None,
+        face_name: None,
+        mana_value: 7.0,
+        legalities: Default::default(),
+        leadership_skills: None,
+        printings: Vec::new(),
+        rulings: Vec::new(),
+        is_game_changer: false,
+        identifiers: AtomicIdentifiers {
+            scryfall_oracle_id: None,
+            scryfall_id: None,
+        },
+        foreign_data: Vec::new(),
+        related_cards: SetRelatedCards::default(),
+    };
+    engine::database::synthesis::build_oracle_face(&card, None)
+}
+
+/// Face Yourself's `target_wrong` census row is retired: the committed registry
+/// leaves the exported face unmarked and coverage reports it supported.
+/// Runtime witness: `face_yourself_target_player_copy_tokens.rs`.
+#[test]
+fn face_yourself_stale_census_row_is_retired() {
+    let raw: Map<String, Value> = [(
+        FACE_YOURSELF_KEY.to_string(),
+        serde_json::to_value(face_yourself_face()).unwrap(),
+    )]
+    .into_iter()
+    .collect();
+
+    let old = one_row(FACE_YOURSELF_KEY, MisparseClass::TargetWrong);
+    let marked = stamped_export(&raw, &old);
+    let before = report(&database(&marked));
+    assert!(!before[FACE_YOURSELF_KEY].supported);
+    assert_eq!(
+        handlers(&before[FACE_YOURSELF_KEY]),
+        ["Misparse:target_wrong"]
+    );
+
+    let committed = stamped_export(&marked, ConfirmedMisparses::committed());
+    let after = report(&database(&committed));
+    assert!(
+        after[FACE_YOURSELF_KEY].supported,
+        "{:?}",
+        after[FACE_YOURSELF_KEY].gap_details
+    );
+    assert!(after[FACE_YOURSELF_KEY].gap_details.is_empty());
 }
 
 /// Thieving Skydiver's census row ("X can't be 0." and "If that artifact is an
@@ -919,6 +1044,79 @@ fn showdown_of_the_skalds_stale_census_row_is_retired() {
     let before = report(&database(&marked));
     assert!(!before[KEY].supported);
     assert_eq!(handlers(&before[KEY]), ["Misparse:wrong_duration"]);
+
+    let restored = stamped_export(&marked, committed);
+    assert_eq!(restored, raw);
+}
+
+/// Krark's Thumb: "If you would flip a coin, instead flip two coins and ignore
+/// one." The parse is a mandatory `CoinFlip` replacement for its controller
+/// that doubles the flip count (CR 614.1a, CR 705.1). Runtime evidence lives in
+/// `krarks_thumb_printed_card.rs` (the printed record),
+/// `krark_thumb_coin_flip.rs`, `krark_thumb_multiple_coin_flip_replacements.rs`
+/// and `coin_flip_until_loss_loop.rs`.
+#[test]
+fn krarks_thumb_stale_census_row_is_retired() {
+    const KEY: &str = "krark's thumb";
+    let committed = ConfirmedMisparses::committed();
+    assert_eq!(committed.class_of(KEY), None, "the stale row is retired");
+
+    let raw: Map<String, Value> = [(KEY.to_string(), fixture()[KEY].clone())]
+        .into_iter()
+        .collect();
+    let db = database(&raw);
+    let face = db.get_face_by_name(KEY).expect("Krark's Thumb fixture");
+    assert_eq!(
+        face.metadata.confirmed_misparse, None,
+        "the committed fixture has no marker"
+    );
+    let current = report(&db);
+    assert!(current[KEY].supported, "{:?}", current[KEY].gap_details);
+    assert!(current[KEY].gap_details.is_empty());
+
+    let old = one_row(KEY, MisparseClass::MissingEffect);
+    let marked = stamped_export(&raw, &old);
+    let before = report(&database(&marked));
+    assert!(!before[KEY].supported);
+    assert_eq!(handlers(&before[KEY]), ["Misparse:missing_effect"]);
+
+    let restored = stamped_export(&marked, committed);
+    assert_eq!(restored, raw);
+}
+
+/// Yusri, Fortune's Flame: "Whenever Yusri attacks, choose a number between 1 and
+/// 5. Flip that many coins. For each flip you win, draw a card. For each flip you
+/// lose, Yusri deals 2 damage to you. If you won five flips this way, you may cast
+/// spells from your hand this turn without paying their mana costs." The coins
+/// follow the chosen number, the damage and the condition count the flips (CR
+/// 705.2), and the free casting lasts the turn (CR 611.2a). Runtime evidence lives
+/// in `yusri_fortunes_flame.rs`.
+#[test]
+fn yusri_fortunes_flame_census_row_is_retired() {
+    const KEY: &str = "yusri, fortune's flame";
+    let committed = ConfirmedMisparses::committed();
+    assert_eq!(committed.class_of(KEY), None, "the fixed row is retired");
+
+    let raw: Map<String, Value> = [(KEY.to_string(), fixture()[KEY].clone())]
+        .into_iter()
+        .collect();
+    let db = database(&raw);
+    let face = db
+        .get_face_by_name(KEY)
+        .expect("Yusri, Fortune's Flame fixture");
+    assert_eq!(
+        face.metadata.confirmed_misparse, None,
+        "the committed fixture has no marker"
+    );
+    let current = report(&db);
+    assert!(current[KEY].supported, "{:?}", current[KEY].gap_details);
+    assert!(current[KEY].gap_details.is_empty());
+
+    let old = one_row(KEY, MisparseClass::ConditionWrong);
+    let marked = stamped_export(&raw, &old);
+    let before = report(&database(&marked));
+    assert!(!before[KEY].supported);
+    assert_eq!(handlers(&before[KEY]), ["Misparse:condition_wrong"]);
 
     let restored = stamped_export(&marked, committed);
     assert_eq!(restored, raw);

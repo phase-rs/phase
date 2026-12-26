@@ -15,6 +15,8 @@ mod logging;
 mod metrics;
 mod persistence;
 #[cfg(test)]
+mod seat_removal_tests;
+#[cfg(test)]
 mod socket_bootstrap_audit_tests;
 mod socket_control;
 mod socket_decode;
@@ -2061,7 +2063,11 @@ fn fatal_startup(message: impl std::fmt::Display) -> ! {
 #[derive(Default)]
 struct SocketIdentity {
     game_code: Option<String>,
-    player_id: Option<PlayerId>,
+    /// The seat this socket attached at. The host can remove a lower seat before
+    /// the game starts, which gives the player a new number, so only the host's
+    /// own seat is permanent: read any other through
+    /// [`current_full_seat_while_state_locked`].
+    attached_seat: Option<PlayerId>,
     player_token: Option<String>,
     lobby_subscribed: bool,
     /// Span for field inheritance — all events within this connection inherit game + player fields.
@@ -2444,15 +2450,21 @@ fn client_forbidden_draft_action_reason(action: &draft_core::types::DraftAction)
 
 impl SocketIdentity {
     /// Set identity and create a tracing span for field inheritance.
-    fn set_session(&mut self, game_code: String, player_id: PlayerId, player_token: String) {
+    fn set_session(&mut self, game_code: String, attached_seat: PlayerId, player_token: String) {
         self.session_span = Some(tracing::info_span!(
             "game_session",
             game = %game_code,
-            player = ?player_id,
+            player = ?attached_seat,
         ));
         self.game_code = Some(game_code);
-        self.player_id = Some(player_id);
+        self.attached_seat = Some(attached_seat);
         self.player_token = Some(player_token);
+    }
+
+    /// Whether this socket attached at the host's seat. That seat is never
+    /// removed and no other player is ever moved to it.
+    fn is_host(&self) -> bool {
+        self.attached_seat == Some(PlayerId(0))
     }
 
     /// Project the shell's per-socket identity into the broker's [`ConnState`]
@@ -2498,14 +2510,11 @@ impl SocketIdentity {
             .map_or("", |h| h.build_commit.as_str())
     }
 
-    /// The Full-game seat claimed by this socket. A complete triple is required
-    /// before the socket can exercise a seat-scoped capability.
-    fn full_seat(&self) -> Option<(&str, PlayerId, &str)> {
-        Some((
-            self.game_code.as_deref()?,
-            self.player_id?,
-            self.player_token.as_deref()?,
-        ))
+    /// The game and player token of the Full-game seat claimed by this socket.
+    /// Both are required before the socket can exercise a seat-scoped
+    /// capability; the session says which seat the token holds now.
+    fn full_seat(&self) -> Option<(&str, &str)> {
+        Some((self.game_code.as_deref()?, self.player_token.as_deref()?))
     }
 
     /// The draft seat claimed by this socket. A complete triple is required
@@ -2921,12 +2930,54 @@ async fn abort_unpublished_full_admission(
         grace
     };
     notify_full_seat_disconnect(session, player, grace, disconnected_at, &peers);
+    send_awaited_seats(state, connections, session).await;
 }
 
-fn full_seat_matches_session(session: &GameSession, identity: &SocketIdentity) -> bool {
-    identity.full_seat().is_some_and(|(code, player, token)| {
-        session.game_code == code && session.player_for_token(token) == Some(player)
-    })
+/// The seat this socket's token holds in `session` now, whatever seat it
+/// attached at.
+fn full_seat_in_session(session: &GameSession, identity: &SocketIdentity) -> Option<PlayerId> {
+    let (code, token) = identity.full_seat()?;
+    if session.game_code != code {
+        return None;
+    }
+    session.player_for_token(token)
+}
+
+/// The seat the player at `old_seat` holds after a seat edit, `None` once they
+/// hold none. `tokens_before` are the seats' tokens before it.
+fn seat_after_edit(
+    tokens_before: &[String],
+    session: &GameSession,
+    old_seat: PlayerId,
+) -> Option<PlayerId> {
+    tokens_before
+        .get(usize::from(old_seat.0))
+        .and_then(|token| session.player_for_token(token))
+}
+
+/// Moves every route to the seat its player holds after a seat edit
+/// ([`seat_after_edit`]), called with the session guard that made the edit. A
+/// route whose token no longer holds a seat is dropped: it can pass no authority
+/// check, and its old key may now be another player's. Returns the new seats of
+/// the players who moved.
+fn reseat_full_senders(
+    players: &mut HashMap<PlayerId, socket_mailbox::Sender>,
+    tokens_before: &[String],
+    session: &GameSession,
+) -> Vec<PlayerId> {
+    let mut moved = Vec::new();
+    // Rebuilt from an empty map, so a route cannot overwrite one that has yet
+    // to move out of its way.
+    for (old_seat, sender) in std::mem::take(players) {
+        let Some(seat) = seat_after_edit(tokens_before, session, old_seat) else {
+            continue;
+        };
+        if seat != old_seat {
+            moved.push(seat);
+        }
+        players.insert(seat, sender);
+    }
+    moved
 }
 
 fn full_sender_matches(
@@ -2941,7 +2992,8 @@ fn full_sender_matches(
         .is_some_and(|sender| sender.same_channel(tx))
 }
 
-/// Verifies a Full seat while the caller already owns this game's session lock.
+/// Verifies a Full seat while the caller already owns this game's session lock,
+/// and returns the seat the socket's player holds now.
 ///
 /// This is the authority linearization point for every state mutation: the
 /// token resolves against the exact `GameSession` being mutated — the guard
@@ -2952,28 +3004,35 @@ fn full_sender_matches(
 /// transition they describe, and they take only `lobby` and `lobby_subscribers`,
 /// which the declared order places below it.
 ///
-/// **The sender-map half is not covered by the session guard.** The reaper's
-/// the disconnect sweep, the lobby-expiry sweep's
-/// `ExpiredLobbyRoutes::prune`, the seat-mutate arm's kicked-seat removal and
+/// **The sender-map half is not covered by the session guard.** The
+/// disconnect sweep, the lobby-expiry sweep's `ExpiredLobbyRoutes::prune` and
 /// the abandon arm's own route teardowns all write a game's `connections`
 /// entry outside it, and the lobby-expiry sweep in particular prunes a
 /// *started, still-live* game's entry after refusing to retire it. That is why
 /// the abandon path keeps both of its authority checks rather than collapsing
-/// them into one.
+/// them into one. The seat-mutate arm writes the entry under the guard that
+/// made its edit, so a seat read here and its route always agree.
+async fn current_full_seat_while_state_locked(
+    session: &GameSession,
+    connections: &SharedConnections,
+    identity: &SocketIdentity,
+    tx: &crate::socket_mailbox::Sender,
+) -> Option<PlayerId> {
+    let seat = full_seat_in_session(session, identity)?;
+    let conns = connections.lock().await;
+    full_sender_matches(&conns, &session.game_code, seat, tx).then_some(seat)
+}
+
+/// [`current_full_seat_while_state_locked`] for a caller that needs no seat.
 async fn full_socket_is_current_while_state_locked(
     session: &GameSession,
     connections: &SharedConnections,
     identity: &SocketIdentity,
     tx: &crate::socket_mailbox::Sender,
 ) -> bool {
-    let Some((game_code, player_id, _)) = identity.full_seat() else {
-        return false;
-    };
-    if !full_seat_matches_session(session, identity) {
-        return false;
-    }
-    let conns = connections.lock().await;
-    full_sender_matches(&conns, game_code, player_id, tx)
+    current_full_seat_while_state_locked(session, connections, identity, tx)
+        .await
+        .is_some()
 }
 
 /// A pre-dispatch rejection fast path. It improves stale-socket feedback, but
@@ -2985,7 +3044,7 @@ async fn full_socket_is_current_preflight(
     identity: &SocketIdentity,
     tx: &crate::socket_mailbox::Sender,
 ) -> bool {
-    let Some((game_code, _, _)) = identity.full_seat() else {
+    let Some((game_code, _)) = identity.full_seat() else {
         return false;
     };
     // An absent game answered `false` here at base, through the registry
@@ -3064,13 +3123,13 @@ async fn full_socket_authority_rejection(
             }
         }
         FullSocketAuthority::CurrentSeatOrEndedHost => {
-            let (_, _, player_token) = identity.full_seat()?;
+            let (_, player_token) = identity.full_seat()?;
             (!full_socket_is_current_preflight(state, connections, identity, tx).await
                 && state.lock().await.ended_game_state(player_token).is_none())
             .then_some(FULL_SOCKET_AUTHORITY_REJECTION)
         }
         FullSocketAuthority::Reconnect => {
-            let (attached_game_code, attached_player, _) = identity.full_seat()?;
+            let (attached_game_code, attached_token) = identity.full_seat()?;
             let ClientMessage::Reconnect {
                 game_code,
                 player_token,
@@ -3079,15 +3138,10 @@ async fn full_socket_authority_rejection(
             else {
                 unreachable!("Reconnect authority only receives Reconnect messages");
             };
-            // Guard dropped inside the `and_then` closure, before the
-            // preflight below re-acquires the same game's lock. An absent game
-            // answers `None` here, as the base registry lookup did.
-            let requested_player = lock_session(state, game_code)
-                .await
-                .ok()
-                .and_then(|session| session.player_for_token(player_token));
+            // The preflight proves the attached token still holds a seat, so
+            // the same token asks for that same seat.
             (game_code != attached_game_code
-                || requested_player != Some(attached_player)
+                || player_token != attached_token
                 || !full_socket_is_current_preflight(state, connections, identity, tx).await)
                 .then_some(FULL_SOCKET_AUTHORITY_REJECTION)
         }
@@ -3196,6 +3250,40 @@ async fn depart_full_seat_while_session_locked(
         .await;
     }
     notify_full_seat_disconnect(session, player_id, grace, disconnected_at, &peers);
+    send_awaited_seats(state, connections, session).await;
+}
+
+/// Sends every route of the game the seats it waits for now, after a change to
+/// its presence or routes.
+///
+/// The list travels on its own because a game state can be withheld, or folded
+/// into a later one. The queue to a socket is in order and the list follows
+/// every such change and every attach to a game that already exists, so the
+/// last one a client reads is right.
+async fn send_awaited_seats(
+    state: &SharedState,
+    connections: &SharedConnections,
+    session: &mut GameSession,
+) {
+    let awaited = {
+        let registry = state.lock().await;
+        session.awaited_seats(&registry.reconnect)
+    };
+    enqueue_awaited_seats(connections, session, awaited).await;
+}
+
+/// [`send_awaited_seats`] for a caller that already holds the registry.
+async fn enqueue_awaited_seats(
+    connections: &SharedConnections,
+    session: &mut GameSession,
+    awaited: Vec<(PlayerId, Instant)>,
+) {
+    let message = session.announce_awaited(awaited);
+    if let Some(players) = connections.lock().await.get(&session.game_code) {
+        for sender in players.values() {
+            let _ = sender.send(message.clone());
+        }
+    }
 }
 
 fn notify_full_seat_disconnect(
@@ -3215,11 +3303,8 @@ fn notify_full_seat_disconnect(
         .full_runtime
         .as_ref()
         .map(|runtime| runtime.key.clone());
-    let remaining = grace.saturating_sub(disconnected_at.elapsed());
-    let grace_seconds = remaining
-        .as_secs()
-        .saturating_add(u64::from(remaining.subsec_nanos() != 0))
-        .min(u64::from(u32::MAX)) as u32;
+    let grace_seconds =
+        server_core::reconnect::grace_seconds_left(grace.saturating_sub(disconnected_at.elapsed()));
     let message = ServerMessage::OpponentDisconnected {
         full_key,
         grace_seconds,
@@ -3268,6 +3353,7 @@ async fn return_full_seat_while_session_locked(
     }
     send_player_slots(std::iter::once((&player, tx)), &session.player_slot_info());
     install_full_sender_while_state_locked(connections, &game_code, player, tx).await;
+    send_awaited_seats(state, connections, session).await;
     if player == PlayerId(0) {
         let (host_version, host_build_commit) = hello
             .map(|h| (h.client_version.clone(), h.build_commit.clone()))
@@ -3311,7 +3397,7 @@ async fn disconnect_full_seat_if_current(
     tx: &crate::socket_mailbox::Sender,
     disconnected_at: Instant,
 ) {
-    let Some((game_code, player_id, player_token)) = identity.full_seat() else {
+    let Some((game_code, _)) = identity.full_seat() else {
         return;
     };
 
@@ -3330,9 +3416,9 @@ async fn disconnect_full_seat_if_current(
         let Ok(mut session) = lock_session(state, game_code).await else {
             return;
         };
-        if session.player_for_token(player_token) != Some(player_id) {
+        let Some(player_id) = full_seat_in_session(&session, identity) else {
             return;
-        }
+        };
         depart_full_seat_while_session_locked(
             state,
             connections,
@@ -3622,10 +3708,6 @@ async fn attach_current_draft_match(
         .filter(|name| !name.is_empty())
         .cloned()
         .unwrap_or_else(|| format!("Player {opponent_seat}"));
-    let previous_full = identity
-        .full_seat()
-        .filter(|(code, player, _)| *code != game_code.as_str() || *player != game_player)
-        .map(|(code, player, _)| (code.to_string(), player));
 
     let player_index = usize::from(game_player.0);
     // Admit the target, retire any prior route without holding two game
@@ -3677,6 +3759,10 @@ async fn attach_current_draft_match(
             "Draft match player identity is inconsistent".to_string(),
         );
     }
+    let previous_full = identity
+        .full_seat()
+        .filter(|(code, token)| *code != game_code.as_str() || *token != player_token.as_str())
+        .map(|(code, token)| (code.to_string(), token.to_string()));
     let mut was_disconnected = !session.connected[player_index];
 
     if let Err(error) =
@@ -3684,7 +3770,7 @@ async fn attach_current_draft_match(
     {
         return refuse(draft_publication, error);
     }
-    if let Some((previous_game, previous_player)) = previous_full.as_ref() {
+    if let Some((previous_game, previous_token)) = previous_full.as_ref() {
         // Revoke the old target socket without exposing the replacement yet.
         // Its late close must not create a new grace record while this handoff
         // waits for the previous game; the fresh bootstrap still precedes install.
@@ -3698,17 +3784,20 @@ async fn attach_current_draft_match(
         #[cfg(test)]
         hooks.before_bootstrap_cutover().await;
         if let Ok(mut previous) = lock_session(state, previous_game).await {
-            depart_full_seat_while_session_locked(
-                state,
-                connections,
-                lobby,
-                lobby_subscribers,
-                &mut previous,
-                *previous_player,
-                tx,
-                std::time::Instant::now(),
-            )
-            .await;
+            // A token that holds no seat there any more has none to leave.
+            if let Some(previous_player) = previous.player_for_token(previous_token) {
+                depart_full_seat_while_session_locked(
+                    state,
+                    connections,
+                    lobby,
+                    lobby_subscribers,
+                    &mut previous,
+                    previous_player,
+                    tx,
+                    std::time::Instant::now(),
+                )
+                .await;
+            }
         }
         let Ok(current) = lock_session(state, &game_code).await else {
             warn!(
@@ -3795,7 +3884,7 @@ async fn attach_current_draft_match(
     };
     let sender = tx.clone();
     let seat_full_token = player_token.clone();
-    let (session, ()) = executor
+    let (mut session, ()) = executor
         .with_session(session, move |session| {
             let decision = DecisionSnapshot::from_state(&session.state);
             let game_started = build_game_started_message(
@@ -3813,6 +3902,7 @@ async fn attach_current_draft_match(
         })
         .await;
     install_full_sender_while_state_locked(connections, &game_code, game_player, tx).await;
+    send_awaited_seats(state, connections, &mut session).await;
     drop(session);
     #[cfg(test)]
     if previous_full.is_none() {
@@ -4035,14 +4125,8 @@ fn publish_restored_full_session(
     // to start the 120s grace period from now. This is
     // deliberately after the durable startup handoff:
     // a failed resume is not reconnectable.
-    let default_grace = mgr.reconnect.grace_period;
     for player in reconnect_players {
-        mgr.reconnect.record_disconnect(
-            game_code,
-            player,
-            default_grace,
-            std::time::Instant::now(),
-        );
+        mgr.record_unattached(game_code, player, std::time::Instant::now());
     }
 
     // Restore lobby entry if game hasn't started.
@@ -6504,7 +6588,7 @@ async fn handle_socket(
     let mut identity = SocketIdentity {
         heartbeat_host: Some(heartbeat_host),
         game_code: None,
-        player_id: None,
+        attached_seat: None,
         player_token: None,
         lobby_subscribed: false,
         session_span: None,
@@ -6647,7 +6731,7 @@ async fn handle_socket(
     // Socket closed -- handle disconnect
     info!(
         game = ?identity.game_code,
-        player = ?identity.player_id,
+        player = ?identity.attached_seat,
         cause = disconnect.map_or(socket_disconnect::Cause::ApplicationEnd, |event| event.cause).label(),
         peer_close_code = ?disconnect.and_then(|event| event.peer_close_code),
         read_error_kind = ?disconnect.and_then(|event| event.read_error_kind),
@@ -8441,9 +8525,9 @@ struct DisconnectTerminals {
     ended_elsewhere: HashMap<String, EndedElsewhere>,
 }
 
-/// Whether the table may be told `player` is back. A client holds one waiting
-/// notice whichever seat it was raised for, so an out seat's return must not
-/// clear the one a seat still in the game is owed.
+/// Whether the table may be told `player` is back. An out seat's return is not
+/// announced while a seat still in the game is away. The wait itself is
+/// `AwaitedSeats`; this notice does not end it.
 fn may_announce_return(session: &GameSession, player: PlayerId) -> bool {
     !session.is_out_of_running_game(player)
         || session.human_seats().into_iter().all(|seat| {
@@ -8455,52 +8539,65 @@ fn may_announce_return(session: &GameSession, player: PlayerId) -> bool {
 /// tells the table it is waiting again for one a takeback has put back in.
 ///
 /// An out seat keeps its record, its grace started over on every tick, and
-/// marked settled once the table has no wait left to raise for it. A contended
-/// game is left for the next tick.
+/// marked settled once the table has no wait left to raise for it. The table is
+/// sent its awaited seats again when they changed since it was last told. A
+/// contended game is left for the next tick.
 async fn stand_down_out_seats(state: &SharedState, connections: &SharedConnections) {
     let mut mgr = state.lock().await;
-    let absent = mgr.reconnect.absent_seats();
-    for (game_code, seat) in absent {
+    let mut absent: HashMap<String, Vec<PlayerId>> = HashMap::new();
+    for (game_code, seat) in mgr.reconnect.absent_seats() {
+        absent.entry(game_code).or_default().push(seat);
+    }
+    for (game_code, seats) in absent {
         let Some(handle) = mgr.session(&game_code) else {
             continue;
         };
+        // One hold from the first seat to the list, so a revived seat's lapse
+        // cannot end the game before the table is told of it.
         let Ok(mut session) = handle.try_lock() else {
             continue;
         };
-        if !session.is_out_of_running_game(seat) {
-            if session.is_revived_absent_seat(seat) {
-                announce_revived_seats(&mut mgr, connections, &game_code, &mut session).await;
+        for seat in seats {
+            if !session.is_out_of_running_game(seat) {
+                if session.is_revived_absent_seat(seat) {
+                    announce_revived_seats(&mut mgr, connections, &game_code, &mut session).await;
+                }
+                continue;
             }
-            continue;
-        }
-        mgr.reconnect
-            .restart_grace(&game_code, seat, Instant::now());
-        if mgr.reconnect.settlement(&game_code, seat)
-            == Some(server_core::reconnect::LapseSettlement::Settled)
-        {
-            continue;
-        }
-        mgr.reconnect.settle(&game_code, seat);
-        if !may_announce_return(&session, seat) {
-            continue;
-        }
-        let message = ServerMessage::OpponentReconnected {
-            full_key: session.full_runtime.as_ref().map(|r| r.key.clone()),
-            player: Some(seat),
-        };
-        if let Some(players) = connections.lock().await.get(&game_code) {
-            for sender in players.values() {
-                let _ = sender.send(message.clone());
+            mgr.reconnect
+                .restart_grace(&game_code, seat, Instant::now());
+            if mgr.reconnect.settlement(&game_code, seat)
+                == Some(server_core::reconnect::LapseSettlement::Settled)
+            {
+                continue;
+            }
+            mgr.reconnect.settle(&game_code, seat);
+            if !may_announce_return(&session, seat) {
+                continue;
+            }
+            let message = ServerMessage::OpponentReconnected {
+                full_key: session.full_runtime.as_ref().map(|r| r.key.clone()),
+                player: Some(seat),
+            };
+            if let Some(players) = connections.lock().await.get(&game_code) {
+                for sender in players.values() {
+                    let _ = sender.send(message.clone());
+                }
             }
         }
+        let awaited = session.awaited_seats(&mgr.reconnect);
+        if awaited == session.announced_awaited() {
+            continue;
+        }
+        enqueue_awaited_seats(connections, &mut session, awaited).await;
     }
 }
 
 /// Tells the table, after a takeback, whom it is waiting for and until when.
 ///
 /// Every absent seat still in is named with its record's own deadline, the
-/// soonest last: a client that holds one notice is left with the deadline the
-/// game would end on.
+/// soonest last. The countdowns come from `AwaitedSeats`, not from these
+/// notices.
 async fn announce_revived_seats(
     mgr: &mut SessionManager,
     connections: &SharedConnections,
@@ -11204,7 +11301,7 @@ fn initialize_draft_match_runtime(
     // borrow.
     let created_at = std::time::Instant::now();
     for player in [spawn.player_a.game_player, spawn.player_b.game_player] {
-        game_manager.record_disconnect(&spawn.game_code, player, created_at);
+        game_manager.record_unattached(&spawn.game_code, player, created_at);
     }
     // Creation window: the draft spawn created this game and has handed out no
     // handle. This site's base answer to an absent game is its own message,
@@ -21062,6 +21159,7 @@ fn occupied_ai_seats(
 
 async fn broadcast_game_started(
     executor: &game_executor::GameExecutor,
+    state: &SharedState,
     session: OwnedMutexGuard<GameSession>,
     connections: &SharedConnections,
     game_spectators: &SharedGameSpectators,
@@ -21088,7 +21186,7 @@ async fn broadcast_game_started(
     let persistence_executor = executor.clone();
     let mut joining_token = joiner.map(|(player, token, _)| (player, token.to_string()));
     let (session, ai) = executor.run_ai(session).await;
-    let (session, (ai_failure, spectator_frames)) = executor
+    let (mut session, (ai_failure, spectator_frames)) = executor
         .with_session(session, move |session| {
             persist_full_session_async(&persistence_executor, &persistence, session);
             let mut start_events = std::mem::take(&mut session.start_events);
@@ -21149,6 +21247,7 @@ async fn broadcast_game_started(
     if let Some((player, _, sender)) = joiner {
         install_full_sender_while_state_locked(connections, &code, player, sender).await;
     }
+    send_awaited_seats(state, connections, &mut session).await;
     let failed_spectators = game_executor::publish_spectator_frames(
         executor,
         connections,
@@ -21165,7 +21264,7 @@ async fn broadcast_game_started(
 }
 
 async fn require_host(identity: &SocketIdentity, socket: &mut NegotiatedSocket) -> Result<(), ()> {
-    if identity.player_id != Some(PlayerId(0)) {
+    if !identity.is_host() {
         let msg = ServerMessage::error("Only the host can modify seats.".to_string());
         let _ = socket.enqueue_reply(msg);
         return Err(());
@@ -22105,11 +22204,9 @@ async fn handle_full_concession(
     db: &SharedDb,
     combos: &SharedComboTable,
 ) {
-    let (Some(game_code), Some(player_token), Some(player)) = (
-        identity.game_code.clone(),
-        identity.player_token.clone(),
-        identity.player_id,
-    ) else {
+    let (Some(game_code), Some(player_token)) =
+        (identity.game_code.clone(), identity.player_token.clone())
+    else {
         let message = match scope {
             ConcessionScope::Game => ServerMessage::ActionFailed {
                 message: "Not in a game".to_string(),
@@ -22121,13 +22218,13 @@ async fn handle_full_concession(
     };
     let lock_start = Instant::now();
     let session = lock_session(state, &game_code).await.ok();
-    let current = match session.as_deref() {
+    let seat = match session.as_deref() {
         Some(session) => {
-            full_socket_is_current_while_state_locked(session, connections, identity, tx).await
+            current_full_seat_while_state_locked(session, connections, identity, tx).await
         }
-        None => false,
+        None => None,
     };
-    let result = if current {
+    let result = if let Some(player) = seat {
         let session = session.expect("the authority gate proved the session exists");
         let persistence = game_db.clone();
         let persistence_executor = context.game_executor.clone();
@@ -22209,7 +22306,7 @@ async fn handle_full_concession(
                 ))
             })
             .await;
-        result.map(|result| (session, result))
+        result.map(|result| (session, player, result))
     } else {
         Err(SessionActionError::Operational(
             FULL_SOCKET_AUTHORITY_REJECTION.to_string(),
@@ -22217,6 +22314,7 @@ async fn handle_full_concession(
     };
     let (
         lease,
+        player,
         (revision, result, takeback, winner, terminal, rewinds, full_key, player_count, ai),
     ) = match result {
         Ok(result) => result,
@@ -22504,22 +22602,19 @@ async fn handle_full_game_submission(
     }
     let lock_start = Instant::now();
     let session = lock_session(state, &game_code).await.ok();
-    let current = match session.as_deref() {
+    let seat = match session.as_deref() {
         Some(session) => {
-            full_socket_is_current_while_state_locked(session, connections, identity, tx).await
+            current_full_seat_while_state_locked(session, connections, identity, tx).await
         }
-        None => false,
+        None => None,
     };
-    if !current {
+    let Some(seat) = seat else {
         let _ = reply.send(ServerMessage::ActionFailed {
             message: FULL_SOCKET_AUTHORITY_REJECTION.to_string(),
         });
         return;
-    }
+    };
     let session = session.expect("the authority gate proved the session exists");
-    let seat = identity
-        .player_id
-        .expect("the authority gate proved this seat");
     apply_and_publish_full_submission(
         session,
         submission,
@@ -23048,7 +23143,7 @@ async fn handle_resolve_all(
     let (Some(game_code), Some(player_token), Some(requester)) = (
         identity.game_code.clone(),
         identity.player_token.clone(),
-        identity.player_id,
+        identity.attached_seat,
     ) else {
         let msg = ServerMessage::ResolveAllFailed {
             request_id,
@@ -23505,7 +23600,7 @@ async fn seat_guest_and_start(
     let card_db = db.clone();
     let persistence = game_db.clone();
     let persistence_executor = context.game_executor.clone();
-    let (session, (outcome, start_error)) = context
+    let (mut session, (outcome, start_error)) = context
         .game_executor
         .with_session(session, move |session| {
             session.set_card_names(card_db.card_names());
@@ -23604,6 +23699,7 @@ async fn seat_guest_and_start(
             );
             let _ = tx.send(*bootstrap);
             install_full_sender_while_state_locked(connections, &game_code, joiner, tx).await;
+            send_awaited_seats(state, connections, &mut session).await;
             drop(session);
             identity.set_session(game_code.clone(), joiner, player_token);
 
@@ -23645,6 +23741,7 @@ async fn seat_guest_and_start(
             }
             broadcast_game_started(
                 &context.game_executor,
+                state,
                 session,
                 connections,
                 game_spectators,
@@ -23729,22 +23826,31 @@ async fn handle_resync_state(
     permit: socket_mailbox::ResyncPermit,
     context: &ServerContext,
 ) {
+    enum View {
+        Seat,
+        Spectator,
+    }
+
     let mut permit = Some(permit);
-    let seat = identity
-        .full_seat()
-        .map(|(code, player, _)| (code, Some(player)));
+    let seat = identity.full_seat().map(|(code, _)| (code, View::Seat));
     let spectator = identity
         .spectator_game_code
         .as_deref()
-        .map(|code| (code, None));
-    for (code, player) in seat.into_iter().chain(spectator) {
+        .map(|code| (code, View::Spectator));
+    for (code, view) in seat.into_iter().chain(spectator) {
         let Ok(session) = lock_session(state, code).await else {
             continue;
         };
-        if player.is_some() && !full_seat_matches_session(&session, identity) {
-            drop(session);
-            continue;
-        }
+        let player = match view {
+            View::Seat => match full_seat_in_session(&session, identity) {
+                Some(player) => Some(player),
+                None => {
+                    drop(session);
+                    continue;
+                }
+            },
+            View::Spectator => None,
+        };
         let Some(runtime) = session.full_runtime.as_ref() else {
             drop(session);
             continue;
@@ -23783,7 +23889,7 @@ async fn handle_resync_state(
             Some(player) => {
                 let routes = connections.lock().await;
                 if binding_current
-                    && full_seat_matches_session(&session, identity)
+                    && full_seat_in_session(&session, identity) == Some(player)
                     && full_sender_matches(&routes, code, player, tx)
                 {
                     // Session, registry, and route guards all span send.
@@ -24231,10 +24337,10 @@ async fn handle_native_say_phrase_expiry(
         request_id,
         message: message.to_string(),
     };
-    let game_code = match (identity.game_code.as_deref(), identity.player_id) {
-        (Some(game_code), Some(PlayerId(0))) => game_code,
-        (Some(_), Some(_)) => return failed("Only the game host times spoken payments"),
-        _ => return failed("Not in a game"),
+    let game_code = match identity.game_code.as_deref() {
+        Some(game_code) if identity.is_host() => game_code,
+        Some(_) => return failed("Only the game host times spoken payments"),
+        None => return failed("Not in a game"),
     };
     let read = |session: &GameSession| {
         live_say_phrase_payment(session).map(|(payer, payment, deadline_ms)| {
@@ -24728,8 +24834,8 @@ async fn handle_client_message(
             // engine stall. The export is a trusted engine envelope, not a
             // PersistedSession, so reconnect tokens and server metadata never
             // leave the server.
-            let response = match (identity.game_code.as_deref(), identity.player_id) {
-                (Some(game_code), Some(PlayerId(0))) => {
+            let response = match identity.game_code.as_deref() {
+                Some(game_code) if identity.is_host() => {
                     // An absent game keeps this arm's own message, so
                     // `lock_session`'s refusal is discarded. A resident game
                     // this socket is no longer the current host of, such as a
@@ -24783,10 +24889,10 @@ async fn handle_client_message(
                         }
                     }
                 }
-                (Some(_), Some(_)) => ServerMessage::AuthoritativeStateExportFailed {
+                Some(_) => ServerMessage::AuthoritativeStateExportFailed {
                     message: "Only the game host can export authoritative state".to_string(),
                 },
-                _ => ServerMessage::AuthoritativeStateExportFailed {
+                None => ServerMessage::AuthoritativeStateExportFailed {
                     message: "Not in a game".to_string(),
                 },
             };
@@ -25057,7 +25163,7 @@ async fn handle_client_message(
                                         let (session, ai_outcome) =
                                             context.game_executor.run_ai(session).await;
                                         let (
-                                            session,
+                                            mut session,
                                             (
                                                 game_started_msg,
                                                 ai_result,
@@ -25119,6 +25225,7 @@ async fn handle_client_message(
                                             tx,
                                         )
                                         .await;
+                                        send_awaited_seats(state, connections, &mut session).await;
                                         ReconnectOutcome::InGame {
                                             lease: session,
                                             player,
@@ -26245,8 +26352,11 @@ async fn handle_client_message(
             // of the match, whatever the match type, recorded by the draft as
             // an abandon is: no draft game reaches the engine's match
             // concession. Every other game keeps the concession below.
+            //
+            // The seat at attachment is the player's: a draft match game starts
+            // when it is created, so its seats are never edited.
             if let (Some(game_code), Some(player)) =
-                (identity.game_code.clone(), identity.player_id)
+                (identity.game_code.clone(), identity.attached_seat)
             {
                 let draft_settlement = DraftSettlement::over(
                     draft_state,
@@ -26321,31 +26431,28 @@ async fn handle_client_message(
         // directly; they only call into `GameSession` methods that own the
         // takeback/rollback invariants.
         ClientMessage::RequestTakeback(target) => {
-            let (game_code, player_id) = match (&identity.game_code, identity.player_id) {
-                (Some(c), Some(p)) => (c.clone(), p),
-                _ => {
-                    let msg = ServerMessage::error("Not in a game".to_string());
-                    let _ = socket.enqueue_reply(msg);
-                    return;
-                }
+            let Some((game_code, _)) = identity.full_seat() else {
+                let msg = ServerMessage::error("Not in a game".to_string());
+                let _ = socket.enqueue_reply(msg);
+                return;
             };
+            let game_code = game_code.to_string();
 
             // The authority gate dominates the lookup beneath it, so an absent
             // game is answered by the gate — base's answer at this crossing.
             let session = lock_session(state, &game_code).await.ok();
-            let current = match session.as_deref() {
+            let seat = match session.as_deref() {
                 Some(session) => {
-                    full_socket_is_current_while_state_locked(session, connections, identity, tx)
-                        .await
+                    current_full_seat_while_state_locked(session, connections, identity, tx).await
                 }
-                None => false,
+                None => None,
             };
-            if !current {
+            let Some(player_id) = seat else {
                 drop(session);
                 let msg = ServerMessage::error(FULL_SOCKET_AUTHORITY_REJECTION.to_string());
                 let _ = socket.enqueue_reply(msg);
                 return;
-            }
+            };
             let guard = session.expect("the gate above proved the session is present");
             let persistence = game_db.clone();
             let persistence_executor = context.game_executor.clone();
@@ -26489,31 +26596,28 @@ async fn handle_client_message(
         }
 
         ClientMessage::RespondTakeback { approve } => {
-            let (game_code, player_id) = match (&identity.game_code, identity.player_id) {
-                (Some(c), Some(p)) => (c.clone(), p),
-                _ => {
-                    let msg = ServerMessage::error("Not in a game".to_string());
-                    let _ = socket.enqueue_reply(msg);
-                    return;
-                }
+            let Some((game_code, _)) = identity.full_seat() else {
+                let msg = ServerMessage::error("Not in a game".to_string());
+                let _ = socket.enqueue_reply(msg);
+                return;
             };
+            let game_code = game_code.to_string();
 
             // The authority gate dominates the lookup beneath it, so an absent
             // game is answered by the gate — base's answer at this crossing.
             let session = lock_session(state, &game_code).await.ok();
-            let current = match session.as_deref() {
+            let seat = match session.as_deref() {
                 Some(session) => {
-                    full_socket_is_current_while_state_locked(session, connections, identity, tx)
-                        .await
+                    current_full_seat_while_state_locked(session, connections, identity, tx).await
                 }
-                None => false,
+                None => None,
             };
-            if !current {
+            let Some(player_id) = seat else {
                 drop(session);
                 let msg = ServerMessage::error(FULL_SOCKET_AUTHORITY_REJECTION.to_string());
                 let _ = socket.enqueue_reply(msg);
                 return;
-            }
+            };
             let guard = session.expect("the gate above proved the session is present");
             let persistence = game_db.clone();
             let persistence_executor = context.game_executor.clone();
@@ -26639,31 +26743,28 @@ async fn handle_client_message(
         }
 
         ClientMessage::CancelTakeback => {
-            let (game_code, player_id) = match (&identity.game_code, identity.player_id) {
-                (Some(c), Some(p)) => (c.clone(), p),
-                _ => {
-                    let msg = ServerMessage::error("Not in a game".to_string());
-                    let _ = socket.enqueue_reply(msg);
-                    return;
-                }
+            let Some((game_code, _)) = identity.full_seat() else {
+                let msg = ServerMessage::error("Not in a game".to_string());
+                let _ = socket.enqueue_reply(msg);
+                return;
             };
+            let game_code = game_code.to_string();
 
             // The authority gate dominates the lookup beneath it, so an absent
             // game is answered by the gate — base's answer at this crossing.
             let session = lock_session(state, &game_code).await.ok();
-            let current = match session.as_deref() {
+            let seat = match session.as_deref() {
                 Some(session) => {
-                    full_socket_is_current_while_state_locked(session, connections, identity, tx)
-                        .await
+                    current_full_seat_while_state_locked(session, connections, identity, tx).await
                 }
-                None => false,
+                None => None,
             };
-            if !current {
+            let Some(player_id) = seat else {
                 drop(session);
                 let msg = ServerMessage::error(FULL_SOCKET_AUTHORITY_REJECTION.to_string());
                 let _ = socket.enqueue_reply(msg);
                 return;
-            }
+            };
             let guard = session.expect("the gate above proved the session is present");
             let (mut guard, result) = context
                 .game_executor
@@ -26784,42 +26885,37 @@ async fn handle_client_message(
                 return;
             }
 
-            let game_code = match &identity.game_code {
-                Some(c) => c.clone(),
-                None => return,
-            };
-            let player_id = match identity.player_id {
-                Some(p) => p,
-                None => return,
-            };
-
-            debug!(game = %game_code, player = ?player_id, emote = %emote, "emote");
-            let msg = ServerMessage::Emote {
-                from_player: player_id,
-                emote,
+            let Some((game_code, _)) = identity.full_seat() else {
+                return;
             };
 
             // Linearize the emote against replacement attachment while state
             // remains held, then fan out only after both locks are released.
-            let recipients = {
+            let (player_id, recipients) = {
                 // An absent game answers nothing here, as at base: the gate
                 // returns without a message.
-                let Ok(session) = lock_session(state, &game_code).await else {
+                let Ok(session) = lock_session(state, game_code).await else {
                     return;
                 };
-                if !full_socket_is_current_while_state_locked(&session, connections, identity, tx)
-                    .await
-                {
+                let Some(player_id) =
+                    current_full_seat_while_state_locked(&session, connections, identity, tx).await
+                else {
                     return;
-                }
+                };
                 let conns = connections.lock().await;
-                conns
-                    .get(&game_code)
+                let recipients = conns
+                    .get(game_code)
                     .into_iter()
                     .flat_map(|players| players.iter())
                     .filter(|(pid, _)| **pid != player_id)
                     .map(|(_, sender)| sender.clone())
-                    .collect::<Vec<_>>()
+                    .collect::<Vec<_>>();
+                (player_id, recipients)
+            };
+            debug!(game = %game_code, player = ?player_id, emote = %emote, "emote");
+            let msg = ServerMessage::Emote {
+                from_player: player_id,
+                emote,
             };
             for sender in recipients {
                 let _ = sender.send(msg.clone());
@@ -26849,7 +26945,8 @@ async fn handle_client_message(
             };
 
             let (
-                publication_lease,
+                mut publication_lease,
+                tokens_before,
                 slot_info,
                 kicked_players,
                 started,
@@ -26899,6 +26996,7 @@ async fn handle_client_message(
                 let ai_deck_manifest = context.ai_deck_manifest.clone();
                 let persistence = game_db.clone();
                 let persistence_executor = context.game_executor.clone();
+                let tokens_before = session.player_tokens.clone();
                 let (session, result) = context
                     .game_executor
                     .with_session(session, move |session| {
@@ -27012,9 +27110,18 @@ async fn handle_client_message(
                         return;
                     }
                 };
-                state.lock().await.unindex_tokens(&invalidated_tokens);
+                {
+                    let mut registry = state.lock().await;
+                    registry.unindex_tokens(&invalidated_tokens);
+                    // Under the lease that made the edit, so no return or
+                    // departure can meet a grace record at its old seat.
+                    registry.reconnect.reseat_game(&game_code, |seat| {
+                        seat_after_edit(&tokens_before, &session, seat)
+                    });
+                }
                 (
                     session,
+                    tokens_before,
                     slot_info,
                     kicked_players,
                     started,
@@ -27033,6 +27140,32 @@ async fn handle_client_message(
                             let _ = sender.send(ServerMessage::error(
                                 "You were removed from the room by the host.".to_string(),
                             ));
+                        }
+                    }
+
+                    // The kicked seats above use the numbers from before the
+                    // edit; from here on the routes use the new ones.
+                    let moved = reseat_full_senders(players, &tokens_before, &publication_lease);
+                    // A shared server's client saves its seat to reconnect with.
+                    // The desktop host's bridge instead adds a client at every
+                    // seat it hears named and keeps the old one, so a single-user
+                    // server leaves the new seat to the game's start.
+                    if publication_lease.hosting() == HostingMode::Shared {
+                        let full_key = publication_lease
+                            .full_runtime
+                            .as_ref()
+                            .map(|runtime| runtime.key.clone());
+                        for seat in moved {
+                            if let Some(sender) = players.get(&seat) {
+                                let _ = sender.send(ServerMessage::SessionAttached {
+                                    game_code: game_code.clone(),
+                                    player_id: seat,
+                                    player_token: publication_lease.player_tokens
+                                        [usize::from(seat.0)]
+                                    .clone(),
+                                    full_key: full_key.clone(),
+                                });
+                            }
                         }
                     }
 
@@ -27067,6 +27200,7 @@ async fn handle_client_message(
                 }
                 broadcast_game_started(
                     &context.game_executor,
+                    state,
                     publication_lease,
                     connections,
                     game_spectators,
@@ -27075,6 +27209,7 @@ async fn handle_client_message(
                 )
                 .await;
             } else {
+                send_awaited_seats(state, connections, &mut publication_lease).await;
                 drop(publication_lease);
                 {
                     let mut lob_guard = lobby.lock().await;
@@ -28078,6 +28213,321 @@ mod state_transport_derived_tests {
     use engine::types::identifiers::ObjectId;
     use engine::types::phase::Phase;
 
+    /// CR 607.2d: every message the server builds from a game state is a view and
+    /// omits `GameObject::linked_color`; the database row keeps it.
+    #[tokio::test]
+    async fn no_server_message_carries_the_linked_color() {
+        use engine::game::{
+            game_object::LinkedColor,
+            scenario::{GameScenario, P0, P1},
+        };
+        use engine::types::{
+            ability::{Effect, ResolvedAbility, TargetRef},
+            events::GameEvent,
+            game_state::EnteringAuraAuthority,
+            mana::ManaColor,
+            zones::Zone,
+        };
+
+        let mut manager = SessionManager::new();
+        let (code, _) = manager.create_game(Default::default(), None);
+        let handle = manager.session(&code).unwrap();
+        let mut session = handle.lock().await;
+        let mut scenario = GameScenario::new();
+        let chooser = scenario.add_vanilla(P0, 1, 3);
+        let other = scenario.add_vanilla(P1, 2, 2);
+        let aura = scenario
+            .add_enchantment_from_oracle(
+                P0,
+                "Pacifism",
+                "Enchant creature\nEnchanted creature can't attack or block.",
+            )
+            .with_subtypes(vec!["Aura"])
+            .id();
+        session.state = scenario.build().state().clone();
+        let set = session.state.objects[&chooser].characteristic_set();
+        session
+            .state
+            .objects
+            .get_mut(&chooser)
+            .unwrap()
+            .linked_color = LinkedColor::Chosen {
+            color: ManaColor::Red,
+            set,
+        };
+        // CR 303.4f: an Aura copy waits for its host with its entrant parked.
+        session.state.waiting_for = WaitingFor::ReturnAsAuraTarget {
+            player: P0,
+            source_id: aura,
+            returned_id: aura,
+            legal_targets: vec![TargetRef::Object(chooser), TargetRef::Object(other)],
+            pending_effect: Box::new(ResolvedAbility::new(Effect::NoOp, vec![], aura, P0)),
+        };
+        let entrant = Box::new(session.state.objects[&aura].clone());
+        session.state.entering_aura_authority = Some(EnteringAuraAuthority {
+            aura_id: aura,
+            entrant,
+        });
+        let (_, joined) = session
+            .join_with_reservation(Default::default(), None, "Guest".into(), None)
+            .unwrap();
+        assert!(joined.objects.contains_key(&chooser));
+
+        let state = &session.state;
+        let key = server_core::FullSessionKey {
+            game_code: code,
+            generation: 1,
+        };
+        let decision = DecisionSnapshot::from_state(state);
+        let events = [GameEvent::ZoneChanged {
+            object_id: chooser,
+            from: Some(Zone::Stack),
+            to: Zone::Battlefield,
+            record: Box::new(state.objects[&chooser].snapshot_for_zone_change(
+                chooser,
+                Some(Zone::Stack),
+                Zone::Battlefield,
+            )),
+        }];
+        let source = game_executor::StateUpdateSource {
+            revision: 1,
+            state,
+            events: std::borrow::Cow::Borrowed(&events),
+            log_entries: &[],
+            saying: false,
+            decision: None,
+        };
+        let json = |message: ServerMessage| serde_json::to_string(&message).unwrap();
+        let mut views = vec![
+            ("joined seat", serde_json::to_string(&joined).unwrap()),
+            (
+                "spectator start",
+                json(build_spectator_game_started_message(&session).unwrap()),
+            ),
+            (
+                "spectator update",
+                json(build_spectator_state_update_message(&key, state, &events, &[], 1).unwrap()),
+            ),
+        ];
+        for seat in [P0, P1] {
+            views.extend([
+                // Also the reconnect message.
+                (
+                    "start",
+                    json(build_game_started_message(
+                        &session,
+                        &decision,
+                        seat,
+                        None,
+                        vec![],
+                    )),
+                ),
+                (
+                    "update",
+                    json(build_state_update_message(&source, &key, seat, vec![], &[])),
+                ),
+                (
+                    "final view",
+                    recipient_terminal_final_view_json(state, seat).unwrap(),
+                ),
+            ]);
+        }
+        for (name, view) in views {
+            assert!(view.contains("Vanilla"), "{name} shows the permanents");
+            assert!(
+                view.contains("entering_aura_authority"),
+                "{name} has the parked entrant"
+            );
+            if name.contains("update") {
+                assert!(view.contains("\"ZoneChanged\""), "{name} has the event");
+            }
+            assert!(!view.contains("linked_color"), "{name}");
+        }
+        let row = serde_json::to_string(&session.to_persisted()).unwrap();
+        assert_eq!(
+            row.matches("\"linked_color\"").count(),
+            state.objects.len() + 1
+        );
+    }
+
+    /// A running Archenemy game: P0 against the heroes P1 and P2, who hold Shivan Dragon and
+    /// Serra Angel. It is P1's main phase, and P1 also holds `land`.
+    struct ArchenemyTable {
+        session: Arc<Mutex<GameSession>>,
+        key: server_core::FullSessionKey,
+        tokens: Vec<String>,
+        land: ObjectId,
+    }
+
+    async fn archenemy_table() -> ArchenemyTable {
+        use engine::game::{scenario::GameScenario, scenario_db::GameScenarioDbExt};
+        use engine::types::{format::FormatConfig, zones::Zone};
+
+        let db = CardDatabase::from_integration_fixture().unwrap();
+        let format = FormatConfig::archenemy();
+        let mut manager = SessionManager::new();
+        let (code, host) = manager
+            .create_game_n_players(
+                Default::default(),
+                None,
+                "Host".into(),
+                None,
+                3,
+                Default::default(),
+                Some(format.clone()),
+            )
+            .unwrap();
+        let handle = manager.session(&code).unwrap();
+        let mut tokens = vec![host];
+        let mut scenario = GameScenario::new_with_format(format, 3, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.add_real_card(PlayerId(1), "Shivan Dragon", Zone::Hand, &db);
+        scenario.add_real_card(PlayerId(2), "Serra Angel", Zone::Hand, &db);
+        let land = scenario.add_real_card(PlayerId(1), "Forest", Zone::Hand, &db);
+        let mut runner = scenario.build();
+        let state = runner.state_mut();
+        state.active_player = PlayerId(1);
+        state.priority_player = PlayerId(1);
+        state.waiting_for = WaitingFor::Priority {
+            player: PlayerId(1),
+        };
+        {
+            let mut session = handle.lock().await;
+            for seat in 1..3 {
+                tokens.push(
+                    session
+                        .join_with_reservation(
+                            Default::default(),
+                            None,
+                            format!("Seat {seat}"),
+                            None,
+                        )
+                        .unwrap()
+                        .0,
+                );
+            }
+            session.state = runner.state().clone();
+        }
+        ArchenemyTable {
+            session: handle,
+            key: server_core::FullSessionKey {
+                game_code: code,
+                generation: 1,
+            },
+            tokens,
+            land,
+        }
+    }
+
+    /// The names of `cards` in what a spectator is sent on joining now, and in the update that
+    /// carries the `events` and `log` of the last action.
+    fn names_sent_to_a_spectator(
+        session: &GameSession,
+        key: &server_core::FullSessionKey,
+        events: &[GameEvent],
+        log: &[GameLogEntry],
+        cards: &[&str],
+    ) -> Vec<String> {
+        assert!(!log.is_empty(), "reach: the action has log entries");
+        let joined = build_spectator_game_started_message(session).unwrap();
+        let update = build_spectator_state_update_message(
+            key,
+            &session.state,
+            events,
+            log,
+            session.state_revision,
+        )
+        .unwrap();
+        [("GameStarted", joined), ("StateUpdate", update)]
+            .into_iter()
+            .flat_map(|(frame, message)| {
+                let json = serde_json::to_string(&message).unwrap();
+                cards
+                    .iter()
+                    .filter(move |card| json.contains(**card))
+                    .map(move |card| format!("{frame} names {card}"))
+            })
+            .collect()
+    }
+
+    /// What `player` is sent on reconnecting now.
+    fn game_started_json(session: &GameSession, player: PlayerId) -> String {
+        serde_json::to_string(&build_game_started_message(
+            session,
+            &DecisionSnapshot::from_state(&session.state),
+            player,
+            None,
+            vec![],
+        ))
+        .unwrap()
+    }
+
+    /// CR 808.5: teammates may review each other's hands. A spectator is on no team, so
+    /// CR 402.3 keeps every hand from them.
+    #[tokio::test]
+    async fn an_archenemy_spectator_is_sent_no_heros_hand() {
+        let table = archenemy_table().await;
+        let mut session = table.session.lock().await;
+        let card_id = session.state.objects[&table.land].card_id;
+        let result = session
+            .handle_action(
+                &table.tokens[1],
+                GameAction::PlayLand {
+                    object_id: table.land,
+                    card_id,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            session.state.objects[&table.land].zone,
+            engine::types::zones::Zone::Battlefield,
+            "reach: the hero played a land"
+        );
+        assert!(game_started_json(&session, PlayerId(2)).contains("Shivan Dragon"));
+        assert!(game_started_json(&session, PlayerId(1)).contains("Serra Angel"));
+
+        let leaks = names_sent_to_a_spectator(
+            &session,
+            &table.key,
+            &result.1,
+            &result.3,
+            &["Shivan Dragon", "Serra Angel"],
+        );
+        assert!(leaks.is_empty(), "{leaks:#?}");
+    }
+
+    /// CR 800.4a: a hero who concedes takes their hand out of the game. The spectator does not
+    /// get to read it on the way, neither in the state nor in the events or the log.
+    #[tokio::test]
+    async fn an_archenemy_spectator_is_not_sent_the_hand_of_a_hero_who_concedes() {
+        let table = archenemy_table().await;
+        let mut session = table.session.lock().await;
+        let result = session
+            .handle_action(
+                &table.tokens[2],
+                GameAction::Concede {
+                    player_id: PlayerId(2),
+                },
+            )
+            .unwrap();
+        assert_eq!(session.state.eliminated_players, [PlayerId(2)]);
+        assert!(
+            !matches!(session.state.waiting_for, WaitingFor::GameOver { .. }),
+            "reach: the other hero plays on"
+        );
+        assert!(
+            serde_json::to_string(&result.1)
+                .unwrap()
+                .contains("Serra Angel"),
+            "reach: the engine's own events name the card that left"
+        );
+        assert!(game_started_json(&session, PlayerId(1)).contains("Serra Angel"));
+
+        let leaks =
+            names_sent_to_a_spectator(&session, &table.key, &result.1, &result.3, &["Serra Angel"]);
+        assert!(leaks.is_empty(), "{leaks:#?}");
+    }
+
     #[tokio::test]
     async fn parked_fizzle_is_private_until_delivery_on_every_shared_turn_frame() {
         use engine::game::{
@@ -28820,6 +29270,7 @@ mod state_transport_derived_tests {
                     category: LogCategory::Game,
                     segments: vec![LogSegment::Text(format!("entry {seq}"))],
                     presentation: Default::default(),
+                    token_image_ref: None,
                 })
                 .collect();
             let tail = &logs[logs.len().saturating_sub(MAX_RESOLVE_ALL_LOG_ENTRIES)..];
@@ -28862,6 +29313,7 @@ mod state_transport_derived_tests {
                     category: LogCategory::Game,
                     segments: vec![LogSegment::Text(format!("batch {seq}"))],
                     presentation: Default::default(),
+                    token_image_ref: None,
                 })
                 .collect();
             let ai_logs: Vec<_> = (0..2)
@@ -28873,6 +29325,7 @@ mod state_transport_derived_tests {
                     category: LogCategory::Game,
                     segments: vec![LogSegment::Text(format!("ai {seq}"))],
                     presentation: Default::default(),
+                    token_image_ref: None,
                 })
                 .collect();
             let ai_results = vec![(
@@ -28991,7 +29444,7 @@ mod state_transport_derived_tests {
             let identity = SocketIdentity {
                 heartbeat_host: None,
                 game_code: Some(game_code.clone()),
-                player_id: Some(PlayerId(0)),
+                attached_seat: Some(PlayerId(0)),
                 player_token: Some(player_token),
                 lobby_subscribed: false,
                 session_span: None,
@@ -29098,7 +29551,7 @@ mod state_transport_derived_tests {
             let identity = SocketIdentity {
                 heartbeat_host: None,
                 game_code: Some(game_code),
-                player_id: Some(PlayerId(0)),
+                attached_seat: Some(PlayerId(0)),
                 player_token: Some(player_token),
                 lobby_subscribed: false,
                 session_span: None,
@@ -29293,7 +29746,7 @@ mod interaction_preview_route_tests {
         SocketIdentity {
             heartbeat_host: None,
             game_code: None,
-            player_id: None,
+            attached_seat: None,
             player_token: None,
             lobby_subscribed: false,
             session_span: None,
@@ -29702,7 +30155,7 @@ mod full_socket_authority_tests {
         SocketIdentity {
             heartbeat_host: None,
             game_code: None,
-            player_id: None,
+            attached_seat: None,
             player_token: None,
             lobby_subscribed: false,
             session_span: None,
@@ -29831,6 +30284,203 @@ mod full_socket_authority_tests {
             rx.recv().await.unwrap(),
             ServerMessage::StateUpdate { .. }
         ));
+    }
+
+    /// A guest who attached at seat 2 of three, after the host removed seat 1:
+    /// the session and the route map have the guest at 1, while the socket's
+    /// identity still says 2.
+    struct RenumberedGuest {
+        state: SharedState,
+        connections: SharedConnections,
+        identity: SocketIdentity,
+        tx: socket_mailbox::Sender,
+        rx: socket_mailbox::Receiver,
+        code: String,
+        host_token: String,
+        guest_token: String,
+    }
+
+    async fn renumbered_guest() -> RenumberedGuest {
+        struct NoDecks;
+
+        impl DeckResolver for NoDecks {
+            fn resolve(
+                &self,
+                _choice: &DeckChoice,
+            ) -> Result<engine::game::deck_loading::PlayerDeckList, String> {
+                Err("removing an open seat resolves no deck".to_string())
+            }
+        }
+
+        let mut manager = SessionManager::new();
+        let (code, host_token) = manager
+            .create_game_n_players(
+                PlayerDeckPayload::default(),
+                None,
+                "host".to_string(),
+                None,
+                3,
+                Default::default(),
+                Some(engine::types::format::FormatConfig::free_for_all()),
+            )
+            .expect("a room of three");
+        let state: SharedState = Arc::new(Mutex::new(manager));
+        let connections: SharedConnections = Arc::new(Mutex::new(HashMap::new()));
+        let guest_token = "guest-token".to_string();
+        {
+            let mut session = lock_session(&state, &code).await.unwrap();
+            session.player_tokens[2] = guest_token.clone();
+            session.connected[2] = true;
+            session.full_runtime = Some(FullRuntime {
+                key: server_core::FullSessionKey {
+                    game_code: code.clone(),
+                    generation: 1,
+                },
+                activation_epoch: None,
+            });
+        }
+        let (tx, rx) = socket_mailbox::channel();
+        let mut identity = empty_identity();
+        let attached = attach_full_seat(
+            &state,
+            &connections,
+            &mut identity,
+            code.clone(),
+            guest_token.clone(),
+            &tx,
+        )
+        .await;
+        assert_eq!(attached, Ok(PlayerId(2)));
+
+        {
+            let mut session = lock_session(&state, &code).await.unwrap();
+            let mut seats = session.seat_state();
+            let delta = seat_reducer::apply(
+                &mut seats,
+                seat_reducer::types::SeatMutation::Remove { seat_index: 1 },
+                &ReducerCtx {
+                    platform: phase_ai::config::Platform::Native,
+                    deck_resolver: &NoDecks,
+                },
+            )
+            .expect("an open seat can be removed");
+            session.apply_seat_delta(
+                seats,
+                &delta,
+                &CardDatabase::default(),
+                &ComboTable::default(),
+            );
+            assert_eq!(session.player_for_token(&guest_token), Some(PlayerId(1)));
+            let mut routes = connections.lock().await;
+            let players = routes.get_mut(&code).expect("the guest is routed");
+            let route = players.remove(&PlayerId(2)).expect("the guest's route");
+            players.insert(PlayerId(1), route);
+        }
+        RenumberedGuest {
+            state,
+            connections,
+            identity,
+            tx,
+            rx,
+            code,
+            host_token,
+            guest_token,
+        }
+    }
+
+    #[tokio::test]
+    async fn resync_answers_a_renumbered_guest_with_their_own_view() {
+        let RenumberedGuest {
+            state,
+            connections,
+            identity,
+            tx,
+            mut rx,
+            code,
+            guest_token,
+            ..
+        } = renumbered_guest().await;
+        let spectators = Arc::new(Mutex::new(HashMap::new()));
+        let context = ServerContext::default();
+        handle_resync_state(
+            &state,
+            &connections,
+            &spectators,
+            &identity,
+            &tx,
+            tx.try_admit_resync().unwrap(),
+            &context,
+        )
+        .await;
+        match rx.try_recv().expect("a resync is always answered") {
+            ServerMessage::StateUpdate { state, .. } => {
+                assert_eq!(state.viewer_projection, Some(PlayerId(1)));
+            }
+            other => panic!("the guest still owns its route: {other:?}"),
+        }
+
+        let (unrouted_tx, mut unrouted_rx) = socket_mailbox::channel();
+        let mut unrouted = empty_identity();
+        unrouted.set_session(code, PlayerId(1), guest_token);
+        handle_resync_state(
+            &state,
+            &connections,
+            &spectators,
+            &unrouted,
+            &unrouted_tx,
+            unrouted_tx.try_admit_resync().unwrap(),
+            &context,
+        )
+        .await;
+        assert!(
+            matches!(unrouted_rx.try_recv(), Ok(ServerMessage::Error { .. })),
+            "a valid token without the seat's route reads nothing"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_renumbered_guest_may_reconnect_its_own_seat_only() {
+        let guest = renumbered_guest().await;
+        assert_eq!(
+            full_socket_authority_rejection(
+                &reconnect(&guest.code, &guest.guest_token),
+                &guest.state,
+                &guest.connections,
+                &guest.identity,
+                &guest.tx,
+            )
+            .await,
+            None,
+            "the guest renews the seat it was moved to"
+        );
+        assert_eq!(
+            full_socket_authority_rejection(
+                &reconnect(&guest.code, &guest.host_token),
+                &guest.state,
+                &guest.connections,
+                &guest.identity,
+                &guest.tx,
+            )
+            .await,
+            Some(FULL_SOCKET_AUTHORITY_REJECTION),
+            "the host's seat is not the guest's to take"
+        );
+
+        let (unrouted_tx, _unrouted_rx) = socket_mailbox::channel();
+        let mut unrouted = empty_identity();
+        unrouted.set_session(guest.code.clone(), PlayerId(1), guest.guest_token.clone());
+        assert_eq!(
+            full_socket_authority_rejection(
+                &reconnect(&guest.code, &guest.guest_token),
+                &guest.state,
+                &guest.connections,
+                &unrouted,
+                &unrouted_tx,
+            )
+            .await,
+            Some(FULL_SOCKET_AUTHORITY_REJECTION),
+            "a socket another one replaced cannot renew the seat"
+        );
     }
 
     #[tokio::test]
@@ -30418,7 +31068,7 @@ mod draft_socket_authority_tests {
         SocketIdentity {
             heartbeat_host: None,
             game_code: None,
-            player_id: None,
+            attached_seat: None,
             player_token: None,
             lobby_subscribed: false,
             session_span: None,
@@ -42194,6 +42844,74 @@ mod issue_4548_full_create_tests {
                 saved_pairing_json(&app, &code, &timely.match_id)["winner"],
                 serde_json::to_value(timely.players[0]).unwrap()
             );
+        })
+        .await;
+    }
+
+    /// The awaited-seats lists among `frames`.
+    fn awaited_lists(frames: &[ServerMessage]) -> Vec<Vec<(usize, u32)>> {
+        frames
+            .iter()
+            .filter_map(socket_test_hooks::awaited_seats_in)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_seat_that_attaches_in_time_is_not_told_to_wait_for_one_yet_to_attach() {
+        let (url, server, _dir, app) = spawn_fifo_server().await;
+        timed(server, async {
+            let mut pod = pod_before_its_last_deck(&url, &app).await;
+            let code = pod.code.clone();
+            app.sessions.lock().await.reconnect.grace_period = UNLAPSING_FULL_GRACE;
+            let frames = submit_last_deck(&mut pod).await;
+            seat_match_starts(&mut pod, frames).await;
+            let (pairing, game) = current_pairings(&app, &code).await[0].clone();
+            let first = seat_index(&pod, pairing.players[0]);
+            attach_match(&mut pod, first).await;
+            assert!(
+                app.sessions
+                    .lock()
+                    .await
+                    .reconnect
+                    .is_disconnected(&game.unwrap(), PlayerId(1)),
+                "reach guard: the other seat is timed"
+            );
+            let lists = awaited_lists(&pod.seats[first].drain().await);
+            assert_eq!(lists, [socket_test_hooks::NOBODY]);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_seat_that_attaches_in_time_is_awaited_once_it_drops() {
+        let (url, server, _dir, app) = spawn_fifo_server().await;
+        timed(server, async {
+            let (mut pod, target, game, _) =
+                attached_guest_game(&url, &app, draft_core::types::PodPolicy::Casual).await;
+            let code = pod.code.clone();
+            let index = seat_index(&pod, target.players[0]);
+            let dropped = pod.seats.remove(index);
+            let staying = seat_index(&pod, target.players[1]);
+            drop(dropped.sock);
+            while lock_session(&app.sessions, &game).await.unwrap().connected[0] {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            await_draft_seat_departed(&app, &code, dropped.seat).await;
+            let lists = awaited_lists(&pod.seats[staying].drain().await);
+            assert!(
+                socket_test_hooks::is_one_wait(&lists, 0, 570..=600),
+                "{lists:?}"
+            );
+
+            let mut back = connect_as(&url, "build-a").await;
+            let frames = exchange(&mut back, &reattach(&code, &dropped.token, None)).await;
+            assert_eq!(match_starts(&frames).len(), 1, "{frames:?}");
+            // The list follows the reattach's answer.
+            assert!(awaited_lists(&frames).is_empty(), "{frames:?}");
+            let returned = awaited_lists(&frames_until_lobby_snapshot(&mut back).await);
+            assert_eq!(returned, [socket_test_hooks::NOBODY]);
+            let stayed = awaited_lists(&pod.seats[staying].drain().await);
+            assert_eq!(stayed, [socket_test_hooks::NOBODY]);
         })
         .await;
     }
@@ -54830,7 +55548,7 @@ mod handshake_tests {
         SocketIdentity {
             heartbeat_host: None,
             game_code: None,
-            player_id: None,
+            attached_seat: None,
             player_token: None,
             lobby_subscribed: false,
             session_span: None,
@@ -55404,7 +56122,7 @@ mod handshake_tests {
         let mut lobby = lobby_broker::LobbyManager::new();
         let mut identity = empty_identity();
         identity.game_code = Some("GAME01".to_string());
-        identity.player_id = Some(PlayerId(0));
+        identity.attached_seat = Some(PlayerId(0));
 
         assert!(is_joining_current_game(&identity, &lobby, "GAME01"));
         assert!(!is_joining_current_game(&identity, &lobby, "GAME02"));
@@ -55732,7 +56450,7 @@ mod issue_4548_deadlock_tests {
         SocketIdentity {
             heartbeat_host: None,
             game_code: None,
-            player_id: None,
+            attached_seat: None,
             player_token: None,
             lobby_subscribed: false,
             session_span: None,
@@ -57002,7 +57720,7 @@ mod issue_4548_deadlock_tests {
         let (tx, _rx) = crate::socket_mailbox::channel();
         let mut identity = empty_identity();
         identity.game_code = Some(code.clone());
-        identity.player_id = Some(PlayerId(0));
+        identity.attached_seat = Some(PlayerId(0));
         identity.player_token = Some(token);
         let teardown = tokio::spawn({
             let state = state.clone();
@@ -61016,6 +61734,7 @@ mod eliminated_seat_grace_tests {
     use super::issue_4548_full_create_tests::{
         recv_server_message as recv_unbounded, send_test_message, spawn_full_mode_server,
     };
+    use super::socket_test_hooks::{awaited_seats_in, is_one_wait, NOBODY};
     use super::*;
     use engine::types::format::FormatConfig;
     use engine::types::match_config::{MatchConfig, MatchPhase, MatchType};
@@ -61349,6 +62068,15 @@ mod eliminated_seat_grace_tests {
                     } => Some((usize::from(player.0), grace_seconds)),
                     _ => None,
                 })
+                .collect()
+        }
+
+        /// The lists of awaited seats `seat` is sent.
+        async fn lists(&mut self, seat: usize) -> Vec<Vec<(usize, u32)>> {
+            self.drain(seat)
+                .await
+                .iter()
+                .filter_map(awaited_seats_in)
                 .collect()
         }
 
@@ -61849,6 +62577,144 @@ mod eliminated_seat_grace_tests {
         t.lapse(3).await;
         t.sweep().await;
         assert!(!t.running().await);
+        t.server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_departure_is_listed_to_everyone_at_once() {
+        let mut t = table(4, 0, None).await;
+        for seat in [0, 1, 3] {
+            t.drain(seat).await;
+        }
+        t.close(2).await;
+        for seat in [0, 1, 3] {
+            let lists = t.lists(seat).await;
+            assert!(is_one_wait(&lists, 2, 110..=120), "seat {seat}: {lists:?}");
+        }
+        t.server.abort();
+    }
+
+    /// Seats 2 and 3 were awaited; one is out by the time the other returns.
+    #[tokio::test]
+    async fn a_return_lists_only_who_is_still_awaited() {
+        let mut t = table(4, 0, None).await;
+        t.close(2).await;
+        t.close(3).await;
+        t.lose(2).await;
+        t.drain(0).await;
+        assert!(t.returns(3).await);
+        assert_eq!(t.lists(0).await, [NOBODY]);
+        t.server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_seat_knocked_out_while_away_leaves_the_list_once() {
+        let mut t = table(4, 0, None).await;
+        t.close(2).await;
+        t.lose(2).await;
+        t.drain(0).await;
+        t.sweep().await;
+        assert_eq!(t.lists(0).await, [NOBODY]);
+        t.sweep().await;
+        assert!(t.lists(0).await.is_empty(), "nothing changed");
+        t.server.abort();
+    }
+
+    /// An out seat's absence ends nothing while a human is still in. Once only
+    /// AI seats are, its grace is what ends the game.
+    #[tokio::test]
+    async fn an_out_seat_is_listed_again_when_the_last_human_goes_out() {
+        let mut t = table(4, 2, None).await;
+        t.close(1).await;
+        t.lose(1).await;
+        t.drain(0).await;
+        t.sweep().await;
+        assert_eq!(t.lists(0).await, [NOBODY], "seat 0 is still in");
+        t.lose(0).await;
+        t.sweep().await;
+        let lists = t.lists(0).await;
+        assert!(is_one_wait(&lists, 1, 110..=120), "{lists:?}");
+        t.server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_client_that_attaches_while_a_seat_is_away_gets_the_list() {
+        let mut t = table(4, 0, None).await;
+        t.close(2).await;
+        t.left(2, 70).await;
+        assert!(t.returns(0).await);
+        let lists = t.lists(0).await;
+        assert!(is_one_wait(&lists, 2, 45..=50), "{lists:?}");
+        t.server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_client_that_attaches_to_a_full_table_is_sent_an_empty_list() {
+        let mut t = table(4, 0, None).await;
+        assert!(t.returns(0).await);
+        assert_eq!(t.lists(0).await, [NOBODY]);
+        t.server.abort();
+    }
+
+    #[tokio::test]
+    async fn after_a_restart_a_seat_is_listed_only_once_it_has_returned_and_left() {
+        let mut t = table(4, 0, None).await;
+        t.restart().await;
+        assert!(t.has_timer(1).await, "reach guard: the restore times seats");
+        assert!(t.returns(0).await);
+        assert_eq!(t.lists(0).await, [NOBODY]);
+        assert!(t.returns(1).await);
+        t.drain(0).await;
+        t.close(1).await;
+        let lists = t.lists(0).await;
+        assert!(is_one_wait(&lists, 1, 110..=120), "{lists:?}");
+        t.server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_takeback_that_revives_an_absent_seat_lists_it_once() {
+        let mut t = table(4, 0, None).await;
+        t.takeback_point().await;
+        t.lose(3).await;
+        t.close(3).await;
+        t.take_back(&[1, 2], &[3]).await;
+        for seat in [0, 1, 2] {
+            t.drain(seat).await;
+        }
+        t.left(3, 70).await;
+        t.sweep().await;
+        for seat in [0, 1, 2] {
+            let lists = t.lists(seat).await;
+            assert!(is_one_wait(&lists, 3, 45..=50), "seat {seat}: {lists:?}");
+        }
+        t.sweep().await;
+        assert!(t.lists(0).await.is_empty(), "told once");
+        t.server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_seat_that_leaves_between_games_is_listed_until_it_returns() {
+        let mut t = match_table(
+            2,
+            0,
+            None,
+            MatchConfig {
+                match_type: MatchType::Bo3,
+                ..Default::default()
+            },
+        )
+        .await;
+        t.concede(1).await;
+        t.until(|session| session.state.match_phase == MatchPhase::BetweenGames)
+            .await;
+        t.drain(0).await;
+        t.close(1).await;
+        let lists = t.lists(0).await;
+        assert!(is_one_wait(&lists, 1, 110..=120), "{lists:?}");
+        t.sweep().await;
+        assert!(t.lists(0).await.is_empty(), "nothing changed");
+        assert!(t.returns(1).await);
+        assert_eq!(t.lists(0).await, [NOBODY]);
         t.server.abort();
     }
 

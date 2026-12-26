@@ -22,11 +22,12 @@ use crate::parser::oracle_ir::ast::*;
 use crate::parser::oracle_ir::context::{DamageRecipientBinding, DeclaredSlotRegistry};
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
-    AbilityDefinition, AbilityKind, ChooseOneOfKind, ChosenSubtypeKind, ColorChangeMode,
-    ContinuousEffectOnset, ContinuousModification, ControllerRef, CopyRecipient, DamageSource,
-    Duration, EachDamageRecipient, Effect, EffectScope, FilterProp, MultiTargetSpec, ObjectScope,
-    PlayerFilter, PlayerRelation, PlayerScope, PtValue, QuantityExpr, SharedQuality,
-    StaticCondition, StaticDefinition, TargetFilter, ThisWayCause, TypeFilter, TypedFilter,
+    filter_references_target_player, AbilityDefinition, AbilityKind, ChooseOneOfKind,
+    ChosenSubtypeKind, ColorChangeMode, ContinuousEffectOnset, ContinuousModification,
+    ControllerRef, CopyRecipient, DamageSource, Duration, EachDamageRecipient, Effect, EffectScope,
+    FilterProp, MultiTargetSpec, ObjectScope, PlayerFilter, PlayerRelation, PlayerScope, PtValue,
+    QuantityExpr, SharedQuality, StaticCondition, StaticDefinition, TargetFilter, ThisWayCause,
+    TypeFilter, TypedFilter,
 };
 use crate::types::game_state_kinds::DayNight;
 use crate::types::identifiers::TrackedSetId;
@@ -4090,7 +4091,18 @@ fn parse_subject_application_for(
         {
             return None;
         }
+        // CR 608.2c: "each creature you control other than the chosen creature"
+        // (Loki, Lord of Misrule) leaves out the object the chain already chose.
+        let excludes_chosen = ctx.chain_declared_object_target.is_some()
+            && parse_other_than_the_chosen_object(&rest.to_lowercase()).is_ok();
         let mut filter = merge_partial_type_phrase_filter(filter, rest);
+        if excludes_chosen {
+            if let TargetFilter::Typed(typed) = &mut filter {
+                typed.properties.push(FilterProp::DistinctFrom {
+                    reference: Box::new(TargetFilter::ParentTarget),
+                });
+            }
+        }
         // CR 608.2c: an instant or sorcery is never a member of a population of
         // permanents, so its "each other <X>" excludes the object the chain
         // already targeted, not the spell ("Target creature you control gets
@@ -5730,8 +5742,8 @@ fn resolve_they_pronoun(ctx: &mut ParseContext, consumer: AnaphorConsumer) -> Ta
 /// declines every form the existing single-referent `parse_other_than_exclusion`
 /// path already consumes (P1–P7: "other than ~", "other than enchanted
 /// creature") and the target/all/each bases with their own grammar (Loki's
-/// "each creature you control other than the chosen creature" keeps its
-/// existing path), because the list `all_consuming` parse refuses any item that
+/// "each creature you control other than the chosen creature" is read by the
+/// "all "/"each " arm, [`parse_other_than_the_chosen_object`]), because the list `all_consuming` parse refuses any item that
 /// is not a self-reference or a chosen-object reader.
 fn try_parse_exclusion_list_subject(
     lower: &str,
@@ -5973,6 +5985,19 @@ fn copy_recipient_for_application(
 /// recipient would again shift the copy source onto a slot that does not exist.
 fn copy_source_claims_a_declared_slot(copy_source: &TargetFilter) -> bool {
     !matches!(copy_source, TargetFilter::Any) && !copy_source.is_context_ref()
+}
+
+/// CR 608.2c: the whole suffix "other than the chosen <object>", which names the
+/// object an earlier instruction of the chain chose.
+fn parse_other_than_the_chosen_object(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        all_consuming((
+            tag("other than the chosen "),
+            alt((tag("creature"), tag("permanent"), tag("token"))),
+        )),
+    )
+    .parse(input)
 }
 
 fn merge_partial_type_phrase_filter(filter: TargetFilter, remainder: &str) -> TargetFilter {
@@ -8641,10 +8666,19 @@ fn build_restriction_clause(
     // the transient continuous effect system can enforce it.
     let has_next_untap = normalized.to_lowercase().contains("next untap step")
         || predicate.to_lowercase().contains("next untap step");
+    let affected = static_affected_for_application(&application);
     let duration = if has_next_untap && modes.iter().any(|m| matches!(m, StaticMode::CantUntap)) {
+        // CR 502.3 + CR 611.2a: over a population the declared player controls
+        // ("creatures and lands target opponent controls"), "their" / "that
+        // player's" names that player, so the untap step is theirs.
+        let player = if filter_references_target_player(&affected) {
+            PlayerScope::Target
+        } else {
+            PlayerScope::Controller
+        };
         Some(Duration::UntilNextStepOf {
             step: Phase::Untap,
-            player: PlayerScope::Controller,
+            player,
         })
     } else {
         duration
@@ -8673,7 +8707,6 @@ fn build_restriction_clause(
             return None;
         }
     }
-    let affected = static_affected_for_application(&application);
     // CR 119.7 + CR 119.8 + CR 104.2b + CR 104.3b + CR 305.1: Player-scoped
     // life, game-state, and land-play restriction modes (Everybody Lives!:
     // "Players can't lose life this turn and players can't lose the game or
@@ -13247,6 +13280,65 @@ mod tests {
             definition.condition,
             Some(StaticCondition::UnlessPay { .. })
         ));
+    }
+
+    /// CR 502.3 + CR 611.2a: whose next untap step ends the restriction. A
+    /// population the declared player controls names that player; every other
+    /// subject keeps the controller-relative deadline.
+    #[test]
+    fn next_untap_step_duration_names_the_player_whose_permanents_are_held() {
+        for (text, player) in [
+            // Exhaustion
+            (
+                "Creatures and lands target opponent controls don't untap during their next untap step.",
+                PlayerScope::Target,
+            ),
+            // Mana Vapors
+            (
+                "Lands target player controls don't untap during their next untap step.",
+                PlayerScope::Target,
+            ),
+            // Misstep
+            (
+                "Creatures target player controls don't untap during that player's next untap step.",
+                PlayerScope::Target,
+            ),
+            // Icebreaker Kraken
+            (
+                "artifacts and creatures target opponent controls don't untap during that player's next untap step.",
+                PlayerScope::Target,
+            ),
+            // Bontu's Last Reckoning
+            (
+                "Lands you control don't untap during your next untap step.",
+                PlayerScope::Controller,
+            ),
+            // Chandra's Revolution
+            (
+                "That land doesn't untap during its controller's next untap step.",
+                PlayerScope::Controller,
+            ),
+        ] {
+            let clause =
+                try_parse_subject_restriction_clause(text, &mut ParseContext::default())
+                    .unwrap_or_else(|| panic!("should parse: {text}"));
+            let expected = Some(Duration::UntilNextStepOf {
+                step: Phase::Untap,
+                player,
+            });
+            assert_eq!(clause.duration, expected, "{text}");
+            let Effect::GenericEffect {
+                static_abilities,
+                duration,
+                ..
+            } = clause.effect
+            else {
+                panic!("expected GenericEffect for {text}, got {:?}", clause.effect);
+            };
+            assert_eq!(duration, expected, "{text}");
+            assert_eq!(static_abilities.len(), 1, "{text}");
+            assert_eq!(static_abilities[0].mode, StaticMode::CantUntap, "{text}");
+        }
     }
 
     #[test]

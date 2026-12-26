@@ -13,7 +13,7 @@ use std::str::FromStr;
 
 use nom::branch::alt;
 use nom::bytes::complete::{tag, tag_no_case, take_till, take_while_m_n};
-use nom::character::complete::{digit1, space0, space1};
+use nom::character::complete::{alphanumeric1, digit1, space0, space1};
 use nom::combinator::{
     all_consuming, cut, map, map_opt, map_res, not, opt, peek, recognize, value,
 };
@@ -1269,64 +1269,31 @@ pub fn parse_leading_keyword_match(text: &str) -> Option<(KeywordMatch, usize)> 
 
     for end in candidate_ends.into_iter().rev() {
         let candidate = trimmed[..end].trim();
-        if let Some(keyword) = parse_keyword_match(candidate) {
-            return Some((keyword, leading_ws + end));
+        match parse_keyword_match(candidate) {
+            // CR 702.1d: a keyword named with its parameter is not the class.
+            Some(KeywordMatch::Kind(_)) if parse_keyword_parameter(&trimmed[end..]).is_ok() => {}
+            Some(keyword) => return Some((keyword, leading_ws + end)),
+            None => {}
         }
     }
 
     None
 }
 
+/// CR 702.1d: a keyword directly followed by its parameter ("crew 3", "equip
+/// {2}") names one exact ability, not every ability with that keyword.
+fn parse_keyword_parameter(input: &str) -> OracleResult<'_, &str> {
+    preceded(
+        space1,
+        alt((digit1, tag("{"), recognize((tag("x"), not(alphanumeric1))))),
+    )
+    .parse(input)
+}
+
 fn parse_keyword_match(text: &str) -> Option<KeywordMatch> {
-    if let Ok((rest, kind)) = value(
-        KeywordKind::Disturb,
-        tag::<_, _, OracleError<'_>>("disturb"),
-    )
-    .parse(text)
-    {
-        if rest.is_empty() {
-            return Some(KeywordMatch::Kind(kind));
-        }
-    }
-
-    if let Ok((rest, kind)) = value(
-        KeywordKind::Augment,
-        tag::<_, _, OracleError<'_>>("augment"),
-    )
-    .parse(text)
-    {
-        if rest.is_empty() {
-            return Some(KeywordMatch::Kind(kind));
-        }
-    }
-
-    // CR 702.140: Mutate is a parameterized keyword (`Mutate(ManaCost)`), so the
-    // `Keyword::from_str` fallback below would yield `Concrete(Keyword::Mutate(cost))`
-    // and force an exact-cost match. Text like "creature card with mutate" refers to the
-    // keyword class regardless of cost, so map it to the discriminant-level `Kind`.
-    if let Ok((rest, kind)) =
-        value(KeywordKind::Mutate, tag::<_, _, OracleError<'_>>("mutate")).parse(text)
-    {
-        if rest.is_empty() {
-            return Some(KeywordMatch::Kind(kind));
-        }
-    }
-
-    // CR 702.168: Disguise is a parameterized keyword (`Disguise(ManaCost)`), so
-    // the `Keyword::from_str` fallback would yield a concrete `Keyword::Disguise(cost)`
-    // and force an exact-cost match. "creatures you control with disguise" names
-    // the keyword class regardless of cost, so map it to the discriminant `Kind`.
-    if let Ok((rest, kind)) = value(
-        KeywordKind::Disguise,
-        tag::<_, _, OracleError<'_>>("disguise"),
-    )
-    .parse(text)
-    {
-        if rest.is_empty() {
-            return Some(KeywordMatch::Kind(kind));
-        }
-    }
-
+    // Keywords the `Keyword::bare_parameterized_kind` rule below cannot reach.
+    // Augment and hexproof parse to a concrete unit keyword, and awaken's empty
+    // parameter does not parse.
     // CR 702.11d + CR 702.11e: a "hexproof from [quality]" ability is a
     // hexproof ability, so effects looking for a card with hexproof (Mwonvuli
     // Beast Tracker) or allowing a creature with hexproof to be targeted as
@@ -1334,50 +1301,16 @@ fn parse_keyword_match(text: &str) -> Option<KeywordMatch> {
     // `Hexproof` and `HexproofFrom(_)`. Route unqualified `"hexproof"` to
     // `KeywordKind::Hexproof`, leaving concrete `WithKeyword` branches (such as
     // Kathril's bare hexproof counter) concrete.
-    if let Ok((rest, kind)) = value(
-        KeywordKind::Hexproof,
-        tag::<_, _, OracleError<'_>>("hexproof"),
-    )
+    if let Ok((_, kind)) = all_consuming(alt((
+        value(
+            KeywordKind::Augment,
+            tag::<_, _, OracleError<'_>>("augment"),
+        ),
+        value(KeywordKind::Hexproof, tag("hexproof")),
+        value(KeywordKind::Awaken, tag("awaken")),
+    )))
     .parse(text)
     {
-        if rest.is_empty() {
-            return Some(KeywordMatch::Kind(kind));
-        }
-    }
-
-    // CR 702.113: "card with awaken" (and the other parameterized graveyard/cast
-    // keywords) is a keyword-presence meta-reference that must match by
-    // discriminant, not exact payload — a `WithKeyword(Awaken { count, cost })`
-    // would never match a real instance. Route to `KeywordMatch::Kind`.
-    if matches!(
-        text,
-        "flashback"
-            | "cycling"
-            | "escape"
-            | "embalm"
-            | "eternalize"
-            | "harmonize"
-            | "unearth"
-            | "awaken"
-            | "foretell"
-            | "miracle"
-    ) {
-        let kind = match text {
-            "flashback" => KeywordKind::Flashback,
-            "cycling" => KeywordKind::Cycling,
-            "escape" => KeywordKind::Escape,
-            "embalm" => KeywordKind::Embalm,
-            "eternalize" => KeywordKind::Eternalize,
-            "harmonize" => KeywordKind::Harmonize,
-            "unearth" => KeywordKind::Unearth,
-            "awaken" => KeywordKind::Awaken, // allow-noncombinator: normalized keyword-token -> KeywordKind lookup (finite set, gated by matches! above; mirrors flashback/cycling arms), not Oracle-text dispatch
-            // CR 702.143 / CR 702.94: "card in your hand without foretell" and the
-            // miracle analogue are keyword-presence meta-references — match by
-            // discriminant so a granted (cost-bearing) instance still matches.
-            "foretell" => KeywordKind::Foretell, // allow-noncombinator: normalized keyword-token -> KeywordKind lookup (finite set, gated by matches! above), not Oracle-text dispatch
-            "miracle" => KeywordKind::Miracle, // allow-noncombinator: normalized keyword-token -> KeywordKind lookup (finite set, gated by matches! above; mirrors flashback/cycling arms), not Oracle-text dispatch
-            _ => unreachable!(),
-        };
         return Some(KeywordMatch::Kind(kind));
     }
 
@@ -1388,7 +1321,9 @@ fn parse_keyword_match(text: &str) -> Option<KeywordMatch> {
             "plainswalk" | "islandwalk" | "swampwalk" | "mountainwalk" | "forestwalk"
         )
     {
-        return None;
+        // CR 702.1d: "with modular" means "with a modular ability", whatever its
+        // parameter, so a bare parameterized keyword matches by kind.
+        return Keyword::bare_parameterized_kind(text).map(KeywordMatch::Kind);
     }
 
     Some(KeywordMatch::Concrete(keyword))
@@ -1640,13 +1575,117 @@ mod tests {
     /// CR 702.113: "card with awaken" is a parameterized-keyword presence
     /// meta-reference and must map to `KeywordMatch::Kind(Awaken)` (matched by
     /// discriminant), not an exact-payload `WithKeyword` that never matches a
-    /// real `Awaken { count, cost }`. Mirrors the flashback/cycling/escape arms.
+    /// real `Awaken { count, cost }`.
     #[test]
     fn parse_keyword_match_awaken_is_kind() {
         assert!(matches!(
             parse_keyword_match("awaken"),
             Some(KeywordMatch::Kind(KeywordKind::Awaken))
         ));
+    }
+
+    /// CR 702.1d: the engine kinds emitted for bare keyword names. The cycling row
+    /// keeps the existing single-kind mapping, which leaves out typecycling
+    /// (CR 702.29e).
+    #[test]
+    fn bare_parameterized_keywords_match_by_kind() {
+        for (name, expected) in [
+            ("modular", KeywordKind::Modular),
+            ("fading", KeywordKind::Fading),
+            ("freerunning", KeywordKind::Freerunning),
+            ("warp", KeywordKind::Warp),
+            ("blitz", KeywordKind::Blitz),
+            ("companion", KeywordKind::Companion),
+            ("disturb", KeywordKind::Disturb),
+            ("mutate", KeywordKind::Mutate),
+            ("disguise", KeywordKind::Disguise),
+            ("flashback", KeywordKind::Flashback),
+            ("cycling", KeywordKind::Cycling),
+            ("escape", KeywordKind::Escape),
+            ("embalm", KeywordKind::Embalm),
+            ("eternalize", KeywordKind::Eternalize),
+            ("harmonize", KeywordKind::Harmonize),
+            ("unearth", KeywordKind::Unearth),
+            ("foretell", KeywordKind::Foretell),
+            ("miracle", KeywordKind::Miracle),
+            ("awaken", KeywordKind::Awaken),
+            ("augment", KeywordKind::Augment),
+            ("hexproof", KeywordKind::Hexproof),
+        ] {
+            match parse_keyword_match(name) {
+                Some(KeywordMatch::Kind(kind)) => assert_eq!(kind, expected, "{name}"),
+                Some(KeywordMatch::Concrete(keyword)) => {
+                    panic!("{name}: expected a kind, got {keyword:?}")
+                }
+                None => panic!("{name}: expected a kind, got no match"),
+            }
+        }
+    }
+
+    /// A keyword whose kind is shared with other abilities, or that has a variant
+    /// with a kind of its own (CR 702.37b megamorph, CR 702.49d commander
+    /// ninjutsu), has no exact kind-level test, and enchant needs its parameter,
+    /// so none of them matches by kind.
+    #[test]
+    fn keywords_without_an_exact_kind_do_not_match_by_kind() {
+        assert!(matches!(
+            parse_keyword_match("toxic"),
+            Some(KeywordMatch::Concrete(Keyword::Toxic(_)))
+        ));
+        for name in [
+            "level up",
+            "emerge",
+            "protection",
+            "morph",
+            "ninjutsu",
+            "enchant",
+            "enchant creature",
+        ] {
+            assert!(parse_keyword_match(name).is_none(), "{name}");
+        }
+    }
+
+    /// CR 702.1d: "crew 3" names one exact ability; "modular" names all of them.
+    ///
+    /// The printed anchors are Imposter Mech ("it's a Vehicle artifact with crew 3"),
+    /// The Girl in the Fireplace ("with vanishing 3"), Arcbound Overseer ("with
+    /// modular.") and Mudslide ("tapped creatures without flying they control"). No
+    /// printed card has "vanishing x", "modular attacks" or "without flying and
+    /// crew 2" after "with" or "without"; they are synthetic checks of where the
+    /// match stops.
+    #[test]
+    fn parameter_guard_keeps_exact_forms_unmatched() {
+        for text in [
+            "crew 3",
+            "equip {2}",
+            "equip {x}",
+            "vanishing 3",
+            "vanishing x",
+            "modular 1",
+            "cycling {2}",
+            "ward {2}",
+        ] {
+            assert!(parse_leading_keyword_match(text).is_none(), "{text}");
+        }
+        for text in ["modular", "modular attacks"] {
+            assert!(
+                matches!(
+                    parse_leading_keyword_match(text),
+                    Some((KeywordMatch::Kind(KeywordKind::Modular), consumed))
+                        if consumed == "modular".len()
+                ),
+                "{text}"
+            );
+        }
+        let (properties, consumed) =
+            parse_without_keyword_suffix("without flying and crew 2").unwrap();
+        assert_eq!(
+            properties,
+            vec![FilterProp::WithoutKeyword {
+                value: Keyword::Flying
+            }]
+        );
+        assert_eq!(consumed, "without flying".len());
     }
 
     /// CR 702.29e: A typecycling "[type]" spelled with card-type words, optionally

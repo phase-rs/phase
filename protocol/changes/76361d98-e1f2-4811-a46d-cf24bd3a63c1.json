@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "The payer of an \"unless you pay\" cost is now stored as OriginalController instead of Controller. An older engine receiving an ability with that payer finds no player to ask, skips the payment and applies the unless effect."
+}

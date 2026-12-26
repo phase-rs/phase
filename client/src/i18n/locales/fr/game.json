@@ -44,6 +44,10 @@
     "confirm": "Take the shortcut",
     "accept": "Accept",
     "shorten": "Shorten it",
+    "shortenExplain": "Si vous le raccourcissez, l'endroit que vous indiquez devient le nouveau point d'arrivée. Si le raccourci s'arrête là, vous devrez faire un choix de jeu différent de celui proposé ; vous n'avez pas à le choisir maintenant.",
+    "watchSubtitle": "{{proposer}} a proposé un raccourci de boucle. En attente que {{responder}} l'accepte ou le raccourcisse.",
+    "shortenedBy": "Raccourci par {{player}}.",
+    "inFlight": "Mise à jour de la partie…",
     "decline": "Decline the shortcut",
     "withoutEnd": "Repeat without end. If every player accepts, the game is a draw.",
     "fixedCount_one": "Repeat at most once.",
@@ -2323,6 +2327,18 @@
       "more": "Payer encore une fois ({{total}} au total)",
       "stop": "Arrêter à {{declared}}"
     },
+    "teamwork": {
+      "question": "Utiliser le travail d’équipe {{power}} ?",
+      "pay": "Utiliser le travail d’équipe {{power}}",
+      "description": "Engagez n’importe quel nombre de créatures que vous contrôlez dont la force totale est supérieure ou égale à {{power}}",
+      "without": "Continuer sans travail d’équipe"
+    },
+    "conspire": {
+      "question": "Conspiration ?",
+      "pay": "Conspiration",
+      "description": "Engagez deux créatures dégagées que vous contrôlez qui partagent chacune une couleur avec ce sort",
+      "without": "Continuer sans conspiration"
+    },
     "casualty": {
       "question": "Payer victime {{power}} ?",
       "pay": "Payer victime {{power}}",
@@ -3066,7 +3082,11 @@
   "coinFlip": {
     "keep": {
       "title": "Krark's Thumb",
-      "subtitle": "Flip two coins and ignore one — choose which result to keep.",
+      "subtitle_one": "Gardez une des pièces et ignorez les autres.",
+      "subtitle_few": "Les {{count}} lancers sont sur la table. Gardez une pièce de chacun et ignorez les autres.",
+      "subtitle_many": "Les {{count}} lancers sont sur la table. Gardez une pièce de chacun et ignorez les autres.",
+      "subtitle_other": "Les {{count}} lancers sont sur la table. Gardez une pièce de chacun et ignorez les autres.",
+      "flipLabel": "Lancer {{number}}",
       "heads": "Heads",
       "tails": "Tails"
     },

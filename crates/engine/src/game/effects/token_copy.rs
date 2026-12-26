@@ -1,7 +1,7 @@
 use crate::game::filter::{matches_target_filter, FilterContext};
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::game_object::{
-    BackFaceData, DisplayIdentity, DisplaySource, GameObject, MergeKind,
+    BackFaceData, DisplayIdentity, DisplaySource, GameObject, LinkedColor, MergeKind,
 };
 use crate::game::layers::{
     compute_current_copiable_values, remove_core_type, remove_subtype_set,
@@ -2284,6 +2284,19 @@ fn apply_copy_token_batch_on_board(
         crate::game::layers::mark_layers_full(state);
         crate::game::layers::flush_layers(state);
 
+        // CR 607.2d: this seam does not ask for a copied "as this enters, choose a
+        // color" yet (CR 614.12a), so a token that owes the choice is marked apart
+        // from one that made none (CR 607.5a).
+        let owes_color = {
+            let board = crate::game::replacement::copy_entry_board(state, token_id);
+            crate::game::replacement::current_self_enter_color_choice(&board, token_id).is_some()
+        };
+        if owes_color {
+            if let Some(token) = state.objects.get_mut(&token_id) {
+                token.linked_color = LinkedColor::Legacy;
+            }
+        }
+
         // CR 707.9b/9c + CR 614.12: the entrant as it will exist AFTER the copy
         // exceptions, not the bare copied body. Both CR 614.12 readings below —
         // which copied "enters with" counters it keeps, and its CR 303.4f/g host —
@@ -3652,12 +3665,7 @@ fn apply_token_modifications(
             // the copiable keyword set, idempotently, mirroring `extra_keywords`.
             ContinuousModification::AddKeyword { keyword } => {
                 if let Some(token) = state.objects.get_mut(&token_id) {
-                    if !token.keywords.contains(keyword) {
-                        token.keywords.push(keyword.clone());
-                    }
-                    if !token.base_keywords.contains(keyword) {
-                        token.base_keywords.push(keyword.clone());
-                    }
+                    super::token::add_copy_exception_keyword(token, keyword);
                 }
             }
             // Other layered-only modifications (CopyValues, ChangeController,
@@ -4007,15 +4015,7 @@ pub(crate) fn apply_immediate_copy_token_modifications_to_object(
                 token.static_definitions.push(static_def);
             }
             ContinuousModification::AddKeyword { keyword } => {
-                if !token.keywords.contains(keyword) {
-                    token.keywords.push(keyword.clone());
-                }
-                if !token.base_keywords.contains(keyword) {
-                    token.base_keywords.push(keyword.clone());
-                }
-                // CR 702.73a + CR 604.3a: Changeling acquired through a copy
-                // effect is the characteristic-defining ability.
-                super::token::ensure_changeling_cda(token);
+                super::token::add_copy_exception_keyword(token, keyword);
             }
             _ => {}
         }

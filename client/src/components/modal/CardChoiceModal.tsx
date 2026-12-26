@@ -140,10 +140,11 @@ function useAllowsCancelCast(): boolean | undefined {
 
 function selectionInteractionId(
   interaction: ViewerInteraction | null,
+  specType: "select" | "groupedSequence" = "select",
 ): InteractionId | null {
   for (const opportunity of interaction?.opportunities ?? []) {
     if (opportunity.response.type !== "schema") continue;
-    if (opportunity.response.data.spec.type === "select") {
+    if (opportunity.response.data.spec.type === specType) {
       return opportunity.interactionId;
     }
   }
@@ -186,6 +187,9 @@ export function CardChoiceModal() {
   const objects = useGameStore((s) => s.gameState?.objects);
   const activeSelectInteractionId = useGameStore((s) =>
     selectionInteractionId(s.viewerInteraction),
+  );
+  const activeGroupedInteractionId = useGameStore((s) =>
+    selectionInteractionId(s.viewerInteraction, "groupedSequence"),
   );
   const scryPromptId = useGameStore((s) => s.gameState?.derived?.scry_prompt_id);
   const promptIdentity = useGameStore((s) => s.gameState?.derived?.waiting_for_identity);
@@ -248,7 +252,15 @@ export function CardChoiceModal() {
       );
     case "CoinFlipKeepChoice":
       if (!canActForWaitingState) return null;
-      return <CoinFlipKeepModal data={waitingFor.data} />;
+      // The modal seeds its picks from `data` at mount, and two prompts in a row can
+      // offer the same coins, so the key names this occurrence. `promptIdentity` is a
+      // digest of the prompt's contents and cannot tell the two apart.
+      return (
+        <CoinFlipKeepModal
+          key={activeGroupedInteractionId ?? promptIdentity ?? JSON.stringify(waitingFor.data)}
+          data={waitingFor.data}
+        />
+      );
     case "DieKeepChoice":
       if (!canActForWaitingState) return null;
       return <DieKeepModal data={waitingFor.data} />;

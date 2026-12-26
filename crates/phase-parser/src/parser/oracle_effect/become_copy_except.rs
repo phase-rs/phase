@@ -57,10 +57,13 @@
 //!   ([`ContinuousModification::SetCardTypes`], CR 205.1a; the CR 205.1b
 //!   "artifact creature" form stays additive) and "colorless" →
 //!   [`ContinuousModification::SetColor`] with no colors (CR 105.2c).
+//! - `<subject><copula> a(n) {descriptor word list}[ token] instead of a(n)
+//!   {core type}` → the same replacement of card types, and the named
+//!   noncreature subtypes replace the copied ones of their set (CR 205.1a).
 //! - `<possessive> power|toughness is equal to <quantity>`
 //!   → [`ContinuousModification::SetPowerDynamic`] /
 //!   [`ContinuousModification::SetToughnessDynamic`] (CR 707.9b).
-//! - `it has {keyword[, keyword, ...]}` (and the subject-elided `has` /
+//! - `<copy subject> has/have {keyword[, keyword, ...]}` (and the subject-elided `has` /
 //!   `have` form)
 //!   → [`ContinuousModification::AddKeyword`] per recognised keyword; a list
 //!   member `this ability` ("it has flying and this ability", "and has this
@@ -100,10 +103,10 @@ use std::str::FromStr;
 
 use crate::parser::oracle_nom::error::{OracleError, OracleResult};
 use nom::branch::alt;
-use nom::bytes::complete::{tag, take_until};
+use nom::bytes::complete::{is_not, tag, take_until};
 use nom::character::complete::{char, space1};
-use nom::combinator::{eof, opt, peek, recognize, value};
-use nom::sequence::preceded;
+use nom::combinator::{all_consuming, eof, opt, peek, recognize, value};
+use nom::sequence::{preceded, terminated};
 use nom::Parser;
 
 use super::super::oracle_keyword::parse_granted_keyword_fragment;
@@ -118,6 +121,8 @@ use crate::types::ability::{
     ContinuousModification, ObjectScope, QuantityExpr, QuantityRef, RoundingMode,
 };
 use crate::types::card_type::{noncreature_subtype_set, CoreType, SubtypeSet, Supertype};
+use crate::types::keywords::Keyword;
+use crate::types::mana::ManaCost;
 
 /// CR 707.9a: Split a mixed-case `"<head>[,] except <body>"` clause into its
 /// head and the typed modifications the except body declares.
@@ -294,9 +299,12 @@ fn parse_except_bodies<'a>(
 ///   - `<subject><copula> a(n) {descriptor word list}` naming a core type,
 ///     with no P/T and no carve-out                            → SetCardTypes /
 ///     SetColor / subtype replacement per the type-list helper
+///   - `<subject><copula> a(n) {descriptor word list}[ token] instead of a(n)
+///     {core type}`                                            → same outputs, plus
+///     RemoveAllSubtypes for each named noncreature subtype's set
 ///   - `<possessive> starting loyalty is N`                    → SetStartingLoyalty
-///   - `it has "<triggered/activated/static ability>"`         → GrantTrigger/GrantAbility/etc.
-///   - `it has {keyword[, keyword, ...]}` / `has {keyword…}`   → AddKeyword per kw, and the
+///   - `<pronoun> has/have [keywords and] "<ability>"`        → GrantTrigger/GrantAbility/etc.
+///   - `[copy subject] has/have {keyword[, keyword, ...]}`    → AddKeyword per kw, and the
 ///     retain modification for a `this ability` list member (CR 707.9a)
 pub(crate) fn parse_except_body<'a>(
     input: &'a str,
@@ -357,6 +365,9 @@ pub(crate) fn parse_except_body<'a>(
     if let Some((rest, modifications)) = parse_subject_types_only(input) {
         return Some((rest, modifications));
     }
+    if let Some((rest, modifications)) = parse_types_instead_of_core_type(input) {
+        return Some((rest, modifications));
+    }
     if let Some((rest, modifications)) = parse_it_has_quoted_ability(input) {
         return Some((rest, modifications));
     }
@@ -372,9 +383,9 @@ pub(crate) fn parse_except_body<'a>(
     None
 }
 
-/// CR 707.9a: "except … and has defender" — keyword grant without the "it has "
-/// subject (Wall of Stolen Identity). Distinct from [`parse_it_has_keywords`],
-/// which requires the explicit "it has " anaphor.
+/// CR 707.9a: "except … and has defender" — keyword grant without an explicit
+/// copy subject (Wall of Stolen Identity). [`parse_it_has_keywords`] handles
+/// the corresponding form with a subject.
 ///
 /// The plural agreement "have" (Gut, Zealous Fanatic: "except they're 2/2 and
 /// have haste") is the same subject-less continuation one number over: once
@@ -703,7 +714,8 @@ fn parse_body_end(input: &str) -> OracleResult<'_, ()> {
 /// rider, so a body such as "it's a legendary Alien named Prisoner Zero" or
 /// "it's an Equipment artifact token instead of a creature" declines rather
 /// than turning its other words into subtypes. The single-core-type form ("it's
-/// an artifact") has its own arm, which runs first.
+/// an artifact") has its own arm, which runs first, and the "instead of" form
+/// has [`parse_types_instead_of_core_type`].
 fn parse_subject_types_only(input: &str) -> Option<(&str, Vec<ContinuousModification>)> {
     let (rest, ()) = parse_copy_subject_and_copula(input).ok()?;
     let (rest, ()) = nom_primitives::parse_article(rest).ok()?;
@@ -720,6 +732,98 @@ fn parse_subject_types_only(input: &str) -> Option<(&str, Vec<ContinuousModifica
     let mut mods = Vec::new();
     append_color_and_type_modifications(type_text.trim(), true, true, &mut mods);
     Some((rest, mods))
+}
+
+/// CR 707.9b + CR 205.1a: "<copy subject><copula> a(n) <descriptor list>[ token]
+/// instead of a(n) <core type>" — the exception supplies the copy's card types
+/// and subtypes outright (The Miniaturizer: "except it's an Equipment artifact
+/// token instead of a creature").
+///
+/// The card has no ruling. The documented reading is CR 205.1a's default: the
+/// named card types replace every copied card type, because the text has none of
+/// CR 205.1b's "in addition to its other types" or "still a" wording. Creature
+/// types go with the creature type, a named artifact type replaces the copied
+/// artifact types, and supertypes, color, power and toughness are still copied.
+pub(crate) fn parse_types_instead_of_core_type(
+    input: &str,
+) -> Option<(&str, Vec<ContinuousModification>)> {
+    let (rest, ()) = parse_copy_subject_and_copula(input).ok()?;
+    let (rest, ()) = nom_primitives::parse_article(rest).ok()?;
+    let (body, rest) = split_at_body_boundary(rest);
+    let (replaced, type_text) = terminated(
+        take_until::<_, _, OracleError<'_>>(" instead of "),
+        tag(" instead of "),
+    )
+    .parse(body)
+    .ok()?;
+    let (replaced, ()) = nom_primitives::parse_article(replaced).ok()?;
+    descriptor_core_type(replaced)?;
+    // "token" restates what the instruction creates and changes no characteristic.
+    let type_text = nom_primitives::split_once_on(type_text, " token")
+        .ok()
+        .filter(|(_, (_, after))| after.is_empty())
+        .map_or(type_text, |(_, (before, _))| before);
+    let words: Vec<&str> = type_text.split_whitespace().collect();
+    if !words
+        .iter()
+        .any(|word| descriptor_core_type(word).is_some())
+        || !words.iter().all(|word| is_descriptor_word(word))
+    {
+        return None;
+    }
+    // CR 205.1a: a named subtype replaces the copied subtypes of its own set.
+    let mut replaced_sets: Vec<SubtypeSet> = Vec::new();
+    for set in words
+        .iter()
+        .filter_map(|word| noncreature_subtype_set(&canonicalize_subtype_name(word)))
+    {
+        if !replaced_sets.contains(&set) {
+            replaced_sets.push(set);
+        }
+    }
+    let mut mods: Vec<ContinuousModification> = replaced_sets
+        .into_iter()
+        .map(|set| ContinuousModification::RemoveAllSubtypes { set })
+        .collect();
+    append_color_and_type_modifications(type_text, true, true, &mut mods);
+    Some((rest, mods))
+}
+
+/// CR 707.9a + CR 707.9b: a whole sentence (or its ", and" conjunct) that goes on
+/// defining a token copy after the copy instruction's own `except` clause:
+///
+/// - "its equip cost is equal to its mana cost" → the token has equip, and the
+///   cost reads the token's own mana cost (CR 702.6a), which is unpayable when
+///   it has none (CR 118.6).
+/// - "it has \"<ability>\"" → the quoted ability.
+///
+/// Both state what the token *is*, like the `except` clause before them, so they
+/// are part of the copying process and of the token's copiable values. The
+/// Miniaturizer is the only printed card of this shape and has no ruling.
+///
+/// `text` keeps its printed case, so a quoted ability keeps its description.
+pub(super) fn parse_copy_exception_sentence(text: &str) -> Option<Vec<ContinuousModification>> {
+    let text = text.trim();
+    let lower = text.to_lowercase();
+    if all_consuming((
+        parse_possessive_subject,
+        tag::<_, _, OracleError<'_>>(" equip cost is equal to its mana cost"),
+        opt(char('.')),
+    ))
+    .parse(lower.as_str())
+    .is_ok()
+    {
+        return Some(vec![ContinuousModification::AddKeyword {
+            keyword: Keyword::Equip(ManaCost::SelfManaCost),
+        }]);
+    }
+    let ((), quoted) = nom_on_lower(text, &lower, |input| value((), tag("it has ")).parse(input))?;
+    let (quoted, rest) = split_single_quoted_ability(quoted)?;
+    all_consuming(opt(char::<_, OracleError<'_>>('.')))
+        .parse(rest)
+        .ok()?;
+    let modifications = parse_quoted_ability_modifications(quoted);
+    (!modifications.is_empty()).then_some(modifications)
 }
 
 /// CR 205.2a: the core type a descriptor word names, singular or plural.
@@ -1375,14 +1479,7 @@ fn parse_has_this_ability<'a>(
     input: &'a str,
     ctx: &ParseContext,
 ) -> Option<(&'a str, ContinuousModification)> {
-    let (rest, _) = alt((
-        tag::<_, _, OracleError<'_>>("he has "),
-        tag("she has "),
-        tag("it has "),
-        tag("they have "),
-    ))
-    .parse(input)
-    .ok()?;
+    let (rest, ()) = parse_copy_pronoun_and_has(input).ok()?;
     parse_this_ability_retain(rest, ctx)
 }
 
@@ -1720,10 +1817,9 @@ pub(super) fn parse_becomes_type_loses_all(
     Some(result)
 }
 
-/// "it has {keyword[, keyword, ...]}" — each keyword becomes `AddKeyword`, and a
-/// "this ability" member becomes the retain modification (CR 707.9a; Likeness
-/// Looter's "it has flying and this ability"), both read by
-/// [`has_list_modifications`].
+/// CR 707.9a: for an explicit subject, [`has_list_modifications`] reads each
+/// keyword as `AddKeyword` and "this ability" as a retain modification
+/// (Likeness Looter's "it has flying and this ability").
 /// Terminates at the next body separator (" and it ", end-of-string, or '.').
 ///
 /// CR 702.63a: a numeric grant carrying a trailing condition (Flesh Duplicate's
@@ -1739,24 +1835,14 @@ fn parse_it_has_keywords<'a>(
     input: &'a str,
     ctx: &ParseContext,
 ) -> Option<(&'a str, Vec<ContinuousModification>)> {
-    // CR 707.9a: accept the same subject alternation the two quoted-ability arms
-    // beside this one already use (`parse_it_has_quoted_ability`,
-    // `parse_it_has_keywords_then_quoted_ability`). Without the plural "they
-    // have " form a BARE keyword conjunct returned by
-    // `parse_theyre_pt_and_types` has no consumer: `parse_except_clause`'s loop
-    // falls through to `skip_to_next_conjunction` and the keywords are dropped
-    // (Rebuild the City's "and they have vigilance and menace"). Matching the
-    // neighbours exactly also keeps the gendered forms from drifting apart.
-    let (rest, _) = alt((
-        tag::<_, _, OracleError<'_>>("it has "),
-        tag("he has "),
-        tag("she has "),
-        tag("they have "),
-    ))
-    .parse(input)
-    .ok()?;
-    // Keyword list terminates at " and it " (next body), the period, or end.
+    let (rest, ()) = parse_copy_subject_and_has(input).ok()?;
+    // CR 707.9b: leave a separate characteristic change ("and it isn't
+    // legendary") for the next body, as on Irenicus's Vile Duplication.
     let (kw_text, remainder) = split_at_body_boundary(rest);
+    // A declined quoted grant must not fall through as a partial keyword list.
+    let (_, kw_text) = all_consuming(is_not::<_, _, OracleError<'_>>("\""))
+        .parse(kw_text)
+        .ok()?;
     let modifications = has_list_modifications(kw_text, ctx);
     if modifications.is_empty() {
         return None;
@@ -1769,17 +1855,7 @@ fn parse_it_has_keywords<'a>(
 /// trigger text becomes `GrantTrigger` and activated/static text follows the
 /// same path as other Oracle ability grants.
 fn parse_it_has_quoted_ability(input: &str) -> Option<(&str, Vec<ContinuousModification>)> {
-    let (rest, _) = alt((
-        tag::<_, _, OracleError<'_>>("it has "),
-        tag("he has "),
-        tag("she has "),
-        tag("they have "),
-    ))
-    .parse(input)
-    .ok()?;
-    if !rest.trim_start().starts_with('"') {
-        return None;
-    }
+    let (rest, ()) = parse_copy_pronoun_and_has(input).ok()?;
     let (quoted_text, remainder) = split_single_quoted_ability(rest)?;
     let modifications = parse_quoted_ability_modifications(quoted_text);
     if modifications.is_empty() {
@@ -1795,22 +1871,12 @@ fn parse_it_has_quoted_ability(input: &str) -> Option<(&str, Vec<ContinuousModif
 /// case ("…except it has haste and \"At the beginning of the end step, sacrifice
 /// this token.\"") and the same shape recurs across "haste-and-end-step-sac"
 /// token-copy effects (Choreographed Sparks' creature-copy mode, Twinflame
-/// Strike class). `parse_it_has_keywords` alone consumes the whole tail as a
-/// keyword list and silently drops the quoted ability; this arm peels the
-/// quoted-ability suffix off at ` and "` so both the keyword(s) and the quoted
-/// ability reach the modification set.
+/// Strike class). Split at ` and "` to keep both parts of the grant.
 fn parse_it_has_keywords_then_quoted_ability<'a>(
     input: &'a str,
     ctx: &ParseContext,
 ) -> Option<(&'a str, Vec<ContinuousModification>)> {
-    let (rest, _) = alt((
-        tag::<_, _, OracleError<'_>>("it has "),
-        tag("he has "),
-        tag("she has "),
-        tag("they have "),
-    ))
-    .parse(input)
-    .ok()?;
+    let (rest, ()) = parse_copy_pronoun_and_has(input).ok()?;
     // Split the keyword segment from the trailing ` and "<quoted>"` suffix.
     // `take_until(" and \"")` anchors the boundary on the quoted-ability join
     // (a bare ` and ` could appear inside a keyword phrase such as protection
@@ -1850,20 +1916,28 @@ fn split_single_quoted_ability(input: &str) -> Option<(&str, &str)> {
     None
 }
 
-/// CR 707.9a: Grammatical number of a copy-exception body's subject. Selects
-/// which copula spelling agrees with it, so the subject axis and the copula
-/// axis compose instead of being enumerated as a subject×copula product.
+/// Grammatical number selects the agreeing copula or grant verb.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CopySubjectNumber {
     Singular,
     Plural,
 }
 
+fn parse_copy_pronoun(input: &str) -> OracleResult<'_, CopySubjectNumber> {
+    alt((
+        value(CopySubjectNumber::Plural, tag("they")),
+        value(
+            CopySubjectNumber::Singular,
+            alt((tag("it"), tag("he"), tag("she"))),
+        ),
+    ))
+    .parse(input)
+}
+
 /// CR 707.9a: The subject slot of a copy-exception body — the anaphor naming
 /// the copy the exception modifies.
 ///
-/// Two closed classes appear across the printed corpus, and both are matched
-/// here so every body shape gets the full set from one place:
+/// Copulas and unquoted keyword lists admit both classes of subjects:
 /// * **Definite noun phrases** — `the token(s)` (Miirym, The Notary Hobbits),
 ///   `the copy`/`the copies` (Iron Man Bleeding Edge, Donal Herald of Wings,
 ///   Jackal Genius Geneticist, Storm of Saruman, The Clone Saga, The Sixth
@@ -1871,10 +1945,7 @@ enum CopySubjectNumber {
 /// * **Pronouns** — `it` / `he` / `she` / `they`, so cards from any gender
 ///   print route through the same arm.
 ///
-/// Plural spellings are tried before their singular prefixes (`the tokens`
-/// before `the token`, `they` before nothing that shadows it) because `alt`
-/// commits to the first match and would otherwise leave a stray `s` that the
-/// copula parse cannot consume.
+/// Try plural nouns first so the singular prefix cannot consume part of a plural.
 fn parse_copy_subject(input: &str) -> OracleResult<'_, CopySubjectNumber> {
     alt((
         value(
@@ -1882,12 +1953,9 @@ fn parse_copy_subject(input: &str) -> OracleResult<'_, CopySubjectNumber> {
             tag::<_, _, OracleError<'_>>("the tokens"),
         ),
         value(CopySubjectNumber::Plural, tag("the copies")),
-        value(CopySubjectNumber::Plural, tag("they")),
         value(CopySubjectNumber::Singular, tag("the token")),
         value(CopySubjectNumber::Singular, tag("the copy")),
-        value(CopySubjectNumber::Singular, tag("it")),
-        value(CopySubjectNumber::Singular, tag("he")),
-        value(CopySubjectNumber::Singular, tag("she")),
+        parse_copy_pronoun,
     ))
     .parse(input)
 }
@@ -1975,6 +2043,26 @@ fn parse_affirmative_copula(input: &str, number: CopySubjectNumber) -> OracleRes
 fn parse_copy_subject_and_copula(input: &str) -> OracleResult<'_, ()> {
     let (rest, number) = opt(parse_copy_subject).parse(input)?;
     parse_affirmative_copula(rest, number.unwrap_or(CopySubjectNumber::Singular))
+}
+
+fn parse_grant_verb(input: &str, number: CopySubjectNumber) -> OracleResult<'_, ()> {
+    let verb = match number {
+        CopySubjectNumber::Singular => " has ",
+        CopySubjectNumber::Plural => " have ",
+    };
+    value((), tag(verb)).parse(input)
+}
+
+fn parse_copy_subject_and_has(input: &str) -> OracleResult<'_, ()> {
+    let (rest, number) = parse_copy_subject(input)?;
+    parse_grant_verb(rest, number)
+}
+
+/// Keep quoted grants limited to pronouns. The noun form on Mythos of Illuna
+/// would install a trigger without its intervening condition (CR 603.4).
+fn parse_copy_pronoun_and_has(input: &str) -> OracleResult<'_, ()> {
+    let (rest, number) = parse_copy_pronoun(input)?;
+    parse_grant_verb(rest, number)
 }
 
 /// CR 205.4 + CR 707.9b: Match `"<copy subject> isn't <supertype>"` (and every
@@ -2317,9 +2405,238 @@ pub fn parse_casualty_copy_riders_from_oracle(oracle: &str) -> (Vec<ContinuousMo
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::ability::{Effect, ObjectScope, QuantityRef, RoundingMode};
+    use crate::parser::oracle::parse_oracle_text;
+    use crate::types::ability::{
+        AbilityCondition, AbilityKind, ControllerRef, Effect, ObjectScope, QuantityRef,
+        RoundingMode, SpentColor, TargetFilter, TypedFilter,
+    };
     use crate::types::keywords::Keyword;
     use crate::types::mana::ManaColor;
+    use crate::types::triggers::TriggerMode;
+    use crate::types::zones::Zone;
+
+    #[test]
+    fn shape_copy_token_named_subject_grants_and_removes() {
+        let name = "Irenicus's Vile Duplication";
+        let parsed = parse_oracle_text(
+            "Create a token that's a copy of target creature you control, except the token has \
+             flying and it isn't legendary.",
+            name,
+            &[],
+            &["Sorcery".into()],
+            &[],
+        );
+        let [spell] = parsed.abilities.as_slice() else {
+            panic!("expected a single copy spell");
+        };
+        assert_eq!(spell.kind, AbilityKind::Spell);
+        assert!(spell.sub_ability.is_none());
+        // CR 115.1a + CR 109.5: the caster targets a creature they control.
+        // CR 701.7a: that player creates one token.
+        let Effect::CopyTokenOf {
+            target,
+            owner: TargetFilter::Controller,
+            source_filter: None,
+            count: QuantityExpr::Fixed { value: 1 },
+            extra_keywords,
+            additional_modifications,
+            ..
+        } = spell.effect.as_ref()
+        else {
+            panic!("expected one targeted copy, got {:?}", spell.effect);
+        };
+        assert_eq!(
+            *target,
+            TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::You))
+        );
+
+        // CR 707.9a + CR 707.9b: the ability grant and the supertype change
+        // are separate parts of the copy's copiable values.
+        let remove = ContinuousModification::RemoveSupertype {
+            supertype: Supertype::Legendary,
+        };
+        assert_eq!(extra_keywords.as_slice(), [Keyword::Flying]);
+        assert_eq!(
+            additional_modifications.as_slice(),
+            std::slice::from_ref(&remove)
+        );
+        let (rest, modifications) = parse_except_clause_exact(
+            ", except the token has flying and it isn't legendary.",
+            name,
+            &ParseContext::default(),
+        )
+        .expect("both exception bodies must be readable without skipping");
+        assert_eq!(rest, "");
+        assert_eq!(
+            modifications,
+            [
+                ContinuousModification::AddKeyword {
+                    keyword: Keyword::Flying
+                },
+                remove
+            ]
+        );
+    }
+
+    #[test]
+    fn shape_copy_token_named_subject_omits_unsupported_quoted_grant() {
+        let parsed = parse_oracle_text(
+            "Create a token that's a copy of target permanent. If {R}{G} was spent to cast this \
+             spell, instead create a token that's a copy of that permanent, except the token has \
+             \"When this token enters, if it's a creature, it fights up to one target creature you don't control.\"",
+            "Mythos of Illuna",
+            &[],
+            &["Sorcery".into()],
+            &[],
+        );
+        let [spell] = parsed.abilities.as_slice() else {
+            panic!("expected a single copy spell");
+        };
+        assert_eq!(spell.kind, AbilityKind::Spell);
+        // CR 608.2c + CR 107.4a: spending both red and green replaces
+        // the ordinary copy instruction while keeping its chosen permanent.
+        let Effect::CopyTokenOf {
+            target,
+            count: QuantityExpr::Fixed { value: 1 },
+            extra_keywords,
+            additional_modifications,
+            ..
+        } = spell.effect.as_ref()
+        else {
+            panic!("expected an ordinary copy");
+        };
+        assert_eq!(*target, TargetFilter::Typed(TypedFilter::permanent()));
+        assert!(extra_keywords.is_empty());
+        assert!(additional_modifications.is_empty());
+        let alternative = spell.sub_ability.as_deref().expect("instead branch");
+        let spent = |color| AbilityCondition::ManaColorSpent {
+            color: SpentColor::ManaSymbol { color },
+            minimum: 1,
+        };
+        assert_eq!(
+            alternative.condition,
+            Some(AbilityCondition::ConditionInstead {
+                inner: Box::new(AbilityCondition::And {
+                    conditions: vec![spent(ManaColor::Red), spent(ManaColor::Green)],
+                }),
+            })
+        );
+        let Effect::CopyTokenOf {
+            target: TargetFilter::ParentTarget,
+            count: QuantityExpr::Fixed { value: 1 },
+            extra_keywords,
+            additional_modifications,
+            ..
+        } = alternative.effect.as_ref()
+        else {
+            panic!("expected a copy of the same permanent");
+        };
+        // CR 603.4: an unsupported fight body cannot prevent an unguarded
+        // trigger from firing. Leave the whole grant unsupported.
+        assert!(additional_modifications.is_empty());
+        assert!(extra_keywords.is_empty());
+        assert!(alternative.sub_ability.is_none());
+        assert!(parsed.triggers.is_empty());
+    }
+
+    #[test]
+    fn shape_copy_token_plural_pronoun_grants_fight_trigger() {
+        let parsed = parse_oracle_text(
+            "Create X tokens that are copies of target creature you control, except they have \
+             \"When this token enters, it fights up to one target creature you don't control.\"",
+            "Aggressive Biomancy",
+            &[],
+            &["Sorcery".into()],
+            &[],
+        );
+        let [spell] = parsed.abilities.as_slice() else {
+            panic!("expected a single copy spell");
+        };
+        let Effect::CopyTokenOf {
+            additional_modifications,
+            ..
+        } = spell.effect.as_ref()
+        else {
+            panic!("expected a copy spell");
+        };
+        // CR 707.9a + CR 603.6a: each copy has its own unconditional entry trigger.
+        let [ContinuousModification::GrantTrigger { trigger }] =
+            additional_modifications.as_slice()
+        else {
+            panic!("expected the quoted trigger on the copies");
+        };
+        assert!(parsed.triggers.is_empty());
+        assert_eq!(trigger.mode, TriggerMode::ChangesZone);
+        assert_eq!(trigger.valid_card, Some(TargetFilter::SelfRef));
+        assert_eq!(trigger.destination, Some(Zone::Battlefield));
+        assert!(trigger.condition.is_none());
+        let execute = trigger.execute.as_deref().expect("trigger body");
+        assert!(matches!(execute.effect.as_ref(), Effect::Fight { .. }));
+    }
+
+    #[test]
+    fn shape_copy_grant_subject_agreement() {
+        // No printed plural noun grant in this class. Exercise the grammar
+        // directly so the singular prefix of "the tokens" cannot shadow it.
+        for (subjects, verb, wrong) in [
+            (
+                &["it", "he", "she", "the token", "the copy"][..],
+                "has",
+                "have",
+            ),
+            (&["they", "the tokens", "the copies"][..], "have", "has"),
+        ] {
+            for subject in subjects {
+                let input = format!("{subject} {verb} flying");
+                assert_eq!(parse_copy_subject_and_has(&input).unwrap(), ("flying", ()));
+                assert!(parse_copy_subject_and_has(&format!("{subject} {wrong} flying")).is_err());
+            }
+        }
+        assert!(parse_copy_subject_and_has("has flying").is_err());
+        let ctx = ParseContext::default();
+        let name = "Irenicus's Vile Duplication";
+        assert!(parse_except_body("the token has flying", name, &ctx).is_some());
+        assert!(parse_except_body("the token has ", name, &ctx).is_none());
+        assert!(parse_except_body("the token has unknown", name, &ctx).is_none());
+        assert!(parse_except_body(
+            "the token has \"when this token enters, if it's a creature, it fights up to one target creature you don't control.\"",
+            "Mythos of Illuna",
+            &ctx,
+        ).is_none());
+
+        // No printed mixed grant uses a noun subject. Vary only the subject
+        // of Electroduplicate's grant to test the keyword fallback boundary.
+        let mixed = "has haste and \"at the beginning of the end step, sacrifice this token.\"";
+        assert!(parse_except_body(&format!("it {mixed}"), "Electroduplicate", &ctx).is_some());
+        assert!(
+            parse_except_body(&format!("the token {mixed}"), "Electroduplicate", &ctx).is_none()
+        );
+
+        // CR 707.9a + CR 603.2b: an explicit pronoun can introduce both
+        // a keyword and a quoted end-step trigger in one grant.
+        let parsed = parse_oracle_text(
+            "Create a token that's a copy of target creature you control, except it has haste \
+             and \"At the beginning of the end step, sacrifice this token.\"\n\
+             Flashback {2}{R}{R} (You may cast this card from your graveyard for its flashback \
+             cost. Then exile it.)",
+            "Electroduplicate",
+            &["Flashback".into()],
+            &["Sorcery".into()],
+            &[],
+        );
+        let Effect::CopyTokenOf {
+            extra_keywords,
+            additional_modifications,
+            ..
+        } = parsed.abilities[0].effect.as_ref()
+        else {
+            panic!("expected a copy spell");
+        };
+        assert_eq!(extra_keywords.as_slice(), [Keyword::Haste]);
+        assert!(
+            matches!(additional_modifications.as_slice(), [ContinuousModification::GrantTrigger { trigger }] if trigger.mode == TriggerMode::Phase)
+        );
+    }
 
     #[test]
     fn name_override_emits_set_name() {
@@ -3822,8 +4139,79 @@ mod tests {
         }));
     }
 
+    /// CR 205.1a: "instead of a <core type>" replaces the copied card types, and a
+    /// named noncreature subtype replaces its own set.
+    /// Only The Miniaturizer prints the form; the other bodies are synthetic and
+    /// vary its type words.
+    #[test]
+    fn types_instead_of_a_core_type_replace_the_copied_ones() {
+        assert_eq!(
+            mods_of(
+                ", except it's an equipment artifact token instead of a creature.",
+                "Test"
+            ),
+            vec![
+                ContinuousModification::RemoveAllSubtypes {
+                    set: SubtypeSet::Artifact,
+                },
+                ContinuousModification::SetCardTypes {
+                    core_types: vec![CoreType::Artifact],
+                },
+                ContinuousModification::AddSubtype {
+                    subtype: "Equipment".to_string(),
+                },
+            ]
+        );
+        assert_eq!(
+            mods_of(
+                ", except it's an enchantment instead of an artifact.",
+                "Test"
+            ),
+            vec![ContinuousModification::SetCardTypes {
+                core_types: vec![CoreType::Enchantment],
+            }]
+        );
+        for body in [
+            "it's an equipment artifact instead of a copy",
+            "it's a mysterious artifact instead of a creature",
+            "it's an equipment token instead of a creature",
+        ] {
+            assert!(parse_types_instead_of_core_type(body).is_none(), "{body}");
+        }
+    }
+
+    /// CR 707.9a + CR 707.9b: the sentences that keep defining a token copy, and the
+    /// ones that are separate instructions.
+    /// The first two are The Miniaturizer's; Loose in the Park prints "It's still
+    /// a land." and Transcantation "Its controller may choose new targets for it."
+    #[test]
+    fn copy_exception_sentences_define_the_token() {
+        assert_eq!(
+            parse_copy_exception_sentence("Its equip cost is equal to its mana cost"),
+            Some(vec![ContinuousModification::AddKeyword {
+                keyword: Keyword::Equip(ManaCost::SelfManaCost),
+            }])
+        );
+        assert!(matches!(
+            parse_copy_exception_sentence(
+                "it has \"Equipped creature gets +X/+X, where X is this card's power.\""
+            )
+            .as_deref(),
+            Some([ContinuousModification::GrantStaticAbility { .. }])
+        ));
+        for sentence in [
+            "It's still a land.",
+            "Its controller may choose new targets for it.",
+            "its equip cost is equal to its mana cost plus {1}",
+            "it has \"{T}: Draw a card.\" until end of turn",
+        ] {
+            assert_eq!(parse_copy_exception_sentence(sentence), None, "{sentence}");
+        }
+    }
+
     /// The P/T-less type list declines words that aren't descriptors, so they
-    /// never become subtypes (The Eleventh Hour, The Miniaturizer).
+    /// never become subtypes (The Eleventh Hour, The Miniaturizer, whose "instead
+    /// of" body has its own arm).
     #[test]
     fn types_only_body_declines_non_descriptor_words() {
         for body in [

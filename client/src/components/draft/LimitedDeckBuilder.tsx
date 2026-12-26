@@ -23,26 +23,24 @@ import { draftSubmissionToParsedDeck } from "../../services/draftDeckAutosave";
 import { netCompanionFromPoolSideboard } from "../../services/savedDeckProjection";
 import { companionHasDraftedCopyOutsideDeck } from "../../viewmodel/limitedCompanion";
 import {
-  analyzeWorkspaceDeck,
   type DeckRegistrationRoute,
   type DraftCardInstance,
   type DraftPlayerView,
-  type DraftWorkspaceDeckAnalysis,
-  type DraftWorkspaceDeckRequest,
   type DraftWorkspaceDeckRow,
   type DraftWorkspaceDeckSectionKind,
-  type DraftWorkspaceVirtualCopy,
 } from "../../adapter/draft-adapter";
 import type { CardHoverInfo } from "../card/CardPreview";
 import { HoverCardPreview } from "../card/HoverCardPreview";
 import { ManaCurve } from "./ManaCurve";
 import { AverageManaCost, DeckStatistics } from "./DeckStatistics";
+import { DraftLogModal } from "./DraftLogModal";
 import { DraftWorkspace } from "./workspace/DraftWorkspace";
 import { DeckTextList, type DeckTextListRow, type DeckTextListSection } from "./workspace/DeckTextList";
-import { CardInspector, type InspectedCardInfo } from "./workspace/CardInspector";
+import { CardInspector } from "./workspace/CardInspector";
 import { PreferencesModal } from "../settings/PreferencesModal";
 import type { WorkspaceOrderingSnapshot } from "./workspace/usePoolOrdering";
 import { useDraftWorkspaceDrag } from "./workspace/useDraftWorkspaceDrag";
+import { useWorkspaceDeckAnalysis } from "./workspace/useWorkspaceDeckAnalysis";
 import { workspaceStatesEqual, type DraftCardPlacement, type DraftWorkspaceState, type WorkspaceEditBaseline } from "./workspace/types";
 import {
   activateWorkspaceInstance,
@@ -669,76 +667,6 @@ function useCommanderDraftCompatibility({
   };
 }
 
-type WorkspaceDeckAnalysisState =
-  | { status: "pending" }
-  | { status: "resolved"; analysis: DraftWorkspaceDeckAnalysis }
-  | { status: "error" };
-
-const PENDING_ANALYSIS: WorkspaceDeckAnalysisState = { status: "pending" };
-
-/**
- * The engine's reading of the current workspace's Deck: card types, curve,
- * mana symbols, basic-land identity and Clear's dispositions. Keyed by the
- * Deck request, including its columns and authorized additions. Pool-only
- * edits keep the same answer, so nothing ACTS on a stale classification. While the
- * next answer is pending, `display` keeps showing the previous one, so the
- * statistics and land rows do not blink out (or drop focus) on every edit.
- */
-function useWorkspaceDeckAnalysis(
-  view: DraftPlayerView,
-  workspace: DraftWorkspaceState,
-): {
-  current: WorkspaceDeckAnalysisState;
-  display: WorkspaceDeckAnalysisState;
-  /** Ask again -- after a failed card-data load, it refetches the export. */
-  retry: () => void;
-} {
-  const [attempt, setAttempt] = useState(0);
-  const retry = useCallback(() => setAttempt((value) => value + 1), []);
-  const candidate = useMemo<DraftWorkspaceDeckRequest>(() => {
-    // The Deck alone: its statistics and Clear's dispositions both read it.
-    const virtualDeck: DraftWorkspaceVirtualCopy[] = workspace.virtualBasics
-      .filter((basic) => workspace.placements[basic.instanceId]?.zone === "deck")
-      .map((basic) => ({ instance_id: basic.instanceId, name: basic.name, zone: "deck" }));
-    return {
-      deck_columns: Object.fromEntries(Object.entries(workspace.placements)
-        .filter(([, placement]) => placement.zone === "deck")
-        .map(([id, placement]) => [id, placement.column])),
-      physical_deck: view.pool.filter((card) => workspace.placements[card.instance_id]?.zone === "deck"),
-      virtual_deck: virtualDeck,
-      authorized_addition_names: [...new Set([
-        ...view.addable_cards,
-        ...(view.grantable_commander_fillers ?? []).map((grant) => grant.card_name),
-      ])],
-    };
-  }, [view, workspace]);
-  const key = useMemo(() => JSON.stringify(candidate), [candidate]);
-  // Keep the same request while its serialized engine input is unchanged.
-  // A retry needs a fresh identity even with the same cards.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  const request = useMemo(() => ({ ...candidate }), [key, attempt]);
-  const [answer, setAnswer] = useState<{
-    request: DraftWorkspaceDeckRequest;
-    state: WorkspaceDeckAnalysisState;
-  } | null>(null);
-  useEffect(() => {
-    let cancelled = false;
-    analyzeWorkspaceDeck(request).then(
-      (analysis) => {
-        if (!cancelled) setAnswer({ request, state: { status: "resolved", analysis } });
-      },
-      () => {
-        if (!cancelled) setAnswer({ request, state: { status: "error" } });
-      },
-    );
-    return () => {
-      cancelled = true;
-    };
-  }, [request]);
-  const current = answer?.request === request ? answer.state : PENDING_ANALYSIS;
-  return { current, display: current.status === "pending" && answer !== null ? answer.state : current, retry };
-}
-
 /** The same drafted copies, in the same order: the pool a workspace's placements refer to. */
 function sameDraftedPool(left: readonly DraftCardInstance[], right: readonly DraftCardInstance[]): boolean {
   return left === right
@@ -870,12 +798,14 @@ function WorkspaceDeckBuilder({
   const [hoveredCard, setHoveredCard] = useState<CardHoverInfo | null>(null);
   // The Inspector keeps the last card hovered or focused, so it never blinks
   // empty while the pointer crosses the gap between two cards.
-  const [inspectedCard, setInspectedCard] = useState<InspectedCardInfo | null>(null);
+  const [inspectedCard, setInspectedCard] = useState<CardHoverInfo | null>(null);
   const [inspectorTab, setInspectorTab] = useState<"deck" | "stats">("deck");
   const inspectorTabsId = useId();
   const [drawerOpen, setDrawerOpen] = useState(false);
   // The Settings popup, opened at its Deck builder section from a layout control.
   const [layoutSettingsOpen, setLayoutSettingsOpen] = useState(false);
+  const [draftLogOpen, setDraftLogOpen] = useState(false);
+  const draftLogOpenerRef = useRef<HTMLButtonElement | null>(null);
   // Whichever Settings button the builder shows: focus returns there when the
   // popup closes, even after a layout chosen in it moved the button.
   const layoutSettingsButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -1137,7 +1067,7 @@ function WorkspaceDeckBuilder({
     setLocalSubmissionError(null);
   }, [workspace]);
 
-  const handleHover = (info: InspectedCardInfo | null) => {
+  const handleHover = (info: CardHoverInfo | null) => {
     setHoveredCard(info);
     if (info !== null) setInspectedCard(info);
     onCardHover?.(info);
@@ -1575,6 +1505,23 @@ function WorkspaceDeckBuilder({
       )}
     </PopoverMenu>
   ) : null;
+  const hasDraftLog = (view.draft_log?.seats.length ?? 0) > 0;
+  const draftLogControl = hasDraftLog ? (
+    <button
+      type="button"
+      onClick={(event) => {
+        draftLogOpenerRef.current = event.currentTarget;
+        setDraftLogOpen(true);
+      }}
+      className={menuButtonClass({
+        tone: "neutral",
+        size: "xs",
+        className: responsiveLayout === "desktop" ? undefined : "min-h-11",
+      })}
+    >
+      {t("draftLog.openButton")}
+    </button>
+  ) : null;
   const exportControl = (
     <ExportDeckControl
       deck={exportableDeck}
@@ -1590,12 +1537,13 @@ function WorkspaceDeckBuilder({
     <div data-desktop-deck-controls className="flex flex-wrap items-center gap-1">
       {landControls}
       {deckStatsControl}
+      {draftLogControl}
       {exportControl}
       {suggestDeckControl}
       {clearControl}
       {cardDataNotice}
     </div>
-  ) : <>{landControls}{exportControl}{clearControl}{cardDataNotice}</>;
+  ) : <>{landControls}{draftLogControl}{exportControl}{clearControl}{cardDataNotice}</>;
 
   const compactLandControls = landPicker(
     (phoneLayout || tabletLayout) ? pickerLabel : offersNonlands ? t("limitedDeck.cards") : t("limitedDeck.lands"),
@@ -1739,12 +1687,12 @@ function WorkspaceDeckBuilder({
       deckControls={desktopDeckRail
         ? <>{desktopDeckControls}{clearFeedback}{emptyDeckHint}</>
         : desktopDeckControls}
-      compactDeckControls={<>{compactLandControls}{exportControl}</>}
+      compactDeckControls={<>{compactLandControls}{draftLogControl}{exportControl}</>}
       responsiveLayout={responsiveLayout}
       responsiveContext="builder"
       fixedPool={!poolChangesEnabled}
       deckOnlyIds={deckOnlyIds}
-      phoneActions={<div className="flex flex-wrap gap-1 p-2">{suggestDeckControl}{compactLandControls}{clearControl}{exportControl}{clearFeedback}{cardDataNotice}</div>}
+      phoneActions={<div className="flex flex-wrap gap-1 p-2">{suggestDeckControl}{compactLandControls}{draftLogControl}{clearControl}{exportControl}{clearFeedback}{cardDataNotice}</div>}
       phoneDeckBasicIds={basicLandIds}
       phoneDeckSection={phoneDeckSection}
       phoneAnalysis={(
@@ -1930,6 +1878,13 @@ function WorkspaceDeckBuilder({
           highlight="deck-builder"
           onClose={() => setLayoutSettingsOpen(false)}
           returnFocusRef={layoutSettingsButtonRef}
+        />
+      )}
+      {draftLogOpen && hasDraftLog && (
+        <DraftLogModal
+          view={view}
+          onClose={() => setDraftLogOpen(false)}
+          returnFocusRef={draftLogOpenerRef}
         />
       )}
       <HoverCardPreview
@@ -2157,7 +2112,7 @@ function WorkspaceDeckBuilder({
                   </section>
                 )}
                 <div className="flex flex-wrap gap-1">
-                  {suggestDeckControl}{compactLandControls}{clearControl}{exportControl}{clearFeedback}{cardDataNotice}
+                  {suggestDeckControl}{compactLandControls}{draftLogControl}{clearControl}{exportControl}{clearFeedback}{cardDataNotice}
                 </div>
               </div>
             </section>

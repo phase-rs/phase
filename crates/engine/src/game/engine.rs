@@ -4406,6 +4406,9 @@ fn mandatory_outcome(
                         &delta.unbounded_axes_for(winner),
                         &delta.rising_unbounded_axes_for(winner, state),
                     );
+                    // The repetitions that would have won are not played, so their damage is
+                    // missing from the count.
+                    super::game_record::mark_damage_uncounted(state);
                     super::elimination::end_game(state, Some(winner), &mut result.events);
                     return true;
                 }
@@ -5912,6 +5915,8 @@ fn entry_announces(
     //     built exactly as the gate builds it; `player` is `proposer` only because `&&`
     //     short-circuits left to right and (a) has already proved them equal. Present ⇒
     //     refuse; `may_trigger_origin: None` ⇒ no key exists ⇒ nothing to refuse.
+    //     The gate does prompt over a stored accept whose payment needs mana made by
+    //     hand (CR 608.2g); no slot is minted for that prompt either.
     // (c) CARDINALITY. CR 732.2a: the shortcut describes THE sequence of choices, so one
     //     published slot may stand for exactly ONE CR 603.5 prompt. Production suppresses
     //     the single up-front gate for three `repeat_for` shapes and re-fires optionality
@@ -9800,7 +9805,14 @@ fn handle_respond_to_shortcut(
     Ok(result)
 }
 
-fn remember_public_reveals(state: &mut GameState, events: &[GameEvent], journal_start: usize) {
+/// CR 701.20a: the cards that `events` showed to every player and that are still the ones
+/// shown, one list per reveal event. `journal_start` is where the action began in the rules
+/// journal, which tells apart the reveals made to one player only.
+pub(super) fn publicly_revealed(
+    state: &GameState,
+    events: &[GameEvent],
+    journal_start: usize,
+) -> Vec<Vec<ObjectId>> {
     // The journal is truncated at turn boundaries, so an action that
     // auto-advances across a turn leaves `journal_start` past the current end,
     // where `entries_since` yields no this-action controller reveals.
@@ -9824,36 +9836,47 @@ fn remember_public_reveals(state: &mut GameState, events: &[GameEvent], journal_
         .copied()
         .collect::<HashSet<_>>();
 
-    for event in events {
-        // CR 400.7 + CR 701.20a/d: bind the publication to the occurrence the
-        // event disclosed, never to whatever object now holds that storage id.
-        // A card the same action reordered within its library afterwards is a
-        // new object nobody was shown, so it gets no public reveal or identity
-        // fact; the event's names keep the historical record.
-        if let GameEvent::CardsRevealed { occurrences, .. } = event {
-            let unpublished = occurrences
+    // CR 400.7 + CR 701.20a/d: bind the publication to the occurrence the
+    // event disclosed, never to whatever object now holds that storage id.
+    // A card the same action reordered within its library afterwards is a
+    // new object nobody was shown, so it gets no public reveal or identity
+    // fact; the event's names keep the historical record.
+    events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::CardsRevealed { occurrences, .. } => Some(occurrences),
+            _ => None,
+        })
+        .map(|occurrences| {
+            occurrences
                 .iter()
                 .filter(|occurrence| !controller_reveals.contains(occurrence))
                 .filter_map(|&occurrence| state.disclosure_survivor(occurrence))
-                .collect::<Vec<_>>();
-            state
-                .resolve_and_apply_information(
-                    &unpublished,
-                    ResolvedInformationAudience::Public,
-                    ResolvedInformationLifetime::UntilZoneChange,
-                    ResolvedInformationEdit::Reveal,
-                )
-                .expect("published reveal occurrences must be live and distinct");
-            // A public reveal is durable product knowledge for every player.
-            // Keep this centralized at the event boundary so individual effect
-            // resolvers cannot publish duplicate or divergent facts.
-            let audience = state
-                .players
-                .iter()
-                .map(|player| player.id)
-                .collect::<Vec<_>>();
-            state.remember_card_identities(audience, &unpublished);
-        }
+                .collect()
+        })
+        .collect()
+}
+
+fn remember_public_reveals(state: &mut GameState, events: &[GameEvent], journal_start: usize) {
+    // Publishing moves no card, so every list can be read before the first is published.
+    for unpublished in publicly_revealed(state, events, journal_start) {
+        state
+            .resolve_and_apply_information(
+                &unpublished,
+                ResolvedInformationAudience::Public,
+                ResolvedInformationLifetime::UntilZoneChange,
+                ResolvedInformationEdit::Reveal,
+            )
+            .expect("published reveal occurrences must be live and distinct");
+        // A public reveal is durable product knowledge for every player.
+        // Keep this centralized at the event boundary so individual effect
+        // resolvers cannot publish duplicate or divergent facts.
+        let audience = state
+            .players
+            .iter()
+            .map(|player| player.id)
+            .collect::<Vec<_>>();
+        state.remember_card_identities(audience, &unpublished);
     }
 }
 
@@ -24272,6 +24295,27 @@ pub(crate) fn record_crew_payment(
     state.crew_history_this_turn.extend(pairs);
 }
 
+/// CR 702.171c + CR 400.7: records each creature tapped to pay the Mount's saddle cost at
+/// its current incarnation, at payment, so a countered activation still records its payers.
+pub(crate) fn record_saddle_payment(
+    state: &mut GameState,
+    mount_id: ObjectId,
+    paid_creature_ids: &[ObjectId],
+) {
+    let payers: Vec<_> = paid_creature_ids
+        .iter()
+        .filter_map(|id| state.objects.get(id).map(ObjectIncarnationRef::from_object))
+        .collect();
+    let Some(mount) = state.objects.get_mut(&mount_id) else {
+        return;
+    };
+    for payer in payers {
+        if !mount.saddled_by.contains(&payer) {
+            mount.saddled_by.push(payer);
+        }
+    }
+}
+
 fn handle_crew_activation(
     state: &mut GameState,
     player: PlayerId,
@@ -24845,6 +24889,7 @@ fn handle_saddle_announcement(
     for &cid in creature_ids {
         crate::game::restrictions::tap_permanent_for_cost(state, cid, events)?;
     }
+    record_saddle_payment(state, mount_id, creature_ids);
 
     Ok(push_keyword_action(
         state,
@@ -28558,11 +28603,13 @@ mod stage2_injector_tests {
             .filter(|l| l.contains(&authority))
             .count();
         assert_eq!(
-            authority_code_hits, 4,
-            "one definition + three calls — the CR 603.5 gate's `let prompt_player = ..`, the \
-             repeated-payment offer, which asks the named player per iteration, and \
+            authority_code_hits, 5,
+            "one definition + four calls — the CR 603.5 gate's `let prompt_player = ..`, the \
+             repeated-payment offer, which asks the named player per iteration, \
              `optional_rider_chooser`, which only names who a combat prevention rider's \
-             \"may\" would ask so Phase D orders the choices in APNAP order. A fourth call \
+             \"may\" would ask so Phase D orders the choices in APNAP order, and the `Mill` \
+             arm of `optional_instruction_is_infeasible`, which only asks whether the chooser \
+             is the player who mills (CR 701.17b). A fifth call \
              inside `effects/mod.rs` means another producer started consulting the authority \
              and this row's partition needs re-deriving"
         );
@@ -29669,7 +29716,7 @@ mod bounded_offer_conjunct_tests {
                 3,
             ),
             (format!("is_repeated_optional{}payment(", '_'), 2),
-            (format!("optional_prompt{}player(", '_'), 4),
+            (format!("optional_prompt{}player(", '_'), 5),
             // The boolean wrapper and the reason-returning authority are ONE gate
             // family, counted in the same census: the wrapper is the authority's
             // `.is_some()`, and the decline route in `resolve_chain_body` reads the
@@ -29756,9 +29803,10 @@ mod bounded_offer_conjunct_tests {
              which only names who is asked a driver's per-iteration offer, and \
              `optional_rider_chooser`, which only names who a combat prevention rider's \
              \"may\" would ask so Phase D orders the choices in APNAP order (CR 101.4), \
-             and `direct_optional_sacrifice_is_admitted`, which only names the announced \
+             `direct_optional_sacrifice_is_admitted`, which only names the announced \
              chooser to prove ownership of the already-open direct sacrifice picker at \
-             departure. A NEW site is a decision to adjudicate here and not a number to \
+             departure, and the `Mill` arm of `optional_instruction_is_infeasible`, which only \
+             asks whether the chooser is the player who mills (CR 701.17b). A NEW site is a decision to adjudicate here and not a number to \
              move. Within the gate family \
              itself, moving a site between the wrapper spelling (`optional_effect_is_infeasible`) \
              and the reason spelling (`optional_effect_infeasibility`) is not a count change.\

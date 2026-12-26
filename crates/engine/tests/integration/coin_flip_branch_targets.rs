@@ -3082,12 +3082,13 @@ fn repeated_bound_branch_recomputes_counter_quantity_from_a_pristine_template() 
                     RunEvent::Complete,
                 ]
             } else {
+                // The three flips of one instruction happen together, before any branch.
                 vec![
                     RunEvent::Flip(true),
+                    RunEvent::Flip(true),
+                    RunEvent::Flip(true),
                     RunEvent::Counter(2),
-                    RunEvent::Flip(true),
                     RunEvent::Counter(4),
-                    RunEvent::Flip(true),
                     RunEvent::Counter(8),
                     RunEvent::Complete,
                 ]
@@ -4187,11 +4188,9 @@ fn cross_controller_activated_copy_rebinds_each_branch_without_mutating_original
         );
         let mut events = Vec::new();
         let payers = finish_declining_payment(&mut runner, &mut events);
-        // CR 118.12a: each lost flip (the copy and the original) offers the {3}. The engine asks
-        // the active player for both because `resolve_unless_payer` maps the "Controller" payer to
-        // the active player, not to the copy's controller (CR 707.10 + CR 109.5): a pre-existing
-        // limitation, listed in the PR body, that this test records but does not endorse.
-        assert_eq!(payers.len(), if won { 0 } else { 2 });
+        // CR 707.10 + CR 109.5: each lost flip offers the {3} to its own ability's controller.
+        // The copy, controlled by P1, resolves before P0's original.
+        assert_eq!(payers, if won { vec![] } else { vec![P1, P0] });
         let actual: Vec<_> = events
             .iter()
             .filter_map(|event| match event {

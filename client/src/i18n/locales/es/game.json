@@ -44,6 +44,10 @@
     "confirm": "Take the shortcut",
     "accept": "Accept",
     "shorten": "Shorten it",
+    "shortenExplain": "Si lo acortas, el punto que indiques pasa a ser el nuevo punto final. Si el atajo termina ahí, deberás tomar una decisión de juego distinta de la propuesta; no tienes que elegirla ahora.",
+    "watchSubtitle": "{{proposer}} propuso un atajo de bucle. Esperando a que {{responder}} lo acepte o lo acorte.",
+    "shortenedBy": "Acortado por {{player}}.",
+    "inFlight": "Actualizando la partida…",
     "decline": "Decline the shortcut",
     "withoutEnd": "Repeat without end. If every player accepts, the game is a draw.",
     "fixedCount_one": "Repeat at most once.",
@@ -2323,6 +2327,18 @@
       "more": "Pagar una vez más ({{total}} en total)",
       "stop": "Parar en {{declared}}"
     },
+    "teamwork": {
+      "question": "¿Usar colaboración {{power}}?",
+      "pay": "Usar colaboración {{power}}",
+      "description": "Gira cualquier cantidad de criaturas que controlas con una fuerza total de {{power}} o más",
+      "without": "Continuar sin colaboración"
+    },
+    "conspire": {
+      "question": "¿Conspirar?",
+      "pay": "Conspirar",
+      "description": "Gira dos criaturas enderezadas que controlas y que compartan cada una un color con este hechizo",
+      "without": "Continuar sin conspirar"
+    },
     "casualty": {
       "question": "¿Pagar victimizar {{power}}?",
       "pay": "Pagar victimizar {{power}}",
@@ -3066,7 +3082,11 @@
   "coinFlip": {
     "keep": {
       "title": "Krark's Thumb",
-      "subtitle": "Flip two coins and ignore one — choose which result to keep.",
+      "subtitle_one": "Conserva una de las monedas e ignora las demás.",
+      "subtitle_few": "Los {{count}} lanzamientos están sobre la mesa. Conserva una moneda de cada uno e ignora las demás.",
+      "subtitle_many": "Los {{count}} lanzamientos están sobre la mesa. Conserva una moneda de cada uno e ignora las demás.",
+      "subtitle_other": "Los {{count}} lanzamientos están sobre la mesa. Conserva una moneda de cada uno e ignora las demás.",
+      "flipLabel": "Lanzamiento {{number}}",
       "heads": "Heads",
       "tails": "Tails"
     },
