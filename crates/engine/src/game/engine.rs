@@ -4402,9 +4402,13 @@ fn mandatory_outcome(
         Some(kept) => kept,
         None => {
             let proof = std::cell::OnceCell::new();
-            let decision = decide_mandatory_span(state, span, &proof);
+            let awaited = std::cell::OnceCell::new();
+            let decision = decide_mandatory_span(state, span, &proof, &awaited);
             if let Some(&(outcomes, proof)) = proof.get() {
                 super::play_trace::note_order_proof(state, span.start, outcomes, proof);
+            }
+            if let Some(records) = awaited.into_inner() {
+                super::play_trace::note_awaited(state, records);
             }
             match decision {
                 MandatoryDecision::Won { winner, delta } => {
@@ -4459,7 +4463,8 @@ fn mandatory_outcome(
 
 /// CR 104.4b + CR 104.2a + CR 603.3b: what the mandatory span `span` decides: the engine's own
 /// outcome on its reading of the view no seat may look past, else what its holder's reading
-/// offers; `proof` keeps the every-option proof when one is asked.
+/// offers; `proof` keeps the every-option proof when one is asked, and `awaited` the window's
+/// records when the loop is on its way to a crossing.
 fn decide_mandatory_span(
     state: &GameState,
     span: super::play_trace::NamedSpan,
@@ -4467,6 +4472,7 @@ fn decide_mandatory_span(
         super::period_confirm::Outcomes,
         super::period_confirm::OptionProof,
     )>,
+    awaited: &std::cell::OnceCell<im::Vector<super::play_trace::AwaitedRecord>>,
 ) -> MandatoryDecision {
     use super::period_confirm::{mandatory_reading, ReadOn};
     use super::play_trace::Witnessed;
@@ -4474,7 +4480,7 @@ fn decide_mandatory_span(
     let Some(game) = mandatory_reading(state, span, ReadOn::Game) else {
         return MandatoryDecision::Keep(Witnessed::Refused);
     };
-    if let Some(outcome) = referee_outcome(state, span, proof, &game) {
+    if let Some(outcome) = referee_outcome(state, span, proof, awaited, &game) {
         return outcome;
     }
     let continuing = game
@@ -4492,7 +4498,7 @@ fn decide_mandatory_span(
     };
     // CR 104.4b + CR 732.5: whether a player can stop the loop reads every player's outs on the
     // shared view.
-    reading.profile = game.profile;
+    reading.profile = game.profile.clone();
     // CR 704.5a + CR 732.2a: a loss period moves a player toward losing, so its holder may
     // shortcut it.
     if !has_no_loss_axis(&game.loss) {
@@ -4504,13 +4510,15 @@ fn decide_mandatory_span(
     let settle = |profile: &crate::types::game_state::LoopDecisionProfile,
                   mut period: super::period_confirm::ConfirmedPeriod| {
         if profile.is_offered() {
+            // CR 401.2: read on the shared view, so the count shows its holder no hidden card.
+            let approach = approach_of(state, &game, game.awaited_crossings(), awaited);
             let (signature, objects, stated_until) = reading.statement(state, span);
             period.stated_until = stated_until;
             Witnessed::Offered {
                 counted_take: CountedTake::Performs.naming_the_choice(profile),
                 residual: reading.residual.clone(),
                 period: Box::new(period),
-                count: reading.offered.count(state, span, &reading.delta),
+                count: reading.offered.count(state, span, &reading.delta, approach),
                 signature: signature.map(Box::new),
                 objects,
             }
@@ -4537,6 +4545,19 @@ fn decide_mandatory_span(
     MandatoryDecision::Keep(verdict)
 }
 
+/// CR 104.4b: whether the loop `reading` read is still approaching one of `crossings`, keeping the
+/// window's records in `awaited`.
+fn approach_of(
+    state: &GameState,
+    reading: &super::period_confirm::MandatoryReading,
+    crossings: Vec<super::period_confirm::AwaitedCrossing>,
+    awaited: &std::cell::OnceCell<im::Vector<super::play_trace::AwaitedRecord>>,
+) -> super::period_confirm::Approach {
+    let (records, approach) = super::play_trace::awaited(state, crossings, reading.resolved);
+    awaited.get_or_init(|| records);
+    approach
+}
+
 /// CR 104.4b + CR 104.2a + CR 732.4: what the engine itself decides of the mandatory span `span`
 /// on `reading`, its reading of the game: a forced win, a draw, or a refusal; `None` when the
 /// span is not the engine's to decide.
@@ -4547,8 +4568,10 @@ fn referee_outcome(
         super::period_confirm::Outcomes,
         super::period_confirm::OptionProof,
     )>,
+    awaited: &std::cell::OnceCell<im::Vector<super::play_trace::AwaitedRecord>>,
     reading: &super::period_confirm::MandatoryReading,
 ) -> Option<MandatoryDecision> {
+    use super::period_confirm::Approach;
     use super::play_trace::Witnessed;
     use crate::analysis::loop_check::CountedTake;
     // CR 401.2 + CR 732.2a: a reading that shows a card no player could look at read it blank, so
@@ -4591,13 +4614,29 @@ fn referee_outcome(
     if !continuing.is_forced() && !continuing.is_offered() {
         return Some(MandatoryDecision::Keep(Witnessed::Refused));
     }
-    if !continuing.is_forced() || !reading.profile.clone().with_option_proof(prove).is_forced() {
+    if !continuing.is_forced() {
         return None;
     }
-    Some(MandatoryDecision::Keep(
-        super::period_confirm::mandatory_period_holds(state, span)
-            .map_or(Witnessed::Refused, |_| Witnessed::Declared),
-    ))
+    let holds = std::cell::LazyCell::new(|| {
+        super::period_confirm::mandatory_period_holds(state, span).is_some()
+    });
+    // CR 104.4b + CR 603.4 + CR 603.8: a condition on its way to a crossing may end the loop, so it
+    // plays on until the condition switches or a whole cycle brings it no nearer. Only a period
+    // that holds pairs like frames, so only its distances are kept.
+    let crossings = reading.awaited_crossings();
+    if !crossings.is_empty()
+        && (!*holds || approach_of(state, reading, crossings, awaited) == Approach::Nearing)
+    {
+        return Some(MandatoryDecision::Keep(Witnessed::Refused));
+    }
+    if !reading.profile.clone().with_option_proof(prove).is_forced() {
+        return None;
+    }
+    Some(MandatoryDecision::Keep(if *holds {
+        Witnessed::Declared
+    } else {
+        Witnessed::Refused
+    }))
 }
 
 /// CR 603.3b: the every-option proof of a period read as `profile` under `certificate`, kept in
