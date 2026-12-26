@@ -9,6 +9,7 @@ import {
   createHostSessionOwner,
   getHostAdapter,
   getSharedAdapter,
+  subscribeSharedCardDbReady,
 } from "../wasm-adapter";
 import { EngineWorkerClient } from "../engine-worker-client";
 import type {
@@ -614,6 +615,106 @@ describe("WasmAdapter", () => {
     });
   });
 
+  describe("cardDbReady notifications", () => {
+    it("notifies shared listeners once when the shared adapter transitions to loaded, after a failed load too", async () => {
+      const ready = vi.fn();
+      const unsub = subscribeSharedCardDbReady(ready);
+      onTestFinished(() => {
+        unsub();
+        getSharedAdapter().dispose();
+      });
+
+      const shared = getSharedAdapter();
+      mockWorkerClient.loadCardDbFromUrl
+        .mockRejectedValueOnce(new Error("transient outage"))
+        .mockResolvedValueOnce(100);
+
+      await expect(shared.checkDeckCompatibility({ main_deck: ["Shock"] })).rejects.toThrow(
+        "transient outage",
+      );
+      expect(ready).not.toHaveBeenCalled();
+
+      await shared.getCardFaceData("Agent of Acquisitions");
+      expect(ready).toHaveBeenCalledTimes(1);
+
+      // Subsequent calls short-circuit on the latch without re-notifying.
+      await shared.getCardFaceData("Shock");
+      expect(ready).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not notify shared listeners if the shared adapter is disposed while the card-DB load is in flight", async () => {
+      const ready = vi.fn();
+      const unsub = subscribeSharedCardDbReady(ready);
+      onTestFinished(() => {
+        unsub();
+        getSharedAdapter().dispose();
+      });
+
+      let resolveLoad!: (count: number) => void;
+      let markLoadStarted!: () => void;
+      const loadStarted = new Promise<void>((resolve) => { markLoadStarted = resolve; });
+      mockWorkerClient.loadCardDbFromUrl.mockImplementationOnce(
+        () => new Promise<number>((resolve) => {
+          resolveLoad = resolve;
+          markLoadStarted();
+        }),
+      );
+
+      const shared = getSharedAdapter();
+      const loading = shared.warmCardDatabase();
+      await loadStarted;
+      shared.dispose();
+      resolveLoad(100);
+
+      await expect(loading).rejects.toThrow("Card database failed to load");
+      expect(shared.cardDbLoaded).toBe(false);
+      expect(ready).not.toHaveBeenCalled();
+    });
+
+    it("notifies shared listeners only for the current shared adapter after disposal and recreation", async () => {
+      const sharedReady = vi.fn();
+      const unsub = subscribeSharedCardDbReady(sharedReady);
+      onTestFinished(() => {
+        unsub();
+        getSharedAdapter().dispose();
+      });
+
+      // A private adapter does not trigger the shared card-DB ready signal.
+      await adapter.warmCardDatabase();
+      expect(sharedReady).not.toHaveBeenCalled();
+
+      // The shared adapter fails first, then succeeds via getCardFaceData.
+      const shared = getSharedAdapter();
+      mockWorkerClient.loadCardDbFromUrl
+        .mockRejectedValueOnce(new Error("db down"))
+        .mockResolvedValueOnce(100);
+      await expect(shared.warmCardDatabase()).rejects.toThrow("db down");
+      expect(sharedReady).not.toHaveBeenCalled();
+
+      await shared.getCardFaceData("Agent of Acquisitions");
+      expect(sharedReady).toHaveBeenCalledTimes(1);
+
+      // After disposing and recreating the shared adapter, loading on the stale prior
+      // instance does not notify; only the current shared adapter reports ready.
+      shared.dispose();
+      const recreated = getSharedAdapter();
+      expect(recreated).not.toBe(shared);
+
+      await shared.warmCardDatabase();
+      expect(shared.cardDbLoaded).toBe(true);
+      expect(sharedReady).toHaveBeenCalledTimes(1);
+      shared.dispose();
+
+      await recreated.getCardFaceData("Agent of Acquisitions");
+      expect(sharedReady).toHaveBeenCalledTimes(2);
+
+      unsub();
+      recreated.dispose();
+      await getSharedAdapter().warmCardDatabase();
+      expect(sharedReady).toHaveBeenCalledTimes(2);
+    });
+  });
+
   describe("checkDeckCompatibility", () => {
     it("ensures the DB is loaded then delegates to the worker", async () => {
       const request = { main_deck: ["Forest"], sideboard: [], commander: [] };
@@ -1045,6 +1146,37 @@ describe("WasmAdapter", () => {
         }
       });
     });
+  });
+
+  it.each(["worker", "main thread"])("forwards viewer payment projections and submits the chooser’s action on %s", async path => {
+    const { paymentFrame, resolutionCases } = await import("./resolutionPaymentFixture");
+    if (path !== "worker") mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
+    await adapter.initialize();
+    const submit = path === "worker" ? mockWorkerClient.submitAction : submitActionJs;
+    if (path !== "worker") {
+      submitActionJs.mockReturnValue({ status: "applied", result: { events: [], log_entries: [] } });
+      onTestFinished(() => { submitActionJs.mockReset(); });
+    }
+    for (const [name, action] of resolutionCases) {
+      const { wait, chooser, viewers } = paymentFrame(name);
+      const envelope = (seat: number) => ({ state: { ...buildGameState(), waiting_for: wait }, derived: viewers[seat] });
+      const transition = { state: envelope(1), events: [], actions: [], autoPassRecommended: false };
+      if (path === "worker") {
+        mockWorkerClient.getState.mockResolvedValueOnce(envelope(0));
+        mockWorkerClient.getViewerTransitionSnapshot.mockResolvedValueOnce(transition);
+      } else {
+        getGameStateJs.mockReturnValueOnce(envelope(0));
+        getViewerTransitionSnapshotJs.mockReturnValueOnce(transition);
+      }
+      const seats = [await adapter.getState(), (await adapter.getViewerTransitionSnapshot(1, [])).state];
+      for (const [id, state] of seats.entries()) {
+        expect(state.derived?.choice_presentation).toEqual(viewers[id].choice_presentation);
+      }
+      expect(seats[chooser].waiting_for).toEqual(wait);
+      const count = submit.mock.calls.length;
+      await adapter.submitAction(action, chooser);
+      expect(submit.mock.calls.slice(count)).toEqual([[chooser, action]]);
+    }
   });
 
   it.each(["worker", "main thread"].flatMap(path => [0, 1, 2].map(index => [path, index] as const)))(

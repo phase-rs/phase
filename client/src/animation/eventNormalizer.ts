@@ -66,7 +66,6 @@ const NON_VISUAL_EVENTS = new Set([
   // SagaChapterAbilityResolved; the observed ability's stack entry animates.
   "AbilityTriggered",
   "ReplacementApplied",
-  "Regenerated",
   "AttackersDeclared",
   "BlockersDeclared",
   "CombatDamageDealtToPlayer",
@@ -169,6 +168,12 @@ function sameEventTypeGrouping(effect: StepEffect, lastStep: AnimationStep): boo
   return lastStep.effects.every(({ event }) => event.type === effect.event.type);
 }
 
+/** Turning tiles all turn over when the update commits, so ten cards must not
+ *  wait ten steps first. */
+function turnGrouping(_effect: StepEffect, lastStep: AnimationStep): boolean {
+  return lastStep.effects.every(({ event }) => event.type === "Transformed" || event.type === "TurnedFaceUp");
+}
+
 /** CR 701.24a: a library redirect may report its shuffle before the destruction completes. */
 function libraryShuffle(event: AnimationEvent): boolean {
   return event.type === "PlayerPerformedAction" && event.data.action === "ShuffledLibrary";
@@ -225,6 +230,8 @@ const GROUPING_STRATEGIES: Map<string, GroupingStrategy> = new Map([
   ["PowerToughnessChanged", sameEventTypeGrouping],
   ["CreatureDestroyed", sameTypeGrouping],
   ["PermanentSacrificed", sameTypeGrouping],
+  ["Transformed", turnGrouping],
+  ["TurnedFaceUp", turnGrouping],
 ]);
 
 /**
@@ -238,11 +245,12 @@ const GROUPING_STRATEGIES: Map<string, GroupingStrategy> = new Map([
  * than by destination: walking back from `Melded`, the survivor's latest move
  * onto the battlefield is its entry, and each card's latest move off the
  * battlefield is its exile attempt. Earlier moves of either card stay animated.
+ * A `refuted` report has no forge, so its pair's moves stay animated too.
  */
-function meldPresentedZoneChanges(events: GameEvent[]): Set<number> {
+function meldPresentedZoneChanges(events: GameEvent[], refuted: ReadonlySet<number>): Set<number> {
   const presented = new Set<number>();
   events.forEach((event, meldIndex) => {
-    if (event.type !== "Melded") return;
+    if (event.type !== "Melded" || refuted.has(meldIndex)) return;
     const { object_id: survivor, partner_id: partner } = event.data;
     for (const component of [survivor, partner]) {
       let awaitingEntry = component === survivor;
@@ -262,6 +270,35 @@ function meldPresentedZoneChanges(events: GameEvent[]): Set<number> {
     }
   });
   return presented;
+}
+
+/** Whether `state` has `id` on the battlefield as a melded permanent. */
+function isMeldedPermanent(state: GameState, id: number): boolean {
+  const object = state.objects[id];
+  return object?.zone === "Battlefield" && object.merge_kind === "Meld";
+}
+
+/**
+ * The engine can put the melded permanent on the board, ask a question (an
+ * attack destination) and only report `Melded` with the answer. The forge plays
+ * with the update that brings the card, so that update is given its `Melded`.
+ */
+function withUnreportedMelds(
+  events: GameEvent[],
+  before: GameState | null | undefined,
+  after: GameState | null | undefined,
+): GameEvent[] {
+  if (!before || !after || events.length === 0) return events;
+  const melds = after.battlefield.flatMap((id): GameEvent[] => {
+    const object = after.objects[id];
+    if (!object || !isMeldedPermanent(after, id) || isMeldedPermanent(before, id)) return [];
+    const partner = object.merged_components?.find((id) => id !== object.id);
+    if (partner === undefined
+      || events.some((event) => event.type === "Melded" && event.data.object_id === object.id)) return [];
+    return [{ type: "Melded", data: { object_id: object.id, partner_id: partner, controller: object.controller } }];
+  });
+  // Appended, so every reported event keeps its position.
+  return melds.length === 0 ? events : [...events, ...melds];
 }
 
 // ---------------------------------------------------------------------------
@@ -1124,7 +1161,9 @@ export function normalizeEvents(
   reported: GameEvent[],
   options?: NormalizeEventsOptions,
 ): AnimationStep[] {
-  let events = reported;
+  // A regeneration shield consumed (CR 701.19a) shows as a ring, which the
+  // dispatcher reads from the reported batch. It never closes or splits a beat.
+  let events: GameEvent[] = reported.filter((event) => event.type !== "Regenerated");
   // Pair a marker to the move it reports, not to an earlier tutor of the same
   // object. Gallery/replayed batches can also report the marker first.
   let pendingMoves = new Map<number, GameEvent>();
@@ -1193,6 +1232,7 @@ export function normalizeEvents(
       }
     }
   };
+  events = withUnreportedMelds(events, options?.preEventState, options?.postEventState);
   pairDraws();
   // A viewer without access to a hand gets the count of a draw without the move: place its moves.
   const counted = withCountedDrawMoves(events, uncounted, options?.preEventState, options?.postEventState);
@@ -1222,7 +1262,21 @@ export function normalizeEvents(
   const replacementByAggregateIndex = new Map(
     aggregateReplacements.map((replacement) => [replacement.aggregateIndex, replacement]),
   );
-  const skipIndices = meldPresentedZoneChanges(events);
+  // A meld already on the board was forged when it arrived: its report only
+  // hides its delayed entry, and gets no step that would wait in silence. A
+  // report the state after the update does not bear out has nothing to show.
+  const before = options?.preEventState;
+  const after = options?.postEventState;
+  const forged = new Set<number>();
+  const refuted = new Set<number>();
+  events.forEach((event, index) => {
+    if (event.type !== "Melded") return;
+    // Refuted first: a meld gone again in this update leaves its cards' moves to show.
+    if (after && !isMeldedPermanent(after, event.data.object_id)) refuted.add(index);
+    else if (before && isMeldedPermanent(before, event.data.object_id)) forged.add(index);
+  });
+  const skipIndices = meldPresentedZoneChanges(events, refuted);
+  for (const index of [...forged, ...refuted]) skipIndices.add(index);
   const announcements = pausedSpellAnnouncements(events, options?.announcementState);
   const targetsIllegalReports: TargetsIllegalReport[] = [];
   for (const replacement of aggregateReplacements) {

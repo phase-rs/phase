@@ -4,7 +4,9 @@ import { motion } from "framer-motion";
 
 import { useGameDispatch } from "../../hooks/useGameDispatch.ts";
 import { useInspectHoverProps } from "../../hooks/useInspectHoverProps.ts";
+import { usePlayerId } from "../../hooks/usePlayerId.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
+import { getPlayerDisplayName } from "../../stores/multiplayerStore.ts";
 import { objectImageProps } from "../../services/cardImageLookup.ts";
 import type { TargetRef, WaitingFor } from "../../adapter/types.ts";
 import { CardImage } from "../card/CardImage.tsx";
@@ -22,6 +24,7 @@ export function RetargetChoiceModal({ data }: { data: RetargetChoice["data"] }) 
   const dispatch = useGameDispatch();
   const objects = useGameStore((s) => s.gameState?.objects);
   const hoverProps = useInspectHoverProps();
+  const playerId = usePlayerId();
 
   const slotCount = Math.max(data.current_targets.length, 1);
   // CR 115.7d: "choose new targets" (All scope) may leave any position
@@ -30,6 +33,9 @@ export function RetargetChoiceModal({ data }: { data: RetargetChoice["data"] }) 
   // separate question: they only appear when there is more than one position.
   const permitsKeep = data.scope.type === "All";
   const isMultiSlot = permitsKeep && slotCount > 1;
+  // CR 115.7b: "change a target ... to this creature" names the new target, so
+  // the player picks which of the announced targets changes to it.
+  const namedTarget = data.scope.type === "ForcedTo" ? data.scope.data : null;
 
   // CR 115.7d: every position starts KEPT (`null`), which leaves its target
   // unchanged with its announced object. A chosen target is sent as itself.
@@ -54,6 +60,13 @@ export function RetargetChoiceModal({ data }: { data: RetargetChoice["data"] }) 
     }
   }, [slotCount]);
 
+  const handleReplace = useCallback((slotIndex: number) => {
+    setSelected(Array.from(
+      { length: slotCount },
+      (_, index) => (index === slotIndex ? namedTarget : null),
+    ));
+  }, [namedTarget, slotCount]);
+
   const handleSelectSlot = useCallback((slotIndex: number, target: TargetRef) => {
     // Choosing the announced object again is the same as keeping it, unless
     // the engine says the choice is a distinct election (its announced
@@ -66,14 +79,15 @@ export function RetargetChoiceModal({ data }: { data: RetargetChoice["data"] }) 
   }, [data.current_targets, data.keep_is_distinct, setSlot]);
 
   const handleConfirm = useCallback(() => {
-    const payload = permitsKeep
-      ? selected.slice(0, slotCount)
-      : selected.slice(0, 1);
+    const payload = data.scope.type === "Single"
+      ? selected.slice(0, 1)
+      : selected.slice(0, slotCount);
     dispatch({ type: "RetargetSpell", data: { new_targets: payload } });
-  }, [dispatch, permitsKeep, selected, slotCount]);
+  }, [data.scope.type, dispatch, selected, slotCount]);
 
-  const scopeLabel =
-    data.scope.type === "Single"
+  const scopeLabel = namedTarget
+    ? t("retargetChoice.scopeNamed", { target: targetLabel(namedTarget, objects) })
+    : data.scope.type === "Single"
       ? t("retargetChoice.scopeSingle")
       : t("retargetChoice.scopeMulti");
 
@@ -82,7 +96,7 @@ export function RetargetChoiceModal({ data }: { data: RetargetChoice["data"] }) 
     .join(", ");
 
   const confirmDisabled = useMemo(
-    () => (permitsKeep ? selected.length < slotCount : selected[0] == null),
+    () => (permitsKeep ? selected.length < slotCount : selected.every((pick) => pick == null)),
     [permitsKeep, selected, slotCount],
   );
 
@@ -99,6 +113,35 @@ export function RetargetChoiceModal({ data }: { data: RetargetChoice["data"] }) 
   // anyway.
   const renderSlot = permitsKeep ? activeSlot : 0;
   const slotOptions = data.slot_pools[renderSlot] ?? data.legal_new_targets;
+
+  // Two positions can hold the same target, so a target to replace is known by
+  // its position, and two alike by whose they are.
+  const tiles = namedTarget
+    ? data.current_targets.flatMap((target, slotIndex) => {
+      if (!data.slot_pools[slotIndex]?.length) return [];
+      const owner = "Object" in target ? objects?.[String(target.Object)]?.controller : undefined;
+      return [{
+        key: `slot-${slotIndex}`,
+        target,
+        isSelected: selected[slotIndex] != null,
+        onSelect: () => handleReplace(slotIndex),
+        badge: t("retargetChoice.badgeReplaced", { target: targetLabel(namedTarget, objects) }),
+        caption: [
+          t("retargetChoice.positionLabel", { index: slotIndex + 1 }),
+          ...(owner == null ? [] : [getPlayerDisplayName(owner, playerId)]),
+        ].join(" · "),
+      }];
+    })
+    : slotOptions.map((target) => ({
+      key: targetKey(target),
+      target,
+      isSelected: activeSelection != null && targetsEqual(activeSelection, target),
+      onSelect: () => (
+        permitsKeep ? handleSelectSlot(activeSlot, target) : handleSelectSingle(target)
+      ),
+      badge: t("retargetChoice.badgeNewTarget"),
+      caption: null,
+    }));
 
   return (
     <ChoiceOverlay
@@ -150,9 +193,7 @@ export function RetargetChoiceModal({ data }: { data: RetargetChoice["data"] }) 
         </div>
       )}
       <ScrollableCardStrip>
-        {slotOptions.map((target, index) => {
-          const key = targetKey(target);
-          const isSelected = activeSelection != null && targetsEqual(activeSelection, target);
+        {tiles.map(({ key, target, isSelected, onSelect, badge, caption }, index) => {
           const obj = "Object" in target ? objects?.[String(target.Object)] : undefined;
 
           return (
@@ -167,11 +208,7 @@ export function RetargetChoiceModal({ data }: { data: RetargetChoice["data"] }) 
               animate={{ opacity: isSelected ? 1 : 0.7, y: 0, scale: 1 }}
               transition={{ delay: 0.1 + index * 0.08, duration: 0.35 }}
               whileHover={{ scale: 1.05, y: -6 }}
-              onClick={() => (
-                permitsKeep
-                  ? handleSelectSlot(activeSlot, target)
-                  : handleSelectSingle(target)
-              )}
+              onClick={onSelect}
               {...("Object" in target ? hoverProps(target.Object) : {})}
             >
               {obj ? (
@@ -187,9 +224,16 @@ export function RetargetChoiceModal({ data }: { data: RetargetChoice["data"] }) 
                 </div>
               )}
               {isSelected && (
-                <div className="absolute inset-0 flex items-center justify-center rounded-lg bg-sky-500/20">
+                <div className={`absolute inset-0 flex items-center justify-center rounded-lg bg-sky-500/20 ${caption ? "pb-10" : ""}`}>
                   <span className="rounded-full bg-sky-500/90 px-3 py-1 text-center text-xs font-bold text-white [overflow-wrap:anywhere]">
-                    {t("retargetChoice.badgeNewTarget")}
+                    {badge}
+                  </span>
+                </div>
+              )}
+              {caption && (
+                <div className="absolute inset-x-1 bottom-1 flex justify-center">
+                  <span className="rounded-md bg-gray-950/85 px-2 py-0.5 text-center text-xs font-semibold text-slate-100 [overflow-wrap:anywhere]">
+                    {caption}
                   </span>
                 </div>
               )}
