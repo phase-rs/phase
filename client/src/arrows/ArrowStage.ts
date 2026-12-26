@@ -57,6 +57,8 @@ const LONGEST_FRAME_MS = 50;
 
 export interface StageInput {
   readonly relations: readonly ArrowRelation[];
+  /** Departing arrows whose presentation ends in this update, without a fade. */
+  readonly removeImmediately?: (relation: ArrowRelation) => boolean;
   /** What the player looks at closely: its arrows stay, the others step back. */
   readonly focus: ArrowFocusTarget | null;
   /** A panel that lies over the board, under the arrows: tips keep to what it leaves in view. */
@@ -183,6 +185,9 @@ export class ArrowStage {
         if (relation.to[0] !== arrow.relation.to[0]) arrow.turned = true;
         arrow.relation = relation;
         arrow.leaving = false;
+      } else if (input.removeImmediately?.(arrow.relation)) {
+        arrow.drawing.group.remove();
+        this.arrows.delete(key);
       } else if (!arrow.leaving) {
         freed.push(arrow);
       }
@@ -206,6 +211,7 @@ export class ArrowStage {
     }
     for (const arrow of freed) arrow.leaving = true;
     if (this.arrows.size > 0) this.wake();
+    else if (this.stopWatching) this.rest(false);
   }
 
   dispose(): void {

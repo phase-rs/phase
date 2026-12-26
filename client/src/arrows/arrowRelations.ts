@@ -23,6 +23,8 @@ export interface ArrowRelation extends ArrowEndpoints {
   readonly concerning: boolean;
   /** Another spell or ability on the stack resolves first. */
   readonly waiting?: boolean;
+  /** The spell or ability's source card and its object target, when both exist. */
+  readonly stackTarget?: { readonly sourceObjectId: ObjectId; readonly targetObjectId: ObjectId };
 }
 
 function permanentAnchors(id: ObjectId, controller: PlayerId | undefined): AnchorSelectors {
@@ -129,7 +131,7 @@ interface ShownStack {
 
 /** Every target that a spell or ability shown on the stack still has. */
 export function targetRelations(stack: readonly StackEntry[], shown: ShownStack): TargetRelation[] {
-  return stack.flatMap(({ id: source }) => (shown.details[String(source)]?.targets ?? []).flatMap(({ target, current }, slot): TargetRelation[] => {
+  return stack.flatMap(({ id: source, source_id: sourceObjectId }) => (shown.details[String(source)]?.targets ?? []).flatMap(({ target, current }, slot): TargetRelation[] => {
     // The engine alone says whether a target is still the same object.
     if (current === false) return [];
     const shared = {
@@ -153,6 +155,7 @@ export function targetRelations(stack: readonly StackEntry[], shown: ShownStack)
         ? permanentAnchors(target.Object, object?.zone === "Battlefield" ? object.controller : undefined)
         : [`[data-stack-entry="${representative}"]`],
       objectIds: [source, target.Object],
+      stackTarget: { sourceObjectId, targetObjectId: target.Object },
     }];
   }));
 }
