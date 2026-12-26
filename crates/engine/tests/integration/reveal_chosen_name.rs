@@ -926,6 +926,119 @@ fn a_dead_sliver_token_does_not_read_its_older_name() {
     assert_eq!(game.runner.state().objects[&second].zone, Zone::Hand);
 }
 
+const NAUGHT: &str =
+    "As this enchantment enters, choose a card name.\n{U}: Counter target spell with the chosen name.";
+
+// CR 602.2b: activate the first ability and declare its one target.
+fn activate_at(runner: &mut GameRunner, source: ObjectId, target: TargetRef) {
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: source,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .unwrap();
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::TargetSelection { .. }
+    ) {
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(target),
+            })
+            .unwrap();
+    }
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "{:?}",
+        runner.state().waiting_for
+    );
+}
+
+// CR 111.7 + CR 113.7a + CR 608.2b: the target recheck of a gone token's
+// ability reads the token's own name, not one a later resolution chose.
+#[test]
+fn a_dead_naught_token_keeps_its_own_name_at_the_target_recheck() {
+    let db = shared_card_db().unwrap();
+    let mut scenario = main_phase();
+    let mana = |color| ManaUnit::new(color, ObjectId(0), false, vec![]);
+    scenario.with_mana_pool(
+        P0,
+        [
+            vec![mana(ManaType::Blue), mana(ManaType::White)],
+            vec![mana(ManaType::Colorless); 4],
+        ]
+        .concat(),
+    );
+    scenario.with_mana_pool(P1, vec![mana(ManaType::Red)]);
+    let original = scenario
+        .add_enchantment_from_oracle(P0, "Declaration of Naught", NAUGHT)
+        .id();
+    let scroll = scenario
+        .add_artifact_from_oracle(P0, "Cursed Scroll", SCROLL)
+        .id();
+    // The first printed line of Flash Photography.
+    let photography = scenario
+        .add_spell_to_hand_from_oracle(
+            P0,
+            "Flash Photography",
+            false,
+            "Create a token that's a copy of target permanent.",
+        )
+        .id();
+    let disenchant = scenario.add_real_card(P0, "Disenchant", Zone::Hand, db);
+    let bolt = scenario.add_real_card(P1, BOLT, Zone::Hand, db);
+    let mut runner = start(scenario);
+
+    runner.cast(photography).target_object(original).commit();
+    runner.resolve_top();
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::NamedChoice {
+                player: P0,
+                choice_type: ChoiceType::CardName { .. },
+                ..
+            }
+        ),
+        "{:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::ChooseOption {
+            choice: BOLT.into(),
+        })
+        .unwrap();
+    settled(&runner);
+    let token = runner
+        .state()
+        .battlefield
+        .iter()
+        .copied()
+        .find(|id| runner.state().objects[id].is_token)
+        .unwrap();
+
+    runner.act(GameAction::PassPriority).unwrap();
+    runner.cast(bolt).target_player(P0).commit();
+    runner.act(GameAction::PassPriority).unwrap();
+    activate_at(&mut runner, token, TargetRef::Object(bolt));
+    assert_eq!(runner.state().stack.len(), 2);
+
+    runner.cast(disenchant).target_object(token).commit();
+    runner.resolve_top();
+    assert!(!runner.state().objects.contains_key(&token));
+    assert_eq!(runner.state().stack.len(), 2);
+
+    activate_at(&mut runner, scroll, TargetRef::Player(P1));
+    answer(&mut runner, P0, "Shock");
+    assert_eq!(runner.state().stack.len(), 2);
+
+    runner.resolve_top();
+    settled(&runner);
+    assert_eq!(runner.state().objects[&bolt].zone, Zone::Graveyard);
+    assert_eq!(runner.life(P0), 20);
+}
+
 #[test]
 fn wand_of_ith_discards_the_revealed_land() {
     let mut scenario = main_phase();
@@ -945,7 +1058,10 @@ fn wand_of_ith_discards_the_revealed_land() {
         "{:?}",
         runner.state().waiting_for
     );
-    let card = runner.state().last_revealed_ids[0];
+    let card = *hand
+        .iter()
+        .find(|id| runner.state().public_revealed_cards.contains(*id))
+        .unwrap();
     runner
         .act(GameAction::PayUnlessCost { pay: false })
         .unwrap();
