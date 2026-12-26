@@ -3052,10 +3052,9 @@ fn restore_engine_derived_retarget_prompts(
             state.set_waiting_for(prompt);
         } else {
             let mut events = Vec::new();
-            let waiting_for = complete_retarget(state, &mut events, player, stack_entry_index)
-                .map_err(|error| {
-                    PersistedRestoreError::PrioritySettlementFailed(error.to_string())
-                })?;
+            let waiting_for = complete_retarget(state, &mut events, player).map_err(|error| {
+                PersistedRestoreError::PrioritySettlementFailed(error.to_string())
+            })?;
             // CR 608.2c + CR 608.2n + CR 603.3: completing the no-choice
             // instruction also owes the ordinary resolution boundary. Its
             // pipeline finishes the owning spell and settles the resulting
@@ -21084,8 +21083,8 @@ fn apply_non_priority_pass_action(
             state.waiting_for.clone()
         }
         // CR 115.7: Retarget a spell or ability on the stack via the dialog
-        // path — the multi-target (`All`-scope) UI submits every new target at
-        // once.
+        // path — for the `All` and `ForcedTo` scopes it submits one entry per
+        // target at once.
         (
             WaitingFor::RetargetChoice {
                 player,
@@ -21641,7 +21640,7 @@ fn apply_retarget(
         }
     });
 
-    complete_retarget(state, events, player, stack_entry_index)
+    complete_retarget(state, events, player)
 }
 
 /// CR 608.2c: finish the parked instruction and resume its owning continuation,
@@ -21650,19 +21649,8 @@ fn complete_retarget(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
     player: PlayerId,
-    stack_entry_index: usize,
 ) -> Result<WaitingFor, EngineError> {
-    events.push(GameEvent::EffectResolved {
-        kind: EffectKind::ChangeTargets,
-        source_id: state
-            .stack
-            .get(stack_entry_index)
-            .map(|e| e.source_id)
-            .unwrap_or(ObjectId(0)),
-        subject: None,
-    });
-    state.set_waiting_for(WaitingFor::Priority { player });
-    state.priority_player = player;
+    effects::change_targets::finish_retarget_instruction(state, events, player);
     resume_pending_continuation_if_priority(state, events)?;
     Ok(state.waiting_for.clone())
 }
@@ -21907,7 +21895,7 @@ pub(crate) fn validate_retarget_submission(
     };
 
     match scope {
-        RetargetScope::Single => {
+        RetargetScope::Single | RetargetScope::OneOf => {
             // CR 115.7a: "change the target" names one new target; there is
             // nothing to keep, so the single pick must choose.
             let [Some(target)] = new_targets else {
@@ -21921,7 +21909,7 @@ pub(crate) fn validate_retarget_submission(
                 ));
             }
         }
-        RetargetScope::All => {
+        RetargetScope::All | RetargetScope::ForcedTo(_) => {
             if new_targets.len() != current_targets.len() {
                 return Err(EngineError::InvalidAction(
                     "Retarget: choose-new-targets submission must preserve target count"
@@ -21939,11 +21927,16 @@ pub(crate) fn validate_retarget_submission(
                     "Retarget: prompt per-position pools no longer cover every target".to_string(),
                 ));
             }
-        }
-        RetargetScope::ForcedTo(_) => {
-            return Err(EngineError::InvalidAction(
-                "Retarget: forced retarget is not interactive".to_string(),
-            ));
+            // CR 115.7b: "only one of those targets may be changed", and only to
+            // the target the effect names.
+            if let RetargetScope::ForcedTo(named) = scope {
+                let mut chosen = new_targets.iter().flatten();
+                if chosen.next() != Some(named) || chosen.next().is_some() {
+                    return Err(EngineError::InvalidAction(
+                        "Retarget: exactly one target changes to the named target".to_string(),
+                    ));
+                }
+            }
         }
     }
 
@@ -21988,9 +21981,14 @@ pub(crate) fn validate_retarget_submission(
             "Retarget: triggered entry is missing its event provenance".into(),
         ));
     }
-    // CR 115.7a + CR 115.7b: Single changes one target; keeping the same
-    // occurrence is not a response, including through the legacy pool fallback.
-    if matches!(scope, RetargetScope::Single) && positions_changed.first() != Some(&true) {
+    // CR 115.7a + CR 115.7b: Single and ForcedTo change one target; keeping the
+    // same occurrence is not a response, including through the legacy pool
+    // fallback.
+    if matches!(
+        scope,
+        RetargetScope::Single | RetargetScope::OneOf | RetargetScope::ForcedTo(_)
+    ) && !positions_changed.contains(&true)
+    {
         return Err(EngineError::InvalidAction(
             "Retarget: single-target change must choose a different target".into(),
         ));
@@ -22077,6 +22075,28 @@ pub(crate) fn validate_retarget_submission(
             node.set_target_at(address.slot, new_target.clone(), pin);
         }
     }
+    let pool_controller =
+        crate::game::effects::change_targets::retarget_pool_controller(state, entry, &mutated);
+    // CR 115.7d + CR 115.7e: "the new targets must be legal", judged as a final
+    // set. A fanout target that changed to another player's object takes that
+    // player's seat, which no other final target may hold. Outer-empty `slots`
+    // are root positions of an old payload, not fanout addresses.
+    if !slots.is_empty()
+        && !crate::game::ability_utils::reseat_changed_fanout_targets(
+            state,
+            &mut mutated,
+            slots
+                .iter()
+                .zip(&positions_changed)
+                .filter_map(|(address, changed)| changed.then_some(address)),
+            pool_controller,
+            trigger_context,
+        )
+    {
+        return Err(EngineError::InvalidAction(
+            "Retarget: a new target has no player of the declaration left to stand for".into(),
+        ));
+    }
     crate::game::ability_utils::restamp_derived_chain_targets(&mut mutated);
 
     // CR 115.7d + CR 400.7: every retained position still names its announced
@@ -22102,8 +22122,6 @@ pub(crate) fn validate_retarget_submission(
     // LEGAL before must still be legal, and every CHANGED slot whose filter
     // reads another declared slot must be legal for the edited referent. A
     // slot ALREADY illegal stays accepted (CR 115.7d first clause).
-    let pool_controller =
-        crate::game::effects::change_targets::retarget_pool_controller(state, entry, &mutated);
     let changed = |j: usize| {
         derived.get(j).is_some_and(|binding| {
             written

@@ -2911,9 +2911,12 @@
     "title": "Zmień cel",
     "scopeSingle": "Wybierz nowy cel dla czaru",
     "scopeMulti": "Wybierz nowe cele dla czaru",
+    "scopeNamed": "Wybierz cel, który zmieni się na {{target}}",
     "subtitle": "{{scope}}. Obecnie: {{current}}",
     "confirm": "Potwierdź",
     "badgeNewTarget": "Nowy cel",
+    "badgeReplaced": "Zmienia się na {{target}}",
+    "positionLabel": "Cel {{index}}",
     "slotLabel": "Cel {{index}}: {{current}} → {{chosen}}",
     "unselected": "bez zmian",
     "keep": "Zachowaj"

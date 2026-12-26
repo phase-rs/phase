@@ -2038,7 +2038,6 @@ face = [
   { key = "the savant", class = "wrong_duration", clauses = ["Those creatures don't untap during their controllers' next untap steps."] },
   { key = "the swamp kitten", class = "wrong_player", clauses = ["Land creatures and/or creatures you control with menace get +1/+1."] },
   { key = "the tale of tamiyo", class = "wrong_count", clauses = ["You may cast any number of the copies."] },
-  { key = "the theorist, jace beleren", class = "target_wrong", clauses = ["[−2]: For each opponent, return up to one target artifact or creature that player controls to its owner's hand."] },
   { key = "the triumph of anax", class = "wrong_player", clauses = ["IV — Target creature you control fights up to one target creature you don't control."] },
   { key = "the ultimate nightmare of wizards of the coast® customer service", class = "target_wrong", clauses = ["The Ultimate Nightmare of Wizards of the Coast® Customer Service deals X damage to each of Y target creatures and Z target players or planeswalkers."] },
   { key = "the unknown wizard", class = "missing_effect", clauses = ["As long as The Unknown Wizard is in the command zone or on the battlefield, other playtest cards you cast cost {1} less to cast.", "You may put a legendary playtest card from among them onto the battlefield.", "Put the rest on the bottom in a random order."] },
