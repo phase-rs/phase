@@ -5937,7 +5937,10 @@ fn entry_announces(
     // function `resolve_chain_body`'s own branch is, so the mint and the gate cannot drift.
     // `Probe` is the right mode here: this caller has NOT run the probe (production's `Known`
     // belongs to a resolve that is not happening yet) and the authority evaluates it LAST, so the
-    // clone-bearing `CastFromZone` arm needs `optional ∧ ¬optional_for ∧ ¬repeat`.
+    // clone-bearing arms need `optional ∧ ¬optional_for ∧ ¬repeat` and an effect that is
+    // `CastFromZone`, or a `ChangeZone` pick onto the battlefield with an Aura candidate (at
+    // most one entry projection per distinct Aura card, stopping at the first card that can be
+    // chosen, and none when a card that isn't an Aura can be).
     //
     // This withholds the slot for an `optional_for` ability (CR 608.2d + CR 101.4 — a fan-out
     // is an APNAP cascade of up to one window PER LIVING PLAYER, and one published slot
@@ -28605,7 +28608,7 @@ mod stage2_injector_tests {
 
         assert_eq!(
             producers.len() + readers.len() + in_test.len(),
-            72,
+            74,
             "CR 603.5 prompt census drifted. A new PRODUCER must have its recipient bound \
              somewhere — the mint's conjunct (a) covers exactly ONE of them. A new READER is \
              the benign case (U4's own consumption arm was one).\n\
@@ -28613,10 +28616,11 @@ mod stage2_injector_tests {
         );
         assert_eq!(
             (producers.len(), readers.len(), in_test.len()),
-            (4, 15, 53),
+            (4, 17, 53),
             "the partition, not just the total: four PRODUCTION producers (including scoped \
-             search's offer_acceptance), 15 PRODUCTION \
-             readers (including choice_presentation and acceptance_offer, the two optional-subject projection reads, the two \
+             search's offer_acceptance), 17 PRODUCTION \
+             readers (including choice_presentation and acceptance_offer, resolution_payment's \
+             filtered and authoritative reads, the two optional-subject projection reads, the two \
              source-display-name projection reads and the two optional-payment \
              mana-resumption sites), and 53 \
              `#[cfg(test)]` sites, including the ChooseOneOf, retained optional/outer, \

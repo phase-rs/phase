@@ -256,6 +256,7 @@ mod call_to_the_kindred;
 mod canker_abomination_enters_with_counters;
 mod cannibalize_the_other;
 mod cant_be_countered_this_turn;
+mod cant_block_source_restriction;
 mod cant_draw_blocks_draw_replacement;
 mod capped_free_cast_during_resolution;
 mod captain_america_first_tap_msh_wave2;

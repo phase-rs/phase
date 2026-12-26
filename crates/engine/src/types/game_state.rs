@@ -29505,12 +29505,12 @@ impl GameState {
     }
 
     /// CR 601.2h + CR 107.3a: an open kicker prompt (`OptionalCostChoice`)
-    /// whose X is still unannounced is refused when the live offer authority no
-    /// longer offers its kicker (`casting_costs::restored_kicker_offer_stands`):
-    /// an earlier writer, which recorded no printed X floor, priced that X at 0
-    /// when it offered the kicker. The preview prices mana abilities and cost
-    /// statics, so it runs only after the layers are applied to the rehydrated
-    /// faces (CR 613.1).
+    /// whose X is still unannounced and can't be 0 is refused when the live offer
+    /// authority no longer offers its kicker
+    /// (`casting_costs::restored_kicker_offer_stands`): an earlier writer, which
+    /// recorded no printed X floor, priced that X at 0 when it offered the kicker.
+    /// The preview prices mana abilities and cost statics, so it runs only after
+    /// the layers are applied to the rehydrated faces (CR 613.1).
     fn validate_restored_kicker_offer(&mut self) -> Result<(), PersistedRestoreError> {
         if crate::game::casting_costs::restored_kicker_offer_stands(self) {
             Ok(())

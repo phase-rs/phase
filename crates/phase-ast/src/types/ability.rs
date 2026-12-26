@@ -9662,7 +9662,8 @@ pub enum TargetFilter {
     /// stamped on the enclosing definition; unstamped, it resolves to the current
     /// ability source, or inside a filter to no object. `bound` pins the stamped
     /// incarnation into the filter itself for carriers read without the stamp; it
-    /// matches only that incarnation (CR 400.7).
+    /// matches only that incarnation (CR 400.7). A resolved "can't block this
+    /// creature" also uses `bound` to name its ability's source.
     GrantingObject {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         bound: Option<ObjectIncarnationRef>,

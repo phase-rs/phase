@@ -1215,54 +1215,61 @@ fn declaration_offerable_with_payment_root(
     // CR 601.2f + CR 106.6: a declared kicker {X} is part of the total this previews.
     let cost_x_state = super::casting::pending_cost_x_terms_state(state, &pending);
     let state = cost_x_state.as_ref().unwrap_or(state);
-    // CR 601.2h + CR 107.3a: an unannounced X with a floor can be announced only
-    // at or above it, and the total is non-decreasing in X (CR 601.2f), so the
-    // declaration is payable for some legal X iff it is payable at the floor.
-    // `pending` is this preview's own clone; the live cast is untouched.
-    if pending.ability.chosen_x.is_none() && pending_announces_x(&pending) {
-        let floor = super::casting::announced_x_floor(state, &pending);
-        if floor > 0 {
-            pending.ability.chosen_x = Some(floor);
-        }
-    }
     // CR 601.2f + CR 702.119a + CR 702.48c: preview against the total the cast
     // will lock in, including the reduction an Emerge or Offering sacrifice
     // already earned, so an optional cost the pool pays beside the reduced
     // total is offered.
-    let ctx = super::casting::CostFinalizeContext::from_pending(&pending);
-    let preview = if pending.deferred_target_selection
-        && pending
-            .additional_cost_queue
-            .first()
-            .is_some_and(|instance| instance.origin == AdditionalCostOrigin::Replicate)
-    {
-        super::casting::replicate_mana_total_with_unchosen_targets(state, player, &pending, &ctx)
-    } else {
-        None
-    };
-    let mut total = preview.unwrap_or_else(|| {
-        super::casting::recompute_pending_mana_total_with(
-            state,
-            player,
-            &pending,
-            pending.ability.chosen_x,
-            &ctx,
-        )
-    });
-    // CR 601.2f: An optional exile-this-way cost can make the announced X
-    // payable. The declaration preview runs before the cards are selected, so
-    // account for the greatest legal generic reduction here; otherwise the
-    // prompt is incorrectly skipped and the cast fails at mana payment.
-    if exile_this_way_cost {
-        total = total.reduced_by_generic(exile_any_number_cost_reduction_capacity(
-            state,
-            player,
-            pending.object_id,
-        ));
-        if !cost_has_x(&total) {
-            super::casting::apply_cost_floor(state, player, pending.object_id, &mut total);
+    let price = |pending: &PendingCast| {
+        let ctx = super::casting::CostFinalizeContext::from_pending(pending);
+        let preview = if pending.deferred_target_selection
+            && pending
+                .additional_cost_queue
+                .first()
+                .is_some_and(|instance| instance.origin == AdditionalCostOrigin::Replicate)
+        {
+            super::casting::replicate_mana_total_with_unchosen_targets(state, player, pending, &ctx)
+        } else {
+            None
+        };
+        let mut total = preview.unwrap_or_else(|| {
+            super::casting::recompute_pending_mana_total_with(
+                state,
+                player,
+                pending,
+                pending.ability.chosen_x,
+                &ctx,
+            )
+        });
+        // CR 601.2f: An optional exile-this-way cost can make the announced X
+        // payable. The declaration preview runs before the cards are selected, so
+        // account for the greatest legal generic reduction here; otherwise the
+        // prompt is incorrectly skipped and the cast fails at mana payment.
+        if exile_this_way_cost {
+            total = total.reduced_by_generic(exile_any_number_cost_reduction_capacity(
+                state,
+                player,
+                pending.object_id,
+            ));
+            if !cost_has_x(&total) {
+                super::casting::apply_cost_floor(state, player, pending.object_id, &mut total);
+            }
         }
+        total
+    };
+    // CR 601.2h + CR 107.3a: an unannounced X can be announced only at or above
+    // its lowest legal value, and the total, as priced here, is non-decreasing in X
+    // (CR 601.2f), so the declaration is payable for some legal X iff it is payable
+    // at that value.
+    // A symbolic {X} would skip the cost floor (Trinisphere); its price decides
+    // only where the refusal of the floored one isn't final.
+    // `pending` is this preview's own clone; the live cast is untouched.
+    let mut unannounced = None;
+    if pending.ability.chosen_x.is_none() && pending_announces_x(&pending) {
+        let x = super::casting::announced_x_floor(state, &pending);
+        unannounced = Some((x, price(&pending)));
+        pending.ability.chosen_x = Some(x);
     }
+    let total = price(&pending);
     if total.is_without_paying_mana() {
         return Ok(true);
     }
@@ -1284,8 +1291,19 @@ fn declaration_offerable_with_payment_root(
             pending.casting_variant == CastingVariant::Fuse,
         )
     });
-    let payable =
-        |probe: &GameState| payment_planner_accepts(probe, player, &pending, &total, payment_mode);
+    let payable = |probe: &GameState| {
+        payment_planner_accepts(probe, player, &pending, &total, payment_mode)
+            || unannounced.as_ref().is_some_and(|(x, unfloored)| {
+                !super::casting::lowest_x_refusal_is_final(
+                    probe,
+                    player,
+                    pending.object_id,
+                    *x,
+                    unfloored,
+                    &total,
+                ) && payment_planner_accepts(probe, player, &pending, unfloored, payment_mode)
+            })
+    };
     // CR 601.2f-h + CR 118.3: the additional cost's hand and graveyard cards
     // and the mana abilities' costs are paid from the same finite pool; CR
     // 601.2g: mana abilities are activated before costs are paid, so the held
@@ -5361,10 +5379,12 @@ pub(crate) fn restore_additional_cost_prompt_key(state: &mut GameState) {
 /// cast's unannounced X priced at 0; the live declaration preview prices it at
 /// the announced floor (`casting::announced_x_floor`), which needs the printed
 /// floor the host rehydrates (`CastingRestriction::MinimumX`). Only a prompt
-/// whose X is unannounced and has a floor is re-read: on any other the two
-/// previews agree. The prompt raised for the same board is judged in the same
-/// context the live raise uses; a preview error means the live path could not
-/// have raised the prompt either.
+/// whose X is unannounced and can't be 0 is re-read. On any other the two
+/// previews differ only under a cost floor (Trinisphere), which an earlier
+/// writer left out while X was unannounced; that prompt is kept, and payment
+/// refuses a total that can't be paid. The prompt raised for the same board is
+/// judged in the same context the live raise uses; a preview error means the
+/// live path could not have raised the prompt either.
 pub(crate) fn restored_kicker_offer_stands(state: &mut GameState) -> bool {
     let WaitingFor::OptionalCostChoice {
         player,
