@@ -90,8 +90,9 @@ use super::super::oracle_target::{
     parse_definite_parent_reference, parse_event_context_ref, parse_exiled_card_anaphor,
     parse_fight_target, parse_mass_type_union, parse_return_target_with_syntax, parse_target,
     parse_target_with_ctx, parse_target_with_syntax, parse_type_phrase_folding,
-    parse_type_phrase_folding_with_ctx, parse_word_bounded, resolve_pronoun_target,
-    resolve_singular_exiled_card_target, starts_with_type_word, TargetSyntax,
+    parse_type_phrase_folding_with_ctx, parse_word_bounded, parse_your_hand_or_graveyard_origin,
+    resolve_pronoun_target, resolve_singular_exiled_card_target, starts_with_type_word,
+    TargetSyntax,
 };
 use super::super::oracle_util::{
     contains_possessive, contains_self_or_object_pronoun, merge_or_filters,
@@ -15114,44 +15115,58 @@ pub(super) fn parse_exile_ast(
         });
     }
 
-    // "exile <filter> from your hand [with <counter suffix>]"
-    // Mirror the original arm's `terminated(take_until, tag)`; the ONLY change
-    // vs. the original is dropping the trailing `eof` from the terminator so a
-    // post-hand tail is allowed. `terminated` returns the `take_until` slice
-    // (the card filter) and consumes " from your hand"; the parser remainder
-    // (`after_hand`) is the post-hand tail.
-    if let Ok((after_hand, (_, filter_text))) = (
-        opt(nom_primitives::parse_article),
-        terminated(take_until(" from your hand"), tag(" from your hand")),
-    )
-        .parse(rest_lower)
+    // "exile <filter> from your hand [or graveyard] [with <counter suffix>]"
+    // `scan_preceded` yields the text before the origin phrase (the card filter),
+    // the two-zone scope if any, and the text after it (`after_origin`). The
+    // two-zone list is tried first, because the bare "from your hand" is a prefix
+    // of it.
+    if let Some((filter_text, two_zone_scope, after_origin)) =
+        nom_primitives::scan_preceded(rest_lower, |input| {
+            alt((
+                map(parse_your_hand_or_graveyard_origin, Some),
+                value(None, tag("from your hand")),
+            ))
+            .parse(input)
+        })
+        .filter(|(filter_text, ..)| !filter_text.trim().is_empty())
     {
+        let filter_text = opt(nom_primitives::parse_article)
+            .parse(filter_text)
+            .map_or(filter_text, |(rest, _)| rest);
         let (mut target, rem) = parse_type_phrase_folding_with_ctx(
             filter_text.trim(),
             &mut ctx.clone_player_antecedents(),
         );
-        // `after_hand` is the parser remainder AFTER "from your hand": empty/"."
-        // (no-tail case) or " with a number of … counters on it equal to …".
-        let enter_with_counters = super::parse_with_counters_suffix(after_hand);
-        let tail_clean = after_hand.trim().trim_start_matches('.').trim();
+        // `after_origin` is the text after the origin phrase: empty/"." (no-tail
+        // case) or " with a number of … counters on it equal to …".
+        let enter_with_counters = super::parse_with_counters_suffix(after_origin);
+        let tail_clean = after_origin.trim().trim_start_matches('.').trim();
         // Guard against silently dropping an unrecognized trailing clause: the
         // arm declines unless the tail is empty or fully consumed as a counter
         // suffix. An unconsumed tail falls through to the generic exile path.
         let tail_is_consumed = tail_clean.is_empty() || !enter_with_counters.is_empty();
         if rem.trim().is_empty() && !matches!(target, TargetFilter::Any) && tail_is_consumed {
-            attach_controller_if_absent(&mut target, ControllerRef::You);
             // CR 608.2c: mirror of the Entry-35 return-verb guard — a "this
             // way" the filter doesn't bind must refuse, not sweep.
             if super::target_span_dropped_this_way_anaphor(rest_lower, &target) {
                 return None;
             }
-            if let TargetFilter::Typed(typed) = &mut target {
-                typed
-                    .properties
-                    .push(FilterProp::InZone { zone: Zone::Hand });
-            }
+            // CR 400.1 + CR 608.2d + CR 701.13a: `origin` holds one zone, so a
+            // two-zone choice carries its zones on the filter instead.
+            let (origin, target) = match two_zone_scope {
+                Some(scope) => (None, super::scope_to_origin(target, scope)),
+                None => {
+                    attach_controller_if_absent(&mut target, ControllerRef::You);
+                    if let TargetFilter::Typed(typed) = &mut target {
+                        typed
+                            .properties
+                            .push(FilterProp::InZone { zone: Zone::Hand });
+                    }
+                    (Some(Zone::Hand), target)
+                }
+            };
             return Some(ZoneCounterImperativeAst::Exile {
-                origin: Some(Zone::Hand),
+                origin,
                 target,
                 all: false,
                 enter_with_counters,
@@ -25716,6 +25731,64 @@ mod tests {
         assert!(filter.properties.contains(&FilterProp::ManaValueParity {
             parity: ParitySource::LastNamedChoice,
         }));
+    }
+
+    /// CR 400.1 + CR 109.5: both zones and the possessor land on every type leg.
+    #[test]
+    fn parse_exile_from_your_hand_or_graveyard_scopes_every_leg() {
+        let hand_first = [Zone::Hand, Zone::Graveyard];
+        let graveyard_first = [Zone::Graveyard, Zone::Hand];
+        let artifact_or_creature = vec![TypeFilter::Artifact, TypeFilter::Creature];
+        for (input, legs, zones) in [
+            // Mairsil, the Pretender.
+            (
+                "exile an artifact or creature card from your hand or graveyard",
+                artifact_or_creature.clone(),
+                hand_first,
+            ),
+            // Werewhat.
+            (
+                "exile a creature card from your graveyard or hand",
+                vec![TypeFilter::Creature],
+                graveyard_first,
+            ),
+            // Synthetic: no printed card pairs exile with "and/or" here.
+            (
+                "exile an artifact or creature card from your hand and/or graveyard",
+                artifact_or_creature,
+                hand_first,
+            ),
+        ] {
+            let result = parse_zone_counter_ast(input, input, &mut ParseContext::default())
+                .map(|result| result.expect("complete zone/counter clause"));
+            let Some(ZoneCounterImperativeAst::Exile {
+                origin: None,
+                target,
+                all: false,
+                ..
+            }) = result
+            else {
+                panic!("{input}: expected a two-zone exile, got {result:?}");
+            };
+            let mut legs: Vec<TargetFilter> = legs
+                .into_iter()
+                .map(|leg| {
+                    TargetFilter::Typed(
+                        TypedFilter::new(leg)
+                            .controller(ControllerRef::You)
+                            .properties(vec![FilterProp::InAnyZone {
+                                zones: zones.to_vec(),
+                            }]),
+                    )
+                })
+                .collect();
+            let expected = if legs.len() == 1 {
+                legs.remove(0)
+            } else {
+                TargetFilter::Or { filters: legs }
+            };
+            assert_eq!(target, expected, "{input}");
+        }
     }
 
     #[test]

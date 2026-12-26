@@ -10367,7 +10367,7 @@ fn resolve_optional_effect_decision_step(
 /// Choice of Fortunes' "You may shuffle them into your library" = move, then
 /// shuffle), so it is skipped when the option is declined and
 /// committed to when it is chosen.
-fn is_step_of_optional_instruction(sub: &ResolvedAbility) -> bool {
+pub(super) fn is_step_of_optional_instruction(sub: &ResolvedAbility) -> bool {
     sub.sub_link == SubAbilityLink::ContinuationStep
         && sub.condition.is_none()
         && sub.else_ability.is_none()
@@ -14134,7 +14134,7 @@ fn delayed_trigger_condition_reads_filter_population(
 ///
 /// EXHAUSTIVE on `StaticCondition`, no `_` arm. The leaves listed as `false`
 /// carry no `TargetFilter` and no `QuantityExpr`.
-fn static_condition_reads_filter_population(
+pub(crate) fn static_condition_reads_filter_population(
     condition: &crate::types::ability::StaticCondition,
     leaf: &dyn Fn(&TargetFilter) -> bool,
 ) -> bool {
@@ -14506,7 +14506,7 @@ fn damage_modification_reads_filter_population(
 /// definitions its modifications grant or copy are nested and belong to the
 /// caller's walk. The struct is destructured without `..`, so a new field is a
 /// compile error here.
-fn static_definition_reads_filter_population(
+pub(crate) fn static_definition_reads_filter_population(
     static_def: &StaticDefinition,
     leaf: &dyn Fn(&TargetFilter) -> bool,
 ) -> bool {
@@ -15008,7 +15008,7 @@ fn static_mode_reads_filter_population(
 /// satisfying `leaf`: a keyword, a static mode, a granting source, an
 /// activation cap or a dynamic quantity. The definitions it grants or copies
 /// are nested and belong to the caller's walk. Exhaustive, no `_` arm.
-fn continuous_modification_reads_filter_population(
+pub(crate) fn continuous_modification_reads_filter_population(
     modification: &ContinuousModification,
     leaf: &dyn Fn(&TargetFilter) -> bool,
 ) -> bool {
@@ -25019,11 +25019,14 @@ impl OptionalFeasibility<'_> {
 /// **THE FEASIBILITY PROBE IS THE LAST CONJUNCT, AND THAT ORDERING IS A GUARANTEE, NOT AN
 /// IMPLEMENTATION ACCIDENT.** `engine::entry_publishes_pin_slots` calls this once per announced
 /// entry, per candidate window, per beat, where production pays it once per resolution. LAST
-/// ordering restricts the clone-bearing arm to `optional ∧ ¬optional_for ∧ ¬repeat ∧
-/// Effect::CastFromZone` entries — a strict subset of the population production already pays
-/// for. It is deliberately NOT charged against `PROBE_BUDGET`: that counter bounds the CR 732.2a
-/// certification probes `probe_resolution` charges, and putting wall-clock cost on the same counter
-/// would re-base every metered row's pinned spend and make neither number readable.
+/// ordering restricts the clone-bearing arms to `optional ∧ ¬optional_for ∧ ¬repeat` entries
+/// whose effect is `CastFromZone`, or a `ChangeZone` pick onto the battlefield with an Aura
+/// candidate (at most one entry projection per distinct Aura card, stopping at the first card
+/// that can be chosen, and none when a card that isn't an Aura can be) — a strict subset of the
+/// population production already pays for. It is deliberately NOT charged against
+/// `PROBE_BUDGET`: that counter bounds the CR 732.2a certification probes `probe_resolution`
+/// charges, and putting wall-clock cost on the same counter would re-base every metered row's
+/// pinned spend and make neither number readable.
 pub(crate) struct UpfrontOptionalGate {
     /// CR 608.2d: [`optional_prompt_player`] names who ANNOUNCES it — not always the controller.
     /// `None`: the instruction is addressed to no one, so it is declined unprompted.
@@ -25167,14 +25170,20 @@ pub(crate) fn is_repeated_optional_payment(ability: &ResolvedAbility) -> bool {
 /// pause vector; it is outside the current corpus and the predicate cannot see it
 /// at AST time. A future pause-resume driver would lift this.
 fn is_synchronous_mana_pay_cost(effect: &Effect) -> bool {
-    matches!(
-        effect,
+    synchronous_mana_operand(effect).is_some()
+}
+
+/// Share the driver's unscaled, X-free operand without requiring that a
+/// self-reference already be concrete for the driver.
+pub(super) fn synchronous_mana_operand(effect: &Effect) -> Option<&ManaCost> {
+    match effect {
         Effect::PayCost {
             cost: AbilityCost::Mana { cost },
             scale: None,
             ..
-        } if !crate::game::casting_costs::cost_has_x(cost)
-    )
+        } if !crate::game::casting_costs::cost_has_x(cost) => Some(cost),
+        _ => None,
+    }
 }
 
 /// CR 603.12a: Fire the repeated-optional-payment process and stash the
@@ -26006,6 +26015,39 @@ pub(crate) fn optional_prompt_player(
     }
 
     Some(ability.controller)
+}
+
+#[cfg(test)]
+#[test]
+fn missing_trigger_payer_distinguishes_prompt_fallback_from_payment() {
+    use crate::game::scenario::{GameScenario, P0};
+
+    let runner = GameScenario::new().build();
+    let state = runner.state();
+    let ability = ResolvedAbility::new(
+        Effect::PayCost {
+            cost: AbilityCost::Mana {
+                cost: ManaCost::generic(2),
+            },
+            scale: None,
+            payer: TargetFilter::TriggeringPlayer,
+        },
+        vec![],
+        ObjectId(1),
+        P0,
+    );
+    assert!(state.current_trigger_event.is_none());
+    assert!(ability.optional_player.is_none());
+    // The read-only chooser delegates to the same address lookup as the offer.
+    assert_eq!(optional_rider_chooser(state, &ability), Some(P0));
+    assert_eq!(
+        crate::game::targeting::resolve_effect_player_ref(
+            state,
+            &ability,
+            &TargetFilter::TriggeringPlayer
+        ),
+        None
+    );
 }
 
 fn ability_with_event_context_targets(

@@ -124,6 +124,7 @@ class LandingDust implements SceneEffect {
     colors: readonly ManaColor[] | null,
     private readonly pace: number,
     pixelRatio: number,
+    specks: number,
   ) {
     const positions: number[] = [];
     const velocities: number[] = [];
@@ -133,7 +134,7 @@ class LandingDust implements SceneEffect {
     const turn = new Quaternion().setFromAxisAngle(Z_AXIS, -MathUtils.degToRad(pose.angleDeg));
     const v = new Vector3();
     const perimeter = 2 * (w + h);
-    for (let i = 0; i < DUST_PARTICLES; i++) {
+    for (let i = 0; i < specks; i++) {
       // Sample the card outline; push outward along its normal with some spread.
       let s = Math.random() * perimeter;
       let lx: number, ly: number, nx: number, ny: number;
@@ -185,6 +186,7 @@ export function createLandingDust(
   colors: readonly ManaColor[] | null,
   pace: number,
   pixelRatio: number,
+  specks = DUST_PARTICLES,
 ): SceneEffect {
-  return new LandingDust(host, pose, colors, pace, pixelRatio);
+  return new LandingDust(host, pose, colors, pace, pixelRatio, specks);
 }

@@ -6,7 +6,8 @@
     "mulliganBottom": "A carta na posição 1 fica no topo desta pilha. A última carta fica no fundo do seu grimório."
   },
   "animation": {
-    "hiddenCard": "Card oculto"
+    "hiddenCard": "Card oculto",
+    "regenerated": "Regenerada"
   },
   "priorZoneChoices": {
     "heading": "Escolhas anteriores",
@@ -2731,6 +2732,12 @@
     "keep": "Não descartar um terreno"
   },
   "choicePrompt": {
+    "payQuestion": "Pagar {{cost}}?",
+    "payPlayerQuestion": "Fazer {{player}} pagar {{cost}}?",
+    "pay": "Pagar {{cost}}",
+    "dontPay": "Não pagar",
+    "payPlayer": "Fazer {{player}} pagar {{cost}}",
+    "declinePlayer": "Fazer {{player}} recusar",
     "step": {
       "lookAtTop_one": "Olhar {{count}} card",
       "lookAtTop_few": "Olhar {{count}} cards",
