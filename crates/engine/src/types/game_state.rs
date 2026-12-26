@@ -2499,7 +2499,16 @@ fn is_battlefield_zone(zone: &Zone) -> bool {
 #[serde(tag = "type", content = "data")]
 pub enum ActivationTargetFact {
     Player(PlayerId),
-    Object { id: ObjectId, lki: Box<LKISnapshot> },
+    Object {
+        id: ObjectId,
+        lki: Box<LKISnapshot>,
+        /// CR 109.2: the zone the target was in when the ability was activated.
+        #[serde(
+            default = "battlefield_zone",
+            skip_serializing_if = "is_battlefield_zone"
+        )]
+        zone: Zone,
+    },
 }
 
 /// Snapshot of a spell's characteristics at cast time for per-turn history queries.
