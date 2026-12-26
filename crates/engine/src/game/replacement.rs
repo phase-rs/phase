@@ -1521,6 +1521,11 @@ pub(crate) fn abandon_departed_substitute_continuation(
 /// The substitute is found by a surviving player's draw still in flight beneath it, or,
 /// once that draw has finished, by the leaver's own replacement continuation.
 ///
+/// A token copy's as-enters choice (CR 614.12a) is no such substitute, though its
+/// continuation is the token controller's: Saw in Half asks the creature's controller
+/// inside its caster's resolution. That token and its copy batch go as a whole
+/// (`stack::abandon_active_resolution_carrier`).
+///
 /// Read it before the departure takes the leavers' objects off the stack: an ability a
 /// leaver controls ceases to exist, with everything it still owed. A staged payment
 /// re-materializes its own draws (`payment_transaction::settle_after_outside_action`).
@@ -1546,7 +1551,11 @@ pub(crate) fn departed_choice_sits_in_surviving_work(
         {
             false
         }
-        Some(_) => surviving_draw || state.active_replacement_tail_belongs_to(leaving),
+        Some(_) => {
+            surviving_draw
+                || (state.active_replacement_tail_belongs_to(leaving)
+                    && !state.active_replacement_tail_is_a_copy_token_entry())
+        }
         None => surviving_draw,
     }
 }
@@ -17482,6 +17491,23 @@ pub(super) fn current_self_enter_replacement_choice(
         })
         .find(|ability| matches!(&*ability.effect, Effect::Choose { persist: true, .. }))
         .cloned()
+}
+
+/// CR 614.12a + CR 707.6: [`current_self_enter_replacement_choice`], only when it
+/// is "as this enters, choose a color".
+pub(super) fn current_self_enter_color_choice(
+    state: &GameState,
+    source_id: ObjectId,
+) -> Option<AbilityDefinition> {
+    current_self_enter_replacement_choice(state, source_id).filter(|choice| {
+        matches!(
+            &*choice.effect,
+            Effect::Choose {
+                choice_type: ChoiceType::Color { .. },
+                ..
+            }
+        )
+    })
 }
 
 /// CR 614.1c + CR 607.2d: the linked-path choice, without the counter tail the
