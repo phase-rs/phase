@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GameObject } from "../../../../adapter/types.ts";
 import { NAME_SWAP, TEXT_GONE_AT } from "../../../../animation/growMotion.ts";
 import type { PrintingEntry } from "../../../../services/scryfall.ts";
+import { useConnectivityStore } from "../../../../stores/connectivityStore.ts";
 import { useGameStore } from "../../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../../stores/preferencesStore.ts";
 import { buildGameObject, buildObjectMap } from "../../../../test/factories/gameObjectFactory.ts";
@@ -359,7 +360,7 @@ describe("createGrowTile", () => {
     if (!grow) throw new Error("expected the card to grow into its tile");
     expect(grow.poll()).toBe("wait");
     expect(scryfallMock.getCardPrintings).toHaveBeenCalledTimes(1);
-    expect(scryfallMock.getCardPrintings).toHaveBeenCalledWith(ORACLE);
+    expect(scryfallMock.getCardPrintings.mock.calls[0]?.[0]).toBe(ORACLE);
     expect(grow.poll()).toBe("wait");
     expect(scryfallMock.getCardPrintings).toHaveBeenCalledTimes(1);
     scryfallMock.resident.set(ORACLE, [MODERN_ELVES]);
@@ -712,6 +713,27 @@ describe("createGrowTile", () => {
     expect(overlay()).toBeNull();
   });
 
+  it("holds the landed picture until the seat cover releases after unveil", async () => {
+    const { grow, tile } = await readyGrowTile();
+    const seat = document.createElement("div");
+    tile.before(seat);
+    seat.append(tile);
+    seat.setAttribute("data-seat-held", "");
+    seat.style.opacity = "0";
+    tile.style.visibility = "hidden";
+    expect(grow.paint(growPose({ t: 1, progress: 1 }))).toBe("drawn");
+    grow.finish();
+    tile.style.visibility = "";
+    await settle();
+    flushAnimationFrame();
+    expect(overlay()).not.toBeNull();
+
+    seat.removeAttribute("data-seat-held");
+    seat.style.opacity = "";
+    flushAnimationFrame();
+    expect(overlay()).toBeNull();
+  });
+
   it("dispose removes the overlay", async () => {
     const { grow } = await readyGrowTile();
     expect(overlay()).not.toBeNull();
@@ -768,7 +790,7 @@ describe("createGrowTile", () => {
     "goes stale and removes the picture when the tile turns %s in flight",
     async (change) => {
       const { grow, tile, art } = await readyGrowTile();
-      const t = change === "another printing" ? TEXT_GONE_AT / 2 : 0.5;
+      const t = change === "face down" ? 0.5 : TEXT_GONE_AT / 2;
       expect(grow.paint(growPose({ t, progress: t ** 1.6 }))).toBe("drawn");
       if (change === "face down") {
         const down = card({ face_down: true });
@@ -794,6 +816,65 @@ describe("createGrowTile", () => {
     tile.remove();
     expect(grow.paint(growPose({ t: 1, progress: 1 }))).toBe("stale");
     expect(overlay()).toBeNull();
+  });
+
+  it("keeps the text gone when the same permanent gets a new tile", async () => {
+    const { grow, tile } = await readyGrowTile();
+    expect(grow.paint(growPose({ t: TEXT_GONE_AT, progress: TEXT_GONE_AT ** 1.6 }))).toBe("drawn");
+    const root = overlay();
+    const seat = document.createElement("div");
+    seat.style.opacity = "0.5";
+    document.body.append(seat);
+    tile.remove();
+    const replacement = makeTile({ artSrc: OTHER_ART_CROP_URL }).tile;
+    seat.append(replacement);
+    replacement.style.visibility = "hidden";
+
+    expect(grow.paint(growPose({ t: 1, progress: 1 }))).toBe("drawn");
+    expect(overlay()).toBe(root);
+    expect(root?.style.opacity).toBe("0.5");
+    expect(shownCopyArt()?.src).toBe(ART_CROP_URL);
+    grow.finish();
+    replacement.style.visibility = "";
+    await settle();
+    expect(overlay()).toBeNull();
+    seat.remove();
+  });
+
+  it("keeps the text gone when the same tile changes aspect during a refit", async () => {
+    const { grow, tile } = await readyGrowTile();
+    expect(grow.paint(growPose())).toBe("drawn");
+    tile.style.width = `${TILE_W * 2}px`;
+    expect(grow.paint(growPose({ t: 1, progress: 1, toWidth: TILE_W * 2 }))).toBe("drawn");
+  });
+
+  it("waits for a replacement tile that mounts during handover", async () => {
+    const { grow, tile } = await readyGrowTile();
+    tile.style.visibility = "hidden";
+    expect(grow.paint(growPose({ t: 1, progress: 1 }))).toBe("drawn");
+    grow.finish();
+    tile.remove();
+    const replacement = makeTile().tile;
+    replacement.style.visibility = "hidden";
+    flushAnimationFrame();
+    expect(overlay()).not.toBeNull();
+
+    replacement.style.visibility = "";
+    flushAnimationFrame();
+    expect(overlay()).toBeNull();
+  });
+
+  it("does not start a new grow copy offline even with known printing and loaded art", () => {
+    placeCard();
+    makeTile();
+    const grow = createGrowTile(X, makeFace())!;
+    useConnectivityStore.setState({ forcedOffline: true });
+    try {
+      expect(grow.poll()).toBe("today");
+      expect(overlay()).toBeNull();
+    } finally {
+      useConnectivityStore.setState({ forcedOffline: false });
+    }
   });
 
   it("goes stale when the tile's requested art src changes while its currentSrc still shows the old picture", async () => {

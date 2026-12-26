@@ -291,7 +291,7 @@ export function CastArcAnimation({
           if (now < due) return prepareRest(now);
           const tile = growTileFor(img);
           if (growRef.current !== null && (tile === null || tile.poll() === "wait")) {
-            growWaitUntilMs ??= growWaitEndMs(due, now);
+            growWaitUntilMs ??= growWaitEndMs(board.timing?.leaveAtMs ?? due, now);
             heldForGrow = true;
             if (now < growWaitUntilMs) return prepareRest(now);
           }

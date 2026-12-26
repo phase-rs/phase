@@ -445,7 +445,7 @@ interface LocaleArtResidency {
 }
 
 let localeArtResolved: LocaleArtResidency | null = null;
-const localeArtShardLoads = new Map<string, Promise<ShardRead<LocaleArtShard>>>();
+const localeArtShardLoads = new Map<string, ShardLoad<LocaleArtShard>>();
 /** Shard URLs the server answered with a status a retry will not change, kept for the tab. */
 const localeArtNotServed = new Set<string>();
 
@@ -537,6 +537,7 @@ export async function loadLocaleArt(lang: string, oracleId: string): Promise<voi
   const read = await readShard(localeArtShardLoads, url,
     (value): value is LocaleArtShard => isLocaleArtShard(value, shardKey));
   switch (read.kind) {
+    case "skipped":
     case "failed":
       return;
     case "not-served":
@@ -604,9 +605,9 @@ export function hasAlternatePrintingsSync(oracleId: string): boolean {
  * first, so a read during it gets the catalog's list without a shard fetch;
  * if that load fails, the shard is read.
  */
-export async function getCardPrintings(oracleId: string): Promise<PrintingEntry[]> {
+export async function getCardPrintings(oracleId: string, canStart?: () => boolean): Promise<PrintingEntry[]> {
   if (!printingsDataResolved && printingsDataPromise) await printingsDataPromise;
-  return selectablePrintings(residentOraclePrintings(oracleId) ?? await loadOraclePrintings(oracleId));
+  return selectablePrintings(residentOraclePrintings(oracleId) ?? await loadOraclePrintings(oracleId, canStart));
 }
 
 /** A per-oracle shard family: its URL template (`{prefix}` still to fill with a shard key) and its prefix width. */
@@ -684,7 +685,7 @@ function shardSlots(limit: number): ShardSlots {
 }
 
 const oraclePrintingsResolved = new Map<string, PrintingEntry[]>();
-const printingsShardLoads = new Map<string, Promise<ShardRead<PrintingsShard>>>();
+const printingsShardLoads = new Map<string, ShardLoad<PrintingsShard>>();
 const parsedShardSlots = shardSlots(PARSED_SHARD_LIMIT);
 
 /** A shard: an object (empty allowed) whose every key belongs to `shardKey`. */
@@ -701,8 +702,13 @@ function isPrintingsShard(value: unknown, shardKey: string): value is PrintingsS
  *   (`shardStatusOutcome`).
  * - `failed`: the fetch rejected, the body did not parse or is not a valid
  *   shard, or the status is transient. Whether the shard is served is unknown.
+ * - `skipped`: a speculative caller withdrew permission before the fetch.
  */
-type ShardRead<S> = { kind: "loaded"; shard: S } | { kind: "not-served" } | { kind: "failed" };
+type ShardRead<S> = { kind: "loaded"; shard: S } | { kind: "not-served" } | { kind: "failed" } | { kind: "skipped" };
+interface ShardLoad<S> {
+  pending: Promise<ShardRead<S>>;
+  guard?: { canStart?: () => boolean };
+}
 
 /** The one status classification of a non-ok shard answer, for reads and warm-ups alike. */
 function shardStatusOutcome(status: number): "not-served" | "failed" {
@@ -717,15 +723,23 @@ function shardStatusOutcome(status: number): "not-served" | "failed" {
  * again; whether to remember an outcome is the caller's decision.
  */
 function readShard<S>(
-  loads: Map<string, Promise<ShardRead<S>>>,
+  loads: Map<string, ShardLoad<S>>,
   url: string,
   admit: (value: unknown) => value is S,
+  canStart?: () => boolean,
 ): Promise<ShardRead<S>> {
   const loading = loads.get(url);
-  if (loading) return loading;
+  if (loading) {
+    if (canStart || !loading.guard) return loading.pending;
+    // An ordinary reader still owns a shared request even if Grow goes offline.
+    loading.guard.canStart = undefined;
+    return loading.pending.then((read) => read.kind === "skipped" ? readShard(loads, url, admit) : read);
+  }
+  const guard = canStart ? { canStart } : undefined;
   const pending = (async (): Promise<ShardRead<S>> => {
     await parsedShardSlots.acquire();
     try {
+      if (guard?.canStart?.() === false) return { kind: "skipped" };
       const response = await fetch(url);
       if (!response.ok) return { kind: shardStatusOutcome(response.status) };
       const data: unknown = await response.json();
@@ -734,9 +748,10 @@ function readShard<S>(
       parsedShardSlots.release();
     }
   })().catch((): ShardRead<S> => ({ kind: "failed" }));
-  loads.set(url, pending);
+  const load: ShardLoad<S> = { pending, guard };
+  loads.set(url, load);
   void pending.then(() => {
-    if (loads.get(url) === pending) loads.delete(url);
+    if (loads.get(url) === load) loads.delete(url);
   });
   return pending;
 }
@@ -753,14 +768,15 @@ function readShard<S>(
  * - Yields `[]` and retains nothing when the shard is not served, failed or
  *   invalid, so a later request asks again, as `loadPrintingsData` does.
  */
-export async function loadOraclePrintings(oracleId: string): Promise<PrintingEntry[]> {
+export async function loadOraclePrintings(oracleId: string, canStart?: () => boolean): Promise<PrintingEntry[]> {
   const retained = oraclePrintingsResolved.get(oracleId);
   if (retained) return retained;
   const shardKey = printingsShardKey(oracleId);
   if (shardKey === null) return [];
   const read = await readShard(printingsShardLoads, printingsShardUrl(shardKey),
-    (value): value is PrintingsShard => isPrintingsShard(value, shardKey));
+    (value): value is PrintingsShard => isPrintingsShard(value, shardKey), canStart);
   switch (read.kind) {
+    case "skipped":
     case "not-served":
     case "failed":
       return [];
@@ -1956,6 +1972,12 @@ export interface OwnerArtCatalogReader {
 
 const ownerArtListeners = new Set<() => void | Promise<void>>();
 
+/** Subscribe to changes in resident art and printings catalogs. */
+export function subscribeArtCatalogReadiness(listener: () => void | Promise<void>): () => void {
+  ownerArtListeners.add(listener);
+  return () => ownerArtListeners.delete(listener);
+}
+
 function notifyOwnerArtReadiness(): void {
   if (scryfallDataResolved) {
     ownerMain.snapshot = null;
@@ -2354,10 +2376,7 @@ export function createOwnerArtCatalogReader(canFetchNetwork: () => boolean = () 
     imageUrl(printing, faceIndex, size, language, oracleId) {
       return printingImageUrl(printing, faceIndex, size, ownerOracleLocaleArt(language, oracleId));
     },
-    subscribe(listener) {
-      ownerArtListeners.add(listener);
-      return () => ownerArtListeners.delete(listener);
-    },
+    subscribe: subscribeArtCatalogReadiness,
     release() {
       generation += 1;
       offline = true;

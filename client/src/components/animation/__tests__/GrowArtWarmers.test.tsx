@@ -1,21 +1,37 @@
 import { cleanup, render } from "@testing-library/react";
+import { useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { useCardImage } from "../../../hooks/useCardImage.ts";
+import type { PrintingEntry } from "../../../services/scryfall.ts";
+import { useConnectivityStore } from "../../../stores/connectivityStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { buildGameObject, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState } from "../../../test/factories/gameStateFactory.ts";
 import { GrowArtWarmers } from "../GrowArtWarmers.tsx";
 
+function image(name: string, size: "normal" | "art_crop"): string {
+  return `https://cards.scryfall.io/${size}/front/0/1/${name.toLowerCase().replaceAll(" ", "-")}.jpg`;
+}
+
 vi.mock("../../../hooks/useCardImage.ts", () => ({
-  useCardImage: vi.fn((name: string) => ({ src: `test-art:${name}` })),
+  useCardImage: (name: string) => ({ src: image(name, "art_crop") }),
 }));
+
+const catalog = vi.hoisted(() => ({ fullArt: false }));
 
 vi.mock("../../../services/scryfall.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../services/scryfall.ts")>()),
   residentCardLayoutSync: (id: string) => id === "prototype" ? "prototype" : "normal",
   resolveOracleIdSync: (name: string) => name.toLowerCase(),
+  residentOraclePrintings: (id: string): PrintingEntry[] => [{
+    id, set: "m19", set_name: "Core Set 2019", collector_number: "314", released_at: "2018-07-13",
+    border_color: "black", frame: "2015", frame_effects: [], full_art: catalog.fullArt,
+    faces: [{ normal: image(id, "normal"), art_crop: image(id, "art_crop") }],
+  }],
+  buildLocalSearchCard: ({ name }: { name: string }) => ({
+    image_uris: { normal: image(name, "normal"), art_crop: image(name, "art_crop") },
+  }),
 }));
 
 const motion = vi.hoisted(() => ({ reduced: false }));
@@ -58,7 +74,8 @@ class FakeImage {
 beforeEach(() => {
   images = [];
   vi.stubGlobal("Image", FakeImage);
-  vi.mocked(useCardImage).mockClear();
+  catalog.fullArt = false;
+  useConnectivityStore.setState({ forcedOffline: false, browserOnline: true });
   motion.reduced = false;
   setReducedMotion(false);
   usePreferencesStore.setState({
@@ -72,6 +89,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   useGameStore.getState().reset();
+  useConnectivityStore.setState({ forcedOffline: false, browserOnline: true });
   vi.unstubAllGlobals();
 });
 
@@ -97,8 +115,7 @@ describe("GrowArtWarmers", () => {
 
     render(<GrowArtWarmers />);
 
-    expect(vi.mocked(useCardImage).mock.calls.map(([cardName]) => cardName)).toEqual(expected ? [name] : []);
-    expect(images.map((image) => image.src)).toEqual(expected ? [`test-art:${name}`] : []);
+    expect(images.map(({ src }) => src)).toEqual(expected ? [image(name, "art_crop")] : []);
   });
 
   it("loads art crops for visible non-token cards in the hand and on the stack", () => {
@@ -120,10 +137,30 @@ describe("GrowArtWarmers", () => {
 
     render(<GrowArtWarmers />);
 
-    const calls = vi.mocked(useCardImage).mock.calls;
-    expect(calls.map(([name]) => name)).toEqual(["Hand Creature", "Stack Spell"]);
-    for (const [, options] of calls) expect(options?.size).toBe("art_crop");
-    expect(images.map((image) => image.src)).toEqual(["test-art:Hand Creature", "test-art:Stack Spell"]);
+    expect(images.map(({ src }) => src)).toEqual([image("Hand Creature", "art_crop"), image("Stack Spell", "art_crop")]);
+  });
+
+  it("skips art for a printing whose resident frame makes it ineligible", () => {
+    catalog.fullArt = true;
+    const hand = visibleObject(10, "Hand Creature", "Hand");
+    useGameStore.setState({ gameState: buildGameState({ objects: buildObjectMap(hand) }) });
+
+    render(<GrowArtWarmers />);
+
+    expect(images).toHaveLength(0);
+  });
+
+  it("starts no image if Work Offline turns on before the art effect", () => {
+    const hand = visibleObject(10, "Hand Creature", "Hand");
+    useGameStore.setState({ gameState: buildGameState({ objects: buildObjectMap(hand) }) });
+    function GoOffline() {
+      useEffect(() => { useConnectivityStore.setState({ forcedOffline: true }); }, []);
+      return null;
+    }
+
+    render(<><GoOffline /><GrowArtWarmers /></>);
+
+    expect(images).toHaveLength(0);
   });
 
   it("loads nothing when the battlefield shows full cards", () => {
@@ -134,7 +171,6 @@ describe("GrowArtWarmers", () => {
 
     render(<GrowArtWarmers />);
 
-    expect(vi.mocked(useCardImage)).not.toHaveBeenCalled();
     expect(images).toHaveLength(0);
   });
 
@@ -150,7 +186,6 @@ describe("GrowArtWarmers", () => {
 
       render(<GrowArtWarmers />);
 
-      expect(vi.mocked(useCardImage)).not.toHaveBeenCalled();
       expect(images).toHaveLength(0);
     },
   );
@@ -162,6 +197,6 @@ describe("GrowArtWarmers", () => {
 
     render(<GrowArtWarmers />);
 
-    expect(images.map((image) => image.src)).toEqual(["test-art:Hand Creature"]);
+    expect(images.map(({ src }) => src)).toEqual([image("Hand Creature", "art_crop")]);
   });
 });

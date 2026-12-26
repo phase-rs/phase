@@ -484,7 +484,7 @@ describe("warmGrowPrintings", () => {
     const object = card();
     useGameStore.setState({ gameState: buildGameState({ objects: buildObjectMap(object) }) });
     await expect(warmGrowPrintings(X)).resolves.toBeUndefined();
-    expect(scryfallMock.getCardPrintings).toHaveBeenCalledWith(LLANOWAR_ORACLE);
+    expect(scryfallMock.getCardPrintings.mock.calls[0]?.[0]).toBe(LLANOWAR_ORACLE);
     scryfallMock.getCardPrintings.mockRejectedValueOnce(new Error("shard unavailable"));
     await expect(warmGrowPrintings(X)).resolves.toBeUndefined();
   });

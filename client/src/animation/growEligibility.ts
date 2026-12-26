@@ -31,6 +31,7 @@ const NON_GROW_SUBTYPES: Readonly<Record<string, true>> = {
   Spacecraft: true,
   Planet: true,
 };
+const canStartGrowRead = () => !getEffectiveOffline();
 
 export function canPrepareGrow(
   objectId: ObjectId, mode: BoardFlightMode | undefined, timing?: BoardFlightTiming, imageUrl?: string | null,
@@ -132,7 +133,7 @@ export function growVerdict(
 
 /** Returns null when skipped, otherwise a promise that settles after the read. */
 export function warmGrowPrintings(objectId: ObjectId): Promise<void> | null {
-  if (getEffectiveOffline()) return null;
+  if (!canStartGrowRead()) return null;
   const oracleId = growCandidateOracleId(useGameStore.getState().gameState?.objects[objectId]);
-  return oracleId ? getCardPrintings(oracleId).then(() => undefined, () => undefined) : null;
+  return oracleId ? getCardPrintings(oracleId, canStartGrowRead).then(() => undefined, () => undefined) : null;
 }

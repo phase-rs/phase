@@ -597,7 +597,7 @@ it("counts the hold from the first frame that looks, not from a missed leave tim
   expect(fake.dispose).not.toHaveBeenCalled();
 });
 
-it("holds only GROW_LATE_LOOK_MS more after a late first look", () => {
+it("holds only fifty milliseconds more when the first look misses its deadline", () => {
   const fake = makeGrowTile("wait");
   growMock.create.mockReturnValue(fake.tile);
   const { advance } = frames();

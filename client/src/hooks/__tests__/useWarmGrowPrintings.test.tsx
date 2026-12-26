@@ -91,7 +91,7 @@ describe("useWarmGrowPrintings", () => {
 
     renderHook(() => useWarmGrowPrintings());
 
-    expect(readPrintings.mock.calls).toEqual(expected ? [[name.toLowerCase()]] : []);
+    expect(readPrintings.mock.calls.map(([oracleId]) => oracleId)).toEqual(expected ? [name.toLowerCase()] : []);
   });
 
   it("skips a shard read in Work Offline and warms the same card after reconnecting", async () => {
@@ -162,6 +162,46 @@ describe("useWarmGrowPrintings", () => {
     renderHook(() => useWarmGrowPrintings());
 
     expect(warm.mock.calls.map(([id]) => id)).toEqual([1, 2]);
+  });
+
+  it("skips a Grow-only queued shard offline and retries the same card online", async () => {
+    const actual = await vi.importActual<typeof import("../../services/scryfall.ts")>("../../services/scryfall.ts");
+    readPrintings.mockImplementation(actual.getCardPrintings);
+    const ids = ["a", "b", "c", "d"].map((prefix) => `${prefix}7100000-0000-4000-8000-000000000001`);
+    const [first, second, growOnly, shared] = ids;
+    const [firstUrl, secondUrl, growUrl, sharedUrl] = ids.map((id) => printingsShardUrl(printingsShardKey(id)!));
+    let release!: () => void;
+    const holdingSlots = new Promise<void>((resolve) => { release = resolve; });
+    const fetchShard = vi.fn(async (url: RequestInfo | URL) => {
+      if (url === firstUrl || url === secondUrl) await holdingSlots;
+      return new Response("{}");
+    });
+    vi.stubGlobal("fetch", fetchShard);
+    const blockers = [actual.getCardPrintings(first), actual.getCardPrintings(second)];
+    await waitFor(() => expect(fetchShard).toHaveBeenCalledTimes(2));
+    const inHand = (id: number, oracleId: string) => buildGameObjectWithCoreTypes(["Creature"], {
+      id, zone: "Hand", display_visible_to_viewer: true,
+      printed_ref: { oracle_id: oracleId, face_name: "Test" },
+    });
+    useGameStore.setState({
+      gameState: buildGameState({ objects: buildObjectMap(inHand(11, growOnly), inHand(12, shared)) }),
+    });
+    renderHook(() => useWarmGrowPrintings());
+    expect(readPrintings).toHaveBeenCalledTimes(2);
+    const ordinary = actual.getCardPrintings(shared);
+    act(() => useConnectivityStore.setState({ forcedOffline: true }));
+    await act(async () => {
+      release();
+      await Promise.all([...blockers, ordinary]);
+    });
+    expect(fetchShard).toHaveBeenCalledWith(sharedUrl);
+    expect(fetchShard).not.toHaveBeenCalledWith(growUrl);
+    expect(residentOraclePrintings(growOnly)).toBeUndefined();
+
+    act(() => useConnectivityStore.setState({ forcedOffline: false }));
+    await waitFor(() => expect(residentOraclePrintings(growOnly)).toEqual([]));
+    expect(fetchShard.mock.calls.filter(([url]) => url === growUrl)).toHaveLength(1);
+    expect(fetchShard.mock.calls.filter(([url]) => url === sharedUrl)).toHaveLength(1);
   });
 
   it("warms nothing when the battlefield shows full cards", () => {

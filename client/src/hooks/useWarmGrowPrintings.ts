@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 
 import { useGrowWarmEnabled, warmGrowPrintings } from "../animation/growEligibility.ts";
+import { subscribeEffectiveOffline } from "../stores/connectivityStore.ts";
 import { useGameStore } from "../stores/gameStore.ts";
 
 /** Loads the printing lists of cards in hand and on the stack, so that one
@@ -11,6 +12,9 @@ export function useWarmGrowPrintings(): void {
   // Asked once a card, so a list that failed to load is not fetched again on
   // every state update.
   const asked = useRef(new Set<string>());
+  useEffect(() => subscribeEffectiveOffline((offline) => {
+    if (offline) asked.current.clear();
+  }), []);
   useEffect(() => {
     if (!enabled || !objects) return;
     for (const obj of Object.values(objects)) {
