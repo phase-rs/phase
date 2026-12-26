@@ -135,6 +135,9 @@ describe("one press passes one window", () => {
     fireEvent.keyDown(document.body, { key: "Tab", code: "Tab" });
     main().focus();
     fireEvent.keyDown(main(), { key: " ", code: "Space" });
+    // Another key meanwhile changes nothing about when this one went down.
+    fireEvent.keyDown(main(), { key: "Shift", code: "ShiftLeft" });
+    fireEvent.keyUp(main(), { key: "Shift", code: "ShiftLeft" });
     later(20);
     commit(board(0, 1));
     later(400);
@@ -145,36 +148,54 @@ describe("one press passes one window", () => {
     expect(passes()).toBe(1);
   });
 
-  it.each([["alone", []], ["with Shift pressed meanwhile", ["Shift"]], ["with Enter pressed meanwhile", ["Enter"]]])("a key that went down on a held End turn does not end the turn when it is let go (%s)", async (_, others) => {
+  /** As a browser does it: Enter clicks when it goes down and Space when it is let go, unless the page refuses that event. */
+  const keyDown = (button: HTMLElement, key: string) => {
+    if (fireEvent.keyDown(button, { key, code: key === " " ? "Space" : key }) && key === "Enter") fireEvent.click(button, { detail: 0 });
+  };
+  const keyUp = (button: HTMLElement, key: string) => {
+    if (fireEvent.keyUp(button, { key, code: key === " " ? "Space" : key }) && key === " ") fireEvent.click(button, { detail: 0 });
+    later(0);
+  };
+  const endTurn = () => document.querySelector<HTMLButtonElement>('button[data-corner-press="endTurn"]')!;
+
+  it.each([["alone", ""], ["with Shift pressed meanwhile", "Shift"], ["with Enter pressed meanwhile", "Enter"]])("a key that went down on a held End turn does not end the turn when it is let go (%s)", async (_, other) => {
     // Reached by Tab, the page's Space belongs to the focused button.
     fireEvent.keyDown(document.body, { key: "Tab", code: "Tab" });
     main().focus();
-    fireEvent.keyDown(main(), { key: " ", code: "Space" });
-    fireEvent.click(main(), { detail: 0 });
+    keyDown(main(), " ");
+    keyUp(main(), " ");
     expect(sent()).toEqual(["PassPriority"]);
-    const endTurn = () => document.querySelector<HTMLButtonElement>('button[data-corner-press="endTurn"]')!;
     endTurn().focus();
     expect(endTurn()).toHaveAttribute("aria-disabled", "true");
     // The key goes down while End turn is held, and is let go once the viewer's next window is there.
-    fireEvent.keyDown(endTurn(), { key: " ", code: "Space" });
-    for (const key of others) {
-      fireEvent.keyDown(endTurn(), { key, code: key });
-      if (key === "Enter") fireEvent.click(endTurn(), { detail: 0 });
-      fireEvent.keyUp(endTurn(), { key, code: key });
-    }
+    keyDown(endTurn(), " ");
+    if (other) { keyDown(endTurn(), other); keyUp(endTurn(), other); }
     later(20);
     commit(board(0, 1));
     await settle();
     later(400);
     expect(off(endTurn())).toBe(false);
-    fireEvent.keyUp(endTurn(), { key: " ", code: "Space" });
-    fireEvent.click(endTurn(), { detail: 0 });
+    keyUp(endTurn(), " ");
     expect(sent()).not.toContain("SetAutoPass");
-    later(0);
     // A fresh press counts, once, and the page's Space does not pass behind it.
-    fireEvent.keyDown(endTurn(), { key: " ", code: "Space" });
-    fireEvent.click(endTurn(), { detail: 0 });
+    keyDown(endTurn(), " ");
+    keyUp(endTurn(), " ");
     expect(sent()).toEqual(["PassPriority", "SetAutoPass"]);
+  });
+
+  it("a key whose release never came takes no later press away", () => {
+    fireEvent.keyDown(document.body, { key: "Tab", code: "Tab" });
+    commit(board(0, 1));
+    later(1000);
+    const all = screen.getByRole("button", { name: "Resolve all" });
+    all.focus();
+    // Its button may be gone by the time Enter is let go, and the panel never hears of it.
+    keyDown(all, "Enter");
+    expect(dispatchResolveAll).toHaveBeenCalledTimes(1);
+    endTurn().focus();
+    keyDown(endTurn(), " ");
+    keyUp(endTurn(), " ");
+    expect(sent()).toEqual(["SetAutoPass"]);
   });
 
   it("a key the page took leaves nothing behind: a click made without a key acts on any button", () => {
