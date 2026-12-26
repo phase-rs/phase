@@ -134,6 +134,38 @@ it.each(["deadline", "ready", "disposed"] as const)("decides four WebGL departur
   }
 });
 
+it("includes a late WebGL member in a waiting group's picture decision", () => {
+  const due = 100;
+  const departure = new GrowDeparture(due);
+  const join = (readiness: PollResult) => {
+    const fake = setupGrow(readiness);
+    growMock.create.mockReturnValueOnce(fake.tile);
+    const board = boardFor("resolve-permanent");
+    const harness = flyGrow({ board: {
+      ...board, timing: { leaveAtMs: due }, growMember: departure.join(board.signal),
+    } });
+    return { fake, harness };
+  };
+  const first = join("grow");
+  const second = join("wait");
+  first.harness.frame(due);
+  second.harness.frame(due);
+  const late = join("wait");
+  second.fake.setPoll("grow");
+
+  const cards = [first, second, late];
+  for (const { fake, harness } of cards) {
+    harness.frame(due + 16);
+    expect(fake.paint).not.toHaveBeenCalled();
+    expect(fake.dispose).not.toHaveBeenCalled();
+  }
+  for (const { fake, harness } of cards) {
+    harness.frame(due + GROW_READY_MAX_MS);
+    expect(fake.dispose).toHaveBeenCalledTimes(1);
+    expect(fake.paint).not.toHaveBeenCalled();
+  }
+});
+
 function boardFor(mode: "resolve-permanent" | "cast"): NonNullable<CardFlightParams["board"]> {
   return { mode, complete: vi.fn<() => void>(), signal: new AbortController().signal };
 }

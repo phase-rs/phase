@@ -12,6 +12,8 @@ import { assetKey, catalogRoot, packId } from "../../../../services/visualPacks/
 import { DAMAGE_CAUSE_IMPACT_MS } from "../../../../animation/types.ts";
 import { resetDrawApproachEstimate } from "../../../../animation/drawApproach.ts";
 import { BOARD_CAST_MS, BOARD_LAND_MS, BOARD_LAND_PRESS_MS, type BoardFlightTiming } from "../../../../animation/boardMotion.ts";
+import { GrowDeparture } from "../../../../animation/growDeparture.ts";
+import { GROW_READY_MAX_MS } from "../../../../animation/growMotion.ts";
 import { cancelPresentationTails, discardPresentationTail, presentationCancelEpoch } from "../../../../animation/presentationTail.ts";
 import { flightVeilCovers, useAnimationStore } from "../../../../stores/animationStore.ts";
 import { useGameStore } from "../../../../stores/gameStore.ts";
@@ -1022,6 +1024,33 @@ describe("CardVfxLayer present contract", () => {
     expect(present(spec(X, CAST))).not.toHaveBeenCalled();
     expect(veiled(X)).toBe(true);
     expect(gl.constructed).toBe(1);
+  });
+
+  it("hands pending WebGL faces to Classic at their group departure", async () => {
+    const { present } = await readyLayer();
+    const due = performance.now();
+    const departure = new GrowDeparture(due);
+    const cards = [X, Y].map((id) => {
+      const picture = face(id, `Pending ${id}`);
+      const { flight } = committedBoard(spec(id, RESOLVE, { startFace: picture, endFace: picture }), "resolve-permanent");
+      const growMember = departure.join(flight.board.signal);
+      const classic = vi.fn();
+      present({ ...flight, pace: 2, board: { ...flight.board, timing: { leaveAtMs: due }, growMember } }, classic);
+      expect(faceLoader(picture.cardName)).not.toBeNull();
+      return { picture, growMember, classic };
+    });
+
+    await advance(GROW_READY_MAX_MS - 1);
+    for (const { classic } of cards) expect(classic).not.toHaveBeenCalled();
+    // The frame that reaches the shared deadline precedes either face timer.
+    await advance(FRAME_MS + 1);
+    for (const { picture, growMember, classic } of cards) {
+      expect(growMember.choice()).toBe("today");
+      expect(classic).toHaveBeenCalledTimes(1);
+      expect(faceLoader(picture.cardName)).toBeNull();
+    }
+    await advance(CARD_FLIGHT_FACE_READY_MAX_MS - GROW_READY_MAX_MS);
+    for (const { classic } of cards) expect(classic).toHaveBeenCalledTimes(1);
   });
 
   it("continues an unfinished board flight in Classic on context loss with the same absolute timing", async () => {

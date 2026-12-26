@@ -270,6 +270,35 @@ it.each(["deadline", "ready", "aborted"] as const)("decides four Classic departu
   }
 });
 
+it("keeps the first picture deadline when a surviving flight hands off to Classic", () => {
+  const { advance } = frames();
+  const due = 100;
+  const firstLook = due + GROW_READY_MAX_MS + 30;
+  const deadline = firstLook + GROW_LATE_LOOK_MS;
+  const departure = new GrowDeparture(due);
+  const signal = new AbortController().signal;
+  const growMember = departure.join(signal);
+  const peer = new AbortController();
+  departure.join(peer.signal).watch(() => "grow");
+  const stopWebGlWatch = growMember.watch(() => "wait");
+  expect(growMember.decide(firstLook)).toBe("wait");
+
+  peer.abort();
+  stopWebGlWatch();
+  const tile = makeGrowTile("wait");
+  growMock.create.mockReturnValue(tile.tile);
+  const board = { ...growBoard({ leaveAtMs: due }), signal, growMember };
+  render(<CastArcAnimation snapshot={SNAPSHOT} mode="resolve-permanent" board={board} onComplete={vi.fn()} />);
+  loadedFace();
+  advance(firstLook + 16);
+  expect(growMock.create).toHaveBeenCalled();
+  advance(deadline - 1);
+  expect(tile.dispose).not.toHaveBeenCalled();
+  advance(deadline);
+  expect(tile.dispose).toHaveBeenCalledTimes(1);
+  expect(tile.paint).not.toHaveBeenCalled();
+});
+
 it("skips a Classic flight's prepared paint if another completion aborts it", () => {
   const { advance } = frames();
   const controller = new AbortController();

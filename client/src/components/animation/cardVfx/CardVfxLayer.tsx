@@ -36,6 +36,7 @@ import { hasUnclippedAnchor } from "../../../utils/visibleRect.ts";
 import { drawFaceWithdrawn } from "../../../animation/cardDrawFlights.ts";
 import { type AnimationImageSnapshot, ResolvedAnimationImage } from "../ResolvedAnimationImage.tsx";
 import { paintedSwing, swingSprite } from "../CardSlamAnimation.tsx";
+import { scheduleFlightFrame } from "../flightFrame.ts";
 import {
   type Aim,
   type CardPose,
@@ -165,7 +166,7 @@ interface PendingStart {
    *  so the departure surface is kept here. */
   source: HTMLElement | null;
   face: AnimationImageSnapshot;
-  stopAbortWatch?: () => void;
+  stopBoardWatch?: () => void;
   classics: (() => void)[];
   /** The board surface the card rests as while it waits to leave the
    *  battlefield: `undefined` while it loads, `null` to rest as the card. */
@@ -538,10 +539,22 @@ class CardVfxController {
     };
     this.pending.set(objectId, waiting);
     if (spec.board) {
-      const { signal } = spec.board;
+      const { signal, growMember } = spec.board;
       const abort = () => { this.takePending(objectId, token)?.rest?.surface.dispose(); };
       signal.addEventListener("abort", abort, { once: true });
-      waiting.stopAbortWatch = () => signal.removeEventListener("abort", abort);
+      let cancelCheck: (() => void) | undefined;
+      if (growMember) {
+        // Even an entirely faceless group needs a departure check. A pending
+        // member reads as "wait" until its renderer takes over.
+        const check = (now: number): (() => void) => growMember.decide(now, "pending-face") === "today"
+          ? () => this.fallBack(objectId, token)
+          : () => { cancelCheck = scheduleFlightFrame(check); };
+        cancelCheck = scheduleFlightFrame(check);
+      }
+      waiting.stopBoardWatch = () => {
+        signal.removeEventListener("abort", abort);
+        cancelCheck?.();
+      };
     }
     if (!tile) return;
     const settle = (rest: BoardSurface | null) => {
@@ -992,7 +1005,7 @@ class CardVfxController {
     if (pending?.token !== token) return null;
     pending.untrackOffer?.();
     this.takeFace(token);
-    pending.stopAbortWatch?.();
+    pending.stopBoardWatch?.();
     this.pending.delete(objectId);
     return pending;
   }
