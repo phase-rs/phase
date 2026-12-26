@@ -139,6 +139,16 @@ fn authority_matrix() -> Value {
             "derivability": "DisplayOnly record of who left the game and how each game of the match ended, for the end screen. No rule reads it. Elimination and the end of the game write it, the next game of a match keeps the finished games, and the viewer projection clears it on its clone.",
             "rebuild_entry": "crate::game::game_record::record_departure"
         }));
+    // The compressed P0 snapshot also predates the count of the damage each card dealt.
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "damage_tally",
+            "classification": "derived",
+            "derivability": "DisplayOnly count of the damage each card dealt to opponents, for the end screen. No rule reads it. The DamageDealt ledger applier adds each hit, a loop the engine rules won marks it incomplete, and the viewer projection clears it on its clone.",
+            "rebuild_entry": "crate::game::game_record::count_damage"
+        }));
     matrix["fields"]
         .as_array_mut()
         .expect("CR733 authority matrix must contain a fields array")
