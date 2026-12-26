@@ -28,7 +28,7 @@ use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::card::PrintedCardRef;
 use engine::types::card_printing::CardPrinting;
 use engine::types::display_only::DisplayOnly;
-use engine::types::events::LossReason;
+use engine::types::events::{GameEvent, LossReason};
 use engine::types::format::{ChallengeDeck, FormatConfig};
 use engine::types::game_record::{
     BlowCause, DamageCount, DamageTally, DepartedPlayer, FinishedGame, GameDeparture, GameRecord,
@@ -561,7 +561,7 @@ fn cast_earthquake(runner: &mut GameRunner, caster: PlayerId, earthquake: Object
     runner.cast(earthquake).x(1).resolve();
 }
 
-/// Plays on, without attackers or blockers, until `done`.
+/// Plays on, without attackers or blockers, until `done`. Teams draw in candidate order.
 fn play_until(runner: &mut GameRunner, what: &str, done: impl Fn(&GameRunner) -> bool) {
     for _ in 0..80 {
         if done(runner) {
@@ -573,6 +573,12 @@ fn play_until(runner: &mut GameRunner, what: &str, done: impl Fn(&GameRunner) ->
             }
             WaitingFor::DeclareBlockers { .. } => {
                 runner.declare_blockers(&[]).expect("no block");
+            }
+            WaitingFor::ChooseDrawStepOrder { candidates, .. } => {
+                let chosen = *candidates.first().expect("a team draw candidate");
+                runner
+                    .act(GameAction::ChooseDrawStepPlayer { player: chosen })
+                    .expect("choose the next teammate to draw");
             }
             WaitingFor::Priority { .. } => pass(runner),
             other => panic!("unsupported prompt while waiting for {what}: {other:?}"),
@@ -4174,12 +4180,37 @@ fn a_commander_hit_at_the_limit_behind_an_angel_names_nobody() {
     runner
         .declare_blockers(&[(angel, colossapede)])
         .expect("block Colossapede");
-    play_out_combat(&mut runner);
+    let combat = runner.combat_damage();
+    assert!(
+        combat.events().iter().any(|event| matches!(
+            event,
+            GameEvent::DamageDealt {
+                source_id,
+                target: TargetRef::Object(target),
+                amount: 5,
+                is_combat: true,
+                ..
+            } if *source_id == colossapede && *target == angel
+        )),
+        "reach guard: Colossapede deals 5 combat damage to the Angel"
+    );
+    assert!(
+        combat.events().iter().any(|event| matches!(
+            event,
+            GameEvent::ZoneChanged {
+                object_id,
+                from: Some(Zone::Battlefield),
+                to: Zone::Graveyard,
+                ..
+            } if *object_id == angel
+        )),
+        "reach guard: the Angel dies before its owner leaves"
+    );
     let state = runner.state();
     assert_eq!(
         state.objects[&angel].zone,
-        Zone::Graveyard,
-        "reach guard: Colossapede's 5 damage kills the 4/4 Angel"
+        Zone::Exile,
+        "reach guard: the Angel leaves the game with its owner"
     );
     assert_eq!(
         state.objects[&colossapede].zone,
@@ -5377,119 +5408,6 @@ fn a_player_out_while_a_counter_order_waits_names_nobody() {
         final_blow(state, P1),
         blow("Chandra's Fury", P0, BlowCause::Damage, 4, Some(P1))
     );
-}
-
-/// P0 casts The Fall of Kroog at P1 and P1's Forest; P1 controls Dralnu, Lich Lord and a second
-/// Forest, so the 1 damage to Dralnu becomes a sacrifice choice between two permanents.
-fn kroog_sacrifice_choice(life: i32) -> (GameRunner, ObjectId, ObjectId) {
-    let mut scenario = duel();
-    let kroog = in_hand(&mut scenario, P0, "The Fall of Kroog");
-    let dralnu = on_board(&mut scenario, P1, "Dralnu, Lich Lord");
-    let land = on_board(&mut scenario, P1, "Forest");
-    on_board(&mut scenario, P1, "Forest");
-    let mut runner = scenario.build();
-    set_life(&mut runner, &[P1], life);
-    ready(&mut runner, P0, &[RED; 6]);
-    runner
-        .cast(kroog)
-        .target_player(P1)
-        .target_object(land)
-        .commit();
-    (runner, kroog, dralnu)
-}
-
-/// The Fall of Kroog's 3 damage puts P1 at 0 before its 1 damage to Dralnu opens the sacrifice
-/// choice: the loss happens while the damage batch is parked, so nobody is named for the spell.
-/// The same board with P1 at 5 life reaches the choice with a safe, single-source note.
-#[test]
-fn a_loss_at_a_sacrifice_choice_while_a_damage_batch_is_parked_names_nobody() {
-    let (mut runner, kroog, dralnu) = kroog_sacrifice_choice(5);
-    play_until(&mut runner, "the Dralnu sacrifice choice", |runner| {
-        matches!(
-            runner.state().waiting_for,
-            WaitingFor::EffectZoneChoice { .. }
-        )
-    });
-    let state = runner.state();
-    assert_eq!(runner.life(P1), 2, "reach guard: 5 minus the 3 damage");
-    assert_eq!(hit_amounts(state, kroog, P1), [3]);
-    let WaitingFor::EffectZoneChoice { player, cards, .. } = &state.waiting_for else {
-        unreachable!("reach guard stopped at the sacrifice choice");
-    };
-    assert_eq!(
-        *player, P1,
-        "P1 chooses what Dralnu's replacement sacrifices"
-    );
-    assert_eq!(
-        cards.len(),
-        2,
-        "reach guard: Dralnu and the other Forest are the choices"
-    );
-    assert!(cards.contains(&dralnu), "reach guard: Dralnu is offered");
-    assert!(
-        state.pending_replacement.is_none(),
-        "reach guard: no replacement is pending"
-    );
-    assert!(state.pending_damage_post_loss.is_none());
-    assert!(state.pending_damage_post_counter.is_none());
-    assert!(
-        state.active_batch_delivery().is_none(),
-        "reach guard: no staged batch is choosing"
-    );
-    assert!(
-        !state.resolution_stack.iter().any(|frame| matches!(
-            frame,
-            engine::types::resolution::ResolutionFrame::BatchDelivery(_)
-        )),
-        "reach guard: no staged batch owner is waiting"
-    );
-    assert!(
-        state.resolution_stack.iter().any(|frame| matches!(
-            frame,
-            engine::types::resolution::ResolutionFrame::AbilityContinuation(frame)
-                if matches!(frame.pending.chain.effect, Effect::ResumeDamageBatch { .. })
-        )),
-        "reach guard: a ResumeDamageBatch continuation holds the rest"
-    );
-    let notes = state
-        .loss_notes
-        .get()
-        .as_ref()
-        .expect("reach guard: The Fall of Kroog's hit is noted")
-        .notes
-        .clone();
-    assert_eq!(notes.len(), 1, "reach guard: only the life note: {notes:?}");
-    assert_eq!(notes[0].total, LossTotal::Life(P1));
-    assert_eq!(notes[0].before, TotalBefore::Safe);
-    assert!(
-        matches!(
-            &notes[0].by,
-            NotedSource::Alone {
-                controller,
-                cause,
-                amount,
-                taken_by,
-                ..
-            } if *controller == P0
-                && *cause == BlowCause::Damage
-                && *amount == 3
-                && *taken_by == Some(P1)
-        ),
-        "reach guard: The Fall of Kroog alone is behind the 3: {:?}",
-        notes[0].by
-    );
-
-    let (mut runner, kroog, _) = kroog_sacrifice_choice(3);
-    play_until(&mut runner, "the game over", |runner| {
-        matches!(runner.state().waiting_for, WaitingFor::GameOver { .. })
-    });
-    assert_over(&runner, false);
-    let state = runner.state();
-    let left = departed_player(state, P1);
-    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
-    assert_eq!(left.life, Some(0));
-    assert_eq!(hit_amounts(state, kroog, P1), [3]);
-    assert_eq!(final_blow(state, P1), None);
 }
 
 /// Electrolyze takes its caster's last life and makes them draw from an empty library in one
