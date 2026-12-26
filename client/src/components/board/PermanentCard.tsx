@@ -18,6 +18,7 @@ import {
 } from "../../game/unTouch.ts";
 import { ArtCropCard, artCropNameFontSize } from "../card/ArtCropCard.tsx";
 import { CardImage } from "../card/CardImage.tsx";
+import { tileFaceOf } from "../card/useTileFace.ts";
 import { FULL_CARD_PT_INSET, PTBox } from "./PTBox.tsx";
 import { ART_CROP_PT_INSET } from "../card/artCropGeometry.ts";
 import { useCardHover } from "../../hooks/useCardHover.ts";
@@ -1324,7 +1325,9 @@ export const PermanentCard = memo(function PermanentCard({
       }).filter((token) => token !== null).join(" ") || undefined}
       data-card-hover
       // Reduced motion has no layout projection, so a newly arrived permanent paints at full size.
-      layoutId={reduceMotion ? undefined : `permanent-${objectId}`}
+      // A melded permanent is another card than the one whose id it keeps: its tile stands in its place at once,
+      // open to clicks there, rather than glide over from that card's.
+      layoutId={reduceMotion ? undefined : `permanent-${objectId}${obj.merge_kind === "Meld" ? "-meld" : ""}`}
       // The class keeps the veil: a shared-layout projection resets an inline
       // visibility, and a landing veils the card just after it mounts.
       className={`permanent-card-face relative inline-flex w-fit cursor-pointer overflow-visible rounded-lg self-end select-none${useArtCrop ? " permanent-card-art-crop" : ""}${countBadge ? " permanent-card-counted" : ""}${isVeiledByAnimation || flightHidden ? " invisible" : ""}`}
@@ -1374,6 +1377,7 @@ export const PermanentCard = memo(function PermanentCard({
       {isManaPaymentPreviewSource && (
         <div
           aria-hidden
+          data-live-mark=""
           className="pointer-events-none absolute inset-0 z-[70] rounded-lg outline outline-2 outline-orange-400 shadow-[0_0_12px_3px_rgba(251,146,60,0.55)]"
         />
       )}
@@ -1429,6 +1433,7 @@ export const PermanentCard = memo(function PermanentCard({
       {hiddenAttachmentCount > 0 && (
         <button
           type="button"
+          data-live-mark=""
           {...{ [ATTACHMENT_CONTROL_ATTRIBUTE]: "true" }}
           className="game-deco-chrome absolute -right-3 top-6 z-30 flex h-6 min-w-6 items-center justify-center rounded-full bg-amber-300 px-1.5 text-[11px] font-black leading-none text-amber-950 ring-2 ring-amber-950/80 shadow transition-transform hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
           title={t("permanent.hiddenAttachmentsAria", { count: hiddenAttachmentCount })}
@@ -1451,6 +1456,7 @@ export const PermanentCard = memo(function PermanentCard({
       ))}
       {hiddenExileCount > 0 && (
         <div
+          data-live-mark=""
           className="game-deco-chrome pointer-events-none absolute left-8 z-30 flex h-6 min-w-6 items-center justify-center rounded-full bg-purple-300 px-1.5 text-[11px] font-black leading-none text-purple-950 ring-2 ring-purple-950/80 shadow"
           // The badge's own zoom (game-deco-chrome) scales this offset with it.
           style={{ bottom: `-${(visibleExileLinks.length + 1) * EXILE_GHOST_OFFSET_PX}px` }}
@@ -1464,7 +1470,7 @@ export const PermanentCard = memo(function PermanentCard({
       {/* Main card — art crop or full card based on preference */}
       {useArtCrop ? (
         <div className="relative z-10 rounded-lg">
-          <ArtCropCard objectId={objectId} foilHidden={isVeiledByAnimation || flightHidden} />
+          <ArtCropCard objectId={objectId} foilHidden={isVeiledByAnimation || flightHidden} keepsFace />
           {/* CR 702.26: phased-out tint overlay — sky-blue mix-blend-screen
               matches the player-area treatment (PlayerArea.tsx 4d6cfb506). */}
           {isPhasedOut && (
@@ -1478,7 +1484,7 @@ export const PermanentCard = memo(function PermanentCard({
       ) : (
         <>
           <div className="relative z-10 rounded-lg overflow-hidden">
-            <CardImage battlefieldTile cardName={imgName} faceIndex={imgFace} oracleId={imgOracleId} faceName={imgFaceName} ownerPrinting={ownerPrinting} foilObjectId={objectId} foilHidden={isVeiledByAnimation || flightHidden} size="small" labelsName unimplementedMechanics={obj.unimplemented_mechanics} colors={displayColors} isToken={obj.display_source === "Token"} tokenFilters={obj.display_source === "Token" ? tokenFiltersForObject(obj) : undefined} tokenImageRef={obj.token_image_ref} oracleText={obj.display_source === "Token" ? obj.token_rules_text : undefined} sleeve={sleeve} faceDown={renderCardBack} faceDownCause={obj.face_down ? obj.face_down_cause : undefined} />
+            <CardImage battlefieldTile tileFace={tileFaceOf(obj)} cardName={imgName} faceIndex={imgFace} oracleId={imgOracleId} faceName={imgFaceName} ownerPrinting={ownerPrinting} foilObjectId={objectId} foilHidden={isVeiledByAnimation || flightHidden} size="small" labelsName unimplementedMechanics={obj.unimplemented_mechanics} colors={displayColors} isToken={obj.display_source === "Token"} tokenFilters={obj.display_source === "Token" ? tokenFiltersForObject(obj) : undefined} tokenImageRef={obj.token_image_ref} oracleText={obj.display_source === "Token" ? obj.token_rules_text : undefined} sleeve={sleeve} faceDown={renderCardBack} faceDownCause={obj.face_down ? obj.face_down_cause : undefined} />
             {/* CR 702.26: phased-out tint overlay — sky-blue mix-blend-screen
                 matches the player-area treatment (PlayerArea.tsx 4d6cfb506). */}
             {isPhasedOut && (
@@ -1524,6 +1530,7 @@ export const PermanentCard = memo(function PermanentCard({
               at a glance. */}
           {isUnderAttack && (
             <div
+              data-live-mark=""
               className={`absolute left-1 top-1 z-20 flex items-center gap-0.5 rounded bg-red-700/85 px-1 py-0.5 text-[10px] font-bold text-white shadow${countedCorner ? " tabular-nums" : ""}`}
               style={{
                 zoom: "var(--screen-scale)",
@@ -1629,6 +1636,7 @@ export const PermanentCard = memo(function PermanentCard({
         <div
           aria-hidden
           data-pile-ring=""
+          data-live-mark=""
           className={`pointer-events-none absolute inset-[-3px] z-30 rounded-xl ${pileRingClass}`}
         />
       )}
@@ -1637,12 +1645,14 @@ export const PermanentCard = memo(function PermanentCard({
         <div
           aria-hidden
           data-card-affordance-highlight="true"
+          data-live-mark=""
           className={`pointer-events-none absolute inset-0 z-30 ${highlightRadiusClass} ${glowClass}`}
         />
       )}
 
       {waitingFor?.type === "RemoveCountersChoice" && (isRemovalRowHighlighted || (renderCardBack && isRemovalCandidate)) && (
         <div
+          data-live-mark=""
           data-removal-highlight={isRemovalRowHighlighted ? "" : undefined}
           className={`pointer-events-none absolute inset-0 z-40 ${highlightRadiusClass} ${isRemovalRowHighlighted ? "border-2 border-white" : ""}`}
         >
@@ -1659,6 +1669,7 @@ export const PermanentCard = memo(function PermanentCard({
         // but-unselected cards get the same opaque label, so the current
         // selection is unambiguous and the badge reads as a toggle.
         <div
+          data-live-mark=""
           style={{ zoom: "var(--screen-scale)" }}
           className={`pointer-events-none absolute ${isUnderAttack ? "right-1 top-7" : "right-1 top-1"} z-40 rounded ${boardChoiceBadgeClass(boardChoice.intent)} px-1.5 py-0.5 text-[9px] font-black uppercase leading-none tracking-normal shadow-[0_1px_4px_rgba(0,0,0,0.75)] ${isSelectedForBoardChoice ? "ring-1 ring-white/90" : "ring-1 ring-black/70"}`}
         >
@@ -1692,6 +1703,7 @@ export const PermanentCard = memo(function PermanentCard({
       {isDebugHighlighted && (
         <div
           aria-hidden
+          data-live-mark=""
           className="pointer-events-none absolute inset-[-4px] z-40 rounded-xl ring-4 ring-fuchsia-400 shadow-[0_0_22px_6px_rgba(232,121,249,0.7),inset_0_0_18px_4px_rgba(232,121,249,0.45)] animate-pulse"
         />
       )}
@@ -1732,6 +1744,7 @@ export const PermanentCard = memo(function PermanentCard({
       {attachmentFanCardCount > 0 && attachmentsExpanded && (
         <button
           type="button"
+          data-live-mark=""
           {...{ [ATTACHMENT_CONTROL_ATTRIBUTE]: "true" }}
           className="absolute z-40 flex items-center justify-center rounded-full bg-black/90 leading-none text-amber-200 ring-2 ring-amber-200/80 shadow-[0_2px_8px_rgba(0,0,0,0.65)] transition-transform hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
           style={{

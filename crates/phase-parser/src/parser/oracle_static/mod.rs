@@ -181,6 +181,7 @@ pub(crate) use grammar::is_all_creature_types_phrase;
 pub(crate) use grammar::map_keyword;
 pub(crate) use grammar::parse_pt_mod;
 pub(crate) use grammar::promote_nested_ability_quotes;
+pub(crate) use grammar::source_cant_be_blocked_by_population;
 pub(crate) use grammar::typed_filter_for_subtype;
 pub use keyword_grant::{classify_quoted_inner, parse_quoted_ability_modifications};
 pub(crate) use keyword_grant::{
