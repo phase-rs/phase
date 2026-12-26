@@ -1145,7 +1145,9 @@ pub enum ServerMessage {
         /// Monotonic server-authored snapshot revision. Every viewer of this
         /// authoritative state receives the same revision.
         state_revision: u64,
-        state: GameState,
+        /// Boxed: inline, `GameState` makes every `ServerMessage` value about 20 KB,
+        /// which overflows thread stacks in unoptimized builds. Wire format unchanged.
+        state: Box<GameState>,
         your_player: PlayerId,
         opponent_name: Option<String>,
         #[serde(default)]
@@ -1215,7 +1217,8 @@ pub enum ServerMessage {
         /// Monotonic server-authored snapshot revision. Reused for read-only
         /// snapshots and advanced only by authoritative state transitions.
         state_revision: u64,
-        state: GameState,
+        /// Boxed for the same stack-size reason as `GameStarted::state`.
+        state: Box<GameState>,
         events: Vec<GameEvent>,
         #[serde(default)]
         legal_actions: Vec<GameAction>,
@@ -2441,7 +2444,7 @@ mod tests {
             engine::game::interaction::derive_viewer_interaction(&state, &state, PlayerId(0));
         let msg = ServerMessage::GameStarted {
             state_revision: 0,
-            state: state.clone(),
+            state: Box::new(state.clone()),
             your_player: PlayerId(0),
             opponent_name: Some("Opponent".to_string()),
             player_names: vec!["Me".to_string(), "Opponent".to_string()],
@@ -2499,7 +2502,7 @@ mod tests {
         let state = GameState::new_two_player(42);
         let msg = ServerMessage::GameStarted {
             state_revision: 0,
-            state: state.clone(),
+            state: Box::new(state.clone()),
             your_player: PlayerId(1),
             opponent_name: None,
             player_names: vec![],
@@ -5294,7 +5297,7 @@ mod tests {
         let build = |rewind_targets: Vec<RewindOption>| ServerMessage::StateUpdate {
             full_key: None,
             state_revision: 4,
-            state: state.clone(),
+            state: Box::new(state.clone()),
             events: vec![],
             legal_actions: vec![],
             auto_pass_recommended: false,
@@ -5585,5 +5588,15 @@ mod tests {
             serde_json::to_value(hello).unwrap()["data"]["command_correlation"],
             "CommandIdV1"
         );
+    }
+
+    /// `ServerMessage` is moved by value through the phase-server handlers, and
+    /// unoptimized builds give each temporary its own stack slot. An inline
+    /// `GameState` (about 17 KB) overflowed thread stacks, so keep large
+    /// payloads boxed.
+    #[test]
+    fn server_message_stays_small_on_the_stack() {
+        let size = std::mem::size_of::<ServerMessage>();
+        assert!(size <= 4096, "ServerMessage is {size} bytes");
     }
 }
