@@ -656,6 +656,20 @@ fn circuits_act_ignores_an_ignored_roll() {
     assert_eq!(clown_robots(&runner), 2);
 }
 
+/// `circuits_board` with `modifier` installed directly on Circuits Act's roll.
+fn modified_circuits_board(seed: u64, modifier: DieRollModifier) -> (GameRunner, ObjectId) {
+    let (mut runner, spell) = circuits_board(seed, |_| {});
+    let object = runner.state_mut().objects.get_mut(&spell).unwrap();
+    for abilities in [&mut object.abilities, &mut object.base_abilities] {
+        let roll = &mut std::sync::Arc::make_mut(abilities)[0];
+        let Effect::RollDie { modifier: slot, .. } = &mut *roll.effect else {
+            panic!("Circuits Act starts with the roll: {:?}", roll.effect);
+        };
+        *slot = Some(modifier.clone());
+    }
+    (runner, spell)
+}
+
 /// C4. CR 706.2 (Circuits Act rulings: "Results can be numbers not ordinarily
 /// possible on a six-sided die"; anything that references the "result" looks at
 /// the result after modifications): two 7s and one lower result are two
@@ -665,18 +679,8 @@ fn circuits_act_ignores_an_ignored_roll() {
 #[test]
 fn circuits_act_counts_results_above_six() {
     let with_plus_two = |seed: u64| {
-        let (mut runner, spell) = circuits_board(seed, |_| {});
-        let object = runner.state_mut().objects.get_mut(&spell).unwrap();
-        for abilities in [&mut object.abilities, &mut object.base_abilities] {
-            let roll = &mut std::sync::Arc::make_mut(abilities)[0];
-            let Effect::RollDie { modifier, .. } = &mut *roll.effect else {
-                panic!("Circuits Act starts with the roll: {:?}", roll.effect);
-            };
-            *modifier = Some(DieRollModifier::Add {
-                value: QuantityExpr::Fixed { value: 2 },
-            });
-        }
-        (runner, spell)
+        let value = QuantityExpr::Fixed { value: 2 };
+        modified_circuits_board(seed, DieRollModifier::Add { value })
     };
     let wanted = |r: &[u8]| matches!(r, [3..=6, 7, 7]);
     let seed = find_seed("two 7s and a lower result", |seed| {
@@ -687,4 +691,37 @@ fn circuits_act_counts_results_above_six() {
     let results = sorted(die_results(&resolve_circuits(&mut runner, spell)));
     assert!(wanted(&results), "{results:?}");
     assert_eq!(clown_robots(&runner), 2, "{results:?}");
+}
+
+/// C5. CR 706.2 + CR 706.4: the tokens count the modified results, not the
+/// natural ones. Subtracting 2 from natural results 1, 2 and 4 gives 0, 0 and 2
+/// (the engine keeps a result from going below 0): two different results where
+/// the natural results are three. The same seed is first cast without the
+/// modifier to show those natural results, because 1, 1 and 4 would also give
+/// 0, 0 and 2. No supported card modifies this roll (the nearest that can lower
+/// it is Xenosquirrels: "After you roll a die, you may remove a +1/+1 counter
+/// from this creature. If you do, increase or decrease the result by 1."), so
+/// the modifier is installed directly.
+#[test]
+fn circuits_act_counts_modified_results_not_natural_results() {
+    let seed = find_seed("natural results 1, 2 and 4", |seed| {
+        let (mut runner, spell) = circuits_board(seed, |_| {});
+        sorted(die_results(&cast_circuits(&mut runner, spell))) == [1, 2, 4]
+    });
+    let (mut runner, spell) = circuits_board(seed, |_| {});
+    let naturals = die_results(&resolve_circuits(&mut runner, spell));
+    assert_eq!(sorted(naturals.clone()), [1, 2, 4], "the natural results");
+    assert_eq!(clown_robots(&runner), 3, "unmodified: {naturals:?}");
+
+    let value = QuantityExpr::Fixed { value: 2 };
+    let (mut runner, spell) = modified_circuits_board(seed, DieRollModifier::Subtract { value });
+    let results = die_results(&resolve_circuits(&mut runner, spell));
+    let lowered: Vec<u8> = naturals.iter().map(|r| r.saturating_sub(2)).collect();
+    assert_eq!(results, lowered, "the same dice, each lowered by 2");
+    assert_eq!(sorted(results.clone()), [0, 0, 2]);
+    assert_eq!(
+        clown_robots(&runner),
+        2,
+        "results {results:?}, natural results {naturals:?}"
+    );
 }
