@@ -789,7 +789,7 @@ describe("a copy replacing its resolving spell", () => {
     await receive(before);
     const next = snapshot(after);
     const adapter = path === "local" ? buildEngineAdapterMock(before, {
-      submitInteraction: vi.fn().mockResolvedValue({ events }),
+      submitAction: vi.fn().mockResolvedValue({ events }),
       getSnapshot: vi.fn().mockResolvedValue(next),
     }) : null;
     useGameStore.setState({ adapter, gameMode: "ai", aiSeatIds: [] });
@@ -838,7 +838,7 @@ describe("a copy replacing its resolving spell", () => {
       expect(useGameStore.getState().lastCommittedSeq).toBe(next.seq);
       const outcome = await run!;
       if (adapter) {
-        expect(adapter.submitInteraction).toHaveBeenCalledExactlyOnceWith(before.derived?.pass_submission, actor);
+        expect(adapter.submitAction).toHaveBeenCalledExactlyOnceWith(pass, actor);
         expect(outcome).toMatchObject({ status: "applied" });
       }
       expect(cardAt(arriving).style.top).toBe(slotTop);
