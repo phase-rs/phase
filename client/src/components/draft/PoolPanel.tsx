@@ -12,6 +12,7 @@ import type {
   PoolListingProjection,
 } from "../../adapter/draft-adapter";
 import type { CardHoverInfo } from "../card/CardPreview";
+import { CardSupportBadge } from "./CardSupportBadge";
 import { draftCardHoverInfo } from "./DraftCardFace";
 import { POOL_GROUP_LABEL_KEYS } from "./poolGroupLabels";
 import {
@@ -244,6 +245,7 @@ function ControlledPoolPanel({
         >
           {name}
         </button>
+        <CardSupportBadge cardName={name} placement="inline" />
         {card !== undefined && <ColorPips colors={card.colors} />}
         <button
           type="button"
@@ -496,6 +498,7 @@ export function PoolPanel({
                       )}
                       <span className="truncate text-white/80">{card.name}</span>
                       <span className="ml-auto flex shrink-0 items-center gap-1.5">
+                        <CardSupportBadge cardName={card.name} placement="inline" />
                         <ColorPips colors={card.colors} />
                         <span className="text-white/30">{card.cmc}</span>
                       </span>

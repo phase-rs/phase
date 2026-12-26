@@ -69,12 +69,12 @@ use super::oracle_nom::target::{
     parse_owner_hand_possessive, split_counted_return_to_hand_object, CountedReturnObject,
 };
 use super::oracle_static::{
-    add_property, parse_cant_attack_defended_scope_nom, parse_commander_subject_filter_prefix,
-    typed_filter_for_subtype,
+    add_property, bind_shares_quality_to_linked_exile, parse_cant_attack_defended_scope_nom,
+    parse_commander_subject_filter_prefix, typed_filter_for_subtype,
 };
 use super::oracle_target::{
     attachment_kinds_filter_prop, is_object_host_filter, parse_attachment_kind_disjunction,
-    parse_type_phrase_folding, parse_type_phrase_folding_with_ctx,
+    parse_shared_quality_predicate, parse_type_phrase_folding, parse_type_phrase_folding_with_ctx,
     starts_with_type_list_continuation, starts_with_type_word,
     target_filter_has_meaningful_content,
 };
@@ -10410,7 +10410,19 @@ fn extract_if_condition_with_card_name(
         let clause_len = lower.len() - before.len() - rest.len();
         // CR 603.4 + CR 603.10: route zone-change triggers (dies/leaves) through
         // the event-snapshot evaluator; non-zone events (CounterAdded) stay live.
-        let condition = build_event_object_subtype_condition(filter, negated, trigger_zone_change);
+        let condition = build_event_object_condition(filter, negated, trigger_zone_change);
+        return IfExtraction::hoisted(strip_condition_clause(text, pos, clause_len), condition);
+    }
+
+    // CR 603.4: "if it shares a <quality> with <reference>" in the same leading
+    // position. A trailing "if it shares ..." stays an effect condition.
+    if let Some((before, filter, rest)) =
+        scan_preceded(&lower, parse_event_object_shares_quality_intervening_if)
+            .filter(|(before, _, _)| before.trim_start().is_empty())
+    {
+        let pos = before.len();
+        let clause_len = lower.len() - before.len() - rest.len();
+        let condition = build_event_object_condition(filter, false, trigger_zone_change);
         return IfExtraction::hoisted(strip_condition_clause(text, pos, clause_len), condition);
     }
 
@@ -10872,7 +10884,7 @@ fn parse_entering_object_name_comparison(input: &str) -> OracleResult<'_, Trigge
             // enters, if it doesn't have the same name as ..."). Type-open
             // mirrors the sibling event-object condition builders
             // (`parse_gendered_dies_event_object_condition`,
-            // `build_event_object_subtype_condition`), which likewise derive any
+            // `build_event_object_condition`), which likewise derive any
             // type constraint from the parsed text rather than hardcoding one.
             filter: TargetFilter::Typed(TypedFilter::default().properties(vec![
                 FilterProp::SharesQuality {
@@ -10976,7 +10988,7 @@ fn parse_event_damage_source_chain(phrase: &str) -> TargetFilter {
 
 /// CR 603.4 + CR 205.3: parse "if it's [not] a <subtype>" and return the typed
 /// subject filter plus whether it is negated. The CALLER
-/// (`build_event_object_subtype_condition`) chooses the evaluator authority,
+/// (`build_event_object_condition`) chooses the evaluator authority,
 /// because the correct "it" resolution depends on the TRIGGER KIND, not on this
 /// phrase: a zone-change trigger judges the event snapshot, a non-zone event
 /// judges the live event object.
@@ -11014,8 +11026,32 @@ fn parse_event_object_subtype_intervening_if(
     Ok((rest, (filter, negated)))
 }
 
-/// CR 603.4 + CR 603.10: Build the trigger condition for a recognized "if it's
-/// [not] a <subtype>" intervening-if, choosing the evaluator authority by trigger
+/// CR 603.4 + CR 607.2a: leading "if it shares a <quality> with <reference>",
+/// where "it" is the triggering event's object. A leading guard is checked
+/// before its own resolution does anything, so "the exiled card" can only name
+/// the source's linked exile pile. The trailing comma is required, so a partly
+/// read reference declines.
+fn parse_event_object_shares_quality_intervening_if(input: &str) -> OracleResult<'_, TargetFilter> {
+    let (rest, _) = tag("if it ").parse(input)?;
+    let (rest, mut prop) = parse_shared_quality_predicate(rest, &ParseContext::default())?;
+    if !matches!(
+        prop,
+        FilterProp::SharesQuality {
+            reference: Some(_),
+            ..
+        }
+    ) {
+        return Err(oracle_err(input));
+    }
+    let (rest, _) = peek(tag(", ")).parse(rest)?;
+    bind_shares_quality_to_linked_exile(&mut prop);
+    let filter = TargetFilter::Typed(TypedFilter::card().properties(vec![prop]));
+    Ok((rest, filter))
+}
+
+/// CR 603.4 + CR 603.10: Build the trigger condition for a recognized
+/// event-object intervening-if ("if it's [not] a <subtype>", "if it shares a
+/// <quality> with <reference>"), choosing the evaluator authority by trigger
 /// kind. For a ZONE-CHANGE trigger (Otherworldly Escort: "when this creature
 /// dies, if it's not a Spirit") the subject "it" is the object AS IT EXISTED in
 /// the zone-change event, so it must be judged from the event snapshot via
@@ -11025,7 +11061,7 @@ fn parse_event_object_subtype_intervening_if(
 /// that left. For a non-zone event (Captain Marvel's `CounterAdded` "if it's not
 /// a Kree") there is no zone snapshot and the event object is resolved live via
 /// `EventObjectMatchesFilter`.
-fn build_event_object_subtype_condition(
+fn build_event_object_condition(
     filter: TargetFilter,
     negated: bool,
     trigger_zone_change: Option<(Zone, Zone)>,
