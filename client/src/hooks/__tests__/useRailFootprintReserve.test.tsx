@@ -261,6 +261,9 @@ describe("useRailFootprintReserve", () => {
         board = { ...board, row: rect(0, 300, 1000, 200), card: rect(600, 400, 100, 90) };
         look();
         rest();
+        // What the mount and the redraw left queued is asked for now, so that only the marker's end can wake the hook.
+        await askedFor();
+        rest();
         expect(padding()).toBe("208px");
         expect(sized).toEqual([false, true]);
         expect(element("card")).toBe(card);
@@ -344,6 +347,9 @@ describe("useRailFootprintReserve", () => {
     view.rerender(<Seat permanents="1" cards="1,3" />);
     look();
     begin();
+    rest();
+    // What the changes left queued is asked for now, so that only the press's end can wake the hook.
+    await askedFor();
     rest();
     expect(padding()).toBe("208px");
     expect(sized).toEqual([false, true]);
