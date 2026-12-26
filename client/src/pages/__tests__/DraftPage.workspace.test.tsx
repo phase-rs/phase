@@ -57,6 +57,8 @@ const wasm = vi.hoisted(() => ({
   export_draft_session: vi.fn(() => "session"),
   import_draft_session: vi.fn(),
   local_fifo_submit_deck: vi.fn(),
+  local_fifo_suggest_deck: vi.fn(),
+  local_fifo_suggest_lands: vi.fn(),
   local_fifo_auto_select: vi.fn(),
   export_local_fifo_session: vi.fn(() => "fifo-export"),
   local_fifo_bot_deck: vi.fn(() => ({ main_deck: ["Opponent"], lands: {} })),
@@ -84,6 +86,8 @@ const formatGate = vi.hoisted(() => ({
 // to the real store can be exercised without rendering the full board.
 const captured = vi.hoisted(() => ({
   local: null as LocalDeckBuilderController | null,
+  /** Rendered in place of the stand-in when a test needs the page's own builder. */
+  builder: null as typeof import("../../components/draft/LimitedDeckBuilder").LimitedDeckBuilder | null,
   preview: null as { mode?: string; hoverDelayMs?: number } | null,
   menuShell: null as { layout?: string; contentWidthClass?: string; compactTopPadding?: boolean; fillEmbeddedHeight?: boolean; embeddedOverflow?: string } | null,
   pack: null as PackDisplayController | null,
@@ -161,9 +165,10 @@ vi.mock("../../components/draft/SetSelector", () => ({
   ),
 }));
 vi.mock("../../components/draft/LimitedDeckBuilder", () => ({
-  LimitedDeckBuilder: (props: { local?: LocalDeckBuilderController }) => {
-    captured.local = props.local ?? null;
-    return <div data-testid="limited-deck-builder" />;
+  LimitedDeckBuilder: (props: { local: LocalDeckBuilderController }) => {
+    captured.local = props.local;
+    const Builder = captured.builder;
+    return Builder === null ? <div data-testid="limited-deck-builder" /> : <Builder {...props} />;
   },
 }));
 vi.mock("../../components/draft/SealedPackOpening", () => ({
@@ -255,6 +260,7 @@ describe("DraftPage local deckbuilding wiring", () => {
     vi.clearAllMocks();
     formatGate.evaluate.mockResolvedValue({ compatible: true, reasons: [] });
     captured.local = null;
+    captured.builder = null;
     captured.preview = null;
     captured.menuShell = null;
     captured.pack = null;
@@ -327,6 +333,134 @@ describe("DraftPage local deckbuilding wiring", () => {
       7, JSON.stringify(["Grizzly Bears", "Plains"]), "[]", expect.any(BigInt), null, '["c1",null]',
     );
   });
+
+  // The page, the store and the builder together. The Pool has two rows and the
+  // Deck one, so a Bear suggested out of the Pool's second row has to be
+  // reseated as it is installed. Hiding the Pool moves no card.
+  it.each([
+    ["the board reseats the suggested card", null],
+    ["the Pool is hidden while the suggestion is pending", "pending"],
+    ["the Pool is hidden after the suggestion", "installed"],
+  ] as const)("undoes Suggest Deck to the original arrangement when %s", async (_label, hidePool) => {
+    const defaults = createDefaultDraftWorkspacePreferences();
+    localStorage.setItem(DRAFT_WORKSPACE_PREFERENCES_KEY, JSON.stringify({
+      ...defaults,
+      deck: { ...defaults.deck, rows: "one" },
+      sideboard: { ...defaults.sideboard, rows: "two" },
+    }));
+    captured.builder = (await vi.importActual<
+      typeof import("../../components/draft/LimitedDeckBuilder")
+    >("../../components/draft/LimitedDeckBuilder")).LimitedDeckBuilder;
+    let suggest!: (deck: { main_deck: string[]; lands: Record<string, number> }) => void;
+    wasm.local_fifo_suggest_deck.mockReturnValue(new Promise((resolve) => { suggest = resolve; }));
+    wasm.start_quick_draft.mockReturnValue(started({
+      status: "Deckbuilding", pool: [card("bear", "Grizzly Bears"), card("other", "Wind Drake")],
+    }));
+    await act(async () => { await useDraftStore.getState().startDraft("pool", "TST", "Test", 2); });
+    act(() => {
+      useDraftStore.setState({ phase: "deckbuilding" });
+      useDraftStore.getState().setWorkspacePlacement("bear", { zone: "sideboard", row: 1, column: 0, order: 0 });
+      useDraftStore.getState().setWorkspacePlacement("other", { zone: "deck", row: 0, column: 0, order: 0 });
+    });
+    render(<MemoryRouter><DraftPage /></MemoryRouter>);
+    const original = useDraftStore.getState().workspaceState!;
+    expect(original.placements.bear).toMatchObject({ zone: "sideboard", row: 1 });
+    // The change the Pool's collapse control publishes.
+    const collapsePool = () => act(() => {
+      captured.local!.onPreferencesChange({ ...captured.local!.preferences, sideboardCollapsed: true });
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Suggest Deck" }));
+    await waitFor(() => expect(wasm.local_fifo_suggest_deck).toHaveBeenCalledOnce());
+    if (hidePool === "pending") collapsePool();
+    await act(async () => { suggest({ main_deck: ["Grizzly Bears"], lands: { Plains: 1 } }); });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Undo" })).toBeVisible());
+    const suggested = useDraftStore.getState().workspaceState!;
+    expect(suggested.placements.bear).toMatchObject({ zone: "deck", row: 0 });
+    expect(suggested.placements.other.zone).toBe("sideboard");
+    expect(projectWorkspaceLandCounts(suggested)).toEqual({ Plains: 1 });
+    if (hidePool === "installed") collapsePool();
+
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    expect(useDraftStore.getState().workspaceState).toEqual(original);
+    expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+  });
+
+  // F4: through the real store boundary (`useDraftStore.suggestLands`), a
+  // reachable Auto Lands result (24 drafted blue Wind Drakes + 984 authorized
+  // Relentless Rats => `{ Island: 16 }`) held while the picker opens commits
+  // through `applyWorkspaceSuggestion` and disables Add Island immediately.
+  it("disables Add Island immediately when a held store Auto Lands result fills capacity while the picker is open", async () => {
+    captured.builder = (await vi.importActual<
+      typeof import("../../components/draft/LimitedDeckBuilder")
+    >("../../components/draft/LimitedDeckBuilder")).LimitedDeckBuilder;
+    let resolveLands!: (lands: Record<string, number>) => void;
+    wasm.local_fifo_suggest_lands.mockReturnValue(new Promise<Record<string, number>>((resolve) => {
+      resolveLands = resolve;
+    }));
+    const drakes: DraftCardInstance[] = Array.from({ length: 24 }, (_, index) => ({
+      ...card(`drake-${index}`, "Wind Drake"),
+      colors: ["U"],
+      cmc: 3,
+      type_line: "Creature — Bird",
+    }));
+    wasm.start_quick_draft.mockReturnValue(started({
+      status: "Deckbuilding",
+      pool: drakes,
+      addable_cards: ["Plains", "Island", "Relentless Rats"],
+    }));
+    await act(async () => { await useDraftStore.getState().startDraft("pool", "TST", "Test", 2); });
+    act(() => {
+      useDraftStore.setState({ phase: "deckbuilding" });
+      for (const [index, drake] of drakes.entries()) {
+        useDraftStore.getState().setWorkspacePlacement(drake.instance_id, {
+          zone: "deck", row: 0, column: 3, order: index,
+        });
+      }
+      const seeded = useDraftStore.getState().workspaceState!;
+      const rats = Array.from({ length: 983 }, (_, index) => ({
+        instanceId: `rat-${index}`,
+        name: "Relentless Rats",
+      }));
+      useDraftStore.setState({
+        workspaceState: {
+          ...seeded,
+          virtualBasics: rats,
+          placements: {
+            ...seeded.placements,
+            ...Object.fromEntries(rats.map((rat, index) => [
+              rat.instanceId,
+              { zone: "deck" as const, row: 0, column: 3, order: 24 + index },
+            ])),
+          },
+        },
+      });
+      // Confirm the real store addition path admits the 984th authorized copy.
+      expect(useDraftStore.getState().addBasicLand("Relentless Rats")).toBe(true);
+    });
+    render(<MemoryRouter><DraftPage /></MemoryRouter>);
+
+    fireEvent.click(screen.getByRole("button", { name: "Auto Lands" }));
+    await waitFor(() => expect(wasm.local_fifo_suggest_lands).toHaveBeenCalledOnce());
+
+    fireEvent.click(screen.getByRole("button", { name: "Add Cards" }));
+    const picker = within(screen.getByRole("dialog", { name: "Add Cards" }));
+    const addIsland = () => picker.getByRole("button", { name: "Add Island" });
+    expect(document.querySelector('[data-land-count="Island"]')).toHaveTextContent("0");
+    expect(addIsland()).toBeEnabled();
+
+    await act(async () => {
+      resolveLands({ Island: 16 });
+    });
+    await waitFor(() => {
+      expect(document.querySelector('[data-land-count="Island"]')).toHaveTextContent("16");
+      expect(addIsland()).toBeDisabled();
+    });
+    expect(projectWorkspaceLandCounts(useDraftStore.getState().workspaceState!)).toEqual({
+      "Relentless Rats": 984,
+      Island: 16,
+    });
+  }, 30_000);
 
   it("keeps the layout and saved order when a pending re-sort resolves during deck submission", async () => {
     const preferences = createDefaultDraftWorkspacePreferences();
