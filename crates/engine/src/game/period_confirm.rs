@@ -6318,6 +6318,7 @@ fn awaited_answer(comparator: Comparator, first: i64, second: i64) -> Option<boo
 }
 
 /// How far `margin` is from the nearest margin at which `comparator` answers `answer`.
+#[expect(clippy::disallowed_methods, reason = "loop distance")]
 fn distance(comparator: Comparator, answer: bool, margin: i64) -> i64 {
     (-1..=1)
         .filter(|&at| answers(comparator, at) == answer)
@@ -6376,6 +6377,7 @@ impl MandatoryReading {
         for (before, after) in first.iter().zip(second).take(aligned) {
             let later = consulted_comparators(after);
             for read in consulted_comparators(before) {
+                #[expect(clippy::disallowed_methods, reason = "same source first")]
                 let Some(other) = (later.iter())
                     .filter(|other| read.same_condition(other))
                     .min_by_key(|other| other.source != read.source)
