@@ -64,6 +64,62 @@ describe("StackEntry", () => {
     cleanup();
   });
 
+  describe("while a copy of the source is on its way to the entry", () => {
+    const FIRST = 71;
+    const SECOND = 72;
+    const THIRD = 73;
+    const ability = buildStackEntry({
+      id: FIRST, source_id: 42, controller: 0,
+      kind: { type: "ActivatedAbility", data: { source_id: 42, ability: { targets: [], description: "{R}: This creature gets +1/+0 until end of turn." } } },
+    });
+    const show = (props: { groupedObjectIds?: number[]; failedIds?: ReadonlySet<number> } = {}) => {
+      useGameStore.setState({
+        gameState: createGameState({ objects: buildObjectMap(buildGameObject({
+          id: 42, name: "Shivan Dragon", power: 5, toughness: 5, keywords: ["Flying"],
+          mana_cost: { type: "Cost", shards: ["Red", "Red"], generic: 4 },
+          card_types: { supertypes: [], core_types: ["Creature"], subtypes: ["Dragon"] },
+        })), stack: [ability] }),
+      });
+      return render(<StackEntry calloutOpen entry={ability} groupedObjectIds={[FIRST, SECOND]} groupCount={2}
+        index={0} isTop={false} cardSize={{ width: 112, height: 156 }} {...props} />);
+    };
+    /** The text bubble looks for its place on the frame after it mounts. */
+    const placed = () => act(async () => {
+      await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+    });
+    const count = () => screen.queryByTestId("stack-group-count")?.textContent;
+    afterEach(() => {
+      for (const id of [FIRST, SECOND, THIRD]) useAnimationStore.getState().unveilFlight(id);
+    });
+
+    it("counts a new member of the group once its own copy lands", async () => {
+      useAnimationStore.getState().veilFlight(SECOND);
+      show();
+      await placed();
+      expect(count()).toBeUndefined();
+      expect(screen.queryByTestId("stack-callout"), "the entry already there keeps its text").not.toBeNull();
+      act(() => useAnimationStore.getState().unveilFlight(SECOND));
+      expect(count()).toBe("×2");
+    });
+
+    it("counts a member out once when its targets turn illegal before its copy lands", () => {
+      useAnimationStore.getState().veilFlight(THIRD);
+      // The panel's own count has already dropped the failed member.
+      show({ groupedObjectIds: [FIRST, SECOND, THIRD], failedIds: new Set([THIRD]) });
+      expect(count()).toBe("×2");
+    });
+
+    it("shows a hidden entry's text only with the entry", async () => {
+      useAnimationStore.getState().veilFlight(FIRST);
+      show();
+      await placed();
+      expect(screen.queryByTestId("stack-callout")).toBeNull();
+      act(() => useAnimationStore.getState().unveilFlight(FIRST));
+      await placed();
+      expect(screen.queryByTestId("stack-callout")).not.toBeNull();
+    });
+  });
+
   it("renders the live pending_cast cost for an in-flight X spell instead of the printed base cost", () => {
     const entry: StackEntryType = buildStackEntry({
       id: 77,

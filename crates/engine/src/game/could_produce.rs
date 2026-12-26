@@ -203,6 +203,33 @@ pub(crate) fn could_produce(state: &GameState, object_id: ObjectId) -> Vec<ManaT
     solution.set_of(object_id).iter().collect()
 }
 
+/// CR 608.2c + CR 614.1a: what `definition`, a mana ability of `object`, adds
+/// for its controller on `state` when an "instead" clause decides it (Urza's
+/// Tower). `None` when it has no such clause, or when the ability's own
+/// activation or resolution fixes the clause's condition.
+pub fn decided_instead_production(
+    state: &GameState,
+    object: &GameObject,
+    definition: &AbilityDefinition,
+) -> Option<ManaProduction> {
+    let Some(AbilityCondition::ConditionInstead { inner }) =
+        &definition.sub_ability.as_deref()?.condition
+    else {
+        return None;
+    };
+    if gate_binding_diverges(
+        inner,
+        BindingReader::HypotheticalResolution(HypotheticalBindings::NONE),
+    ) {
+        return None;
+    }
+    let unswapped = build_resolved_from_def(definition, object.id, object.controller);
+    match apply_condition_instead_mana_swap(state, &unswapped).effect {
+        Effect::Mana { produced, .. } => Some(produced),
+        _ => None,
+    }
+}
+
 /// CR 106.7: what the permanents of `population` could produce, projected by
 /// `measure`, in canonical order.
 pub(crate) fn census(

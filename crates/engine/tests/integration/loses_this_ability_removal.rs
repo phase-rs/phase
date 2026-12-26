@@ -1546,7 +1546,7 @@ fn an_older_writers_slot_keyed_ashling_count_is_refused() {
         );
     };
     assert_refused(
-        as_slot_keyed_save(save.clone(), ashling, 0, 30),
+        as_slot_keyed_save(save.clone(), ashling, 0, 31),
         "the ability is on Ashling",
     );
     assert!(
@@ -1555,10 +1555,10 @@ fn an_older_writers_slot_keyed_ashling_count_is_refused() {
             .is_some(),
         "reach: Prodigal Sorcerer's slot 0 is its activated ability"
     );
-    restore_save(as_slot_keyed_save(save.clone(), sorcerer, 0, 30))
+    restore_save(as_slot_keyed_save(save.clone(), sorcerer, 0, 31))
         .expect("an activated ability that does not read its resolution count loads");
     let absent = ObjectId(runner.state().objects.keys().map(|id| id.0).max().unwrap() + 1000);
-    restore_save(as_slot_keyed_save(save, absent, 0, 30))
+    restore_save(as_slot_keyed_save(save, absent, 0, 31))
         .expect("CR 400.7: a gone source's count has no reader, so it loads");
 
     activate_onto_stack(&mut runner, ashling, 0, ashling);
@@ -1578,7 +1578,7 @@ fn an_older_writers_slot_keyed_ashling_count_is_refused() {
         "reach: Turn to Frog emptied Ashling's abilities with its third activation on the stack"
     );
     assert_refused(
-        as_slot_keyed_save(capture_save(&runner), ashling, 0, 30),
+        as_slot_keyed_save(capture_save(&runner), ashling, 0, 31),
         "the ability is on the stack",
     );
 }
