@@ -959,7 +959,6 @@ face = [
   { key = "inverter of truth", class = "dropped_qualifier", clauses = ["When this creature enters, exile all cards from your library face down"] },
   { key = "invoke justice", class = "missing_effect", clauses = ["then distribute four +1/+1 counters among any number of creatures and/or Vehicles target player controls."] },
   { key = "invulnerability", class = "dropped_qualifier", clauses = ["The next time a source of your choice would deal damage to you this turn, prevent that damage."] },
-  { key = "irenicus's vile duplication", class = "missing_effect", clauses = ["Create a token that's a copy of target creature you control, except the token has flying and it isn't legendary."] },
   { key = "iridescent drake", class = "missing_effect", clauses = ["When this creature enters, put target Aura card from a graveyard onto the battlefield under your control attached to this creature."] },
   { key = "iron man armor", class = "missing_effect", clauses = ["When this Equipment enters, attach it to target creature you control.", "{2}: If this Equipment isn't a creature, it becomes a 0/0 Construct Hero artifact creature with flying and \"This creature gets +1/+1 for each artifact you control\" until end of turn."] },
   { key = "isamaru and yoshimaru", class = "trigger_wrong", clauses = ["Whenever another legendary creature or creature with mana value one enters the battlefield under your control, put a +1/+1 counter on Isamaru and Yoshimaru."] },
