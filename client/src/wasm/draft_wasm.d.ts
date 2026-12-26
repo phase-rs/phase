@@ -139,6 +139,8 @@ export function companion_has_drafted_copy_outside_deck(pool_names_json: string,
  */
 export function create_multiplayer_draft(pool_input_json: string, seats_json: string, kind: number, seed: number, draft_code: string, tournament_format: string, pod_policy: string, difficulty: number, settings_json?: string | null): any;
 
+export function draft_lobby_metadata(pool_input_json: string, kind: number, pod_policy: string): any;
+
 /**
  * The engine-owned per-kind axes for a numeric draft kind. The display layer
  * reads these; it never re-derives them (CLAUDE.md: the frontend is a display
@@ -637,6 +639,7 @@ export interface InitOutput {
     readonly check_restorable_draft_session: (a: number, b: number) => any;
     readonly companion_has_drafted_copy_outside_deck: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
     readonly create_multiplayer_draft: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number) => [number, number, number];
+    readonly draft_lobby_metadata: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
     readonly draft_procedure: (a: number, b: number, c: number) => [number, number, number];
     readonly export_draft_session: () => [number, number, number, number];
     readonly export_local_fifo_session: (a: number) => [number, number, number, number];

@@ -440,6 +440,19 @@ const DRAFT_KIND_WIRE_NUMBER: Record<Exclude<DraftKind, "Quick">, number> = {
  *  `SetLayoutKind`. */
 export type SetLayoutKind = "UniformByRound" | "Chaos";
 
+// @sync-with: crates/draft-core/src/types.rs
+/** Engine-derived pick-clock classification for a draft lobby or session. */
+export type PickClockClassification = "Timed" | "Untimed" | "Inapplicable";
+
+// @sync-with: crates/draft-wasm/src/lib.rs
+/** Engine-owned pre-start lobby projection for a P2P pod. */
+export interface DraftLobbyMetadata {
+  source: DraftSourceView;
+  pack_count: number;
+  pack_set_codes: string[];
+  pick_clock: PickClockClassification;
+}
+
 export interface DraftProcedure {
   pod_size: number;
   human_seats: number;
@@ -1348,6 +1361,11 @@ export interface DraftPlayerViewFields {
   next_pairing_round: number;
   tournament_format: TournamentFormat;
   pod_policy: PodPolicy;
+  /**
+   * Engine-published effective pick-clock classification. Absent on views from
+   * older peers or legacy-barrier views without an attached host clock.
+   */
+  pick_clock?: PickClockClassification;
   /**
    * Engine-published procedure fact: whether a submitted deck faces in-session
    * rounds (`TournamentPairings`) or the pod completes after deckbuilding
@@ -2870,6 +2888,19 @@ export class DraftEngineOperationLease {
     ) as DraftProcedure;
   }
 
+  draftLobbyMetadata(
+    poolInput: PoolInput,
+    kind: Exclude<DraftKind, "Quick">,
+    podPolicy: PodPolicy,
+  ): DraftLobbyMetadata {
+    this.assertActive();
+    return this.wasm.draft_lobby_metadata(
+      JSON.stringify(poolInput),
+      DRAFT_KIND_WIRE_NUMBER[kind],
+      podPolicy,
+    ) as DraftLobbyMetadata;
+  }
+
   applyActionAndGetHostView(actionJson: string): DraftPlayerView {
     this.assertActive();
     this.assertNotBlocked();
@@ -3272,6 +3303,18 @@ export class DraftAdapter {
     tournamentFormat: TournamentFormat,
   ): Promise<DraftProcedure> {
     return this.execute((lease) => lease.draftProcedure(kind, tournamentFormat), "stateless");
+  }
+
+  /** Engine-owned pre-start lobby projection for a P2P pod. */
+  async draftLobbyMetadata(
+    poolInput: PoolInput,
+    kind: Exclude<DraftKind, "Quick">,
+    podPolicy: PodPolicy,
+  ): Promise<DraftLobbyMetadata> {
+    return this.execute(
+      (lease) => lease.draftLobbyMetadata(poolInput, kind, podPolicy),
+      "stateless",
+    );
   }
 
   async submitPickWithDraftEffectForSeat(

@@ -273,9 +273,24 @@
   "workspace": {
     "deckBar": "Deck {{count}}",
     "locked": "Escolha em andamento.",
-    "shell": { "label": "Área de construção", "show": "Mostrar área de construção", "hide": "Ocultar área de construção", "title": "Monte seu deck" },
-    "view": { "label": "Visualização da área", "board": "Tabuleiro", "compact": "Compacta" },
-    "preview": { "label": "Pré-visualização de carta", "none": "Nenhuma", "follow": "Seguir", "side": "Lateral", "shift": "Shift" },
+    "shell": {
+      "label": "Área de construção",
+      "show": "Mostrar área de construção",
+      "hide": "Ocultar área de construção",
+      "title": "Monte seu deck"
+    },
+    "view": {
+      "label": "Visualização da área",
+      "board": "Tabuleiro",
+      "compact": "Compacta"
+    },
+    "preview": {
+      "label": "Pré-visualização de carta",
+      "none": "Nenhuma",
+      "follow": "Seguir",
+      "side": "Lateral",
+      "shift": "Shift"
+    },
     "count": {
       "deck_one": "Deck ({{count}} carta)",
       "deck_few": "Deck ({{count}} cartas)",
@@ -286,7 +301,9 @@
       "sideboard_many": "Reserva de cartas ({{count}} cartas)",
       "sideboard_other": "Reserva de cartas ({{count}} cartas)"
     },
-    "empty": { "sideboard": "Nenhuma carta na reserva de cartas" },
+    "empty": {
+      "sideboard": "Nenhuma carta na reserva de cartas"
+    },
     "sideboard": {
       "expand_one": "Mostrar reserva de cartas ({{count}} carta)",
       "expand_few": "Mostrar reserva de cartas ({{count}} cartas)",
@@ -351,11 +368,28 @@
       "swap": "Trocar agrupamento e ordenação",
       "name": "Nome",
       "none": "Nenhum",
-      "label": "Agrupar por", "group": "Agrupar", "cmc": "Valor de mana", "color": "Cor", "rarity": "Raridade", "type": "Tipo"
+      "label": "Agrupar por",
+      "group": "Agrupar",
+      "cmc": "Valor de mana",
+      "color": "Cor",
+      "rarity": "Raridade",
+      "type": "Tipo"
     },
-    "rows": { "label": "Linhas do tabuleiro", "one": "Uma linha", "two": "Duas linhas" },
-    "rowHeaders": { "creatures": "Criaturas", "nonCreatures": "Não criaturas" },
-    "columns": { "label": "Colunas do tabuleiro", "add": "Adicionar coluna", "removeFinal": "Remover última coluna", "removeHeader": "Remover coluna {{column}}" },
+    "rows": {
+      "label": "Linhas do tabuleiro",
+      "one": "Uma linha",
+      "two": "Duas linhas"
+    },
+    "rowHeaders": {
+      "creatures": "Criaturas",
+      "nonCreatures": "Não criaturas"
+    },
+    "columns": {
+      "label": "Colunas do tabuleiro",
+      "add": "Adicionar coluna",
+      "removeFinal": "Remover última coluna",
+      "removeHeader": "Remover coluna {{column}}"
+    },
     "headers": {
       "compact": "Cabeçalhos",
       "show": "Mostrar cabeçalhos",
@@ -371,9 +405,24 @@
       "inspect": "Inspecionar {{card}}",
       "moveToZone": "Mover {{card}} para {{zone}}"
     },
-    "zone": { "deck": "Deck", "sideboard": "Reserva de cartas" },
-    "drop": { "zone": "Soltar nesta zona", "column": "Soltar nesta coluna", "row": "Soltar nesta linha" },
-    "drag": { "started": "Arrastando {{card}}.", "target": "Soltar em {{zone}}, coluna {{column}}.", "success": "{{card}} escolhida.", "moved": "{{card}} movida.", "cancelled": "Escolha cancelada.", "rejected": "Não foi possível escolher {{card}}. Ela foi restaurada.", "dispatchError": "Não foi possível enviar {{card}}. Tente novamente." },
+    "zone": {
+      "deck": "Deck",
+      "sideboard": "Reserva de cartas"
+    },
+    "drop": {
+      "zone": "Soltar nesta zona",
+      "column": "Soltar nesta coluna",
+      "row": "Soltar nesta linha"
+    },
+    "drag": {
+      "started": "Arrastando {{card}}.",
+      "target": "Soltar em {{zone}}, coluna {{column}}.",
+      "success": "{{card}} escolhida.",
+      "moved": "{{card}} movida.",
+      "cancelled": "Escolha cancelada.",
+      "rejected": "Não foi possível escolher {{card}}. Ela foi restaurada.",
+      "dispatchError": "Não foi possível enviar {{card}}. Tente novamente."
+    },
     "announcement": {
       "moved": "{{card}} movida para {{zone}}, coluna {{column}}, posição {{position}}.",
       "movedToSurface": "{{card}} movida para {{zone}} ({{surface}}).",
@@ -573,7 +622,8 @@
     "addablesCustomOnly": "Apenas personalizados",
     "customAddableCards": "Cartas Adicionáveis Personalizadas",
     "customAddablePlaceholder": "Um nome de carta por linha",
-    "startCubeDraft": "Iniciar Cube Draft"
+    "startCubeDraft": "Iniciar Cube Draft",
+    "wholeNumbersRequired": "Assentos, boosters, tamanho do booster e tamanho mínimo do deck devem ser números inteiros."
   },
   "formatPicker": {
     "title": "Seu deck está pronto",
@@ -824,6 +874,13 @@
   "lobby": {
     "title": "Lobby do Pod de Draft",
     "draftKind": "Draft {{kind}}",
+    "chaosSets": "Caótico ({{sets}})",
+    "packCount_one": "{{count, number}} booster",
+    "packCount_few": "{{count, number}} boosters",
+    "packCount_many": "{{count, number}} boosters",
+    "packCount_other": "{{count, number}} boosters",
+    "pickClockTimed": "Escolhas cronometradas",
+    "pickClockUntimed": "Escolhas sem cronômetro",
     "botSeat": "Bot",
     "waitingSeat": "Aguardando...",
     "seatNumber": "Assento {{number}}",

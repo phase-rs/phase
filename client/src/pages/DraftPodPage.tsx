@@ -706,11 +706,11 @@ function PodSetup({
                     {t("podSetup.chaosPacks")}
                   </label>
                 </div>
-                <p className="text-xs text-white/40">
-                  {setDraftMode === "chaos"
-                    ? t("podSetup.chaosSelectorHint")
-                    : t("podSetup.setSelectorHint")}
-                </p>
+                {setDraftMode === "chaos" && (
+                  <p className="text-xs text-white/40">
+                    {t("podSetup.chaosSelectorHint")}
+                  </p>
+                )}
               </div>
             )}
             <div className="rounded-[16px] border border-white/8 bg-white/3 px-4 py-3 text-sm text-white/45">

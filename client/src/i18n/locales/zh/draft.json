@@ -43,7 +43,8 @@
     "packs": "补充包数",
     "seats": "座位数",
     "startCubeDraft": "开始 Cube 轮抽",
-    "startError": "开始 Cube 轮抽失败"
+    "startError": "开始 Cube 轮抽失败",
+    "wholeNumbersRequired": "座位数、补充包数、单包张数和最小套牌张数必须为整数。"
   },
   "deckAutosave": {
     "deckName": "[自动保存] {{format}}",
@@ -299,6 +300,13 @@
     "clickToCopy": "点击复制",
     "copyRoomCodeTitle": "点击复制房间代码",
     "draftKind": "{{kind}}轮抽",
+    "chaosSets": "混沌（{{sets}}）",
+    "packCount_one": "{{count, number}} 个补充包",
+    "packCount_few": "{{count, number}} 个补充包",
+    "packCount_many": "{{count, number}} 个补充包",
+    "packCount_other": "{{count, number}} 个补充包",
+    "pickClockTimed": "选牌限时",
+    "pickClockUntimed": "选牌不限时",
     "fillWithBots": "用机器人补足空座位",
     "hostBadge": "主持人",
     "kick": "移出",
