@@ -558,6 +558,7 @@ face = [
   { key = "emerald collector", class = "condition_wrong", clauses = ["When you draw your third card in a turn, conjure a card named Mox Emerald into your hand."] },
   { key = "emergent sequence", class = "wrong_object", clauses = ["Put a +1/+1 counter on it for each land you had enter the battlefield under your control this turn."] },
   { key = "emergent ultimatum", class = "wrong_object", clauses = ["and exile them.", "An opponent chooses one of those cards.", "You may cast the other cards without paying their mana costs."] },
+  { key = "emet-selch of the third seat", class = "dropped_qualifier", clauses = ["Spells you cast from your graveyard cost {2} less to cast."] },
   { key = "emperor apatzec intli iv", class = "condition_wrong", clauses = ["Whenever another creature enters under your control, that creature perpetually gains haste if its power is 4 or greater.", "If its toughness is 4 or greater, you gain 4 life.", "If its mana value is 4 or greater, seek a creature card."] },
   { key = "empty the laboratory", class = "wrong_count", clauses = ["then reveal cards from the top of your library until you reveal a number of Zombie creature cards equal to the number of Zombies sacrificed this way.", "Put those cards onto the battlefield and the rest on the bottom of your library in a random order."] },
   { key = "emrakul's evangel", class = "cost_wrong", clauses = ["{T}, Sacrifice this creature and any number of other non-Eldrazi creatures:"] },

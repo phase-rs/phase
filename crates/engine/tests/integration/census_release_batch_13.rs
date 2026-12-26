@@ -2,17 +2,23 @@
 //! player cast a card from a graveyard and adds "If that spell would be put into
 //! [a / your / their] graveyard, exile it instead."
 //!
-//! Released: Arcane Heist; Efreet Flamepainter; Emet-Selch of the Third Seat;
-//! Jace, Telepath Unbound; Sins of the Past; The Dawning Archaic; Victor Timely,
-//! Wily Tycoon; Vohar, Vodalian Desecrator; Wrexial, the Risen Deep. The tenth
-//! member of the class, Storm of Memories, is in `storm_of_memories.rs`.
+//! Released: Arcane Heist; Efreet Flamepainter; Jace, Telepath Unbound; Sins of
+//! the Past; The Dawning Archaic; Victor Timely, Wily Tycoon; Vohar, Vodalian
+//! Desecrator; Wrexial, the Risen Deep; and Storm of Memories, whose tests are in
+//! `storm_of_memories.rs`.
+//!
+//! Not released: Emet-Selch of the Third Seat. His exile clause works and is
+//! tested here, but his cost reduction parses without "your" in "from your
+//! graveyard", so his row stays.
 //!
 //! CR 614.1a: an effect that uses "instead" is a replacement effect. This one
 //! follows the spell, so a permanent spell that resolved is not covered later
 //! (Victor Timely's Mind Stone).
 //!
 //! Every card is the printed one: loaded from the card fixture where it holds the
-//! card, otherwise built from the verbatim Oracle text.
+//! card, otherwise built from the verbatim Oracle text. The one exception is Jace's
+//! [-9] test, which builds him from that text at loyalty 9 (he enters with 5), as if
+//! he had already gained the loyalty.
 
 use engine::game::casting::can_cast_object_now;
 use engine::game::combat::AttackTarget;
@@ -22,7 +28,7 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{SpellStackToGraveyardReplacement, TargetRef};
 use engine::types::actions::{CastChoice, GameAction};
-use engine::types::game_state::{CastOfferKind, WaitingFor};
+use engine::types::game_state::{CastOfferKind, CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -137,19 +143,22 @@ fn attack(r: &mut GameRunner, attacker: ObjectId) {
         .expect("the attacker is legal");
 }
 
-/// The open trigger-target prompt offers exactly `legal`; choose `target`.
+/// The open target prompt of a spell or trigger offers exactly `legal`; choose
+/// `target`.
 #[track_caller]
-fn choose_trigger_target(r: &mut GameRunner, legal: &[ObjectId], target: ObjectId) {
-    let WaitingFor::TriggerTargetSelection {
-        target_slots,
-        selection,
-        ..
-    } = &r.state().waiting_for
-    else {
-        panic!(
-            "expected the trigger's target prompt, got {:?}",
-            r.state().waiting_for
-        );
+fn choose_target(r: &mut GameRunner, legal: &[ObjectId], target: ObjectId) {
+    let (target_slots, selection) = match &r.state().waiting_for {
+        WaitingFor::TargetSelection {
+            target_slots,
+            selection,
+            ..
+        }
+        | WaitingFor::TriggerTargetSelection {
+            target_slots,
+            selection,
+            ..
+        } => (target_slots, selection),
+        other => panic!("expected a target prompt, got {other:?}"),
     };
     let offered = &target_slots[selection.current_slot].legal_targets;
     let expected: Vec<_> = legal.iter().copied().map(TargetRef::Object).collect();
@@ -161,14 +170,71 @@ fn choose_trigger_target(r: &mut GameRunner, legal: &[ObjectId], target: ObjectI
     r.act(GameAction::ChooseTarget {
         target: Some(TargetRef::Object(target)),
     })
-    .expect("choose the trigger's target");
+    .expect("choose the target");
+}
+
+/// Enough for one Revitalize ({1}{W}).
+fn fund_revitalize(r: &mut GameRunner) {
+    for unit in mana(ManaType::White, 2) {
+        let _ = r.state_mut().add_mana_to_pool(P0, unit);
+    }
+}
+
+/// `permitted`, a Revitalize in P0's graveyard, stays castable through P0's end
+/// step and not beyond the turn. `in_hand`, a second Revitalize, shows that P0 has
+/// the timing and the mana to cast it in P1's upkeep.
+///
+/// CR 514.2: "until end of turn" and "this turn" effects end in the cleanup step.
+#[track_caller]
+fn assert_permission_ends_with_the_turn(
+    r: &mut GameRunner,
+    permitted: ObjectId,
+    in_hand: ObjectId,
+) {
+    let turn = r.state().turn_number;
+    r.advance_to_end_step();
+    assert_eq!((r.state().turn_number, r.state().phase), (turn, Phase::End));
+    assert_settled(r);
+    fund_revitalize(r);
+    assert!(can_cast_object_now(r.state(), P0, permitted));
+
+    r.advance_to_upkeep();
+    r.act(GameAction::PassPriority).expect("P1 passes to P0");
+    assert_eq!(
+        (r.state().turn_number, r.state().phase),
+        (turn + 1, Phase::Upkeep)
+    );
+    assert_settled(r);
+    // Mana pools empty between steps.
+    fund_revitalize(r);
+    assert!(can_cast_object_now(r.state(), P0, in_hand));
+    assert!(!can_cast_object_now(r.state(), P0, permitted));
+
+    let life = r.life(P0);
+    let refusal = r.cast(permitted).try_resolve().err();
+    assert!(
+        matches!(
+            &refusal,
+            Some(EngineError::InvalidAction(why)) if why == "Card is not in a castable zone"
+        ),
+        "{refusal:?}"
+    );
+    assert_eq!(zone(r, permitted), Zone::Graveyard);
+    assert_eq!((r.life(P0), pool(r, P0)), (life, 2));
+
+    r.cast(in_hand).resolve();
+    assert_eq!((r.life(P0), pool(r, P0)), (life + 3, 0));
+    assert_eq!(zone(r, in_hand), Zone::Graveyard);
+    assert_eq!(zone(r, permitted), Zone::Graveyard);
 }
 
 // ---- Victor Timely, Wily Tycoon ----
 
-/// Cast Victor Timely, target `name` in P0's graveyard with his trigger, and
-/// accept. Returns with the free cast on the stack.
-fn victor_casts(s: &mut GameScenario, name: &str) -> (ObjectId, ObjectId) {
+/// Victor Timely in P0's hand and `name` in P0's graveyard. Returns Victor, that
+/// card, and every legal target of his trigger. Also in the graveyards, and not
+/// legal: an artifact with mana value 5, an instant with mana value 6, a creature
+/// card, and an instant that is P1's.
+fn victor_casts(s: &mut GameScenario, name: &str) -> (ObjectId, ObjectId, [ObjectId; 3]) {
     let victor = s
         .add_creature_to_hand(P0, "Victor Timely, Wily Tycoon", 3, 4)
         .from_oracle_text(VICTOR_TIMELY)
@@ -178,19 +244,30 @@ fn victor_casts(s: &mut GameScenario, name: &str) -> (ObjectId, ObjectId) {
         })
         .as_legendary()
         .id();
-    // A second legal target, so the trigger's target is a choice.
-    card(s, P0, "Chaplain's Blessing", Zone::Graveyard);
+    let sorcery = card(s, P0, "Chaplain's Blessing", Zone::Graveyard);
+    let mana_value_four = card(s, P0, "Angel's Mercy", Zone::Graveyard);
     let target = card(s, P0, name, Zone::Graveyard);
-    (victor, target)
+    for decoy in ["Memory Jar", "Opportunity", "Grizzly Bears"] {
+        card(s, P0, decoy, Zone::Graveyard);
+    }
+    card(s, P1, "Revitalize", Zone::Graveyard);
+    (victor, target, [sorcery, mana_value_four, target])
 }
 
-fn resolve_victor_to_the_free_cast(r: &mut GameRunner, victor: ObjectId, target: ObjectId) {
-    r.cast(victor)
-        .target_object(target)
-        .commit()
-        .stop_at_optional()
-        .resolve();
+/// Cast Victor Timely, choose `target` out of exactly `legal` with his trigger,
+/// and accept. Stops with the free cast on the stack.
+#[track_caller]
+fn resolve_victor_to_the_free_cast(
+    r: &mut GameRunner,
+    victor: ObjectId,
+    legal: &[ObjectId],
+    target: ObjectId,
+) {
+    r.cast(victor).commit();
+    r.advance_until_stack_empty();
     assert_eq!(zone(r, victor), Zone::Battlefield);
+    choose_target(r, legal, target);
+    r.advance_until_stack_empty();
     let before = pool(r, P0);
     decide(r, true);
     assert_eq!(zone(r, target), Zone::Stack);
@@ -200,11 +277,11 @@ fn resolve_victor_to_the_free_cast(r: &mut GameRunner, victor: ObjectId, target:
 #[test]
 fn victor_timely_exiles_the_instant_he_cast() {
     let mut s = table();
-    let (victor, revitalize) = victor_casts(&mut s, "Revitalize");
+    let (victor, revitalize, legal) = victor_casts(&mut s, "Revitalize");
     let mut r = s.build();
     let life = r.life(P0);
 
-    resolve_victor_to_the_free_cast(&mut r, victor, revitalize);
+    resolve_victor_to_the_free_cast(&mut r, victor, &legal, revitalize);
     r.advance_until_stack_empty();
 
     assert_settled(&r);
@@ -217,11 +294,11 @@ fn victor_timely_exiles_the_instant_he_cast() {
 #[test]
 fn victor_timely_does_not_exile_the_artifact_that_resolved() {
     let mut s = table();
-    let (victor, mind_stone) = victor_casts(&mut s, "Mind Stone");
+    let (victor, mind_stone, legal) = victor_casts(&mut s, "Mind Stone");
     let shatter = card(&mut s, P1, "Shatter", Zone::Hand);
     let mut r = s.build();
 
-    resolve_victor_to_the_free_cast(&mut r, victor, mind_stone);
+    resolve_victor_to_the_free_cast(&mut r, victor, &legal, mind_stone);
     r.advance_until_stack_empty();
     assert_settled(&r);
     assert_eq!(zone(&r, mind_stone), Zone::Battlefield);
@@ -237,11 +314,11 @@ fn victor_timely_does_not_exile_the_artifact_that_resolved() {
 #[test]
 fn victor_timely_exiles_the_artifact_spell_that_was_countered() {
     let mut s = table();
-    let (victor, mind_stone) = victor_casts(&mut s, "Mind Stone");
+    let (victor, mind_stone, legal) = victor_casts(&mut s, "Mind Stone");
     let counterspell = card(&mut s, P1, "Counterspell", Zone::Hand);
     let mut r = s.build();
 
-    resolve_victor_to_the_free_cast(&mut r, victor, mind_stone);
+    resolve_victor_to_the_free_cast(&mut r, victor, &legal, mind_stone);
     r.act(GameAction::PassPriority).expect("P0 passes to P1");
     r.cast(counterspell).target_object(mind_stone).resolve();
 
@@ -266,7 +343,7 @@ fn the_dawning_archaic_exiles_the_card_it_cast_when_attacking() {
     let life = r.life(P0);
 
     attack(&mut r, archaic);
-    choose_trigger_target(&mut r, &[blessing, revitalize], revitalize);
+    choose_target(&mut r, &[blessing, revitalize], revitalize);
     r.advance_until_stack_empty();
     cast_free_and_resolve(&mut r, revitalize);
 
@@ -336,7 +413,7 @@ fn efreet_flamepainter_exiles_the_card_it_cast_and_leaves_the_declined_one() {
     attack(&mut r, efreet);
     r.combat_damage();
     assert_eq!(r.life(P1), opposing_life - 1);
-    choose_trigger_target(&mut r, &[blessing, revitalize], revitalize);
+    choose_target(&mut r, &[blessing, revitalize], revitalize);
     r.advance_until_stack_empty();
     cast_free_and_resolve(&mut r, revitalize);
     assert_eq!(r.life(P0), life + 3);
@@ -370,7 +447,7 @@ fn wrexial_casts_from_the_damaged_players_graveyard_and_exiles_the_card() {
     attack(&mut r, wrexial);
     r.combat_damage();
     assert_eq!(r.life(P1), opposing_life - 5);
-    choose_trigger_target(&mut r, &[blessing, revitalize], revitalize);
+    choose_target(&mut r, &[blessing, revitalize], revitalize);
     r.advance_until_stack_empty();
     cast_free_and_resolve(&mut r, revitalize);
 
@@ -393,28 +470,35 @@ fn arcane_heist(s: &mut GameScenario) -> ObjectId {
         .id()
 }
 
-/// Without a creature to encode it on, Arcane Heist goes to the graveyard; the
-/// card it cast from the opponent's graveyard is exiled.
+/// Only cards in an opponent's graveyard are legal targets. Without a creature to
+/// encode it on, Arcane Heist goes to the graveyard; the card it cast is exiled.
 #[test]
 fn arcane_heist_exiles_the_opponents_card_it_cast() {
     let mut s = table();
     let heist = arcane_heist(&mut s);
+    let own = card(&mut s, P0, "Revitalize", Zone::Graveyard);
     let blessing = card(&mut s, P1, "Chaplain's Blessing", Zone::Graveyard);
     let revitalize = card(&mut s, P1, "Revitalize", Zone::Graveyard);
     let mut r = s.build();
     let life = r.life(P0);
 
-    r.cast(heist)
-        .target_object(revitalize)
-        .commit()
-        .stop_at_optional()
-        .resolve();
+    let card_id = r.state().objects[&heist].card_id;
+    r.act(GameAction::CastSpell {
+        object_id: heist,
+        card_id,
+        targets: vec![],
+        payment_mode: CastPaymentMode::Auto,
+    })
+    .expect("cast Arcane Heist");
+    choose_target(&mut r, &[blessing, revitalize], revitalize);
+    r.advance_until_stack_empty();
     cast_free_and_resolve(&mut r, revitalize);
 
     assert_settled(&r);
     assert_eq!(r.life(P0), life + 3);
     assert_eq!(zone(&r, revitalize), Zone::Exile);
     assert_eq!(zone(&r, blessing), Zone::Graveyard);
+    assert_eq!(zone(&r, own), Zone::Graveyard);
     assert_eq!(zone(&r, heist), Zone::Graveyard);
 }
 
@@ -500,6 +584,45 @@ fn sins_of_the_past_exiles_the_card_cast_later_in_the_turn() {
     assert_eq!(zone(&r, blessing), Zone::Graveyard);
 }
 
+/// Ruling: the card never gets put back into the graveyard, even if it's
+/// countered, and can't be cast more than once.
+#[test]
+fn sins_of_the_past_exiles_the_card_that_was_countered() {
+    let mut s = table();
+    let sins = card(&mut s, P0, "Sins of the Past", Zone::Hand);
+    let revitalize = card(&mut s, P0, "Revitalize", Zone::Graveyard);
+    let counterspell = card(&mut s, P1, "Counterspell", Zone::Hand);
+    let mut r = s.build();
+    let life = r.life(P0);
+
+    r.cast(sins).target_object(revitalize).resolve();
+    r.cast(revitalize).commit();
+    assert_eq!(zone(&r, revitalize), Zone::Stack);
+    r.act(GameAction::PassPriority).expect("P0 passes to P1");
+    r.cast(counterspell).target_object(revitalize).resolve();
+
+    assert_settled(&r);
+    assert_eq!(r.life(P0), life, "Revitalize was countered");
+    assert_eq!(zone(&r, counterspell), Zone::Graveyard);
+    assert_eq!(zone(&r, revitalize), Zone::Exile);
+    assert!(!can_cast_object_now(r.state(), P0, revitalize));
+}
+
+/// "Until end of turn".
+#[test]
+fn sins_of_the_past_permission_ends_with_the_turn() {
+    let mut s = table();
+    let source = card(&mut s, P0, "Sins of the Past", Zone::Hand);
+    let revitalize = card(&mut s, P0, "Revitalize", Zone::Graveyard);
+    let in_hand = card(&mut s, P0, "Revitalize", Zone::Hand);
+    let mut r = s.build();
+
+    r.cast(source).target_object(revitalize).resolve();
+    assert_settled(&r);
+
+    assert_permission_ends_with_the_turn(&mut r, revitalize, in_hand);
+}
+
 // ---- Vohar, Vodalian Desecrator ----
 
 #[test]
@@ -528,6 +651,21 @@ fn vohar_exiles_the_card_cast_with_his_sacrifice_ability() {
     assert_eq!(zone(&r, blessing), Zone::Graveyard);
 }
 
+/// "This turn".
+#[test]
+fn vohar_permission_ends_with_the_turn() {
+    let mut s = table();
+    let source = card(&mut s, P0, "Vohar, Vodalian Desecrator", Zone::Battlefield);
+    let revitalize = card(&mut s, P0, "Revitalize", Zone::Graveyard);
+    let in_hand = card(&mut s, P0, "Revitalize", Zone::Hand);
+    let mut r = s.build();
+
+    r.activate(source, 1).target_object(revitalize).resolve();
+    assert_settled(&r);
+
+    assert_permission_ends_with_the_turn(&mut r, revitalize, in_hand);
+}
+
 // ---- Jace, Telepath Unbound ----
 
 #[test]
@@ -554,6 +692,21 @@ fn jace_minus_three_exiles_the_card_cast_from_the_graveyard() {
     assert_eq!(r.life(P0), life + 3);
     assert_eq!(zone(&r, revitalize), Zone::Exile);
     assert_eq!(zone(&r, blessing), Zone::Graveyard);
+}
+
+/// "This turn". Ruling: a card that wasn't cast that turn remains in the graveyard.
+#[test]
+fn jace_minus_three_permission_ends_with_the_turn() {
+    let mut s = table();
+    let source = card(&mut s, P0, "Jace, Telepath Unbound", Zone::Battlefield);
+    let revitalize = card(&mut s, P0, "Revitalize", Zone::Graveyard);
+    let in_hand = card(&mut s, P0, "Revitalize", Zone::Hand);
+    let mut r = s.build();
+
+    r.activate(source, 1).target_object(revitalize).resolve();
+    assert_settled(&r);
+
+    assert_permission_ends_with_the_turn(&mut r, revitalize, in_hand);
 }
 
 #[test]
@@ -602,7 +755,7 @@ fn jace_minus_nine_emblem_mills_five_when_a_spell_is_cast() {
     assert_eq!(r.state().players[0].library.len(), 6);
 }
 
-// ---- Emet-Selch of the Third Seat ----
+// ---- Emet-Selch of the Third Seat (not released) ----
 
 /// Angel's Mercy ({2}{W}{W}) costs {W}{W} when cast from the graveyard, and is
 /// exiled. "Do this only once each turn": the next life loss offers nothing.
