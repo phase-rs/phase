@@ -659,6 +659,18 @@ fn the_fugitive_doctors_flashback_stays_payable_beside_liers() {
         let paid = unfunded.act(GameAction::ChooseTarget { target });
         assert!(paid.is_err(), "the cast is free");
         fund(&mut r, "RGCC");
+        if lier_last {
+            // An older version charged the latest grant's cost.
+            let mut older = GameRunner::from_state(r.state().clone());
+            assert_castable(&mut older, vision);
+            let mut older = resume_older_save(&older, true, false, true);
+            let target = Some(TargetRef::Player(P0));
+            older
+                .act(GameAction::ChooseTarget { target })
+                .expect("the target is chosen");
+            assert!(older.state().stack.is_empty(), "the cast goes on");
+            assert_eq!(older.state().objects[&vision].zone, Zone::Graveyard);
+        }
         let hand = r.state().players[0].hand.len();
         assert_castable(&mut r, vision);
         settle(&mut r, Some(TargetRef::Player(P0)));
@@ -773,26 +785,7 @@ fn a_saved_cast_for_a_missing_mana_cost_is_taken_back() {
             if missing {
                 set_mana_cost(&mut r, card, ManaCost::NoCost);
             }
-            let mut saved = save(&r);
-            let elected = ["Underworld Breach", "Snapcaster Mage"].contains(&granter);
-            let waiting = &mut saved["state"]["waiting_for"]["data"];
-            let edited = edit_pending_cast(waiting, &mut |pending| {
-                if missing {
-                    let zero = pending["base_cost"].clone();
-                    assert_eq!(zero["type"], "Cost", "{granter}");
-                    for cost in ["cost", "base_cost"] {
-                        if pending[cost] == zero {
-                            pending.insert(cost.into(), json!({ "type": "NoCost" }));
-                        }
-                    }
-                }
-                if !instance_named {
-                    let named = pending.remove("alternative_cost_keyword").is_some();
-                    assert_eq!(named, elected, "{granter}");
-                }
-            });
-            assert_eq!(edited, 1, "{granter}");
-            let mut r = GameRunner::from_state(restore(&saved).expect("the save loads"));
+            let mut r = resume_older_save(&r, missing, instance_named, true);
 
             let action = match r.state().waiting_for.clone() {
                 WaitingFor::TargetSelection { .. } if name == VISION => GameAction::ChooseTarget {
@@ -815,6 +808,77 @@ fn a_saved_cast_for_a_missing_mana_cost_is_taken_back() {
             }
         }
     }
+}
+
+/// A save without the history to take a cast back can't cancel it either, so it finishes.
+#[test]
+fn a_saved_cast_without_a_reversal_history_finishes() {
+    for granter in ["Underworld Breach", "Yawgmoth's Will"] {
+        let will = granter == "Yawgmoth's Will";
+        let from = if will { Zone::Hand } else { Zone::Battlefield };
+        let mut cards = vec![(P0, granter, from), (P0, VISION, Zone::Graveyard)];
+        cards.extend(["Ornithopter"; 3].map(|name| (P0, name, Zone::Graveyard)));
+        let (mut r, ids) = board(&cards);
+        let vision = ids[1];
+        if will {
+            fund(&mut r, "BCC");
+            cast(&mut r, ids[0]).expect("Yawgmoth's Will is cast");
+            settle(&mut r, None);
+        }
+        set_mana_cost(&mut r, vision, ManaCost::zero());
+        assert_castable(&mut r, vision);
+        set_mana_cost(&mut r, vision, ManaCost::NoCost);
+        let mut r = resume_older_save(&r, true, false, false);
+        let target = Some(TargetRef::Player(P0));
+        r.act(GameAction::ChooseTarget { target })
+            .expect("the target is chosen");
+        if let WaitingFor::PayCost { choices, count, .. } = r.state().waiting_for.clone() {
+            let cards = choices.into_iter().take(count).collect();
+            r.act(GameAction::SelectCards { cards })
+                .expect("the cost is paid");
+        }
+        settle(&mut r, None);
+        assert_eq!(r.state().players[0].hand.len(), 3, "{granter}");
+    }
+}
+
+/// The game saved at a prompt of a graveyard cast and loaded again, with the save edited
+/// to what an older version wrote: the cost it announced for a `missing` mana cost, no
+/// keyword instance unless `instance_named`, no history unless `reversible`.
+fn resume_older_save(
+    r: &GameRunner,
+    missing: bool,
+    instance_named: bool,
+    reversible: bool,
+) -> GameRunner {
+    let mut saved = save(r);
+    let state = &mut saved["state"];
+    let edited = edit_pending_cast(&mut state["waiting_for"]["data"], &mut |pending| {
+        if missing {
+            let base = pending["base_cost"].clone();
+            assert_eq!(base["type"], "Cost");
+            for cost in ["cost", "base_cost"] {
+                if pending[cost] == base {
+                    pending.insert(cost.into(), json!({ "type": "NoCost" }));
+                }
+            }
+        }
+        if !instance_named {
+            let elects = ["Flashback", "Escape"].map(Value::from);
+            let elects = elects.contains(&pending["casting_variant"]);
+            let named = pending.remove("alternative_cost_keyword").is_some();
+            assert_eq!(named, elects);
+        }
+        if !reversible {
+            assert!(pending.remove("alternative_cost_election").is_some());
+        }
+    });
+    assert_eq!(edited, 1, "one cast is pending");
+    if !reversible {
+        let state = state.as_object_mut().expect("the state");
+        assert!(state.remove("spell_cast_reversal").is_some());
+    }
+    GameRunner::from_state(restore(&saved).expect("the save loads"))
 }
 
 /// Applies `edit` to each pending cast in a saved prompt and returns how many there are.

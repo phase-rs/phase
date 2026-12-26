@@ -1580,7 +1580,12 @@ fn pending_requires_alternative(
     player: PlayerId,
     pending: &PendingCast,
 ) -> bool {
+    // A legacy save can't take a graveyard cast back (`SpellAlternativeCostElection`).
+    let legacy_graveyard_cast = pending.origin_zone == Zone::Graveyard
+        && pending.alternative_cost_election
+            == crate::types::game_state::SpellAlternativeCostElection::Legacy;
     pending.activation_ability_index.is_none()
+        && !legacy_graveyard_cast
         && state.objects.get(&pending.object_id).is_some_and(|obj| {
             super::casting::cast_pays_nonexistent_printed_cost(
                 state,
@@ -6163,24 +6168,30 @@ pub(crate) fn validate_restored_replicate_payment(state: &GameState) -> Result<(
 /// CR 118.6 + CR 601.2h + CR 733.1: take back a cast whose announced flashback, escape,
 /// harmonize or mayhem cost is equal to a mana cost the card doesn't have. Preparation
 /// announces none, but a game saved before it refused them can resume at a prompt of one.
+/// A legacy save has no reversal history, so its cast finishes payment.
 fn reverse_unpayable_announced_cost(
     state: &GameState,
     player: PlayerId,
     pending: &PendingCast,
 ) -> Result<(), EngineError> {
-    use super::keywords::{
-        alternative_cost_instance_is_payable, default_keyword_instance, instance_elected_kind,
-    };
+    use super::keywords::{alternative_cost_instance_is_payable, instance_elected_kind};
+    use super::off_zone_characteristics::effective_off_zone_keyword;
+    if pending.alternative_cost_election
+        == crate::types::game_state::SpellAlternativeCostElection::Legacy
+    {
+        return Ok(());
+    }
     let card = pending.object_id;
     let unpayable = match pending.casting_variant {
-        // Their cost is only mana, so the cost read at announcement answers. A tax added
-        // to it since leaves it unpayable (CR 118.6a).
+        // Their stated cost is only mana, so the cost read at announcement answers. A tax
+        // added to it leaves it unpayable (CR 118.6a).
         CastingVariant::Harmonize | CastingVariant::Mayhem => {
             *pending.base_cost.as_ref().unwrap_or(&pending.cost) == ManaCost::NoCost
         }
-        // A save from before casts recorded the announced instance names none.
+        // A save from before casts recorded the announced instance names none. That
+        // version charged the latest grant.
         variant => (pending.alternative_cost_keyword.clone())
-            .or_else(|| default_keyword_instance(state, card, instance_elected_kind(variant)?))
+            .or_else(|| effective_off_zone_keyword(state, card, instance_elected_kind(variant)?))
             .is_some_and(|keyword| !alternative_cost_instance_is_payable(state, card, &keyword)),
     };
     if unpayable {
