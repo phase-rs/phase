@@ -1300,6 +1300,16 @@ export const useDraftPodStore = create<DraftPodState & DraftPodActions>()(
         set({ configError: "Enter a cube name" });
         return;
       }
+      const { pod_size, pack_count, cards_per_pack, min_deck_size } = cubeForm.settings;
+      if (
+        !Number.isInteger(pod_size) || pod_size < 1 || pod_size > 255
+        || !Number.isInteger(pack_count) || pack_count < 1 || pack_count > 255
+        || !Number.isInteger(cards_per_pack) || cards_per_pack < 1 || cards_per_pack > 255
+        || !Number.isInteger(min_deck_size) || min_deck_size < 1
+      ) {
+        set({ configError: "Cube settings must be whole numbers" });
+        return;
+      }
 
       try {
         if (!isCurrentPodOrchestration(procedureRequest) || get().config !== config) return;

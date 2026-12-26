@@ -8868,6 +8868,18 @@ pub(crate) fn collect_shared_active_continuous_effects(
     )
 }
 
+/// CR 613.1d + CR 613.1e: whether an active effect sets types or colors of cards in
+/// a graveyard (Biotransference: "creature cards you own that aren't on the
+/// battlefield").
+pub(super) fn type_effect_reaches_graveyard(state: &GameState) -> bool {
+    collect_shared_active_continuous_effects(state)
+        .iter()
+        .any(|effect| {
+            matches!(effect.layer, Layer::Type | Layer::Color)
+                && continuous_effect_reaches_zone(state, &effect.affected_filter, Zone::Graveyard)
+        })
+}
+
 /// The shared gather narrowed to the modifications `keep` accepts, in the same
 /// relative order as [`collect_shared_active_continuous_effects`]. Work whose
 /// every output would be dropped is skipped, and the returned

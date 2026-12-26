@@ -190,7 +190,11 @@ async function startTerminalPath(path: "saved" | "bootstrap" | "live") {
     // JSON frame through the REAL ordinary adapter (callerManaged is absent).
     await act(async () => { sockets[sockets.length - 1]!.receive({ type: "TerminalResult", data: { delivery } }); });
   }
-  await waitFor(() => expect(mounted.events).toHaveBeenCalledWith({ type: "terminalDelivery", delivery }));
+  // The live adapter waits for IndexedDB persistence before publishing the terminal delivery.
+  await waitFor(
+    () => expect(mounted.events).toHaveBeenCalledWith({ type: "terminalDelivery", delivery }),
+    path === "live" ? { timeout: 5_000 } : undefined,
+  );
   await waitFor(() => expect(requests.some(({ message }) => message.type === "AckTerminalDelivery")).toBe(true));
   expect(await loadFullTerminalDelivery(recipientAt(session.serverUrl), delivery.key)).toEqual(delivery);
   // It is retained for this session's server and player token only.
