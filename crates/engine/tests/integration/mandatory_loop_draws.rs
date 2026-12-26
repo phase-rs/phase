@@ -4938,7 +4938,8 @@ fn p1_counters(state: &GameState, name: &str, counter: &str) -> Option<u32> {
     Some((object.counters(Reader::Outside).get(&kind).copied()).unwrap_or(0))
 }
 
-/// P0's Gibbering Fiend, whose trigger P0 orders to resolve first, against P1's Nine Lives.
+/// P0's Gibbering Fiend, whose trigger P0 orders to resolve first, against P1's Nine Lives with no
+/// counters on it.
 const NINE_LIVES: Board = Board {
     p0_cards: &["Gibbering Fiend"],
     p1_cards: &["Nine Lives"],
@@ -4946,36 +4947,21 @@ const NINE_LIVES: Board = Board {
     ..PLAIN
 };
 
-/// `board`, which holds [`NINE_LIVES`], built with four incarnation counters on Nine Lives.
-fn build_nine_lives(board: Board, mode: LoopDetectionMode) -> Option<Built> {
-    let mut built = build(board, mode)?;
-    let state = built.runner.state_mut();
-    let nine_lives = owned_in(state, P1, "Nine Lives", Zone::Battlefield);
-    state
-        .objects
-        .get_mut(&nine_lives)
-        .expect("Nine Lives is on the battlefield")
-        .counters_mut(Reader::Outside)
-        .insert(CounterType::Generic("incarnation".to_string()), 4);
-    Some(built)
-}
-
 /// CR 104.4b + CR 603.8: P1 controls Nine Lives ("If a source would deal damage to you, prevent
 /// that damage and put an incarnation counter on this enchantment. / When there are nine or more
 /// incarnation counters on this enchantment, exile it. / When this enchantment leaves the
 /// battlefield, you lose the game."), and Gibbering Fiend ("When this creature enters, it deals 1
-/// damage to each opponent.") returns each cycle. The ninth counter ends the loop, so it is never
-/// a draw, with loop detection on or off.
+/// damage to each opponent.") returns each cycle, putting one counter on Nine Lives. The ninth ends
+/// the loop, so it is never a draw, with loop detection on or off.
 #[test]
 fn a_loop_nine_lives_will_end_is_not_a_draw() {
     for mode in MODES {
-        let Some(built) = build_nine_lives(NINE_LIVES, mode) else {
+        let mut most = 0;
+        let Some(run) = run_observed(NINE_LIVES, mode, Drive::Pass, 120, |state| {
+            most = most.max(p1_counters(state, "Nine Lives", "incarnation").unwrap_or(0));
+        }) else {
             return;
         };
-        let mut most = 0;
-        let run = drive_built(built, NINE_LIVES, Drive::Pass, 90, |state, _| {
-            most = most.max(p1_counters(state, "Nine Lives", "incarnation").unwrap_or(0));
-        });
         assert_eq!(run.terminal, Terminal::GameOver(Some(P0)), "{mode:?}");
         assert!(
             most >= 8,
@@ -5205,18 +5191,18 @@ fn a_declined_offer_keeps_how_near_the_loop_has_come() {
     );
 }
 
-/// CR 732.2a + CR 603.8: beside P0's out, the Nine Lives loop is offered a finite count. A count
-/// past the ninth counter stops with P1 still in the game, and playing on P1 loses.
+/// CR 732.2a + CR 603.8: beside P0's out, the Nine Lives loop is offered a finite count. A count of
+/// 12 runs past the ninth counter from any start, so its take stops with P1 still in the game, and
+/// playing on P1 loses.
 #[test]
 fn an_offer_before_nine_lives_ends_the_loop_is_no_draw() {
     let board = Board {
         p0_out: true,
         ..NINE_LIVES
     };
-    let Some(built) = build_nine_lives(board, LoopDetectionMode::Interactive) else {
+    let Some(run) = run(board, LoopDetectionMode::Interactive, Drive::Pass, 90) else {
         return;
     };
-    let run = drive_built(built, board, Drive::Pass, 90, |_, _| {});
     assert!(
         matches!(run.terminal, Terminal::Offer { .. }),
         "{:?}",
