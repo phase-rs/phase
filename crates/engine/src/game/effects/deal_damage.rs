@@ -3286,18 +3286,17 @@ impl BatchPortion {
 ///
 /// CR 608.2c: reports who places the instruction's tail (`DamageTail`): the park decides it,
 /// and completion leaves it to the chain.
-fn run_damage_batch(
+fn start_damage_batch(
     state: &mut GameState,
     ability: &ResolvedAbility,
     kind: EffectKind,
-    replaced: Vec<(DamageContext, ProposedEvent)>,
     portions: Vec<BatchPortion>,
     parked: ParkedDamageBatch,
     events: &mut Vec<GameEvent>,
 ) -> Result<DamageTail, EffectError> {
-    // Capture all sources of the opening batch before any leg can pause. A resumed batch
-    // uses those same names, including for redirected shares and excess from its original hits.
-    if !matches!(ability.effect, Effect::ResumeDamageBatch { .. }) {
+    // Capture all opening sources before any leg can pause. A legacy continuation
+    // portion belongs to an instruction that has already started.
+    if !legacy_damage_portion(ability) {
         for portion in &portions {
             let (ctx, deals_damage) = match portion {
                 BatchPortion::Gated { ctx, event } => (
@@ -3311,6 +3310,18 @@ fn run_damage_batch(
             }
         }
     }
+    run_damage_batch(state, ability, kind, Vec::new(), portions, parked, events)
+}
+
+fn run_damage_batch(
+    state: &mut GameState,
+    ability: &ResolvedAbility,
+    kind: EffectKind,
+    replaced: Vec<(DamageContext, ProposedEvent)>,
+    portions: Vec<BatchPortion>,
+    parked: ParkedDamageBatch,
+    events: &mut Vec<GameEvent>,
+) -> Result<DamageTail, EffectError> {
     // CR 104.4a: this batch owns how an effect-stated loss settles while it runs; an enclosing
     // batch's answer is restored when it returns.
     let enclosing = state.damage_event_losses.replace(EventLosses::Immediate);
@@ -5246,11 +5257,10 @@ pub(crate) fn run_object_damage_batch(
             amount,
         })
         .collect();
-    run_damage_batch(
+    start_damage_batch(
         state,
         ability,
         kind,
-        Vec::new(),
         portions,
         ParkedDamageBatch {
             schedule,
@@ -5346,11 +5356,10 @@ fn run_internal_damage_batch(
         })
         .collect();
     replacement::with_damage_batch(state, &ability, |state| {
-        run_damage_batch(
+        start_damage_batch(
             state,
             &ability,
             EffectKind::DealDamage,
-            Vec::new(),
             portions,
             ParkedDamageBatch {
                 schedule: DamageBatchSchedule {
@@ -8887,11 +8896,10 @@ fn resolve_each_target_power_damage(
             event,
         })
         .collect();
-    run_damage_batch(
+    start_damage_batch(
         state,
         ability,
         EffectKind::from(&ability.effect),
-        Vec::new(),
         portions,
         ParkedDamageBatch::default(),
         events,
@@ -10092,11 +10100,10 @@ fn resolve_each_deals_equal_to_power_portions(
             })
         })
         .collect();
-    run_damage_batch(
+    start_damage_batch(
         state,
         ability,
         EffectKind::from(&ability.effect),
-        Vec::new(),
         portions,
         ParkedDamageBatch::default(),
         events,
@@ -10301,11 +10308,10 @@ fn resolve_each_source_deals_damage_portions(
             amount,
         })
         .collect();
-    run_damage_batch(
+    start_damage_batch(
         state,
         ability,
         EffectKind::from(&ability.effect),
-        Vec::new(),
         portions,
         ParkedDamageBatch::default(),
         events,

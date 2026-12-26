@@ -3578,6 +3578,81 @@ fn blow(
     Some((name.to_owned(), controller, cause, amount, taken_by))
 }
 
+/// A saved batch's remaining raw portion reads the live source name at delivery.
+/// Resuming it must neither replace the first name nor invent one for an older save.
+#[test]
+fn resumed_damage_batch_does_not_capture_a_changed_source_name() {
+    use engine::game::effects::resolve_ability_chain;
+    use engine::types::ability::{EffectKind, RawDamagePortion, ResolvedAbility};
+    use engine::types::identifiers::ObjectIncarnationRef;
+
+    for first_name_saved in [true, false] {
+        let mut scenario = GameScenario::new();
+        let source = scenario.add_creature(P0, "Original name", 2, 2).id();
+        let mut runner = scenario.build();
+        let state = runner.state_mut();
+        let before = state.players[1].life;
+        let reference = ObjectIncarnationRef::of(source, state.objects[&source].incarnation);
+        let carrier = ResolvedAbility::new(
+            Effect::ResumeDamageBatch {
+                kind: EffectKind::DamageAll,
+                replaced: Vec::new(),
+                remaining: vec![RawDamagePortion {
+                    source,
+                    target: TargetRef::Player(P1),
+                    amount: 1,
+                }],
+                awaiting: None,
+            },
+            Vec::new(),
+            source,
+            P0,
+        );
+        let saved_name = first_name_saved.then(|| Some("Original name".to_owned()));
+        if let Some(name) = &saved_name {
+            Arc::make_mut(
+                state
+                    .loss_notes
+                    .get_mut()
+                    .as_mut()
+                    .expect("live loss notes"),
+            )
+            .first_names
+            .insert(reference, name.clone());
+        }
+
+        let dealer = state
+            .objects
+            .get_mut(&source)
+            .expect("the same source is live");
+        dealer.name = "Changed name".to_owned();
+        dealer.base_name.clone_from(&dealer.name);
+        resolve_ability_chain(state, &carrier, &mut Vec::new(), 0).expect("resume the saved batch");
+
+        assert_eq!(state.players[1].life, before - 1);
+        assert_eq!(
+            state.damage_dealt_this_turn.iter().next().map(|hit| (
+                hit.source_id,
+                hit.source_incarnation,
+                hit.source_name.as_str(),
+                hit.amount,
+            )),
+            Some((source, Some(reference.incarnation), "Changed name", 1)),
+            "reach guard: the same incarnation dealt the pending portion under its live name"
+        );
+        assert_eq!(
+            state
+                .loss_notes
+                .get()
+                .as_ref()
+                .expect("live loss notes")
+                .first_names
+                .get(&reference),
+            saved_name.as_ref(),
+        );
+    }
+}
+
 /// This turn's damage `source` dealt to `player`, as amounts.
 fn hit_amounts(state: &GameState, source: ObjectId, player: PlayerId) -> Vec<u32> {
     state
