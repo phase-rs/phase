@@ -326,6 +326,7 @@ mod talon_gates_from_hand_activation;
 mod tam_the_possibility;
 mod tamiyo_inquisitive_student_flip;
 mod tamiyo_unless_payment_refusal;
+mod tangle_wire_upkeep_player_taps;
 mod tangleweave_armor_commander_any_zone;
 mod tap_cost_another_self_exclusion;
 mod target_block_history;
