@@ -1240,6 +1240,7 @@ face = [
   { key = "mindlink mech", class = "dropped_qualifier", clauses = ["Whenever this Vehicle becomes crewed for the first time each turn, until end of turn, this Vehicle becomes a copy of target nonlegendary creature that crewed it this turn, except it's 4/3, it's a Vehicle artifact in addition to its other types, and it has flying."] },
   { key = "mindreaver", class = "target_wrong", clauses = ["{U}{U}, Sacrifice this creature: Counter target spell with the same name as a card exiled with this creature."] },
   { key = "mindshrieker", class = "wrong_object", clauses = ["This creature gets +X/+X until end of turn, where X is the milled card's mana value."] },
+  # Manual: "puts their library into their hand" lowers to an untargeted single-card zone move, so each player moves one card instead of the whole library.
   { key = "mine, mine, mine!", class = "wrong_count", clauses = ["When this enchantment enters, each player puts their library into their hand."] },
   { key = "mirage phalanx", class = "missing_effect", clauses = ["As long as Mirage Phalanx is paired with another creature, each of those creatures has \"At the beginning of combat on your turn, create a token that's a copy of this creature, except it has haste and loses soulbond.\""] },
   { key = "mire's toll", class = "wrong_zone", clauses = ["You choose one of them.", "That player discards that card."] },
