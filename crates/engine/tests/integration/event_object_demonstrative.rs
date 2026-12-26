@@ -618,6 +618,7 @@ fn hixus_flashed_in() -> (GameRunner, ObjectId, ObjectId, ObjectId) {
     let p2 = scenario.add_creature(P2, "Grizzly Bears", 2, 2).id();
     let hixus = scenario
         .add_creature_to_hand_from_oracle(P0, "Hixus, Prison Warden", 4, 4, HIXUS)
+        .flash()
         .id();
     let murder = scenario
         .add_spell_to_hand_from_oracle(P0, "Murder", true, MURDER)
