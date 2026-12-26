@@ -109,8 +109,8 @@ impl<'a> PolicySweep<'a> {
     /// Candidate traces build a fresh sweep and show the old card-local verdict.
     /// On the last drop, rank at least two forecastable plays among two to
     /// seven issued hand lands. Prefer more castable hand or commander sources
-    /// (zero with the land's own trigger pending). If other triggers cannot settle
-    /// by passing alone for any ranked play, omit cast counts for all of them.
+    /// (zero with the land's own trigger pending). If any ranked play leaves
+    /// another permanent's trigger pending, omit cast counts for all ranked plays.
     /// Next prefer fewer forecastable taplands left, then untapped entry.
     /// Plays changing active battlefield statics or player
     /// designations and unsupported entries keep their local verdict and their

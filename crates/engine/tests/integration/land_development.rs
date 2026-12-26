@@ -613,22 +613,33 @@ fn cobra_color_choice_leaves_castability_unknown() {
 #[test]
 fn hidden_mill_target_does_not_change_land_facts() {
     let db = shared_card_db().unwrap();
-    let forecast = |top: &str, has_target: bool| {
+    let forecast = |board: &str, basic: &str, spell: &str, top: &str, bottom: &str| {
         let mut s = GameScenario::new_n_player(2, 42);
         s.at_phase(Phase::PreCombatMain);
-        s.add_real_card(P0, "Island", Zone::Battlefield, db);
+        s.add_real_card(P0, board, Zone::Battlefield, db);
         let altar = s.add_real_card(P0, "Altar of the Brood", Zone::Battlefield, db);
-        let swamp = s.add_real_card(P0, "Swamp", Zone::Hand, db);
+        let land = s.add_real_card(P0, basic, Zone::Hand, db);
         let gate = s.add_real_card(P0, "Dimir Guildgate", Zone::Hand, db);
-        let spell = s.add_real_card(P0, "Reanimate", Zone::Hand, db);
+        let spell = s.add_real_card(P0, spell, Zone::Hand, db);
         let milled = s.add_real_card(P1, top, Zone::Library, db);
+        s.add_real_card(P1, bottom, Zone::Library, db);
         let mut r = s.build();
+        assert_eq!(r.state().players[1].library.front(), Some(&milled));
         assert!(r.state().players.iter().all(|p| p.graveyard.is_empty()));
         let a = analyze(r.state());
 
-        play(&mut r, swamp);
+        play(&mut r, land);
         assert_eq!(r.state().stack.len(), 1);
         assert_eq!(r.state().stack[0].source_id, altar);
+        for id in [land, gate] {
+            assert_eq!(fact(&a, id).enabled_now, None);
+        }
+        assert_eq!(a.work.cast_probes, 0);
+        assert_eq!(a.work.continuation_submissions, 0);
+        (a.lands, r, milled, spell)
+    };
+    let reanimate = |top, bottom, has_target: bool| {
+        let (lands, mut r, milled, spell) = forecast("Island", "Swamp", "Reanimate", top, bottom);
         // CR 117.4 + CR 701.17a: both players pass and Altar mills the top card.
         for _ in 0..2 {
             r.act(GameAction::PassPriority).unwrap();
@@ -643,26 +654,31 @@ fn hidden_mill_target_does_not_change_land_facts() {
             |c| matches!(c.action, GameAction::CastSpell { object_id, .. } if object_id == spell)
         ), has_target);
 
-        for land in [swamp, gate] {
-            assert_eq!(fact(&a, land).enabled_now, None);
-        }
-        assert_eq!(a.work.cast_probes, 0);
-        a.lands
+        lands
     };
-    assert_eq!(forecast("Grizzly Bears", true), forecast("Forest", false));
+    assert_eq!(
+        reanimate("Grizzly Bears", "Forest", true),
+        reanimate("Forest", "Grizzly Bears", false)
+    );
+    let ponder = |top, bottom| forecast("Swamp", "Island", "Ponder", top, bottom).0;
+    assert_eq!(
+        ponder("Forest", "Progenitus"),
+        ponder("Progenitus", "Forest")
+    );
 }
 
 #[test]
-fn automatic_landfall_settles_before_cast_probe() {
+fn automatic_landfall_leaves_castability_unknown_without_continuations() {
     let (r, ids) = position(
         &["Forest", "Forest", "Kazandu Nectarpot"],
         &["Forest", "Simic Guildgate", "Cultivate"],
     );
     let a = analyze(r.state());
-    assert!(a.work.continuation_submissions >= 2);
-    assert_eq!(a.work.cast_probes, 2);
-    assert_eq!(fact(&a, ids[0]).enabled_now, Some(vec![ids[2]]));
-    assert_eq!(fact(&a, ids[1]).enabled_now, Some(vec![]));
+    assert_eq!(a.work.continuation_submissions, 0);
+    assert_eq!(a.work.cast_probes, 0);
+    for land in [ids[0], ids[1]] {
+        assert_eq!(fact(&a, land).enabled_now, None);
+    }
 }
 
 #[test]

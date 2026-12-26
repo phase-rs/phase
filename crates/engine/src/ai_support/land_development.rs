@@ -3,14 +3,13 @@ use super::{activates_mana_ability, candidate_actions, CandidateAction};
 use crate::game::{
     casting::{can_cast_object_now_with_probe, PriorityCastProbe},
     engine::{
-        apply_as_current_for_simulation, apply_interaction_for_simulation, land_face_played,
-        modal_land_face_election_available,
+        apply_interaction_for_simulation, land_face_played, modal_land_face_election_available,
     },
     functioning_abilities::active_static_definitions_indexed,
     game_object::GameObject,
     replacement,
     static_abilities::land_allowance_reached,
-    turn_control, visibility,
+    turn_control,
 };
 use crate::types::{
     actions::GameAction,
@@ -43,7 +42,7 @@ pub struct LandPlayFacts {
     pub land: ObjectId,
     pub entry: EtbTapState,
     /// Hand and command-zone sources castable at empty-stack priority.
-    /// None when settling other permanents’ triggers needs input or reveals hidden cards.
+    /// Empty for the land's own pending trigger, unknown (None) for other pending triggers.
     pub enabled_now: Option<Vec<ObjectId>>,
     /// How many other forecastable hand lands would then enter tapped. None
     /// when the outlook after another forecast play can't tell how this land
@@ -190,7 +189,7 @@ pub fn analyze_land_plays_with_work(
             facts.push(None);
             continue;
         }
-        let Some((mut next, entry)) = scan.enter(state, land, &c.action)? else {
+        let Some((next, entry)) = scan.enter(state, land, &c.action)? else {
             facts.push(None);
             continue;
         };
@@ -222,10 +221,11 @@ pub fn analyze_land_plays_with_work(
                 replacement::self_entry_tap_outlook(&next, other, actor),
             ));
         }
-        // CR 603.3: keep the conservative zero for the land's own pending trigger.
+        // CR 603.3: triggers go on the stack before priority. Count zero for the
+        // land's own trigger and avoid resolving others against hidden information.
         let enabled_now = if next.stack.iter().any(|entry| entry.source_id == land) {
             Some(Vec::new())
-        } else if scan.settle_for_casts(&mut next)? {
+        } else if next.stack.is_empty() {
             Some(scan.castable(&next)?)
         } else {
             None
@@ -288,45 +288,6 @@ struct Forecast<'a> {
     sources: &'a [ObjectId],
 }
 impl Forecast<'_> {
-    /// CR 117.4 + CR 117.3b: successive passes resolve the top entry, then
-    /// the active player gets priority. Never pass on an empty stack.
-    fn settle_for_casts(&mut self, state: &mut GameState) -> Option<bool> {
-        let turn = state.turn_number;
-        let phase = state.phase;
-        let pass_limit = state
-            .players
-            .len()
-            .saturating_mul(state.stack.len())
-            .min(32);
-        // CR 401.2: a simulated mill must not let us look at hidden library cards.
-        // Use the actor's view so the same guard covers hands and face-down objects.
-        let hidden = (!state.stack.is_empty()).then(|| visibility::hidden_from(state, self.actor));
-        for _ in 0..pass_limit {
-            if state.stack.is_empty()
-                || state.turn_number != turn
-                || state.phase != phase
-                || !matches!(state.waiting_for, WaitingFor::Priority { .. })
-            {
-                break;
-            }
-            count(self.deadline, &mut self.work.continuation_submissions)?;
-            if apply_as_current_for_simulation(state, GameAction::PassPriority).is_err() {
-                return Some(false);
-            }
-        }
-        Some(
-            state.stack.is_empty()
-                && state.turn_number == turn
-                && state.phase == phase
-                && state.active_player == self.actor
-                && state.priority_player == self.actor
-                && matches!(state.waiting_for, WaitingFor::Priority { player } if player == self.actor)
-                && hidden
-                    .as_ref()
-                    .is_none_or(|ids| visibility::shown(state, self.actor, ids).is_empty()),
-        )
-    }
-
     fn castable(&mut self, state: &GameState) -> Option<Vec<ObjectId>> {
         count(self.deadline, &mut self.work.cast_probes)?;
         let probe = PriorityCastProbe::new(state, self.actor);

@@ -31900,27 +31900,33 @@ mod land_root_tests {
 
         let config =
             create_config_for_players(AiDifficulty::Hard, Platform::Native, 2).into_measurement(42);
-        let sweep = |top: &str| {
-            let mut s = GameScenario::new_n_player(2, 42);
-            s.at_phase(Phase::PreCombatMain);
-            s.add_real_card(P0, "Island", Zone::Battlefield, db());
-            s.add_real_card(P0, "Altar of the Brood", Zone::Battlefield, db());
-            let swamp = s.add_real_card(P0, "Swamp", Zone::Hand, db());
-            let gate = s.add_real_card(P0, "Dimir Guildgate", Zone::Hand, db());
-            s.add_real_card(P0, "Reanimate", Zone::Hand, db());
-            s.add_real_card(P1, top, Zone::Library, db());
-            check_sweep(
-                s.build().state(),
-                &config,
-                &[swamp, gate],
-                &[UNKNOWN_LEFT, UNKNOWN_T],
-                1,
-                top,
-            )
-        };
-        let bears = sweep("Grizzly Bears");
-        assert_eq!(bears.len(), 2);
-        assert_eq!(bears, sweep("Forest"));
+        for (board, basic, spell, other) in [
+            ("Island", "Swamp", "Reanimate", "Grizzly Bears"),
+            ("Swamp", "Island", "Ponder", "Progenitus"),
+        ] {
+            let sweep = |top: &str, bottom: &str| {
+                let mut s = GameScenario::new_n_player(2, 42);
+                s.at_phase(Phase::PreCombatMain);
+                s.add_real_card(P0, board, Zone::Battlefield, db());
+                s.add_real_card(P0, "Altar of the Brood", Zone::Battlefield, db());
+                let land = s.add_real_card(P0, basic, Zone::Hand, db());
+                let gate = s.add_real_card(P0, "Dimir Guildgate", Zone::Hand, db());
+                s.add_real_card(P0, spell, Zone::Hand, db());
+                s.add_real_card(P1, top, Zone::Library, db());
+                s.add_real_card(P1, bottom, Zone::Library, db());
+                check_sweep(
+                    s.build().state(),
+                    &config,
+                    &[land, gate],
+                    &[UNKNOWN_LEFT, UNKNOWN_T],
+                    1,
+                    top,
+                )
+            };
+            let facts = sweep(other, "Forest");
+            assert_eq!(facts.len(), 2);
+            assert_eq!(facts, sweep("Forest", other));
+        }
     }
 
     #[test]
