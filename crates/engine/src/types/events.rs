@@ -1357,6 +1357,21 @@ impl LibraryPileDisclosure {
     }
 }
 
+/// CR 615.13: one source's share of the damage a [`GameEvent::DamagePrevented`]
+/// reports. Display only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreventedHit {
+    pub source_id: ObjectId,
+    pub amount: u32,
+}
+
+impl PreventedHit {
+    /// The breakdown of a prevention that stopped one source's damage.
+    pub(crate) fn alone(source_id: ObjectId, amount: u32) -> DisplayOnly<im::Vector<Self>> {
+        DisplayOnly::new(im::vector![Self { source_id, amount }])
+    }
+}
+
 /// Digital-only (no CR entry for conjure): whether the instruction itself tells
 /// every player which card it conjures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -2011,6 +2026,15 @@ pub enum GameEvent {
         source_id: ObjectId,
         target: TargetRef,
         amount: u32,
+        /// Display only: who would have dealt this damage, and how much each. Empty
+        /// or adds up to `amount`; empty on events saved before the field existed.
+        /// No rule reads it: `source_id` and `amount` stay what rules see.
+        #[serde(default, skip_serializing_if = "DisplayOnly::is_empty")]
+        hits: DisplayOnly<im::Vector<PreventedHit>>,
+        /// Display only: CR 510 combat damage or not. Absent when unknown, and when one
+        /// event covers both kinds.
+        #[serde(default, skip_serializing_if = "DisplayOnly::is_none")]
+        is_combat: DisplayOnly<Option<bool>>,
     },
     SpellCountered {
         object_id: ObjectId,

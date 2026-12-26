@@ -5993,17 +5993,18 @@ describe("review: the builder's layouts read the engine's Deck listing", () => {
       deck: { ...defaults.deck, sort: "cmc" as const, order: "color" as const, rows: "two" as const, columnCount: 7 },
     };
   };
-  function Builder({ placements, preferences, responsiveLayout = "desktop" }: {
+  function Builder({ placements, preferences, responsiveLayout = "desktop", viewOverride }: {
     placements: DraftWorkspaceState["placements"];
     preferences: ReturnType<typeof createDefaultDraftWorkspacePreferences>;
     responsiveLayout?: "desktop" | "phone-portrait";
+    viewOverride?: DraftPlayerView;
   }) {
     const [workspace, setWorkspace] = useState<DraftWorkspaceState>({ schemaVersion: 1, placements, virtualBasics: [] });
     const [layout, setLayout] = useState(preferences);
     return (
       <LimitedDeckBuilder
         local={{
-          view,
+          view: viewOverride ?? view,
           workspace,
           preferences: layout,
           interactionLocked: false,
@@ -6169,5 +6170,57 @@ describe("review: the builder's layouts read the engine's Deck listing", () => {
     fireEvent.click(screen.getByRole("button", { name: "Clear deck" }));
     expect(screen.getAllByRole("button", { name: "Undo" })).toHaveLength(1);
     expect(screen.getAllByText(/returned 2 cards to pool/i)).toHaveLength(1);
+  });
+
+  it("opens the Draft Log modal from the deck builder and restores focus on close", async () => {
+    const viewWithLog: DraftPlayerView = {
+      ...view,
+      draft_log: {
+        visibility: "OwnSeatUntilComplete",
+        seats: [
+          {
+            seat_index: 0,
+            packs: [
+              {
+                pack_number: 0,
+                picks: [
+                  {
+                    pack_number: 0,
+                    pick_number: 0,
+                    pack_cards: [
+                      { instance_id: "card-1", picked: true },
+                      { instance_id: "bears", picked: false },
+                    ],
+                    picked_instance_ids: ["card-1"],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+        cards: {
+          "card-1": view.pool.find((c) => c.instance_id === "card-1")!,
+          bears: view.pool.find((c) => c.instance_id === "bears")!,
+        },
+      },
+    };
+    render(<Builder viewOverride={viewWithLog} placements={placed(["card-1"])} preferences={createDefaultDraftWorkspacePreferences()} />);
+    await settleWorkspaceAnalysis();
+    const button = screen.getByRole("button", { name: "Draft Log" });
+    button.focus();
+    fireEvent.click(button);
+    await act(() => new Promise<number>(requestAnimationFrame));
+    const dialog = screen.getByRole("dialog", { name: "Draft Log" });
+    expect(within(dialog).getByText("Pack 1, Pick 1")).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Close" })).toHaveFocus();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("dialog", { name: "Draft Log" })).toBeNull();
+    expect(button).toHaveFocus();
+  });
+
+  it("omits the Draft Log button when view.draft_log is absent", async () => {
+    render(<Builder placements={placed(["card-1"])} preferences={createDefaultDraftWorkspacePreferences()} />);
+    await settleWorkspaceAnalysis();
+    expect(screen.queryByRole("button", { name: "Draft Log" })).toBeNull();
   });
 });

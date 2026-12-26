@@ -31,6 +31,7 @@ import { DraftPodLobby } from "../components/draft/DraftPodLobby";
 import { DraftProgress } from "../components/draft/DraftProgress";
 import { EliminationBracket } from "../components/draft/EliminationBracket";
 import { HostControls, NativeHostStrip, useHostDraftTopActions } from "../components/draft/HostControls";
+import { DraftLogModal } from "../components/draft/DraftLogModal";
 import { LimitedDeckBuilder } from "../components/draft/LimitedDeckBuilder";
 import { PackDisplay, type PackDisplayController } from "../components/draft/PackDisplay";
 import { PickTimer } from "../components/draft/PickTimer";
@@ -950,14 +951,18 @@ function MatchInProgressView() {
 
 function RoundCompleteView({ responsiveLayout }: { responsiveLayout: ResponsiveDraftLayout }) {
   const { t } = useTranslation("draft");
-  const podPolicy = useMultiplayerDraftStore((s) => s.view?.pod_policy);
+  const view = useMultiplayerDraftStore((s) => s.view);
+  const podPolicy = view?.pod_policy;
   // A server-hosted pod opens its next round only on the host's Advance, on
   // every pod policy.
   const nativeSession = useMultiplayerDraftStore((s) => s.transport === "native");
   // Engine-published (MTR 7.3): true only where this pod may revise a deck
   // between rounds. Absent from older hosts, so nothing new renders there.
-  const deckSubmissionOpen = useMultiplayerDraftStore((s) => s.view?.deck_submission_open === true);
+  const deckSubmissionOpen = view?.deck_submission_open === true;
   const [editing, setEditing] = useState(false);
+  const [draftLogOpen, setDraftLogOpen] = useState(false);
+  const draftLogOpenerRef = useRef<HTMLButtonElement | null>(null);
+  const hasDraftLog = (view?.draft_log?.seats.length ?? 0) > 0;
 
   // On desktop a native host's controls sit in a strip at the top of this
   // screen, the standings and the between-rounds editor alike, so none covers
@@ -998,13 +1003,34 @@ function RoundCompleteView({ responsiveLayout }: { responsiveLayout: ResponsiveD
           ? t("podPhaseView.waitingNextRound")
           : t("podPhaseView.nextRoundShortly")}
       </p>
-      {deckSubmissionOpen && (
-        <button
-          onClick={() => setEditing(true)}
-          className={menuButtonClass({ tone: "emerald", size: "md", className: "self-center" })}
-        >
-          {t("podPhaseView.editDeck")}
-        </button>
+      <div className="flex flex-wrap items-center justify-center gap-3">
+        {deckSubmissionOpen && (
+          <button
+            onClick={() => setEditing(true)}
+            className={menuButtonClass({ tone: "emerald", size: "md" })}
+          >
+            {t("podPhaseView.editDeck")}
+          </button>
+        )}
+        {hasDraftLog && (
+          <button
+            type="button"
+            onClick={(event) => {
+              draftLogOpenerRef.current = event.currentTarget;
+              setDraftLogOpen(true);
+            }}
+            className={menuButtonClass({ tone: "neutral", size: "md" })}
+          >
+            {t("draftLog.openButton")}
+          </button>
+        )}
+      </div>
+      {draftLogOpen && view && hasDraftLog && (
+        <DraftLogModal
+          view={view}
+          onClose={() => setDraftLogOpen(false)}
+          returnFocusRef={draftLogOpenerRef}
+        />
       )}
     </div>
   );
@@ -1695,6 +1721,9 @@ function CompleteView({ onLeave }: { onLeave: () => void }) {
   // One source for the two places a disabled button has to say so — the
   // attribute the browser enforces and the class that shows it.
   const launchDisabled = launchInFlight;
+  const [draftLogOpen, setDraftLogOpen] = useState(false);
+  const draftLogOpenerRef = useRef<HTMLButtonElement | null>(null);
+  const hasDraftLog = (view?.draft_log?.seats.length ?? 0) > 0;
   return (
     <div className="mx-auto flex w-full max-w-2xl flex-col items-center gap-6 py-8">
       {/* `launchCommanderGame` reports a payload refusal by writing `error` and
@@ -1773,12 +1802,33 @@ function CompleteView({ onLeave }: { onLeave: () => void }) {
           </button>
         </div>
       )}
-      <button
-        onClick={onLeave}
-        className={menuButtonClass({ tone: "emerald", size: "md" })}
-      >
-        {t("podComplete.returnToMenu")}
-      </button>
+      <div className="flex flex-wrap items-center justify-center gap-3">
+        {hasDraftLog && (
+          <button
+            type="button"
+            onClick={(event) => {
+              draftLogOpenerRef.current = event.currentTarget;
+              setDraftLogOpen(true);
+            }}
+            className={menuButtonClass({ tone: "neutral", size: "md" })}
+          >
+            {t("draftLog.openButton")}
+          </button>
+        )}
+        <button
+          onClick={onLeave}
+          className={menuButtonClass({ tone: "emerald", size: "md" })}
+        >
+          {t("podComplete.returnToMenu")}
+        </button>
+      </div>
+      {draftLogOpen && view && hasDraftLog && (
+        <DraftLogModal
+          view={view}
+          onClose={() => setDraftLogOpen(false)}
+          returnFocusRef={draftLogOpenerRef}
+        />
+      )}
     </div>
   );
 }
@@ -2253,7 +2303,9 @@ function DraftPodPageContent() {
     && (visibleScreen === "deckbuilding" || visibleScreen === "roundComplete");
 
   return (
-    <div className={`menu-scene relative flex flex-col ${desktopDeckbuilding && fillEmbeddedHeight ? "overflow-y-auto" : "overflow-hidden"} ${fillEmbeddedHeight ? "h-full min-h-0 flex-1" : phoneDrafting ? "h-dvh min-h-0 overscroll-none" : tabletLayout && workspacePhase ? "h-full min-h-0" : "min-h-screen"}`}>
+    // Setup clips only sideways: `overflow-hidden` would make this a scroll
+    // container and unstick the set picker's pack bar.
+    <div className={`menu-scene relative flex flex-col ${desktopDeckbuilding && fillEmbeddedHeight ? "overflow-y-auto" : visibleScreen === "idle" || visibleScreen === "connecting" ? "overflow-x-clip" : "overflow-hidden"} ${fillEmbeddedHeight ? "h-full min-h-0 flex-1" : phoneDrafting ? "h-dvh min-h-0 overscroll-none" : tabletLayout && workspacePhase ? "h-full min-h-0" : "min-h-screen"}`}>
       <ScreenChrome onBack={showBack ? handleExit : undefined} />
 
       {/* Centered MenuShell column — same responsive framing as every other
