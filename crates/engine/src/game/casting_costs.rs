@@ -10,12 +10,12 @@ use crate::types::ability::{
     AbilityKind, AdditionalCost, AdditionalCostInstance, AdditionalCostOrigin,
     AdditionalCostRepeatability, AggregateFunction, BeholdCostAction, CastTimingPermission,
     Comparator, CostMoveOutcome, CostObjectCount, CostPaidObjectRecord, CostPaidObjectSnapshot,
-    CounterCostSelection, Duration, Effect, KickerVariant, ManaProduction, NotedManaPayment,
-    ObjectProperty, PlayerRecipientCost, QuantityExpr, QuantityRef, ReplacementDefinition,
-    ResolutionCastCleanup, ResolvedAbility, SacrificeCost, SacrificeRequirement,
-    SpellCastingOptionKind, SpellContext, SpellStackToGraveyardReplacement, StaticCondition,
-    TapCreaturesSelectionMode, TapStateChange, TargetFilter, TargetRef, ThisWayCause, TypeFilter,
-    TypedFilter, EXILE_COST_ANY_NUMBER, EXILE_COST_X,
+    CounterCostSelection, Duration, Effect, KickerVariant, LibraryPosition, ManaProduction,
+    NotedManaPayment, ObjectProperty, PlayerRecipientCost, QuantityExpr, QuantityRef,
+    ReplacementDefinition, ResolutionCastCleanup, ResolvedAbility, SacrificeCost,
+    SacrificeRequirement, SpellCastingOptionKind, SpellContext, SpellStackToGraveyardReplacement,
+    StaticCondition, TapCreaturesSelectionMode, TapStateChange, TargetFilter, TargetRef,
+    ThisWayCause, TypeFilter, TypedFilter, EXILE_COST_ANY_NUMBER, EXILE_COST_X,
 };
 use crate::types::card_type::CoreType;
 use crate::types::casting_costs::{CostReductionElection, CostReductionEntry, ReductionProvenance};
@@ -8433,6 +8433,9 @@ fn move_cost_objects(
     chosen: &[ObjectId],
     start_at_index: usize,
     destination: Zone,
+    // CR 401.4: the placement of every card, for a cost that puts chosen cards
+    // on the top or bottom of a library; `None` for any other destination.
+    library_position: Option<LibraryPosition>,
     completion: &PendingCostMoveCompletion,
     // CR 118.11: the count this cost called for, carried across every pause so
     // the completion can publish it. `None` for cost shapes that owe no count.
@@ -8451,6 +8454,9 @@ fn move_cost_objects(
         // card is linked to that spell.
         if cost_move_tracks_exile_by_source(completion) {
             request = request.track_exiled_by_source();
+        }
+        if let Some(position) = &library_position {
+            request = request.at_library_position(position.clone());
         }
         match crate::game::zones::with_departure_snapshot(
             state,
@@ -8473,6 +8479,7 @@ fn move_cost_objects(
                     chosen: chosen.to_vec(),
                     paused_at_index: index,
                     destination,
+                    library_position,
                     completion: completion.clone(),
                     // CR 118.11: a multi-object cost (Whirling Catapult exiles two)
                     // can pause a SECOND time here. Carry the owed count forward, or
@@ -8501,7 +8508,9 @@ fn move_cost_objects(
                 return Some(waiting_for);
             }
             ZoneMoveResult::NeedsAuraAttachmentChoice => {
-                unreachable!("a cost move to Hand or Exile cannot require an Aura attachment")
+                unreachable!(
+                    "a cost move to Hand, Exile or Library cannot require an Aura attachment"
+                )
             }
         }
     }
@@ -8516,6 +8525,7 @@ fn finish_cost_object_moves(
     chosen: Vec<ObjectId>,
     start_at_index: usize,
     destination: Zone,
+    library_position: Option<LibraryPosition>,
     completion: PendingCostMoveCompletion,
     // CR 118.11: the count this cost called for, carried across every pause so
     // the completion can publish it. `None` for cost shapes that owe no count.
@@ -8533,6 +8543,7 @@ fn finish_cost_object_moves(
         &chosen,
         start_at_index,
         destination,
+        library_position,
         &completion,
         requested_cost_count,
         completed_action,
@@ -8568,8 +8579,9 @@ fn finish_cost_object_moves(
     //
     // TAGGED `Relocation`, and that is the ONLY correct tag here even though
     // this function is shared: its `destination` parameter is `Zone::Exile`
-    // (CR 701.13a), `Zone::Hand`, or `Zone::Library` (a self-to-library
-    // activation cost resumed after a replacement-choice pause) — never a
+    // (CR 701.13a), `Zone::Hand`, or `Zone::Library` (chosen cards put into
+    // the library, or a self-to-library activation cost resumed after a
+    // replacement-choice pause) — never a
     // discard (CR 701.9a moves a card from hand to graveyard; nothing routes
     // that through here). CR 701.9c is discard-scoped, so it cannot reach
     // either caller. That matters most for the HAND destination, which is
@@ -8789,6 +8801,7 @@ fn finish_selected_return_to_hand_after_automatic(
         selected,
         0,
         Zone::Hand,
+        None,
         PendingCostMoveCompletion::FinishPending,
         None,
         None,
@@ -8858,6 +8871,7 @@ pub(crate) fn resume_interrupted_cost_payment(
             chosen,
             paused_at_index,
             destination,
+            library_position,
             completion,
             requested_cost_count,
             deferred_cost_events,
@@ -8892,6 +8906,7 @@ pub(crate) fn resume_interrupted_cost_payment(
             chosen,
             paused_at_index + 1,
             destination,
+            library_position,
             completion,
             requested_cost_count,
             completed_action,
@@ -10084,6 +10099,7 @@ fn pay_delve_at_commit(
         &spent,
         0,
         Zone::Exile,
+        None,
         &completion,
         None,
         None,
@@ -11498,6 +11514,7 @@ pub(crate) fn handle_return_to_hand_for_cost(
         to_return,
         0,
         Zone::Hand,
+        None,
         PendingCostMoveCompletion::FinishPending,
         None,
         None,
@@ -12327,6 +12344,7 @@ pub(crate) fn handle_behold_for_cost(
             chosen.to_vec(),
             0,
             Zone::Exile,
+            None,
             PendingCostMoveCompletion::FinishPending,
             None,
             None,
@@ -12424,6 +12442,86 @@ pub(crate) fn handle_exile_for_cost(
             }
             Ok(())
         },
+    )
+}
+
+/// CR 118.3 + CR 401.4 + CR 601.2h: Resolve a "put N cards from your hand /
+/// graveyard on the top / bottom of your library" activation cost (Penance,
+/// Battlefield Scrounger). The payer has chosen the cards; validate the answer,
+/// remove the paid leg, and move the cards in the payer's order: the first card
+/// chosen ends up nearest the top of the library.
+///
+/// No cost-paid snapshot is captured: a card from hand stays hidden information
+/// (CR 400.2), and it becomes a new object in the library (CR 400.7).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn handle_put_into_library_for_cost(
+    state: &mut GameState,
+    player: PlayerId,
+    zone: ExileCostSourceZone,
+    position: LibraryPosition,
+    mut pending: PendingCast,
+    expected: usize,
+    legal_cards: &[ObjectId],
+    chosen: &[ObjectId],
+    events: &mut Vec<GameEvent>,
+) -> Result<WaitingFor, EngineError> {
+    let cost_event_start = events.len();
+    // CR 118.3 + CR 601.2h: partial payments are not allowed, and one card can't
+    // pay for two.
+    if chosen.len() != expected {
+        return Err(EngineError::InvalidAction(format!(
+            "Must put exactly {expected} card(s) into the library, got {}",
+            chosen.len()
+        )));
+    }
+    if mana_abilities::contains_duplicate_object_id(chosen) {
+        return Err(EngineError::InvalidAction(
+            "Cannot put the same card into the library more than once for a cost".into(),
+        ));
+    }
+    if !chosen.iter().all(|id| legal_cards.contains(id)) {
+        return Err(EngineError::InvalidAction(
+            "Selected card not eligible to put into the library".into(),
+        ));
+    }
+    // Re-validate: chosen cards must still be in the cost's source zone.
+    let still_in_zone = |id: &ObjectId| match zone {
+        ExileCostSourceZone::Hand => state
+            .players
+            .get(player.0 as usize)
+            .is_some_and(|p| p.hand.contains(id)),
+        ExileCostSourceZone::Graveyard => state.graveyard_of(player).contains(id),
+    };
+    if !chosen.iter().all(still_in_zone) {
+        return Err(EngineError::InvalidAction(format!(
+            "Selected card is no longer in {:?}",
+            zone.as_zone()
+        )));
+    }
+
+    pending.mark_activation_cost_committed();
+    pending.activation_cost = pending.activation_cost.take().and_then(|cost| {
+        remove_first_activation_cost_matching(cost, |leg| {
+            leg.chosen_cards_to_library_cost().is_some()
+        })
+    });
+    let ordered =
+        super::engine_resolution_choices::effect_zone_library_placement_order(chosen, &position);
+    finish_cost_object_moves(
+        state,
+        player,
+        pending,
+        ordered,
+        0,
+        Zone::Library,
+        Some(position),
+        PendingCostMoveCompletion::FinishPending,
+        None,
+        None,
+        cost_event_start,
+        false,
+        CostMoveLedger::default(),
+        events,
     )
 }
 
@@ -12650,6 +12748,7 @@ fn finish_exile_selection_for_cost(
         chosen.to_vec(),
         0,
         Zone::Exile,
+        None,
         completion,
         None,
         completed_action,
@@ -12739,6 +12838,7 @@ pub(crate) fn handle_exile_aggregate_for_cost(
         chosen.to_vec(),
         0,
         Zone::Exile,
+        None,
         PendingCostMoveCompletion::PublishExileTrackedSet,
         None,
         None,
@@ -13401,6 +13501,42 @@ fn surface_next_interactive_activation_cost_leg(
             count: maximum,
             min_count,
             resume,
+        }));
+    }
+
+    // CR 118.3 + CR 401.4 + CR 602.2b: the payer chooses which cards go into the
+    // library, and in which order.
+    if let Some(leg) = first_activation_cost_component_matching(cost, |leg| {
+        leg.chosen_cards_to_library_cost().is_some()
+    })
+    .and_then(AbilityCost::chosen_cards_to_library_cost)
+    {
+        let eligible = super::casting::find_eligible_exile_for_cost_targets(
+            state,
+            player,
+            source_id,
+            granting_object,
+            leg.zone,
+            Some(leg.filter),
+        );
+        let count = leg.count as usize;
+        if eligible.len() < count {
+            return Err(EngineError::ActionNotAllowed(
+                "Not enough eligible cards to put into the library".into(),
+            ));
+        }
+        return Ok(Some(WaitingFor::PayCost {
+            player,
+            kind: PayCostKind::PutIntoLibrary {
+                zone: leg.zone,
+                position: leg.position.clone(),
+            },
+            choices: eligible,
+            count,
+            min_count: count,
+            resume: CostResume::Spell {
+                spell: Box::new(pending.clone()),
+            },
         }));
     }
 
@@ -19650,6 +19786,7 @@ fn pay_cost_kind_moves_chosen(kind: &PayCostKind) -> bool {
         | PayCostKind::Sacrifice
         | PayCostKind::ReturnToHand
         | PayCostKind::ExileFromZone { .. }
+        | PayCostKind::PutIntoLibrary { .. }
         | PayCostKind::ExileMaterials { .. }
         | PayCostKind::ExilePermanent { .. }
         | PayCostKind::ExileFromManaZone { .. }
@@ -21516,6 +21653,7 @@ fn prompt_cost_is_paid_before_the_mana(kind: &PayCostKind) -> bool {
     match kind {
         PayCostKind::Discard
         | PayCostKind::ExileFromZone { .. }
+        | PayCostKind::PutIntoLibrary { .. }
         | PayCostKind::ExilePermanent { .. }
         | PayCostKind::TapCreatures { .. }
         | PayCostKind::Reveal { .. }
@@ -22271,6 +22409,7 @@ fn finalize_cast_with_phyrexian_choices_inner(
             payment.object_ids,
             0,
             Zone::Exile,
+            None,
             PendingCostMoveCompletion::FinalizeDeferredExileCast {
                 phyrexian_choices: phyrexian_choices.map(<[_]>::to_vec),
                 pre_payment_checks: Some(Box::new(FinalizePrePaymentChecks {
@@ -22349,6 +22488,7 @@ fn finalize_cast_with_phyrexian_choices_inner(
             vec![returned_creature],
             0,
             Zone::Hand,
+            None,
             PendingCostMoveCompletion::FinalizeCast {
                 phyrexian_choices: phyrexian_choices.map(|choices| choices.to_vec()),
                 cascade_cast_transformed,

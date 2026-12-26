@@ -1122,6 +1122,10 @@ export type PayCostKind =
   | { type: "Sacrifice" }
   | { type: "ReturnToHand" }
   | { type: "ExileFromZone"; zone: ExileCostSourceZone }
+  // CR 118.3 + CR 401.4: chosen cards from the payer's hand or graveyard go on
+  // the top or bottom of their library. The `SelectCards` order is the owner's
+  // arrangement: the first card ends up nearest the top.
+  | { type: "PutIntoLibrary"; zone: ExileCostSourceZone; position: LibraryPosition }
   // CR 702.167a/b: Craft materials exile across the battlefield/graveyard union.
   // `materials` is the engine-side `TargetFilter` the choices were drawn from;
   // the modal only renders `choices`, so it is opaque pass-through here.

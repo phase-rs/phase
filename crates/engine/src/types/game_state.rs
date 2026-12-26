@@ -16158,6 +16158,12 @@ pub enum PendingCostMoveResume {
         /// `handle_replacement_choice`; resumption starts with the next object.
         paused_at_index: usize,
         destination: Zone,
+        /// CR 401.4: where in the library the cards still to be moved go, for a
+        /// cost that puts chosen cards on the top or bottom. `None` for every
+        /// other destination, and for a source's own move, which has no card
+        /// left to place once it has paused.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        library_position: Option<LibraryPosition>,
         completion: PendingCostMoveCompletion,
         /// CR 118.11: the number of objects this cost CALLED FOR, owed to
         /// `last_effect_count` once every parked move has settled. A deterministic
@@ -20723,6 +20729,14 @@ pub enum PayCostKind {
     /// Exile objects from the specified zone.
     ExileFromZone {
         zone: ExileCostSourceZone,
+    },
+    /// CR 118.3 + CR 401.4: Put cards the payer chooses from their own hand or
+    /// graveyard on the top or bottom of their library (Penance, Battlefield
+    /// Scrounger). The payer owns those cards, so the order they are chosen in is
+    /// the owner's arrangement: the first chosen ends up nearest the top.
+    PutIntoLibrary {
+        zone: ExileCostSourceZone,
+        position: LibraryPosition,
     },
     /// CR 702.167a/b: Exile craft materials chosen from the union of the
     /// battlefield (permanents you control) and your graveyard. `materials` is
@@ -29385,10 +29399,12 @@ fn pay_cost_choice_zones(kind: &PayCostKind) -> &[Zone] {
         PayCostKind::Behold { .. } => &[Zone::Hand, Zone::Battlefield],
         // CR 702.167a: craft materials from the battlefield or the graveyard.
         PayCostKind::ExileMaterials { .. } => &[Zone::Battlefield, Zone::Graveyard],
-        PayCostKind::ExileFromZone { zone } => match zone {
-            ExileCostSourceZone::Hand => &[Zone::Hand],
-            ExileCostSourceZone::Graveyard => &[Zone::Graveyard],
-        },
+        PayCostKind::ExileFromZone { zone } | PayCostKind::PutIntoLibrary { zone, .. } => {
+            match zone {
+                ExileCostSourceZone::Hand => &[Zone::Hand],
+                ExileCostSourceZone::Graveyard => &[Zone::Graveyard],
+            }
+        }
         PayCostKind::ExileFromManaZone { zone } | PayCostKind::ExileAggregate { zone, .. } => {
             std::slice::from_ref(zone)
         }
@@ -73577,6 +73593,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             chosen: vec![],
             paused_at_index: 0,
             destination: Zone::Hand,
+            library_position: None,
             completion: PendingCostMoveCompletion::FinishPending,
             requested_cost_count: None,
             deferred_cost_events: vec![deferred_event],
@@ -73636,6 +73653,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             chosen: vec![ObjectId(3)],
             paused_at_index: 0,
             destination: Zone::Hand,
+            library_position: None,
             completion: PendingCostMoveCompletion::FinishPending,
             requested_cost_count: None,
             deferred_cost_events: vec![],
@@ -73657,6 +73675,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             chosen: vec![ObjectId(3)],
             paused_at_index: 0,
             destination: Zone::Hand,
+            library_position: None,
             completion: PendingCostMoveCompletion::FinishPending,
             requested_cost_count: None,
             deferred_cost_events: vec![],
@@ -73687,6 +73706,38 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 ..
             } if deferred_cost_events.is_empty() && departure_record_indices.is_empty()
         ));
+    }
+
+    /// CR 401.4: a paused cost move keeps its library position; a root saved
+    /// before the field existed reads as having none.
+    #[test]
+    fn cast_cost_move_root_library_position_is_additive_on_the_wire() {
+        let root = |library_position| PendingCostMoveResume::Cast {
+            player: PlayerId(0),
+            pending: None,
+            chosen: vec![ObjectId(3), ObjectId(4)],
+            paused_at_index: 0,
+            destination: Zone::Library,
+            library_position,
+            completion: PendingCostMoveCompletion::FinishPending,
+            requested_cost_count: None,
+            deferred_cost_events: vec![],
+            departure_record_indices: vec![],
+            completed_action: None,
+            departure_snapshots: vec![],
+        };
+        let reload = |json: &str| match serde_json::from_str(json).expect("deserialize the root") {
+            PendingCostMoveResume::Cast {
+                library_position, ..
+            } => library_position,
+            other => panic!("expected a cast root, got {other:?}"),
+        };
+        let json = serde_json::to_string(&root(None)).expect("serialize");
+        assert!(!json.contains("library_position"), "{json}");
+        assert_eq!(reload(&json), None);
+
+        let json = serde_json::to_string(&root(Some(LibraryPosition::Bottom))).expect("serialize");
+        assert_eq!(reload(&json), Some(LibraryPosition::Bottom));
     }
 
     /// N1 (P5b-1, C5b1.4): CR 104.4b + CR 608.2h: `normalize_for_loop` keeps
@@ -83907,6 +83958,21 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 spell: dummy_pending(),
             },
         }));
+        for (zone, position) in [
+            (ExileCostSourceZone::Hand, LibraryPosition::Top),
+            (ExileCostSourceZone::Graveyard, LibraryPosition::Bottom),
+        ] {
+            variants.push(Box::new(WaitingFor::PayCost {
+                player: PlayerId(0),
+                kind: PayCostKind::PutIntoLibrary { zone, position },
+                choices: vec![ObjectId(1)],
+                count: 1,
+                min_count: 1,
+                resume: CostResume::Spell {
+                    spell: dummy_pending(),
+                },
+            }));
+        }
         variants.push(Box::new(WaitingFor::PayCost {
             player: PlayerId(0),
             kind: PayCostKind::Sacrifice,
@@ -91095,6 +91161,7 @@ mod restored_exact_attack_authority_tests {
                         chosen: vec![],
                         paused_at_index: 0,
                         destination: Zone::Graveyard,
+                        library_position: None,
                         completion: PendingCostMoveCompletion::FinalizeCast {
                             phyrexian_choices: None,
                             cascade_cast_transformed: false,
@@ -91126,6 +91193,7 @@ mod restored_exact_attack_authority_tests {
                         chosen: vec![],
                         paused_at_index: 0,
                         destination: Zone::Graveyard,
+                        library_position: None,
                         completion: PendingCostMoveCompletion::FinalizeDelvedCast {
                             phyrexian_choices: None,
                             pre_payment_checks: Some(Box::new(pre_payment_checks())),

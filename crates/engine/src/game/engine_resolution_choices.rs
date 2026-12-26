@@ -12232,7 +12232,11 @@ fn pop_first_pile_result(
     (first, completed)
 }
 
-fn effect_zone_library_placement_order(
+/// CR 401.4: the order in which to move cards one at a time to `library_position`
+/// so that the owner's arrangement `chosen` reads from the top down: the first
+/// chosen card ends up nearest the top. Shared by resolution-time placements and
+/// costs that put chosen cards into the library.
+pub(super) fn effect_zone_library_placement_order(
     chosen: &[ObjectId],
     library_position: &LibraryPosition,
 ) -> Vec<ObjectId> {

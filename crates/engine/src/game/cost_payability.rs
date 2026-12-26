@@ -22,11 +22,12 @@
 
 use crate::game::object_reads::Reader;
 use crate::types::ability::{
-    is_variable_remove_counter_cost_count, AbilityCost, CardSelectionMode, Comparator,
-    CostObjectCount, CounterCostSelection, DiscardSelfScope, FilterProp, NinjutsuVariant,
-    PlayerFilter, PlayerRecipientCost, QuantityExpr, QuantityRef, SacrificeCost,
-    SacrificeRequirement, SharedQuality, TapCreaturesAggregateStat, TapCreaturesRequirement,
-    TapStateChange, TargetFilter, TypedFilter, EXILE_COST_ANY_NUMBER, EXILE_COST_X,
+    is_variable_remove_counter_cost_count, AbilityCost, CardSelectionMode,
+    ChosenCardsToLibraryCost, Comparator, CostObjectCount, CounterCostSelection, DiscardSelfScope,
+    FilterProp, NinjutsuVariant, PlayerFilter, PlayerRecipientCost, QuantityExpr, QuantityRef,
+    SacrificeCost, SacrificeRequirement, SharedQuality, TapCreaturesAggregateStat,
+    TapCreaturesRequirement, TapStateChange, TargetFilter, TypedFilter, EXILE_COST_ANY_NUMBER,
+    EXILE_COST_X,
 };
 use crate::types::game_state::{CostResume, PayCostKind, WaitingFor};
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
@@ -647,6 +648,7 @@ enum ObjectLegKind<'a> {
         zone: Option<Zone>,
         filter: Option<&'a TargetFilter>,
     },
+    PutIntoLibrary(ChosenCardsToLibraryCost<'a>),
     ReturnToHand {
         count: u32,
         filter: Option<&'a TargetFilter>,
@@ -729,6 +731,12 @@ fn object_cost_node(cost: &AbilityCost) -> ObjectCostNode<'_> {
         AbilityCost::NinjutsuFamily { variant, .. } => {
             ObjectCostNode::ObjectLeg(ObjectLegKind::Ninjutsu { variant })
         }
+        // CR 118.3 + CR 400.7: a card put into the library is used up; every
+        // other effect performed as a cost uses no chosen object up.
+        AbilityCost::EffectCost { .. } => match cost.chosen_cards_to_library_cost() {
+            Some(leg) => ObjectCostNode::ObjectLeg(ObjectLegKind::PutIntoLibrary(leg)),
+            None => ObjectCostNode::NoObjectLeg,
+        },
         AbilityCost::Mana { .. }
         | AbilityCost::ManaDynamic { .. }
         | AbilityCost::SayPhrase { .. }
@@ -748,7 +756,6 @@ fn object_cost_node(cost: &AbilityCost) -> ObjectCostNode<'_> {
         | AbilityCost::Reveal { .. }
         | AbilityCost::Behold { .. }
         | AbilityCost::Waterbend { .. }
-        | AbilityCost::EffectCost { .. }
         | AbilityCost::PerCounter { .. }
         | AbilityCost::KeywordCostOfCastSpell { .. }
         | AbilityCost::GetPlayerCounters { .. }
@@ -918,6 +925,17 @@ fn object_leg_demand_and_candidates(
             };
             (demand, candidates)
         }
+        ObjectLegKind::PutIntoLibrary(leg) => (
+            ObjectLegDemand::Exactly(leg.count as usize),
+            super::casting::find_eligible_exile_for_cost_targets(
+                state,
+                player,
+                source,
+                granting_object,
+                leg.zone,
+                Some(leg.filter),
+            ),
+        ),
         ObjectLegKind::ReturnToHand { count, filter } => (
             ObjectLegDemand::Exactly(*count as usize),
             super::casting::find_eligible_return_to_hand_targets(
@@ -1524,6 +1542,7 @@ pub(crate) fn restrict_activation_prompt_to_joint_payment(
         PayCostKind::Sacrifice => |c| super::casting::find_non_self_sacrifice_cost(c).is_some(),
         PayCostKind::Discard => |c| super::casting::find_non_self_discard(c).is_some(),
         PayCostKind::ExileFromZone { .. } => |c| super::casting::find_non_self_exile(c).is_some(),
+        PayCostKind::PutIntoLibrary { .. } => |c| c.chosen_cards_to_library_cost().is_some(),
         PayCostKind::ExilePermanent { .. } => {
             |c| super::casting::find_battlefield_exile_cost(c).is_some()
         }
@@ -2518,23 +2537,39 @@ impl AbilityCostLegPayability for AbilityCost {
             // CR 601.2g mana ability may remove; see
             // `casting_costs::spell_alternative_cost_is_payable`). A life-gain
             // effect-cost the recipient view does not recognize has no payer, so
-            // it is never offered (CR 601.2h: unpayable costs can't be paid).
-            AbilityCost::EffectCost { effect } => match self.player_recipient_cost() {
-                Some(PlayerRecipientCost::GainLife {
-                    recipient,
-                    selection,
-                    ..
-                }) => !matches!(
-                    super::life_costs::life_gain_cost_recipients(
-                        state, player, source, recipient, selection,
+            // it is never offered (CR 601.2h: unpayable costs can't be paid). A
+            // cost that puts chosen cards into the library needs that many
+            // eligible cards.
+            AbilityCost::EffectCost { effect } => {
+                if let Some(leg) = self.chosen_cards_to_library_cost() {
+                    return super::casting::find_eligible_exile_for_cost_targets(
+                        state,
+                        player,
+                        source,
+                        granting_object,
+                        leg.zone,
+                        Some(leg.filter),
+                    )
+                    .len()
+                        >= leg.count as usize;
+                }
+                match self.player_recipient_cost() {
+                    Some(PlayerRecipientCost::GainLife {
+                        recipient,
+                        selection,
+                        ..
+                    }) => !matches!(
+                        super::life_costs::life_gain_cost_recipients(
+                            state, player, source, recipient, selection,
+                        ),
+                        super::life_costs::LifeGainCostRecipients::Unpayable
                     ),
-                    super::life_costs::LifeGainCostRecipients::Unpayable
-                ),
-                None => !matches!(
-                    effect.as_ref(),
-                    crate::types::ability::Effect::GainLife { .. }
-                ),
-            },
+                    None => !matches!(
+                        effect.as_ref(),
+                        crate::types::ability::Effect::GainLife { .. }
+                    ),
+                }
+            }
             // CR 601.2b: Unimplemented costs are conservatively treated as payable
             // so the existing `Unimplemented` fallback paths are not further gated.
             AbilityCost::Unimplemented { .. } => true,
@@ -3757,6 +3792,35 @@ mod tests {
         assert!(!discard_legs_jointly_payable(
             &state, P0, source, None, &legs
         ));
+    }
+
+    /// CR 118.3 + CR 601.2h: a card discarded for one part of a cost can't also be
+    /// put into the library for another. No printed card has both parts; the
+    /// nearest is Leashling ("Put a card from your hand on top of your library").
+    #[test]
+    fn a_card_cannot_pay_a_discard_and_a_put_into_library_leg() {
+        let cost = AbilityCost::Composite {
+            costs: vec![
+                chosen_hand_discard(None),
+                AbilityCost::EffectCost {
+                    effect: Box::new(crate::types::ability::Effect::PutAtLibraryPosition {
+                        target: TypedFilter::new(TypeFilter::Card)
+                            .controller(ControllerRef::You)
+                            .properties(vec![FilterProp::InZone { zone: Zone::Hand }])
+                            .into(),
+                        count: QuantityExpr::Fixed { value: 1 },
+                        position: crate::types::ability::LibraryPosition::Top,
+                        arranger: None,
+                    }),
+                },
+            ],
+        };
+        let mut scenario = GameScenario::new();
+        let source = scenario.add_creature(P0, "Source", 1, 1).id();
+        scenario.add_card_to_hand(P0, "First Card");
+        assert!(!cost.is_payable_for_activation(&scenario.state, P0, source, None));
+        scenario.add_card_to_hand(P0, "Second Card");
+        assert!(cost.is_payable_for_activation(&scenario.state, P0, source, None));
     }
 
     /// Payment is in printed order with free choice, so a less-restrictive leg

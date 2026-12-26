@@ -17280,6 +17280,21 @@ fn apply_non_priority_pass_action(
                         paid_cost,
                         &mut events,
                     )?,
+                    // CR 401.4: Put the chosen cards on the top or bottom of the
+                    // payer's library, an activation cost (Penance class).
+                    PayCostKind::PutIntoLibrary { zone, position } => {
+                        engine_casting::handle_put_into_library_for_cost(
+                            state,
+                            *player,
+                            *zone,
+                            position.clone(),
+                            *pending_cast.clone(),
+                            *count,
+                            choices,
+                            &chosen,
+                            &mut events,
+                        )?
+                    }
                     // CR 601.2h + CR 701.13: Exile a battlefield permanent the player
                     // controls as an additional/alternative cost (Food Chain class).
                     PayCostKind::ExilePermanent { filter } => {
@@ -17446,7 +17461,8 @@ fn apply_non_priority_pass_action(
                     &chosen,
                     &mut events,
                 )?,
-                // ReturnToHand, Reveal, ExileFromZone, RemoveCounter, and Behold
+                // ReturnToHand, Reveal, ExileFromZone, PutIntoLibrary (CR 605.1a: a
+                // mana ability's cost can't move a card to a library), RemoveCounter, and Behold
                 // do not have mana-ability cost handlers wired today. If a
                 // future mana ability uses one of these CR-valid cost shapes,
                 // add the corresponding mana-ability handler instead of
@@ -17454,6 +17470,7 @@ fn apply_non_priority_pass_action(
                 PayCostKind::ReturnToHand
                 | PayCostKind::Reveal { shared_quality: _ }
                 | PayCostKind::ExileFromZone { .. }
+                | PayCostKind::PutIntoLibrary { .. }
                 | PayCostKind::ExileMaterials { .. }
                 | PayCostKind::ExilePermanent { .. }
                 | PayCostKind::ExileAggregate { .. }
@@ -17520,6 +17537,7 @@ fn apply_non_priority_pass_action(
                 | PayCostKind::Reveal { shared_quality: _ }
                 | PayCostKind::ReturnToHand
                 | PayCostKind::ExileFromZone { .. }
+                | PayCostKind::PutIntoLibrary { .. }
                 | PayCostKind::ExilePermanent { .. }
                 | PayCostKind::UnattachFrom { .. }
                 | PayCostKind::ExileMaterials { .. }

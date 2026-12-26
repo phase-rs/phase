@@ -731,6 +731,7 @@ mod puppet_crafting_enchant_negation;
 mod purged_source_attachment_count_lki;
 mod purged_source_attacked_this_turn_lki;
 mod purged_source_matches_filter_lki;
+mod put_into_library_activation_cost;
 mod put_sticker_class;
 mod put_target_count_entry_counters;
 mod put_there_this_turn_targets;

@@ -4543,7 +4543,17 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                 // (e.g. which cards match a required color or type, and how many matching
                 // cards are in hand). Drop candidate IDs and candidate set cardinality entirely
                 // for viewers without private access, preserving public required count metadata.
-                PayCostKind::Reveal { .. } | PayCostKind::Discard => Some(vec![]),
+                PayCostKind::Reveal { .. }
+                | PayCostKind::Discard
+                | PayCostKind::PutIntoLibrary {
+                    zone: ExileCostSourceZone::Hand,
+                    ..
+                } => Some(vec![]),
+                // CR 400.2: cards chosen from a graveyard are public.
+                PayCostKind::PutIntoLibrary {
+                    zone: ExileCostSourceZone::Graveyard,
+                    ..
+                } => None,
                 // Hand-pitch exile cost (Force of Will family): hand is hidden,
                 // so opaque every choice. Graveyard exile is public — no redaction.
                 PayCostKind::ExileFromZone {
@@ -17355,6 +17365,7 @@ mod tests {
                 chosen: vec![hidden],
                 paused_at_index: 0,
                 destination: Zone::Exile,
+                library_position: None,
                 completion: PendingCostMoveCompletion::FinishPending,
                 requested_cost_count: None,
                 deferred_cost_events: Vec::new(),
@@ -17374,6 +17385,7 @@ mod tests {
                 chosen: vec![hidden],
                 paused_at_index: 0,
                 destination: Zone::Exile,
+                library_position: None,
                 completion: PendingCostMoveCompletion::FinalizeDelvedCast {
                     phyrexian_choices: None,
                     pre_payment_checks: None,
