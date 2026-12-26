@@ -77,6 +77,7 @@ PARSER_BACKED_FIXTURE_CARDS = {
     "doran, the siege tower",
     "face yourself",
     "flourishing grapple",
+    "hog-monkey rampage",
     "kaheera, the orphanguard",
     "lake silencio",
     "lion umbra",

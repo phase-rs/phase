@@ -1170,7 +1170,12 @@ export type CostResume =
       type: "SpellCost";
       Spell: PendingCast;
       cost: unknown;
-      source: "Other" | "Offering" | "Emerge" | { Additional: AdditionalCostOrigin };
+      source:
+        | "Other"
+        | "Offering"
+        | "Emerge"
+        | { Additional: AdditionalCostOrigin }
+        | { PlayerAction: PlayerActionKind };
     }
   | { type: "Resolution" }
   | { type: "ManaAbility"; ManaAbility: unknown }
@@ -2758,6 +2763,7 @@ export type KickerFamily =
   | { type: "Independent"; position: "First" | "Second"; retained: ManaCost | null }
   | { type: "Repeatable"; declared: number; next_total: number };
 export type ChoiceQuestion =
+  | { type: "PayResolutionMana"; payer: PlayerRef; cost: ManaCost; description: string }
   | {
       type: "PayKeywordCost";
       family:
@@ -2771,6 +2777,7 @@ export type ChoiceQuestion =
   | { type: "Generic"; description: string | null };
 
 export type ChoiceOutcomeLabel =
+  | { type: "ResolutionPayment"; answer: AutoMayChoice }
   | { type: "Kick" | "DeclineKicker"; family: KickerFamily; damage_instruction?: { amount: number } }
   | (LifeEntry & { life: { before: number; after: number } | null })
   | DiscardEntry
@@ -2850,7 +2857,12 @@ export interface StackEntryDisplay {
 // ── Pending Cast (for target selection) ──────────────────────────────────
 
 export type DeferredSpellSacrifice =
-  | { type: "Selected"; object_id: ObjectId; filter: TargetFilter }
+  | {
+      type: "Selected";
+      object_id: ObjectId;
+      filter: TargetFilter;
+      completed_action?: PlayerActionKind;
+    }
   | { type: "All"; filter: TargetFilter };
 
 export interface PendingCast {
@@ -2865,6 +2877,15 @@ export interface PendingCast {
   activation_ability_index?: number;
   target_constraints?: Array<{ type: string }>;
   deferred_sacrificed_permanents?: DeferredSpellSacrifice[];
+  // CR 601.2g + CR 601.2h: exile-cost selections moved at the payment commit,
+  // after the mana-ability window. Absent when none.
+  deferred_exiled_objects?: {
+    object_ids: ObjectId[];
+    source_zone: string;
+    filter?: TargetFilter;
+    completed_action?: PlayerActionKind;
+    origin?: AdditionalCostOrigin;
+  }[];
   // CR 601.2b + CR 601.2h: creatures selected before targets for a spell tap
   // cost, tapped at the payment commit. Absent when none.
   deferred_tapped_permanents?: { object_ids: ObjectId[]; cost: SerializedAbilityCost; replicate_ordinal?: number }[];
@@ -3467,7 +3488,7 @@ export type WaitingFor =
     }
   | { type: "PayAmountChoice"; data: { player: PlayerId; resource: PayableResource; min: number; max: number; accumulated?: number; source_id: ObjectId; pending_mana_ability?: unknown } }
   | { type: "TargetSelection"; data: { player: PlayerId; pending_cast: PendingCast; target_slots: TargetSelectionSlot[]; mode_labels?: (string | null)[]; selection: TargetSelectionProgress } }
-  | { type: "DeclareAttackers"; data: { player: PlayerId; valid_attacker_ids: ObjectId[]; valid_attack_targets?: AttackTarget[]; valid_attack_targets_by_attacker?: Record<string, AttackTarget[]>; attacker_constraints?: Record<string, CombatRequirement> } }
+  | { type: "DeclareAttackers"; data: { player: PlayerId; valid_attacker_ids: ObjectId[]; declarer_valid_attacker_ids?: ObjectId[]; valid_attacker_ids_by_owner?: Record<string, ObjectId[]>; reopened_reason?: string; valid_attack_targets?: AttackTarget[]; valid_attack_targets_by_attacker?: Record<string, AttackTarget[]>; attacker_constraints?: Record<string, CombatRequirement> } }
   | { type: "DeclareBlockers"; data: { player: PlayerId; valid_blocker_ids: ObjectId[]; valid_block_targets: Record<string, ObjectId[]>; block_requirements?: Record<string, BlockRequirementInfo>; blocker_constraints?: Record<string, CombatRequirement>; must_be_blocked_targets?: Record<string, ObjectId[]>; block_capacities?: Record<string, number | null>; block_draft_rooms?: Record<string, number[]> } }
   | { type: "GameOver"; data: { winner: PlayerId | null } }
   | { type: "ReplacementChoice"; data: { player: PlayerId; candidate_count: number; candidates?: ReplacementCandidateSummary[]; kind?: ReplacementChoiceKind; last_applied_decides?: boolean; remember_identity?: ReplacementAutoChoiceRecord["key"] } }
@@ -3883,6 +3904,7 @@ export type DistributionUnit =
 
 export type RetargetScope =
   | { type: "Single" }
+  | { type: "OneOf" }
   | { type: "All" }
   | { type: "ForcedTo"; data: TargetRef };
 

@@ -130,6 +130,9 @@ fn arm_declare_attackers_against(
     state.waiting_for = WaitingFor::DeclareAttackers {
         player: P1,
         valid_attacker_ids: attackers.to_vec(),
+        declarer_valid_attacker_ids: vec![],
+        valid_attacker_ids_by_owner: Default::default(),
+        reopened_reason: None,
         valid_attack_targets: defenders
             .iter()
             .copied()

@@ -118,7 +118,12 @@
     "draftedCardCount_many": "{{player}}が{{count}}枚獲得",
     "draftedCardCount_other": "{{player}}が{{count}}枚獲得"
   },
+  "cardSupport": {
+    "unsupported": "このカードはエンジンで完全には対応していません。",
+    "unknown": "このカードのルールデータがエンジンにありません。"
+  },
   "setSelector": {
+    "supportNotice": "一部のカードはまだ完全には対応していません。パックとプールで ! が付きます。",
     "botDifficulty": "ボットの強さ",
     "pickEnhancements": {
       "label": "ドラフトのピック強化を備えた内蔵AIを使用する",
@@ -488,6 +493,9 @@
     "lands": "土地",
     "snowCovered": "冠雪",
     "autoLands": "土地を自動追加",
+    "pips": "シンボル",
+    "inDeck": "デッキ内",
+    "done": "完了",
     "visualBuilder": "画像で構築",
     "textBasedBuilder": "テキストで構築",
     "textBuilder": "テキスト入力",
@@ -495,12 +503,15 @@
     "deckStats": "デッキの統計",
     "manaColor": "マナの色",
     "countInCost": "コスト内の数",
+    "manaSources": "マナ源",
+    "manaSourcesNote": "マナ源は、土地カード自体に書かれている色で数えます。選べる色と、条件付きの色（River of Tears など）も含みます。誘発型能力で加えるマナ（Crumbling Vestige など）と、他のカード、統率者、ゲームの状況に委ねられる色（Reflecting Pool、Command Tower など）は数えません。",
     "type": "タイプ",
     "count": "枚数",
     "percent": "%",
     "basicLand": "基本土地",
     "total": "合計",
     "suggestDeck": "デッキを提案",
+    "deckSuggested": "デッキを提案しました",
     "submitDeck": "デッキを提出",
     "validationTitle": "デッキを確認してください",
     "submitFailed": "デッキを提出できません",
@@ -528,8 +539,7 @@
     "statisticsUnavailable": "現在デッキの統計を表示できません — 一部のカードを識別できませんでした。",
     "addCards": "カードを追加",
     "cards": "カード",
-    "queueReduced": "追加できる枚数が減ったため、選択を減らしました。確認してからもう一度追加してください。",
-    "queueRefused": "一部のカードを追加できませんでした。残りは選択されたままです。",
+    "addCardRefused": "そのカードを追加できませんでした。",
     "cardDetailsPending": "カード情報を読み込んでいます — それまで冠雪の基本土地は他と一緒に表示されます。",
     "cardDataUnavailable": "カード情報を読み込めなかったため、デッキの統計とクリアは使えません。",
     "retryCardData": "再試行",

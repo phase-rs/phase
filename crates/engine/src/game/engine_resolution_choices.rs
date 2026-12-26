@@ -70,7 +70,22 @@ pub(super) fn advance_after_cleanup_settlement(
 /// untargeted `TargetOnly` chooser, whose pick is the whole choice (CR 115.10a).
 /// A `Stack`-timed `TargetOnly` is an ordinary wrapper and keeps the forward.
 fn continuation_forwards_unchosen_complement(chain: &ResolvedAbility) -> bool {
-    use crate::types::ability::{Effect, TargetChoiceTiming};
+    use crate::types::ability::{Effect, TargetChoiceTiming, TargetFilter};
+    // CR 608.2c + CR 701.20b: the move reads the same card just revealed.
+    if matches!(
+        chain.effect,
+        Effect::Reveal {
+            target: TargetFilter::ParentTarget
+        }
+    ) && matches!(
+        chain.sub_ability.as_deref().map(|next| &next.effect),
+        Some(Effect::ChangeZone {
+            target: TargetFilter::ParentTarget,
+            ..
+        })
+    ) {
+        return false;
+    }
     !matches!(
         chain.effect,
         Effect::PutCounter { .. }

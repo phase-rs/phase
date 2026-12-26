@@ -14605,6 +14605,22 @@ pub(super) fn apply_target_dependent_cost_modifiers(
     );
 }
 
+/// CR 601.2f: what `pending` would cost, before cost floors are reapplied, if its
+/// target slots were answered with `slots`, one entry per announced slot and
+/// `None` for each slot left empty. `None` when the ability cannot take these slots.
+pub fn pending_cast_cost_with_targets(
+    state: &GameState,
+    player: PlayerId,
+    pending: &PendingCast,
+    slots: &[Option<TargetRef>],
+) -> Option<ManaCost> {
+    let mut ability = (*pending.ability).clone();
+    super::ability_utils::assign_selected_slots_in_chain(state, &mut ability, slots).ok()?;
+    let mut cost = pending.cost.clone();
+    apply_target_dependent_cost_modifiers(state, player, pending.object_id, &ability, &mut cost);
+    Some(cost)
+}
+
 /// CR 601.2f: as [`apply_target_dependent_cost_modifiers`], but against an
 /// already-collected modifier set and honoring the caster's elected reduction
 /// order when one has been made.
@@ -15595,7 +15611,10 @@ pub(super) fn cast_mana_totals(
 /// CR 601.2f + CR 601.2h + CR 119.4: whether some total [`cast_mana_totals`]
 /// prices for a printed or alternative `base` can be paid now, by the Auto
 /// payer, with the cast's other unpaid costs (`pricing.reserved`) and, for the
-/// Defiler total, the Defiler's life spoken for.
+/// Defiler total, the Defiler's life spoken for. An unannounced {X} in `base` is
+/// priced at the lowest X the caster may announce, floors (Trinisphere)
+/// included, and left symbolic only where that refusal isn't final
+/// ([`lowest_x_refusal_is_final`]).
 pub(super) fn cast_mana_affordable(
     state: &GameState,
     player: PlayerId,
@@ -15605,9 +15624,28 @@ pub(super) fn cast_mana_affordable(
 ) -> bool {
     let terms_state = cast_base_terms_state(state, object_id, base);
     let state = terms_state.as_ref().unwrap_or(state);
-    cast_mana_totals(state, player, object_id, CastBase::Printed(base), pricing)
-        .with_reservations(pricing.reserved)
-        .any(|(total, reserved)| reserved_mana_payable(state, player, object_id, total, &reserved))
+    let priced = |base: &ManaCost| {
+        cast_mana_totals(state, player, object_id, CastBase::Printed(base), pricing)
+    };
+    let payable = |totals: &CastTotals| {
+        totals
+            .with_reservations(pricing.reserved)
+            .any(|(total, reserved)| {
+                reserved_mana_payable(state, player, object_id, total, &reserved)
+            })
+    };
+    let totals = priced(base);
+    if !casting_costs::cost_has_x(base) {
+        return payable(&totals);
+    }
+    // CR 601.2b + CR 601.2f: X is announced before the total cost is determined.
+    let x = spell_announced_x_floor(state, object_id, 0);
+    let mut base_at_x = base.clone();
+    base_at_x.concretize_x(x);
+    let at_x = priced(&base_at_x);
+    payable(&at_x)
+        || (!lowest_x_refusal_is_final(state, player, object_id, x, &totals.plain, &at_x.plain)
+            && payable(&totals))
 }
 
 /// CR 601.2f + CR 601.2g: Re-derive a pending cast's total mana cost after an
@@ -25119,6 +25157,20 @@ fn pending_cast_from_prepared(
     pending
 }
 
+/// CR 303.4a: the ability of a spell with no spell ability (an Aura, a mutating
+/// creature), which only carries the targets its keyword declares.
+fn keyword_spell_placeholder(object_id: ObjectId, controller: PlayerId) -> ResolvedAbility {
+    ResolvedAbility::new(
+        Effect::Unimplemented {
+            name: String::new(),
+            description: None,
+        },
+        Vec::new(),
+        object_id,
+        controller,
+    )
+}
+
 /// CR 115.1b + CR 115.1e + CR 601.2c: the selected spell form can require a target
 /// independently of its effect chain. `None` means no keyword declaration;
 /// an empty pool in `Some` means that its required target cannot be chosen.
@@ -25427,16 +25479,7 @@ fn continue_with_prepared(
         // `Each opponent mills N cards.` to mill the controller instead.
         build_resolved_from_def(ability_def, prepared.object_id, player)
     } else {
-        // Aura placeholder — will carry targets from Enchant keyword targeting
-        ResolvedAbility::new(
-            Effect::Unimplemented {
-                name: String::new(),
-                description: None,
-            },
-            Vec::new(),
-            prepared.object_id,
-            player,
-        )
+        keyword_spell_placeholder(prepared.object_id, player)
     };
 
     // CR 601.2b: X is announced BEFORE targets are chosen (CR 601.2c). A text-defined,
@@ -27661,37 +27704,85 @@ fn granted_alternative_cost(
 }
 
 /// CR 601.2b + CR 601.2f + CR 107.3a: `prepared` with X at the lowest value its caster
-/// may announce, reductions applied after X as they are when it's paid. `None` when its
-/// cost has no {X} or X may be 0, the value the payability checks already use.
-fn prepared_at_x_floor(
+/// may announce, reductions and then floors (Trinisphere) applied after X as they are when
+/// it's paid. As priced here (cost modifiers read the spell's mana value with X as 0), the
+/// total is non-decreasing in X, so no announcement is cheaper. Beside it, that X. `None`
+/// when its cost has no {X}.
+fn prepared_at_lowest_x(
     state: &GameState,
     player: PlayerId,
     prepared: &PreparedSpellCast,
-) -> Option<PreparedSpellCast> {
+) -> Option<(u32, PreparedSpellCast)> {
     if !casting_costs::cost_has_x(&prepared.base_mana_cost) {
         return None;
     }
     let pending = prepared_declaration_pending(prepared, player);
-    let floor = announced_x_floor(state, &pending);
-    (floor > 0).then(|| {
-        let mut at_floor = prepared.clone();
-        at_floor.base_mana_cost.concretize_x(floor);
-        at_floor.mana_cost = recompute_pending_mana_total(state, player, &pending, Some(floor));
-        at_floor
-    })
+    let x = announced_x_floor(state, &pending);
+    let mut at_x = prepared.clone();
+    at_x.base_mana_cost.concretize_x(x);
+    at_x.mana_cost = recompute_pending_mana_total(state, player, &pending, Some(x));
+    Some((x, at_x))
+}
+
+/// CR 601.2g + CR 605.3a: whether the payment planner's "no" for `total`, the cost of
+/// `spell` at `x`, its lowest legal X, rules the cast out. Once X is announced the payment
+/// opens without asking the planner again, so its player may pay by hand with mana the
+/// planner leaves out (a second Krark-Clan Ironworks sacrifice, Simian Spirit Guide in
+/// hand). A "no" that isn't final leaves the offer to `unannounced`, the cost with its
+/// {X}, which no cost floor (Trinisphere) has raised.
+///
+/// Always final at a printed X floor, and where no floor raised a price: `unannounced` is
+/// the same one, and no Defiler reduction can bring it under the floor.
+pub(super) fn lowest_x_refusal_is_final(
+    state: &GameState,
+    player: PlayerId,
+    spell: ObjectId,
+    x: u32,
+    unannounced: &ManaCost,
+    total: &ManaCost,
+) -> bool {
+    use super::mana_sources::{usable_mana_coverage, ManaCoverage};
+
+    let mut without_floor = unannounced.clone();
+    without_floor.concretize_x(x);
+    x > 0
+        || (without_floor == *total
+            && casting_costs::defiler_reduction_entry_alongside(state, player, spell, 0).is_none())
+        || usable_mana_coverage(state, player, spell) == ManaCoverage::Complete
 }
 
 /// CR 118.3 + CR 601.2f: whether the mana of `prepared` can be paid at the lowest X its
-/// caster may announce, counting target-dependent and Defiler reductions. `state` must
-/// already carry the cast's payment terms ([`prepared_payment_terms_state`]).
+/// caster may announce, counting target-dependent and Defiler reductions. Where the
+/// planner can't tell ([`lowest_x_refusal_is_final`]), the cost floor is left out. `state`
+/// must already carry the cast's payment terms ([`prepared_payment_terms_state`]).
 fn prepared_mana_is_payable(
     state: &GameState,
     player: PlayerId,
     prepared: &PreparedSpellCast,
     probe: Option<&PriorityCastProbe>,
 ) -> bool {
-    let at_x_floor = prepared_at_x_floor(state, player, prepared);
-    let prepared = at_x_floor.as_ref().unwrap_or(prepared);
+    let Some((x, at_lowest_x)) = prepared_at_lowest_x(state, player, prepared) else {
+        return prepared_price_is_payable(state, player, prepared, probe);
+    };
+    prepared_price_is_payable(state, player, &at_lowest_x, probe)
+        || (!lowest_x_refusal_is_final(
+            state,
+            player,
+            prepared.object_id,
+            x,
+            &prepared.mana_cost,
+            &at_lowest_x.mana_cost,
+        ) && prepared_price_is_payable(state, player, prepared, probe))
+}
+
+/// [`prepared_mana_is_payable`] for the cost `prepared` carries. An {X} still in it counts
+/// as 0, with a cost floor only where a target-dependent reduction is priced.
+fn prepared_price_is_payable(
+    state: &GameState,
+    player: PlayerId,
+    prepared: &PreparedSpellCast,
+    probe: Option<&PriorityCastProbe>,
+) -> bool {
     can_feasibly_pay_harmonize_mana_cost_with_probe(
         state,
         player,
@@ -27912,15 +28003,7 @@ fn can_cast_prepared_now_with_probe(
                 Err(_) => false,
             }
         });
-        return overload_targets_ok
-            && can_feasibly_pay_harmonize_mana_cost_with_probe(
-                state,
-                player,
-                prepared.object_id,
-                prepared.casting_variant,
-                &prepared.mana_cost,
-                probe,
-            );
+        return overload_targets_ok && prepared_mana_is_payable(state, player, prepared, probe);
     }
 
     // CR 702.34a + CR 118.3 + CR 601.2h: Flashback's alternative cost must be
@@ -28048,14 +28131,30 @@ fn can_cast_prepared_now_with_probe(
         // discard beside Thrill of Possibility), the two are judged together
         // by the declaration-time authority. The contention gate keeps every
         // other spell, and every battlefield leg, on the checks above.
+        let variant_residual = casting_costs::cast_variant_cost_residual(
+            state,
+            player,
+            prepared.object_id,
+            prepared.casting_variant,
+            prepared.alternative_cost_keyword.as_ref(),
+        )
+        .ok()
+        .flatten();
         if casting_costs::cost_contends_with_mana_abilities(state, player, prepared.object_id, cost)
+            || variant_residual.is_some()
         {
             let pending = prepared_declaration_pending(prepared, player);
             // CR 118.9d: additional costs apply to an alternative cost, which
             // replaces the mana cost judged first. A payable granted one keeps
             // the cast on offer when the cost can be paid beside it.
-            if !casting_costs::required_declaration_offerable(state, player, &pending, cost, None)
-                .unwrap_or(false)
+            if !casting_costs::required_declaration_offerable(
+                state,
+                player,
+                &pending,
+                cost,
+                variant_residual.as_ref(),
+            )
+            .unwrap_or(false)
                 && !granted_alternative_cost(state, player, prepared).is_some_and(|alternative| {
                     casting_costs::required_declaration_offerable_under_alternative(
                         state,
@@ -28063,6 +28162,7 @@ fn can_cast_prepared_now_with_probe(
                         &pending,
                         &alternative.cost,
                         cost,
+                        variant_residual.as_ref(),
                     )
                     .unwrap_or(false)
                 })
@@ -28085,9 +28185,24 @@ fn can_cast_prepared_now_with_probe(
         .and_then(|o| o.additional_cost.as_ref())
     {
         let pending = prepared_declaration_pending(prepared, player);
+        let variant_residual = casting_costs::cast_variant_cost_residual(
+            state,
+            player,
+            prepared.object_id,
+            prepared.casting_variant,
+            prepared.alternative_cost_keyword.as_ref(),
+        )
+        .ok()
+        .flatten();
         let branch_is_offerable = |cost: &AbilityCost| {
-            casting_costs::required_declaration_offerable(state, player, &pending, cost, None)
-                .unwrap_or(false)
+            casting_costs::required_declaration_offerable(
+                state,
+                player,
+                &pending,
+                cost,
+                variant_residual.as_ref(),
+            )
+            .unwrap_or(false)
         };
         // CR 118.9d: additional costs apply to an alternative cost, which
         // replaces the mana cost the branches are judged with above. A payable
@@ -28101,6 +28216,7 @@ fn can_cast_prepared_now_with_probe(
                     &pending,
                     &alternative.cost,
                     costs,
+                    variant_residual.as_ref(),
                 )
                 .unwrap_or(false)
             })
@@ -28244,10 +28360,10 @@ const TARGET_DEPENDENT_PRICING_ASSIGNMENT_LIMIT: usize = 4096;
 /// X = 0, the cheapest announcement (CR 107.3a). Both reductions are priced
 /// together per assignment, so a spell payable only with both is castable.
 ///
-/// Only targets of the spell ability are enumerated — for a modal spell, of
-/// each legal mode selection (CR 700.2a, [`target_pricing_chains`]). An Aura (CR 303.4a) or
-/// a mutating spell (CR 702.140a) targets through its keyword, not its spell
-/// ability, so its target-dependent reductions are not priced here.
+/// An Aura (CR 303.4a) or a mutating spell (CR 702.140a) targets through its
+/// keyword, so the targets of its [`keyword_spell_target_slot`] are priced.
+/// Any other spell prices the targets of its spell ability — for a modal spell,
+/// of each legal mode selection (CR 700.2a, [`target_pricing_chains`]).
 ///
 /// The scan runs only when a target-dependent reduction can apply to the
 /// spell at all. The target-independent modifiers and floors are collected
@@ -28266,9 +28382,6 @@ fn target_dependent_reduction_makes_payable(
     prepared: &PreparedSpellCast,
     probe: Option<&PriorityCastProbe>,
 ) -> bool {
-    let Some(ability_def) = prepared.ability_def.as_ref() else {
-        return false;
-    };
     // With clean layers the live state is authoritative, so the common
     // no-reduction case is decided without the flush clone.
     let layers_dirty = state.layers_dirty.is_dirty();
@@ -28293,8 +28406,20 @@ fn target_dependent_reduction_makes_payable(
         {
             return false;
         }
-        let resolved = build_resolved_from_def(ability_def, prepared.object_id, player);
-        let chains = target_pricing_chains(flushed, player, prepared, ability_def, &resolved);
+        // CR 601.2c: the same precedence as the cast, where a keyword target
+        // declaration replaces the spell ability's.
+        let keyword_slot = keyword_spell_target_slot(flushed, prepared.object_id, player);
+        let ability_def = prepared.ability_def.as_ref();
+        let resolved = match ability_def {
+            Some(def) => build_resolved_from_def(def, prepared.object_id, player),
+            None if keyword_slot.is_some() => keyword_spell_placeholder(prepared.object_id, player),
+            None => return false,
+        };
+        let chains = match (&keyword_slot, ability_def) {
+            (Some(slot), _) => vec![(resolved.clone(), vec![slot.clone()], Vec::new())],
+            (None, Some(def)) => target_pricing_chains(flushed, player, prepared, def, &resolved),
+            (None, None) => Vec::new(),
+        };
         if chains.is_empty() {
             return false;
         }
@@ -28395,15 +28520,26 @@ fn target_dependent_reduction_makes_payable(
         let mut overflowed = false;
         let mut checked: Vec<(ManaCost, Option<ManaCost>)> = Vec::new();
         let assignments = chains.iter().flat_map(|(chain, slots, constraints)| {
-            build_target_assignments_for_ability_with_limit(
-                flushed,
-                chain,
-                slots,
-                constraints,
-                Some(TARGET_DEPENDENT_PRICING_ASSIGNMENT_LIMIT + 1),
-            )
-            .into_iter()
-            .map(move |assignment| (chain, assignment))
+            // A keyword declaration is one required slot whose pool is already
+            // the legal targets.
+            let choices = match &keyword_slot {
+                Some(slot) => slot
+                    .legal_targets
+                    .iter()
+                    .take(TARGET_DEPENDENT_PRICING_ASSIGNMENT_LIMIT + 1)
+                    .map(|target| vec![Some(target.clone())])
+                    .collect(),
+                None => build_target_assignments_for_ability_with_limit(
+                    flushed,
+                    chain,
+                    slots,
+                    constraints,
+                    Some(TARGET_DEPENDENT_PRICING_ASSIGNMENT_LIMIT + 1),
+                ),
+            };
+            choices
+                .into_iter()
+                .map(move |assignment| (chain, assignment))
         });
         for (chain, assignment) in assignments {
             if budget == 0 {
@@ -33855,11 +33991,14 @@ pub(crate) fn is_spell_being_cast(state: &GameState, object_id: ObjectId) -> boo
 /// chosen to pay any other cost; it hasn't been paid yet (mana abilities are
 /// activated before costs are paid), so it is still in its zone for everything
 /// that only reads it. Consulted beside [`is_spell_being_cast`] by the hand and
-/// graveyard cost-fodder enumerations, including the live Suspend reservation.
+/// graveyard cost-fodder enumerations, including the live Suspend reservation
+/// and the live cast's deferred exile selections (`PendingCast::deferred_exiled_objects`,
+/// chosen for one exile cost and exiled at the payment commit).
 pub(crate) fn is_held_by_payment_probe(state: &GameState, object_id: ObjectId) -> bool {
     state.pending_cast.as_deref().is_some_and(|pending| {
-        pending.object_id == object_id
-            && reserved_suspend_card(state, pending.ability.controller) == Some(object_id)
+        (pending.object_id == object_id
+            && reserved_suspend_card(state, pending.ability.controller) == Some(object_id))
+            || pending.holds_deferred_exile(object_id)
     }) || state
         .players
         .iter()
@@ -34011,6 +34150,9 @@ pub(crate) fn find_eligible_exile_for_cost_targets(
                         .copied()
                         .filter(|&id| {
                             id != source
+                                // CR 118.3: a card committed to another leg of a
+                                // cost being paid can't pay this one.
+                                && !is_held_by_payment_probe(state, id)
                                 && filter_ref.is_none_or(|f| {
                                     super::filter::matches_target_filter(state, id, f, &ctx)
                                 })

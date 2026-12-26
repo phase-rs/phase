@@ -118,7 +118,12 @@
     "draftedCardCount_many": "{{count}} cartes draftées par {{player}}",
     "draftedCardCount_other": "{{count}} cartes draftées par {{player}}"
   },
+  "cardSupport": {
+    "unsupported": "Le moteur ne prend pas entièrement en charge cette carte.",
+    "unknown": "Le moteur n’a aucune donnée de règles pour cette carte."
+  },
   "setSelector": {
+    "supportNotice": "Certaines cartes ne sont pas encore entièrement prises en charge. Elles sont signalées par ! dans vos boosters et votre réserve.",
     "botDifficulty": "Difficulté des bots",
     "pickEnhancements": {
       "label": "Utiliser l'IA intégrée avec améliorations des choix de draft",
@@ -404,6 +409,9 @@
     "addLands": "Ajouter des terrains",
     "snowCovered": "Neigeux",
     "autoLands": "Terrains auto",
+    "pips": "Symboles",
+    "inDeck": "Dans le deck",
+    "done": "Terminé",
     "lands": "Terrains",
     "visualBuilder": "Constructeur visuel",
     "textBasedBuilder": "Constructeur textuel",
@@ -412,12 +420,15 @@
     "deckStats": "Statistiques du deck",
     "manaColor": "Couleur de mana",
     "countInCost": "Nombre dans le coût",
+    "manaSources": "Sources",
+    "manaSourcesNote": "Sources compte les terrains selon les couleurs que nomme leur propre carte, y compris toute couleur que vous pourriez choisir et les couleurs soumises à une condition (River of Tears). Ne sont pas comptés le mana des capacités déclenchées (Crumbling Vestige) ni les couleurs qu'une carte fait dépendre d'autres cartes, d'un commandant ou de la partie (Reflecting Pool, Command Tower).",
     "type": "Type",
     "count": "Nombre",
     "percent": "%",
     "basicLand": "Terrain de base",
     "total": "Total",
     "suggestDeck": "Suggérer un deck",
+    "deckSuggested": "Deck suggéré",
     "submitDeck": "Soumettre le deck",
     "validationTitle": "Le deck nécessite votre attention",
     "submitFailed": "Impossible de soumettre le deck",
@@ -445,8 +456,7 @@
     "statisticsUnavailable": "Les statistiques du deck sont indisponibles pour le moment — certaines cartes n'ont pas pu être identifiées.",
     "addCards": "Ajouter des cartes",
     "cards": "Cartes",
-    "queueReduced": "Moins d'exemplaires peuvent être ajoutés maintenant, la sélection a donc été réduite. Vérifiez-la et ajoutez de nouveau.",
-    "queueRefused": "Certains exemplaires n'ont pas pu être ajoutés. Les autres restent sélectionnés.",
+    "addCardRefused": "Cet exemplaire n'a pas pu être ajouté.",
     "cardDetailsPending": "Chargement des détails des cartes — les terrains de base enneigés sont listés avec les autres pour l'instant.",
     "cardDataUnavailable": "Les détails des cartes n'ont pas pu être chargés : les statistiques du deck et Vider sont indisponibles.",
     "retryCardData": "Réessayer",
