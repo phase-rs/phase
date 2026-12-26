@@ -571,6 +571,11 @@ describe("handHoldPatchGeometry", () => {
     expect(buildFan([["0px", "hand"], ["-77px", "hand"]], undefined, [1])[0]).toEqual({ left: 0, width: CARD_WIDTH });
   });
 
+  it("looks past a leaving card to the next one that covers", () => {
+    expect(buildFan([["0px", "hand"], ["-77px", "hand"], ["-130px", "hand"]], () => 3.5, [1])[0])
+      .toEqual({ left: 0, width: 7 });
+  });
+
   it("reads the next wing or companion as the covering card", () => {
     expect(buildFan([["0px", "hand"], ["-77px", "wing"], ["-77px", "companion"]])).toEqual([
       { left: 0, width: 60 },
