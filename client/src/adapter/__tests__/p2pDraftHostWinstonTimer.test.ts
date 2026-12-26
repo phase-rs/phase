@@ -823,6 +823,7 @@ describe("P2PDraftHost shared-stack pick timer", () => {
       }));
       await privateHost.mutationQueue;
       await Promise.allSettled([...privateHost.detachedContinuations]);
+      expect(guest.sentRaw.length).toBeGreaterThan(0);
 
       expect(draftLobbyMetadata).toHaveBeenCalled();
       if (scenario.expectArmed) {
