@@ -8208,8 +8208,8 @@ pub(crate) enum PeriodSign {
             Option<crate::analysis::resource::CertifiedInstructedDeparture>,
         )>,
     ),
-    /// CR 118.3 + CR 119.4: something of its proposer's own falls across it — its life, or a
-    /// resource that drives the period — so it can be performed only while that lasts.
+    /// CR 118.3 + CR 119.4: something of its proposer's own falls across it — its mana, its life,
+    /// or a resource that drives the period — so it can be performed only while that lasts.
     Spend,
 }
 
@@ -8257,8 +8257,8 @@ pub(crate) fn period_sign_check(
     library_cost: Option<super::play_trace::PlayLocus>,
 ) -> Result<PeriodSign, OfferRefusal> {
     // CR 119 / CR 122.1 / CR 704.5g sign-check on the last pair (RAW un-projected frames):
-    // progress for the caster, then its own life and every driving consumable (energy / poison /
-    // player-counters / object-counters / damage marked), then a loss axis for anyone.
+    // progress for the caster, then its mana, its own life and every driving consumable (energy /
+    // poison / player-counters / object-counters / damage marked), then a loss axis for anyone.
     let mut delta = crate::analysis::resource::ResourceVector::delta(
         &crate::analysis::resource::ResourceVector::snapshot(s_n1),
         &crate::analysis::resource::ResourceVector::snapshot(s_n2),
@@ -8288,7 +8288,8 @@ pub(crate) fn period_sign_check(
     {
         return Ok(PeriodSign::Spend);
     }
-    if delta.life_falls_for(caster)
+    if delta.mana_falls()
+        || delta.life_falls_for(caster)
         || !crate::analysis::resource::driving_resources_non_decreasing(s_n1, s_n2, caster)
     {
         return Ok(PeriodSign::Spend);
@@ -9396,6 +9397,9 @@ fn advance_shortcut(
 ///   play trace, so discarding the decliner's plays here is the suppressor — without it the
 ///   post-return reconcile names the same span from it and re-fires
 ///   `try_offer_object_growth_shortcut` within this same `apply()`.
+/// - An offer that spends floating mana (`spends_mana`, CR 118.3) may be a stretch of a longer
+///   period whose other plays refill the pool, so its plays stay as evidence of that period and
+///   the offered span's latch (`play_trace::offer_latched`) is the suppressor.
 ///
 /// A genuine re-recurrence or a fresh re-cast re-arms the offer naturally. Proposer-only
 /// authorization is enforced upstream by `check_actor_authorization`
@@ -9403,11 +9407,14 @@ fn advance_shortcut(
 fn handle_decline_shortcut(
     state: &mut GameState,
     proposer: PlayerId,
+    spends_mana: bool,
     events: &mut Vec<GameEvent>,
 ) -> Result<ActionResult, EngineError> {
     let mut result = ActionResult::applied(std::mem::take(events), state.waiting_for.clone());
     // Seam 2 is the handler's own, for the decliner's own plays only.
-    super::play_trace::discard_seat(state, proposer);
+    if !spends_mana {
+        super::play_trace::discard_seat(state, proposer);
+    }
     hand_back_shortcut(state, &mut result, proposer);
     Ok(result)
 }
@@ -18042,8 +18049,20 @@ fn apply_non_priority_pass_action(
         }
         // CR 732.2a: the proposer DECLINES the offered shortcut (suggesting is optional).
         // Proposer-only authorization is enforced upstream by `check_actor_authorization`.
-        (WaitingFor::LoopShortcut { proposer, .. }, GameAction::DeclineShortcut) => {
-            return handle_decline_shortcut(state, *proposer, &mut events);
+        (
+            WaitingFor::LoopShortcut {
+                proposer,
+                certificate,
+                ..
+            },
+            GameAction::DeclineShortcut,
+        ) => {
+            return handle_decline_shortcut(
+                state,
+                *proposer,
+                certificate.spends_mana(),
+                &mut events,
+            );
         }
         // The finite pre-cast protocol is intentionally isolated from the
         // legacy generic loop-shortcut handlers above.
