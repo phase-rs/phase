@@ -127,6 +127,12 @@ function takeRoom(row: HTMLElement): () => void {
   };
 }
 
+/** Lets support cards wrap if their width would push the row's end back under the rail. */
+function markCrowded(row: HTMLElement) {
+  const middle = row.querySelector<HTMLElement>("[data-debug-label='Middle Row']");
+  if (middle && middle.scrollWidth > middle.clientWidth + 1) row.dataset.railCrowded = "";
+}
+
 /** Sizes the row's cards for the row as it is now, within this task. */
 function solve(row: HTMLElement, besideRail: boolean, restoreFirst?: () => void) {
   const sized = railSolversIn(row).map((read) => read(besideRail));
@@ -362,13 +368,15 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       // While a swing or a flight runs, or a card is being chosen on the board, a measure that can wait does.
       const blocked = moving || area.dataset.railWait !== undefined;
       // Mid swing or flight no row in room is measured, moved or not, as that can draw the moving card anew.
+      // A fit deferred by motion also waits for any choice to end.
+      const paddingOnly = held && (moving || (blocked && memo?.needsFit));
       let extra: Room | undefined;
-      if ((held && moving) || (due && (!ready || blocked))) {
+      if (paddingOnly || (due && (!ready || blocked))) {
         // It cannot wait when a card would reach under more of the rail.
         const reached = [...(standing?.cards ?? []), ...paintedAtRest(row, cards())];
         const room = roomNeeded(row, box, reached, footprints);
         if (!room.padding || Number.parseFloat(room.padding) <= (Number.parseFloat(row.style[room.side]) || 0)) return;
-        if (held && moving) extra = room;
+        if (paddingOnly) extra = room;
       }
       // Blocked, the row is only padded from what is known and painted, and stays due.
       const known = !due || blocked ? standing : undefined;
@@ -402,9 +410,10 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
         return true;
       }
       if (extra) {
-        // Keep the fitted cards until the swing or flight ends.
+        // Keep the fitted cards until the motion and any choice have ended.
         row.style[extra.side === "paddingLeft" ? "paddingRight" : "paddingLeft"] = "";
         row.style[extra.side] = extra.padding;
+        markCrowded(row);
         if (memo) memo.needsFit = true;
         return;
       }
@@ -431,9 +440,7 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
         judged.delete(row);
         return;
       }
-      // Where the support cards' own width would push the row's end back under the rail, let them wrap.
-      const middle = row.querySelector<HTMLElement>("[data-debug-label='Middle Row']");
-      if (middle && middle.scrollWidth > middle.clientWidth + 1) row.dataset.railCrowded = "";
+      markCrowded(row);
       const give = takeRoom(row);
       const box = row.getBoundingClientRect();
       const key = rowKey(row, box);

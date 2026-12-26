@@ -335,6 +335,7 @@ describe("useRailFootprintReserve", () => {
 
   it("gives a moved fitted row more room mid-swing without remounting its card", async () => {
     board = { ...board, rail: [rect(800, 500, 200, 40), rect(600, 560, 400, 30)] };
+    const resting = board;
     render(<Seat permanents="1" redraws />);
     look();
     expect(padding()).toBe("208px");
@@ -348,14 +349,19 @@ describe("useRailFootprintReserve", () => {
     expect(sized).toEqual([false, true]);
     expect(element("card")).toBe(card);
 
+    // The cached geometry is valid again, but the extra padding still needs a full fit.
+    board = resting;
+    look();
+    expect(padding()).toBe("408px");
     card.removeAttribute("data-slamming");
     await askedFor();
     expect(sized).toEqual([false, true, false, true]);
-    expect(padding()).toBe("408px");
+    expect(padding()).toBe("208px");
   });
 
   it("fits a deferred row when a lifted swing is removed, without a resize", async () => {
     board = { ...board, rail: [rect(800, 500, 200, 40), rect(600, 560, 400, 30)] };
+    const resting = board;
     render(<Seat permanents="1" redraws />);
     look();
     const layer = document.createElement("div");
@@ -370,12 +376,65 @@ describe("useRailFootprintReserve", () => {
       expect(padding()).toBe("408px");
       expect(sized).toEqual([false, true]);
 
+      board = resting;
+      look();
+      expect(padding()).toBe("408px");
       layer.remove();
       await askedFor();
       expect(sized).toEqual([false, true, false, true]);
     } finally {
       layer.remove();
     }
+  });
+
+  it("lets an overflowing middle row wrap as soon as it takes more room mid-swing", () => {
+    board = { ...board, rail: [rect(800, 500, 200, 40), rect(600, 560, 400, 30)] };
+    render(<Seat permanents="1" redraws />);
+    const row = element("row");
+    const middle = element("line");
+    middle.dataset.debugLabel = "Middle Row";
+    vi.spyOn(middle, "clientWidth", "get").mockImplementation(() => board.row.width - Number.parseFloat(padding()));
+    vi.spyOn(middle, "scrollWidth", "get").mockReturnValue(700);
+    look();
+    expect(padding()).toBe("208px");
+    expect(row.dataset.railCrowded).toBeUndefined();
+
+    element("card").setAttribute("data-slamming", "");
+    board = { ...board, row: rect(0, 340, 1000, 250), card: rect(850, 490, 120, 90) };
+    look();
+    expect(padding()).toBe("408px");
+    expect(row.dataset.railCrowded).toBe("");
+    expect(sized).toEqual([false, true]);
+  });
+
+  it("keeps a fit deferred by a swing pending until the board choice closes", async () => {
+    board = { ...board, rail: [rect(800, 500, 200, 40), rect(600, 560, 400, 30)] };
+    const view = render(<Seat permanents="1" redraws choosing />);
+    look();
+    const card = element("card");
+    card.setAttribute("data-slamming", "");
+    board = { ...board, row: rect(0, 340, 1000, 250), card: rect(850, 490, 120, 90) };
+    look();
+    await askedFor();
+    expect(padding()).toBe("408px");
+    expect(sized).toEqual([false, true]);
+
+    card.removeAttribute("data-slamming");
+    await askedFor();
+    expect(sized).toEqual([false, true]);
+    expect(element("card")).toBe(card);
+
+    board = { ...board, rail: [board.rail[0], rect(500, 560, 500, 30)] };
+    look();
+    await askedFor();
+    expect(padding()).toBe("508px");
+    expect(sized).toEqual([false, true]);
+    expect(element("card")).toBe(card);
+
+    view.rerender(<Seat permanents="1" redraws />);
+    await askedFor();
+    expect(padding()).toBe("508px");
+    expect(sized).toEqual([false, true, false, true]);
   });
 
   it("looks again when the last card flight ends, without a resize", async () => {
