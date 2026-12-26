@@ -2791,13 +2791,16 @@ pub(crate) fn materialize_token_copy_body(
                 ResolvedCopyBodyModifications::NoExceptions
                 | ResolvedCopyBodyModifications::DeferredToUnjournaledSeam { .. } => (&[], &[]),
             };
-        object.back_face = Some(super::token_copy::fold_copy_exceptions_into_face(
+        let (hidden, perpetual_base) = super::token_copy::fold_copy_exceptions_into_face(
             &faces.hidden,
+            faces.hidden_perpetual_base_pt,
             &copy.additional_modifications,
             &copy.extra_keywords,
             stamped,
             all_creature_types,
-        ));
+        );
+        object.back_face = Some(hidden);
+        object.set_stored_perpetual_base(perpetual_base);
         match faces.up {
             // CR 712.8d: the front face is up.
             CopiedFaceUp::Front => {}

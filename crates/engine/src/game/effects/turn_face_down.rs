@@ -60,8 +60,8 @@ pub fn resolve(
 ///
 /// Distinct from `zone_pipeline::apply_face_down_entry_profile`, which serves a
 /// permanent ENTERING the battlefield: an entrant carries no live continuous
-/// modifications (its live face IS its printed face), owns no flip stash, and
-/// cannot be an on-battlefield DFC/meld — none of the guards below apply there.
+/// modifications (a perpetual edit is in its persistent base), owns no flip stash,
+/// and cannot be an on-battlefield DFC/meld — none of the guards below apply there.
 ///
 /// Returns whether the permanent actually turned; `false` covers CR 708.2b
 /// (already face down — nothing happens) and CR 712.16 / CR 730.2j
@@ -110,6 +110,7 @@ pub(crate) fn turn_permanent_face_down(
     let keeps_own_face = obj.is_face_down_component() && rules == CardIdentityRules::Kept;
     if !(keeps_own_face || obj.flipped && obj.back_face.is_some()) {
         obj.back_face = Some(crate::game::printed_cards::snapshot_object_base_face(obj));
+        obj.set_stored_perpetual_base(obj.shown_perpetual_base());
     }
     obj.record_what_everyone_saw();
     // CR 708.2a + CR 205.1a: Apply the effect-specified (or default vanilla

@@ -25085,9 +25085,10 @@ pub enum PerpetualModification {
     /// so only `Fixed` may ever persist in `perpetual_mods`.
     ///
     /// The leading "perpetually" scopes over a compound verb phrase, so the
-    /// mixed "[subject] perpetually gets +N/+M and gains [keyword(s)]" shape
-    /// (Jaheira, Stirring Harper's boon; By Elspeth's Command) carries its
-    /// keywords here, mirroring `Become`'s combined P/T + keywords payload —
+    /// mixed shape carries its keywords here in either printed order, "gets
+    /// +N/+M and gains [keyword(s)]" (Jaheira, Stirring Harper's boon; By
+    /// Elspeth's Command) or "gains [keyword(s)] and gets +X/+X" (Dina, Flesh
+    /// Sower), mirroring `Become`'s combined P/T + keywords payload —
     /// one application, one recording, no sibling variant. Empty (and off the
     /// wire) for every pure-P/T edit.
     ///
@@ -50087,6 +50088,10 @@ pub struct CopiableValues {
     pub card_types: CardType,
     pub power: Option<i32>,
     pub toughness: Option<i32>,
+    /// Digital-only Alchemy (no CR entry): `power` and `toughness` without the
+    /// perpetual bonus baked into them. `None` when none is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub perpetual_base_pt: Option<(i32, i32)>,
     pub loyalty: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub printed_loyalty: Option<PrintedLoyalty>,

@@ -61907,17 +61907,24 @@ fn perpetual_dynamic_that_subject_validates_and_rejects_compounds() {
             Effect::ApplyPerpetual {
                 target: TargetFilter::ParentTarget,
                 modification: PerpetualModification::ModifyPowerToughness {
-                    power: QuantityExpr::Ref {
-                        qty: QuantityRef::Power {
-                            scope: crate::types::ability::ObjectScope::EventSource,
-                            ..
-                        }
+                    // CR 107.1b: X is clamped at zero.
+                    power: QuantityExpr::ClampMin {
+                        ref inner,
+                        minimum: 0,
                     },
                     toughness: QuantityExpr::Fixed { value: 0 },
                     ..
                 },
                 ..
-            }
+            } if matches!(
+                **inner,
+                QuantityExpr::Ref {
+                    qty: QuantityRef::Power {
+                        scope: crate::types::ability::ObjectScope::EventSource,
+                        ..
+                    }
+                }
+            )
         ),
         "a valid demonstrative subject must bind: {e:?}"
     );
@@ -63105,6 +63112,136 @@ fn perpetual_anaphor_after_chosen_card_targets_parent_target() {
         "chosen-card P/T 'it' must map to ParentTarget ApplyPerpetual, got {:?}",
         sub.effect
     );
+}
+
+/// SHAPE: Dina, Flesh Sower's gains-first compound on a chosen card. The runtime
+/// behavior is pinned by `dina_flesh_sower_perpetual.rs`.
+#[test]
+fn dina_flesh_sower_chosen_card_gains_trample_and_clamped_source_power() {
+    let parsed = parse_oracle_text(
+        "Lifelink\nWhenever you gain life, Dina perpetually gets +1/+1.\nWhen Dina dies, choose a creature card in your hand. It perpetually gains trample and gets +X/+X, where X is Dina's power.",
+        "Dina, Flesh Sower",
+        &["Lifelink".to_string()],
+        &["Legendary".to_string(), "Creature".to_string()],
+        &["Dryad".to_string(), "Cleric".to_string()],
+    );
+    assert_eq!(parsed.triggers.len(), 2, "{parsed:#?}");
+    let dies = parsed.triggers[1].execute.as_deref().expect("dies body");
+    assert!(
+        matches!(dies.effect.as_ref(), Effect::ChooseFromZone { .. }),
+        "{parsed:#?}"
+    );
+    let grant = dies.sub_ability.as_deref().expect("perpetual grant");
+    // CR 107.1b: X is clamped at zero on both axes.
+    let x = QuantityExpr::ClampMin {
+        inner: Box::new(QuantityExpr::Ref {
+            qty: QuantityRef::Power {
+                scope: crate::types::ability::ObjectScope::Source,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
+            },
+        }),
+        minimum: 0,
+    };
+    assert_eq!(
+        grant.effect.as_ref(),
+        &Effect::ApplyPerpetual {
+            target: TargetFilter::ParentTarget,
+            modification: PerpetualModification::ModifyPowerToughness {
+                power: x.clone(),
+                toughness: x,
+                keywords: vec![Keyword::Trample],
+            },
+        }
+    );
+    assert!(grant.sub_ability.is_none(), "{parsed:#?}");
+    let life_gain = parsed.triggers[0].execute.as_deref().expect("gain body");
+    assert!(
+        matches!(life_gain.effect.as_ref(), Effect::ApplyPerpetual { .. }),
+        "{parsed:#?}"
+    );
+}
+
+/// SHAPE negatives for the gains-first compound. Synthetic: no printed card has
+/// these shapes; the nearest is Dina, Flesh Sower.
+#[test]
+fn perpetual_gain_then_modify_pt_fails_closed_on_unmodelled_shapes() {
+    // Reach-guard: the same clause with a fixed amount binds the chosen card.
+    let bound = parse_effect_chain(
+        "Choose a creature card in your hand. It perpetually gains trample and gets +1/+1.",
+        AbilityKind::Spell,
+    );
+    assert_eq!(
+        bound.sub_ability.expect("perpetual grant").effect.as_ref(),
+        &Effect::ApplyPerpetual {
+            target: TargetFilter::ParentTarget,
+            modification: PerpetualModification::ModifyPowerToughness {
+                power: QuantityExpr::Fixed { value: 1 },
+                toughness: QuantityExpr::Fixed { value: 1 },
+                keywords: vec![Keyword::Trample],
+            },
+        }
+    );
+
+    for grant in [
+        // X has no definition.
+        "It perpetually gains trample and gets +X/+X.",
+        // CR 608.2c: "its" could be the chosen card or the trigger object.
+        "It perpetually gains trample and gets +X/+X, where X is its power.",
+        "It perpetually gains trample and gets -X/-X, where X is ~'s power.",
+        // A definition with no X axis to bind.
+        "It perpetually gains trample and gets +1/+1, where X is ~'s power.",
+    ] {
+        let def = parse_effect_chain(
+            &format!("Choose a creature card in your hand. {grant}"),
+            AbilityKind::Spell,
+        );
+        assert!(
+            matches!(def.effect.as_ref(), Effect::ChooseFromZone { .. }),
+            "{grant:?}: {def:#?}"
+        );
+        let sub = def.sub_ability.as_deref().expect("the clause is kept");
+        assert!(
+            matches!(sub.effect.as_ref(), Effect::Unimplemented { .. }),
+            "{grant:?} must stay a gap, got {:?}",
+            sub.effect
+        );
+    }
+
+    // Single clauses. The first of each pair is the reach-guard for the second.
+    for (accepted, rejected) in [
+        // CR 608.2c: an instruction after the definition is never dropped.
+        (
+            "~ perpetually gains trample and gets +X/+X, where X is ~'s power.",
+            "~ perpetually gains trample and gets +X/+X, where X is ~'s power, then draw a card.",
+        ),
+        // A compound "that …" subject is not one object.
+        (
+            "That artifact perpetually gains trample and gets +1/+1.",
+            "That artifact and this creature perpetually gains trample and gets +1/+1.",
+        ),
+        // A bare "it" needs an antecedent.
+        (
+            "~ perpetually gains trample and gets +1/+1.",
+            "It perpetually gains trample and gets +1/+1.",
+        ),
+    ] {
+        let effect = parse_effect(accepted);
+        assert!(
+            matches!(
+                &effect,
+                Effect::ApplyPerpetual {
+                    modification: PerpetualModification::ModifyPowerToughness { keywords, .. },
+                    ..
+                } if keywords == &[Keyword::Trample]
+            ),
+            "{accepted:?} must parse, got {effect:?}"
+        );
+        let effect = parse_effect(rejected);
+        assert!(
+            matches!(effect, Effect::Unimplemented { .. }),
+            "{rejected:?} must stay a gap, got {effect:?}"
+        );
+    }
 }
 
 #[test]
@@ -111678,11 +111815,15 @@ fn boon_dragonborn_immolator() {
             ..
         } => {
             assert!(
+                // CR 107.1b: X is clamped at zero.
                 matches!(
                     power,
-                    QuantityExpr::Ref {
-                        qty: QuantityRef::NotedNumber
-                    }
+                    QuantityExpr::ClampMin { inner, minimum: 0 } if matches!(
+                        **inner,
+                        QuantityExpr::Ref {
+                            qty: QuantityRef::NotedNumber
+                        }
+                    )
                 ),
                 "X must read the noted number, got {power:?}"
             );
@@ -112008,11 +112149,15 @@ fn boon_mephits_enthusiasm() {
             ..
         } => {
             assert!(
+                // CR 107.1b: X is clamped at zero.
                 matches!(
                     power,
-                    QuantityExpr::Ref {
-                        qty: QuantityRef::NotedNumber
-                    }
+                    QuantityExpr::ClampMin { inner, minimum: 0 } if matches!(
+                        **inner,
+                        QuantityExpr::Ref {
+                            qty: QuantityRef::NotedNumber
+                        }
+                    )
                 ),
                 "X must read the noted number, got {power:?}"
             );
@@ -112171,7 +112316,11 @@ fn boon_rothga_bonded_engulfer() {
         panic!("expected live-expr perpetual P/T, got {modification:?}");
     };
     for axis in [power, toughness] {
-        match axis {
+        // CR 107.1b: X is clamped at zero.
+        let QuantityExpr::ClampMin { inner, minimum: 0 } = axis else {
+            panic!("X must be clamped at zero, got {axis:?}");
+        };
+        match inner.as_ref() {
             QuantityExpr::Ref {
                 qty: QuantityRef::Power { scope, .. },
             } => assert_eq!(

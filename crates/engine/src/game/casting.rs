@@ -21072,8 +21072,11 @@ fn apply_prototype_form(obj: &mut crate::game::game_object::GameObject) -> bool 
         return false;
     };
     obj.mana_cost = form.mana_cost.clone();
-    obj.set_power(Some(form.power));
-    obj.set_toughness(Some(form.toughness));
+    obj.set_power_with_perpetual_bonus(form.power);
+    obj.set_toughness_with_perpetual_bonus(form.toughness);
+    // CR 208.4b + CR 718.3b: base power and toughness are the prototype's.
+    obj.set_layer_base_power(Some(form.power));
+    obj.set_layer_base_toughness(Some(form.toughness));
     obj.color = form.colors.clone();
     obj.prototype_form = Some(form);
     true
@@ -21085,8 +21088,7 @@ fn apply_prototype_form(obj: &mut crate::game::game_object::GameObject) -> bool 
 pub(crate) fn clear_prototype_form(obj: &mut crate::game::game_object::GameObject) {
     obj.prototype_form = None;
     obj.mana_cost = obj.base_mana_cost.clone();
-    obj.set_power(obj.copiable_base_power(Reader::Bookkeeping));
-    obj.set_toughness(obj.copiable_base_toughness(Reader::Bookkeeping));
+    obj.reset_pt_to_base();
     obj.color = obj.base_color.clone();
 }
 
@@ -22305,7 +22307,7 @@ fn restore_face_down_cast_object(
 ) {
     if let Some(obj) = state.objects.get_mut(&object_id) {
         if let Some(back_face) = obj.back_face.take() {
-            super::printed_cards::apply_back_face_to_object(obj, back_face);
+            super::printed_cards::restore_face_down_stash(obj, back_face);
         }
         obj.face_down = restore_face_down;
         obj.face_down_cause = None;

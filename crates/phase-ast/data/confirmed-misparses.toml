@@ -234,6 +234,8 @@ face = [
   { key = "burn away", class = "wrong_object", clauses = ["When that creature dies this turn, exile its controller's graveyard."] },
   { key = "burn down the house", class = "missing_effect", clauses = ["They gain haste until end of turn."] },
   { key = "burrenton forge-tender", class = "dropped_qualifier", clauses = ["Sacrifice this creature: Prevent all damage a red source of your choice would deal this turn."] },
+  # Manual #12602: the "wasn't chosen during your last combat" limit on the mode choice is dropped, so the same mode can be chosen in consecutive combats.
+  { key = "by elspeth's command", class = "dropped_qualifier", clauses = ["At the beginning of combat on your turn, choose one that wasn't chosen during your last combat —"] },
   { key = "bösium strip", class = "dropped_qualifier", clauses = ["{3}, {T}: Until end of turn, you may cast instant and sorcery spells from the top of your graveyard.", "If a spell cast this way would be put into a graveyard, exile it instead."] },
   { key = "cabal therapist", class = "missing_effect", clauses = ["When you do, choose a nonland card name,", "then target player reveals their hand and discards all cards with that name."] },
   { key = "cabal therapy", class = "missing_effect", clauses = ["Choose a nonland card name.", "Target player reveals their hand and discards all cards with that name."] },

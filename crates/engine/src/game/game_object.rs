@@ -3,6 +3,7 @@ use std::sync::{Arc, LazyLock};
 
 use serde::{Deserialize, Serialize};
 
+use crate::game::arithmetic::saturating_pt_add;
 use crate::game::object_reads::Reader;
 use crate::types::ability::{
     additional_cost_instance_payment_count, additional_cost_instance_payment_count_for_ordinal,
@@ -1494,6 +1495,8 @@ pub struct GameObject {
     // Base characteristics (for layer system)
     base_power: Option<i32>,
     base_toughness: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) perpetual_pt_bases: Option<Box<PerpetualPtBases>>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub base_name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2486,6 +2489,7 @@ fn _gameobject_partition_is_total(o: &GameObject) {
         specialized_color: _,
         base_power: _,
         base_toughness: _,
+        perpetual_pt_bases: _,
         base_name: _,
         base_loyalty: _,
         base_printed_loyalty: _,
@@ -2637,6 +2641,18 @@ fn _gameobject_partition_is_total(o: &GameObject) {
     } = o;
 }
 
+/// Digital-only Alchemy (no CR entry): the power and toughness of the shown and of the
+/// stored face (`back_face`) without the perpetual bonus baked into them (CR 208.4b). A
+/// face is `None` when it has no such base. An object with power and toughness edits in
+/// `perpetual_mods` but no record is from a save that did not record it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct PerpetualPtBases {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shown: Option<(i32, i32)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stored: Option<(i32, i32)>,
+}
+
 /// CR 606.3: per-object rule state the ordinary object decoder never reads back
 /// (`skip_deserializing` / `serde(skip)`). Unlike the derived read-outs it is
 /// authoritative, so a serde reconstruction of game state carries it as this
@@ -2689,6 +2705,75 @@ impl GameObject {
         self.toughness = toughness;
     }
 
+    /// The perpetual bonus in the power and toughness in force. Digital-only Alchemy,
+    /// no CR entry.
+    fn perpetual_pt_bonus(&self) -> (i32, i32) {
+        if self.zone != Zone::Battlefield {
+            return self.baked_perpetual_pt_bonus();
+        }
+        // CR 613.4b + CR 613.4c: layers 7a and 7b apply before 7c, so the live values
+        // are still the base plus the bonus, for copied values (CR 613.1a) too.
+        let over = |total: Option<i32>, base: Option<i32>| match (total, base) {
+            (Some(total), Some(base)) => total.saturating_sub(base),
+            _ => 0,
+        };
+        (
+            over(self.power, self.layer_base_power),
+            over(self.toughness, self.layer_base_toughness),
+        )
+    }
+
+    /// The perpetual bonus baked into the persistent base.
+    fn baked_perpetual_pt_bonus(&self) -> (i32, i32) {
+        match (
+            self.shown_perpetual_base(),
+            self.base_power,
+            self.base_toughness,
+        ) {
+            (Some(base), Some(power), Some(toughness)) => (
+                power.saturating_sub(base.0),
+                toughness.saturating_sub(base.1),
+            ),
+            _ => (0, 0),
+        }
+    }
+
+    pub(crate) fn shown_perpetual_base(&self) -> Option<(i32, i32)> {
+        self.perpetual_pt_bases.as_ref()?.shown
+    }
+
+    pub(crate) fn stored_perpetual_base(&self) -> Option<(i32, i32)> {
+        self.perpetual_pt_bases.as_ref()?.stored
+    }
+
+    pub(crate) fn set_shown_perpetual_base(&mut self, base: Option<(i32, i32)>) {
+        if base.is_some() || self.perpetual_pt_bases.is_some() {
+            self.ensure_perpetual_pt_record().shown = base;
+        }
+    }
+
+    pub(crate) fn set_stored_perpetual_base(&mut self, base: Option<(i32, i32)>) {
+        if base.is_some() || self.perpetual_pt_bases.is_some() {
+            self.ensure_perpetual_pt_record().stored = base;
+        }
+    }
+
+    pub(crate) fn ensure_perpetual_pt_record(&mut self) -> &mut PerpetualPtBases {
+        self.perpetual_pt_bases.get_or_insert_default()
+    }
+
+    /// Set live power to `value` plus the perpetual bonus. CR 613.4c: an effect
+    /// that modifies without setting applies after layers 7a and 7b.
+    pub(crate) fn set_power_with_perpetual_bonus(&mut self, value: i32) {
+        self.power = Some(saturating_pt_add(value, self.perpetual_pt_bonus().0));
+    }
+
+    /// Toughness counterpart of [`Self::set_power_with_perpetual_bonus`]
+    /// (CR 613.4c).
+    pub(crate) fn set_toughness_with_perpetual_bonus(&mut self, value: i32) {
+        self.toughness = Some(saturating_pt_add(value, self.perpetual_pt_bonus().1));
+    }
+
     /// CR 510.1a + CR 101.1 + CR 613.11: Record a rule effect that changes the
     /// basis this creature uses to assign combat damage. Toughness takes
     /// precedence when both bases apply (Loot, the Anomaly ruling 2026-08-21),
@@ -2706,9 +2791,11 @@ impl GameObject {
         self.base_power
     }
 
+    /// A new base has no perpetual bonus baked into it.
     #[inline]
     pub fn set_copiable_base_power(&mut self, power: Option<i32>) {
         self.base_power = power;
+        self.set_shown_perpetual_base(None);
     }
 
     /// CR 707.2: the copiable baseline each layer pass starts from.
@@ -2717,9 +2804,11 @@ impl GameObject {
         self.base_toughness
     }
 
+    /// A new base has no perpetual bonus baked into it.
     #[inline]
     pub fn set_copiable_base_toughness(&mut self, toughness: Option<i32>) {
         self.base_toughness = toughness;
+        self.set_shown_perpetual_base(None);
     }
 
     #[inline]
@@ -3318,10 +3407,37 @@ impl GameObject {
         }
     }
 
+    /// Replace the persistent base power and toughness, keeping the perpetual bonus
+    /// that is baked into it. CR 613.4b + CR 613.4c: a new base does not remove an
+    /// effect that modifies without setting.
+    fn bake_perpetual_base_pt(&mut self, power: i32, toughness: i32) {
+        let (power_bonus, toughness_bonus) = self.baked_perpetual_pt_bonus();
+        self.base_power = Some(saturating_pt_add(power, power_bonus));
+        self.base_toughness = Some(saturating_pt_add(toughness, toughness_bonus));
+        self.set_shown_perpetual_base(Some((power, toughness)));
+    }
+
+    /// CR 208.4b: start current base power and toughness from the persistent base,
+    /// without the perpetual bonus baked into it.
+    pub(crate) fn reset_layer_base_pt(&mut self) {
+        (self.layer_base_power, self.layer_base_toughness) = match self.shown_perpetual_base() {
+            Some((power, toughness)) => (Some(power), Some(toughness)),
+            None => (self.base_power, self.base_toughness),
+        };
+    }
+
+    /// Return live power and toughness, and their current base, to the persistent base.
+    pub(crate) fn reset_pt_to_base(&mut self) {
+        self.power = self.base_power;
+        self.toughness = self.base_toughness;
+        self.reset_layer_base_pt();
+    }
+
     /// Apply an Alchemy "perpetually" modification to this card: record it on the
     /// object (so it persists across zones/serialization and can be re-applied
     /// after a copy rebuilds base characteristics) and edit the corresponding
-    /// persistent characteristic. Increment 1: base power/toughness.
+    /// persistent characteristic. Increment 1: base power/toughness. A +N/+M bonus
+    /// is baked into the base, and `perpetual_pt_bases` keeps the base without it.
     pub fn apply_perpetual_modification(
         &mut self,
         modification: &crate::types::ability::PerpetualModification,
@@ -3336,10 +3452,7 @@ impl GameObject {
                 // The base_* fields are the persistent baseline the layer pass
                 // copies into live P/T each recalc, so editing them here makes the
                 // change permanent and zone-independent.
-                self.base_power = Some(*power);
-                self.base_toughness = Some(*toughness);
-                self.layer_base_power = Some(*power);
-                self.layer_base_toughness = Some(*toughness);
+                self.bake_perpetual_base_pt(*power, *toughness);
             }
             PerpetualModification::ModifyPowerToughness {
                 power,
@@ -3367,20 +3480,14 @@ impl GameObject {
                     );
                     return;
                 };
-                let base_power = self
-                    .base_power
-                    .or(self.power)
-                    .unwrap_or(0)
-                    .saturating_add(*power_delta);
-                let base_toughness = self
-                    .base_toughness
-                    .or(self.toughness)
-                    .unwrap_or(0)
-                    .saturating_add(*toughness_delta);
-                self.base_power = Some(base_power);
-                self.base_toughness = Some(base_toughness);
-                self.layer_base_power = Some(base_power);
-                self.layer_base_toughness = Some(base_toughness);
+                let base_power = self.base_power.or(self.power).unwrap_or(0);
+                let base_toughness = self.base_toughness.or(self.toughness).unwrap_or(0);
+                // CR 208.4b: the bonus modifies without setting, so it is not base.
+                self.ensure_perpetual_pt_record()
+                    .shown
+                    .get_or_insert((base_power, base_toughness));
+                self.base_power = Some(base_power.saturating_add(*power_delta));
+                self.base_toughness = Some(base_toughness.saturating_add(*toughness_delta));
                 // Mixed "perpetually gets +N/+M and gains [keywords]" (Jaheira):
                 // same live+base grant as the standalone GrantKeywords arm.
                 for keyword in keywords {
@@ -3433,10 +3540,7 @@ impl GameObject {
                         self.base_card_types.subtypes.push(subtype.clone());
                     }
                 }
-                self.base_power = Some(*power);
-                self.base_toughness = Some(*toughness);
-                self.layer_base_power = Some(*power);
-                self.layer_base_toughness = Some(*toughness);
+                self.bake_perpetual_base_pt(*power, *toughness);
                 for keyword in keywords {
                     self.install_perpetual_base_keyword(keyword);
                 }
@@ -3622,6 +3726,14 @@ impl GameObject {
             }
         }
         self.perpetual_mods.push(modification.clone());
+        if matches!(
+            modification,
+            PerpetualModification::SetBasePowerToughness { .. }
+                | PerpetualModification::ModifyPowerToughness { .. }
+                | PerpetualModification::Become { .. }
+        ) {
+            self.reset_layer_base_pt();
+        }
         // Every arm above rewrites printed-base inputs: restore the derived
         // art baseline so the layer reseed can reuse live state.
         self.restore_token_art_baseline();
@@ -4247,6 +4359,7 @@ impl GameObject {
             specialized_color: None,
             base_power: None,
             base_toughness: None,
+            perpetual_pt_bases: None,
             base_name: name.clone(),
             base_loyalty: None,
             base_printed_loyalty: None,
@@ -5042,8 +5155,7 @@ impl GameObject {
         self.name = self.base_name.clone();
         self.power = self.base_power;
         self.toughness = self.base_toughness;
-        self.layer_base_power = self.base_power;
-        self.layer_base_toughness = self.base_toughness;
+        self.reset_layer_base_pt();
         self.loyalty = self.base_loyalty;
         self.printed_loyalty = self.base_printed_loyalty;
         // CR 310.4a + CR 400.7: Battle defense reverts to printed baseline off the battlefield.
@@ -5472,7 +5584,8 @@ impl GameObject {
     /// `apply_copiable_values` writes to the live field only, therefore never
     /// reaches the stash this method reads. The face-down entry profile
     /// (`zone_pipeline::apply_face_down_entry_profile`) still stores the live
-    /// `printed_cards::snapshot_object_face`.
+    /// `printed_cards::snapshot_object_face`, except power and toughness, which come
+    /// from the base.
     pub fn mana_value_on_battlefield_exit(&self) -> u32 {
         // CR 712.8a + CR 712.8d: a front-face-up permanent shows its front face, which is the
         // face it keeps off the battlefield, even with both flags set (Lisette Moonmisted into

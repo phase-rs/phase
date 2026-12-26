@@ -53,7 +53,7 @@ use crate::types::identifiers::ObjectId;
 use crate::types::zones::Zone;
 
 use super::engine::EngineError;
-use super::printed_cards::snapshot_object_base_face;
+use super::printed_cards::{exchange_shown_face, snapshot_object_base_face};
 
 /// CR 710.1: True when `obj` is represented by a CR 710 flip card — i.e. its
 /// `back_face` slot holds the *other half* of a flip card rather than the back
@@ -154,7 +154,7 @@ pub fn flip_permanent(
     // object's timestamp, so the alternative text box's statics simply take the
     // timestamp the permanent already has.)
     let normal_face = stash_flip_face(obj);
-    apply_flipped_face_to_object(obj, alternative_face);
+    exchange_shown_face(obj, alternative_face, apply_flipped_face_to_object);
     obj.back_face = Some(normal_face);
     obj.flipped = true;
 
@@ -189,7 +189,7 @@ pub(crate) fn revert_flip_on_zone_exit(obj: &mut GameObject) {
         return;
     };
     let alternative_face = stash_flip_face(obj);
-    apply_flipped_face_to_object(obj, normal_face);
+    exchange_shown_face(obj, normal_face, apply_flipped_face_to_object);
     obj.back_face = Some(alternative_face);
     obj.flipped = false;
 }
@@ -225,6 +225,7 @@ pub(crate) fn flipped_normal_copiable_values(obj: &GameObject) -> Option<Copiabl
         card_types: normal_face.card_types.clone(),
         power: normal_face.power,
         toughness: normal_face.toughness,
+        perpetual_base_pt: obj.stored_perpetual_base(),
         loyalty: normal_face.loyalty,
         printed_loyalty: normal_face.printed_loyalty,
         keywords: normal_face.keywords.clone(),

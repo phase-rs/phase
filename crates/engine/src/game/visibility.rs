@@ -6110,6 +6110,11 @@ fn redact_backing_card(obj: &mut crate::game::game_object::GameObject) {
         });
     obj.parse_warnings.clear();
     obj.back_face = None;
+    obj.set_stored_perpetual_base(None);
+    // An empty record would show that the hidden card was edited.
+    if obj.shown_perpetual_base().is_none() {
+        obj.perpetual_pt_bases = None;
+    }
     // Redacted with `back_face`. Only a double-faced copy token carries it. Such a token can be in a
     // hidden zone only between a zone change and the state-based action that removes it (CR 111.7),
     // and it can't be turned face down (CR 712.16); the redaction covers that window.
@@ -7720,6 +7725,7 @@ fn hide_card(state: &mut GameState, obj_id: ObjectId) {
         // A perpetual change follows the card into the hidden zone and would
         // tell it apart there.
         obj.perpetual_mods.clear();
+        obj.perpetual_pt_bases = None;
         redact_secret_agenda_choices(obj);
     }
 }
@@ -13504,6 +13510,7 @@ mod tests {
             obj.set_toughness(Some(9));
             obj.set_copiable_base_power(Some(7));
             obj.set_copiable_base_toughness(Some(9));
+            obj.set_shown_perpetual_base(Some((5, 6)));
             obj.card_types = card_types.clone();
             obj.base_card_types = card_types;
             obj.mana_cost = ManaCost::generic(7);
@@ -13524,6 +13531,7 @@ mod tests {
         );
         assert_eq!(owned.copiable_base_power(Reader::Outside), Some(7));
         assert_eq!(owned.copiable_base_toughness(Reader::Outside), Some(9));
+        assert_eq!(owned.shown_perpetual_base(), Some((5, 6)));
         assert_ne!(owned.base_card_types, CardType::default());
         assert_eq!(owned.base_mana_cost, ManaCost::generic(7));
 
@@ -13539,6 +13547,7 @@ mod tests {
         assert_eq!(hidden.toughness(Reader::Outside), None);
         assert_eq!(hidden.copiable_base_power(Reader::Outside), None);
         assert_eq!(hidden.copiable_base_toughness(Reader::Outside), None);
+        assert_eq!(hidden.perpetual_pt_bases, None);
         assert_eq!(hidden.card_types, CardType::default());
         assert_eq!(hidden.base_card_types, CardType::default());
         assert_eq!(hidden.mana_cost, ManaCost::default());
@@ -16202,6 +16211,13 @@ mod tests {
                 core_types: vec![CoreType::Creature],
                 subtypes: vec![],
             };
+            obj.apply_perpetual_modification(
+                &crate::types::ability::PerpetualModification::SetBasePowerToughness {
+                    power: 5,
+                    toughness: 4,
+                },
+                &[],
+            );
         }
 
         let mut events = Vec::new();
@@ -16209,6 +16225,7 @@ mod tests {
 
         // Server-side, the face-down 2/2 carries its real identity in back_face.
         assert!(state.objects[&secret].face_down);
+        assert_eq!(state.objects[&secret].stored_perpetual_base(), Some((5, 4)));
         assert_eq!(state.objects[&secret].zone, Zone::Battlefield);
         let stored = state.objects[&secret].back_face.as_ref().unwrap();
         assert_eq!(stored.name, "Secret Manifest");
@@ -16238,6 +16255,7 @@ mod tests {
             opponent_obj.back_face.is_none(),
             "opponent must not see the manifested card's hidden identity"
         );
+        assert_eq!(opponent_obj.perpetual_pt_bases, None);
         assert_eq!(opponent_obj.power(Reader::Outside), Some(2));
         assert_eq!(opponent_obj.toughness(Reader::Outside), Some(2));
     }

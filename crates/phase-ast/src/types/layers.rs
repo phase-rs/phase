@@ -358,6 +358,7 @@ mod tests {
                     card_types: crate::types::card_type::CardType::default(),
                     power: None,
                     toughness: None,
+                    perpetual_base_pt: None,
                     loyalty: None,
                     printed_loyalty: None,
                     keywords: vec![],

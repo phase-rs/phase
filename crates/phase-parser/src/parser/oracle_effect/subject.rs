@@ -16161,8 +16161,10 @@ mod tests {
     /// must produce an honest `Effect::Unimplemented`, NEVER a filter that
     /// matches every permanent.
     ///
-    /// Fixture is By Elspeth's Command mode 2, VERBATIM. `"It perpetually"` is
-    /// the real stranded-adverb shape: `find_predicate_start` splits at the verb
+    /// Fixture is the second sentence of By Elspeth's Command mode 2, parsed
+    /// without the preceding "Choose a Soldier card in your hand." that binds "it"
+    /// on the card, so here it has no antecedent. `"It perpetually"` is the real
+    /// stranded-adverb shape: `find_predicate_start` splits at the verb
     /// `gets`, leaving the Alchemy permanence marker on the subject side, which
     /// no subject arm binds. Before the fix this clause emitted a static with
     /// `affected: TargetFilter::Any` — the grant landed on every permanent.

@@ -3853,8 +3853,7 @@ fn seed_live_characteristics_from_base(obj: &mut crate::game::game_object::GameO
     obj.set_toughness(obj.copiable_base_toughness(Reader::Bookkeeping));
     // CR 208.4b + CR 613.4b: layer 7b starts from the printed/copiable base;
     // later 7b setters update this carrier while 7c leaves it unchanged.
-    obj.set_layer_base_power(obj.copiable_base_power(Reader::Bookkeeping));
-    obj.set_layer_base_toughness(obj.copiable_base_toughness(Reader::Bookkeeping));
+    obj.reset_layer_base_pt();
     obj.set_loyalty(obj.base_loyalty);
     obj.card_types = obj.base_card_types.clone();
     obj.mana_cost = obj.base_mana_cost.clone();
@@ -4021,8 +4020,7 @@ fn reset_remote_layer_recipients(state: &mut GameState, recipients: im::HashSet<
         object.color = object.base_color.clone();
         object.set_power(object.copiable_base_power(Reader::Bookkeeping));
         object.set_toughness(object.copiable_base_toughness(Reader::Bookkeeping));
-        object.set_layer_base_power(object.copiable_base_power(Reader::Bookkeeping));
-        object.set_layer_base_toughness(object.copiable_base_toughness(Reader::Bookkeeping));
+        object.reset_layer_base_pt();
         // After both restores: it re-adds the fused right half's types and colours.
         object.restore_fused_split_characteristics();
         reset_ids.push(id);
@@ -8601,8 +8599,11 @@ pub(crate) fn apply_prototype_characteristics(
             continue;
         };
         obj.mana_cost = form.mana_cost;
-        obj.set_power(Some(form.power));
-        obj.set_toughness(Some(form.toughness));
+        obj.set_power_with_perpetual_bonus(form.power);
+        obj.set_toughness_with_perpetual_bonus(form.toughness);
+        // CR 208.4b + CR 718.3b: base power and toughness are the prototype's.
+        obj.set_layer_base_power(Some(form.power));
+        obj.set_layer_base_toughness(Some(form.toughness));
         obj.color = form.colors;
     }
 }
@@ -15366,13 +15367,13 @@ fn apply_continuous_effect_filtered(
                 }
             }
             ContinuousModification::SetPower { value } => {
-                obj.set_power(Some(*value));
+                obj.set_power_with_perpetual_bonus(*value);
                 // CR 613.4b: a fixed set effect changes current base power,
                 // not only the post-layer live power field.
                 obj.set_layer_base_power(Some(*value));
             }
             ContinuousModification::SetToughness { value } => {
-                obj.set_toughness(Some(*value));
+                obj.set_toughness_with_perpetual_bonus(*value);
                 // CR 613.4b: a fixed set effect changes current base toughness.
                 obj.set_layer_base_toughness(Some(*value));
             }
@@ -15623,7 +15624,7 @@ fn apply_continuous_effect_filtered(
             }
             ContinuousModification::SetDynamicPower { .. } => {
                 if let Some(val) = dynamic_pt {
-                    obj.set_power(Some(val));
+                    obj.set_power_with_perpetual_bonus(val);
                     // CR 613.4a: a characteristic-defining power sets the
                     // current base power before layer-7b set effects run.
                     obj.set_layer_base_power(Some(val));
@@ -15631,7 +15632,7 @@ fn apply_continuous_effect_filtered(
             }
             ContinuousModification::SetDynamicToughness { .. } => {
                 if let Some(val) = dynamic_pt {
-                    obj.set_toughness(Some(val));
+                    obj.set_toughness_with_perpetual_bonus(val);
                     // CR 613.4a: a dynamic characteristic-defining toughness sets
                     // the current base toughness before layer-7b effects.
                     obj.set_layer_base_toughness(Some(val));
@@ -15640,7 +15641,7 @@ fn apply_continuous_effect_filtered(
             // CR 613.4b: Layer 7b — set base power to dynamic value (e.g., Biomass Mutation).
             ContinuousModification::SetPowerDynamic { .. } => {
                 if let Some(val) = dynamic_pt {
-                    obj.set_power(Some(val));
+                    obj.set_power_with_perpetual_bonus(val);
                     // CR 613.4b: dynamic layer-7b setters share the same
                     // authoritative current-base carrier as fixed setters.
                     obj.set_layer_base_power(Some(val));
@@ -15649,7 +15650,7 @@ fn apply_continuous_effect_filtered(
             // CR 613.4b: Layer 7b — set base toughness to dynamic value.
             ContinuousModification::SetToughnessDynamic { .. } => {
                 if let Some(val) = dynamic_pt {
-                    obj.set_toughness(Some(val));
+                    obj.set_toughness_with_perpetual_bonus(val);
                     // CR 613.4b: dynamic layer-7b setters update the authoritative
                     // current-base carrier just like fixed setters.
                     obj.set_layer_base_toughness(Some(val));
@@ -36375,6 +36376,7 @@ mod tests {
             card_types: state.objects[&source].card_types.clone(),
             power: Some(3),
             toughness: Some(3),
+            perpetual_base_pt: None,
             loyalty: None,
             printed_loyalty: None,
             keywords: vec![],
@@ -39638,6 +39640,7 @@ mod tests {
                     card_types: CardType::default(),
                     power: None,
                     toughness: None,
+                    perpetual_base_pt: None,
                     loyalty: None,
                     printed_loyalty: None,
                     keywords: Vec::new(),

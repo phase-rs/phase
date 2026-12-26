@@ -29,7 +29,7 @@ use crate::types::statics::StaticMode;
 use crate::types::zones::Zone;
 
 use super::game_object::GameObject;
-use super::printed_cards::{apply_back_face_to_object, swap_object_faces};
+use super::printed_cards::{restore_face_down_stash, swap_object_faces};
 
 /// CR 109.1 + CR 601.2a + CR 405.1: A spell is an object on the stack from
 /// announcement, even while this engine retains its origin-zone field until
@@ -626,7 +626,7 @@ pub(super) fn restore_card_face_on_exit(
         object.face_down = false;
         object.forget_face_down_marks();
         if let Some(back_face) = object.back_face.take() {
-            apply_back_face_to_object(object, back_face);
+            restore_face_down_stash(object, back_face);
         }
     }
 

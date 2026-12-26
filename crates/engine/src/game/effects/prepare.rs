@@ -633,6 +633,7 @@ fn synthesize_prepared_copy_object(
     copy_obj.prepared_copy_source = Some(source_id);
     // Do not re-enter alternative-face casting logic for this synthetic copy.
     copy_obj.back_face = None;
+    copy_obj.set_stored_perpetual_base(None);
     // CR 722.3c: a Prepare copy has only the prepare spell's characteristics,
     // not the permanent's printed front-face replacements. Clear them before
     // installing the prepare face.

@@ -4,9 +4,9 @@ use crate::database::CardDatabase;
 use crate::game::object_reads::Reader;
 use crate::types::ability::{
     AbilityDefinition, ChoiceType, ConjureSource, ContinuousModification, CopiableValues, Effect,
-    PtValue, QuantityExpr, ReplacementCondition, ReplacementDefinition, ReplacementMode,
-    ResolvedAbility, RestrictionExpiry, SolveCondition, StaticDefinition, TargetFilter,
-    TriggerCondition, TriggerDefinition, TriggerDefinitionOccurrenceRef,
+    PerpetualModification, PtValue, QuantityExpr, ReplacementCondition, ReplacementDefinition,
+    ReplacementMode, ResolvedAbility, RestrictionExpiry, SolveCondition, StaticDefinition,
+    TargetFilter, TriggerCondition, TriggerDefinition, TriggerDefinitionOccurrenceRef,
 };
 // `VoteSubject` is NOT re-imported here: `mod tests`'s only use of it
 // (`crate::types::ability::VoteSubject::Named`) is fully qualified, so a gated
@@ -455,6 +455,32 @@ pub fn apply_back_face_to_object(obj: &mut GameObject, back_face: BackFaceData) 
     obj.restore_token_art_baseline();
 }
 
+/// CR 708.8 + CR 708.9: put back the real face stored while `obj` was face down,
+/// with its own base power and toughness without the perpetual bonus.
+pub(crate) fn restore_face_down_stash(obj: &mut GameObject, back_face: BackFaceData) {
+    apply_back_face_to_object(obj, back_face);
+    // After the face: its base setters clear the shown base.
+    obj.set_shown_perpetual_base(obj.stored_perpetual_base());
+    obj.set_stored_perpetual_base(None);
+    obj.reset_layer_base_pt();
+}
+
+/// Show the stored `face` through `install`. Digital-only Alchemy (no CR entry): each
+/// face keeps its own base power and toughness without the perpetual bonus, so the two
+/// values change places with the faces.
+pub(crate) fn exchange_shown_face(
+    obj: &mut GameObject,
+    face: BackFaceData,
+    install: fn(&mut GameObject, BackFaceData),
+) {
+    let turned_away = obj.shown_perpetual_base();
+    install(obj, face);
+    // After the face: its base setters clear the shown base.
+    obj.set_shown_perpetual_base(obj.stored_perpetual_base());
+    obj.set_stored_perpetual_base(turned_away);
+    obj.reset_layer_base_pt();
+}
+
 /// CR 400.7 + CR 712.8a (#7565): swap the object's live face with its stored
 /// back face, preserving the stored slot's `layout_kind`. The layout is a
 /// printed property of the CARD PAIR, not of whichever half happens to be
@@ -476,7 +502,7 @@ pub fn swap_object_faces(obj: &mut GameObject) {
     obj.sync_missing_base_characteristics();
     let mut snapshot = snapshot_object_base_face(obj);
     snapshot.layout_kind = layout_kind;
-    apply_back_face_to_object(obj, stored);
+    exchange_shown_face(obj, stored, apply_back_face_to_object);
     obj.back_face = Some(snapshot);
 }
 
@@ -723,6 +749,7 @@ pub fn intrinsic_copiable_values(obj: &GameObject) -> CopiableValues {
         card_types: obj.base_card_types.clone(),
         power: obj.copiable_base_power(Reader::Bookkeeping),
         toughness: obj.copiable_base_toughness(Reader::Bookkeeping),
+        perpetual_base_pt: obj.shown_perpetual_base(),
         loyalty: obj.base_loyalty,
         printed_loyalty: obj.base_printed_loyalty,
         keywords: obj.base_keywords.clone(),
@@ -986,6 +1013,7 @@ pub(crate) fn copiable_values_from_face(
         card_types: result_face.card_type.clone(),
         power: parse_pt(&result_face.power),
         toughness: parse_pt(&result_face.toughness),
+        perpetual_base_pt: None,
         loyalty: PrintedLoyalty::from_raw(result_face.loyalty.as_deref())
             .map(PrintedLoyalty::off_stack_value),
         printed_loyalty: PrintedLoyalty::from_raw(result_face.loyalty.as_deref()),
@@ -1063,9 +1091,14 @@ pub fn apply_copiable_values(
     obj.set_power(values.power);
     obj.set_toughness(values.toughness);
     // CR 613.1a + CR 613.4b: a copy replaces the copiable baseline seen by
-    // subsequent layer-7b/base-power reads until the next layer reset.
-    obj.set_layer_base_power(values.power);
-    obj.set_layer_base_toughness(values.toughness);
+    // subsequent layer-7b/base-power reads until the next layer reset. CR 208.4b:
+    // that base leaves out a perpetual bonus of the copied object.
+    let (base_power, base_toughness) = match values.perpetual_base_pt {
+        Some((power, toughness)) => (Some(power), Some(toughness)),
+        None => (values.power, values.toughness),
+    };
+    obj.set_layer_base_power(base_power);
+    obj.set_layer_base_toughness(base_toughness);
     obj.set_loyalty(values.loyalty);
     obj.printed_loyalty = values.printed_loyalty;
     obj.replace_keywords(values.keywords.clone());
@@ -1160,8 +1193,9 @@ pub fn install_copiable_values_as_base(obj: &mut GameObject, values: &CopiableVa
     obj.base_card_types = values.card_types.clone();
     obj.set_copiable_base_power(values.power);
     obj.set_copiable_base_toughness(values.toughness);
-    obj.set_layer_base_power(values.power);
-    obj.set_layer_base_toughness(values.toughness);
+    // After the base setters: they clear the shown base.
+    obj.set_shown_perpetual_base(values.perpetual_base_pt);
+    obj.reset_layer_base_pt();
     obj.base_loyalty = values.loyalty;
     obj.base_printed_loyalty = values.printed_loyalty;
     obj.base_keywords = values.keywords.clone();
@@ -1890,6 +1924,190 @@ fn restore_legacy_swap_snapshot_provenance(state: &mut GameState) {
     }
 }
 
+/// Digital-only Alchemy (no CR entry): v0.151.0 and older counted a perpetual bonus as
+/// base power and toughness (CR 208.4b) and recorded no base without it. Recover that
+/// base for each face where the save establishes it, and leave the others as saved.
+///
+/// Must run BEFORE [`reapply_printed_faces_from_card_db`], like the pass above.
+fn restore_legacy_perpetual_bases(state: &mut GameState, db: &CardDatabase) {
+    let old_ids: Vec<_> = state
+        .objects
+        .iter()
+        .filter(|(_, obj)| {
+            obj.perpetual_pt_bases.is_none() && obj.perpetual_mods.iter().any(edits_pt)
+        })
+        .map(|(id, _)| *id)
+        .collect();
+    if old_ids.is_empty() {
+        return;
+    }
+    let copied_ids = objects_under_a_copy_effect(state);
+    let printed_pt = |face: &CardFace| parse_pt(&face.power).zip(parse_pt(&face.toughness));
+    let mut changed = false;
+    for object_id in old_ids {
+        let obj = state
+            .objects
+            .get_mut(&object_id)
+            .expect("id from live keys");
+        let edits = &obj.perpetual_mods;
+        // The display reference of a copy names the copied card.
+        let shows_copy = obj.base_printed_ref.is_none() && copied_ids.contains(&object_id);
+        let own_face = obj
+            .base_printed_ref
+            .as_ref()
+            .or(obj.printed_ref.as_ref())
+            .filter(|_| !shows_copy)
+            .and_then(|reference| db.get_face_by_printed_ref(reference));
+        // CR 708.2: the edits of the card under a face-down body are not in the body's base.
+        let face_down_body = obj.face_down
+            && matches!(obj.zone, Zone::Stack | Zone::Battlefield)
+            && obj.back_face.is_some();
+        let saved_shown = obj
+            .copiable_base_power(Reader::Bookkeeping)
+            .zip(obj.copiable_base_toughness(Reader::Bookkeeping));
+        let shown = saved_shown.and_then(|saved| match own_face {
+            _ if face_down_body || shows_copy => None,
+            Some(face) if !obj.is_token => {
+                sole_base(&legacy_unboosted_bases(saved, printed_pt(face)?, edits)?)
+            }
+            // A reload did not rewrite a token, or a card that is not in the database.
+            _ if obj.back_face.is_none() && !obj.face_down => {
+                let base = without_last_bonuses(saved, edits)?;
+                // But a token can be a copied spell that a reload had rewritten.
+                match own_face.and_then(printed_pt) {
+                    Some(printed) => legacy_unboosted_bases(saved, printed, edits)?
+                        .iter()
+                        .all(|other| *other == base)
+                        .then_some(base),
+                    None => Some(base),
+                }
+            }
+            _ => None,
+        });
+        let saved_stored = obj
+            .back_face
+            .as_ref()
+            .and_then(|stored| stored.power.zip(stored.toughness));
+        let stored = saved_stored.filter(|_| !obj.is_token).and_then(|saved| {
+            let face = match &obj.back_face.as_ref()?.printed_ref {
+                Some(reference) => db.get_face_by_printed_ref(reference),
+                None => own_face.filter(|_| face_down_body),
+            }?;
+            sole_base(&legacy_unboosted_bases(saved, printed_pt(face)?, edits)?)
+        });
+
+        // Even when nothing is recovered: the next save is not an old one.
+        obj.ensure_perpetual_pt_record();
+        obj.set_shown_perpetual_base(shown.filter(|_| shown != saved_shown));
+        obj.set_stored_perpetual_base(stored.filter(|_| stored != saved_stored));
+        if obj.shown_perpetual_base().is_some() {
+            obj.reset_pt_to_base();
+            changed = true;
+        }
+    }
+    if changed {
+        super::layers::mark_layers_full(state);
+    }
+}
+
+/// Whether a perpetual edit changes power and toughness.
+fn edits_pt(edit: &PerpetualModification) -> bool {
+    match edit {
+        PerpetualModification::SetBasePowerToughness { .. }
+        | PerpetualModification::ModifyPowerToughness { .. }
+        | PerpetualModification::Become { .. } => true,
+        PerpetualModification::GrantKeywords { .. }
+        | PerpetualModification::ModifyCost { .. }
+        | PerpetualModification::GrantAbility { .. } => false,
+    }
+}
+
+fn sole_base(bases: &HashSet<(i32, i32)>) -> Option<(i32, i32)> {
+    bases.iter().copied().next().filter(|_| bases.len() == 1)
+}
+
+/// Every base v0.150.0 could have baked into `saved`. There a setter replaced the base and
+/// dropped the earlier bonuses, and a bonus added to it. A reload rewrote the base to the
+/// printed one but kept the list of edits, and a face takes only the edits made while it
+/// is shown, so any of the edits can be missing from `saved`.
+fn legacy_unboosted_bases(
+    saved: (i32, i32),
+    printed: (i32, i32),
+    edits: &[PerpetualModification],
+) -> Option<HashSet<(i32, i32)>> {
+    // (base with the bonuses, base without them)
+    let mut readings = HashSet::from([(printed, printed)]);
+    for edit in edits {
+        let edited: Vec<_> = readings
+            .iter()
+            .filter_map(|&(baked, base)| match edit {
+                PerpetualModification::ModifyPowerToughness {
+                    power: QuantityExpr::Fixed { value: power },
+                    toughness: QuantityExpr::Fixed { value: toughness },
+                    keywords: _,
+                } => Some((
+                    (
+                        baked.0.saturating_add(*power),
+                        baked.1.saturating_add(*toughness),
+                    ),
+                    base,
+                )),
+                PerpetualModification::SetBasePowerToughness { power, toughness }
+                | PerpetualModification::Become {
+                    power, toughness, ..
+                } => Some(((*power, *toughness), (*power, *toughness))),
+                // `apply_perpetual_modification` never records a live expression.
+                PerpetualModification::ModifyPowerToughness { .. }
+                | PerpetualModification::GrantKeywords { .. }
+                | PerpetualModification::ModifyCost { .. }
+                | PerpetualModification::GrantAbility { .. } => None,
+            })
+            .collect();
+        readings.extend(edited);
+        // ponytail: repeated doubling doubles the readings, so give up on a card with this
+        // many. It stays as saved.
+        if readings.len() > 10_000 {
+            return None;
+        }
+    }
+    Some(
+        readings
+            .into_iter()
+            .filter(|(baked, _)| *baked == saved)
+            .map(|(_, base)| base)
+            .collect(),
+    )
+}
+
+/// `saved` without the bonuses given after the last setter. `None` when that setter did
+/// not set what is left.
+fn without_last_bonuses(saved: (i32, i32), edits: &[PerpetualModification]) -> Option<(i32, i32)> {
+    let mut base = saved;
+    for edit in edits.iter().rev() {
+        match edit {
+            PerpetualModification::ModifyPowerToughness {
+                power: QuantityExpr::Fixed { value: power },
+                toughness: QuantityExpr::Fixed { value: toughness },
+                keywords: _,
+            } => {
+                base = (
+                    base.0.saturating_sub(*power),
+                    base.1.saturating_sub(*toughness),
+                );
+            }
+            PerpetualModification::SetBasePowerToughness { power, toughness }
+            | PerpetualModification::Become {
+                power, toughness, ..
+            } => return (base == (*power, *toughness)).then_some(base),
+            PerpetualModification::ModifyPowerToughness { .. }
+            | PerpetualModification::GrantKeywords { .. }
+            | PerpetualModification::ModifyCost { .. }
+            | PerpetualModification::GrantAbility { .. } => {}
+        }
+    }
+    Some(base)
+}
+
 pub fn rehydrate_game_from_card_db(state: &mut GameState, db: &CardDatabase) {
     rehydrate_game_from_card_db_with_finalization(
         state,
@@ -2014,6 +2232,7 @@ fn rehydrate_printed_faces(
     finalization: CardDbRehydrationFinalization,
 ) {
     restore_legacy_swap_snapshot_provenance(state);
+    restore_legacy_perpetual_bases(state, db);
     let (changed_any, changed_battlefield) = reapply_printed_faces_from_card_db(state, db);
     repair_battlefield_trigger_index_after_face_reapply(state, changed_battlefield);
     repair_horde_token_display_routes(state);
@@ -2306,14 +2525,9 @@ fn populate_specialize_faces(obj: &mut GameObject, db: &CardDatabase, card_face:
     }
 }
 
-/// Refresh printed faces, or only native metadata for a saved Layer-1 copy.
-/// Does not finalize public state or flush layers.
-fn reapply_printed_faces_from_card_db(state: &mut GameState, db: &CardDatabase) -> (bool, bool) {
-    let object_ids: Vec<_> = state.objects.keys().copied().collect();
-    let mut refreshed_ids = Vec::new();
-    let mut changed_any = false;
-    let mut changed_battlefield = false;
-    let copied_ids: HashSet<_> = state
+/// The objects a live copy effect names.
+fn objects_under_a_copy_effect(state: &GameState) -> HashSet<ObjectId> {
+    state
         .transient_continuous_effects
         .iter()
         .filter(|effect| {
@@ -2322,7 +2536,17 @@ fn reapply_printed_faces_from_card_db(state: &mut GameState, db: &CardDatabase) 
             }) && transient_effect_is_live(state, effect)
         })
         .filter_map(|effect| filter_names_single_object(&effect.affected, effect.source_id))
-        .collect();
+        .collect()
+}
+
+/// Refresh printed faces, or only native metadata for a saved Layer-1 copy.
+/// Does not finalize public state or flush layers.
+fn reapply_printed_faces_from_card_db(state: &mut GameState, db: &CardDatabase) -> (bool, bool) {
+    let object_ids: Vec<_> = state.objects.keys().copied().collect();
+    let mut refreshed_ids = Vec::new();
+    let mut changed_any = false;
+    let mut changed_battlefield = false;
+    let copied_ids = objects_under_a_copy_effect(state);
 
     for object_id in object_ids {
         let Some(object) = state.objects.get(&object_id) else {
@@ -2405,7 +2629,16 @@ fn reapply_printed_faces_from_card_db(state: &mut GameState, db: &CardDatabase) 
         let other_room_half = restorable_room_half(state, db, object, &card_face);
         if let Some(obj) = state.objects.get_mut(&object_id) {
             let is_face_down_battlefield = obj.face_down && obj.zone == Zone::Battlefield;
-            let runtime_replacements = runtime_base_replacements(obj);
+            // Digital-only Alchemy (no CR entry): the printed card does not have a card's
+            // perpetual edits, so its saved characteristics stay, as a token's do.
+            let serialized_in_full = obj.is_token || !obj.perpetual_mods.is_empty();
+            // Saved characteristics that stay still hold these; adding them back would
+            // double them.
+            let runtime_replacements = if serialized_in_full {
+                Vec::new()
+            } else {
+                runtime_base_replacements(obj)
+            };
 
             if is_face_down_battlefield {
                 if obj.back_face.is_none() {
@@ -2429,6 +2662,10 @@ fn reapply_printed_faces_from_card_db(state: &mut GameState, db: &CardDatabase) 
                 obj.base_printed_ref = obj.printed_ref.clone();
             } else {
                 match other_room_half {
+                    _ if serialized_in_full => {
+                        obj.printed_ref = printed_ref_from_face(&card_face);
+                        obj.base_printed_ref = obj.printed_ref.clone();
+                    }
                     Some(other_half) => reapply_room_faces(obj, other_half, &card_face),
                     None => apply_card_face_to_object(obj, &card_face),
                 }
@@ -2456,18 +2693,19 @@ fn reapply_printed_faces_from_card_db(state: &mut GameState, db: &CardDatabase) 
             if let Some(back_face) = obj.back_face.as_mut() {
                 if let Some(back_ref) = back_face.printed_ref.clone() {
                     if let Some(back_card_face) = db.get_face_by_printed_ref(&back_ref) {
-                        if obj.is_token {
+                        if serialized_in_full {
                             // CR 111.1 + CR 707.2: token back-face
                             // characteristics are serialized copiable values,
-                            // not values to re-derive from the printed card.
+                            // not values to re-derive from the printed card. An
+                            // edited card's other face can hold its edits.
                             back_face.printed_ref = printed_ref_from_face(back_card_face);
                         } else {
                             apply_card_face_to_back_face(back_face, back_card_face);
                         }
-                    } else if is_face_down_battlefield && !obj.is_token {
+                    } else if is_face_down_battlefield && !serialized_in_full {
                         apply_card_face_to_back_face(back_face, &card_face);
                     }
-                } else if is_face_down_battlefield && !obj.is_token {
+                } else if is_face_down_battlefield && !serialized_in_full {
                     apply_card_face_to_back_face(back_face, &card_face);
                 }
                 // CR 712.12: Restore layout_kind if it was cleared (e.g. after MDFC
@@ -3538,6 +3776,165 @@ mod tests {
              (pass 1: {after_first}, pass 2: {after_second})"
         );
         assert_eq!(after_second, 1, "exactly one carried shield must survive");
+    }
+
+    /// CR 712.8e + CR 208.4b: the other face has its own base. This unit test injects
+    /// a perpetual setter and bonus on Village Messenger. Three Tree Battalion can
+    /// set the base of a Village Messenger duplicate.
+    #[test]
+    fn a_perpetual_base_setter_does_not_define_the_other_face() {
+        use crate::types::ability::PerpetualModification;
+
+        let mut state = GameState::new_two_player(42);
+        let id = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Village Messenger".to_string(),
+            Zone::Battlefield,
+        );
+        let obj = state.objects.get_mut(&id).unwrap();
+        obj.card_types.core_types.push(CoreType::Creature);
+        obj.base_card_types = obj.card_types.clone();
+        obj.set_power(Some(1));
+        obj.set_toughness(Some(1));
+        obj.sync_missing_base_characteristics();
+        let mut back = snapshot_object_base_face(obj);
+        back.name = "Moonrise Intruder".to_string();
+        back.power = Some(2);
+        back.toughness = Some(2);
+        obj.back_face = Some(back);
+        for modification in [
+            PerpetualModification::SetBasePowerToughness {
+                power: 1,
+                toughness: 1,
+            },
+            PerpetualModification::ModifyPowerToughness {
+                power: QuantityExpr::Fixed { value: 1 },
+                toughness: QuantityExpr::Fixed { value: 1 },
+                keywords: vec![],
+            },
+        ] {
+            obj.apply_perpetual_modification(&modification, &[]);
+        }
+        let base = |state: &GameState| {
+            let obj = &state.objects[&id];
+            (
+                obj.effective_base_power(Reader::Outside),
+                obj.effective_base_toughness(Reader::Outside),
+            )
+        };
+        assert_eq!(base(&state), (Some(1), Some(1)), "the face it was set on");
+
+        swap_object_faces(state.objects.get_mut(&id).unwrap());
+        state.layers_dirty.mark_full();
+        crate::game::layers::evaluate_layers(&mut state);
+        assert_eq!(state.objects[&id].name, "Moonrise Intruder");
+        assert_eq!(base(&state), (Some(2), Some(2)));
+    }
+
+    fn legacy_bonus(power: i32, toughness: i32) -> PerpetualModification {
+        PerpetualModification::ModifyPowerToughness {
+            power: QuantityExpr::Fixed { value: power },
+            toughness: QuantityExpr::Fixed { value: toughness },
+            keywords: vec![],
+        }
+    }
+
+    /// CR 208.4b: a v0.150.0 save establishes the base without the bonus when every way
+    /// to reach the saved base agrees on it. The first five rows are printed cards edited
+    /// by Dina, Flesh Sower, Rothga, Bonded Engulfer, High Fae Prankster and Blood Age
+    /// Muster.
+    #[test]
+    fn legacy_unboosted_bases_lists_every_reading() {
+        let bonus = legacy_bonus;
+        let set =
+            |power, toughness| PerpetualModification::SetBasePowerToughness { power, toughness };
+        for (label, saved, printed, edits, expected) in [
+            ("bonus", (4, 4), (2, 2), vec![bonus(2, 2)], vec![(2, 2)]),
+            ("reloaded", (2, 2), (2, 2), vec![bonus(2, 2)], vec![(2, 2)]),
+            (
+                "setter, bonus",
+                (5, 2),
+                (1, 4),
+                vec![set(4, 1), bonus(1, 1)],
+                vec![(4, 1)],
+            ),
+            (
+                "bonus, setter",
+                (4, 1),
+                (1, 4),
+                vec![bonus(1, 1), set(4, 1)],
+                vec![(4, 1)],
+            ),
+            (
+                "intact or reloaded",
+                (3, 3),
+                (3, 3),
+                vec![set(2, 2), bonus(1, 1)],
+                vec![(2, 2), (3, 3)],
+            ),
+            (
+                // No printed game reaches this: a conjured duplicate has no back face until a
+                // reload, which also drops the setter. Nearest: a Brutal Cathar duplicate
+                // from Three Tree Battalion.
+                "edits of two faces",
+                (3, 2),
+                (2, 2),
+                vec![set(1, 1), bonus(1, 0), bonus(1, 0), bonus(1, 1)],
+                vec![(1, 1), (2, 2)],
+            ),
+            ("unknown", (9, 9), (2, 2), vec![bonus(1, 1)], vec![]),
+        ] {
+            let mut bases: Vec<_> = legacy_unboosted_bases(saved, printed, &edits)
+                .expect("few readings")
+                .into_iter()
+                .collect();
+            bases.sort();
+            assert_eq!(bases, expected, "{label}");
+        }
+
+        // Repeated doubling: the restore gives up instead of listing them all.
+        let doubling: Vec<_> = (0..30).map(|n| bonus(1 << n, 1 << n)).collect();
+        assert_eq!(legacy_unboosted_bases((2, 2), (2, 2), &doubling), None);
+    }
+
+    /// CR 111.1 + CR 208.4b: a reload does not rewrite a token, so its bonus comes off the
+    /// saved base. A token from Double Major can be a copy of a boosted Grizzly Bears
+    /// spell that a reload had already rewritten to 2/2: it stays as saved.
+    #[test]
+    fn a_legacy_token_loses_only_a_bonus_it_shows() {
+        let db = crate::test_support::shared_card_db();
+        let face = db
+            .get_face_by_name("Grizzly Bears")
+            .expect("in the fixture");
+        for (saved, recorded, expected) in [
+            ((4, 4), false, Some((2, 2))),
+            ((2, 2), false, None),
+            // Not an old save.
+            ((4, 4), true, None),
+        ] {
+            let mut state = GameState::new_two_player(42);
+            let id = crate::game::deck_loading::create_object_from_card_face(
+                &mut state,
+                face,
+                PlayerId(0),
+            );
+            let obj = state.objects.get_mut(&id).unwrap();
+            obj.is_token = true;
+            obj.set_copiable_base_power(Some(saved.0));
+            obj.set_copiable_base_toughness(Some(saved.1));
+            obj.perpetual_mods = vec![legacy_bonus(2, 2)];
+            if recorded {
+                obj.ensure_perpetual_pt_record();
+            }
+
+            restore_legacy_perpetual_bases(&mut state, db);
+            let obj = &state.objects[&id];
+            assert_eq!(obj.shown_perpetual_base(), expected, "{saved:?}");
+            assert_eq!(obj.copiable_base_power(Reader::Outside), Some(saved.0));
+            assert!(obj.perpetual_pt_bases.is_some(), "the next save is new");
+        }
     }
 
     /// CR 707.2 + CR 613.1 + CR 611.3a: `swap_object_faces` stores the face it
