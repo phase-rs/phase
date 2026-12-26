@@ -1301,6 +1301,56 @@ it("bursts on the life total itself when no card flies to it", () => {
 });
 
 describe("commit-owned spell landing", () => {
+  it.each([0, 500])("shares grow decisions only for matching departure slots (%i ms step)", (owningStepMs) => {
+    const ids = [X, X + 1, X + 2];
+    const pre = gameState(...ids.map((id) => ({ ...boardObject(id, "Hand"), incarnation: 1 })));
+    const post = gameState(...ids.map((id) => ({ ...boardObject(id, "Hand"), zone: "Battlefield" as const, incarnation: 2 })));
+    seed(pre, post);
+    const events = ids.map((id): GameEvent => ({
+      type: "ZoneChanged",
+      data: { object_id: id, from: "Hand", to: "Battlefield", record: { entered_incarnation: 2 } },
+    }));
+    const effects = events.map(effectFor);
+    const spawnCastArc = vi.fn<ClassicPresenter["spawnCastArc"]>();
+    const context: ChoreographyContext = {
+      stepEffects: effects.slice(0, 2), owningStepMs, snapshotSeq: 5, pace: 1,
+      vfxQuality: "full", reduceMotion: false,
+      classic: { ...recordingClassic([]), spawnCastArc },
+      cardVfx: createCardVfxPresenter(() => null),
+    };
+    for (const [index, id] of ids.entries()) {
+      const hand = document.createElement("div");
+      hand.getBoundingClientRect = () => new DOMRect(100, 200, 63, 88);
+      Object.defineProperty(hand, "offsetWidth", { value: 63 });
+      Object.defineProperty(hand, "offsetHeight", { value: 88 });
+      document.body.appendChild(hand);
+      onTestFinished(() => hand.remove());
+      rememberReleaseFromElement(id, hand);
+      presentEffect(effects[index], index < 2 ? context : { ...context, stepEffects: [effects[index]] });
+    }
+    const surface = document.createElement("div");
+    surface.getBoundingClientRect = () => new DOMRect(330, 180, 63, 88);
+    Object.defineProperty(surface, "offsetWidth", { value: 63 });
+    Object.defineProperty(surface, "offsetHeight", { value: 88 });
+    document.body.appendChild(surface);
+    onTestFinished(() => surface.remove());
+    useGameStore.getState().commitEngineSnapshot({
+      state: post, seq: 5, legalResult: buildLegalActionsResult(),
+    }, { presentedEvents: events });
+    for (const id of ids) takeCardLanding(id, 2, useGameStore.getState().gameSessionGeneration, 5, surface);
+    const [first, second, unrelated] = spawnCastArc.mock.calls.map(([, , , board]) => {
+      board.onSettled?.();
+      return board.timing?.growDeparture;
+    });
+    expect(first).toBeDefined();
+    expect(second).toBeDefined();
+    expect(unrelated).toBeDefined();
+    if (owningStepMs === 0) expect(first).toBe(second);
+    else expect(first).not.toBe(second);
+    expect(unrelated).not.toBe(first);
+    expect(unrelated).not.toBe(second);
+  });
+
   it.each([
     { from: "Library", anchor: "data-library-pile", key: "0" },
     { from: "Command", anchor: "data-command-card", key: String(X) },

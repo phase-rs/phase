@@ -6,6 +6,7 @@
 
 import type { GameEvent, GameState, ObjectId, PlayerId, TargetRef, Zone } from "../../adapter/types.ts";
 import type { BoardFlightLayer, BoardFlightMode, BoardFlightTiming } from "../boardMotion.ts";
+import type { GrowDepartureMember } from "../growDeparture.ts";
 import type { MeldForgePiece } from "../../components/animation/MeldForgeAnimation.tsx";
 import type { MillCard } from "../../components/animation/MillRevealAnimation.tsx";
 import type { BatchTiming } from "../batchTiming.ts";
@@ -125,6 +126,7 @@ export interface BoardArcRequest {
    *  commit can arrive mid-flight (an automatic pass waits 200 ms), and must not cut it. */
   stillThere: (state: GameState | null) => boolean;
   timing?: BoardFlightTiming;
+  growMember?: GrowDepartureMember;
   /** The closing mobile drawer covers the board layer; drawer flights paint above it. */
   layer?: BoardFlightLayer;
   /** The card lands in an opponent's hand row: Classic passes it under their life

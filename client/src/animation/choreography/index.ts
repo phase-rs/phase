@@ -9,6 +9,7 @@ import { cardFlightSpecFor, COUNTER_RIPPLE_MS, COUNTER_WASH_MS, rippleLookFor } 
 import { drawAnchors, type CardPose } from "../../components/animation/cardVfx/cardAnchors.ts";
 import { cardDrawFlight, drawOwner, isCardDrawMove, isDrawEffect, planCardDrawSlots } from "../cardDrawFlights.ts";
 import { isBoardFlightEvent, type BoardFlightTiming } from "../boardMotion.ts";
+import { GrowDeparture } from "../growDeparture.ts";
 import { resolvingSourceOf } from "../damageCause.ts";
 import type { GameState, ObjectId } from "../../adapter/types.ts";
 import { skipsDrawMotion } from "../cardFlightTiming.ts";
@@ -58,6 +59,7 @@ function presentClassicEffect(effect: StepEffect, context: Parameters<Choreograp
 
 /** One step's events, built once per step: a 2,000-effect mass pump would otherwise copy the list for every effect. */
 const stepEventsByStep = new WeakMap<readonly StepEffect[], AnimationEvent[]>();
+const growDeparturesByStep = new WeakMap<readonly StepEffect[], Map<string, GrowDeparture>>();
 function stepEventsOf(stepEffects: readonly StepEffect[]): AnimationEvent[] {
   let events = stepEventsByStep.get(stepEffects);
   if (!events) stepEventsByStep.set(stepEffects, events = stepEffects.map((stepEffect) => stepEffect.event));
@@ -185,8 +187,21 @@ export function presentEffect(effect: StepEffect, context: ChoreographyContext):
     });
     if (!boardFlight) return false;
     const cue = stackExit ? counter?.get(event.data.object_id) : undefined;
-    const leaveAtMs = Math.max(performance.now() + boardFlight.delayMs, cue?.leaveAtMs ?? 0);
-    return presentBoardFlight(effect, { ...context, landings, boardFlight, boardTiming: { ...cue, leaveAtMs } });
+    let leaveAtMs = Math.max(performance.now() + boardFlight.delayMs, cue?.leaveAtMs ?? 0);
+    let growDeparture: GrowDeparture | undefined;
+    if (!still && !boardFlight.arrivalOnly && boardFlight.route.to === "Battlefield" && !cue) {
+      // The route identifies the existing zone-change batch. Its exact stagger
+      // slot, step and snapshot keep other landings on their own clocks.
+      const key = `${context.snapshotSeq}:${boardFlight.route.from}:${boardFlight.delayMs}`;
+      let slots = growDeparturesByStep.get(context.stepEffects);
+      if (!slots) growDeparturesByStep.set(context.stepEffects, slots = new Map());
+      growDeparture = slots.get(key);
+      if (!growDeparture) slots.set(key, growDeparture = new GrowDeparture(leaveAtMs));
+      leaveAtMs = growDeparture.leaveAtMs;
+    }
+    return presentBoardFlight(effect, {
+      ...context, landings, boardFlight, boardTiming: { ...cue, leaveAtMs, ...(growDeparture && { growDeparture }) },
+    });
   }
   const offeredAtMs = performance.now();
   const draw = drawPresentation(effect, context);

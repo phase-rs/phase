@@ -210,10 +210,10 @@ const originalGetContext = Object.getOwnPropertyDescriptor(HTMLCanvasElement.pro
 
 let frames: FrameRequestCallback[] = [];
 
-function flushAnimationFrame(): void {
+function flushAnimationFrame(now = 0): void {
   const pending = frames;
   frames = [];
-  for (const callback of pending) callback(0);
+  for (const callback of pending) callback(now);
 }
 
 beforeEach(() => {
@@ -331,6 +331,53 @@ describe("createGrowTile", () => {
     await settle();
     expect(append).not.toHaveBeenCalled();
     expect(overlay()).toBeNull();
+  });
+
+  it("keeps the departure miss allowance while preparing with no committed tile", async () => {
+    placeCard();
+    const grow = createGrowTile(X, makeFace())!;
+    for (let frame = 0; frame < 5; frame++) expect(grow.poll("prepare")).toBe("wait");
+    // The first two departure misses remain available after the early probes.
+    expect(grow.poll()).toBe("wait");
+    expect(grow.poll()).toBe("wait");
+    makeTile();
+    expect(grow.poll("prepare")).toBe("wait");
+    expect(overlay()).toBeNull();
+    flushAnimationFrame(100);
+    await settle();
+    expect(grow.poll()).toBe("grow");
+    grow.dispose();
+  });
+
+  it("builds one waiting picture per frame and releases both queued and unused pictures", async () => {
+    const objects = Array.from({ length: 3 }, (_, index) => card({ id: X + index }));
+    placeCard();
+    useGameStore.setState({
+      gameState: buildGameState({ objects: buildObjectMap(...objects), battlefield: objects.map(({ id }) => id) }),
+    });
+    const grows = objects.map(({ id }) => {
+      makeTile({ id });
+      const grow = createGrowTile(id, makeFace())!;
+      expect(grow.poll("prepare")).toBe("wait");
+      return grow;
+    });
+    const roots = () => Array.from(document.querySelectorAll<HTMLElement>("[data-grow-tile]"))
+      .map((root) => root.dataset.growTile);
+    await settle();
+    expect(roots()).toEqual([]);
+    flushAnimationFrame(200);
+    await settle();
+    expect(roots()).toEqual([String(X)]);
+    expect(grows[0].poll()).toBe("grow");
+    expect(overlay()?.style.opacity).toBe("0");
+    grows[1].dispose();
+    grows[0].dispose();
+    expect(roots()).toEqual([]);
+    flushAnimationFrame(216);
+    await settle();
+    expect(roots()).toEqual([String(X + 2)]);
+    grows[2].dispose();
+    expect(roots()).toEqual([]);
   });
 
   it("waits for unknown printings, warms them once, and grows when they arrive", async () => {

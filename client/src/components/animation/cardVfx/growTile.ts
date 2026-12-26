@@ -5,6 +5,7 @@
 
 import type { ObjectId } from "../../../adapter/types.ts";
 import { growVerdict, sameCardPicture, warmGrowPrintings } from "../../../animation/growEligibility.ts";
+import type { GrowReadiness } from "../../../animation/growDeparture.ts";
 import {
   type Box,
   type GrowFrame,
@@ -44,7 +45,7 @@ export type GrowPaintResult = "drawn" | "card" | "stale";
 export interface GrowTile {
   /** `wait` while the printing list or a picture is loading, `today` when this
    *  card flies as it did before. */
-  poll(): "wait" | "grow" | "today";
+  poll(phase?: "prepare" | "group", now?: number): GrowReadiness;
   /** Draws one frame. */
   paint(pose: GrowPaint): GrowPaintResult;
   /** Reads the live tile for one frame and returns the write phase. */
@@ -137,7 +138,39 @@ const loaded = (img: HTMLImageElement) => img.complete && img.naturalWidth > 0;
 
 interface Picture {
   preparePaint(pose: GrowPaint): () => GrowPaintResult;
+  stale(): boolean;
   remove(): void;
+}
+
+const pendingBuilds = new Set<(now: number) => void>();
+let cancelBuildFrame: (() => void) | undefined;
+let lastBuildFrame: number | undefined;
+
+/** Construction clones tiles and samples canvases. Admit one picture per
+ * frame, even when several waiting flights become eligible together. */
+function queueBuild(build: (now: number) => void): () => void {
+  pendingBuilds.add(build);
+  cancelBuildFrame ??= scheduleFlightFrame(buildNext);
+  return () => {
+    pendingBuilds.delete(build);
+    if (pendingBuilds.size === 0) {
+      cancelBuildFrame?.();
+      cancelBuildFrame = undefined;
+    }
+  };
+}
+
+function buildNext(now: number) {
+  cancelBuildFrame = undefined;
+  const build = pendingBuilds.values().next().value;
+  if (!build) return;
+  if (lastBuildFrame === now) {
+    cancelBuildFrame = scheduleFlightFrame(buildNext);
+    return;
+  }
+  pendingBuilds.delete(build);
+  if (pendingBuilds.size > 0) cancelBuildFrame = scheduleFlightFrame(buildNext);
+  build(now);
 }
 
 const pendingSetup = new Map<HTMLElement, () => void>();
@@ -345,6 +378,10 @@ function buildPicture(
     if (w > 0 && h > 0 && Math.abs(w / h / (W / H) - 1) > 0.01) return true;
     return false;
   };
+  const stale = () => {
+    markDirty(observer.takeRecords());
+    return staleNow();
+  };
 
   const tilePart = (holder: HTMLElement, placed: (Placed & { opacity: number }) | null) => {
     setFlightStyle(holder, "opacity", String(placed?.opacity ?? 0));
@@ -407,8 +444,7 @@ function buildPicture(
     preparePaint(pose) {
       const measured = geometry;
       if (!measured) return () => "card";
-      markDirty(observer.takeRecords());
-      if (staleNow()) return () => "stale";
+      if (stale()) return () => "stale";
       const turned = Math.cos(pose.flip);
       const { x, y, angleDeg, scaleX, scaleY, t } = pose;
       const done = t >= 1;
@@ -436,6 +472,7 @@ function buildPicture(
         return "drawn";
       };
     },
+    stale,
     remove,
   };
 }
@@ -449,6 +486,7 @@ export function createGrowTile(
   if (growVerdict(id, url) === "today") return null;
 
   let picture: Picture | null = null;
+  let prepared = false;
   let tile: HTMLElement | null = null;
   let decoded = false;
   let refused = false;
@@ -457,15 +495,19 @@ export function createGrowTile(
   let missing = 0;
   let observer: MutationObserver | null = null;
   let cancelHandover: (() => void) | undefined;
+  let cancelBuild: (() => void) | undefined;
   let finishing = false;
 
   const remove = () => {
+    cancelBuild?.();
+    cancelBuild = undefined;
     cancelHandover?.();
     cancelHandover = undefined;
     observer?.disconnect();
     observer = null;
     picture?.remove();
     picture = null;
+    decoded = false;
   };
 
   const refuse = () => {
@@ -476,6 +518,7 @@ export function createGrowTile(
   const preparePaint = (pose: GrowPaint): (() => GrowPaintResult) => {
     const current = picture;
     if (!current) return () => "card";
+    prepared = false;
     const paint = current.preparePaint(pose);
     return () => {
       if (picture !== current) return "card";
@@ -488,41 +531,58 @@ export function createGrowTile(
     };
   };
 
-  return {
-    poll() {
-      if (refused) return "today";
-      if (picture) return decoded ? "grow" : "wait";
-      const verdict = growVerdict(id, url);
-      if (verdict === "today") return refuse();
-      if (verdict === "unknown") {
-        // The list could not be read: nothing more will arrive.
-        if (warmSettled) return refuse();
-        // A card first seen as it is played: an opponent's land from hand.
-        if (!warming) void warmGrowPrintings(id).then(() => { warmSettled = true; });
-        warming = true;
-        return "wait";
-      }
-      const el = permanentSurface(id);
-      if (!el) return ++missing >= MISSING_TILE_POLLS ? refuse() : "wait";
-      const art = artOf(el);
-      if (!el.classList.contains("permanent-card-art-crop")
-        || (art && !sameCardPicture(art.src, url))) {
-        return refuse();
-      }
-      if (!art || !loaded(art)) return "wait";
-      tile = el;
-      const built = buildPicture(id, face, el, art, zIndex);
-      picture = built;
-      void built.decoded.then(
-        () => { decoded = true; },
-        () => {
-          if (picture !== built) return;
-          remove();
-          refuse();
-        },
-      );
+  const poll = (phase?: "prepare" | "group" | "build", now?: number): GrowReadiness => {
+    if (refused) return "today";
+    if (picture && prepared && phase !== "prepare" && picture.stale()) remove();
+    if (picture) return decoded ? "grow" : "wait";
+    if (face.src !== url) return refuse();
+    const verdict = growVerdict(id, url);
+    if (verdict === "today") return refuse();
+    if (verdict === "unknown") {
+      // The list could not be read: nothing more will arrive.
+      if (warmSettled) return refuse();
+      // A card first seen as it is played: an opponent's land from hand.
+      if (!warming) void warmGrowPrintings(id).then(() => { warmSettled = true; });
+      warming = true;
       return "wait";
-    },
+    }
+    const el = permanentSurface(id);
+    if (!el) {
+      return phase !== "prepare" && phase !== "build" && ++missing >= MISSING_TILE_POLLS ? refuse() : "wait";
+    }
+    const art = artOf(el);
+    if (!el.classList.contains("permanent-card-art-crop")
+      || (art && !sameCardPicture(art.src, url))) {
+      return refuse();
+    }
+    if (!art || !loaded(art)) return "wait";
+    if (phase === "prepare" || phase === "group" || (now !== undefined && lastBuildFrame === now)) {
+      cancelBuild ??= queueBuild((frame) => {
+        cancelBuild = undefined;
+        poll("build", frame);
+      });
+      return "wait";
+    }
+    cancelBuild?.();
+    cancelBuild = undefined;
+    if (now !== undefined) lastBuildFrame = now;
+    tile = el;
+    const built = buildPicture(id, face, el, art, zIndex);
+    picture = built;
+    prepared = phase === "build";
+    void built.decoded.then(
+      () => { if (picture === built) decoded = true; },
+      () => {
+        if (picture !== built) return;
+        remove();
+        refuse();
+      },
+    );
+    return "wait";
+  };
+
+  return {
+    poll,
     paint: (pose) => preparePaint(pose)(),
     preparePaint,
     finish() {
@@ -545,7 +605,10 @@ export function createGrowTile(
       cancelHandover = scheduleFlightFrame(poll);
     },
     dispose() {
-      if (!finishing) remove();
+      if (!finishing) {
+        remove();
+        refuse();
+      }
     },
   };
 }

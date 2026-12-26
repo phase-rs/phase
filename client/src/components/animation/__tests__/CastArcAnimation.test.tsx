@@ -9,6 +9,7 @@ import {
   boardFlightMs,
 } from "../../../animation/boardMotion.ts";
 import { GROW_LATE_LOOK_MS, GROW_READY_MAX_MS } from "../../../animation/growMotion.ts";
+import { GrowDeparture } from "../../../animation/growDeparture.ts";
 import type { BoardArcRequest } from "../../../animation/presenters/types.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { buildGameState } from "../../../test/factories/gameStateFactory.ts";
@@ -174,9 +175,8 @@ it.each([2, 4])("reads all %i Classic destinations and grow tiles before paintin
   const shells = Array.from(document.querySelectorAll<HTMLElement>("[data-board-card-flight]"));
   expect(shells).toHaveLength(count);
   flightStyleTrace.record = (element, property) => {
-    const shell = element.hasAttribute("data-board-card-flight")
-      ? element
-      : element.querySelector<HTMLElement>("[data-board-card-flight]");
+    const shell = element.closest<HTMLElement>("[data-board-card-flight]")
+      ?? element.querySelector<HTMLElement>("[data-board-card-flight]");
     if (!shell) return;
     const index = shells.indexOf(shell);
     if (index < 0) return;
@@ -221,6 +221,53 @@ it.each([2, 4])("reads all %i Classic destinations and grow tiles before paintin
       `strip-clip ${index}`,
     ]),
   ]);
+});
+
+it.each(["deadline", "ready", "aborted"] as const)("decides four Classic departures together (%s)", (outcome) => {
+  const { advance } = frames();
+  const due = 100;
+  const departure = new GrowDeparture(due);
+  const flights = Array.from({ length: 4 }, (_, index) => {
+    const controller = new AbortController();
+    const fake = makeGrowTile(index === 3 ? "wait" : "grow");
+    const board = {
+      ...growBoard({ leaveAtMs: due }),
+      objectId: SNAPSHOT.objectId + index,
+      signal: controller.signal,
+      growMember: departure.join(controller.signal),
+    };
+    return { board, fake, controller };
+  });
+  growMock.create.mockImplementation((id) => flights[id - SNAPSHOT.objectId].fake.tile);
+  render(<>{flights.map(({ board }) => (
+    <CastArcAnimation key={board.objectId} snapshot={SNAPSHOT} mode="resolve-permanent" board={board} onComplete={vi.fn()} />
+  ))}</>);
+  const shells = Array.from(document.querySelectorAll<HTMLElement>("[data-board-card-flight]"));
+  shells.forEach((shell) => loadedFace(shell));
+  advance(due);
+  for (const { fake } of flights) expect(fake.paint).not.toHaveBeenCalled();
+
+  if (outcome === "deadline") {
+    advance(due + GROW_READY_MAX_MS - 1);
+    for (const { fake } of flights) expect(fake.dispose).not.toHaveBeenCalled();
+    advance(due + GROW_READY_MAX_MS);
+    for (const { fake } of flights) expect(fake.dispose).toHaveBeenCalledTimes(1);
+    flights[3].fake.setPoll("grow");
+    advance(due + GROW_READY_MAX_MS + 16);
+    for (const { fake } of flights) expect(fake.paint).not.toHaveBeenCalled();
+    for (const shell of shells) expect(shell.style.visibility).toBe("visible");
+    return;
+  }
+  if (outcome === "aborted") flights[3].controller.abort();
+  else flights[3].fake.setPoll("grow");
+  advance(due + 16);
+  for (const { fake } of flights.slice(0, 3)) expect(fake.paint.mock.lastCall?.[0].t).toBe(0);
+  if (outcome === "aborted") {
+    expect(flights[3].fake.paint).not.toHaveBeenCalled();
+    expect(flights[3].fake.dispose).toHaveBeenCalledTimes(1);
+  } else {
+    expect(flights[3].fake.paint.mock.lastCall?.[0].t).toBe(0);
+  }
 });
 
 it("skips a Classic flight's prepared paint if another completion aborts it", () => {
@@ -483,8 +530,10 @@ it("grows a resolve-permanent Classic card into its tile and finishes before com
   fake.finish.mockImplementation(() => order.push("finish"));
   const onComplete = vi.fn(() => order.push("complete"));
   const { advance } = frames();
+  const signal = new AbortController().signal;
+  const board = { ...growBoard(), signal, growMember: new GrowDeparture(0).join(signal) };
   render(<CastArcAnimation
-    snapshot={SNAPSHOT} mode="resolve-permanent" onComplete={onComplete} board={growBoard()}
+    snapshot={SNAPSHOT} mode="resolve-permanent" onComplete={onComplete} board={board}
   />);
   const face = loadedFace();
   advance(0);
