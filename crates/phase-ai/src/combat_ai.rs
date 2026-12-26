@@ -14236,7 +14236,8 @@ Whenever this creature attacks while you have the most life or are tied for most
                 }
             }
             state.phase = engine::types::phase::Phase::DeclareAttackers;
-            state.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(&state);
+            state.waiting_for =
+                engine::game::combat::build_declare_attackers_waiting_for(&state, PlayerId(0));
             let config = create_config(AiDifficulty::CEDH, Platform::Native).into_measurement(1);
             let action =
                 crate::search::deterministic_choice(&state, PlayerId(0), &config, &[], None);
