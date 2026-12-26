@@ -344,7 +344,6 @@ function startBoardWatch(page: Page, trigger: Trigger, row = creatureRow) {
       };
       const sample = () => {
         const time = performance.now();
-        const sinceMove = movedAt === null ? null : time - movedAt;
         const currentLane = lane();
         let flightVisible = false;
         let drawLanded = false;
@@ -370,6 +369,7 @@ function startBoardWatch(page: Page, trigger: Trigger, row = creatureRow) {
           }
           drawLanded = aimedAtDrawnCard && target !== null && visible(target);
         }
+        const sinceMove = movedAt === null ? null : performance.now() - movedAt;
         const padded = currentLane?.hasAttribute("data-rail-padded") ?? false;
         const railBox = rect.call(rail);
         const areaBox = rect.call(area);
@@ -458,6 +458,7 @@ async function expectRoomReleased(page: Page, kind: "restore" | "draw") {
   const moved = frames.filter((frame) => frame.sinceMove !== null);
   expect(moved.length, "the card change triggered the rail move").toBeGreaterThan(0);
   if (kind === "draw") {
+    expect(moved[0]?.padded, "the row still reserved rail room when the rail moved during the draw").toBe(true);
     expect(aimedAtDrawnCard, "the visible projection aimed at the drawn card's hand slot").toBe(true);
     const takeoff = moved.findIndex(({ flightVisible }) => flightVisible);
     const landing = moved.findIndex(({ flightVisible, drawLanded }) => !flightVisible && drawLanded);
@@ -559,8 +560,11 @@ test("a card filling the hand keeps the row beside the rail until the draw lands
   state.phase = "Upkeep";
   state.objects[5010] = boardObject(5010, 0, "creature", { zone: "Library" });
   state.players[0].library = [5010];
-  await loadBoard(page, state, landscape, { cardAnimationStyle: "classic" });
-  await waitForRoom(page);
+  await loadBoard(page, state, landscape, {
+    cardAnimationStyle: "classic",
+    dismissedFlowHelpNudge: true, dismissedSandboxToolsNudge: true, dismissedReportCardNudge: true,
+  });
+  await waitForRoom(page, creatureRow, `${creatureRow} [data-permanent-card]`);
   const drawn = '[data-draw-hand="0"] [data-draw-hand-card="5010"]';
   await expect(page.locator("[data-hand-draw-flight]")).toHaveCount(0);
   await expect(page.locator(drawn)).toHaveCount(0);
