@@ -1210,12 +1210,21 @@ pub enum CombatAloneAction {
 ///
 /// CR 704.5j: the "legend rule" (same-name legendary permanents).
 /// CR 704.5i: the zero-loyalty state-based action for planeswalkers.
+/// CR 704.5a + CR 704.6a: the zero-life loss for a player or a shared-life team.
+/// CR 704.5b: the loss for drawing from an empty library.
+///
+/// The two loss actions exempt the affected players; the others exempt the
+/// affected permanents.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum RuleModExemptionAction {
     /// CR 704.5j: "the 'legend rule' doesn't apply" exemption.
     LegendRule,
     /// CR 704.5i: "aren't put into their owners' graveyards for having 0 loyalty" exemption.
     ZeroLoyalty,
+    /// CR 704.5a + CR 704.6a: "don't lose the game for having 0 or less life" exemption.
+    ZeroLife,
+    /// CR 704.5b: "don't lose the game for drawing from an empty library" exemption.
+    EmptyLibraryDraw,
 }
 
 /// The polarity of a `CombatAlone` static.
@@ -2630,6 +2639,11 @@ pub enum StaticMode {
     /// `check_static_ability` with the candidate as target object; transient
     /// `AddStaticMode` exemptions are matched by exact mode in
     /// `static_abilities::transient_object_rule_effects`.
+    ///
+    /// CR 704.5a / CR 704.5b: `ZeroLife` (Phyrexian Unlife class) and
+    /// `EmptyLibraryDraw` (Mine, Mine, Mine!) exempt the affected players from
+    /// that one loss, and `sba.rs` evaluates them per player. Every other way to
+    /// lose stays open, unlike `CantLoseTheGame`.
     RuleModExemption {
         action: RuleModExemptionAction,
     },
@@ -4261,6 +4275,10 @@ impl fmt::Display for StaticMode {
                 RuleModExemptionAction::ZeroLoyalty => {
                     write!(f, "ZeroLoyaltyGraveyardExemption")
                 }
+                RuleModExemptionAction::ZeroLife => write!(f, "ZeroLifeLossExemption"),
+                RuleModExemptionAction::EmptyLibraryDraw => {
+                    write!(f, "EmptyLibraryDrawLossExemption")
+                }
             },
             StaticMode::SpeedCanIncreaseBeyondFour => write!(f, "SpeedCanIncreaseBeyondFour"),
             StaticMode::DefilerCostReduction { color, .. } => {
@@ -4844,6 +4862,12 @@ impl FromStr for StaticMode {
             "ZeroLoyaltyGraveyardExemption" => StaticMode::RuleModExemption {
                 action: RuleModExemptionAction::ZeroLoyalty,
             },
+            "ZeroLifeLossExemption" => StaticMode::RuleModExemption {
+                action: RuleModExemptionAction::ZeroLife,
+            },
+            "EmptyLibraryDrawLossExemption" => StaticMode::RuleModExemption {
+                action: RuleModExemptionAction::EmptyLibraryDraw,
+            },
             "CanAttackWithDefender" => StaticMode::CanAttackWithDefender,
             // CR 509.1b + CR 609.4 + CR 702.14c: bare form = all-landwalk canceller.
             "IgnoreLandwalkForBlocking" => {
@@ -5278,10 +5302,10 @@ where
 }
 
 /// Write-side counterpart to [`deserialize_static_mode_fwd`] for persisted
-/// `mode` fields: emits the legacy bare-string names for the two unified
-/// rule-modification SBA exemption actions so existing saves/fixtures and
-/// readers that predate the parameterization keep the same JSON shape.
-/// All other modes delegate to the derived `StaticMode` serializer.
+/// `mode` fields: emits the legacy bare-string names for the two
+/// rule-modification SBA exemption actions that had one, so existing
+/// saves/fixtures and readers that predate the parameterization keep the same
+/// JSON shape. All other modes delegate to the derived `StaticMode` serializer.
 ///
 /// Usage: `#[serde(serialize_with = "crate::types::statics::serialize_static_mode_compat")]`
 pub fn serialize_static_mode_compat<S>(mode: &StaticMode, serializer: S) -> Result<S::Ok, S::Error>
@@ -5293,6 +5317,9 @@ where
             RuleModExemptionAction::LegendRule => serializer.serialize_str("LegendRuleDoesntApply"),
             RuleModExemptionAction::ZeroLoyalty => {
                 serializer.serialize_str("ZeroLoyaltyGraveyardExemption")
+            }
+            RuleModExemptionAction::ZeroLife | RuleModExemptionAction::EmptyLibraryDraw => {
+                mode.serialize(serializer)
             }
         },
         other => other.serialize(serializer),
@@ -5792,6 +5819,12 @@ mod tests {
             StaticMode::RuleModExemption {
                 action: RuleModExemptionAction::ZeroLoyalty,
             },
+            StaticMode::RuleModExemption {
+                action: RuleModExemptionAction::ZeroLife,
+            },
+            StaticMode::RuleModExemption {
+                action: RuleModExemptionAction::EmptyLibraryDraw,
+            },
             StaticMode::CombatAlone {
                 action: CombatAloneAction::Attack,
                 requirement: CombatAloneRequirement::NeedsCompanion,
@@ -6106,6 +6139,12 @@ mod tests {
             StaticMode::RuleModExemption {
                 action: RuleModExemptionAction::ZeroLoyalty,
             },
+            StaticMode::RuleModExemption {
+                action: RuleModExemptionAction::ZeroLife,
+            },
+            StaticMode::RuleModExemption {
+                action: RuleModExemptionAction::EmptyLibraryDraw,
+            },
             // CR 118.9: data-carrying ManaCost — serde must preserve {0} and {WUBRG}.
             StaticMode::CastWithAlternativeCost {
                 cost: AbilityCost::Mana {
@@ -6202,6 +6241,9 @@ mod tests {
     /// legacy bare-string wire names for both actions on all three persisted
     /// `mode` fields, accepts the derived object form, hashes its action, and
     /// preserves the unknown-string `Other` fallback.
+    ///
+    /// CR 704.5a / CR 704.5b: the two loss actions have no legacy name, so they
+    /// are written in the derived object form.
     #[test]
     fn rule_mod_exemption_legacy_wire_names_and_hash() {
         use super::super::ability::{
@@ -6236,6 +6278,19 @@ mod tests {
             static_mode_hash(&zero),
             "RuleModExemption must hash its action so the two actions hash distinctly"
         );
+
+        let zero_life = StaticMode::RuleModExemption {
+            action: RuleModExemptionAction::ZeroLife,
+        };
+        let empty_draw = StaticMode::RuleModExemption {
+            action: RuleModExemptionAction::EmptyLibraryDraw,
+        };
+        set.insert(zero_life.clone());
+        set.insert(empty_draw.clone());
+        set.insert(StaticMode::CantLoseTheGame);
+        assert_eq!(set.len(), 5, "the loss actions stay distinct set members");
+        let hashes: std::collections::HashSet<_> = set.iter().map(static_mode_hash).collect();
+        assert_eq!(hashes.len(), 5, "the loss actions hash distinctly");
 
         #[derive(serde::Deserialize)]
         struct Wrapper {
@@ -6297,6 +6352,43 @@ mod tests {
                 .unwrap();
             assert_eq!(object_grant, grant);
         }
+
+        for (mode, name, action_name) in [
+            (zero_life, "ZeroLifeLossExemption", "ZeroLife"),
+            (
+                empty_draw,
+                "EmptyLibraryDrawLossExemption",
+                "EmptyLibraryDraw",
+            ),
+        ] {
+            assert_eq!(mode.to_string(), name);
+            assert_eq!(StaticMode::from_str(name).unwrap(), mode);
+            assert_eq!(mode.kind(), StaticModeKind::RuleModExemption);
+            let object_form = serde_json::json!({"RuleModExemption": {"action": action_name}});
+
+            let def = StaticDefinition::new(mode.clone());
+            let value = serde_json::to_value(&def).unwrap();
+            assert_eq!(value["mode"], object_form);
+            let back: StaticDefinition = serde_json::from_value(value).unwrap();
+            assert_eq!(back.mode, mode);
+
+            let modification = ContinuousModification::AddStaticMode { mode: mode.clone() };
+            let value = serde_json::to_value(&modification).unwrap();
+            assert_eq!(value["mode"], object_form);
+            let back: ContinuousModification = serde_json::from_value(value).unwrap();
+            assert_eq!(back, modification);
+
+            let grant = PerpetualGrantModification::AddStaticMode { mode };
+            let value = serde_json::to_value(&grant).unwrap();
+            assert_eq!(value["mode"], object_form);
+            let back: PerpetualGrantModification = serde_json::from_value(value).unwrap();
+            assert_eq!(back, grant);
+        }
+
+        // Saves written before the loss actions existed still load.
+        let broad: Wrapper =
+            serde_json::from_value(serde_json::json!({"mode": "CantLoseTheGame"})).unwrap();
+        assert_eq!(broad.mode, StaticMode::CantLoseTheGame);
 
         // Positive control: a non-exemption mode still serializes bare.
         let cant_attack = StaticDefinition::new(StaticMode::CantAttack);

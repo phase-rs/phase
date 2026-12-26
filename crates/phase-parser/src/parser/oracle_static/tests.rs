@@ -26472,13 +26472,107 @@ fn cant_cast_noncreature_spells() {
     );
 }
 
-// --- "don't lose the game" ---
+// --- "don't lose the game for <reason>" ---
+
+fn loss_exemption(action: RuleModExemptionAction) -> StaticMode {
+    StaticMode::RuleModExemption { action }
+}
+
+fn you_filter() -> TargetFilter {
+    TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::You))
+}
 
 #[test]
 fn dont_lose_the_game() {
-    // CR 104.3b: Phyrexian Unlife — "You don't lose the game for having 0 or less life."
-    let def = parse_static_line("You don't lose the game for having 0 or less life.").unwrap();
-    assert_eq!(def.mode, StaticMode::CantLoseTheGame);
+    // CR 704.5a: Phyrexian Unlife — "You don't lose the game for having 0 or less life."
+    for text in [
+        "You don't lose the game for having 0 or less life.",
+        "You don\u{2019}t lose the game for having 0 or less life.",
+    ] {
+        let def = parse_static_line(text).unwrap();
+        assert_eq!(def.mode, loss_exemption(RuleModExemptionAction::ZeroLife));
+        assert_eq!(def.affected, Some(you_filter()));
+        assert_eq!(def.condition, None);
+        assert_eq!(def.description.as_deref(), Some(text));
+        assert_eq!(parse_static_line_multi(text), vec![def]);
+    }
+}
+
+/// CR 704.5a + CR 704.5b + CR 402.2: Marina Vendrell's Grimoire and Mine, Mine,
+/// Mine! (verbatim lines) each state two rules, so each yields two statics with
+/// the same affected players.
+#[test]
+fn no_maximum_hand_size_and_loss_exemption_emits_both_statics() {
+    for (text, affected, action) in [
+        (
+            "You have no maximum hand size and don't lose the game for having 0 or less life.",
+            you_filter(),
+            RuleModExemptionAction::ZeroLife,
+        ),
+        (
+            "Players have no maximum hand size and don't lose the game for drawing from an empty library.",
+            TargetFilter::Player,
+            RuleModExemptionAction::EmptyLibraryDraw,
+        ),
+    ] {
+        let defs = parse_static_line_multi(text);
+        let modes: Vec<_> = defs.iter().map(|def| def.mode.clone()).collect();
+        assert_eq!(
+            modes,
+            vec![StaticMode::NoMaximumHandSize, loss_exemption(action)],
+            "{defs:?}"
+        );
+        for def in &defs {
+            assert_eq!(def.affected, Some(affected.clone()));
+            assert_eq!(def.condition, None);
+            assert_eq!(def.description.as_deref(), Some(text));
+        }
+    }
+}
+
+/// CR 611.3a + CR 704.5a: Pact Weapon (verbatim line) protects only while it is
+/// attached to a creature.
+#[test]
+fn conditional_loss_exemption_keeps_its_condition() {
+    let text = "As long as this Equipment is attached to a creature, you don't lose the game for having 0 or less life.";
+    let defs = parse_static_line_multi(text);
+    assert_eq!(defs.len(), 1, "{defs:?}");
+    assert_eq!(
+        defs[0].mode,
+        loss_exemption(RuleModExemptionAction::ZeroLife)
+    );
+    assert_eq!(defs[0].affected, Some(you_filter()));
+    assert_eq!(
+        defs[0].condition,
+        Some(StaticCondition::SourceAttachedToCreature)
+    );
+    assert_eq!(defs[0].description.as_deref(), Some(text));
+}
+
+/// CR 704.5a + CR 101.2: a line this parser does not know in full yields neither
+/// the exemption nor the broader "can't lose the game" protection. The rejected
+/// lines are invented variations of printed lines, not printed Oracle text.
+#[test]
+fn unknown_loss_exemption_lines_grant_no_protection() {
+    for text in [
+        "You don't lose the game for having ten or more poison counters.",
+        "Your opponents don't lose the game for having 0 or less life.",
+        "You don't lose the game for having 0 or less life this turn.",
+        "As long as the froopiness is maximal, you don't lose the game for having 0 or less life.",
+    ] {
+        let defs = parse_static_line_multi(text);
+        assert!(
+            defs.iter().all(|def| !matches!(
+                def.mode,
+                StaticMode::CantLoseTheGame | StaticMode::RuleModExemption { .. }
+            )),
+            "{text:?} must grant no loss protection: {defs:?}"
+        );
+    }
+
+    // Reach guard: Platinum Angel's half-line keeps the broad mode.
+    let broad = parse_static_line("You can't lose the game.").unwrap();
+    assert_eq!(broad.mode, StaticMode::CantLoseTheGame);
 }
 
 // --- PerTurnDrawLimit tests ---

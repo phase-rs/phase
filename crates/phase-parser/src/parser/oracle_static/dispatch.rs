@@ -4207,9 +4207,7 @@ pub(crate) fn parse_static_line_inner(
                 .description(text.to_string()),
         );
     }
-    if nom_primitives::scan_contains(tp.lower, "can't lose the game")
-        || nom_primitives::scan_contains(tp.lower, "don't lose the game")
-    {
+    if nom_primitives::scan_contains(tp.lower, "can't lose the game") {
         let affected = parse_player_scope_filter(&tp);
         return Some(
             StaticDefinition::new(StaticMode::CantLoseTheGame)
@@ -4230,6 +4228,16 @@ pub(crate) fn parse_static_line_inner(
     // Sanctum Lurker: the controller-scoped affected filter is checked
     // per-permanent by the zero-loyalty SBA.
     if let Some(def) = parse_zero_loyalty_exemption(&tp, &text) {
+        return Some(def);
+    }
+
+    // --- "You don't lose the game for having 0 or less life." (CR 704.5a /
+    // CR 704.5b) ---
+    // This path returns one definition, so it takes the bare form only;
+    // `parse_static_line_multi` owns the "no maximum hand size" conjunct form.
+    if let Some(Ok([def])) =
+        parse_loss_exemption_statics(&text, tp.lower).map(<[StaticDefinition; 1]>::try_from)
+    {
         return Some(def);
     }
 

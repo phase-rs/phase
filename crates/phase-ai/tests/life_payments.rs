@@ -41,6 +41,8 @@ const BOND_OF_AGONY: &str =
     "As an additional cost to cast this spell, pay X life.\nEach other player loses X life.";
 const PLATINUM_ANGEL: &str =
     "Flying\nYou can't lose the game and your opponents can't win the game.";
+const PHYREXIAN_UNLIFE: &str = "You don't lose the game for having 0 or less life.\nAs long as you have 0 or less life, all damage is dealt to you as though its source had infect. (Damage is dealt to you in the form of poison counters.)";
+const MINE_MINE_MINE: &str = "When this enchantment enters, each player puts their library into their hand.\nPlayers have no maximum hand size and don't lose the game for drawing from an empty library.\nEach player can't cast more than one spell each turn.\nWhen this enchantment leaves the battlefield, each player shuffles their hand and graveyard into their library.";
 const DEATHS_SHADOW: &str = "This creature gets -X/-X, where X is your life total.";
 const DARKSTEEL_MYR: &str = "Indestructible (Damage and effects that say \"destroy\" don't destroy this creature. If its toughness is 0 or less, it still dies.)";
 const ELVEN_PASSAGE: &str = "{T}, Pay 1 life, Sacrifice this land: Search your library for a basic land card, put it onto the battlefield tapped, then shuffle. You may behold an Elf. If you do, untap that land. (To behold an Elf, choose an Elf you control or reveal an Elf card from your hand.)";
@@ -154,13 +156,34 @@ fn fire_covenant(ai_life: i32, victims: &[Victim]) -> GameState {
     runner.state().clone()
 }
 
-fn toxic_deluge(ai_life: i32, platinum_angel: bool) -> GameState {
+/// The permanent that says which losses the AI does not suffer.
+#[derive(Clone, Copy, Debug)]
+enum Protection {
+    PlatinumAngel,
+    PhyrexianUnlife,
+    MineMineMine,
+}
+
+fn protect(scenario: &mut GameScenario, protection: Option<Protection>) {
+    match protection {
+        Some(Protection::PlatinumAngel) => {
+            scenario.add_creature_from_oracle(P0, "Platinum Angel", 4, 4, PLATINUM_ANGEL);
+        }
+        Some(Protection::PhyrexianUnlife) => {
+            scenario.add_enchantment_from_oracle(P0, "Phyrexian Unlife", PHYREXIAN_UNLIFE);
+        }
+        Some(Protection::MineMineMine) => {
+            scenario.add_enchantment_from_oracle(P0, "Mine, Mine, Mine!", MINE_MINE_MINE);
+        }
+        None => {}
+    }
+}
+
+fn toxic_deluge(ai_life: i32, protection: Option<Protection>) -> GameState {
     let mut scenario = scenario(ai_life, 20);
     scenario.add_creature(P1, "Grizzly Bears", 2, 2);
     scenario.add_creature(P1, "Hill Giant", 3, 3);
-    if platinum_angel {
-        scenario.add_creature_from_oracle(P0, "Platinum Angel", 4, 4, PLATINUM_ANGEL);
-    }
+    protect(&mut scenario, protection);
     lands(&mut scenario, ManaColor::Black, 3);
     let spell = scenario
         .add_spell_to_hand_from_oracle(P0, "Toxic Deluge", false, TOXIC_DELUGE)
@@ -381,7 +404,7 @@ fn fire_covenant_at_two_life_pays_nothing() {
 
 #[test]
 fn toxic_deluge_considers_each_kill_threshold() {
-    let state = toxic_deluge(20, false);
+    let state = toxic_deluge(20, None);
     assert_eq!(ranked(&x_verdicts(&state))[..2], [2, 3]);
     assert_searched(&state, &[2, 3]);
     assert_no_losing_amount(&state, 20);
@@ -389,7 +412,7 @@ fn toxic_deluge_considers_each_kill_threshold() {
 
 #[test]
 fn toxic_deluge_at_three_life_stops_below_the_fatal_amount() {
-    let state = toxic_deluge(3, false);
+    let state = toxic_deluge(3, None);
     assert_eq!(ranked(&x_verdicts(&state))[0], 2);
     assert_no_losing_amount(&state, 3);
 }
@@ -397,10 +420,20 @@ fn toxic_deluge_at_three_life_stops_below_the_fatal_amount() {
 /// CR 101.2: with Platinum Angel the payer can't lose, so paying everything is allowed.
 #[test]
 fn platinum_angel_allows_paying_the_whole_life_total() {
-    let with_angel = x_verdicts(&toxic_deluge(5, true));
+    let with_angel = x_verdicts(&toxic_deluge(5, Some(Protection::PlatinumAngel)));
     assert!(with_angel[&5].is_some(), "{with_angel:?}");
-    let without = x_verdicts(&toxic_deluge(5, false));
+    let without = x_verdicts(&toxic_deluge(5, None));
     assert!(without[&5].is_none(), "{without:?}");
+}
+
+/// CR 704.5a: "You don't lose the game for having 0 or less life" allows it too. Mine, Mine, Mine!
+/// protects only a draw from an empty library (CR 704.5b), so paying everything still loses.
+#[test]
+fn only_a_zero_life_exemption_allows_paying_the_whole_life_total() {
+    let unlife = x_verdicts(&toxic_deluge(5, Some(Protection::PhyrexianUnlife)));
+    assert!(unlife[&5].is_some(), "{unlife:?}");
+    let mine = x_verdicts(&toxic_deluge(5, Some(Protection::MineMineMine)));
+    assert!(mine[&5].is_none(), "{mine:?}");
 }
 
 /// The smallest winning X leaves the most life, so it outranks every other amount.
@@ -511,14 +544,12 @@ fn krumar_initiate_never_pays_the_whole_life_total() {
     assert_no_losing_amount(runner.state(), 3);
 }
 
-fn elven_passage(ai_life: i32, platinum_angel: bool) -> (GameState, GameAction) {
+fn elven_passage(ai_life: i32, protection: Option<Protection>) -> (GameState, GameAction) {
     let mut scenario = scenario(ai_life, 20);
     let land = scenario
         .add_land_from_oracle(P0, "Elven Passage", ELVEN_PASSAGE)
         .id();
-    if platinum_angel {
-        scenario.add_creature_from_oracle(P0, "Platinum Angel", 4, 4, PLATINUM_ANGEL);
-    }
+    protect(&mut scenario, protection);
     (
         scenario.build().state().clone(),
         GameAction::ActivateAbility {
@@ -597,15 +628,25 @@ fn assert_never_taken(state: &GameState, action: &GameAction) {
 
 #[test]
 fn elven_passage_is_not_activated_at_one_life() {
-    let (state, action) = elven_passage(1, false);
-    assert_never_taken(&state, &action);
+    for protection in [None, Some(Protection::MineMineMine)] {
+        let (state, action) = elven_passage(1, protection);
+        assert_never_taken(&state, &action);
+    }
 }
 
 #[test]
 fn elven_passage_stays_available_when_the_payment_is_survivable() {
-    for (life, platinum_angel) in [(5, false), (2, false), (1, true)] {
-        let (state, action) = elven_passage(life, platinum_angel);
-        assert!(gate_keeps(&state, &action), "{life} life");
+    for (life, protection) in [
+        (5, None),
+        (2, None),
+        (1, Some(Protection::PlatinumAngel)),
+        (1, Some(Protection::PhyrexianUnlife)),
+    ] {
+        let (state, action) = elven_passage(life, protection);
+        assert!(
+            gate_keeps(&state, &action),
+            "{life} life with {protection:?}"
+        );
     }
 }
 

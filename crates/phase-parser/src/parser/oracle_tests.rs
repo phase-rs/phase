@@ -40361,10 +40361,10 @@ fn lich_as_enters_life_loss_parses_as_moved_self_replacement() {
         .replacements
         .iter()
         .any(|repl| repl.event == ReplacementEvent::GainLife));
-    assert!(parsed
-        .statics
-        .iter()
-        .any(|def| matches!(def.mode, StaticMode::CantLoseTheGame)));
+    assert!(parsed.statics.iter().any(|def| def.mode
+        == StaticMode::RuleModExemption {
+            action: RuleModExemptionAction::ZeroLife,
+        }));
 }
 
 #[test]
