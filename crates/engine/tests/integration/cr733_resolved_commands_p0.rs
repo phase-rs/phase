@@ -317,6 +317,11 @@ fn authority_matrix() -> Value {
     // `population_devour_snapshot` and `pre_choice_player_life`, installed and
     // restored within one synchronous scheduler consultation, recheck or
     // delivery run, never serialized and never persisted.
+    // The staged team-attack shares are written only by a teammate's own
+    // declaration submit (stage_team_attack_declaration), the declare-attackers
+    // step entry, the empty-declaration advance, the attack-tax decline, and
+    // the departure scrub: turn-structure and player-action writers, none of
+    // them inside ability-cost, mana-ability or replacement resolution.
     matrix["fields"]
         .as_array_mut()
         .expect("CR733 authority matrix must contain a fields array")
@@ -336,6 +341,23 @@ fn authority_matrix() -> Value {
             "classification": "derived",
             "rebuild_entry": "crate::game::layers::evaluate_layers",
             "derivability": "Every full layer pass replaces the set from the static effects that started in that pass; incremental passes never write it, and it is never serialized, so no command carries it."
+        }));
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "staged_attack_declarations",
+            "classification": "out_of_reachable_closure",
+            "reason": "Written only by a teammate's own attack-declaration submit, the declare-attackers step entry, the empty-declaration advance, the attack-tax decline and the departure scrub; no ability-cost, mana-ability or replacement-resolution writer."
+        }));
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "cached_attack_target_support",
+            "classification": "derived",
+            "rebuild_entry": "crate::game::combat::build_declare_attackers_waiting_for_cached",
+            "derivability": "Pure derived cache of the unstaged attacker-target support for the live DeclareAttackers prompt. Never serialized, cleared by any non-DeclareAttackers/SetAutoPass action, departure, refresh, tax decline, empty attackers, or combat commit, and recomputed on demand."
         }));
     // The resolution_stack row owns the rules operands of frame transitions.
     // The nested pending_look, predecessor_look and completed_look are derived

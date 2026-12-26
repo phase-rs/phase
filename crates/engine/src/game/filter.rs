@@ -10281,7 +10281,16 @@ fn zone_change_filter_inner(
                 ctx.granting_object,
             );
             source_ctx.chosen_attributes.iter().any(|a| match a {
-                ChosenAttribute::CardName(n) => card_names_match(&record.name, n),
+                ChosenAttribute::CardName(n) => {
+                    card_names_match(&record.name, n)
+                        // CR 709.4a: outside the stack a split card has both names.
+                        // The record keeps only the front one, so read the other
+                        // half from the card, as the live arm does.
+                        || state.objects.get(&record.object_id).is_some_and(|obj| {
+                            obj.split_half_to_combine(record.from_zone.unwrap_or(obj.zone))
+                                .is_some_and(|half| card_names_match(&half.name, n))
+                        })
+                }
                 _ => false,
             })
         }
@@ -12311,7 +12320,7 @@ fn source_context_from_filter<'a>(
         )
     } else {
         let source_obj = state.targeting_source_object(source_id);
-        let lki = source_obj
+        let mut lki = source_obj
             .map(GameObject::snapshot_public_characteristics)
             .or_else(|| state.lki_cache.get(&source_id).cloned())
             .unwrap_or_else(|| LKISnapshot {
@@ -12339,6 +12348,18 @@ fn source_context_from_filter<'a>(
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
             });
+        // CR 113.7a + CR 608.2c: a source that has ceased to exist could not
+        // store the name this resolution chose, and its last known information
+        // may hold an earlier one. With no choice in this resolution, a name
+        // chosen before it left still counts.
+        if source_obj.is_none() && ability.is_some() {
+            if let Some(name) = &state.named_card_name_this_resolution {
+                lki.chosen_attributes
+                    .retain(|attribute| !matches!(attribute, ChosenAttribute::CardName(_)));
+                lki.chosen_attributes
+                    .push(ChosenAttribute::CardName(name.clone()));
+            }
+        }
         (
             lki,
             source_obj.and_then(|source| source.attached_to),
@@ -16412,6 +16433,8 @@ pub fn player_matches_target_filter(
         // / `TriggeringPlayer` siblings already carry, and pinned by
         // `player_matching_fails_closed_without_state`.
         &|_, _| false,
+        // CR 303.4b: the source's attachment is game state too; fail closed.
+        &|| None,
     )
 }
 
@@ -16505,6 +16528,10 @@ pub(crate) fn player_matches_target_filter_in_trigger_context(
             }
             _ => false,
         },
+        &|| {
+            source_id
+                .and_then(|source| crate::game::effects::enchanted_player_anchor(state, source))
+        },
     )
 }
 
@@ -16514,6 +16541,7 @@ fn player_matches_target_filter_with(
     source_controller: Option<PlayerId>,
     is_opponent: &impl Fn(PlayerId, PlayerId) -> bool,
     matches_player_scope: &impl Fn(&PlayerFilter, PlayerId) -> bool,
+    enchanted_player: &impl Fn() -> Option<PlayerId>,
 ) -> bool {
     match filter {
         TargetFilter::Any | TargetFilter::Player => true,
@@ -16582,6 +16610,7 @@ fn player_matches_target_filter_with(
                 source_controller,
                 is_opponent,
                 matches_player_scope,
+                enchanted_player,
             )
         }),
         TargetFilter::And { filters } => filters.iter().all(|f| {
@@ -16591,6 +16620,7 @@ fn player_matches_target_filter_with(
                 source_controller,
                 is_opponent,
                 matches_player_scope,
+                enchanted_player,
             )
         }),
         // CR 102.1 + CR 103.1: seating-neighbor resolution requires
@@ -16599,6 +16629,8 @@ fn player_matches_target_filter_with(
         // (`gain_control::unique_recipient_from_filter`). Fail closed here —
         // mirrors the `TriggeringPlayer` / `TargetPlayer` fail-closed arms.
         TargetFilter::Neighbor { .. } => false,
+        // CR 303.4b + CR 303.4m: "enchanted player" is the player the source is attached to.
+        TargetFilter::AttachedTo => enchanted_player() == Some(player_id),
         _ => false,
     }
 }

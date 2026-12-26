@@ -8071,7 +8071,7 @@ fn parse_control_count_as_ability_condition(text: &str) -> Option<AbilityConditi
 /// enchantments, ..."). "They" is the nearest plural player antecedent
 /// ("your opponents" in the preceding sentence), so the count is
 /// opponent-scoped — NOT the `ScopedPlayer` of the per-player punishment
-/// arms (`parse_they_control_count_ge`), which needs a relative-player slot
+/// arms (`parse_they_possess_count_ge`), which needs a relative-player slot
 /// this trigger body never establishes. The only corpus member is the scheme
 /// above; a future per-player "they control fewer than" would extend this
 /// arm with a scope check rather than rebind it.

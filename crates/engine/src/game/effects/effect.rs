@@ -46,13 +46,13 @@ pub fn resolve(
         //
         // KNOWN DEVIATION (task #129): by CR 611.2a this `UntilEndOfTurn` default is
         // WRONG. A grant that states no duration — Waystone's Guidance ("that spell
-        // gains mobilize 1"), Oko, Lorwyn Liege ("gains all creature types. (This
-        // effect doesn't end.)") — must last until the game ends, i.e. for as long as
+        // gains mobilize 1") — must last until the game ends, i.e. for as long as
         // the affected object exists: CR 611.2c freezes the affected set when the
         // effect begins, and CR 400.7a carries a characteristic-changing grant made to
         // a permanent spell on the stack onto the permanent that spell becomes (CR
         // 109.3: abilities are characteristics). Today such grants are instead pruned
-        // at cleanup.
+        // at cleanup. Clauses that set characteristics are stamped `Permanent` by the
+        // parser; the deviation remains for keyword, quoted-ability and rule grants.
         //
         // The default is retained for now because `None` is OVERLOADED at this seam.
         // It means both "the card states no duration" (CR 611.2a ⇒ permanent) and "the

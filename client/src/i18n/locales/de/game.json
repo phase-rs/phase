@@ -2911,9 +2911,12 @@
     "title": "Ziel ändern",
     "scopeSingle": "Wähle ein neues Ziel für den Zauberspruch",
     "scopeMulti": "Wähle neue Ziele für den Zauberspruch",
+    "scopeNamed": "Wähle ein Ziel, das zu {{target}} geändert wird",
     "subtitle": "{{scope}}. Aktuell: {{current}}",
     "confirm": "Bestätigen",
     "badgeNewTarget": "Neues Ziel",
+    "badgeReplaced": "Wird zu {{target}}",
+    "positionLabel": "Ziel {{index}}",
     "slotLabel": "Ziel {{index}}: {{current}} → {{chosen}}",
     "unselected": "unverändert",
     "keep": "Behalten"

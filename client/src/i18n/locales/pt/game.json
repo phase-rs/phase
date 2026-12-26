@@ -2911,9 +2911,12 @@
     "title": "Mudar Alvo",
     "scopeSingle": "Escolha um novo alvo para a mágica",
     "scopeMulti": "Escolha novos alvos para a mágica",
+    "scopeNamed": "Escolha um alvo para mudar para {{target}}",
     "subtitle": "{{scope}}. Atual: {{current}}",
     "confirm": "Confirmar",
     "badgeNewTarget": "Novo alvo",
+    "badgeReplaced": "Muda para {{target}}",
+    "positionLabel": "Alvo {{index}}",
     "slotLabel": "Alvo {{index}}: {{current}} → {{chosen}}",
     "unselected": "inalterado",
     "keep": "Manter"

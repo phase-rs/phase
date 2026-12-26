@@ -2952,9 +2952,12 @@
     "title": "Change Target",
     "scopeSingle": "Choose a new target for the spell",
     "scopeMulti": "Choose new targets for the spell",
+    "scopeNamed": "Choose a target to change to {{target}}",
     "subtitle": "{{scope}}. Current: {{current}}",
     "confirm": "Confirm",
     "badgeNewTarget": "New target",
+    "badgeReplaced": "Changes to {{target}}",
+    "positionLabel": "Target {{index}}",
     "slotLabel": "Target {{index}}: {{current}} → {{chosen}}",
     "unselected": "unchanged",
     "keep": "Keep"
