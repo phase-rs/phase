@@ -10053,8 +10053,10 @@ pub(crate) fn canonicalize_legacy_resolution_state(
     if let Some(frame) = state.active_mutate_merge_frame() {
         frame.validate(state)?;
     }
-    let mut frames = ResolutionStack::default();
-    frames.last_damage_batch_id = state.resolution_stack.last_damage_batch_id;
+    let mut frames = ResolutionStack {
+        last_damage_batch_id: state.resolution_stack.last_damage_batch_id,
+        ..Default::default()
+    };
     frames
         .restore_next_draw_sequence_frame_id(state.resolution_stack.next_draw_sequence_frame_id());
     frames.restore_next_discard_frame_id(state.resolution_stack.next_discard_frame_id());
