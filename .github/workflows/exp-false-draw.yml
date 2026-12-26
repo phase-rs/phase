@@ -1,0 +1,58 @@
+# Throwaway; never merge.
+name: Experiment - false-draw tests
+on:
+  push:
+    branches: [exp/false-draw-tests-2]
+permissions:
+  contents: read
+jobs:
+  run:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: base
+            cmd: |
+              git checkout -q d996138611c2c1f97e1d2873163e28f393683063 -- crates/engine/src
+              cargo nextest run --profile ci --no-fail-fast -p phase-engine --features proptest --test integration -E 'test(/a_loop_nine_lives_will_end|an_offer_before_nine_lives|a_loop_transcendence_will_end|a_loop_past_a_|a_loop_whose_condition_keeps|an_offer_short_of|a_declined_offer_keeps|a_threshold_on_a_card_in_hand|a_loop_an_upkeep_condition/)' --status-level all
+          - name: units
+            cmd: |
+              cargo nextest run --profile ci --no-fail-fast -p phase-engine --features proptest --lib -E 'test(/play_trace|period_confirm|resource::|game::engine::|loop_check|census/)' --status-level fail
+          - name: loops-1
+            cmd: |
+              cargo nextest run --profile ci --no-fail-fast -p phase-engine --features proptest --test integration --partition hash:1/2 -E 'test(/mandatory_loop_draws|loop_shortcut|interaction_contract|loop_counter_growth|census/)' --status-level all
+          - name: loops-2
+            cmd: |
+              cargo nextest run --profile ci --no-fail-fast -p phase-engine --features proptest --test integration --partition hash:2/2 -E 'test(/mandatory_loop_draws|loop_shortcut|interaction_contract|loop_counter_growth|census/)' --status-level all
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 4
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
+        with:
+          cache: false
+          rustflags: ""
+      - uses: taiki-e/install-action@b80e2bb2635f28eb98b9fce1e2f0887e1535c6b2 # v2.90.0
+        with:
+          tool: cargo-nextest
+      - name: Swap
+        run: |
+          sudo fallocate -l 16G /swapfile-build && sudo chmod 600 /swapfile-build && sudo mkswap /swapfile-build && sudo swapon /swapfile-build || true
+          echo "CARGO_BUILD_JOBS=2" >> "$GITHUB_ENV"
+      - name: Run
+        env:
+          CARGO_INCREMENTAL: "0"
+          PROPTEST_CASES: "32"
+        run: |
+          mkdir -p /tmp/out
+          set -o pipefail
+          { ${{ matrix.cmd }}
+          } 2>&1 | tee /tmp/out/log.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: fe-${{ matrix.name }}
+          path: /tmp/out
