@@ -6,7 +6,7 @@ use std::mem::discriminant;
 use engine::ai_support::{candidate_actions, legal_actions};
 use engine::game::engine::{
     creature_can_pay_crew, keyword_priority_preflight_for_tests, EngineError,
-    KeywordPriorityPreflightCounts,
+    KeywordPriorityPreflightCounts, PriorityPreflightSummary,
 };
 use engine::game::filter_state_for_viewer;
 use engine::game::interaction::{bind_interaction_authority, derive_viewer_interaction};
@@ -30,7 +30,7 @@ struct TapActivation {
     card: &'static str,
     /// The action on the given source: with no creature it opens the prompt, with one it answers it.
     action: fn(ObjectId, Option<ObjectId>) -> GameAction,
-    /// How many sources of this keyword the auto-pass preflight found.
+    /// How many sources of this keyword the priority preflight found.
     announced: fn(KeywordPriorityPreflightCounts) -> usize,
 }
 
@@ -118,7 +118,8 @@ fn tapped(runner: &GameRunner) -> Vec<ObjectId> {
     battlefield.filter(|id| state.objects[id].tapped).collect()
 }
 
-/// The legal actions, the raw candidates and the auto-pass preflight all offer `start`, or none do.
+/// The legal actions, the raw candidates and the priority preflight all offer `start`, or none do.
+/// Without it the preflight must find nothing else to do either.
 #[track_caller]
 fn assert_offered(runner: &GameRunner, row: &TapActivation, start: &GameAction, expected: bool) {
     let (state, card) = (runner.state(), row.card);
@@ -126,8 +127,15 @@ fn assert_offered(runner: &GameRunner, row: &TapActivation, start: &GameAction, 
     assert_eq!(legal, expected, "{card}: legal actions");
     let raw = candidate_actions(state).iter().any(|c| c.action == *start);
     assert_eq!(raw, expected, "{card}: raw candidates");
-    let announced = (row.announced)(keyword_priority_preflight_for_tests(state));
-    assert_eq!(announced, usize::from(expected), "{card}: preflight");
+    let counts = keyword_priority_preflight_for_tests(state);
+    let decision = if expected {
+        PriorityPreflightSummary::Actionable
+    } else {
+        PriorityPreflightSummary::Actionless
+    };
+    assert_eq!(counts.preflight, decision, "{card}: preflight decision");
+    let announced = (row.announced)(counts);
+    assert_eq!(announced, usize::from(expected), "{card}: preflight count");
 }
 
 /// The engine refuses `action`: nothing is tapped or put on the stack and the prompt stays.
@@ -308,6 +316,13 @@ fn phased_out_creature_neither_enables_nor_pays() {
         let start = (row.action)(source, None);
         runner.cast(ripple).target_object(bears).resolve();
         assert!(phased_out(&runner, bears), "{card}");
+        // There is no other legal action and no land to tap (`legal_actions` leaves land taps out),
+        // so only `start` can make this window actionable for the preflight.
+        let legal = legal_actions(runner.state());
+        let others = legal
+            .iter()
+            .filter(|&action| *action != start && *action != GameAction::PassPriority);
+        assert_eq!(others.count(), 0, "{card}: {legal:?}");
         assert_offered(&runner, row, &start, true);
 
         runner.act(start).expect(card);
@@ -384,6 +399,9 @@ fn restored_prompt_with_a_phased_out_permanent_offers_only_cancel() {
                 "{label}"
             );
 
+            // Fathom Seer is still there, but the prompt doesn't list it, and a phased-out source
+            // can't be activated at all.
+            assert_refused(&mut restored, (row.action)(source, Some(seer)), &label);
             restored.act(GameAction::CancelCast).expect(&label);
             assert!(in_own_main_phase(restored.state(), P0), "{label}");
             assert_eq!(tapped(&restored), [], "{label}");
