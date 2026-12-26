@@ -804,7 +804,7 @@ struct SearchBinding {
     up_to: bool,
     allows_partial_find: bool,
     constraint: SearchSelectionConstraint,
-    split: Option<crate::types::ability::SearchDestinationSplit>,
+    split: Option<crate::types::game_state::ResolvedSearchSplit>,
 }
 
 impl SearchBinding {
