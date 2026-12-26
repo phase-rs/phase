@@ -3004,17 +3004,21 @@ impl ResolutionStack {
     }
 
     /// The parked logical zone-change owners whose occurrences a generic trigger
-    /// scan must not rediscover: the active owner and, under a merged
-    /// permanent's linked component child, the announcing owner beneath it.
+    /// scan must not rediscover: the active owner; under a merged permanent's
+    /// linked component child, the announcing owner beneath it; and every
+    /// `ChangeZone` owner beneath frames its own move raised.
+    ///
+    /// CR 603.2c: a `ChangeZone` owner's drain collects its paused member's
+    /// delivery whatever child paused it (the order of the counters the entrant
+    /// enters with, `CounterAdditions`, or a replacement's continuation,
+    /// `PostReplacement`), so the scan at that pause must leave it alone.
     pub(crate) fn parked_zone_change_owners(
         &self,
     ) -> Vec<(&LogicalZoneChangeGroup, Option<&PendingZoneChangeDelivery>)> {
         let Some(top) = self.frames.top() else {
             return Vec::new();
         };
-        let Some(active) = self.frames.get(top).and_then(Self::zone_change_owner) else {
-            return Vec::new();
-        };
+        let active = self.frames.get(top).and_then(Self::zone_change_owner);
         let announcing_owner = match self.frames.get(top) {
             Some(ResolutionFrame::BatchDelivery(child)) => {
                 child.component_delivery_parent.as_ref().and_then(|link| {
@@ -3027,7 +3031,22 @@ impl ResolutionStack {
             }
             _ => None,
         };
-        std::iter::once(active).chain(announcing_owner).collect()
+        let mut owners: Vec<_> = active.into_iter().chain(announcing_owner).collect();
+        for frame in self.frames.iter() {
+            if !matches!(frame, ResolutionFrame::ChangeZone(_)) {
+                continue;
+            }
+            let Some(owner) = Self::zone_change_owner(frame) else {
+                continue;
+            };
+            if !owners
+                .iter()
+                .any(|(group, _)| group.logical_group_id == owner.0.logical_group_id)
+            {
+                owners.push(owner);
+            }
+        }
+        owners
     }
 
     /// The member the active logical zone-change owner is currently paused on,

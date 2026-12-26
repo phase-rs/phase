@@ -117,6 +117,13 @@ without first strike.)\nWhenever this creature attacks, you may put a Soldier cr
 your hand onto the battlefield tapped and attacking.";
 const YORE_TILLER_NEPHILIM: &str = "Whenever this creature attacks, return target creature card \
 from your graveyard to the battlefield tapped and attacking.";
+const TRISKELION: &str = "This creature enters with three +1/+1 counters on it.\nRemove a +1/+1 \
+counter from this creature: It deals 1 damage to any target.";
+const HARDENED_SCALES: &str = "If one or more +1/+1 counters would be put on a creature you \
+control, that many plus one +1/+1 counters are put on it instead.";
+const BRANCHING_EVOLUTION: &str = "If one or more +1/+1 counters would be put on a creature you \
+control, twice that many +1/+1 counters are put on that creature instead.";
+const ZOMBIFY: &str = "Return target creature card from your graveyard to the battlefield.";
 
 /// Where a commander's owner can send it, and the zone that leaves it in.
 const DESTINATIONS: [(&str, Zone); 2] = [("hand", Zone::Hand), ("command zone", Zone::Command)];
@@ -1645,6 +1652,163 @@ fn first_day_of_class_sees_a_lone_creature_put_by_howlpack_piper_once() {
             &runner,
             entrant,
             if clone { "Clone" } else { "Grizzly Bears" },
+        );
+    }
+}
+
+// --- Triskelion with two counter replacements -----------------------------------------
+
+/// P0's game with Hardened Scales, Branching Evolution and one Triskelion card.
+struct Counters {
+    runner: GameRunner,
+    triskelion: ObjectId,
+    /// Howlpack Piper, or Zombify in hand.
+    mover: ObjectId,
+    lone_pick: bool,
+    first_day: Option<ObjectId>,
+    events: Vec<GameEvent>,
+}
+
+/// Triskelion waits in P0's hand for Howlpack Piper (`lone_pick`), else in P0's
+/// graveyard for Zombify. P1 controls Soul Warden unless P0 holds First Day of Class.
+fn counters(lone_pick: bool, first_day: bool) -> Counters {
+    let mut scenario = main_phase(FormatConfig::standard());
+    scenario.add_enchantment_from_oracle(P0, "Hardened Scales", HARDENED_SCALES);
+    scenario.add_enchantment_from_oracle(P0, "Branching Evolution", BRANCHING_EVOLUTION);
+    let first_day = if first_day {
+        add_lands(&mut scenario, ManaColor::Red, 2);
+        Some(add_first_day(&mut scenario))
+    } else {
+        scenario.add_creature_from_oracle(P1, "Soul Warden", 1, 1, SOUL_WARDEN);
+        None
+    };
+    let mover = if lone_pick {
+        add_lands(&mut scenario, ManaColor::Green, 2);
+        scenario
+            .add_creature(P0, "Howlpack Piper", 2, 2)
+            .with_subtypes(vec!["Human", "Werewolf"])
+            .from_oracle_text_with_keywords(&["Daybound"], HOWLPACK_PIPER)
+            .id()
+    } else {
+        add_lands(&mut scenario, ManaColor::Black, 4);
+        scenario
+            .add_spell_to_hand_from_oracle(P0, "Zombify", false, ZOMBIFY)
+            .with_mana_cost(cost(vec![ManaCostShard::Black], 3))
+            .id()
+    };
+    let card = if lone_pick {
+        scenario.add_creature_to_hand(P0, "Triskelion", 1, 1)
+    } else {
+        scenario.add_creature_to_graveyard(P0, "Triskelion", 1, 1)
+    }
+    .as_artifact_creature()
+    .with_subtypes(vec!["Construct"])
+    .from_oracle_text(TRISKELION)
+    .with_mana_cost(cost(vec![], 6))
+    .id();
+    Counters {
+        runner: scenario.build(),
+        triskelion: card,
+        mover,
+        lone_pick,
+        first_day,
+        events: Vec::new(),
+    }
+}
+
+impl Counters {
+    /// Puts Triskelion onto the battlefield, up to the order of its counters.
+    fn put(&mut self) {
+        if let Some(first_day) = self.first_day {
+            resolve_first_day(&mut self.runner, first_day, &mut self.events);
+        }
+        if self.lone_pick {
+            activate(&mut self.runner, self.mover, &mut self.events);
+            resolve(&mut self.runner, &mut self.events);
+            decide(&mut self.runner, true, &mut self.events);
+        } else {
+            cast(&mut self.runner, self.mover, &mut self.events);
+            resolve(&mut self.runner, &mut self.events);
+        }
+    }
+
+    /// CR 616.1: P0 orders the two counter replacements, Hardened Scales first.
+    fn scales_first(&mut self) {
+        let index = match &self.runner.state().waiting_for {
+            WaitingFor::ReplacementChoice {
+                player, candidates, ..
+            } => {
+                assert_eq!(*player, P0);
+                assert_eq!(candidates.len(), 2, "{candidates:?}");
+                let position = |name: &str| {
+                    candidates
+                        .iter()
+                        .position(|candidate| candidate.source_name == name)
+                        .unwrap_or_else(|| panic!("{name} is offered: {candidates:?}"))
+                };
+                position("Branching Evolution");
+                position("Hardened Scales")
+            }
+            other => panic!("expected the order of the counter effects, got {other:?}"),
+        };
+        act(
+            &mut self.runner,
+            GameAction::ChooseReplacement { index },
+            &mut self.events,
+        );
+    }
+
+    fn assert_plus_counters(&self, expected: u32, what: &str) {
+        let object = &self.runner.state().objects[&self.triskelion];
+        assert_eq!(object.zone, Zone::Battlefield, "{what}");
+        assert_eq!(
+            object
+                .counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied(),
+            Some(expected),
+            "{what}"
+        );
+    }
+}
+
+/// CR 603.2c: the order of Triskelion's counters pauses its entry, and Soul Warden
+/// sees that entry once.
+#[test]
+fn soul_warden_sees_an_entry_paused_on_its_counters_once() {
+    for (lone_pick, what) in [(true, "lone pick"), (false, "targeted return")] {
+        let mut game = counters(lone_pick, false);
+        game.put();
+        game.scales_first();
+        assert_priority(&game.runner, P0);
+        assert_eq!(game.runner.state().stack.len(), 1, "{what}");
+        game.assert_plus_counters((3 + 1) * 2, what);
+        resolve(&mut game.runner, &mut game.events);
+        assert_done(&game.runner, P0);
+        assert_eq!(game.runner.life(P1), 21, "{what}");
+        assert_eq!(completed_moves(&game.events, game.mover), 1, "{what}");
+    }
+}
+
+/// CR 603.2c + CR 603.7b: the same for a delayed trigger. Its own counter is
+/// ordered too, so one trigger adds four.
+#[test]
+fn first_day_of_class_sees_an_entry_paused_on_its_counters_once() {
+    for (lone_pick, what) in [(true, "lone pick"), (false, "targeted return")] {
+        let mut game = counters(lone_pick, true);
+        game.put();
+        game.scales_first();
+        assert_priority(&game.runner, P0);
+        assert_eq!(game.runner.state().stack.len(), 1, "{what}");
+        game.assert_plus_counters((3 + 1) * 2, what);
+        resolve(&mut game.runner, &mut game.events);
+        game.scales_first();
+        resolve(&mut game.runner, &mut game.events);
+        assert_done(&game.runner, P0);
+        game.assert_plus_counters((3 + 1) * 2 + (1 + 1) * 2, what);
+        assert!(
+            game.runner.state().objects[&game.triskelion].has_keyword(&Keyword::Haste),
+            "{what}"
         );
     }
 }
