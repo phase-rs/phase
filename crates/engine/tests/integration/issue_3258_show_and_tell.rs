@@ -6,12 +6,17 @@
 //! Oracle: "Each player may put an artifact, creature, enchantment, or land
 //! card from their hand onto the battlefield."
 
+use engine::game::game_object::AttachTarget;
 use engine::game::scenario::{GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
 use engine::types::game_state::{GameState, WaitingFor};
-use engine::types::mana::ManaCost;
+use engine::types::identifiers::ObjectId;
+use engine::types::mana::{ManaCost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
+
+use crate::support::shared_card_db;
 
 const SHOW_AND_TELL_ORACLE: &str = "Each player may put an artifact, creature, enchantment, or land card from their hand onto the battlefield.";
 
@@ -329,4 +334,54 @@ fn show_and_tell_p0_declines_p1_accepts_from_own_hand() {
         Zone::Battlefield,
         "P1's Plains should be on the battlefield"
     );
+}
+
+/// CR 303.4g + CR 608.2d: with real cards, a Pacifism is offered only when a
+/// creature can host it. Black Knight has protection from white (CR 702.16c).
+#[test]
+fn show_and_tell_offers_an_aura_only_with_a_legal_host() {
+    let db = shared_card_db().expect("fixture card database");
+    for (creature, offered) in [
+        (None, false),
+        (Some("Black Knight"), false),
+        (Some("Grizzly Bears"), true),
+    ] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let show_and_tell = scenario.add_real_card(P0, "Show and Tell", Zone::Hand, db);
+        let pacifism = scenario.add_real_card(P0, "Pacifism", Zone::Hand, db);
+        let host = creature.map(|name| scenario.add_real_card(P1, name, Zone::Battlefield, db));
+        scenario.with_mana_pool(
+            P0,
+            vec![ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]); 3],
+        );
+        let mut runner = scenario.build();
+
+        let outcome = runner
+            .cast(show_and_tell)
+            .commit()
+            .stop_at_optional()
+            .resolve();
+        let waiting = outcome.final_waiting_for().clone();
+        let prompted = matches!(
+            waiting,
+            WaitingFor::OptionalEffectChoice { player, .. } if player == P0
+        );
+        assert_eq!(prompted, offered, "{creature:?}: {waiting:?}");
+        if !offered {
+            assert!(
+                matches!(waiting, WaitingFor::Priority { .. }),
+                "{creature:?}: {waiting:?}"
+            );
+            assert_eq!(runner.state().objects[&show_and_tell].zone, Zone::Graveyard);
+            assert_eq!(runner.state().objects[&pacifism].zone, Zone::Hand);
+            continue;
+        }
+        runner
+            .act(GameAction::DecideOptionalEffect { accept: true })
+            .expect("accept the put");
+        let pacifism = &runner.state().objects[&pacifism];
+        assert_eq!(pacifism.zone, Zone::Battlefield);
+        assert_eq!(pacifism.attached_to, host.map(AttachTarget::Object));
+    }
 }

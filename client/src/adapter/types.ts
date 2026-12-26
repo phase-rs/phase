@@ -2222,7 +2222,7 @@ export interface GameObject {
    */
   is_token?: boolean;
   /**
-   * CR 707.10 / CR 707.12a: Whether this object is a copy of a card/spell and so
+   * CR 707.10 / CR 707.12: Whether this object is a copy of a card/spell and so
    * is not "represented by a card" (mirrors the engine's `is_copy`). Present
    * only when true; the frontend does not read it (display only).
    */
@@ -2844,6 +2844,8 @@ export interface StackEntryDisplay {
   ability_description?: string;
   selected_mode_labels?: string[];
   is_pending?: boolean;
+  /** CR 707.10 + CR 707.12: this row is a spell no card represents. */
+  is_copy?: boolean;
   targets?: StackTargetDisplay[];
   paid?: StackPaidFactView[];
   trigger_context?: TriggerContextDisplay[];
@@ -4444,7 +4446,7 @@ export type GameEvent =
   // hit's `DamageDealt` is reported after the loss. The engine may also name a lifelink gain's
   // source (CR 120.3f + CR 702.15b), on a change with `amount > 0`; an unnamed gain is one the
   // engine did not attribute. Every other named change is a loss.
-  | { type: "LifeChanged"; data: { player_id: PlayerId; amount: number; new_total?: ReportedLife; damage_source?: ObjectId } }
+  | { type: "LifeChanged"; data: { player_id: PlayerId; amount: number; position?: "Unreported" | "First" | "Later"; new_total?: ReportedLife; damage_source?: ObjectId } }
   | { type: "ManaAdded"; data: { player_id: PlayerId; mana_type: ManaType; source_id: ObjectId; tapped_for_mana?: boolean } }
   | { type: "PermanentTapped"; data: { object_id: ObjectId } }
   | { type: "PlayerLost"; data: { player_id: PlayerId; reasons: LossReason[] } }
@@ -4489,6 +4491,8 @@ export type GameEvent =
   | { type: "DamageDealt"; data: { source_id: ObjectId; target: TargetRef; amount: number; is_combat: boolean; excess?: number; source_incarnation?: number; target_incarnation?: number } }
   /** For display: `hits` is each source's share of `amount`, `is_combat` whether it was combat damage. Each is absent when unknown, as from an older host; `is_combat` also when one event covers both kinds. */
   | { type: "DamagePrevented"; data: { source_id: ObjectId; target: TargetRef; amount: number; hits?: { source_id: ObjectId; amount: number }[]; is_combat?: boolean } }
+  // CR 707.10: a copy of a spell was put on the stack; it was not cast.
+  | { type: "SpellCopied"; data: { card_id: CardId; controller: PlayerId; object_id: ObjectId; original_id: ObjectId } }
   | { type: "SpellCountered"; data: { object_id: ObjectId; countered_by: ObjectId } }
   | { type: "SpellCastCancelled"; data: { player_id: PlayerId; object_id: ObjectId; returned_to: Zone | null } }
   | { type: "CounterAdded"; data: { object_id: ObjectId; counter_type: string; count: number; battlefield_incarnation?: number } }

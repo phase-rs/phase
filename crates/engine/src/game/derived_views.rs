@@ -46,7 +46,7 @@ use crate::game::game_object::{
 use crate::game::players::{poison_loss_measure, PoisonLossScope};
 use crate::game::printed_cards::effective_case_state;
 use crate::game::stack::{
-    effective_stack_ability, stack_display_controller, stack_display_groups,
+    effective_stack_ability, is_spell_copy, stack_display_controller, stack_display_groups,
     stack_display_groups_revealing, stack_revealed_card_names, StackDisplayGroup,
 };
 use crate::game::token_presets::known_token_preset_by_id;
@@ -162,6 +162,10 @@ pub struct StackEntryDisplay {
     pub selected_mode_labels: Vec<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub is_pending: bool,
+    /// CR 707.10 + CR 707.12: whether this row is a spell no card represents
+    /// (a copied spell, or a cast copy of a card).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_copy: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub targets: Vec<StackTargetDisplay>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -5775,6 +5779,8 @@ fn stack_entry_detail(state: &GameState, entry: &StackEntry) -> StackEntryDispla
             .map(|ability| ability.selected_mode_labels.clone())
             .unwrap_or_default(),
         is_pending: effective_ability.is_pending,
+        // CR 707.10 + CR 707.12: the same identity the display group key reads.
+        is_copy: is_spell_copy(state, entry),
         targets: stack_entry_targets(state, entry),
         paid: stack_paid_facts(state.stack_paid_facts.get(&entry.id)),
         trigger_context: stack_trigger_context(state, entry),
@@ -9686,6 +9692,7 @@ mod tests {
             ability_description: None,
             selected_mode_labels: Vec::new(),
             is_pending: false,
+            is_copy: false,
             targets: Vec::new(),
             paid: Vec::new(),
             trigger_context: Vec::new(),
@@ -9694,7 +9701,9 @@ mod tests {
         };
         let empty_json = serde_json::to_string(&empty).expect("serialize empty display");
         assert!(
-            !empty_json.contains("selected_mode_labels") && !empty_json.contains("is_pending"),
+            !empty_json.contains("selected_mode_labels")
+                && !empty_json.contains("is_pending")
+                && !empty_json.contains("is_copy"),
             "empty additions must preserve the legacy wire shape",
         );
         assert!(
@@ -9706,14 +9715,17 @@ mod tests {
                 .expect("legacy display payload deserializes");
         assert!(legacy.selected_mode_labels.is_empty());
         assert!(!legacy.is_pending);
+        assert!(!legacy.is_copy);
         assert!(legacy.ability_kind.is_none());
 
         let mut selected = empty;
         selected.selected_mode_labels = vec!["Choose this mode.".to_string()];
         selected.is_pending = true;
+        selected.is_copy = true;
         let copied = selected.clone();
         let selected_json = serde_json::to_string(&selected).expect("serialize selected modes");
         assert!(selected_json.contains("selected_mode_labels"));
+        assert!(selected_json.contains("\"is_copy\":true"));
         assert_eq!(
             copied, selected,
             "derived display copies retain selected modes"
