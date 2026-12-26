@@ -8871,6 +8871,9 @@ pub fn static_condition_to_trigger_condition(sc: &StaticCondition) -> Option<Tri
         | StaticCondition::SourceIsBlocked
         | StaticCondition::SourceIsPaired
         | StaticCondition::SourceIsMonstrous
+        // CR 702.169b: the solved gate of a static ability. The triggered form
+        // (CR 702.169c) has its own rule and is not bridged from here.
+        | StaticCondition::SourceIsSolved
         // CR 110.5b + CR 611.2b: `IsTapped { scope }` is a duration-only
         // target-relative tap condition (Zygon Infiltrator's copy duration). It
         // is never produced as an intervening-if, so there is no

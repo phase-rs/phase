@@ -6091,6 +6091,7 @@ fn fmt_static_condition(cond: &StaticCondition) -> String {
         SC::SourceIsEnchanted => "source is enchanted".into(),
         SC::SourceIsMonstrous => "source is monstrous".into(),
         SC::SourceIsHarnessed => "source is harnessed".into(),
+        SC::SourceIsSolved => "source is solved".into(),
         SC::SourceAttachedToCreature => "source is attached to a creature".into(),
         SC::SourceMatchesFilter { filter } => format!("source is {}", fmt_target(filter)),
         SC::TopOfLibraryMatches { filter } => {
@@ -13685,6 +13686,8 @@ fn static_condition_feature(cond: &StaticCondition) -> (&'static str, FeatureSup
         StaticCondition::SourceIsMonstrous => ("SourceIsMonstrous", Handled),
         // SourceIsHarnessed resolved by layers::evaluate_condition (the ∞ gate).
         StaticCondition::SourceIsHarnessed => ("SourceIsHarnessed", Handled),
+        // CR 719.3b: SourceIsSolved resolved by layers::evaluate_condition_inner.
+        StaticCondition::SourceIsSolved => ("SourceIsSolved", Handled),
         // SourceAttachedToCreature resolved by `layers::evaluate_condition`
         StaticCondition::SourceAttachedToCreature => ("SourceAttachedToCreature", Handled),
         // SourceMatchesFilter resolved by layers::evaluate_condition.
@@ -30268,7 +30271,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
     /// intentionally NOT asserted here so a future stub does not silently pass.
     #[test]
     fn source_state_static_conditions_are_marked_handled() {
-        let conditions: [(StaticCondition, &str); 7] = [
+        let conditions: [(StaticCondition, &str); 8] = [
             (
                 StaticCondition::SourceAttackingAlone,
                 "SourceAttackingAlone",
@@ -30277,6 +30280,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
             (StaticCondition::SourceIsEnchanted, "SourceIsEnchanted"),
             (StaticCondition::SourceIsMonstrous, "SourceIsMonstrous"),
             (StaticCondition::SourceIsHarnessed, "SourceIsHarnessed"),
+            (StaticCondition::SourceIsSolved, "SourceIsSolved"),
             (
                 StaticCondition::SourceAttachedToCreature,
                 "SourceAttachedToCreature",

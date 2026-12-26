@@ -6880,6 +6880,7 @@ fn scan_static_condition(x: &StaticCondition, mode: ScanMode) -> Axes<'_> {
         StaticCondition::SourceIsEnchanted => Axes::NONE,
         StaticCondition::SourceIsMonstrous => Axes::NONE,
         StaticCondition::SourceIsHarnessed => Axes::NONE,
+        StaticCondition::SourceIsSolved => Axes::NONE,
         StaticCondition::SourceAttachedToCreature => Axes::NONE,
         StaticCondition::SourceMatchesFilter { filter } => {
             let mut acc = Axes::NONE;
@@ -12111,6 +12112,7 @@ pub(crate) fn static_condition_comparators(
         | StaticCondition::SourceIsEnchanted
         | StaticCondition::SourceIsMonstrous
         | StaticCondition::SourceIsHarnessed
+        | StaticCondition::SourceIsSolved
         | StaticCondition::SourceAttachedToCreature
         | StaticCondition::SourceMatchesFilter { .. }
         | StaticCondition::RecipientAttackingOwnerTarget { .. }
