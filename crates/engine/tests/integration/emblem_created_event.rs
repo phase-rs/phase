@@ -444,6 +444,67 @@ fn chandra_fanout_is_ordered_public_and_logged_once_per_recipient() {
 }
 
 #[test]
+fn pending_chandra_plus_two_grants_only_to_surviving_opponents() {
+    let db = shared_card_db().unwrap();
+    let mut scenario = legacy(4);
+    let chandra = scenario.add_real_card(P0, "Chandra, Awakened Inferno", Zone::Battlefield, db);
+    let mut runner = scenario.build();
+
+    let action = activate(runner.state(), chandra, 2);
+    assert!(created(&runner.act(action).unwrap().events).is_empty());
+    let stack_id = runner.state().stack.back().expect("pending Chandra +2").id;
+    let departed = PlayerId(2);
+    let concession = runner
+        .act(GameAction::Concede {
+            player_id: departed,
+        })
+        .unwrap();
+    assert!(runner.state().players[usize::from(departed.0)].is_eliminated);
+    assert!(created(&concession.events).is_empty());
+    assert!(runner.state().command_zone.is_empty());
+    assert_eq!(
+        runner.state().stack.back().map(|entry| entry.id),
+        Some(stack_id)
+    );
+
+    let recipients = [P1, PlayerId(3)];
+    assert!(created(&pass_window(&mut runner, recipients.len())).is_empty());
+    let result = runner.act(GameAction::PassPriority).unwrap();
+    let state = runner.state();
+    assert!(state.stack.is_empty());
+
+    // CR 114.2 + CR 800.4d: each surviving opponent owns and controls their
+    // emblem; no object is created for an opponent who already left.
+    assert_eq!(state.command_zone.len(), recipients.len());
+    let mut emblems = state.command_zone.iter().copied();
+    let expected = recipients.map(|player_id| {
+        let id = emblems.next().unwrap();
+        let emblem = &state.objects[&id];
+        assert!(emblem.is_emblem);
+        assert_eq!(emblem.zone, Zone::Command);
+        assert_eq!(emblem.owner, player_id);
+        assert_eq!(emblem.controller, player_id);
+        (player_id, id)
+    });
+    assert_eq!(created(&result.events), expected);
+
+    let mut grant_rows = result.log_entries.iter().filter(|row| {
+        row.segments.iter().any(
+            |segment| matches!(segment, LogSegment::Text(text) if text.contains(" gets an emblem")),
+        )
+    });
+    for recipient in recipients {
+        let row = grant_rows.next().expect("missing emblem grant row");
+        assert!(matches!(
+            row.segments.as_slice(),
+            [LogSegment::PlayerName { player_id, .. }, LogSegment::Text(text)]
+                if *player_id == recipient && text == " gets an emblem"
+        ));
+    }
+    assert_eq!(grant_rows.next(), None);
+}
+
+#[test]
 fn copied_wrenn_ability_announces_each_resolution_once() {
     let db = shared_card_db().unwrap();
     let wrenn = "Wrenn and Realmbreaker";
