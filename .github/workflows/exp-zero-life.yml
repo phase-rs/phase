@@ -1,0 +1,59 @@
+# Throwaway; never merge.
+name: Experiment - zero-life tests
+on:
+  push:
+    branches: [exp/zero-life-tests]
+permissions:
+  contents: read
+jobs:
+  run:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: base
+            cmd: |
+              git fetch -q --depth 1 origin cafc32d4fe1975f0a41ed694a9c71dacc7936218
+              git checkout -q FETCH_HEAD -- crates/phase-ast crates/phase-parser crates/engine/src crates/phase-ai protocol
+              cargo nextest run --profile ci --no-fail-fast -p phase-engine --features proptest --test integration_4 -E 'test(/loss_reason_exemptions::/)' --status-level all
+          - name: engine
+            cmd: |
+              cargo nextest run --profile ci --no-fail-fast -p phase-engine --features proptest --lib --tests -E 'test(/loss_reason_exemptions|swarm|rule_mod_exemption|live_winner|life_safety|deal_damage|game::sba|unpreventable_damage|angels_grace|lich|census|platinum|coverage::/)' --status-level fail
+          - name: parser-ai
+            cmd: |
+              cargo nextest run --profile ci --no-fail-fast -p phase-ast -p phase-parser -E 'all()' --status-level fail || rc=1
+              cargo nextest run --profile ci --no-fail-fast -p phase-ai -E 'test(/life_payments|x_value|strategy_helpers|life/) | binary(life_payments)' --status-level fail || rc=1
+              exit ${rc:-0}
+          - name: data
+            cmd: |
+              mkdir -p data/mtgjson
+              source scripts/lib/mtgjson-fetch.sh
+              test -f data/mtgjson/AtomicCards.json || mtgjson_download AtomicCards.json data/mtgjson/AtomicCards.json
+              cargo run --profile tool --features cli --bin oracle-gen -- data/ --stats --names-out data/card-names.json > data/card-data.json
+              jq 'with_entries(select(.key as $k | ["transcendence","phyrexian unlife","lich","lich'"'"'s tomb","soul echo","pact weapon","marina vendrell'"'"'s grimoire","georgiou, terran emperor","mine, mine, mine!","platinum angel"] | index($k)))' data/card-data.json > /tmp/out/cards.json
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
+        with:
+          cache: false
+          rustflags: ""
+      - uses: taiki-e/install-action@b80e2bb2635f28eb98b9fce1e2f0887e1535c6b2 # v2.90.0
+        with:
+          tool: cargo-nextest
+      - name: Run
+        env:
+          CARGO_INCREMENTAL: "0"
+          PROPTEST_CASES: "32"
+        run: |
+          mkdir -p /tmp/out
+          set -o pipefail
+          { ${{ matrix.cmd }}
+          } 2>&1 | tee /tmp/out/log.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: zl-${{ matrix.name }}
+          path: /tmp/out
