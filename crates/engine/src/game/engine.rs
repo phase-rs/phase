@@ -4366,6 +4366,8 @@ fn reconcile_loop_shortcut(state: &mut GameState, result: &mut ActionResult) {
                 period,
             });
             result.waiting_for = state.waiting_for.clone();
+            #[cfg(any(test, feature = "test-support"))]
+            result.set_measured_cascade_for_tests(parts.measured_cascade);
         }
     }
 }
@@ -4653,6 +4655,8 @@ fn offer_draw(
         period,
     });
     result.waiting_for = state.waiting_for.clone();
+    #[cfg(any(test, feature = "test-support"))]
+    result.set_measured_cascade_for_tests(None);
 }
 
 /// Fills the residual via the SINGLE `board_delta` population seam (`loop_check.rs` invariant
@@ -4707,6 +4711,9 @@ fn build_cert(
         period_objects: Default::default(),
     }
 }
+
+#[cfg(any(test, feature = "test-support"))]
+pub use crate::types::game_state::MeasuredCascadeForTests;
 
 /// One recorded period handed to [`bounded_offer_tail`]: its certifying pair, the frames before
 /// `current` in order, the per-period signature, the published decision points and the answers the
@@ -4981,10 +4988,9 @@ fn bounded_offer_tail(
     // library, which the cascade bounds.
     if periodic.cleanup.is_some() {
         use crate::analysis::resource::ResourceAxis;
-        base.unbounded
-            .retain(|axis| *axis != ResourceAxis::LibraryDelta(proposer));
-        base.rising
-            .retain(|axis| *axis != ResourceAxis::LibraryDelta(proposer));
+        let library = ResourceAxis::LibraryDelta(state.zone_storage_seat(Zone::Library, proposer));
+        base.unbounded.retain(|axis| *axis != library);
+        base.rising.retain(|axis| *axis != library);
         base.unbounded.push(ResourceAxis::ExtraTurns);
         base.rising.push(ResourceAxis::ExtraTurns);
     }
@@ -5086,6 +5092,14 @@ fn bounded_offer_tail(
         declaration,
         predicted_winner: None,
         other_suggestion: suggestions.next().map(|(_, witness)| witness),
+        #[cfg(any(test, feature = "test-support"))]
+        measured_cascade: Some((
+            own.capacity_count(),
+            own.entries
+                .iter()
+                .map(|entry| (entry.repetition, entry.seats.clone()))
+                .collect(),
+        )),
     })
 }
 
@@ -8130,34 +8144,44 @@ fn try_offer_object_growth_shortcut(
             declaration: None,
             predicted_winner: None,
             other_suggestion: None,
+            #[cfg(any(test, feature = "test-support"))]
+            measured_cascade: None,
         },
         confirmation.period,
     ))
 }
 
+/// One replayed cycle of a period: its priority frames in order, and its own events.
+#[derive(Clone, Copy)]
+pub(crate) struct ReplayedCycle<'a> {
+    pub(crate) frames: &'a [GameState],
+    pub(crate) events: &'a [GameEvent],
+}
+
 /// CR 704.5a + CR 732.2a: the threshold authority asked on one replayed cycle of a recorded loss
-/// period — `frames` its priority frames in order, `choices` the answers it recorded,
-/// `cleanup` the hand a turn-cycle period carries into each cleanup (CR 514.1), and `growth`
+/// period — `cycle` that cycle, `choices` the answers it recorded, `cleanup` the hand a turn-cycle period carries into each cleanup (CR 514.1), and `growth`
 /// what each repetition adds to the one before it (`resource::repetition_growth`), in which case
-/// `frames` are the offer's first repetition's; `measured` is what the confirmer measured each
+/// `cycle` is the offer's first repetition; `measured` is what the confirmer measured each
 /// slot taking per seat and departed set, and each offer-frame zero's lifetime
 /// (`PeriodicDelta::{seat_takes, zero_lifetimes}`).
 pub(crate) fn replay_bounded_offer(
     state: &GameState,
     caster: PlayerId,
-    frames: &[GameState],
+    cycle: ReplayedCycle<'_>,
     choices: &[crate::analysis::decision_template::PinnedDecision],
     cleanup: Option<crate::analysis::resource::CleanupPair>,
     growth: crate::analysis::resource::RepetitionGrowth,
     measured: crate::analysis::resource::MeasuredTakes,
 ) -> Result<Option<super::period_confirm::BoundedOfferParts>, OfferRefusal> {
     let (seat_takes, zero_lifetimes) = measured;
-    let frames: Vec<&GameState> = frames.iter().collect();
+    let frames: Vec<&GameState> = cycle.frames.iter().collect();
     // CR 732.1b: fewer than two frames is a period that did not come round.
     let (&current, window) = frames.split_last().ok_or(OfferRefusal::NoRecurrence)?;
     let &prior = window.first().ok_or(OfferRefusal::NoRecurrence)?;
     let (delta, hidden_charge) =
         crate::analysis::resource::ResourceVector::published_period(prior, current, caster);
+    let takes =
+        crate::analysis::resource::LibraryTakes::measure(state, prior, current, Some(cycle.events));
     let periodic = crate::analysis::resource::PeriodicDelta {
         delta,
         victim_slot: Vec::new(),
@@ -8165,7 +8189,8 @@ pub(crate) fn replay_bounded_offer(
         forced_aims: Vec::new(),
         seat_life_charge: Vec::new(),
         cleanup,
-        instructed_mills: crate::analysis::resource::period_instructed_mills(state, prior, current),
+        instructed_mills: takes.instructed_mills,
+        shared_draws: takes.shared_draws,
         growth: growth.delta,
         seat_life_charge_growth: growth.seat_life_charge,
         seat_takes,
@@ -8282,9 +8307,10 @@ pub(crate) fn period_sign_check(
     // CR 118.3 + CR 701.17b: a cost that mills can't be paid from an empty library, so the
     // period is performed only while the library lasts.
     if library_cost.is_some()
-        && certified_departure
-            .as_ref()
-            .is_some_and(|certified| certified.per_victim.contains_key(&caster))
+        && certified_departure.as_ref().is_some_and(|certified| {
+            let library = s_n1.zone_storage_seat(Zone::Library, caster);
+            certified.per_victim.contains_key(&library)
+        })
     {
         return Ok(PeriodSign::Spend);
     }
@@ -8337,6 +8363,7 @@ pub(crate) fn counted_offer(
                 seat_life_charge: Vec::new(),
                 cleanup: None,
                 instructed_mills: None,
+                shared_draws: Default::default(),
                 growth: Default::default(),
                 seat_life_charge_growth: Vec::new(),
                 seat_takes: Vec::new(),
@@ -8358,6 +8385,8 @@ pub(crate) fn counted_offer(
         declaration: None,
         predicted_winner: ending.map(|(_, winner)| winner),
         other_suggestion: None,
+        #[cfg(any(test, feature = "test-support"))]
+        measured_cascade: None,
     }
 }
 

@@ -3881,6 +3881,7 @@ fn preview_offer_with_points(
                     seat_life_charge: Vec::new(),
                     cleanup: None,
                     instructed_mills: None,
+                    shared_draws: Default::default(),
                     growth: Default::default(),
                     seat_life_charge_growth: Vec::new(),
                     seat_takes: Vec::new(),
@@ -3997,6 +3998,56 @@ fn preview_entry(
         player,
         amount,
     }
+}
+
+/// CR 121.1 + CR 701.17b: three repetitions of a pile the format shares losing two milled cards,
+/// one drawn by P0 and one by P1 state the mills on the seat storing the pile and each draw on the
+/// seat that drew it.
+#[test]
+fn a_shared_pile_preview_states_each_seats_own_draws() {
+    use engine::analysis::resource::{InstructedMill, ResourceVector, SharedDraws};
+    let mut state = preview_offer(
+        IterationCount::Fixed(3),
+        Some(3),
+        Some(ResourceVector {
+            library_delta: [(P0, -4)].into(),
+            ..Default::default()
+        }),
+    );
+    let WaitingFor::LoopShortcut { certificate, .. } = &mut state.waiting_for else {
+        panic!("the staged offer");
+    };
+    let period = &mut certificate
+        .per_cycle
+        .as_mut()
+        .expect("the staged period")
+        .period;
+    period.instructed_mills = Some(
+        [(
+            P0,
+            InstructedMill {
+                per_repetition: 2,
+                library: 20,
+            },
+        )]
+        .into(),
+    );
+    let once = SharedDraws {
+        per_repetition: 1,
+        drawn_after: 0,
+    };
+    period.shared_draws = [(P0, once), (P1, once)].into();
+    let preview = shortcut_preview_of(&state);
+    assert_eq!(
+        element_at(&preview, 3)
+            .expect("the suggested count")
+            .entries,
+        vec![
+            preview_entry(InteractionShortcutPreviewFamily::Mill, Some(P0.0), -6),
+            preview_entry(InteractionShortcutPreviewFamily::Cards, Some(P0.0), 3),
+            preview_entry(InteractionShortcutPreviewFamily::Cards, Some(P1.0), 3),
+        ]
+    );
 }
 
 /// C4a — CR 732.2a: the offer publishes what its stated count actually DOES, computed by the
@@ -4819,6 +4870,7 @@ fn respond_period(
         seat_life_charge: Vec::new(),
         cleanup: None,
         instructed_mills: None,
+        shared_draws: Default::default(),
         growth: Default::default(),
         seat_life_charge_growth: Vec::new(),
         seat_takes: Vec::new(),

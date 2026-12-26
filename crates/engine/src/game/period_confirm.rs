@@ -29,9 +29,12 @@ use crate::game::engine::{
     clear_frame_bookkeeping, counted_offer, derived_fodder_classes, has_no_loss_axis,
     minted_battlefield_ids, object_decision_source, period_sign_check, pinnable_mana_color,
     pinned_decisions_to_points, proliferate_pins, relieved_period_delta, repetition_budget,
-    replay_bounded_offer, EngineError, PeriodSign, PublicFinalizeMode, SimulationProbeGuard,
-    MAX_OBJECT_GROWTH,
+    replay_bounded_offer, EngineError, PeriodSign, PublicFinalizeMode, ReplayedCycle,
+    SimulationProbeGuard, MAX_OBJECT_GROWTH,
 };
+
+#[cfg(any(test, feature = "test-support"))]
+use crate::game::engine::MeasuredCascadeForTests;
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::mana_payment::{select_convoke_taps, ConvokeTapOrder};
 use crate::game::play_trace::{
@@ -1008,6 +1011,12 @@ pub(crate) struct BoundedOfferParts {
     pub(crate) predicted_winner: Option<PlayerId>,
     /// The witness built with the other parking, performed beside the suggestion.
     pub(crate) other_suggestion: Option<DecisionTemplate>,
+    /// The production mint's own measured cascade, carried with the candidate through the
+    /// confirmer's selection and attached to the installing `ActionResult`
+    /// (`ActionResult::measured_cascade_for_tests`), so a test read names the installed offer's
+    /// cascade rather than a candidate the confirmer measured and refused or discarded.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) measured_cascade: Option<MeasuredCascadeForTests>,
 }
 
 /// The refusal of a span whose optional choices are not `holder`'s alone: more than one seat's
@@ -5589,9 +5598,13 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
             if grows && !growth_read && !explained {
                 return Err(OfferRefusal::GrowingLoss);
             }
-            let frames = match second_frames {
-                Some(second_frames) if !grows => second_frames,
-                _ => first_frames,
+            let (frames, cycle_events) = match second_frames {
+                Some(second_frames) if !grows => (second_frames, &events[second_from..]),
+                _ => (first_frames, &events[first_from..second_from]),
+            };
+            let cycle = ReplayedCycle {
+                frames,
+                events: cycle_events,
             };
             // CR 514.1: a turn-cycle period's count is bounded by its cleanup discard, unless the
             // proposal answers it (CR 732.2a).
@@ -5655,7 +5668,7 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
                 let offered = match replay_bounded_offer(
                     frame,
                     holder,
-                    frames,
+                    cycle,
                     &declared,
                     cleanup,
                     growth(),
@@ -5689,7 +5702,7 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
                     let mut parts = replay_bounded_offer(
                         frame,
                         holder,
-                        frames,
+                        cycle,
                         &declared,
                         cleanup,
                         growth(),
@@ -5891,14 +5904,14 @@ fn period_signature(
     let growth = second
         .map(|second| crate::analysis::resource::repetition_growth(&first, &second, holder))
         .unwrap_or_default();
+    let takes = crate::analysis::resource::LibraryTakes::measure(state, first[0], first[1], None);
     crate::analysis::resource::PeriodicDelta {
         delta,
         growth: growth.delta,
         hidden_charge,
         hidden_charge_growth: growth.hidden_charge,
-        instructed_mills: crate::analysis::resource::period_instructed_mills(
-            state, first[0], first[1],
-        ),
+        instructed_mills: takes.instructed_mills,
+        shared_draws: takes.shared_draws,
         ..Default::default()
     }
 }

@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Loop-shortcut period signatures gain shared_draws, each seat's draws from a library the format shares; an older peer drops it and predicts no empty-library departure for that offer"
+}

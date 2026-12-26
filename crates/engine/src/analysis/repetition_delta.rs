@@ -293,6 +293,11 @@ pub const PARTIAL_EQ_CENSUS: &[(&str, PositionRead, &str)] = &[
     ),
     ("DisplayOnly", PositionRead::Opaque, "always equal"),
     (
+        "MeasuredCascadeReceipt",
+        PositionRead::Unread,
+        "always equal; a test observation on ActionResult, which no position holds",
+    ),
+    (
         "SpellCastReversal",
         PositionRead::Unread,
         "skips undo when a comparison undo is present",

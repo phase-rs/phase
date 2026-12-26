@@ -379,7 +379,9 @@ pub struct ResourceVector {
     pub damage_dealt: BTreeMap<PlayerId, i64>,
 
     /// CR 401: per-player library size, as a signed delta-friendly count.
-    /// Positive = larger library. Mill loops drive this negative.
+    /// Positive = larger library. Mill loops drive this negative. A library the format shares is
+    /// one pile, recorded once on the seat that stores it; [`PeriodicDelta::shared_draws`] names
+    /// the seats that draw from it.
     /// **State-readable** (absolute library size at snapshot time).
     #[serde(with = "map_key_pairs")]
     pub library_delta: BTreeMap<PlayerId, i64>,
@@ -627,6 +629,16 @@ pub struct PeriodicDelta {
         with = "map_key_pairs::opt"
     )]
     pub instructed_mills: Option<BTreeMap<PlayerId, InstructedMill>>,
+    /// CR 121.1 + CR 704.5b: per seat that draws from a library the format shares, its draws in
+    /// one repetition. `delta.library_delta` holds that pile's whole loss on the seat storing it,
+    /// and only a seat named here loses for finding it empty. Empty where each seat has its own
+    /// library, whose draws are its loss less its mills.
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        with = "map_key_pairs"
+    )]
+    pub shared_draws: BTreeMap<PlayerId, SharedDraws>,
     /// CR 732.2a: what each repetition adds to the one before it on `delta`; zero for a constant
     /// period.
     #[serde(default, skip_serializing_if = "ResourceVector::is_zero")]
@@ -712,6 +724,15 @@ pub(crate) enum WitnessParking {
 pub struct InstructedMill {
     pub per_repetition: i64,
     pub library: i64,
+}
+
+/// CR 121.1 + CR 121.2: one seat's draws per repetition from a library the format shares.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedDraws {
+    pub per_repetition: i64,
+    /// The cards other seats draw after this seat's last draw in the recorded repetition, which
+    /// that draw still finds in the pile; 0 where the period's draw order was not recorded.
+    pub drawn_after: i64,
 }
 
 /// CR 732.2a: an offer's published per-period signature, by which repetitions it states. A
@@ -1057,11 +1078,13 @@ impl PeriodicDelta {
         for &(seat, step) in &seat_life_charge_growth {
             *charge.entry(seat).or_insert(0) += step;
         }
+        let takes = LibraryTakes::measure(s2, s1, s2, None);
         PeriodicDelta {
             delta: period.advanced_by(&growth, 1),
             // CR 119.3: a magnitude, so a seat it no longer charges leaves the divisor.
             seat_life_charge: charge.into_iter().filter(|&(_, m)| m > 0).collect(),
-            instructed_mills: period_instructed_mills(s2, s1, s2),
+            instructed_mills: takes.instructed_mills,
+            shared_draws: takes.shared_draws,
             growth,
             seat_life_charge_growth,
             hidden_charge: hidden_charge.saturating_add(hidden_charge_growth),
@@ -1110,6 +1133,22 @@ impl PeriodicDelta {
         ResourceVector::default()
             .advanced_by(&self.delta, n)
             .advanced_by(&self.growth, n.saturating_mul(n - 1) / 2)
+    }
+
+    /// CR 121.1: which seats drew the `drawn` cards that `library`'s loss states: the seat whose
+    /// library it is, or for a pile the format shares, each drawing seat in proportion to its own
+    /// draws per repetition.
+    pub(crate) fn drawn_by_seat(&self, library: PlayerId, drawn: i64) -> Vec<(PlayerId, i64)> {
+        let per_repetition: i64 = (self.shared_draws.values())
+            .map(|draws| draws.per_repetition)
+            .sum();
+        if per_repetition == 0 {
+            return vec![(library, drawn)];
+        }
+        self.shared_draws
+            .iter()
+            .map(|(&seat, draws)| (seat, drawn * draws.per_repetition / per_repetition))
+            .collect()
     }
 
     /// CR 704.5b / CR 704.5c: the first repetition after which an axis whose per-repetition
@@ -1992,21 +2031,32 @@ impl PeriodicDelta {
             .as_ref()
             .and_then(|mills| mills.get(&p.id))
             .map_or(0, |mill| mill.per_repetition);
+        // CR 121.1 + CR 704.5b: every seat's draws and mills empty a pile the format shares, and
+        // only a seat that draws from it loses, so that seat crosses at the whole pile's loss.
+        let pile = state.zone_storage_seat(Zone::Library, p.id);
+        let shared_draws = (state.shared_zone_holder(Zone::Library))
+            .map(|_| self.shared_draws.get(&p.id).copied().unwrap_or_default());
         let library_rate = |at: &PeriodicDelta| {
-            let library_loss = -at.delta.library_delta.get(&p.id).copied().unwrap_or(0);
-            if library_loss - mills > 0 {
+            let library_loss = -at.delta.library_delta.get(&pile).copied().unwrap_or(0);
+            let draws = shared_draws.map_or(library_loss - mills, |draws| draws.per_repetition);
+            if draws > 0 {
                 library_loss
             } else {
                 0
             }
         };
+        // In the recorded order, the cards drawn after this seat's last draw are still in the pile
+        // when it draws. A period whose loss grows states no later repetition's order, so none.
+        let drawn_after = shared_draws
+            .filter(|_| !self.growth.library_delta.contains_key(&pile))
+            .map_or(0, |draws| draws.drawn_after);
+        let library_headroom = state.library_of(p.id).len() as i64 + drawn_after;
         let poison = crate::game::players::LossPool::poison(state, p.id).and_then(|pool| {
             self.first_rate_crossing(pool.to_threshold - 1, horizon, |at| {
                 pool.moved_by(&at.delta.poison)
             })
         });
-        let library =
-            self.first_rate_crossing(state.library_of(p.id).len() as i64, horizon, library_rate);
+        let library = self.first_rate_crossing(library_headroom, horizon, library_rate);
         let crossing = [life, poison, library].into_iter().flatten().min()?;
         let lone = life_pool
             .as_ref()
@@ -2822,9 +2872,12 @@ impl ResourceVector {
             }
             // CR 119.1: per-player life.
             v.life.insert(player.id, player.life as i64);
-            // CR 401: per-player library size.
-            v.library_delta
-                .insert(player.id, state.library_of(player.id).len() as i64);
+            // CR 401: per-player library size. A pile the format shares is one library, so it is
+            // recorded once, on the seat that stores it.
+            if state.zone_storage_seat(Zone::Library, player.id) == player.id {
+                v.library_delta
+                    .insert(player.id, state.library_of(player.id).len() as i64);
+            }
             // CR 704.5c / CR 704.6b: poison counters, keyed by the VICTIM's `PlayerId` (its
             // configured threshold ⇒ that player loses) — mirrors the per-player
             // `life`/`library_delta` maps above.
@@ -4789,8 +4842,9 @@ pub(crate) struct CertifiedInstructedDeparture {
     /// set at the seam it unions into.
     pub(crate) departed: HashSet<ObjectId>,
     /// CR 400.1: keyed by OWNER, not controller — each player has their own library and
-    /// graveyard. Magnitudes are POSITIVE (the count departed), so a consumer adds rather
-    /// than subtracting a sign it has to remember. `BTreeMap<PlayerId, i64>` to match
+    /// graveyard — and by the seat storing it where the format shares the library. Magnitudes are
+    /// POSITIVE (the count departed), so a consumer adds rather than subtracting a sign it has to
+    /// remember. `BTreeMap<PlayerId, i64>` to match
     /// `ResourceVector::library_delta` at the seam it is added back into.
     pub(crate) per_victim: BTreeMap<PlayerId, i64>,
     /// CR 119.3: per controller, the life the relieved mill observers gain across the period.
@@ -4902,35 +4956,95 @@ fn drawn_between<'a>(
         .collect()
 }
 
-/// CR 121.1 + CR 701.17b + CR 704.5b: per seat whose library one period shrank, the part of that
-/// loss the period did not draw — a draw from an empty library loses and a mill never does —
-/// beside the library `state` holds; `None` across a turn boundary, where the draw journal has no
-/// period slice.
-pub(crate) fn period_instructed_mills(
-    state: &GameState,
-    prior: &GameState,
-    current: &GameState,
-) -> Option<BTreeMap<PlayerId, InstructedMill>> {
-    let drawn = drawn_between(prior, current)?;
-    let mills: BTreeMap<PlayerId, InstructedMill> = prior
-        .players
-        .iter()
-        .filter_map(|player| {
-            let held = |frame: &GameState| frame.library_of(player.id).len() as i64;
-            let loss = held(prior) - held(current);
-            let drew = drawn.get(&player.id).map_or(0, |cards| cards.len() as i64);
-            (loss > 0).then(|| {
-                (
-                    player.id,
-                    InstructedMill {
-                        per_repetition: (loss - drew).max(0),
-                        library: held(state),
-                    },
-                )
+/// CR 121.1 + CR 701.17b + CR 704.5b: how one period's library losses divide between draws and
+/// mills — a draw from an empty library loses and a mill never does — as [`PeriodicDelta`] states
+/// them.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct LibraryTakes {
+    pub(crate) instructed_mills: Option<BTreeMap<PlayerId, InstructedMill>>,
+    pub(crate) shared_draws: BTreeMap<PlayerId, SharedDraws>,
+}
+
+impl LibraryTakes {
+    /// The division for the period `prior` -> `current`, each mill beside the library `state`
+    /// holds. `events` are the period's own, which name its draws in order across any turn
+    /// boundary; without them the turn's draw journal does, and a period that crosses a turn
+    /// boundary, where that journal has no slice, is left undivided.
+    pub(crate) fn measure(
+        state: &GameState,
+        prior: &GameState,
+        current: &GameState,
+        events: Option<&[crate::types::events::GameEvent]>,
+    ) -> Self {
+        let mut draws: BTreeMap<PlayerId, SharedDraws> = BTreeMap::new();
+        match events {
+            Some(events) => {
+                let drawers: Vec<PlayerId> = events
+                    .iter()
+                    .filter_map(|event| match event {
+                        crate::types::events::GameEvent::CardDrawn { player_id, .. } => {
+                            Some(*player_id)
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                for (drawn_after, &seat) in (0..drawers.len() as i64).rev().zip(&drawers) {
+                    let seat_draws = draws.entry(seat).or_default();
+                    seat_draws.per_repetition += 1;
+                    seat_draws.drawn_after = drawn_after;
+                }
+            }
+            None => {
+                let Some(drawn) = drawn_between(prior, current) else {
+                    return Self::default();
+                };
+                draws.extend(
+                    drawn
+                        .into_iter()
+                        .filter(|(_, cards)| !cards.is_empty())
+                        .map(|(seat, cards)| {
+                            let seat_draws = SharedDraws {
+                                per_repetition: cards.len() as i64,
+                                drawn_after: 0,
+                            };
+                            (seat, seat_draws)
+                        }),
+                );
+            }
+        }
+        // CR 400.1: one loss per stored library, less the draws of every seat it serves.
+        let storage = |seat| state.zone_storage_seat(Zone::Library, seat);
+        let mills: BTreeMap<PlayerId, InstructedMill> = prior
+            .players
+            .iter()
+            .filter(|player| storage(player.id) == player.id)
+            .filter_map(|player| {
+                let held = |frame: &GameState| frame.library_of(player.id).len() as i64;
+                let loss = held(prior) - held(current);
+                let drew: i64 = draws
+                    .iter()
+                    .filter(|(&seat, _)| storage(seat) == player.id)
+                    .map(|(_, draws)| draws.per_repetition)
+                    .sum();
+                (loss > 0).then(|| {
+                    (
+                        player.id,
+                        InstructedMill {
+                            per_repetition: (loss - drew).max(0),
+                            library: held(state),
+                        },
+                    )
+                })
             })
-        })
-        .collect();
-    (!mills.is_empty()).then_some(mills)
+            .collect();
+        if state.shared_zone_holder(Zone::Library).is_none() {
+            draws.clear();
+        }
+        Self {
+            instructed_mills: (!mills.is_empty()).then_some(mills),
+            shared_draws: draws,
+        }
+    }
 }
 
 /// CR 701.17a: `libraries` are the frames before projection; a departure leaves from the top, so C1b compares their order.
@@ -4982,7 +5096,8 @@ pub(crate) fn certify_instructed_library_departure(
             continue;
         }
         departed.insert(*id);
-        *per_victim.entry(prior_obj.owner).or_insert(0) += 1;
+        let library = prior.zone_storage_seat(Zone::Library, prior_obj.owner);
+        *per_victim.entry(library).or_insert(0) += 1;
     }
 
     // C1b, residual. With the candidate set removed, every player's `library` and
@@ -21752,6 +21867,7 @@ mod tests {
             seat_life_charge: published,
             cleanup: None,
             instructed_mills: None,
+            shared_draws: Default::default(),
             growth: Default::default(),
             seat_life_charge_growth: Vec::new(),
             seat_takes: Vec::new(),
@@ -21955,6 +22071,7 @@ mod tests {
             seat_life_charge: published,
             cleanup: None,
             instructed_mills: None,
+            shared_draws: Default::default(),
             growth: Default::default(),
             seat_life_charge_growth: Vec::new(),
             seat_takes: Vec::new(),
@@ -22041,6 +22158,7 @@ mod tests {
                 .seat_life_charges(&dipping_charges),
             cleanup: None,
             instructed_mills: None,
+            shared_draws: Default::default(),
             growth: Default::default(),
             seat_life_charge_growth: Vec::new(),
             seat_takes: Vec::new(),
@@ -22106,6 +22224,7 @@ mod tests {
                     .collect(),
                 cleanup: None,
                 instructed_mills: None,
+                shared_draws: Default::default(),
                 growth: Default::default(),
                 seat_life_charge_growth: Vec::new(),
                 seat_takes: Vec::new(),
@@ -22211,6 +22330,7 @@ mod tests {
             seat_life_charge: swap_published,
             cleanup: None,
             instructed_mills: None,
+            shared_draws: Default::default(),
             growth: Default::default(),
             seat_life_charge_growth: Vec::new(),
             seat_takes: Vec::new(),
@@ -22278,6 +22398,7 @@ mod tests {
             seat_life_charge: life_loss_delta(&[(0, 2), (1, 2)]).seat_life_charges(&gain_charges),
             cleanup: None,
             instructed_mills: None,
+            shared_draws: Default::default(),
             growth: Default::default(),
             seat_life_charge_growth: Vec::new(),
             seat_takes: Vec::new(),
@@ -22326,6 +22447,7 @@ mod tests {
             seat_life_charge: vec![(p0, 1)],
             cleanup: None,
             instructed_mills: None,
+            shared_draws: Default::default(),
             growth: Default::default(),
             seat_life_charge_growth: Vec::new(),
             seat_takes: Vec::new(),
@@ -22389,6 +22511,7 @@ mod tests {
             seat_life_charge: frame_wise.seat_life_charges(&two_slots),
             cleanup: None,
             instructed_mills: None,
+            shared_draws: Default::default(),
             growth: Default::default(),
             seat_life_charge_growth: Vec::new(),
             seat_takes: Vec::new(),
@@ -22442,6 +22565,7 @@ mod tests {
             seat_life_charge: frame_wise.seat_life_charges(&one_slot),
             cleanup: None,
             instructed_mills: None,
+            shared_draws: Default::default(),
             growth: Default::default(),
             seat_life_charge_growth: Vec::new(),
             seat_takes: Vec::new(),
@@ -22493,6 +22617,7 @@ mod tests {
                 seat_life_charge: frame_wise.seat_life_charges(&charges),
                 cleanup: None,
                 instructed_mills: None,
+                shared_draws: Default::default(),
                 growth: Default::default(),
                 seat_life_charge_growth: Vec::new(),
                 seat_takes: Vec::new(),
@@ -23820,6 +23945,7 @@ mod tests {
             seat_life_charge: vec![(PlayerId(1), 3)],
             cleanup: None,
             instructed_mills: None,
+            shared_draws: Default::default(),
             growth: Default::default(),
             seat_life_charge_growth: Vec::new(),
             seat_takes: Vec::new(),
@@ -24118,6 +24244,7 @@ mod tests {
                     seat_life_charge: vec![],
                     cleanup: None,
                     instructed_mills: None,
+                    shared_draws: Default::default(),
                     growth: Default::default(),
                     seat_life_charge_growth: Vec::new(),
                     seat_takes: Vec::new(),
@@ -28567,6 +28694,7 @@ mod tests {
             seat_life_charge: Vec::new(),
             cleanup: None,
             instructed_mills: None,
+            shared_draws: Default::default(),
             growth: Default::default(),
             seat_life_charge_growth: Vec::new(),
             seat_takes: Vec::new(),
@@ -29696,10 +29824,15 @@ mod tests {
         );
     }
 
-    /// CR 400.1 as modified by a shared-zone format: each seat's library size is the pile's.
+    /// CR 400.1 as modified by a shared-zone format: the one pile is recorded once, and every seat
+    /// keeps its own poison and energy.
     #[test]
-    fn snapshot_reads_the_shared_pile_for_every_seat() {
-        let state = shared_pile_state(5);
+    fn snapshot_records_the_shared_pile_on_the_seat_storing_it() {
+        let mut state = shared_pile_state(5);
+        state.players[0].poison_counters = 1;
+        state.players[0].energy = 2;
+        state.players[1].poison_counters = 4;
+        state.players[1].energy = 3;
         assert_eq!(
             state.players[0].library.len(),
             5,
@@ -29710,8 +29843,19 @@ mod tests {
             "reach: P1's container is empty"
         );
         let v = ResourceVector::snapshot(&state);
+        // The format's one pile is recorded once, on the seat storing it.
         assert_eq!(v.library_delta[&PlayerId(0)], 5);
-        assert_eq!(v.library_delta[&PlayerId(1)], 5);
+        assert!(!v.library_delta.contains_key(&PlayerId(1)));
+        assert_eq!(
+            (
+                v.poison[&PlayerId(0)],
+                v.poison[&PlayerId(1)],
+                v.energy[&PlayerId(0)],
+                v.energy[&PlayerId(1)]
+            ),
+            (1, 4, 2, 3),
+            "non-holder poison and energy survive the shared-pile snapshot"
+        );
 
         let mut standard = GameState::new_two_player(7);
         for (owner, count) in [(PlayerId(0), 3), (PlayerId(1), 5)] {
@@ -29770,6 +29914,182 @@ mod tests {
         );
     }
 
+    /// The period of `state`'s libraries losing `loss` cards each repetition from `library`, the
+    /// draws among them made by `drawers` in order, as the threshold authority reads it.
+    fn library_period(
+        state: &GameState,
+        library: PlayerId,
+        loss: usize,
+        drawers: &[PlayerId],
+    ) -> PeriodicDelta {
+        let mut current = state.clone();
+        for _ in 0..loss {
+            current
+                .library_of_mut(library)
+                .pop_front()
+                .expect("the library holds one repetition");
+        }
+        let events: Vec<crate::types::events::GameEvent> = drawers
+            .iter()
+            .map(|&player_id| crate::types::events::GameEvent::CardDrawn {
+                player_id,
+                object_id: ObjectId(1),
+                nth_in_turn: 1,
+                nth_in_step: 1,
+            })
+            .collect();
+        let takes = LibraryTakes::measure(state, state, &current, Some(&events));
+        PeriodicDelta {
+            delta: ResourceVector::period(state, &current),
+            instructed_mills: takes.instructed_mills,
+            shared_draws: takes.shared_draws,
+            ..Default::default()
+        }
+    }
+
+    /// The first crossing the cascade predicts, no seat's own crossing ending it early.
+    fn first_departure(
+        period: &PeriodicDelta,
+        state: &GameState,
+    ) -> Option<(u32, BTreeSet<PlayerId>)> {
+        period
+            .elimination_cascade(
+                state,
+                PlayerId(0),
+                None,
+                None,
+                &[],
+                ChargeBound::Ceiling,
+                AnnouncedLead::None,
+            )
+            .and_then(|cascade| cascade.entries.first().cloned())
+            .map(|entry| (entry.repetition, entry.seats))
+    }
+
+    /// CR 704.5b: the cascade predicts a seat's library crossing on the repetition in which that
+    /// seat attempts to draw from the empty shared pile.
+    ///
+    /// REVERT-PROBE: record the pile on every seat in `ResourceVector::snapshot` and read each
+    /// seat's own entry in `seat_crossing` ⇒ the one-drawer rows name both seats.
+    #[test]
+    fn a_shared_pile_departure_names_only_the_seat_whose_draw_finds_it_empty() {
+        let (p0, p1) = (PlayerId(0), PlayerId(1));
+        // (pile, cards lost per repetition, drawers in order, first departure)
+        type Row<'a> = (usize, usize, &'a [PlayerId], Option<(u32, &'a [PlayerId])>);
+        let rows: [Row<'_>; 8] = [
+            // One seat draws: the storing seat or the other.
+            (5, 1, &[p0], Some((6, &[p0]))),
+            (5, 1, &[p1], Some((6, &[p1]))),
+            // Two milled and one drawn: the mills empty the pile sooner and lose nobody.
+            (7, 3, &[p0], Some((3, &[p0]))),
+            (7, 3, &[p1], Some((3, &[p1]))),
+            (6, 2, &[], None),
+            // Both draw (CR 121.2c): the first drawer still finds the odd pile's last card.
+            (5, 2, &[p0, p1], Some((3, &[p1]))),
+            (5, 2, &[p1, p0], Some((3, &[p0]))),
+            (4, 2, &[p0, p1], Some((3, &[p0, p1]))),
+        ];
+        for (pile, loss, drawers, expected) in rows {
+            let state = shared_pile_state(pile);
+            let period = library_period(&state, p0, loss, drawers);
+            assert_eq!(
+                first_departure(&period, &state),
+                expected.map(|(at, seats)| (at, seats.iter().copied().collect())),
+                "{pile} cards, {loss} lost per repetition, drawn by {drawers:?}"
+            );
+            let mills = period.instructed_mills.expect("the pile shrank");
+            assert_eq!(
+                mills.keys().copied().collect::<Vec<_>>(),
+                [p0],
+                "one pile, one loss"
+            );
+            assert_eq!(mills[&p0].per_repetition, (loss - drawers.len()) as i64);
+        }
+
+        // CR 732.2a: a loss that grows by one card each repetition takes 1, 3 and then 6 of 5.
+        let state = shared_pile_state(5);
+        let mut growing = library_period(&state, p0, 1, &[p1]);
+        growing.growth.library_delta.insert(p0, -1);
+        assert_eq!(
+            first_departure(&growing, &state),
+            Some((3, BTreeSet::from([p1])))
+        );
+
+        // Each seat's own library: the loss is its own, and no shared draw is stated.
+        let mut standard = GameState::new_two_player(7);
+        for i in 0..4 {
+            crate::game::zones::create_object(
+                &mut standard,
+                crate::types::identifiers::CardId(i + 1),
+                p1,
+                "Card".into(),
+                Zone::Library,
+            );
+        }
+        let drawn = library_period(&standard, p1, 1, &[p1]);
+        assert!(drawn.shared_draws.is_empty());
+        assert_eq!(
+            first_departure(&drawn, &standard),
+            Some((5, BTreeSet::from([p1])))
+        );
+        let milled = library_period(&standard, p1, 1, &[]);
+        assert_eq!(first_departure(&milled, &standard), None);
+    }
+
+    /// CR 121.1: a period that stays in one turn divides alike by its events and by the turn's
+    /// draw journal; one that crosses a turn boundary divides only by its events.
+    #[test]
+    fn a_periods_library_takes_divide_alike_by_events_and_by_the_draw_journal() {
+        let (p0, p1) = (PlayerId(0), PlayerId(1));
+        let mut prior = shared_pile_state(7);
+        let mut current = prior.clone();
+        for _ in 0..3 {
+            current.library_of_mut(p0).pop_front();
+        }
+        current
+            .cards_drawn_this_turn
+            .insert(p1, vec![ObjectId(1)].into_iter().collect());
+        let events = [crate::types::events::GameEvent::CardDrawn {
+            player_id: p1,
+            object_id: ObjectId(1),
+            nth_in_turn: 1,
+            nth_in_step: 1,
+        }];
+        let by_events = LibraryTakes::measure(&prior, &prior, &current, Some(&events));
+        let by_journal = LibraryTakes::measure(&prior, &prior, &current, None);
+        for takes in [&by_events, &by_journal] {
+            assert_eq!(
+                takes.shared_draws,
+                BTreeMap::from([(
+                    p1,
+                    SharedDraws {
+                        per_repetition: 1,
+                        drawn_after: 0
+                    }
+                )])
+            );
+            assert_eq!(
+                takes.instructed_mills,
+                Some(BTreeMap::from([(
+                    p0,
+                    InstructedMill {
+                        per_repetition: 2,
+                        library: 7
+                    }
+                )]))
+            );
+        }
+
+        // The turn that began between the frames cleared the journal the first frame holds.
+        prior
+            .cards_drawn_this_turn
+            .insert(p0, vec![ObjectId(2)].into_iter().collect());
+        let across = LibraryTakes::measure(&prior, &prior, &current, Some(&events));
+        assert_eq!(across.shared_draws, by_events.shared_draws);
+        let undivided = LibraryTakes::measure(&prior, &prior, &current, None);
+        assert!(undivided.shared_draws.is_empty() && undivided.instructed_mills.is_none());
+    }
+
     /// The C1b residual compares STORED containers pairwise: a stray id in the seat
     /// container that does not hold the pile must refuse, which reading the pile for
     /// every seat would hide.
@@ -29789,7 +30109,18 @@ mod tests {
         current.players[0].graveyard.push_back(card);
 
         let certified = certify(&prior, &current).expect("a pile departure certifies");
-        assert_eq!(certified.per_victim, BTreeMap::from([(CERT_VICTIM, 1)]));
+        assert_eq!(
+            certified.per_victim,
+            BTreeMap::from([(PlayerId(0), 1)]),
+            "the card's owner is P1, and the pile it left is stored on P0"
+        );
+        // The relief lands on the seat the measured loss is on, so a milled pile is no loss axis.
+        let loss = ResourceVector::period(&prior, &current);
+        assert_eq!(loss.library_delta, BTreeMap::from([(PlayerId(0), -1)]));
+        assert!(loss
+            .without_certified_departure(&certified.per_victim)
+            .library_delta
+            .is_empty());
 
         let mut extra = current.clone();
         extra.players[0].library.push_back(ObjectId(901));

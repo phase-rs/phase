@@ -1158,7 +1158,10 @@ impl GameScenario {
 
     /// Consume the builder, returning a `GameRunner` for step-by-step execution.
     pub fn build(self) -> GameRunner {
-        GameRunner { state: self.state }
+        GameRunner {
+            state: self.state,
+            last_offer_cascade: None,
+        }
     }
 
     /// Convenience: build and immediately run a sequence of actions.
@@ -1729,6 +1732,20 @@ impl<'a> CardBuilder<'a> {
 /// Wraps a `GameState` for step-by-step action execution.
 pub struct GameRunner {
     state: GameState,
+    /// Cascade receipt carried by the `ActionResult` that installed this runner's current
+    /// `WaitingFor::LoopShortcut` offer, paired with that offer. Starts `None` (including
+    /// in [`GameRunner::from_state`]) and is replaced by every action executed through this
+    /// runner, so another runner — even one wrapping an equal `WaitingFor` payload — never
+    /// reads or consumes this receipt.
+    ///
+    /// Boxed: a `WaitingFor` held inline grows every by-value `GameRunner` in a test's stack
+    /// frame.
+    last_offer_cascade: Option<
+        Box<(
+            WaitingFor,
+            crate::types::game_state::MeasuredCascadeForTests,
+        )>,
+    >,
 }
 
 impl GameRunner {
@@ -1737,7 +1754,36 @@ impl GameRunner {
     /// [`GameRunner::cast`] pipeline. Pure additive escape hatch — the caller
     /// owns construction of `state` (phase, mana, objects).
     pub fn from_state(state: GameState) -> GameRunner {
-        GameRunner { state }
+        GameRunner {
+            state,
+            last_offer_cascade: None,
+        }
+    }
+
+    fn record_action_result(&mut self, result: &ActionResult) {
+        self.last_offer_cascade = result
+            .measured_cascade_for_tests()
+            .cloned()
+            .map(|cascade| Box::new((result.waiting_for.clone(), cascade)));
+    }
+
+    fn apply_action(&mut self, action: GameAction) -> Result<ActionResult, EngineError> {
+        let result = apply_as_current(&mut self.state, action)?;
+        self.record_action_result(&result);
+        Ok(result)
+    }
+
+    /// Test-support read of the cascade the production mint measured for the
+    /// `WaitingFor::LoopShortcut` offer installed by this runner's own most recent action.
+    ///
+    /// Returns `None` if this runner did not install the standing offer (for example, a
+    /// runner wrapped via [`GameRunner::from_state`] around a cloned offer state) or if its
+    /// `waiting_for` has since changed.
+    pub fn measured_cascade(&self) -> Option<&crate::types::game_state::MeasuredCascadeForTests> {
+        self.last_offer_cascade
+            .as_deref()
+            .filter(|(offer, _)| *offer == self.state.waiting_for)
+            .map(|(_, cascade)| cascade)
     }
 
     /// Begin a fluent cast of `spell` through the full casting pipeline
@@ -1778,12 +1824,12 @@ impl GameRunner {
                 // team here with no budget, so this loop would never end.
                 pass_events.extend(self.pass_holding_team()?);
             }
-            let mut result = apply_as_current(&mut self.state, action)?;
+            let mut result = self.apply_action(action)?;
             pass_events.append(&mut result.events);
             result.events = pass_events;
             return Ok(result);
         }
-        apply_as_current(&mut self.state, action)
+        self.apply_action(action)
     }
 
     /// Get a reference to the current game state.
@@ -1795,7 +1841,12 @@ impl GameRunner {
     ///
     /// Use this escape hatch to configure game state that the builder doesn't
     /// expose (e.g., `waiting_for`, `combat`, `active_player`).
+    ///
+    /// Handing out mutable state invalidates any cached cascade receipt, because the
+    /// receipt belongs to the action that installed the offer, not to the offer payload
+    /// itself. Restoring a saved state must not revive a stale receipt.
     pub fn state_mut(&mut self) -> &mut GameState {
+        self.last_offer_cascade = None;
         &mut self.state
     }
 
@@ -1829,6 +1880,7 @@ impl GameRunner {
             player,
             convoke_mode,
         };
+        self.last_offer_cascade = None;
         self
     }
 
@@ -1838,7 +1890,7 @@ impl GameRunner {
             if matches!(self.state.waiting_for, WaitingFor::Priority { .. }) {
                 break;
             }
-            if apply_as_current(&mut self.state, GameAction::PassPriority).is_err() {
+            if self.apply_action(GameAction::PassPriority).is_err() {
                 break;
             }
         }
@@ -1847,8 +1899,8 @@ impl GameRunner {
     /// Pass priority for both players (P0 then P1, or whichever order is appropriate).
     pub fn pass_both_players(&mut self) {
         // Pass twice -- once for each player
-        let _ = apply_as_current(&mut self.state, GameAction::PassPriority);
-        let _ = apply_as_current(&mut self.state, GameAction::PassPriority);
+        let _ = self.apply_action(GameAction::PassPriority);
+        let _ = self.apply_action(GameAction::PassPriority);
     }
 
     /// CR 805.5b: pass priority once for the current holder and every living
@@ -1892,9 +1944,10 @@ impl GameRunner {
         let mut events = Vec::new();
         for seat in seats {
             let submitter = super::turn_control::authorized_submitter_for_player(&self.state, seat);
-            events.extend(
-                super::engine::apply(&mut self.state, submitter, GameAction::PassPriority)?.events,
-            );
+            let result =
+                super::engine::apply(&mut self.state, submitter, GameAction::PassPriority)?;
+            self.record_action_result(&result);
+            events.extend(result.events);
             // CR 805.5b + CR 805.8: a submitter outside the team (a whole-team
             // controller) can complete the team's pass early — stop once the
             // window leaves the holding team instead of submitting stale
@@ -2052,12 +2105,9 @@ impl GameRunner {
         &mut self,
         blocks: &[(ObjectId, ObjectId)],
     ) -> Result<ActionResult, EngineError> {
-        apply_as_current(
-            &mut self.state,
-            GameAction::DeclareBlockers {
-                assignments: blocks.to_vec(),
-            },
-        )
+        self.apply_action(GameAction::DeclareBlockers {
+            assignments: blocks.to_vec(),
+        })
     }
 
     /// Drive combat through the combat-damage step(s) to the end of combat,
@@ -2198,7 +2248,8 @@ impl GameRunner {
                 if chosen.len() != *count {
                     break;
                 }
-                if apply_as_current(&mut self.state, GameAction::SelectCards { cards: chosen })
+                if self
+                    .apply_action(GameAction::SelectCards { cards: chosen })
                     .is_err()
                 {
                     break;
@@ -2231,7 +2282,7 @@ impl GameRunner {
                         "no legal target available for required slot".to_string(),
                     ));
                 }
-                apply_as_current(&mut self.state, GameAction::ChooseTarget { target })
+                self.apply_action(GameAction::ChooseTarget { target })
             }
             WaitingFor::TriggerTargetSelection {
                 target_slots,
@@ -2245,7 +2296,7 @@ impl GameRunner {
                         "no legal target available for required trigger slot".to_string(),
                     ));
                 }
-                apply_as_current(&mut self.state, GameAction::ChooseTarget { target })
+                self.apply_action(GameAction::ChooseTarget { target })
             }
             _ => Err(EngineError::InvalidAction(
                 "choose_first_legal_target requires a targeting waiting state".to_string(),
@@ -2556,7 +2607,7 @@ impl GameRunner {
     pub fn run(&mut self, actions: Vec<GameAction>) -> ScenarioResult {
         let mut all_events = Vec::new();
         for action in actions {
-            match apply_as_current(&mut self.state, action) {
+            match self.apply_action(action) {
                 Ok(result) => {
                     all_events.extend(result.events);
                 }

@@ -79,24 +79,28 @@
 // resource, locally, on engine-source edits. It is NOT checked in GitHub CI, and CI
 // enrollment is policy-blocked (`.agents/pr-review-policy.toml` `[hard_stops]` lists
 // `.github/workflows/**`). A green block in a merged commit is not a CI-verified block.
-// PROBE-PIN:BEGIN manifest=probe-pin/engine-census.toml digest=sha256:795fd5a3041703e9
+// PROBE-PIN:BEGIN manifest=probe-pin/engine-census.toml digest=sha256:6b4b31e0bfca68a0
 // instrument rustc = rustc 1.102.0-nightly (65ce8611f 2026-11-18)
 // | probe | mutation | expect | verdict | firing assertion (anchor) | provenance |
 // |---|---|---|---|---|---|
 // | P0_control | (none) | pass | pass | (control; no mounts) | — |
-// | P1_production_site_removed | scenario.rs ×1 | fail | fail | left: (35, 27) / right: (36, 27) / THE TEST HALF HAS BEEN ADJUDICATED TEN TIMES | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
-// | P2_test_site_removed | projection.rs ×1 | fail | fail | left: (36, 26) / right: (36, 27) | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
-// | P3_walk_reaches_phase_ai_and_skips_comments | lib.rs ×1 | fail | fail | left: (37, 27) / right: (36, 27) | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
-// | P4_counting_is_per_line | lib.rs ×1 | fail | fail | left: (38, 27) / right: (36, 27) | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
+// | P1_production_site_removed | scenario.rs ×1 | fail | fail | left: (35, 28) / right: (36, 28) / THE TEST HALF HAS BEEN ADJUDICATED ELEVEN TIMES | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
+// | P2_test_site_removed | projection.rs ×1 | fail | fail | left: (36, 27) / right: (36, 28) | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
+// | P3_walk_reaches_phase_ai_and_skips_comments | lib.rs ×1 | fail | fail | left: (37, 28) / right: (36, 28) | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
+// | P4_counting_is_per_line | lib.rs ×1 | fail | fail | left: (38, 28) / right: (36, 28) | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
 // | P5_relocation_preserves_the_count | scenario.rs ×1, interaction.rs ×1 | fail | fail | the COUNT can be preserved by a move that relocates a writer / ("engine/src/game/interaction.rs", 7) | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
-// | P6_second_validate_pins_consumer | scenario.rs ×1 | fail | fail | expected `validate_pins(` to appear in production exactly twice | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
+// | P6_second_validate_pins_consumer | scenario.rs ×1 | fail | fail | expected `validate_pins(` to appear in production exactly twice / engine/src/game/scenario.rs | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
 // | P7_coverage_half_unpaired | decision_template.rs ×1 | fail | fail | validating pin VALUES without also running | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
 // | P8_authority_call_site_removed | engine.rs ×1 | fail | fail | expected 1 definition + 2 call sites / left: [("engine/src/analysis/decision_template.rs", 1), ("engine/src/game/interaction.rs", 1)] | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
+// | P9_negated_test_support_guard_is_production | play_trace.rs ×1 | fail | fail | expected `validate_pins(` to appear in production exactly twice / engine/src/game/play_trace.rs | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
 // probe-pin validates only the lines between BEGIN and END. Prose outside is never checked.
 // PROBE-PIN:END
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+
+use proc_macro2::{Delimiter, LineColumn, TokenStream, TokenTree};
+use syn::parse::Parser as _;
 
 use super::source_census::code;
 
@@ -130,57 +134,225 @@ struct Hit {
     text: String,
 }
 
-/// CR-neutral source classification: which lines of `src` sit inside a
-/// `#[cfg(test)]` scope?
+/// Whether `attrs`, the tokens of one or more outer attributes, hold a `#[cfg(..)]` that only a
+/// test build satisfies. Parsed with `syn`, never by splitting text: a substring rule cannot tell
+/// `#[cfg(feature = "test-support")]` from `#[cfg(not(feature = "test-support"))]`, and both can
+/// guard PRODUCTION code, where scoping it as test would drop a production writer or authority
+/// call out of every census that shares this classifier.
+fn holds_test_cfg(attrs: TokenStream) -> bool {
+    let Ok(attrs) = syn::Attribute::parse_outer.parse2(attrs) else {
+        return false;
+    };
+    attrs.iter().any(|attr| {
+        matches!(
+            &attr.meta,
+            syn::Meta::List(list)
+                if list.path.is_ident("cfg")
+                    && matches!(list.delimiter, syn::MacroDelimiter::Paren(_))
+        ) && attr
+            .parse_args::<syn::Meta>()
+            .and_then(|meta| meta_holds_only_in_test_builds(&meta))
+            .unwrap_or(false)
+    })
+}
+
+/// True only for a `cfg` predicate POSITIVELY identified as test-only: `test`, the
+/// `test-support` feature (which exists solely to expose test helpers to integration tests),
+/// `any(..)` whose every operand is test-only, and `all(..)` with at least one test-only
+/// operand. Everything else — `not(..)` of anything, other features, other options — can hold
+/// in a production build and scores production. Returns `Err` on malformed sub-predicates so
+/// the caller fails closed (scores production).
+fn meta_holds_only_in_test_builds(meta: &syn::Meta) -> syn::Result<bool> {
+    match meta {
+        syn::Meta::Path(path) => Ok(path.is_ident("test")),
+        syn::Meta::NameValue(nv) => {
+            if nv.path.is_ident("feature") {
+                if let syn::Expr::Lit(syn::ExprLit {
+                    attrs,
+                    lit: syn::Lit::Str(name),
+                }) = &nv.value
+                {
+                    if attrs.is_empty() {
+                        return Ok(name.value() == "test-support");
+                    }
+                }
+            }
+            Ok(false)
+        }
+        syn::Meta::List(list) => {
+            if !matches!(list.delimiter, syn::MacroDelimiter::Paren(_)) {
+                return Err(syn::Error::new_spanned(
+                    list,
+                    "expected parenthesized cfg predicate",
+                ));
+            }
+            if list.path.is_ident("not") {
+                let operands = list.parse_args_with(
+                    syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+                )?;
+                if operands.len() != 1 {
+                    return Err(syn::Error::new_spanned(
+                        list,
+                        "cfg(not(..)) takes exactly one predicate",
+                    ));
+                }
+                let _ = meta_holds_only_in_test_builds(&operands[0])?;
+                return Ok(false);
+            }
+            if list.path.is_ident("any") {
+                let operands = list.parse_args_with(
+                    syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+                )?;
+                if operands.is_empty() {
+                    return Ok(false);
+                }
+                let mut all_test_only = true;
+                for operand in &operands {
+                    if !meta_holds_only_in_test_builds(operand)? {
+                        all_test_only = false;
+                    }
+                }
+                return Ok(all_test_only);
+            }
+            if list.path.is_ident("all") {
+                let operands = list.parse_args_with(
+                    syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+                )?;
+                let mut any_test_only = false;
+                for operand in &operands {
+                    if meta_holds_only_in_test_builds(operand)? {
+                        any_test_only = true;
+                    }
+                }
+                return Ok(any_test_only);
+            }
+            Ok(false)
+        }
+    }
+}
+
+/// CR-neutral source classification: which lines of `src` belong to a node a test-only `cfg`
+/// attribute ([`holds_test_cfg`]) removes from a production build?
 ///
-/// THE CORRECTED RULE (the shipped `.combofb-cfgscope.sh` gets this wrong with a
-/// bare `/^mod /`, which reports every hit inside a `#[cfg(test)] pub mod tests
-/// {` as PRODUCTION):
+/// A `cfg` attribute applies to the ONE node it is written on, so its scope is that node's own
+/// tokens. The source is therefore read as token trees and the node bounded on them
+/// ([`node_end`]): comments are no tokens, a string is one token, and a body is one group, so
+/// where the node ends does not depend on its visibility, its keyword, trailing comments, line
+/// breaks or indentation.
 ///
-/// * `#[cfg(test)]` immediately followed by an OPTIONAL VISIBILITY PREFIX and
-///   then `mod ` (`mod` / `pub mod` / `pub(crate) mod` / `pub(super) mod`) opens
-///   a module spanning to that `mod` line's own closing brace, at the `mod`'s
-///   indentation.
-/// * `#[cfg(test)]` followed by anything else scopes ONLY its own item.
-///
-/// The naive "nearest preceding attribute" rule is measured wrong and yields
-/// false TEST verdicts, so it is deliberately not used.
+/// Every doubt resolves to PRODUCTION, the half a new site must not be missing from: a predicate
+/// not positively test-only, a node whose end is found early, and a line a test node shares with
+/// other code. A file that does not lex panics rather than scoring anything.
 pub(super) fn cfg_test_scoped_lines(src: &str) -> Vec<bool> {
     let lines: Vec<&str> = src.lines().collect();
     let mut scoped = vec![false; lines.len()];
-    let mut i = 0usize;
-    while i < lines.len() {
-        if lines[i].trim() != "#[cfg(test)]" || i + 1 >= lines.len() {
-            i += 1;
-            continue;
-        }
-        let next = lines[i + 1];
-        let indent = next.len() - next.trim_start().len();
-        let closing = format!("{}}}", " ".repeat(indent));
-        let body = next.trim_start();
-        let after_vis = body
-            .strip_prefix("pub(crate) ")
-            .or_else(|| body.strip_prefix("pub(super) "))
-            .or_else(|| body.strip_prefix("pub "))
-            .unwrap_or(body);
-        let opens_module = after_vis.starts_with("mod ");
-        // A `#[cfg(test)]` item that opens a brace spans to its own closing
-        // brace; one that does not (a `use`, a `const`) is a single line.
-        if opens_module || next.trim_end().ends_with('{') {
-            let mut j = i + 2;
-            while j < lines.len() && lines[j].trim_end() != closing {
-                j += 1;
-            }
-            for s in scoped.iter_mut().take((j + 1).min(lines.len())).skip(i) {
-                *s = true;
-            }
-            i = j + 1;
-            continue;
-        }
-        scoped[i + 1] = true;
-        i += 1;
+    // Every `#[cfg(..)]` contains `cfg`, so a source without it is not lexed.
+    if src.contains("cfg") {
+        let tokens: TokenStream = src
+            .parse()
+            .unwrap_or_else(|e| panic!("the census source does not lex: {e}"));
+        scope_test_nodes(tokens, &lines, &mut scoped);
     }
     scoped
+}
+
+/// Marks in `scoped` the lines of every test-only node among `stream`'s trees and the groups
+/// nested in them.
+fn scope_test_nodes(stream: TokenStream, lines: &[&str], scoped: &mut [bool]) {
+    let trees: Vec<TokenTree> = stream.into_iter().collect();
+    let mut at = 0;
+    while at < trees.len() {
+        // The run of outer attributes that all apply to the node after them.
+        let mut node = at;
+        while is_punct(trees.get(node), '#')
+            && matches!(trees.get(node + 1), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Bracket)
+        {
+            node += 2;
+        }
+        if node > at && holds_test_cfg(trees[at..node].iter().cloned().collect()) {
+            let end = node_end(&trees, node);
+            mark_lines(
+                trees[at].span().start(),
+                trees[end].span().end(),
+                lines,
+                scoped,
+            );
+            at = end + 1;
+            continue;
+        }
+        if let Some(TokenTree::Group(group)) = trees.get(node) {
+            scope_test_nodes(group.stream(), lines, scoped);
+        }
+        at = node + 1;
+    }
+}
+
+fn is_punct(tree: Option<&TokenTree>, expected: char) -> bool {
+    matches!(tree, Some(TokenTree::Punct(p)) if p.as_char() == expected)
+}
+
+/// The index of the last of `trees` belonging to the node that starts at `start`, after its
+/// attributes. No node outruns the group it is written in, so that group's end is the last resort.
+fn node_end(trees: &[TokenTree], start: usize) -> usize {
+    let last = trees.len() - 1;
+    let ident = |at: usize| match trees.get(at) {
+        Some(TokenTree::Ident(ident)) => Some(ident.to_string()),
+        _ => None,
+    };
+    let is_brace = |at: usize| matches!(trees.get(at), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace);
+    let semicolon = |from: usize| (from..=last).find(|&at| is_punct(trees.get(at), ';'));
+    // A visibility is `pub` and an optional parenthesized restriction.
+    let mut head = start.min(last);
+    if ident(head).as_deref() == Some("pub") {
+        head += 1;
+        if matches!(trees.get(head), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis)
+        {
+            head += 1;
+        }
+    }
+    let introduces_fn = |at: usize| {
+        matches!(
+            ident(at).as_deref(),
+            Some("fn" | "unsafe" | "async" | "extern")
+        )
+    };
+    let end = match ident(head).as_deref() {
+        // Braces inside these belong to a use tree or an initializer; only `;` ends them.
+        Some("use" | "static" | "type" | "let") => semicolon(head),
+        Some("const") if !introduces_fn(head + 1) => semicolon(head),
+        // An item with a body ends at it; the same item declared without one ends at its `;`.
+        Some(
+            "fn" | "const" | "unsafe" | "async" | "extern" | "struct" | "enum" | "union" | "trait"
+            | "impl" | "mod" | "macro_rules",
+        ) => (head..=last).find(|&at| is_brace(at) || is_punct(trees.get(at), ';')),
+        // A statement, field, variant or match arm ends at its separator, or at a block the next
+        // tree does not continue.
+        _ => (head..=last).find(|&at| {
+            is_punct(trees.get(at), ';')
+                || is_punct(trees.get(at), ',')
+                || (is_brace(at)
+                    && ident(at + 1).as_deref() != Some("else")
+                    && ![';', ',', '.', '?', '=', '|']
+                        .iter()
+                        .any(|&next| is_punct(trees.get(at + 1), next)))
+        }),
+    };
+    end.unwrap_or(last)
+}
+
+/// Marks the lines from `start` to `end`, leaving a first or last line that other code shares in
+/// production.
+fn mark_lines(start: LineColumn, end: LineColumn, lines: &[&str], scoped: &mut [bool]) {
+    let alone = |line: usize| {
+        let text = lines[line - 1];
+        let before = line != start.line || text.chars().take(start.column).all(char::is_whitespace);
+        let after: String = text.chars().skip(end.column).collect();
+        let after = after.trim_start();
+        before && (line != end.line || after.is_empty() || after.starts_with("//"))
+    };
+    for line in start.line..=end.line {
+        scoped[line - 1] = scoped[line - 1] || alone(line);
+    }
 }
 
 /// Classify every `needle` hit in `src`, skipping COMMENT lines.
@@ -208,6 +380,10 @@ pub(super) fn cfg_test_scoped_lines(src: &str) -> Vec<bool> {
 /// fail-CLOSED (a `//` preceded by a `"` on the same line is left in the code half, so a URL in
 /// a string literal cannot hide a real writer behind it).
 fn classify(src: &str, needle: &str, file: &str) -> Vec<Hit> {
+    // Most walked files hold no hit, and those need no scoping.
+    if !src.contains(needle) {
+        return Vec::new();
+    }
     let scoped = cfg_test_scoped_lines(src);
     src.lines()
         .enumerate()
@@ -317,6 +493,11 @@ fn census(needle: &str) -> Vec<Hit> {
 /// `derived_views.rs`'s private library pile projection, names the variant only to
 /// return no pile view: it reads no field, mints no offer, and certifies nothing.
 ///
+/// THE TEST HALF'S LATEST ADJUDICATION is `ActionResult::measured_cascade_for_tests` in
+/// `types/game_state.rs`, under `#[cfg(any(test, feature = "test-support"))]`: a `matches!` read
+/// that hands a test the cascade the production mint measured for the offer that same result
+/// installed. It mints no offer, certifies nothing, and does not exist in a production build.
+///
 /// R8 CONJUNCT 2, same test — pin VALUE-legality has exactly ONE production
 /// consumer (`analysis::decision_template::declaration_conforms`), that consumer
 /// also runs `predictability_gate`'s COVERAGE half, and every production site
@@ -348,7 +529,7 @@ fn the_loop_shortcut_offer_writer_surface_is_pinned_and_every_declare_site_valid
 
     assert_eq!(
         (production.len(), in_test.len()),
-        (36, 27),
+        (36, 28),
         "CR 732.2a OFFER-WRITER SURFACE CHANGED (not re-measured — this number is an \
          INVARIANCE pin over the whole 5d U-series).\n\
          The two CERTIFICATION-PATH writers are `reconcile_loop_shortcut` (the recorded road's \
@@ -371,7 +552,7 @@ fn the_loop_shortcut_offer_writer_surface_is_pinned_and_every_declare_site_valid
          certify without declaring or driving — §10 ruling condition (2), i.e. \
          answer-legality-at-certification becomes OWED WORK and the U-series stops. A new READ \
          site is the benign case; adjudicate, do not relax the assert.\n\
-         THE TEST HALF HAS BEEN ADJUDICATED TEN TIMES.\n\
+         THE TEST HALF HAS BEEN ADJUDICATED ELEVEN TIMES.\n\
          measured per-file production multiset: {multiset:?}\n\
          production: {production:?}\n\
          test: {in_test:?}"
@@ -580,4 +761,242 @@ fn the_cfg_scope_classifier_sees_four_foreign_forms_the_construction_anchor_miss
              rather than a constant. hits: {old_hits:?}"
         );
     }
+}
+
+/// THE CFG CLASSIFIER SCOPES ONLY POSITIVELY TEST-ONLY PREDICATES.
+///
+/// Two live guards bound the rule from either side. `ActionResult::measured_cascade_for_tests`
+/// sits under `#[cfg(any(test, feature = "test-support"))]` and must score test; `play_trace.rs`'s
+/// production `metered` sits under `#[cfg(not(feature = "test-support"))]` and must score
+/// production, so an authority call planted beneath it still reaches the production filter that
+/// the `validate_pins(` conjunct above reads. A substring classifier scores both as test.
+#[test]
+fn the_cfg_scope_classifier_scopes_only_positively_test_only_predicates() {
+    for (attr, test_only) in [
+        ("#[cfg(test)]", true),
+        ("#[cfg(feature = \"test-support\")]", true),
+        ("#[cfg(feature = r\"test-support\")]", true),
+        ("#[cfg(any(test, feature = \"test-support\"))]", true),
+        (
+            "#[cfg(any(test, /* comment */ feature = \"test-support\"))]",
+            true,
+        ),
+        ("#[cfg(all(test, feature = \"test-support\"))]", true),
+        ("#[cfg(all(debug_assertions, test))]", true),
+        ("    #[cfg(any(test, feature = \"test-support\",))]", true),
+        ("#[cfg(test)] // trailing comment", true),
+        ("#[allow(dead_code)] #[cfg(test)]", true),
+        ("#[cfg(not(feature = \"test-support\"))]", false),
+        ("#[cfg(not(test))]", false),
+        ("#[cfg(not(any(test, feature = \"test-support\")))]", false),
+        ("#[cfg(all(debug_assertions, not(test)))]", false),
+        ("#[cfg(all(not(test) /*, test, */))]", false),
+        (
+            "#[cfg(all(not(test) /*, feature = \"test-support\", */))]",
+            false,
+        ),
+        (
+            "#[cfg(all(not(test) /* outer /*, test, */ inner */))]",
+            false,
+        ),
+        (
+            "#[cfg(all(not(test), feature = \"a\\\", test, \\\"b\"))]",
+            false,
+        ),
+        (
+            "#[cfg(all(not(test), feature = r#\"a\", test, \"b\"#))]",
+            false,
+        ),
+        ("#[cfg(not(test))] // #[cfg(test)]", false),
+        ("// #[cfg(test)]", false),
+        ("/// #[cfg(test)]", false),
+        ("#[cfg(any(test, feature = \"combo-verify\"))]", false),
+        ("#[cfg(feature = \"test-support-extra\")]", false),
+        ("#[cfg(feature = \"latest\")]", false),
+        ("#[cfg(debug_assertions)]", false),
+        ("#[cfg(any())]", false),
+        ("#[cfg(all(test, not(a, b)))]", false),
+        ("#[cfg(all[test])]", false),
+        ("#[cfg[test]]", false),
+        ("#[cfg(test)] fn same_line() {}", false),
+        ("#[cfg(test)]\n#[allow(dead_code)]", true),
+        ("#[cfg_attr(test, derive(Debug))]", false),
+    ] {
+        let src = format!("{attr}\nfn probe() {{\n    needle();\n}}\n");
+        assert_eq!(
+            in_test(&src, "needle()"),
+            vec![test_only],
+            "`{attr}` must score {}",
+            if test_only { "test" } else { "production" }
+        );
+    }
+
+    let bare = anchor();
+    let src = format!(
+        "#[cfg(any(test, feature = \"test-support\"))]\n\
+         pub fn measured_cascade_for_tests(&self) -> bool {{\n\
+         \x20   matches!(self.waiting_for, {bare} .. }})\n\
+         }}\n\
+         \n\
+         #[cfg(not(feature = \"test-support\"))]\n\
+         fn metered<R>(hook: impl FnOnce() -> R) -> R {{\n\
+         \x20   let _ = {bare} .. }};\n\
+         \x20   let _ = validate_pins(schema, template, 1, state);\n\
+         \x20   hook()\n\
+         }}\n\
+         \n\
+         #[cfg(all(not(test) /*, test, */))]\n\
+         fn commented_production_guard() {{\n\
+         \x20   let _ = {bare} .. }};\n\
+         \x20   let _ = validate_pins(schema, template, 1, state);\n\
+         }}\n"
+    );
+    let offer_hits: Vec<bool> = classify(&src, &bare, "synthetic.rs")
+        .iter()
+        .map(|h| h.in_test)
+        .collect();
+    assert_eq!(
+        offer_hits,
+        vec![true, false, false],
+        "the getter's guard scopes its read as test; the negated and commented production guards \
+         leave their sites in production"
+    );
+    let pins_hits: Vec<bool> = classify(&src, "validate_pins(", "synthetic.rs")
+        .iter()
+        .map(|h| h.in_test)
+        .collect();
+    assert_eq!(
+        pins_hits,
+        vec![false, false],
+        "authority calls under `not(feature = \"test-support\")` and under a commented \
+         `all(not(test) /*, test, */)` guard are production and must reach the census's \
+         production filter"
+    );
+}
+
+/// Whether each `needle` hit in `src` scores test, in line order.
+fn in_test(src: &str, needle: &str) -> Vec<bool> {
+    classify(src, needle, "synthetic.rs")
+        .iter()
+        .map(|hit| hit.in_test)
+        .collect()
+}
+
+/// A TEST-ONLY `cfg` SCOPES EXACTLY THE NODE IT IS WRITTEN ON, whatever that node's kind,
+/// visibility, layout or comments.
+///
+/// Each row is one attributed node carrying `probe()` inside it wherever its grammar allows one.
+/// The production node after it always calls `validate_pins(`, which the census's production
+/// filter must see: a scope that overruns the node hides that call, and one that stops short
+/// scores the node's own `probe()` as production.
+#[test]
+fn a_test_only_cfg_scopes_its_own_node_and_nothing_after_it() {
+    // (node, how many `probe()` lines it carries)
+    let items = [
+        // Imports: every visibility, grouped, with the brace on the header line.
+        ("use some_module::{\n    A,\n    B,\n};", 0),
+        ("pub use some_module::{\n    A,\n};", 0),
+        ("pub(crate) use some_module::{\n    A,\n};", 0),
+        ("pub(super) use some_module::{\n    A,\n};", 0),
+        ("pub(self) use some_module::{\n    A,\n};", 0),
+        ("pub(in crate::game) use some_module::{\n    A,\n};", 0),
+        ("use some_module::A;", 0),
+        // Modules: declared, and defined with a trailing header comment.
+        ("mod tests;", 0),
+        ("pub(self) mod tests; // out of line", 0),
+        ("mod tests {\n    fn t() {\n        probe();\n    }\n}", 1),
+        ("mod tests { // fixtures\n    fn t() {\n        probe();\n    }\n}", 1),
+        ("pub(in crate::game) mod tests { /* fixtures */\n    fn t() {\n        probe();\n    }\n}", 1),
+        // Functions: a multi-line signature, a brace in a string and in a comment, a qualifier.
+        ("fn helper(\n    state: &State,\n) -> T {\n    probe();\n}", 1),
+        ("fn helper() {\n    let brace = \"}\";\n    // }\n    probe();\n}", 1),
+        ("pub(crate) const fn helper() {\n    probe();\n}", 1),
+        ("pub unsafe extern \"C\" fn helper() {\n    probe();\n}", 1),
+        // Items whose initializer or body holds a brace.
+        ("const TABLE: Table = Table {\n    at: probe(),\n};", 1),
+        ("static TABLE: Table = {\n    probe()\n};", 1),
+        ("struct Unit;", 0),
+        ("struct Fixture<A, B> {\n    a: A,\n}", 0),
+        ("impl<A, B> Fixture<A, B> {\n    fn t() {\n        probe();\n    }\n}", 1),
+        ("macro_rules! fixture {\n    () => { probe() };\n}", 1),
+    ];
+    for attr in [
+        "#[cfg(test)]",
+        "#[cfg(test)] // Test support",
+        "#[cfg(any(test, feature = \"test-support\"))]\n#[allow(dead_code)]\n/// Documented.",
+    ] {
+        for (node, probes) in items {
+            let src =
+                format!("{attr}\n{node}\n\nfn production() {{\n    validate_pins(schema);\n}}\n");
+            assert_eq!(
+                in_test(&src, "probe()"),
+                vec![true; probes],
+                "inside:\n{src}"
+            );
+            assert_eq!(
+                in_test(&src, "validate_pins("),
+                vec![false],
+                "after:\n{src}"
+            );
+        }
+    }
+
+    // Nodes inside a body: statements, fields, variants and arms end at their own separator.
+    for (node, probes) in [
+        (
+            "let set = if a {\n    probe()\n} else {\n    probe()\n};",
+            2,
+        ),
+        ("{\n    probe();\n}", 1),
+        ("result.record(probe());", 1),
+        ("if a {\n    probe();\n} else {\n    probe();\n}", 2),
+        ("cascade: Some(probe()),", 1),
+        ("Offer { seat } => {\n    probe();\n}", 1),
+    ] {
+        let src = format!("fn f() {{\n#[cfg(test)]\n{node}\nvalidate_pins(schema);\n}}\n");
+        assert_eq!(
+            in_test(&src, "probe()"),
+            vec![true; probes],
+            "inside:\n{src}"
+        );
+        assert_eq!(
+            in_test(&src, "validate_pins("),
+            vec![false],
+            "after:\n{src}"
+        );
+    }
+
+    // The last node of a group ends with the group.
+    let src =
+        "enum E {\n    A,\n    #[cfg(test)]\n    Probe\n}\nfn p() { validate_pins(schema); }\n";
+    assert_eq!(in_test(src, "Probe"), vec![true]);
+    assert_eq!(in_test(src, "validate_pins("), vec![false]);
+
+    // A line the test node shares with production code stays in production.
+    let src = "#[cfg(test)]\nmod tests {\n} fn p() { validate_pins(schema); }\n";
+    assert_eq!(in_test(src, "validate_pins("), vec![false]);
+
+    // An attribute only quoted in a comment is none, so neither line it precedes is scoped.
+    let src = "// #[cfg(test)]\nmod tests {\n    fn t() { probe() }\n}\nfn p() { validate_pins(schema); }\n";
+    assert_eq!(in_test(src, "probe()"), vec![false]);
+    assert_eq!(in_test(src, "validate_pins("), vec![false]);
+}
+
+/// The offer anchor keeps the same boundary: a match inside a test module with a commented header
+/// scores test, and one in the next unguarded item scores production.
+#[test]
+fn an_offer_read_in_a_commented_test_module_scores_test_and_the_next_item_production() {
+    let bare = anchor();
+    let src = format!(
+        "#[cfg(test)]\n\
+         mod tests {{ // fixtures\n\
+         \x20   fn t(w: &WaitingFor) -> bool {{\n\
+         \x20       matches!(w, {bare} .. }})\n\
+         \x20   }}\n\
+         }}\n\
+         fn production(w: &WaitingFor) -> bool {{\n\
+         \x20   matches!(w, {bare} .. }})\n\
+         }}\n"
+    );
+    assert_eq!(in_test(&src, &bare), vec![true, false]);
 }

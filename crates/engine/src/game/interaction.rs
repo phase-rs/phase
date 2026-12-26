@@ -3456,8 +3456,10 @@ fn shortcut_preview_entries(
         let mill_key = (InteractionShortcutPreviewFamily::Mill, Some(seat.0));
         *totals.entry(mill_key).or_insert(0) -= milled;
         let drawn = (loss - mill.per_repetition.saturating_mul(i64::from(count))).max(0);
-        let cards_key = (InteractionShortcutPreviewFamily::Cards, Some(seat.0));
-        *totals.entry(cards_key).or_insert(0) += drawn;
+        for (drawer, cards) in periodic.drawn_by_seat(seat, drawn) {
+            let cards_key = (InteractionShortcutPreviewFamily::Cards, Some(drawer.0));
+            *totals.entry(cards_key).or_insert(0) += cards;
+        }
     }
     // CR 119.3: the announced slot charges a LIFE magnitude, so the re-attribution moves the
     // `Life` family and nothing else. `DamageDealt`, `LibraryDelta` and `Poison` are seat-keyed
