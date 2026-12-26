@@ -59560,6 +59560,7 @@ fn reveal_library_possessor_survives_the_owner_anchor() {
 /// CR 115.1 + CR 608.2d: "target {opponent|player} chooses a ‹permanent› they
 /// control and returns it" announces only the player, who picks the object at
 /// resolution.
+/// No printed card has this exact text; the nearest is Teferi, Temporal Pilgrim's −12.
 #[test]
 fn targeted_player_chooses_own_permanent_to_return() {
     for (player_noun, player) in [
@@ -59619,6 +59620,7 @@ fn targeted_player_chooses_own_permanent_to_return() {
 
 /// CR 701.24c + CR 400.3: "each … they control" after an announced player is
 /// that player's population, moved to its owners' libraries.
+/// No printed card has this exact text; the nearest is Teferi, Temporal Pilgrim's −12.
 #[test]
 fn announced_player_shuffles_their_population_into_owners_libraries() {
     let def = parse_effect_chain(
