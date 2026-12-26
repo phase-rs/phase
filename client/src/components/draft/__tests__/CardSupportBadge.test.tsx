@@ -164,10 +164,14 @@ function makePoolGroups(cards: readonly DraftCardInstance[]): DraftPoolGroups {
 
 let focusVisible = false;
 
+// The tooltip adds its focus and tap listeners in effects, which can run after
+// the badge is already in the page. It sets this attribute in the last of them.
+async function waitForTooltipListeners(badge: HTMLElement) {
+  await waitFor(() => expect(badge).toHaveAttribute(OWNS_TAP_ATTRIBUTE));
+}
+
 async function touchTap(element: HTMLElement) {
-  // The tooltip sets this in the effect that adds its tap listener, which can
-  // run after the badge is already in the page.
-  await waitFor(() => expect(element).toHaveAttribute(OWNS_TAP_ATTRIBUTE));
+  await waitForTooltipListeners(element);
   fireEvent.pointerEnter(element, { pointerType: "touch" });
   fireEvent.pointerDown(element, { pointerType: "touch" });
   fireEvent.pointerUp(element, { pointerType: "touch" });
@@ -298,6 +302,7 @@ describe("draft card support surfaces (real lookup -> compatibility path)", () =
     const badge = await screen.findByRole("button", {
       name: /Instead of drafting a card from a booster pack/,
     });
+    await waitForTooltipListeners(badge);
     const zoom = () => document.querySelector("[data-card-preview]");
 
     usePreferencesStore.setState({ draftCardPreviewMode: "follow" });
@@ -359,6 +364,7 @@ describe("draft card support surfaces (real lookup -> compatibility path)", () =
     expect(container.querySelectorAll("[data-card-support]")).toHaveLength(1);
 
     // Keyboard user focuses the badge -> tooltip opens with gap details.
+    await waitForTooltipListeners(badge);
     focusVisible = true;
     fireEvent.focusIn(badge);
     expect(screen.getByRole("tooltip")).toBeVisible();
