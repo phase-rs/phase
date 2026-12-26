@@ -295,6 +295,12 @@ jobs:
         with:
           target: wasm32-unknown-unknown
           cache-shared-key: rust-debug
+          # Tests build at opt-level 0, where every small accessor is a real call.
+          # Inlining in rustc's own IR cut the loop tests' run time by 22-24%. Building
+          # two of the engine's integration test binaries took about 30 s longer with it,
+          # and about 25 minutes longer at opt-level 1. This replaces the action's
+          # default, so `-D warnings` is repeated.
+          rustflags: "-D warnings -Zinline-mir=yes"
 
       - uses: mozilla-actions/sccache-action@9e7fa8a12102821edf02ca5dbea1acd0f89a2696 # v0.0.10
 
@@ -485,12 +491,15 @@ jobs:
       - name: Run tests
         # The archive retains build options. Each shard only extracts it and
         # executes its partition; it does not invoke Cargo or compile Rust.
+        # `hash` places each test by its name. `count` deals them out in list order;
+        # from one run's recorded test times, that is an estimated 18 minutes of tests
+        # on one shard and 33 on another.
         # PROPTEST_CASES split: PRs run a smaller case count for fast feedback;
         # pushes to main run the default (256) so any property regression is
         # caught before it lands on the branch that feeds staging/preview.
         env:
           PROPTEST_CASES: ${{ github.event_name == 'pull_request' && '32' || '256' }}
-        run: cargo-nextest nextest run --profile ci --partition count:${{ matrix.shard }}/5 --archive-file nextest-archive.tar.zst --extract-to target --status-level fail --final-status-level fail
+        run: cargo-nextest nextest run --profile ci --partition hash:${{ matrix.shard }}/5 --archive-file nextest-archive.tar.zst --extract-to target --status-level fail --final-status-level fail
 
   card-data-gate:
     name: Card data (generate, validate, coverage)

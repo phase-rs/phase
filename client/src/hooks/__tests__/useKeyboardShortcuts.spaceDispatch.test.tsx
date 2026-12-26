@@ -1,4 +1,4 @@
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameAction, GameState, WaitingFor } from "../../adapter/types";
@@ -344,5 +344,60 @@ describe("Space priority dispatch authorization", () => {
       expect(dispatchActionMock).not.toHaveBeenCalled();
       expect(event.defaultPrevented).toBe(false);
     }
+  });
+});
+
+describe("keys while a dialog's answer is in flight", () => {
+  beforeEach(() => {
+    resetStores();
+    dispatchActionMock.mockClear();
+  });
+  afterEach(() => {
+    cleanup();
+    act(() => useUiStore.setState({ answeredPrompt: null }));
+  });
+
+  // A priority window stands in for the answered prompt: each key then has
+  // something to do, so silence means the hold and not an idle shortcut.
+  it.each([" ", "Enter", "Escape"])("does nothing on %j, then or on its repeat", (key) => {
+    const prompt = buildPriorityWaitingFor();
+    seedGame("ai", prompt);
+    render(<KeyboardHarness />);
+    act(() => useUiStore.setState({ answeredPrompt: prompt }));
+    const selected = vi.spyOn(useUiStore.getState(), "clearSelectedCards");
+
+    fireEvent.keyDown(document.body, { key, code: key });
+    act(() => useUiStore.setState({ answeredPrompt: null }));
+    fireEvent.keyDown(document.body, { key, code: key, repeat: true });
+
+    expect(dispatchActionMock).not.toHaveBeenCalled();
+    expect(selected).not.toHaveBeenCalled();
+    selected.mockRestore();
+  });
+
+  // Enter presses a button on keydown, Space on keyup.
+  it.each([["Enter", "Enter"], [" ", "Space"]])("leaves a focused button elsewhere its own %j", (key, code) => {
+    const prompt = buildPriorityWaitingFor();
+    seedGame("ai", prompt);
+    const { getByRole } = render(<><KeyboardHarness /><button type="button">Menu</button></>);
+    act(() => useUiStore.setState({ answeredPrompt: prompt }));
+
+    expect(fireEvent.keyDown(getByRole("button"), { key, code })).toBe(true);
+    expect(fireEvent.keyUp(getByRole("button"), { key, code })).toBe(true);
+    expect(dispatchActionMock).not.toHaveBeenCalled();
+  });
+
+  it("passes on a fresh Space once the board is in", () => {
+    const prompt = buildPriorityWaitingFor();
+    seedGame("ai", prompt);
+    render(<KeyboardHarness />);
+    act(() => useUiStore.setState({ answeredPrompt: prompt }));
+    fireEvent.keyDown(document.body, { key: " ", code: "Space" });
+    fireEvent.keyUp(document.body, { key: " ", code: "Space" });
+
+    act(() => useUiStore.setState({ answeredPrompt: null }));
+    fireEvent.keyDown(document.body, { key: " ", code: "Space" });
+
+    expect(dispatchActionMock).toHaveBeenCalledTimes(1);
   });
 });
