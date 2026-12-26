@@ -107,7 +107,7 @@ describe("activation copy", () => {
     [98, 99],
     [99, 100],
     [100, 99],
-  ])("applies pressure across stack depths %i → %i", (preDepth, postDepth) => {
+  ])("snapshot policy: applies pressure across stack depths %i → %i", (preDepth, postDepth) => {
     const lower = Array.from({ length: 100 }, (_, i) => entry(1000 + i));
     const pre = state([dragon()], lower.slice(0, preDepth));
     const post = state([dragon()], [...lower.slice(0, postDepth - 1), entry()]);

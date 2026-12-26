@@ -113,12 +113,12 @@ export function growVerdict(
   objectId: ObjectId,
   shownImageUrl: string | null | undefined,
 ): GrowVerdict {
+  if (getEffectiveOffline()) return "today";
   if (usePreferencesStore.getState().battlefieldCardDisplay !== "art_crop") return "today";
   if (skipsDrawMotion()) return "today";
   const oracleId = growCandidateOracleId(useGameStore.getState().gameState?.objects[objectId]);
   if (!oracleId) return "today";
   const printings = residentOraclePrintings(oracleId);
-  if (!printings && getEffectiveOffline()) return "today";
   // Undefined means an image is still possible; null means there is none.
   if (shownImageUrl === undefined) {
     return !printings || printings.some(isPlainModernFramePrinting) ? "unknown" : "today";

@@ -511,9 +511,11 @@ describe("growVerdict", () => {
     expect(growVerdict(X, faceUrl(MODERN_ELVES))).toBe("today");
   });
 
-  it("allows Grow in Work Offline when the matching printing is resident", () => {
+  it("skips the Grow takeoff wait in Work Offline even with a matching resident printing", () => {
     useConnectivityStore.setState({ forcedOffline: true });
-    expect(place(card())).toBe("grow");
+    expect(place(card())).toBe("today");
+    expect(growVerdict(X, undefined)).toBe("today");
+    expect(canPrepareGrow(X, "resolve-permanent")).toBe(false);
   });
 
   it("returns today for a face-down card even when its printings are not resident", () => {

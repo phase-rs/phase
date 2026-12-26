@@ -638,7 +638,11 @@ class CardFlightEffect implements CardFlight {
         const loadingSleeves = this.startBack?.image.loading || this.endBack?.image.loading;
         const canLeave = nowMs >= this.flightStartMs
           && (!loadingSleeves || nowMs >= this.flightStartMs + SLEEVE_READY_MAX_MS);
-        if (board) {
+        if (canLeave) {
+          const ready = !board || this.growReadyToLeave(nowMs, this.flightStartMs);
+          if (ready) this.leaveRest();
+          if (!board) return this.fly(nowMs, this.flightStartMs);
+          // A board flight still tracks its destination while held for Grow.
           const origin = this.host.canvasOrigin();
           const aim = this.params.aim(origin);
           if (aim.kind === "hold") {
@@ -650,13 +654,7 @@ class CardFlightEffect implements CardFlight {
             this.phase = { kind: "fading", startMs: nowMs, durationMs: 0, frame };
             return true;
           }
-          if (canLeave && this.growReadyToLeave(nowMs, this.flightStartMs)) {
-            this.leaveRest();
-            return this.flyBoard(nowMs, board.mode, origin, aim);
-          }
-        } else if (canLeave) {
-          this.leaveRest();
-          return this.fly(nowMs, this.flightStartMs);
+          if (ready) return this.flyBoard(nowMs, board.mode, origin, aim);
         }
         // Staggered flights and flights waiting for art rest on their source.
         if (this.rest && this.restPose && drain) {

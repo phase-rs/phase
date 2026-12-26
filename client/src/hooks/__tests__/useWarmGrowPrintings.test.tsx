@@ -206,8 +206,8 @@ describe("useWarmGrowPrintings", () => {
 
   it("warms nothing when the battlefield shows full cards", () => {
     usePreferencesStore.setState({ battlefieldCardDisplay: "full_card" });
-    const hand = buildGameObject({ id: 1, zone: "Hand" });
-    const stack = buildGameObject({ id: 2, zone: "Stack" });
+    const hand = buildGameObject({ id: 1, zone: "Hand", display_visible_to_viewer: true });
+    const stack = buildGameObject({ id: 2, zone: "Stack", display_visible_to_viewer: true });
     useGameStore.setState({
       gameState: buildGameState({ objects: buildObjectMap(hand, stack) }),
     });

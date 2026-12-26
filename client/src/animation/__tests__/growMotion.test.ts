@@ -63,8 +63,8 @@ describe("growFrame", () => {
       expect(frame.card.opacity).toBe(t < NAME_SWAP ? 1 : 0);
       const title = frame.title;
       if (!title) throw new Error("the tile has a name");
-      const shown = [title.opacity, frame.tileNameOpacity].filter((opacity) => opacity === 1);
-      expect(shown).toHaveLength(1);
+      expect(title.opacity).toBe(t < NAME_SWAP ? 1 : 0);
+      expect(frame.tileNameOpacity).toBe(t < NAME_SWAP ? 0 : 1);
     }
   });
 

@@ -2151,7 +2151,7 @@ describe("resolving permanent arrival cue", () => {
     { count: 1, stepMs: 0, activation: "hidden" },
     { count: 1, stepMs: 0, otherArrival: "Graveyard" },
     { count: 1, stepMs: 0, otherArrival: "Token" },
-  ])("sets grow eligibility for $count board arrivals in a $stepMs ms step (activation: $activation, other arrival: $otherArrival)", ({ count, stepMs, activation, otherArrival }) => {
+  ])("snapshot policy: sets grow eligibility for $count board arrivals in a $stepMs ms step (activation: $activation, other arrival: $otherArrival)", ({ count, stepMs, activation, otherArrival }) => {
     useGameStore.setState({ lastCommittedSeq: 0 });
     const ids = Array.from({ length: count }, (_, index) => X + index);
     const pre = gameState(...ids.map((id) => llanowar(id, "Hand", 1)));

@@ -102,6 +102,7 @@ interface FlyOptions {
   origin?: DOMRect;
   onContextLost?: () => void;
   aim?: () => Aim;
+  startBack?: CardFlightParams["startBack"];
 }
 
 function flyGrow(options: FlyOptions = {}) {
@@ -128,6 +129,7 @@ function flyGrow(options: FlyOptions = {}) {
     from: restingState(FROM, options.flip ?? "none"),
     front,
     back: effectHost.backTexture,
+    startBack: options.startBack,
     flip: options.flip ?? "none",
     pace: 1,
     delayMs: 0,
@@ -364,6 +366,29 @@ it("paints in viewport coordinates and hides the GL card while paint claims the 
   expect(harness.host.scene.getObjectByName("card-flight")?.visible).toBe(true);
 });
 
+it.each(["staggered", "sleeve-delayed"] as const)(
+  "lands a %s WebGL flight whose tile is offscreen before takeoff",
+  (delay) => {
+    const timing: BoardFlightTiming = { leaveAtMs: delay === "staggered" ? 16 : 0 };
+    const sleeve = { loading: delay === "sleeve-delayed", texture: null };
+    let destination: Aim = { kind: "hold" };
+    const harness = flyGrow({
+      aim: () => destination,
+      board: { ...boardFor("resolve-permanent"), timing },
+      startBack: { seat: 0, image: sleeve },
+    });
+
+    expect(harness.frame(0)).toBe(true);
+    expect(timing.startedAtMs).toBeUndefined();
+    sleeve.loading = false;
+    destination = { kind: "provisional", el: null, pose: TO };
+    expect(harness.frame(16)).toBe(true);
+    expect(timing.startedAtMs).toBe(16);
+    harness.frame(16 + PRESS_DONE_MS);
+    expect(harness.releases).toEqual(["land"]);
+  },
+);
+
 it("ends a WebGL flight immediately when its landing disappears during the grow wait", () => {
   const fake = setupGrow("wait");
   const board = boardFor("resolve-permanent");
@@ -376,7 +401,7 @@ it("ends a WebGL flight immediately when its landing disappears during the grow 
   destination = { kind: "hold" };
   expect(harness.frame(GROW_READY_MAX_MS - 1)).toBe(false);
   expect(aim).toHaveBeenCalledTimes(2);
-  expect(fake.poll).toHaveBeenCalledTimes(1);
+  expect(fake.paint).not.toHaveBeenCalled();
   harness.flight.dispose(false);
   expect(board.complete).toHaveBeenCalledTimes(1);
 });

@@ -150,11 +150,13 @@ function buildPicture(
 ): Picture & { decoded: Promise<unknown> } {
   const style = getComputedStyle(el);
   // Layout dimensions ignore seat zoom and transforms, unlike the flight aim.
-  const layoutWidth = el.offsetWidth;
-  const layoutHeight = el.offsetHeight;
-  const W = parseFloat(style.width) || layoutWidth;
-  const H = parseFloat(style.height) || layoutHeight;
-  const resized = () => el.offsetWidth !== layoutWidth || el.offsetHeight !== layoutHeight;
+  const { width, height } = style;
+  const W = parseFloat(width) || el.offsetWidth;
+  const H = parseFloat(height) || el.offsetHeight;
+  const resized = () => {
+    const live = getComputedStyle(el);
+    return live.width !== width || live.height !== height;
+  };
   // The requested addresses, not `currentSrc`: while a replacement picture
   // loads, `currentSrc` still names the picture it replaces.
   const url = face.src;
@@ -519,6 +521,11 @@ export function createGrowTile(
         if (change === "resized" || retried) return refuse();
         retried = true;
       }
+      const verdict = growVerdict(id, url);
+      if (verdict === "today") {
+        remove();
+        return refuse();
+      }
       if (picture) {
         if (decodeState === "failed") {
           remove();
@@ -526,8 +533,6 @@ export function createGrowTile(
         }
         return decodeState === "ready" ? "grow" : "wait";
       }
-      const verdict = growVerdict(id, url);
-      if (verdict === "today" || getEffectiveOffline()) return refuse();
       if (verdict === "unknown") {
         // The list could not be read: nothing more will arrive.
         if (warmSettled) return refuse();

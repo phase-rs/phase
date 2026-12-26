@@ -590,13 +590,6 @@ describe("createGrowTile", () => {
     const root = overlay();
     if (!root) throw new Error("expected the grow overlay");
     const seen: string[] = [];
-    Object.defineProperty(tile, "offsetWidth", {
-      configurable: true,
-      get() {
-        seen.push(root.style.display);
-        return TILE_W;
-      },
-    });
     const computed = window.getComputedStyle.bind(window);
     vi.stubGlobal("getComputedStyle", (element: Element, pseudo?: string | null) => {
       if (element === tile) seen.push(root.style.display);
@@ -769,13 +762,26 @@ describe("createGrowTile", () => {
         art.src = OTHER_ART_CROP_URL;
       } else {
         tile.style.width = `${TILE_W * 2}px`;
-        Object.defineProperty(tile, "offsetWidth", { configurable: true, value: TILE_W * 2 });
       }
       expect(grow.paint(growPose({
         t: 0.6, progress: 0.6 ** 1.6, toWidth: change === "another aspect" ? TILE_W * 2 : TILE_W,
       }))).toBe("stale");
       expect(overlay()).toBeNull();
       expect(grow.poll()).toBe("today");
+    },
+  );
+
+  it.each([["width", TILE_W], ["height", TILE_H]] as const)(
+    "ignores seat scaling but goes stale on a sub-pixel tile %s change",
+    async (axis, size) => {
+      const { grow, tile } = await readyGrowTile();
+      expect(grow.startTravel()).toBe(true);
+      tile.parentElement!.style.transform = "scale(0.8)";
+      const pose = growPose({ toWidth: TILE_W * 0.8, toHeight: TILE_H * 0.8 });
+      expect(grow.paint(pose)).toBe("drawn");
+      tile.style[axis] = `${size + 0.25}px`;
+      expect(grow.paint(pose)).toBe("stale");
+      expect(overlay()).toBeNull();
     },
   );
 
@@ -798,18 +804,22 @@ describe("createGrowTile", () => {
     expect(overlay()).toBeNull();
   });
 
-  it("does not start a new grow copy offline even with known printing and loaded art", () => {
-    placeCard();
-    makeTile();
-    const grow = createGrowTile(X, makeFace())!;
-    useConnectivityStore.setState({ forcedOffline: true });
-    try {
-      expect(grow.poll()).toBe("today");
-      expect(overlay()).toBeNull();
-    } finally {
-      useConnectivityStore.setState({ forcedOffline: false });
-    }
-  });
+  it.each(["before preparation", "during decode"])(
+    "abandons the grow copy in Work Offline %s even with known printing and loaded art",
+    (when) => {
+      placeCard();
+      makeTile();
+      const grow = createGrowTile(X, makeFace())!;
+      if (when === "during decode") expect(grow.poll()).toBe("wait");
+      useConnectivityStore.setState({ forcedOffline: true });
+      try {
+        expect(grow.poll()).toBe("today");
+        expect(overlay()).toBeNull();
+      } finally {
+        useConnectivityStore.setState({ forcedOffline: false });
+      }
+    },
+  );
 
   it("goes stale when the tile's requested art src changes while its currentSrc still shows the old picture", async () => {
     const { grow, art } = await readyGrowTile();
