@@ -1013,6 +1013,7 @@ fn history() {
                     instance: None,
                     payment_start: None,
                     origin: Origin::Other,
+                    completed_action: None,
                 })
         });
         edit(|p| p.deferred_hand_discard_cost = Some(DeferredHandDiscardCost::Random { count: 1 }));
