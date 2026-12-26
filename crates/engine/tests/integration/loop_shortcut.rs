@@ -7221,8 +7221,8 @@ impl TakeHistoryVector {
                 &copy.battlefield_entries_this_turn,
             ),
             Self::CountersAdded => of(
-                &original.counter_added_this_turn,
-                &copy.counter_added_this_turn,
+                original.counter_added_this_turn.entries(),
+                copy.counter_added_this_turn.entries(),
             ),
         }
     }
