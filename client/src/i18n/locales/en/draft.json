@@ -267,9 +267,24 @@
   "workspace": {
     "locked": "Pick in progress.",
     "deckBar": "Deck {{count}}",
-    "shell": { "label": "Deck workspace", "show": "Show Deck workspace", "hide": "Hide deck workspace", "title": "Build your deck" },
-    "view": { "label": "Workspace view", "board": "Board", "compact": "Compact" },
-    "preview": { "label": "Card preview", "none": "None", "follow": "Follow", "side": "Side", "shift": "Shift" },
+    "shell": {
+      "label": "Deck workspace",
+      "show": "Show Deck workspace",
+      "hide": "Hide deck workspace",
+      "title": "Build your deck"
+    },
+    "view": {
+      "label": "Workspace view",
+      "board": "Board",
+      "compact": "Compact"
+    },
+    "preview": {
+      "label": "Card preview",
+      "none": "None",
+      "follow": "Follow",
+      "side": "Side",
+      "shift": "Shift"
+    },
     "count": {
       "deck_one": "Deck ({{count}} card)",
       "deck_few": "Deck ({{count}} cards)",
@@ -280,7 +295,9 @@
       "sideboard_many": "Pool ({{count}} cards)",
       "sideboard_other": "Pool ({{count}} cards)"
     },
-    "empty": { "sideboard": "No cards in the pool" },
+    "empty": {
+      "sideboard": "No cards in the pool"
+    },
     "sideboard": {
       "expand_one": "Show pool ({{count}} card)",
       "expand_few": "Show pool ({{count}} cards)",
@@ -308,15 +325,53 @@
         "sideboard_other": "Pool ({{count}})"
       }
     },
-    "compact": { "sideboardRegion": "Compact pool" },
-    "toolbar": { "label": "Board layout" },
-    "layout": { "label": "Layout", "columns": "Columns", "maxPerRow": "Max columns per row", "decreaseMaxPerRow": "Decrease max columns per row", "increaseMaxPerRow": "Increase max columns per row", "sort": "Sort" },
-    "builderLayout": { "label": "Layout", "rail": "Deck rail", "boards": "Boards", "columns": "Columns", "stacks": "Stacks", "list": "List", "inspector": "Inspector", "settings": "Layout settings" },
-    "inspector": { "rail": "Card and Deck", "stats": "Stats", "empty": "Hover or focus a card to inspect it." },
-    "phoneLayout": { "tabs": "Tabs", "drawer": "Drawer" },
-    "drawer": { "label": "Deck", "view": "View deck", "done": "Done" },
-    "picks": { "label": "Your picks", "pending": "Reading your picks…", "unavailable": "Pick statistics are unavailable." },
-    "stacks": { "rail": "Deck summary", "otherLands": "Other lands" },
+    "compact": {
+      "sideboardRegion": "Compact pool"
+    },
+    "toolbar": {
+      "label": "Board layout"
+    },
+    "layout": {
+      "label": "Layout",
+      "columns": "Columns",
+      "maxPerRow": "Max columns per row",
+      "decreaseMaxPerRow": "Decrease max columns per row",
+      "increaseMaxPerRow": "Increase max columns per row",
+      "sort": "Sort"
+    },
+    "builderLayout": {
+      "label": "Layout",
+      "rail": "Deck rail",
+      "boards": "Boards",
+      "columns": "Columns",
+      "stacks": "Stacks",
+      "list": "List",
+      "inspector": "Inspector",
+      "settings": "Layout settings"
+    },
+    "inspector": {
+      "rail": "Card and Deck",
+      "stats": "Stats",
+      "empty": "Hover or focus a card to inspect it."
+    },
+    "phoneLayout": {
+      "tabs": "Tabs",
+      "drawer": "Drawer"
+    },
+    "drawer": {
+      "label": "Deck",
+      "view": "View deck",
+      "done": "Done"
+    },
+    "picks": {
+      "label": "Your picks",
+      "pending": "Reading your picks…",
+      "unavailable": "Pick statistics are unavailable."
+    },
+    "stacks": {
+      "rail": "Deck summary",
+      "otherLands": "Other lands"
+    },
     "filters": {
       "label": "Filters",
       "search": "Search card names",
@@ -334,11 +389,28 @@
       "swap": "Swap grouping and order",
       "name": "Name",
       "none": "None",
-      "label": "Group by", "group": "Group by", "cmc": "Mana value", "color": "Color", "rarity": "Rarity", "type": "Type"
+      "label": "Group by",
+      "group": "Group by",
+      "cmc": "Mana value",
+      "color": "Color",
+      "rarity": "Rarity",
+      "type": "Type"
     },
-    "rows": { "label": "Board rows", "one": "One row", "two": "Two rows" },
-    "rowHeaders": { "creatures": "Creatures", "nonCreatures": "Non-Creatures" },
-    "columns": { "label": "Board columns", "add": "Add column", "removeFinal": "Remove final column", "removeHeader": "Remove column {{column}}" },
+    "rows": {
+      "label": "Board rows",
+      "one": "One row",
+      "two": "Two rows"
+    },
+    "rowHeaders": {
+      "creatures": "Creatures",
+      "nonCreatures": "Non-Creatures"
+    },
+    "columns": {
+      "label": "Board columns",
+      "add": "Add column",
+      "removeFinal": "Remove final column",
+      "removeHeader": "Remove column {{column}}"
+    },
     "headers": {
       "compact": "Headers",
       "show": "Show headers",
@@ -354,8 +426,15 @@
       "inspect": "Inspect {{card}}",
       "moveToZone": "Move {{card}} to {{zone}}"
     },
-    "zone": { "deck": "Deck", "sideboard": "Pool" },
-    "drop": { "zone": "Drop into this zone", "column": "Drop into this column", "row": "Drop into this row" },
+    "zone": {
+      "deck": "Deck",
+      "sideboard": "Pool"
+    },
+    "drop": {
+      "zone": "Drop into this zone",
+      "column": "Drop into this column",
+      "row": "Drop into this row"
+    },
     "drag": {
       "started": "Dragging {{card}}.",
       "target": "Drop in {{zone}}, column {{column}}.",
