@@ -684,10 +684,19 @@ for (const [name, width, height, hasTouch] of [
       // A few frames of the hand as it stands before the drop.
       await frames(3);
       await pointer.up();
+      const expected = [second, third, fourth, first, last];
+      const orderDeadline = Date.now() + 15_000;
+      let current = await shownHand(page);
+      while (current.join() !== expected.join() && Date.now() < orderDeadline) {
+        await frames(1);
+        current = await shownHand(page);
+      }
+      expect(current, "the reordered hand appeared").toEqual(expected);
       // Outlasts every movement: a card that turns round late has to be on the record too.
       await frames(90);
-      expect(await shownHand(page)).toEqual([second, third, fourth, first, last]);
       await page.clock.resume();
+      await restingHand(page);
+      expect(await shownHand(page)).toEqual(expected);
 
       const extra = await detours(page);
       // Sent home to its old slot first, the card walks the length of the hand twice.

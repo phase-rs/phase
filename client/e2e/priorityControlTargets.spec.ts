@@ -139,22 +139,24 @@ for (const layout of LAYOUTS) test.describe(layout.name, () => {
           const { left, top, width, height } = button.querySelector(":scope > span")!.getBoundingClientRect();
           return { x: left, y: top, width, height };
         };
-        let previous = { mode: face("bar-mode-chip"), manual: face("bar-manual") };
+        const sample = () => ({ mode: face("bar-mode-chip"), manual: face("bar-manual") });
+        const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+        await nextFrame();
+        let previous = sample();
         for (let frame = 0; frame < 120; frame++) {
-          const { promise, resolve } = Promise.withResolvers<void>();
-          requestAnimationFrame(() => resolve());
-          await promise;
-          const next = { mode: face("bar-mode-chip"), manual: face("bar-manual") };
+          await nextFrame();
+          const next = sample();
           if (JSON.stringify(next) === JSON.stringify(previous)) return next;
           previous = next;
         }
         throw new Error("the mode and Manual faces did not hold still for two frames");
       });
+      let modeWidth!: number;
       await expect.poll(async () => {
         const { mode, manual } = await faces();
-        return Math.abs(manual.x - mode.x - mode.width - (layout.touch ? 4 : 2) * mode.width / 28);
+        modeWidth = mode.width;
+        return Math.abs(manual.x - mode.x - modeWidth - (layout.touch ? 4 : 2) * modeWidth / 28);
       }, { message: "px by which the gap between the mode face and the Manual face is off" }).toBeLessThan(1);
-      const modeBox = (await faces()).mode;
       await chip.click();
       const menu = page.getByRole("menu", { name: "Priority control" });
       await expect(menu).toBeInViewport({ ratio: 1 });
@@ -173,7 +175,7 @@ for (const layout of LAYOUTS) test.describe(layout.name, () => {
           .every((text) => text.scrollWidth <= text.clientWidth + 1))).toBe(true);
       }
       const menuBox = (await menu.boundingBox())!;
-      expect(Math.abs(menuBox.width - Math.min(304 * modeBox.width / 28, layout.viewport.width - 16))).toBeLessThan(1);
+      expect(Math.abs(menuBox.width - Math.min(304 * modeWidth / 28, layout.viewport.width - 16))).toBeLessThan(1);
       const triggerIcon = (await chip.locator("svg").boundingBox())!, menuIcon = (await rows.first().locator("svg").boundingBox())!;
       expect(Math.abs(triggerIcon.width - menuIcon.width)).toBeLessThan(1);
       await menu.getByRole("menuitemradio", { name: "Normal", exact: true }).click();

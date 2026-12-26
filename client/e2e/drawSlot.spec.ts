@@ -312,36 +312,45 @@ for (const [width, height] of [[1920, 1080], [1366, 768]] as const) {
     test(`a draw still lands in its slot when the hand is ${change} during the flight at ${width}x${height}`, async ({ page }) => {
       await page.clock.install();
       await page.setViewportSize({ width, height });
-      await load(page, 7, 0);
-      await expect(page.locator("[data-hand-card]")).toHaveCount(7);
-      const area = (await page.locator("[data-player-hand]").boundingBox())!;
-      const raise = () => page.mouse.click(area.x + 4, area.y + area.height * 0.6);
-      if (change === "lowered") {
-        await raise();
-        await expect(page.locator("[data-player-hand][data-hand-raised]")).toHaveCount(1);
-      }
-      let frame: () => Promise<void>;
-      const painted = () => page.evaluate(() => (window as unknown as { drawPath: PathPoint[] }).drawPath.length);
-      const { flight, slot } = await drawForTurn(page, "[data-hand-card]", 7, async () => {
-        // Toggle only after the flight has painted a while, with the hand still showing the old count.
-        // The wait is partly real time (the engine's replies), so it is bounded by the clock and not by a count.
-        let until = Date.now() + 15_000;
-        while (await painted() < 12 && Date.now() < until) await frame();
-        expect(await painted(), "frames the flight painted before the hand changes").toBeGreaterThanOrEqual(12);
-        if (change === "raised") await raise();
-        else await page.mouse.move(10, 10);
-        const flying = page.locator("[data-hand-draw-flight]");
-        until = Date.now() + 30_000;
-        while (await flying.count() > 0 && Date.now() < until) await frame();
-        expect(await flying.count(), "the flight still painted when the fixed steps ran out").toBe(0);
-        await page.clock.resume();
-      }, async () => {
-        await recordPath(page);
-        frame = await stepFrames(page);
-      });
-      await expect(page.locator("[data-player-hand][data-hand-raised]")).toHaveCount(change === "raised" ? 1 : 0);
+      const fly = async (toggle: boolean) => {
+        await load(page, 7, 0);
+        await expect(page.locator("[data-hand-card]")).toHaveCount(7);
+        const area = (await page.locator("[data-player-hand]").boundingBox())!;
+        const raise = () => page.mouse.click(area.x + 4, area.y + area.height * 0.6);
+        const raisedHand = page.locator("[data-player-hand][data-hand-raised]");
+        if (change === "lowered") {
+          await raise();
+          await expect(raisedHand).toHaveCount(1);
+        }
+        let frame: () => Promise<void>;
+        let inputAt = 0;
+        const readPath = () => page.evaluate(() => (window as unknown as { drawPath: PathPoint[] }).drawPath);
+        const landing = await drawForTurn(page, "[data-hand-card]", 7, async () => {
+          // The engine can take real time to reply while the browser clock is paused.
+          const launchDeadline = Date.now() + 15_000;
+          const painted = () => page.evaluate(() => (window as unknown as { drawPath: PathPoint[] }).drawPath.length);
+          while (await painted() < 12 && Date.now() < launchDeadline) await frame();
+          inputAt = await painted();
+          expect(inputAt, "frames the flight painted before the input").toBeGreaterThanOrEqual(12);
+          if (toggle) {
+            if (change === "raised") await raise();
+            else await page.mouse.move(10, 10);
+          }
+          const flying = page.locator("[data-hand-draw-flight]");
+          const landingDeadline = Date.now() + 30_000;
+          while (await flying.count() > 0 && Date.now() < landingDeadline) await frame();
+          expect(await flying.count(), "the flight still painted when the fixed steps ran out").toBe(0);
+          await page.clock.resume();
+        }, async () => {
+          await recordPath(page);
+          frame = await stepFrames(page);
+        });
+        await expect(raisedHand).toHaveCount((change === "lowered") !== toggle ? 1 : 0);
+        return { ...landing, path: await readPath(), inputAt };
+      };
+      const { path: control } = await fly(false);
+      const { flight, slot, path, inputAt } = await fly(true);
       expectSameSlot(flight.parked, slot);
-      const path = await page.evaluate(() => (window as unknown as { drawPath: PathPoint[] }).drawPath);
       const toggled = path.findIndex((point) => point.raised === (change === "raised"));
       expect(toggled, "the hand changed while the flight was in the air").toBeGreaterThan(1);
 
@@ -356,17 +365,25 @@ for (const [width, height] of [[1920, 1080], [1366, 768]] as const) {
       const kinks = steps.slice(1).map((step, i) => Math.hypot(step.x - steps[i].x, step.y - steps[i].y));
       const toward = Math.sign(path[path.length - 1].left - path[0].left);
       const back = Math.max(...steps.map((step) => -toward * step.x));
-      const before = steps.slice(0, toggled - 1);
-      const after = steps.slice(toggled - 1);
+      const before = steps.slice(0, inputAt - 1);
+      const after = steps.slice(inputAt - 1);
+      expect(after.length, "the flight kept painting after the input").toBeGreaterThan(0);
       expect(Math.max(...after.map((step) => Math.hypot(step.x, step.y))), "the hand change bends the flight without a jump")
         .toBeLessThanOrEqual(2 * Math.max(...before.map((step) => Math.hypot(step.x, step.y))) + 10);
 
-      // The painted card, not only the aim it publishes, turns toward the new pose before the commit.
-      const beforeDy = before.reduce((sum, step) => sum + step.y, 0) / before.length;
-      const paintedTurn = after.filter((_, i) => path[toggled + i].cards === 7)
-        .map((step) => (step.y - beforeDy) * (change === "raised" ? -1 : 1));
+      // Match the untoggled flight by horizontal position so its ordinary arc and deceleration cancel out.
+      const uncommitted = control.filter((point) => point.cards === 7);
+      const paintedTurn = path.slice(toggled + 6).filter((point) => point.cards === 7).flatMap((point) => {
+        const next = uncommitted.findIndex((sample) => toward * (sample.left - point.left) >= 0);
+        if (next < 1) return [];
+        const [start, end] = [uncommitted[next - 1], uncommitted[next]];
+        const part = (point.left - start.left) / (end.left - start.left);
+        const controlTop = start.top + part * (end.top - start.top);
+        return [(point.top - controlTop) * (change === "raised" ? -1 : 1)];
+      });
+      expect(paintedTurn.length, "overlapping pre-commit samples from both flights").toBeGreaterThan(0);
       const turned = Math.max(...paintedTurn);
-      expect(turned, "px by which the painted card's step has turned toward the new pose").toBeGreaterThan(3);
+      expect(turned, "px by which the painted flight diverged toward the new pose").toBeGreaterThan(3);
 
       console.log(`draw path: ${path.length} points, largest change of step ${Math.max(...kinks).toFixed(1)} px, `
         + `largest step back ${back.toFixed(1)} px, aim bent ${Math.max(...bend).toFixed(1)} px, `

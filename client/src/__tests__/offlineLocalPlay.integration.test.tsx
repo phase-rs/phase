@@ -475,16 +475,28 @@ let pwaServiceWorkerProfileActive = false;
 // ledger before they read it, so that is checked here.
 beforeAll(async () => {
   const before = ledgerSnapshot();
+  const { forcedOffline, browserOnline } = useConnectivityStore.getState();
+  const storageKey = useConnectivityStore.persist.getOptions().name;
+  const savedPreference = storageKey ? localStorage.getItem(storageKey) : null;
   vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
     test.ledger.unexpectedFetches.push(String(input));
     return Promise.reject(new Error(`unexpected remote fetch: ${String(input)}`));
   }));
-  await import("../pages/GameSetupPage");
-  await import("../pages/DeckBuilderPage");
-  await import("../pages/GamePage");
-  await import("../components/menu/PreconDeckModal");
-  expect(ledgerSnapshot()).toEqual(before);
-  vi.unstubAllGlobals();
+  try {
+    useConnectivityStore.setState({ forcedOffline: true, browserOnline: true });
+    await import("../pages/GameSetupPage");
+    await import("../pages/DeckBuilderPage");
+    await import("../pages/GamePage");
+    await import("../components/menu/PreconDeckModal");
+    expect(ledgerSnapshot()).toEqual(before);
+  } finally {
+    vi.unstubAllGlobals();
+    useConnectivityStore.setState({ forcedOffline, browserOnline });
+    if (storageKey) {
+      if (savedPreference === null) localStorage.removeItem(storageKey);
+      else localStorage.setItem(storageKey, savedPreference);
+    }
+  }
 }, 120_000);
 
 beforeEach(async () => {
