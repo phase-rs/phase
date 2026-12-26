@@ -761,7 +761,7 @@ describe("Watching a game from the lobby", () => {
 
         switch (reason) {
           case "leaving the page":
-            await user.click(screen.getByRole("button", { name: "Back", exact: true }));
+            await user.click(screen.getByRole("button", { name: "Back" }));
             expect(await screen.findByRole("heading", { name: "Main menu" })).toBeInTheDocument();
             break;
           case "starting a newer Watch":
@@ -784,7 +784,7 @@ describe("Watching a game from the lobby", () => {
             break;
         }
 
-        expect(pending.close).toHaveBeenCalledOnce();
+        await waitFor(() => expect(pending.close).toHaveBeenCalledOnce());
         await reply(pending, phase === "draft probe" ? DRAFT_VIEW : joinTargetInfo());
         expect(FakeSocket.instances.some((socket) => socket.sentTypes().includes("SpectatorJoin"))).toBe(false);
         expect(useDraftSpectatorStore.getState().session).toBeNull();
