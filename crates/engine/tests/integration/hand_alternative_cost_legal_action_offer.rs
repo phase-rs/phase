@@ -1016,13 +1016,12 @@ fn fury_without_a_red_card_is_cast_for_its_mana_cost() {
     assert_eq!(zone_of(&cast, "Black Lotus"), Zone::Graveyard);
 }
 
-/// CR 601.2g + CR 605.3a: the payment check sizes Krark-Clan Ironworks by one
-/// sacrifice and leaves out what Skirge Familiar's discards make, so it can't pay the
-/// printed cost here. By hand it is payable, so the card stays offered although its
-/// alternative cost is not payable.
+/// CR 601.2g + CR 605.3a: the printed cost is payable here, but only with mana abilities
+/// that the player activates by hand, in ways the payment check doesn't find. So the card
+/// stays offered although its alternative cost is not payable.
 #[test]
 fn a_printed_cost_payable_only_by_hand_keeps_the_card_offered() {
-    let cases: [(&str, &[&str], &[&str]); 5] = [
+    let cases: [(&str, &[&str], &[&str]); 7] = [
         (
             "Fury",
             &[],
@@ -1049,13 +1048,32 @@ fn a_printed_cost_payable_only_by_hand_keeps_the_card_offered() {
                 "Mons's Goblin Raiders",
             ],
         ),
+        // Mana of any type pays {R}{R}: three Forests, and Ironworks sacrificing itself.
+        (
+            "Fury",
+            &[],
+            &[
+                "Vizier of the Menagerie",
+                "Krark-Clan Ironworks",
+                "Forest",
+                "Forest",
+                "Forest",
+            ],
+        ),
+        // Four life pays {B}{B}.
+        (
+            "Grief",
+            &[],
+            &["K'rrik, Son of Yawgmoth", "Krark-Clan Ironworks"],
+        ),
+        // The Academy taps for {U}{U} only before the Petal is sacrificed.
         (
             "Sabin, Master Monk",
             &[],
             &[
-                "Defiler of Instinct",
-                "Skirk Prospector",
-                "Mons's Goblin Raiders",
+                "Tolarian Academy",
+                "Lotus Petal",
+                "Memnite",
                 "Mountain",
                 "Mountain",
             ],
@@ -1081,14 +1099,14 @@ fn cost_menu_lists_evoke_only_with_a_card_to_exile() {
     let petal: &[&str] = &["Omniscience", "Lotus Petal"];
     // {3}{R}{R} is payable here, which doesn't make evoke payable.
     let lotus: &[&str] = &["Omniscience", "Black Lotus", "Mountain", "Mountain"];
-    let tomb: &[&str] = &["Omniscience", "Ancient Tomb"];
+    let ironworks: &[&str] = &["Omniscience", "Krark-Clan Ironworks"];
     let tannuk: &[&str] = &["Tannuk, Steadfast Second", "Ancient Tomb", "Mountain"];
     for (board, hand, evoke) in [
         (petal, "Memnite", false),
         (lotus, "Memnite", false),
-        // Ancient Tomb's damage keeps the payment check from counting it in full. That
-        // matters for the printed cost, not for an evoke chosen from the menu.
-        (tomb, "Memnite", false),
+        // Mana made by hand could pay the printed cost, but not an evoke chosen from
+        // the menu.
+        (ironworks, "Memnite", false),
         (tannuk, "Memnite", false),
         (petal, "Pyroblast", true),
     ] {

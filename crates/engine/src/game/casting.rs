@@ -27764,48 +27764,28 @@ fn alternative_cast_mana_is_payable(
         || optional_kicker_declaration_is_payable(state, player, prepared, None)
 }
 
-/// CR 601.2g + CR 605.3a: whether the printed cost of `object_id` might be paid by
-/// activating mana abilities by hand, also where the payment planner says no. The
-/// planner sizes Krark-Clan Ironworks by one sacrifice and leaves out the mana of
-/// Skirge Familiar's discards, so its "no" is final only where the mana sources can be
-/// counted in full ([`mana_sources::reserved_offer_coverage`]) and don't suffice, with
-/// or without a Defiler's reduction (CR 601.2f).
-///
-/// [`mana_sources::reserved_offer_coverage`]: super::mana_sources::reserved_offer_coverage
+/// CR 601.2g + CR 605.3a: whether mana abilities activated by hand might pay the printed
+/// cost of `spell` although the payment planner says no. Its "no" is final only if all the
+/// mana can be counted (not Tolarian Academy's, which is less once the planner has
+/// sacrificed an artifact) and no ability needs a choice that the planner doesn't make
+/// (Krark-Clan Ironworks). Whether that mana is enough is not checked.
 fn printed_cost_may_be_payable_by_hand(
     state: &GameState,
     player: PlayerId,
-    object_id: ObjectId,
+    spell: ObjectId,
 ) -> bool {
-    let Ok(printed) = prepare_casting_variant(
-        state,
-        player,
-        object_id,
-        CastingVariant::Normal,
-        CastingMode::Actual,
-        None,
-        InstanceElection::Announced(None),
-    ) else {
-        return false;
-    };
-    let printed = &printed.prepared;
-    super::mana_sources::reserved_offer_coverage(state, player, object_id, &printed.mana_cost, &[])
-        == super::mana_sources::ManaCoverage::MayFallShort
-        || cast_mana_totals(
+    use super::mana_sources::{ManaCoverage, ManualManaAbilityScope};
+
+    let printed_cost = &state.objects[&spell].mana_cost;
+    super::mana_sources::reserved_offer_coverage(state, player, spell, printed_cost, &[])
+        == ManaCoverage::MayFallShort
+        || super::mana_sources::has_activatable_player_choice_mana_ability_for_payment(
             state,
             player,
-            object_id,
-            CastBase::Announced(&printed.base_mana_cost),
-            &CastPricing {
-                variant: Some(printed.casting_variant),
-                permission: printed.casting_permission_index,
-                ..CastPricing::OFFER
-            },
+            None,
+            None,
+            ManualManaAbilityScope::AnyManual,
         )
-        .with_reservations(PaymentReservation::NONE)
-        .any(|(cost, reserved)| {
-            reserved_assignment_payable(state, player, object_id, cost, &reserved)
-        })
 }
 
 /// What an offer does about an Evoke, Blitz or Bestow cost whose non-mana part can't
