@@ -5,6 +5,7 @@
 
 use engine::game::combat::AttackTarget;
 use engine::game::layers::flush_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zones::move_to_zone;
 use engine::parser::parse_oracle_text;
@@ -132,7 +133,10 @@ fn deathknell_kami_is_sacrificed_at_the_next_end_step() {
     let mut runner = scenario.build();
 
     activate(&mut runner, kami);
-    assert_eq!(runner.state().objects[&kami].power, Some(1));
+    assert_eq!(
+        runner.state().objects[&kami].power(Reader::Outside),
+        Some(1)
+    );
     assert_eq!(runner.state().delayed_triggers.len(), 1);
 
     resolve_end_step(&mut runner);
@@ -154,7 +158,10 @@ fn chimeric_coils_is_sacrificed_after_becoming_a_creature() {
     let obj = &runner.state().objects[&coils];
     assert!(obj.card_types.core_types.contains(&CoreType::Creature));
     assert!(obj.card_types.core_types.contains(&CoreType::Artifact));
-    assert_eq!((obj.power, obj.toughness), (Some(3), Some(3)));
+    assert_eq!(
+        (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+        (Some(3), Some(3))
+    );
 
     resolve_end_step(&mut runner);
     assert_eq!(zone_of(&runner, coils), Zone::Graveyard);
@@ -226,7 +233,10 @@ fn goblin_ski_patrol_is_sacrificed() {
     let mut runner = scenario.build();
 
     activate(&mut runner, patrol);
-    assert_eq!(runner.state().objects[&patrol].power, Some(3));
+    assert_eq!(
+        runner.state().objects[&patrol].power(Reader::Outside),
+        Some(3)
+    );
 
     resolve_end_step(&mut runner);
     assert_eq!(zone_of(&runner, patrol), Zone::Graveyard);
@@ -316,7 +326,10 @@ fn three_activations_sacrifice_only_the_kami() {
         activate(&mut runner, kami);
     }
     let obj = &runner.state().objects[&kami];
-    assert_eq!((obj.power, obj.toughness), (Some(3), Some(4)));
+    assert_eq!(
+        (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+        (Some(3), Some(4))
+    );
     assert_eq!(runner.state().delayed_triggers.len(), 3);
 
     resolve_end_step(&mut runner);
