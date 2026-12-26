@@ -99,9 +99,10 @@ pub struct DraftWorkspaceAdditionCapacity {
 pub struct DraftWorkspaceDeckCount {
     pub name: String,
     pub count: usize,
-    /// CR 205.4c: `Basic` for a name classified by the installed card database or
-    /// recognized by the built-in fallback list ([`BASIC_LAND_NAMES`]). `None`
-    /// means the policy has no basic-land classification for the name.
+    /// CR 205.4c: `Basic` for a name classified by the installed card database
+    /// or, without one, by the drafted copies' carried `land_kind` or the
+    /// built-in fallback list ([`BASIC_LAND_NAMES`]). `None` means the policy has
+    /// no basic-land classification for the name.
     pub land_kind: Option<DraftWorkspaceLandKind>,
 }
 
@@ -173,6 +174,24 @@ pub fn land_kind_for_card_type(card_type: &CardType) -> DraftWorkspaceLandKind {
     } else {
         DraftWorkspaceLandKind::Nonbasic
     }
+}
+
+/// CR 205.1 + CR 205.4a: the land classification of a printed type line
+/// ("Basic Snow Land — Forest"), whose supertypes come directly before its card
+/// types and whose subtypes follow the em dash. `None` when the line names no
+/// card type, as when the pool data has none for the card: the type is unknown
+/// then, never guessed. MTGJSON prints each face of a card on its own line.
+pub fn land_kind_for_type_line(type_line: &str) -> Option<DraftWorkspaceLandKind> {
+    let (types, _subtypes) = type_line.split_once('—').unwrap_or((type_line, ""));
+    let mut card_type = CardType::default();
+    for word in types.split_whitespace() {
+        if let Ok(supertype) = word.parse::<Supertype>() {
+            card_type.supertypes.push(supertype);
+        } else if let Ok(core_type) = word.parse::<CoreType>() {
+            card_type.core_types.push(core_type);
+        }
+    }
+    (!card_type.core_types.is_empty()).then(|| land_kind_for_card_type(&card_type))
 }
 
 /// CR 205.4c: whether `card_type` is a basic land.
@@ -283,9 +302,8 @@ pub fn resolve_workspace_policy_with_db(
                 count,
                 land_kind: if let Some(db) = db {
                     // CR 205.4c: the installed card database is authoritative,
-                    // so it wins over a carried `deck_basic_lands` classification
-                    // that pack generation may have derived from an unreliable
-                    // basic-lands list (e.g. Dragon's Maze Guildgates).
+                    // so it wins over the `deck_basic_lands` classification the
+                    // drafted copies carried from their host.
                     is_basic_land_name(db, name).then_some(DraftWorkspaceLandKind::Basic)
                 } else if carried_basic_lands.contains(name) || BASIC_LAND_NAMES.contains(&name) {
                     Some(DraftWorkspaceLandKind::Basic)
@@ -2377,11 +2395,12 @@ mod tests {
         );
     }
 
-    /// CR 205.4c: `resolve_workspace_policy` recognizes every printed basic
-    /// land (including `Snow-Covered Wastes`) from `BASIC_LAND_NAMES` before
-    /// card details load, independently of what `DeckAddableCards` authorizes.
+    /// CR 205.4c: `resolve_workspace_policy` recognizes every built-in fallback
+    /// name (`BASIC_LAND_NAMES`, including `Snow-Covered Wastes`) before card
+    /// details load, independently of what `DeckAddableCards` authorizes. A
+    /// basic outside that list (Barry's Land) needs its carried classification.
     #[test]
-    fn workspace_policy_classifies_every_basic_land_including_snow_covered_wastes() {
+    fn workspace_policy_classifies_every_fallback_basic_name_including_snow_covered_wastes() {
         let mut drafted_deck: Vec<String> = BASIC_LAND_NAMES
             .iter()
             .map(|name| (*name).to_string())
@@ -2407,7 +2426,7 @@ mod tests {
             );
         }
         assert_eq!(by_name.get("Savannah"), Some(&None));
-        // Standard default addables remain separate from the complete basic list.
+        // Standard default addables remain separate from the fallback names.
         assert!(!STANDARD_BASIC_LANDS.contains(&"Snow-Covered Wastes"));
         assert!(
             !crate::types::DeckAddableCards::standard_basics().is_addable("Snow-Covered Wastes")
@@ -2945,12 +2964,40 @@ mod tests {
         assert_eq!(guest_kind("Savannah"), None);
     }
 
+    /// CR 205.1 + CR 205.4a + CR 205.4c: only a land with the Basic supertype is
+    /// a basic land. A basic land type (Savannah) or the supertype on another
+    /// card type (Omnipresent Impostor) does not make one, and a line that names
+    /// no card type classifies nothing.
+    #[test]
+    fn land_kind_reads_printed_type_lines() {
+        for (type_line, expected) in [
+            ("Basic Land — Forest", Some(DraftWorkspaceLandKind::Basic)),
+            ("Basic Land — Cloud", Some(DraftWorkspaceLandKind::Basic)),
+            ("Basic Snow Land", Some(DraftWorkspaceLandKind::Basic)),
+            ("Land — Gate", Some(DraftWorkspaceLandKind::Nonbasic)),
+            (
+                "Land — Forest Plains",
+                Some(DraftWorkspaceLandKind::Nonbasic),
+            ),
+            ("Legendary Land", Some(DraftWorkspaceLandKind::Nonbasic)),
+            ("Artifact Land", Some(DraftWorkspaceLandKind::Nonbasic)),
+            (
+                "Basic Creature — Shapeshifter",
+                Some(DraftWorkspaceLandKind::Nonland),
+            ),
+            ("Instant", Some(DraftWorkspaceLandKind::Nonland)),
+            ("", None),
+            ("Summon Licid", None),
+        ] {
+            assert_eq!(land_kind_for_type_line(type_line), expected, "{type_line}");
+        }
+    }
+
     #[test]
     fn workspace_policy_uses_card_database_over_carried_basic_lands() {
         // CR 205.4c: the installed card database is authoritative, so a carried
-        // `deck_basic_lands` that wrongly lists a nonbasic land (e.g. a Dragon's
-        // Maze Guildgate carried as basic by pack generation) is overridden, and
-        // a genuine basic land is still recognized.
+        // `deck_basic_lands` that wrongly lists a nonbasic land (a Dragon's Maze
+        // Guildgate) is overridden, and a genuine basic land is still recognized.
         use serde_json::json;
 
         let card_json =

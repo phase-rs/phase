@@ -26,10 +26,11 @@ pub const STANDARD_BASIC_LANDS: &[&str] = &[
     "Snow-Covered Forest",
 ];
 
-/// All printed card names with the Basic supertype (CR 205.4c), separate from
+/// Built-in fallback names of basic lands (CR 205.4c), separate from
 /// [`STANDARD_BASIC_LANDS`] which lists the lands an event offers by default.
-/// Includes `Snow-Covered Wastes` so the stateless workspace policy recognizes
-/// every basic land before card details load.
+/// The stateless workspace policy recognizes these by name before card details
+/// load. The list is not every printed basic land: any other one (Barry's Land)
+/// is recognized through the drafted copy's carried `land_kind`.
 pub const BASIC_LAND_NAMES: &[&str] = &[
     "Plains",
     "Island",

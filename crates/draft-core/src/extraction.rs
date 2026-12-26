@@ -373,10 +373,7 @@ fn extract_set_pool_indexed(
 
     // CR 205.4c: only cards whose card data carries the "Basic" supertype are
     // basic lands. Do not fall back to land-sheet common names: a sheet named
-    // "land" can contain nonbasic lands (e.g. Dragon's Maze Guildgates), and
-    // classifying them as basic would leak a wrong `land_kind` into pack
-    // generation and the carried `deck_basic_lands`. When pack data lacks an
-    // authoritative basic-land classification, leave it unset.
+    // "land" can contain nonbasic lands (e.g. Dragon's Maze Guildgates).
 
     let mut pool = LimitedSetPool {
         code: data.code.clone(),
@@ -848,9 +845,7 @@ mod tests {
     #[test]
     fn basic_lands_does_not_classify_nonbasic_gate_lands_as_basic() {
         // CR 205.4c: Dragon's Maze has no card carrying the "Basic" supertype,
-        // but a land sheet contains nonbasic Guildgates. basic_lands must stay
-        // empty so pack generation does not carry a false `land_kind: Basic`
-        // for Guildgates into the workspace's `deck_basic_lands`.
+        // but a land sheet contains nonbasic Guildgates, so basic_lands is empty.
         let json = r#"{
             "data": {
                 "code": "DGM",

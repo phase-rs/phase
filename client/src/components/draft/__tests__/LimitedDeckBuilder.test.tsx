@@ -1,3 +1,4 @@
+import "fake-indexeddb/auto";
 import { StrictMode, useRef, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -21,6 +22,8 @@ import {
   registerFakeWorkspaceCards,
   resetFakeWorkspaceCards,
 } from "../../../test/helpers/draftWorkspaceEngineFake";
+import { deliverViewToDraftGuest } from "../../../test/helpers/draftGuestDelivery";
+import cubeGuestLandsView from "../../../test/fixtures/cube-guest-lands-view.json";
 import type { DraftWorkspaceDeckRequest } from "../../../adapter/draft-adapter";
 import type { DraftWorkspaceState, WorkspaceEditBaseline } from "../workspace/types";
 import { createDefaultDraftWorkspacePreferences } from "../workspace/workspacePreferences";
@@ -6257,53 +6260,39 @@ describe("issue #12343: live Lands dialog, top-level Auto Lands, Deck Stats Sour
     },
   );
 
-  // CR 205.4c: a cube guest without a local card database receives each drafted
-  // copy's engine-owned `land_kind` from the host, so Barry's Land and
-  // Snow-Covered Wastes both appear with Add disabled and Remove returns each
-  // exact copy to Pool even while card details are held or failed (and Savannah
-  // stays omitted). No fake card database entry is registered for either card.
+  // CR 205.4c: a cube guest without a local card database learns which drafted
+  // lands are basic from the host. draft-core recorded this pool as it published
+  // it for a guest's seat (crates/draft-core/src/cube.rs,
+  // `a_cube_guests_published_pool_carries_each_land_classification`). It reaches
+  // the builder through the production host, draft wire and guest, so a
+  // classification lost at any of them fails here or there. The carried fields
+  // are asserted because the picker also knows Snow-Covered Wastes by name; no
+  // fake card database entry is registered for either basic.
   it.each(["hold", "fail"] as const)(
-    "lists drafted Barry's Land and Snow-Covered Wastes from carried land_kind without a card database (%s)",
+    "lists a cube guest's drafted Barry's Land and Snow-Covered Wastes as the host delivered them, without a card database (%s)",
     async (mode) => {
       analysisControl.mode = mode;
-      const barry = {
-        ...TEST_VIEW.pool[0],
-        instance_id: "phys-barry",
-        name: "Barry's Land",
-        type_line: "Basic Land — Cloud",
-        land_kind: "basic" as const,
-      };
-      const wastes = {
-        ...TEST_VIEW.pool[0],
-        instance_id: "phys-wastes",
-        name: "Snow-Covered Wastes",
-        type_line: "Basic Snow Land",
-        land_kind: "basic" as const,
-      };
-      const savannah = {
-        ...TEST_VIEW.pool[0],
-        instance_id: "phys-savannah",
-        name: "Savannah",
-        type_line: "Land — Forest Plains",
-        land_kind: "nonbasic" as const,
-      };
-      // Drive the guest from a production-encoded and decoded host view: the
-      // host serializes the pool (with its carried `land_kind`) and the guest
-      // decodes it with no local card database. The classification must survive
-      // the round-trip, otherwise the guest cannot tell basics from nonbasics
-      // and this test must fail.
-      const view: BuilderView = JSON.parse(
-        JSON.stringify({ ...TEST_VIEW, pool: [barry, wastes, savannah], addable_cards: ["Island"] }),
-      ) as BuilderView;
-      expect(view.pool.find((card) => card.name === "Barry's Land")?.land_kind).toBe("basic");
-      expect(view.pool.find((card) => card.name === "Snow-Covered Wastes")?.land_kind).toBe("basic");
-      expect(view.pool.find((card) => card.name === "Savannah")?.land_kind).toBe("nonbasic");
+      const published = await deliverViewToDraftGuest({
+        ...TEST_VIEW,
+        ...cubeGuestLandsView as Pick<BuilderView, "pool" | "addable_cards">,
+      });
+      expect(published).toHaveLength(2);
+      for (const delivered of published) {
+        expect(Object.fromEntries(delivered.pool.map((card) => [card.name, card.land_kind]))).toEqual({
+          "Barry's Land": "basic",
+          "Snow-Covered Wastes": "basic",
+          Savannah: "nonbasic",
+        });
+      }
+      const view = published[1];
+      const id = (name: string) => view.pool.find((card) => card.name === name)!.instance_id;
+      const [barryId, wastesId, savannahId] = ["Barry's Land", "Snow-Covered Wastes", "Savannah"].map(id);
       render(<ReviewBuilder view={view} initial={{
         ...createDraftWorkspaceState(),
         placements: {
-          "phys-barry": deckAtOrder(0),
-          "phys-wastes": deckAtOrder(1),
-          "phys-savannah": deckAtOrder(2),
+          [barryId]: deckAtOrder(0),
+          [wastesId]: deckAtOrder(1),
+          [savannahId]: deckAtOrder(2),
         },
       }} />);
       await settleWorkspaceAnalysis();
@@ -6324,17 +6313,17 @@ describe("issue #12343: live Lands dialog, top-level Auto Lands, Deck Stats Sour
       fireEvent.click(screen.getByRole("button", { name: "Remove Barry's Land" }));
       await settleWorkspaceAnalysis();
       expect(count("Barry's Land")).toBeNull();
-      expect(inZone("sideboard", "phys-barry")).not.toBeNull();
-      expect(inZone("deck", "phys-barry")).toBeNull();
-      expect(inZone("deck", "phys-wastes")).not.toBeNull();
+      expect(inZone("sideboard", barryId)).not.toBeNull();
+      expect(inZone("deck", barryId)).toBeNull();
+      expect(inZone("deck", wastesId)).not.toBeNull();
       expect(screen.getByRole("heading", { name: "Deck (2 cards)" })).toBeVisible();
 
       fireEvent.click(screen.getByRole("button", { name: "Remove Snow-Covered Wastes" }));
       await settleWorkspaceAnalysis();
       expect(count("Snow-Covered Wastes")).toBeNull();
-      expect(inZone("sideboard", "phys-wastes")).not.toBeNull();
-      expect(inZone("deck", "phys-wastes")).toBeNull();
-      expect(inZone("deck", "phys-savannah")).not.toBeNull();
+      expect(inZone("sideboard", wastesId)).not.toBeNull();
+      expect(inZone("deck", wastesId)).toBeNull();
+      expect(inZone("deck", savannahId)).not.toBeNull();
       expect(screen.getByRole("heading", { name: "Deck (1 card)" })).toBeVisible();
     },
   );
