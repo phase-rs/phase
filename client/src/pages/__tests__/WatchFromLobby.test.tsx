@@ -113,7 +113,6 @@ const DRAFT_VIEW = {
       pack_count: 3,
       min_deck_size: 40,
       addable_cards: ["Plains", "Island", "Swamp", "Mountain", "Forest"],
-      grantable_commander_fillers: [],
       standings: [],
       current_round: 0,
       tournament_format: "Swiss",
@@ -741,7 +740,13 @@ describe("Watching a game from the lobby", () => {
   });
 
   describe.each(["game lookup", "draft probe"])("pending Watch %s after a directory refresh", (phase) => {
-    it.each(["leaving the page", "starting a newer Watch", "changing the hosting server", "removing the watched server"])(
+    it.each([
+      "leaving the page",
+      "starting a newer Watch",
+      "starting a newer Join",
+      "changing the hosting server",
+      "removing the watched server",
+    ])(
       "cancels only after %s",
       async (reason) => {
         const user = userEvent.setup();
@@ -763,6 +768,14 @@ describe("Watching a game from the lobby", () => {
             await watchByCode(user, "NEW001@listed.example");
             await lookupSocket(LISTING_URL, "NEW001");
             break;
+          case "starting a newer Join": {
+            const field = screen.getByRole("textbox");
+            await user.clear(field);
+            await user.type(field, "NEW001@listed.example");
+            await user.click(within(field.parentElement!).getByRole("button", { name: "Join" }));
+            await lookupSocket(LISTING_URL, "NEW001");
+            break;
+          }
           case "changing the hosting server":
             act(() => useMultiplayerStore.getState().setHostingServer(DIRECTORY_URL));
             break;
