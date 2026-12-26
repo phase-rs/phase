@@ -6270,6 +6270,28 @@ fn clause_names_deferred_parser(clause: &str) -> bool {
         || nom_primitives::scan_contains(&masked, "emblem")
 }
 
+/// CR 611.2a: true when a resolving clause sets characteristics: it removes all abilities,
+/// replaces card types, sets base power or toughness, or grants every creature type. With no
+/// stated duration such an effect lasts until the end of the game.
+///
+/// Keyword and rule-restriction grants are left out on purpose. Some of those clauses still
+/// reach here with a printed window the parser dropped (Lockjaw, Slobbering Teleporter:
+/// "can't be blocked this turn"), and the resolver's end-of-turn fallback is what ends them.
+fn modifications_set_characteristics(modifications: &[ContinuousModification]) -> bool {
+    modifications.iter().any(|m| {
+        matches!(
+            m,
+            ContinuousModification::RemoveAllAbilities
+                | ContinuousModification::SetCardTypes { .. }
+                | ContinuousModification::AddAllCreatureTypes
+                | ContinuousModification::SetPower { .. }
+                | ContinuousModification::SetToughness { .. }
+                | ContinuousModification::SetPowerDynamic { .. }
+                | ContinuousModification::SetToughnessDynamic { .. }
+        )
+    })
+}
+
 /// CR 611.2a precedence for keyword/protection-choice grants: an inline
 /// trailing duration wins, then the outer (leading/trailing) clause duration,
 /// then — when the card states none — Permanent. The `names_deferred` flag
@@ -6655,9 +6677,10 @@ fn build_pt_choice_clause(
     })
 }
 
-/// Continuous-clause builder. Unstated durations default to Permanent at four
-/// keyword-driven arms: Suspend; in-addition-to-types; Licid attachable
-/// subtypes; and quoted-trigger grants, and quoted statics another object gains
+/// Continuous-clause builder. Unstated durations default to Permanent for
+/// Suspend grants, in-addition-to-types grants, Licid attachable subtypes,
+/// clauses that set characteristics (`modifications_set_characteristics`), and
+/// grants made up of quoted triggers and quoted statics another object gains
 /// (CR 611.2a).
 fn build_continuous_clause(
     application: SubjectApplication,
@@ -6857,6 +6880,10 @@ fn build_continuous_clause(
     // and the flag preserves the emblem/perpetual-fallback shapes
     // byte-identically until their follow-up lands.
     //
+    // A clause that sets characteristics (Oko, Thief of Crowns) is permanent as a
+    // whole, under the same guards: its conjuncts share one sentence and one
+    // (absent) duration.
+    //
     // CR 611.2a covers a quoted static another object gains too (Jon Irenicus). "It has ..."
     // on a created token is the token's own text (CR 111.3), so only "gain" qualifies.
     // A self-grant keeps its unset duration: the Saga pass reads it
@@ -6868,12 +6895,13 @@ fn build_continuous_clause(
     let duration = if duration.is_none()
         && ctx.stated_clause_duration.is_none()
         && !names_deferred
-        && !modifications.is_empty()
-        && modifications.iter().all(|m| {
-            matches!(m, ContinuousModification::GrantTrigger { .. })
-                || (is_gained_by_another
-                    && matches!(m, ContinuousModification::GrantStaticAbility { .. }))
-        }) {
+        && (modifications_set_characteristics(&modifications)
+            || (!modifications.is_empty()
+                && modifications.iter().all(|m| {
+                    matches!(m, ContinuousModification::GrantTrigger { .. })
+                        || (is_gained_by_another
+                            && matches!(m, ContinuousModification::GrantStaticAbility { .. }))
+                }))) {
         Some(Duration::Permanent)
     } else {
         duration

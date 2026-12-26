@@ -282,6 +282,19 @@ fn combat_fork(
     runner
         .declare_attackers(&[(featured, target), (board.alternative, target)])
         .unwrap();
+    // CR 805.10b: a partial share re-prompts the teammates, so keep staging
+    // empty shares until the merged declaration commits.
+    for _ in 0..16 {
+        if !matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareAttackers { .. }
+        ) {
+            break;
+        }
+        runner
+            .declare_attackers(&[])
+            .expect("teammate stages an empty share");
+    }
     check_block_declaration(runner, board, featured, defender, accepts, at_prompt)
 }
 

@@ -177,7 +177,8 @@ fn declare_no_attackers_with_parked_triggers_drains_and_skips_blocks() {
     state.priority_player = PlayerId(0);
 
     // Install the CR 508.1 prompt with the production builder.
-    state.waiting_for = combat::build_declare_attackers_waiting_for(state);
+    let declarer = state.active_player;
+    state.waiting_for = combat::build_declare_attackers_waiting_for(state, declarer);
 
     let entering = seed_parked_trigger(state, PlayerId(0));
     let graveyard_before = state.players[1].graveyard.len();
@@ -285,7 +286,8 @@ fn declare_real_attacker_with_parked_triggers_drains_at_priority() {
     let state = runner.state_mut();
     state.active_player = PlayerId(0);
     state.priority_player = PlayerId(0);
-    state.waiting_for = combat::build_declare_attackers_waiting_for(state);
+    let declarer = state.active_player;
+    state.waiting_for = combat::build_declare_attackers_waiting_for(state, declarer);
     seed_parked_trigger(state, PlayerId(0));
 
     assert_eq!(state.phase, Phase::DeclareAttackers);
@@ -338,7 +340,8 @@ fn two_parked_triggers_surface_cr_603_3b_ordering() {
     let state = runner.state_mut();
     state.active_player = PlayerId(0);
     state.priority_player = PlayerId(0);
-    state.waiting_for = combat::build_declare_attackers_waiting_for(state);
+    let declarer = state.active_player;
+    state.waiting_for = combat::build_declare_attackers_waiting_for(state, declarer);
     seed_parked_trigger(state, PlayerId(0));
 
     assert_eq!(
