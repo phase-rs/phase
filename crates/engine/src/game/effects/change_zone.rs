@@ -1045,79 +1045,6 @@ pub(crate) fn optional_exact_graveyard_exile_is_infeasible(
     candidates.is_empty()
 }
 
-/// CR 118.12 + CR 118.3 + CR 608.2d: whether an optional counted untargeted
-/// zone pick ("you may exile this spell and four cards named Sphinx's Approach
-/// from your graveyard") cannot be performed from the zone it reads. `multi_target`
-/// carries the printed count and [`resolution_pick_required_min`] resolves its
-/// minimum; an unresolved dynamic count, a zero minimum, an `up_to` pick, a
-/// repeated step, and a pick that announces targets are all outside the proof
-/// (a zero-card or partial selection is legal for those).
-pub(crate) fn optional_counted_zone_pick_is_infeasible(
-    state: &GameState,
-    ability: &ResolvedAbility,
-) -> bool {
-    let Effect::ChangeZone {
-        origin: Some(origin),
-        destination,
-        target: target @ TargetFilter::Typed(_),
-        up_to: false,
-        ..
-    } = &ability.effect
-    else {
-        return false;
-    };
-    // CR 608.2c + CR 608.2f: the printed joint action is "exile this spell
-    // and N cards"; only that shape — a counted pick whose committed
-    // source-exile continuation is the next step — is judged here. An ordinary
-    // counted pick or an "any player may" offer is left to its own resolution
-    // or to the per-seat authority (CR 608.2d answers for the player choosing,
-    // not for the controller).
-    if !ability.optional
-        || ability.optional_for.is_some()
-        || ability.repeat_for.is_some()
-        || !ability.targets.is_empty()
-        || !ability
-            .sub_ability
-            .as_deref()
-            .is_some_and(is_committed_source_exile_continuation)
-    {
-        return false;
-    }
-    // CR 608.2d: only an exact fixed count is a single committed selection.
-    // An un-counted pick resolves its own empty pool by short-circuiting (the
-    // controller is still offered the option), and a dynamic count is not
-    // known until resolution, so neither is declined here.
-    let Some(spec) = ability.multi_target.as_ref() else {
-        return false;
-    };
-    let (QuantityExpr::Fixed { value: required }, Some(QuantityExpr::Fixed { value: max })) =
-        (&spec.min, &spec.max)
-    else {
-        return false;
-    };
-    if required != max {
-        return false;
-    }
-    let Ok(required) = usize::try_from(*required) else {
-        return false;
-    };
-    if required == 0 {
-        return false;
-    }
-    let filter_controller =
-        crate::game::effects::controller_for_relative_filter(state, ability, target);
-    let UntargetedZonePool { eligible, .. } = untargeted_zone_pool(
-        state,
-        ability,
-        target,
-        Some(*origin),
-        *destination,
-        filter_controller,
-        false,
-    );
-    eligible.len() < required
-}
-
 /// CR 608.2c + CR 603.2c: the committed source-exile continuation of a counted
 /// zone pick — "you may exile this spell and four cards named Sphinx's Approach
 /// from your graveyard" (Sphinx's Approach, Dragon's Approach). The printed pair
@@ -1354,6 +1281,19 @@ pub(crate) fn bound_move_members(
     // resolved moves nothing (Goblin Welder's graveyard artifact card).
     let targeted_objects =
         crate::game::effects::resolved_effect_object_ids(state, ability, target_filter);
+    // CR 608.2c + CR 400.7j: an untargeted "them" finds every object this resolution's tracked set holds; nothing is chosen.
+    let targeted_objects = match target_filter {
+        TargetFilter::TrackedSet { id }
+            if targeted_objects.is_empty() && state.chain_tracked_set_id == Some(*id) =>
+        {
+            state
+                .tracked_object_sets
+                .get(id)
+                .cloned()
+                .unwrap_or_default()
+        }
+        _ => targeted_objects,
+    };
     // CR 730.3c: when this effect references the object that just left the
     // battlefield (a flicker/blink's "return it") and that object was a merged
     // permanent's survivor, act on the component cards it split into as well, so
@@ -1538,9 +1478,10 @@ fn untargeted_zone_pool(
 /// CR 118.12 + CR 118.3 + CR 608.2d: an optional move whose objects the player
 /// picks at resolution from a zone ("Then you may exile an artifact or creature
 /// card from your hand", Nexus of Becoming) is an impossible option when the
-/// pick must take at least one object and the zone holds none that is eligible.
-/// Reads the pool `resolve` chooses from, and the pick's required minimum
-/// whatever the zone holds ("exile two cards" needs two). Bound and referent
+/// zone holds fewer eligible objects than the pick must take ("exile two cards
+/// from your graveyard" over one card, Aegis Sculptor). Reads the pool
+/// `resolve` chooses from, and the pick's required minimum whatever the zone
+/// holds. Bound and referent
 /// subjects keep their own arms, an up-to or zero-count pick is always
 /// possible, and an `optional_for` fan-out is decided
 /// per accepting player (CR 101.4).
@@ -1619,8 +1560,7 @@ pub(crate) fn optional_zone_pick_is_infeasible(
         filter_controller,
         false,
     );
-    pool.eligible.is_empty()
-        && resolution_pick_required_min(state, ability).is_some_and(|min| min > 0)
+    resolution_pick_required_min(state, ability).is_some_and(|min| pool.eligible.len() < min)
 }
 
 /// CR 400.7 + CR 608.2c: the bound members a referent move ("exile it",
@@ -2374,6 +2314,15 @@ pub(super) fn resolve_with_arrivals(
         // Jukai Visionary channel). Zero is a successful resolution, including
         // when the source zone is empty.
         if choice_count == 0 {
+            // CR 118.3 + CR 118.12: an accepted option whose exact pick can't be made in
+            // full was not paid, so its "If you do" doesn't happen. X = 0 and "up to"
+            // picks need no card and still succeed.
+            if ability.context.optional_effect_performed
+                && !up_to
+                && resolution_pick_required_min(state, ability).is_some_and(|min| min > 0)
+            {
+                state.cost_payment_failed_flag = true;
+            }
             state.last_effect_count = Some(0);
             events.push(GameEvent::EffectResolved {
                 kind: EffectKind::from(&ability.effect),
@@ -4204,6 +4153,7 @@ fn open_arranger_election(
         candidates: election.candidates,
         ability: Box::new(ability),
         purpose: ZoneOpponentChooserPurpose::SubstituteArranger,
+        suspended_vote: None,
     });
     state.pending_mass_library_order_choice = Some(pending);
     election.elector
@@ -19097,9 +19047,9 @@ mod tests {
     }
 
     /// CR 118.12 + CR 118.3 + CR 608.2d: an optional resolution-time zone pick
-    /// that must take at least one object is impossible exactly when its pool
-    /// holds nothing eligible, and for a single pick that verdict is the
-    /// resolver's own empty-pool failure. Every other shape keeps its owner.
+    /// is impossible exactly when its pool holds fewer eligible objects than it
+    /// must take, and for a single pick that verdict is the resolver's own
+    /// empty-pool failure. Every other shape keeps its owner.
     ///
     /// Real cards: no printed optional resolution-time pick has the shapes of
     /// cases (e), (f) and (k). They are kept because conjuncts 7 and 8 and the
@@ -19115,7 +19065,7 @@ mod tests {
     /// (k) Shigeki, Jukai Visionary's channel, "Return X target nonlegendary
     /// cards from your graveyard to your hand." (CR 107.3 + CR 115.6).
     #[test]
-    fn optional_zone_pick_is_infeasible_only_for_an_empty_exact_pick() {
+    fn optional_zone_pick_is_infeasible_when_an_exact_pick_is_short() {
         // (a) P0's hand holds only a land: nothing to exile.
         let mut state = GameState::new_two_player(42);
         let land = create_object(
@@ -19247,16 +19197,20 @@ mod tests {
         );
 
         // (j) Exact N (Aegis Sculptor, "exile two cards from your graveyard"):
-        // the required minimum is two whatever the graveyard holds, so an
-        // empty graveyard can't supply the exile.
+        // the required minimum is two whatever the graveyard holds, so neither
+        // an empty graveyard nor a single card can supply the exile.
         let empty = GameState::new_two_player(42);
-        assert!(
-            optional_zone_pick_is_infeasible(
-                &empty,
-                &aegis_exile_pick(QuantityExpr::Fixed { value: 2 })
-            ),
-            "(j) two cards can't come from an empty graveyard"
-        );
+        let exact_two = aegis_exile_pick(QuantityExpr::Fixed { value: 2 });
+        let mut graveyard = empty.clone();
+        for (cards, impossible) in [(0, true), (1, true), (2, false)] {
+            assert_eq!(graveyard.players[0].graveyard.len(), cards);
+            assert_eq!(
+                optional_zone_pick_is_infeasible(&graveyard, &exact_two),
+                impossible,
+                "(j) exile two cards from a graveyard of {cards}"
+            );
+            add_graveyard_card(&mut graveyard);
+        }
         // (k) X = 0 takes nothing: the resolved minimum, not the presence of an
         // exact count, decides.
         let mut zero = aegis_exile_pick(QuantityExpr::Ref {
@@ -19269,6 +19223,96 @@ mod tests {
             !optional_zone_pick_is_infeasible(&empty, &zero),
             "(k) an X = 0 pick takes nothing and is always possible"
         );
+    }
+
+    fn add_graveyard_card(state: &mut GameState) -> ObjectId {
+        let card_id = CardId(state.next_object_id);
+        create_object(
+            state,
+            card_id,
+            PlayerId(0),
+            "Grizzly Bears".to_string(),
+            Zone::Graveyard,
+        )
+    }
+
+    /// CR 118.3 + CR 118.12: an already accepted "exile two cards from your
+    /// graveyard" that reaches the resolver over one card moves nothing and was
+    /// not paid, so its "If you do" rider does not run. A full pool opens the
+    /// pick, X = 0 needs no card and succeeds, and a pick that is not part of
+    /// an accepted option reports no failed payment.
+    #[test]
+    fn accepted_short_exact_pick_is_not_paid_and_gates_its_rider() {
+        let resolve_pick = |count: QuantityExpr, graveyard_cards: usize, accepted: bool| {
+            let mut state = GameState::new_two_player(42);
+            for _ in 0..graveyard_cards {
+                add_graveyard_card(&mut state);
+            }
+            create_object(
+                &mut state,
+                CardId(1),
+                PlayerId(0),
+                "Island".to_string(),
+                Zone::Library,
+            );
+            let rider = ResolvedAbility::new(
+                Effect::Draw {
+                    count: QuantityExpr::Fixed { value: 1 },
+                    target: TargetFilter::Controller,
+                },
+                vec![],
+                ObjectId(100),
+                PlayerId(0),
+            )
+            .condition(AbilityCondition::effect_performed());
+            let mut pick = aegis_exile_pick(count).sub_ability(rider);
+            pick.optional = false;
+            pick.chosen_x = Some(0);
+            pick.context.optional_effect_performed = accepted;
+            crate::game::effects::resolve_ability_chain(&mut state, &pick, &mut Vec::new(), 1)
+                .expect("the pick resolves");
+            state
+        };
+        let two = || QuantityExpr::Fixed { value: 2 };
+
+        let short = resolve_pick(two(), 1, true);
+        assert!(!matches!(
+            short.waiting_for,
+            WaitingFor::EffectZoneChoice { .. }
+        ));
+        assert_eq!(short.players[0].graveyard.len(), 1, "no card moves");
+        assert!(
+            short.cost_payment_failed_flag,
+            "the exile was not made in full"
+        );
+        assert!(short.players[0].hand.is_empty(), "the rider does not run");
+
+        let full = resolve_pick(two(), 2, true);
+        assert!(
+            matches!(
+                full.waiting_for,
+                WaitingFor::EffectZoneChoice { count: 2, .. }
+            ),
+            "two cards open the pick, got {:?}",
+            full.waiting_for
+        );
+        assert!(!full.cost_payment_failed_flag);
+
+        let zero = resolve_pick(
+            QuantityExpr::Ref {
+                qty: QuantityRef::Variable {
+                    name: "X".to_string(),
+                },
+            },
+            1,
+            true,
+        );
+        assert!(!zero.cost_payment_failed_flag, "X = 0 needs no card");
+        assert_eq!(zero.players[0].hand.len(), 1, "the X = 0 rider runs");
+
+        let not_an_option = resolve_pick(two(), 1, false);
+        assert_eq!(not_an_option.players[0].graveyard.len(), 1);
+        assert!(!not_an_option.cost_payment_failed_flag);
     }
 }
 
@@ -19578,6 +19622,7 @@ mod paused_pick_attach_host_tests {
                 producer_effect: None,
                 selected: None,
                 group: None,
+                source_set: None,
             });
         let mut pending = PendingContinuation::new(Box::new(chain), state);
         pending.search_attach_host = host;

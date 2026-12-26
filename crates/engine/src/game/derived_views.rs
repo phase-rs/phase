@@ -2579,6 +2579,18 @@ pub struct DerivedViews {
     /// draw, and between games of a match. Viewer-independent.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub game_winners: Vec<PlayerId>,
+
+    /// CR 104.1 + CR 104.3: who has left the game on the board, and the result of every
+    /// finished game of the match. Absent until a player has left or a game has ended.
+    /// Unlike `game_winners` it stays available between games. Viewer-independent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub game_record: Option<std::sync::Arc<crate::types::game_record::GameRecord>>,
+
+    /// The index in `game_record.finished` of the result to show for the game on the board.
+    /// Absent during a game, and when a match forfeit or settlement decided the match. A
+    /// settlement that agrees with a match its games already completed leaves it in place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shown_result: Option<usize>,
 }
 
 /// CR 701.20a + CR 701.20e: The face assignment and unindexed display of the chooser's piles.
@@ -4202,6 +4214,8 @@ fn derive_views_with_authority(
         },
         teammates: teammate_seats(state),
         game_winners: crate::game::elimination::game_winners(authority),
+        game_record: authority.game_record.get().clone(),
+        shown_result: crate::game::game_record::result_on_board(authority),
         ..DerivedViews::default()
     };
 
@@ -5803,7 +5817,7 @@ struct StackRowSource {
 /// Mirrors image identity precedence without looking up the creator. Emblems without their
 /// own printed identity use captured provenance, including authoritative absence. Ordinary
 /// nameless sources (face-down objects and uncast Rooms) disclose no printing.
-fn live_source_printing(object: &GameObject) -> DisplayOnly<Option<SharedPrinting>> {
+pub(super) fn live_source_printing(object: &GameObject) -> DisplayOnly<Option<SharedPrinting>> {
     if object.name.is_empty() {
         DisplayOnly::default()
     } else if object.printed_ref.is_none() && object.is_emblem {
@@ -5818,7 +5832,7 @@ fn live_source_printing(object: &GameObject) -> DisplayOnly<Option<SharedPrintin
 }
 
 /// Uses the same own-card / captured-emblem authority as `live_source_printing`.
-fn live_source_printed_ref(object: &GameObject) -> Option<&PrintedCardRef> {
+pub(super) fn live_source_printed_ref(object: &GameObject) -> Option<&PrintedCardRef> {
     if object.printed_ref.is_none() && object.is_emblem {
         object.emblem_source.as_ref()?.printed_ref.as_ref()
     } else {

@@ -81,10 +81,11 @@ fn temple_altisaur_prevents_all_but_one_to_other_dinosaurs_you_control() {
         "5 damage to another dinosaur must be reduced to 1"
     );
     assert!(
-        events
-            .iter()
-            .any(|event| matches!(event, GameEvent::DamagePrevented { amount: 4, .. })),
-        "must prevent 4 of the 5 damage"
+        events.iter().any(|event| matches!(event,
+            GameEvent::DamagePrevented { amount: 4, hits, is_combat, .. }
+                if hits.get().iter().map(|hit| (hit.source_id, hit.amount)).eq([(source, 4)])
+                    && *is_combat.get() == Some(false))),
+        "must prevent 4 of the 5 damage, all of it the source's"
     );
 
     let p0_life_before = runner.life(P0);
