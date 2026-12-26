@@ -2298,6 +2298,68 @@ fn bonus_round_copy_count_reads_the_casters_twinning_staff() {
     }
 }
 
+/// CR 702.144a + CR 614.1a: demonstrate has the chosen opponent copy the spell
+/// too, and "if you would copy a spell" then reads that opponent. So each
+/// player's Twinning Staff adds to that player's own copy only.
+#[test]
+fn demonstrate_copy_count_reads_each_copiers_twinning_staff() {
+    for (staff_holder, expected) in [(P0, [P0, P0, P1]), (P1, [P0, P1, P1])] {
+        let mut scenario = table(2, Phase::PreCombatMain);
+        printed(
+            &mut scenario,
+            staff_holder,
+            "Twinning Staff",
+            Zone::Battlefield,
+        );
+        let technique = printed(&mut scenario, P0, "Creative Technique", Zone::Hand);
+        let mut runner = scenario.build();
+        cast(&mut runner, technique);
+        let events = pass_until(&mut runner, |state| state.stack.is_empty());
+        assert_eq!(
+            copy_controllers(&events),
+            expected,
+            "Twinning Staff under {staff_holder:?}"
+        );
+    }
+}
+
+/// CR 707.10: each later copy of Precursor Golem's instruction still belongs to
+/// the player whose spell triggered it, also after a copy's target prompt.
+#[test]
+fn precursor_golem_later_copies_stay_with_the_casting_player() {
+    let mut scenario = table(2, Phase::PreCombatMain);
+    fund(&mut scenario, P1);
+    for _ in 0..2 {
+        printed(&mut scenario, P1, "Twinning Staff", Zone::Battlefield);
+    }
+    let precursor = printed(&mut scenario, P0, PRECURSOR_GOLEM, Zone::Battlefield);
+    for _ in 0..2 {
+        printed(&mut scenario, P0, "Stone Golem", Zone::Battlefield);
+    }
+    let unsummon = printed(&mut scenario, P1, "Unsummon", Zone::Hand);
+    let mut runner = scenario.build();
+    pass_to(&mut runner, P1);
+    let mut events = runner
+        .cast(unsummon)
+        .target_object(precursor)
+        .commit()
+        .events()
+        .to_vec();
+    let mut prompts = 0;
+    loop {
+        events.extend(pass_until(&mut runner, |state| {
+            state.stack.is_empty() || matches!(state.waiting_for, WaitingFor::CopyRetarget { .. })
+        }));
+        if !matches!(runner.state().waiting_for, WaitingFor::CopyRetarget { .. }) {
+            break;
+        }
+        prompts += 1;
+        events.extend(answer_copy_prompt(&mut runner, None));
+    }
+    assert!(prompts > 0, "reach: a copy asked for a target");
+    assert_eq!(copy_controllers(&events), [P1; 4]);
+}
+
 /// CR 707.10: the additional copy is a copy of the original spell, not of the
 /// first copy, whose target changed.
 #[test]

@@ -4380,58 +4380,6 @@ mod tests {
         definition.clone()
     }
 
-    /// CR 608.2c + CR 707.10: a copy made with no current trigger event still
-    /// belongs to the player named by the resolving ability's own event, not to
-    /// that ability's controller.
-    ///
-    /// A later copy of an instruction with another instruction attached, such as
-    /// Izzet Steam Maze's, resumes like this after a target prompt. The
-    /// instruction is resolved directly here: by player actions that state needs
-    /// a plane, two Twinning Staffs and the known limit of those resumed copies
-    /// (#12703).
-    #[test]
-    fn copy_without_a_current_event_goes_to_the_resolving_abilitys_triggering_player() {
-        let helix = printed_instruction(
-            "Lightning Helix",
-            "Instant",
-            "Lightning Helix deals 3 damage to any target and you gain 3 life.",
-        );
-        let maze = printed_instruction(
-            "Izzet Steam Maze",
-            "Plane",
-            "Whenever a player casts an instant or sorcery spell, that player copies it. The player may choose new targets for the copy.\nWhenever chaos ensues, instant and sorcery spells you cast this turn cost {3} less to cast.",
-        );
-        let mut state = GameState::new_two_player(42);
-        let mut spell = build_resolved_from_def(&helix, ObjectId(10), PlayerId(1));
-        spell.targets = vec![TargetRef::Player(PlayerId(0))];
-        push_spell(
-            &mut state,
-            ObjectId(10),
-            CardId(1),
-            PlayerId(1),
-            "Lightning Helix",
-            spell,
-            CastingVariant::Normal,
-        );
-        let copy = build_resolved_from_def(&maze, ObjectId(20), PlayerId(0));
-        assert!(matches!(copy.effect, Effect::CopySpell { .. }) && copy.sub_ability.is_some());
-        push_trigger_with_event(
-            &mut state,
-            ObjectId(20),
-            CardId(2),
-            PlayerId(0),
-            copy.clone(),
-            Some(spell_cast_event(ObjectId(10), PlayerId(1))),
-        );
-        state.resolving_stack_entry = state.stack.pop_back();
-        assert_eq!(state.current_trigger_event, None);
-
-        resolve(&mut state, &copy, &mut Vec::new()).expect("the copy effect resolves");
-
-        let controllers: Vec<_> = state.stack.iter().map(|entry| entry.controller).collect();
-        assert_eq!(controllers, [PlayerId(1), PlayerId(1)]);
-    }
-
     /// CR 608.2h: a parked repetition of a plain copy instruction gets its
     /// ability's trigger event back. Any other parked node, or one that already
     /// has an event, leaves the state alone.
